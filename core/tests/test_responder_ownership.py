@@ -631,6 +631,24 @@ class LeftOutDriverWayHome(Case):
                       [(peer, model.edge, model.display, model.target_side)
                        for peer, model in self.machine.responder._armed])
 
+    def test_the_way_home_is_armed_after_shortcut_arrival_from_a_left_out_driver(self):
+        peers = [entry(B, "Bee", side="left", left_out=True, way_back=True), entry(C, "Sea"), entry(D, "Dee")]
+        self.machine.stop()
+        self.machine = Machine(peers, self.zones).start()
+        b = self.link(B)
+        self.own(b, reach=[C])
+        self.assertIn((B, "left", None, "right"),
+                      [(peer, model.edge, model.display, model.target_side)
+                       for peer, model in self.machine.responder._armed])
+
+    def test_a_left_out_driver_without_way_back_is_not_armed_after_shortcut_arrival(self):
+        peers = [entry(B, "Bee", side="left", left_out=True, way_back=False), entry(C, "Sea"), entry(D, "Dee")]
+        self.machine.stop()
+        self.machine = Machine(peers, self.zones).start()
+        b = self.link(B)
+        self.own(b, reach=[C])
+        self.assertNotIn(B, [peer for peer, _ in self.machine.responder._armed])
+
 
 class ZoneModels(unittest.TestCase):
     peers = [entry(B, "Bee", side="left"), entry(C, "Sea", side="top"), entry(D, "Dee", side="")]

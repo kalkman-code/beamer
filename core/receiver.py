@@ -1489,6 +1489,18 @@ class LinkResponder:
                 if (has_way or left_out) and not arrival_covered:
                     active_zones.append({"peer": peer, "kind": "edge", "display": display,
                                          "side": side, "target_side": crossing.OPPOSITE[side]})
+            else:
+                peer = protocol.id_text(owner.peer_id)
+                owner_entry = next((entry for entry in peers or ()
+                                    if isinstance(entry, dict) and entry.get("id") == peer), None)
+                if (owner_entry is not None and owner_entry.get("left_out") is True
+                        and owner_entry.get("way_back") is not False):
+                    has_way = any(zone.get("peer") == peer and zone.get("kind") in ("edge", "part")
+                                  and zone.get("off") is not True for zone in zones)
+                    side = owner_entry.get("side")
+                    if not has_way and side in crossing.EDGES:
+                        active_zones.append({"peer": peer, "kind": "edge",
+                                             "side": side, "target_side": crossing.OPPOSITE[side]})
             previous = self._armed
             self._armed = zone_models(active_zones, peers, {owner.peer_id} | self._reach, self._resistance, self._notch_span)
             if arrival_peer is None:
