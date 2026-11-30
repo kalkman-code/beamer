@@ -392,7 +392,7 @@ class CrossingPageTest(unittest.TestCase):
         self.assertFalse(self.page.mouse_only_switch.isChecked())
         self.assertFalse(self.page.sender._ignore_gate.mouse_only)
 
-    def test_clipboard_switch_saves_and_applies_in_both_directions(self):
+    def test_clipboard_switch_saves_and_applies_to_sending(self):
         self.page.sender.update_config(self.page._config)
         self.assertTrue(self.page.clipboard_switch.isChecked())
         self.assertFalse(self.page.clipboard_switch.isHidden())
@@ -400,6 +400,7 @@ class CrossingPageTest(unittest.TestCase):
         self.assertFalse(app_config.load_config(self.path).share_clipboard)
         self.assertFalse(self.page.sender._owner.allows_clipboard())
         self.assertFalse(self.page.server._share_clipboard)
+        self.assertTrue(self.page.server._receive_clipboard)
         self.assertFalse(self.page._config.mouse_only)
         self.page.clipboard_switch.click()
         self.assertTrue(self.page.sender._owner.allows_clipboard())

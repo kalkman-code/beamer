@@ -324,9 +324,14 @@ horizontal sign has flipped between releases.
 <details>
 <summary><strong>Clipboard</strong></summary>
 
-Turn off **Share clipboard** on the Overview page to stop text and images syncing to and from
-this machine while continuing to share its keyboard and mouse. The setting applies immediately
-and is saved on this machine. Clipboard sharing is on by default.
+**Share this computer's clipboard** on the Overview page controls sending text and images from
+this machine. Incoming clipboard copies are still accepted when this switch is off. Enable it
+only on the source computer for one-way sharing, on both computers for two-way sharing, or on
+neither to stop clipboard transfers between them. Keyboard and mouse sharing continue.
+The setting applies immediately, is saved locally, and is on by default.
+
+An existing disabled `share_clipboard` setting now disables sending only. This machine can
+receive clipboard copies from peers that have sharing enabled.
 
 The clipboard moves at the moment of a switch, ahead of the switch itself: switching to another
 machine carries the current machine's clipboard, and switching back carries the other machine's. Where it

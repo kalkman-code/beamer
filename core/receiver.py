@@ -535,6 +535,7 @@ class LinkResponder:
     _secure_handover = None
     _max_frame_bytes = protocol.MAX_FRAME_BYTES
     _share_clipboard = True
+    _receive_clipboard = True
     _clipboard_epoch = 0
 
     def __init__(
@@ -547,6 +548,7 @@ class LinkResponder:
         desktop=None,
         clipboard=None,
         share_clipboard=True,
+        receive_clipboard=True,
         unlock=None,
         hardware: Optional[Callable[[str], Optional[str]]] = None,
         away: Optional[Callable[[], bool]] = None,
@@ -573,6 +575,7 @@ class LinkResponder:
         self._desktop = desktop
         self._clipboard = clipboard
         self._share_clipboard = share_clipboard
+        self._receive_clipboard = receive_clipboard
         self._unlock = unlock
         self._hardware = hardware
         self._available = available
@@ -1028,19 +1031,15 @@ class LinkResponder:
         try:
             while not link.closed.is_set():
                 frame = protocol.recv_frame(link.sock, self._max_frame_bytes)
-                clipboard_epoch = self._clipboard_epoch
                 decode_at = time.monotonic()
                 plain = link.session.open_raw(frame)
-                if len(plain) > protocol.SMALL_MESSAGE_BYTES and not self._allows_clipboard(clipboard_epoch):
+                if len(plain) > protocol.SMALL_MESSAGE_BYTES and not self._receive_clipboard:
                     continue
                 if len(plain) > protocol.SMALL_MESSAGE_BYTES and self._owner is not link:
                     LOGGER.info("Dropped a %d byte frame from %s, which does not own this machine", len(plain), link.name)
                     continue
                 message = protocol.parse_message(plain)
                 link.timing.add("decode", time.monotonic() - decode_at)
-                if message.get("type") == protocol.MSG_CLIPBOARD:
-                    # A toggle can happen while this frame waits for dispatch.
-                    message.clipboard_epoch = clipboard_epoch
                 if not link.receive(message, len(plain)):
                     return
         except socket.timeout:
@@ -1835,9 +1834,9 @@ class LinkResponder:
 
     def _on_clipboard(self, link: _Link, message) -> None:
         with self._lock:
-            if not self._allows_clipboard(getattr(message, "clipboard_epoch", None)) or self._owner is not link:
+            if not self._receive_clipboard or self._owner is not link:
                 return
-            visit, epoch = self._visit, self._clipboard_epoch
+            visit = self._visit
         read = protocol.read_clipboard(message)
         if read is None:
             return
@@ -1845,7 +1844,7 @@ class LinkResponder:
         image = read["image"] if "clipboard_image" in link.own_caps else None
         if text is None and image is None:
             return
-        self._clipboard_later(lambda: self._set_clipboard(link, visit, text, image, epoch), (id(link), visit, epoch))
+        self._clipboard_later(lambda: self._set_clipboard(link, visit, text, image), (id(link), visit))
 
     def _clipboard_later(self, job, write=None) -> None:
         with self._clipboard_jobs_lock:
@@ -1874,10 +1873,10 @@ class LinkResponder:
             except Exception:
                 LOGGER.exception("A clipboard job failed")
 
-    def _set_clipboard(self, link: _Link, visit: int, text, image, epoch=None) -> None:
+    def _set_clipboard(self, link: _Link, visit: int, text, image) -> None:
         """A write begins only while its sender still owns this machine in the visit it was sent in;
         one already in flight when the ownership ends is not taken back, as it cannot be."""
-        if not self._allows_clipboard(epoch):
+        if not self._receive_clipboard:
             return
         initial_stamp = self._clipboard_stamp()
         clipboard = self._clipboard_module()
@@ -1890,7 +1889,7 @@ class LinkResponder:
                     return
             if attempt and (initial_stamp is None or self._clipboard_stamp() != initial_stamp):
                 return
-            if not self._allows_clipboard(epoch):
+            if not self._receive_clipboard:
                 return
             try:
                 written = clipboard.set_contents(text, image)

@@ -37,33 +37,33 @@ class ClipboardReliability(unittest.TestCase):
             after = self.responder._end_locked(self.link, let_go=True)
         self.responder._run(after)
 
-    def test_sharing_off_ignores_incoming_clipboard_and_does_not_return_local_copies(self):
+    def test_sending_off_accepts_incoming_clipboard_and_does_not_return_local_copies(self):
         self.responder.set_clipboard_sharing(False)
         self.link.own_caps.add("clipboard_image")
-        with mock.patch.object(self.clipboard, "change_stamp", wraps=self.clipboard.change_stamp) as stamp:
-            self.responder._on_clipboard(self.link, protocol.clipboard_msg("incoming", pngs.png()))
-            self.return_clipboard()
-        stamp.assert_not_called()
-        self.assertEqual(self.clipboard.set_calls, [])
+        self.responder._clipboard_running = True
+        self.responder._on_clipboard(self.link, protocol.clipboard_msg("incoming", pngs.png()))
+        self.responder._clipboard_worker()
+        self.return_clipboard()
+        self.assertEqual(self.clipboard.set_calls, [("incoming", pngs.png())])
         self.assertEqual(self.sent, [])
         self.assertIsNone(self.responder._owner)
 
-    def test_reenabling_sharing_does_not_revive_an_inbound_write_queued_before_disabling(self):
+    def test_sending_toggle_does_not_cancel_a_queued_inbound_write(self):
         self.responder._clipboard_running = True
         self.responder._on_clipboard(self.link, protocol.clipboard_msg("stale incoming"))
         self.responder.set_clipboard_sharing(False)
         self.responder.set_clipboard_sharing(True)
         self.responder._clipboard_worker()
-        self.assertEqual(self.clipboard.set_calls, [])
+        self.assertEqual(self.clipboard.set_calls, [("stale incoming", None)])
 
         self.responder._clipboard_running = True
         self.responder._on_clipboard(self.link, protocol.clipboard_msg("fresh incoming"))
         self.responder._clipboard_worker()
-        self.assertEqual(self.clipboard.set_calls, [("fresh incoming", None)])
+        self.assertEqual(self.clipboard.set_calls, [("stale incoming", None), ("fresh incoming", None)])
         self.return_clipboard()
         self.assertEqual(self.sent, [protocol.clipboard_msg("copied remotely")])
 
-    def test_reenabling_sharing_does_not_apply_clipboard_received_while_off(self):
+    def test_sending_toggle_accepts_clipboard_received_while_off(self):
         self.responder.set_clipboard_sharing(False)
         queued = self.read_ahead("clipboard while off")
         self.responder.set_clipboard_sharing(True)
@@ -73,9 +73,9 @@ class ClipboardReliability(unittest.TestCase):
             self.responder._dispatch(self.link, message)
         self.responder._clipboard_worker()
 
-        self.assertEqual(self.clipboard.set_calls, [])
+        self.assertEqual(self.clipboard.set_calls, [("clipboard while off", None)])
 
-    def test_reenabling_sharing_does_not_revive_a_clipboard_waiting_for_dispatch(self):
+    def test_sending_toggle_keeps_clipboard_waiting_for_dispatch(self):
         queued = self.read_ahead("clipboard before toggle")
         self.assertEqual(len(queued), 1)
         self.responder.set_clipboard_sharing(False)
@@ -87,7 +87,22 @@ class ClipboardReliability(unittest.TestCase):
             self.responder._dispatch(self.link, message)
             self.responder._clipboard_worker()
 
-        self.assertEqual(self.clipboard.set_calls, [("clipboard after toggle", None)])
+        self.assertEqual(self.clipboard.set_calls, [("clipboard before toggle", None), ("clipboard after toggle", None)])
+
+    def test_sending_off_cancels_a_queued_return_even_after_reenabling(self):
+        self.clipboard.copy("queued outgoing")
+        self.let_go()
+        self.responder.set_clipboard_sharing(False)
+        self.responder.set_clipboard_sharing(True)
+        self.responder._clipboard_worker()
+        self.assertEqual(self.sent, [])
+
+    def test_receive_disabled_does_not_apply_clipboard(self):
+        self.responder._receive_clipboard = False
+        self.responder._clipboard_running = True
+        self.responder._on_clipboard(self.link, protocol.clipboard_msg("blocked"))
+        self.responder._clipboard_worker()
+        self.assertEqual(self.clipboard.set_calls, [])
 
     def read_ahead(self, text):
         queued = []

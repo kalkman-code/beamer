@@ -585,11 +585,11 @@ class LinkLiveTests(unittest.TestCase):
         self.assertTrue(self.link.send_input(protocol.mousemove_msg(3, 4)))
         self.assertTrue(wait_for(lambda: self.link._last_ack_seq == 2))
         self.assertEqual(self.machine.injected(), [("key", "a", True), ("move", 3, 4)])
-        self.assertEqual(self.machine.clipboard.set_calls, [])
+        self.assertTrue(wait_for(lambda: self.machine.clipboard.set_calls == [("ignored", None)]))
 
         self.machine.responder.set_clipboard_sharing(True)
         self.assertTrue(self.link.post(protocol.clipboard_msg("accepted")))
-        self.assertTrue(wait_for(lambda: self.machine.clipboard.set_calls == [("accepted", None)]))
+        self.assertTrue(wait_for(lambda: self.machine.clipboard.set_calls == [("ignored", None), ("accepted", None)]))
         self.assertEqual(len(self.side.ups), 1)
 
     def test_discarding_clipboard_keeps_queued_input_and_control_messages(self):

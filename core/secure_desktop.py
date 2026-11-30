@@ -155,7 +155,7 @@ class _SecureReceiver(receiver.LinkResponder):
         self._desktop_available = available
         super().__init__(
             _GrantBook(policy), policy.identity, status_callback=status_callback,
-            injector=injector, desktop=desktop, share_clipboard=False,
+            injector=injector, desktop=desktop, share_clipboard=False, receive_clipboard=False,
             available=self._ready, max_frame_bytes=MAX_FRAME_BYTES,
         )
 

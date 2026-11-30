@@ -362,12 +362,11 @@ class Owner:
     # Clipboard
 
     def set_clipboard_sharing(self, enabled):
-        """Invalidate pending transfers and let-go replies when the local setting changes."""
+        """Invalidate pending sends when the local setting changes; receiving stays enabled."""
         if enabled == self.share_clipboard:
             return False
         self.share_clipboard = enabled
         self._clipboard_epoch += 1
-        self._let_go.clear()
         self.clipboard_changed()
         return True
 
@@ -394,7 +393,7 @@ class Owner:
         self._let_go.pop(peer)
         self._clipboard_at = {peer}
         actions = [SetClipboard(message, self._clipboard_epoch)]
-        if self.on is not None:
+        if self.on is not None and self.share_clipboard:
             self._clipboard_at.add(self.on)
             actions.append(Send(self.on, message, self._clipboard_epoch))
         return actions
@@ -404,7 +403,7 @@ class Owner:
         by `clipboard_arrived`'s own rule, however long it then took to arrive. A link asks this,
         without the app's lock, before it reads a frame too large for any other message."""
         let_go = self._let_go.get(peer)
-        return self.share_clipboard and let_go is not None and 0 <= began - let_go <= CLIPBOARD_AFTER
+        return let_go is not None and 0 <= began - let_go <= CLIPBOARD_AFTER
 
     def _clipboard_to(self, peer):
         if not self.share_clipboard or peer in self._clipboard_at:
@@ -440,8 +439,7 @@ class Owner:
         """The owner's releases of everything it pressed there, then the let-go `focus`."""
         pressed = self._pressed.pop(peer, {})
         self._swallow.update(pressed)
-        if self.share_clipboard:
-            self._let_go[peer] = self._clock()
+        self._let_go[peer] = self._clock()
         return [Send(peer, release) for release in pressed.values()] + [
             Send(peer, {"type": "focus", "data": {"route": self.route, "target": target}})]
 

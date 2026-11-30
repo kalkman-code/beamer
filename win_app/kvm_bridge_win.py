@@ -1353,12 +1353,12 @@ class WindowsApplication(QWidget):
                "Beamer cannot hide the pointer after another machine stops driving this PC."), "note", wrap=True)
         wayland_pointer_note.setVisible(platform_parts.WAYLAND)
         module.body.addWidget(wayland_pointer_note)
-        self.clipboard_switch = widgets.Switch(tr("Share clipboard"))
+        self.clipboard_switch = widgets.Switch(tr("Share this computer's clipboard"))
         self.clipboard_switch.setFont(theme.font(theme.TYPE["body"]))
         self.clipboard_switch.setChecked(self._config.share_clipboard if self._config else True)
         self.clipboard_switch.toggled.connect(self._set_share_clipboard)
         module.body.addWidget(self.clipboard_switch)
-        module.body.addWidget(widgets.label(tr("Sync text and images with this machine in both directions."),
+        module.body.addWidget(widgets.label(tr("Send this computer's clipboard text and images to other machines."),
                                             "note", wrap=True))
         self.wayland_crossing_note = widgets.label(
             tr("On Wayland Beamer cannot see a full-screen app, or a mouse button held before the pointer reaches an "

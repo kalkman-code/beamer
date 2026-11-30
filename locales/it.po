@@ -1719,8 +1719,8 @@ msgid "Hide the pointer on the machine not in use"
 msgstr "Nascondi il puntatore sul computer non in uso"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Share clipboard"
-msgstr "Condividi gli appunti"
+msgid "Share this computer's clipboard"
+msgstr "Condividi gli appunti di questo computer"
 
 # New in 1.5.5: awaiting Lorenzo's check
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
@@ -2336,8 +2336,8 @@ msgid "This Mac's pointer always hides while it drives another machine. On, it a
 msgstr "Il puntatore di questo Mac si nasconde sempre mentre controlla un altro computer. Se attivo, si nasconde anche dopo che un altro computer smette di controllarlo, finché il suo mouse o trackpad non si muove."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Sync text and images with this machine in both directions."
-msgstr "Sincronizza testo e immagini con questo computer in entrambe le direzioni."
+msgid "Send this computer's clipboard text and images to other machines."
+msgstr "Invia il testo e le immagini degli appunti di questo computer agli altri computer."
 
 #: mac_app/kvm_bridge_app.py
 msgid "Each chip is a side of this screen; click one to add or remove it. The side a machine touches crosses on its lit thirds; any other free side wraps round to it, arriving on its far side. A corner is a diagonal push, shown as a square on the map. The notch is this Mac only."

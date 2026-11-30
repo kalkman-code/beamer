@@ -951,6 +951,56 @@ class MouseTests(unittest.TestCase):
 
 
 class ClipboardReliabilityTests(unittest.TestCase):
+    def test_directional_clipboard_matrix_for_text_and_images(self):
+        from core import receiver
+        from core.tests.responder_harness import FakeClipboard, FakeInjector
+        from types import SimpleNamespace
+
+        for sending in (False, True):
+            for returning in (False, True):
+                for image in (None, pngs.png()):
+                    with self.subTest(sending=sending, returning=returning, image=image is not None):
+                        rig = Rig(share_clipboard=sending)
+                        rig.clipboard.copy("source")
+                        rig.clipboard.image = image
+                        remote = FakeClipboard("destination")
+                        returned = []
+                        link = SimpleNamespace(
+                            name="Source", closed=threading.Event(),
+                            own_caps={"clipboard", "clipboard_image"},
+                            caps={"clipboard", "clipboard_image"},
+                            held={}, post=lambda msg: returned.append(msg) or True,
+                        )
+                        responder = receiver.LinkResponder(
+                            None, lambda: {}, status_callback=lambda *_: None,
+                            clipboard=remote, injector=FakeInjector(), share_clipboard=returning,
+                        )
+                        responder._owner = link
+                        responder._visit = 1
+                        responder._clipboard_mark = remote.change_stamp()
+                        rig.sender.set_redirecting(True)
+                        rig.accept_take()
+                        responder._clipboard_running = True
+                        for message in rig.sent(B, protocol.MSG_CLIPBOARD):
+                            responder._on_clipboard(link, message)
+                        responder._clipboard_worker()
+                        self.assertEqual(remote.set_calls, [("source", image)] if sending else [])
+                        rig.sender.on_key("a", True, 0x41, "a")
+                        self.assertTrue(rig.sent(B, protocol.MSG_KEYDOWN))
+
+                        remote.copy("destination copy")
+                        remote.image = image
+                        responder._clipboard_running = True
+                        with responder._lock:
+                            after = responder._end_locked(link, let_go=True)
+                        responder._run(after)
+                        responder._clipboard_worker()
+                        rig.sender.set_redirecting(False)
+                        for message in returned:
+                            rig.inbound(B, message)
+                        self.assertEqual(rig.clipboard.set_calls,
+                                         [("destination copy", image)] if returning else [])
+
     def test_clipboard_can_be_disabled_live_without_interrupting_keyboard_or_mouse(self):
         rig = Rig(share_clipboard=False)
         rig.sender.set_redirecting(True)
@@ -964,15 +1014,15 @@ class ClipboardReliabilityTests(unittest.TestCase):
 
         rig.sender.set_redirecting(False)
         rig.inbound(B, protocol.clipboard_msg("remote copy", pngs.png()))
-        self.assertEqual(rig.clipboard.set_calls, [])
+        self.assertEqual(rig.clipboard.set_calls, [("remote copy", pngs.png())])
 
         rig.sender.update_config(make_config(share_clipboard=True))
         rig.sender.set_redirecting(True)
         rig.accept_take()
-        self.assertEqual(rig.sent(B, protocol.MSG_CLIPBOARD), [protocol.clipboard_msg("here")])
+        self.assertEqual(rig.sent(B, protocol.MSG_CLIPBOARD), [protocol.clipboard_msg("remote copy", pngs.png())])
         rig.sender.set_redirecting(False)
         rig.inbound(B, protocol.clipboard_msg("remote copy"))
-        self.assertEqual(rig.clipboard.set_calls, [("remote copy", None)])
+        self.assertEqual(rig.clipboard.set_calls, [("remote copy", pngs.png()), ("remote copy", None)])
 
     def test_turning_off_during_a_clipboard_read_drops_its_result_and_keeps_input(self):
         rig = Rig()

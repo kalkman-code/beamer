@@ -1059,8 +1059,6 @@ class LinkSender:
                     self._queue(actions)
                 self._report(actions)
         elif kind == protocol.MSG_CLIPBOARD:
-            if not self._owner.allows_clipboard():
-                return
             read = protocol.read_clipboard(message)
             if read is not None:
                 # Rebuilt from what was read: the owner sends it on to the machine input is on.
@@ -1225,7 +1223,7 @@ class LinkSender:
         time, in the order decided, on a thread of their own, so a read never overtakes a write
         decided before it."""
         if isinstance(action, owner_module.SetClipboard):
-            self._on_clipboard(lambda: self._set_clipboard(action.message, action.clipboard_epoch))
+            self._on_clipboard(lambda: self._set_clipboard(action.message))
             return
         peer = action.peer
         if isinstance(action, owner_module.Drop):
@@ -1494,9 +1492,7 @@ class LinkSender:
         with self._lock:
             return self._owner.allows_clipboard(epoch) and self.links.post(peer, message)
 
-    def _set_clipboard(self, message: dict, epoch=None) -> None:
-        if not self._owner.allows_clipboard(epoch):
-            return
+    def _set_clipboard(self, message: dict) -> None:
         read = protocol.read_clipboard(message)
         if read is None or (read["text"] is None and read["image"] is None):
             return
@@ -1507,8 +1503,6 @@ class LinkSender:
                 time.sleep(0.05)
                 if started_stamp is None or self._clipboard_stamp_now() != started_stamp:
                     break
-            if not self._owner.allows_clipboard(epoch):
-                return
             try:
                 written = clipboard.set_contents(read["text"], read["image"])
             except Exception:
