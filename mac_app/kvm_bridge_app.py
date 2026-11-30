@@ -3347,10 +3347,10 @@ class ControlWindow(AppKit.NSObject):
             "This Mac's pointer always hides while it drives another machine. On, it also hides after another "
             "machine stops driving it, until its own mouse or trackpad moves."
         )).view)
-        self.clipboard_box = widgets.Switch(tr("Share clipboard"), on_change=self._set_share_clipboard)
+        self.clipboard_box = widgets.Switch(tr("Share this computer's clipboard"), on_change=self._set_share_clipboard)
         self.clipboard_box.value = self.controller.cfg.share_clipboard
         module.add(self.clipboard_box.view)
-        module.add(widgets.note(tr("Sync text and images with this machine in both directions.")).view)
+        module.add(widgets.note(tr("Send this computer's clipboard text and images to other machines.")).view)
         return module
 
     @objc.python_method

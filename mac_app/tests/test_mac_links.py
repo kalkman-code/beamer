@@ -580,11 +580,11 @@ class ClipboardTests(Base):
 
         self.assertTrue(self.controller.set_redirecting(False))
         self.link.arrives(self.controller, protocol.clipboard_msg("remote copy"), began=self.clock.value)
-        self.assertEqual(self.clipboard.set_calls, [])
+        self.assertEqual(self.clipboard.set_calls, [("remote copy", None)])
 
         self.controller.apply_settings(replace(self.controller.cfg, share_clipboard=True))
         self.assertTrue(self.controller.set_redirecting(True))
-        self.assertIn(protocol.clipboard_msg("hello"), self.link.posted)
+        self.assertIn(protocol.clipboard_msg("remote copy"), self.link.posted)
 
     def test_unsendable_clipboards_are_read_once_until_the_next_local_copy(self):
         for text, image, caps in ((None, None, CAPS), ("", None, CAPS),

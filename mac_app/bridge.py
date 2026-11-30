@@ -2581,8 +2581,6 @@ class KVMController:
                     self._accepts[peer] = read["accepts"]
                     self._step(lambda owner: owner.accepts(peer, read["accepts"]))
             elif kind == protocol.MSG_CLIPBOARD:
-                if not self.owner.allows_clipboard():
-                    return
                 began = getattr(message, "began_at", self.clock())
                 read = protocol.read_clipboard(message)
                 if read is not None:
@@ -2684,7 +2682,7 @@ class KVMController:
                 elif isinstance(action, (owner_module.Send, owner_module.SendClipboard)):
                     self._deliver(action)
                 else:
-                    self._on_pasteboard(lambda action=action: self._set_clipboard(action.message, action.clipboard_epoch))
+                    self._on_pasteboard(lambda action=action: self._set_clipboard(action.message))
             except Exception:
                 # One message that cannot go must not stop the move it belongs to: its Moved is next.
                 self.logger.exception("carrying out %s failed", type(action).__name__)
@@ -3043,9 +3041,7 @@ class KVMController:
         with self._owner_lock:
             return self.owner.allows_clipboard(epoch) and link.post(message)
 
-    def _set_clipboard(self, message, epoch=None):
-        if not self.owner.allows_clipboard(epoch):
-            return
+    def _set_clipboard(self, message):
         read = protocol.read_clipboard(message)
         if read is None or (read["text"] is None and read["image"] is None):
             return
@@ -3055,8 +3051,6 @@ class KVMController:
                 time.sleep(0.05)
                 if started_stamp is None or self._clipboard_stamp_now() != started_stamp:
                     break
-            if not self.owner.allows_clipboard(epoch):
-                return
             try:
                 written = self.clipboard.set_contents(read["text"], read["image"])
             except Exception:
