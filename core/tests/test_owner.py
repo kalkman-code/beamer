@@ -790,3 +790,19 @@ class RouteTests(OwnerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DirectionalClipboardTests(unittest.TestCase):
+    def test_received_clipboard_is_applied_without_relay_when_sending_is_off(self):
+        model = owner.Owner("local", Clock(), share_clipboard=False)
+        model.on = "third"
+        model._let_go["source"] = 1000.0
+        message = {"type": "clipboard", "data": {"text": "remote"}}
+        actions = model.clipboard_arrived("source", 1000.0, message)
+        self.assertEqual(actions, [SetClipboard(message)])
+
+    def test_toggling_sending_preserves_expected_return(self):
+        model = owner.Owner("local", Clock())
+        model._let_go["source"] = 1000.0
+        model.set_clipboard_sharing(False)
+        self.assertTrue(model.expects_clipboard("source", 1000.0))
