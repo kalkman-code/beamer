@@ -390,6 +390,7 @@ class _Link:
         self.allow_drive = allow_drive
         self.route = 0              # the last route accepted on this link
         self.held = {}              # ("key" or "button", name): `us`, what the owner holds down here
+        self.keys_on = False         # this patch: the peer's keyboard writes here without owning it
         self.closed = threading.Event()
         self.cond = threading.Condition()
         self.outbox = collections.deque()
@@ -961,6 +962,10 @@ class LinkResponder:
             # closed under the lock, so no take still queued on it can be accepted after this.
             after = self._end_locked(earlier) if earlier is not None else []
             if earlier is not None:
+                if earlier.keys_on and self._owner is not earlier:
+                    # This patch: its keyboard lane ends with its link.
+                    earlier.keys_on = False
+                    self._release_locked(earlier)
                 earlier.close()
         writer = threading.Thread(target=self._writer, args=(link,), name="Beamer-v6-writer", daemon=True)
         reader = threading.Thread(target=self._read_ahead, args=(link,), name="Beamer-v6-reader", daemon=True)
@@ -1005,6 +1010,10 @@ class LinkResponder:
                 if current:
                     del self._links[link.peer_id]
                 after = self._end_locked(link)
+                if link.keys_on and self._owner is not link:
+                    # This patch: a link that dies cannot leave keys held here.
+                    link.keys_on = False
+                    self._release_locked(link)
             self._run(after)
             if reader.ident is not None:
                 reader.join(timeout=1.0)
@@ -1021,7 +1030,7 @@ class LinkResponder:
                 frame = protocol.recv_frame(link.sock, self._max_frame_bytes)
                 decode_at = time.monotonic()
                 plain = link.session.open_raw(frame)
-                if len(plain) > protocol.SMALL_MESSAGE_BYTES and self._owner is not link:
+                if len(plain) > protocol.SMALL_MESSAGE_BYTES and self._owner is not link and not link.keys_on:
                     LOGGER.info("Dropped a %d byte frame from %s, which does not own this machine", len(plain), link.name)
                     continue
                 message = protocol.parse_message(plain)
@@ -1120,6 +1129,8 @@ class LinkResponder:
                 labels = protocol.read_identify_screens(message)
                 if labels is not None and "identify_screens" in link.caps and "identify_screens" in link.own_caps:
                     self._callback("identify", link.peer_id, labels)
+            elif kind == protocol.MSG_KEYS:
+                self._on_keys(link, message)
             elif kind == protocol.MSG_PING:
                 self._on_ping(link, message)
             elif kind == protocol.MSG_PAIRED:
@@ -1141,6 +1152,28 @@ class LinkResponder:
         elif "probe" in read:
             link.post(protocol.ping_msg(echo=read["probe"]))
 
+    # The keys lane (this patch)
+
+    def _on_keys(self, link: _Link, message) -> None:
+        """`keys {on}`: the peer's keyboard is to write here, without owning this machine (no
+        `focus`, no pointer). Only keyboard input follows; the sender keeps its mouse. Held
+        keys are released when the lane turns off, and the owner path is untouched."""
+        if not self._check_available():
+            return
+        read = protocol.read_keys(message)
+        if read is None:
+            return
+        after = []
+        with self._lock:
+            changed = link.keys_on != read["on"]
+            link.keys_on = read["on"]
+            if changed:
+                LOGGER.info("The keyboard from %s is %s this machine", link.name,
+                            "on" if read["on"] else "off")
+            if changed and not read["on"] and self._owner is not link:
+                self._release_locked(link)
+        self._run(after)
+
     # Input (sections 3, 4 and 10)
 
     def _on_input(self, link: _Link, message) -> None:
@@ -1157,6 +1190,13 @@ class LinkResponder:
             with self._lock:
                 link.timing.add("input_lock", time.monotonic() - lock_at)
                 takes = self._owner is link and self._takes(link, read)
+                if not takes and self._owner is None and link.keys_on:
+                    # The keys lane (this patch): keyboard input from a link that does not own
+                    # this machine, while the pointer is this machine's own. The sender turns
+                    # the lane off before it takes this machine's pointer, and any other peer
+                    # that takes it stops the lane below.
+                    takes = (read["type"] in (protocol.MSG_KEYDOWN, protocol.MSG_KEYUP, protocol.MSG_TEXT)
+                             and self._takes(link, read))
                 if takes:
                     self._owner_input_at = time.monotonic()
                 if not takes:
@@ -1685,6 +1725,13 @@ class LinkResponder:
         self._arm_locked(peers, zones, link.peer_id if began else None, landed=focus.get("edge") is not None)
         after = []
         if began:
+            for other in getattr(self, "_links", {}).values():
+                # This patch: a peer that takes this machine's pointer stops writing here
+                # without owning it first, so no key stays held from a lane nobody watches.
+                if other is not link and other.keys_on:
+                    other.keys_on = False
+                    self._release_locked(other)
+        if began:
             self._visit += 1
             self._clipboard_mark = self._clipboard_stamp()
             self._sent_home_for_lock = False
@@ -1811,10 +1858,13 @@ class LinkResponder:
         if text is None and image is None:
             return
         with self._lock:
+            lane = False
             if self._owner is not link:
-                return
+                if not (self._owner is None and link.keys_on):
+                    return
+                lane = True
             visit = self._visit
-        self._clipboard_later(lambda: self._set_clipboard(link, visit, text, image), (id(link), visit))
+        self._clipboard_later(lambda: self._set_clipboard(link, visit, text, image, lane), (id(link), visit))
 
     def _clipboard_later(self, job, write=None) -> None:
         with self._clipboard_jobs_lock:
@@ -1843,9 +1893,10 @@ class LinkResponder:
             except Exception:
                 LOGGER.exception("A clipboard job failed")
 
-    def _set_clipboard(self, link: _Link, visit: int, text, image) -> None:
+    def _set_clipboard(self, link: _Link, visit: int, text, image, lane: bool = False) -> None:
         """A write begins only while its sender still owns this machine in the visit it was sent in;
-        one already in flight when the ownership ends is not taken back, as it cannot be."""
+        one already in flight when the ownership ends is not taken back, as it cannot be. A lane
+        write, this patch, begins while nobody owns this machine and the lane is still on."""
         initial_stamp = self._clipboard_stamp()
         clipboard = self._clipboard_module()
         deadline = time.monotonic() + CLIPBOARD_RETRY_WINDOW_SECONDS
@@ -1853,7 +1904,10 @@ class LinkResponder:
             if attempt and time.monotonic() >= deadline:
                 break
             with self._lock:
-                if self._owner is not link or self._visit != visit or link.closed.is_set():
+                if lane:
+                    if self._owner is not None or not link.keys_on or link.closed.is_set():
+                        return
+                elif self._owner is not link or self._visit != visit or link.closed.is_set():
                     return
             if attempt and (initial_stamp is None or self._clipboard_stamp() != initial_stamp):
                 return

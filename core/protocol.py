@@ -424,6 +424,7 @@ _DIRECTION = {ROLE_INITIATOR: 1, ROLE_RESPONDER: 2}
 MSG_ACCEPT = "accept"
 MSG_REFUSE = "refuse"
 MSG_ACCEPTS = "accepts"
+MSG_KEYS = "keys"
 MSG_PAIRED = "paired"
 MSG_TEXT = "text"
 INPUT_TYPES = frozenset({MSG_KEYDOWN, MSG_KEYUP, MSG_MOUSEMOVE, MSG_MOUSEDOWN, MSG_MOUSEUP, MSG_SCROLL, MSG_GESTURE, MSG_TEXT})
@@ -1094,6 +1095,19 @@ def read_accepts(message):
     if parsed is None or parsed[0] != MSG_ACCEPTS or type(parsed[1].get("accepts")) is not bool:
         return None
     return {"accepts": parsed[1]["accepts"]}
+
+
+def keys_msg(on: bool) -> dict:
+    """The keys lane (this patch): `on` says the sender's keyboard is writing on the receiver
+    without taking its pointer. A receiver that does not know the message ignores it."""
+    return {"type": MSG_KEYS, "data": {"on": bool(on)}}
+
+
+def read_keys(message):
+    parsed = read_message(message)
+    if parsed is None or parsed[0] != MSG_KEYS or type(parsed[1].get("on")) is not bool:
+        return None
+    return {"on": parsed[1]["on"]}
 
 
 def switch_v6(route: int, next_id: bytes, edge: str = None, offset: float = None,

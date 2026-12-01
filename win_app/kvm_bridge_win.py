@@ -969,6 +969,7 @@ class WindowsApplication(QWidget):
             on_pair_phone=self._pair_phone,
             on_pair_nearby=self._start_nearby,
             on_pin=self._set_peer_pin,
+            on_keys=self._set_peer_keyboard,
         )
         layout.addWidget(self.machines)
         layout.addWidget(self._name_module(current))
@@ -2028,7 +2029,7 @@ class WindowsApplication(QWidget):
             "platform": OWN_PLATFORM,
             "app": VERSION[:32] if VERSION.isascii() and VERSION.isprintable() else "dev",
             # A swipe has no shortcut every Linux desktop shares, so Linux does not offer gestures.
-            "caps": [cap for cap in ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings", "design_sync", "layout", "profiles", "displays", "identify_screens", "ping_rtt", "motion_path")
+            "caps": [cap for cap in ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings", "design_sync", "layout", "profiles", "displays", "identify_screens", "ping_rtt", "motion_path", "keys_lane")
                      if not (cap == "gestures" and OWN_PLATFORM == "linux")],
             "port": self._settings_port,
         }
@@ -4171,7 +4172,9 @@ class WindowsApplication(QWidget):
             where = peers_view.platform_name(entry)
             if entry.get("port") != 0:
                 where += f" · {peers_view.address_line(entry, hide)}"
-            items.append((entry, labels[token], state, where))
+            keys_lane = bool(self._config and self._config.share_keyboard == (entry.get("id") or ""))
+            keys_pin = bool(self._config and self._config.share_keyboard_pin)
+            items.append((dict(entry, keys_lane=keys_lane, keys_pin=keys_pin), labels[token], state, where))
         return items
 
     def _window_settings(self, *, force: bool = False) -> dict:
@@ -4361,6 +4364,27 @@ class WindowsApplication(QWidget):
     def _set_peer_pin(self, token: str, enabled: bool) -> None:
         if self._edit_peer(token, host_pinned=bool(enabled)):
             self._after_peers_edit()
+
+    def _set_peer_keyboard(self, peer_id: str, enabled: bool) -> None:
+        """This PC's keyboard writes on that machine while the pointer is on it (the keys lane,
+        this patch). One machine at a time: turning one on turns any other off."""
+        if self._config is None or not peer_id:
+            return
+        current = self._config.share_keyboard
+        self._config.share_keyboard = peer_id if enabled else ("" if current == peer_id else current)
+        self._persist()
+        self.sender.update_config(self._config)
+        self._refresh_peer_states()
+
+    def _set_peer_keyboard_pin(self, peer_id: str, enabled: bool) -> None:
+        """The keyboard lane stays on even while this PC is being driven, so its keyboard writes
+        on the chosen machine wherever the pointer is (this patch)."""
+        if self._config is None:
+            return
+        self._config.share_keyboard_pin = bool(enabled)
+        self._persist()
+        self.sender.update_config(self._config)
+        self._refresh_peer_states()
 
     def _set_peer_in_use(self, token: str, enabled: bool) -> None:
         """Takes input home before closing this machine's links when it leaves use."""

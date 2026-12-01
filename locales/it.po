@@ -5013,6 +5013,24 @@ msgid "Input moves only when the other machine enables This machine drives it an
 msgstr "L'input passa solo quando l'altro computer attiva Questo computer lo controlla e questo PC attiva questo interruttore."
 
 #: win_app/machines_win.py
+msgid "Keyboard writes on it"
+msgstr "La tastiera scrive anche qui"
+
+#: win_app/machines_win.py
+#, python-brace-format
+msgid "This PC's keyboard types on {name} whenever the pointer is on {name}; the mouse stays with whichever machine holds it."
+msgstr "La tastiera di questo PC scrive su {name} ogni volta che il puntatore è su {name}; il mouse resta al computer che lo tiene."
+
+#: win_app/machines_win.py
+msgid "Even when the pointer is here"
+msgstr "Anche quando il puntatore è qui"
+
+#: win_app/machines_win.py
+#, python-brace-format
+msgid "The keyboard keeps writing on {name} wherever the pointer is; untick to have it follow the pointer again."
+msgstr "La tastiera continua a scrivere su {name} ovunque si trovi il puntatore; deseleziona per farla seguire di nuovo il puntatore."
+
+#: win_app/machines_win.py
 msgid "QR code for the pairing code"
 msgstr "Codice QR del codice di abbinamento"
 

@@ -207,7 +207,7 @@ class PhoneUiTests(unittest.TestCase):
                            dict(KEEP_NOTE="kept", peerlist=peerlist))()
         for name in ("name", "word", "where", "detail", "confirm_text", "in_use", "send", "allow",
                      "remove_button", "directions", "direction_group", "shortcut_cycle", "repair_button",
-                     "confirm", "left_out", "left_out_note", "pin_address"):
+                     "confirm", "left_out", "left_out_note", "pin_address", "keyboard", "keyboard_pin"):
             setattr(row, name, Control())
         row.led = SimpleNamespace(set_tone=lambda tone: None)
         row.confirm.visible = False
