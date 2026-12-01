@@ -4930,6 +4930,24 @@ msgid "Input moves only when the other machine enables This machine drives it an
 msgstr ""
 
 #: win_app/machines_win.py
+msgid "Keyboard writes on it"
+msgstr ""
+
+#: win_app/machines_win.py
+#, python-brace-format
+msgid "This PC's keyboard types on {name} whenever the pointer is on {name}; the mouse stays with whichever machine holds it."
+msgstr ""
+
+#: win_app/machines_win.py
+msgid "Even when the pointer is here"
+msgstr ""
+
+#: win_app/machines_win.py
+#, python-brace-format
+msgid "The keyboard keeps writing on {name} wherever the pointer is; untick to have it follow the pointer again."
+msgstr ""
+
+#: win_app/machines_win.py
 msgid "QR code for the pairing code"
 msgstr ""
 

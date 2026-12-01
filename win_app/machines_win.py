@@ -335,13 +335,16 @@ class PeerRow(QWidget):
     def __init__(self, token: str, on_send: Callable, on_allow: Callable, on_in_use: Callable,
                  on_left_out: Callable, on_remove: Callable, on_rename: Optional[Callable] = None,
                  on_cycle: Optional[Callable] = None, on_repair: Optional[Callable] = None,
-                 on_pin: Optional[Callable] = None) -> None:
+                 on_pin: Optional[Callable] = None, on_keys: Optional[Callable] = None,
+                 on_keys_pin: Optional[Callable] = None) -> None:
         super().__init__()
         self.setProperty("vernier", "plain")
         self.token = token
         self._left_out = False
         self._phone = False
         self._on_remove = on_remove
+        self._on_keys = on_keys or (lambda *_: None)
+        self._on_keys_pin = on_keys_pin or (lambda *_: None)
         self._on_rename = on_rename or (lambda *_: None)
         self._on_repair = on_repair or (lambda *_: None)
         self._entry = {}
@@ -408,7 +411,16 @@ class PeerRow(QWidget):
         self.send.setToolTip(tr("Input moves only when this PC enables this switch and the other machine enables It drives this PC."))
         self.allow = widgets.Switch(tr("It drives this PC"))
         self.allow.setToolTip(tr("Input moves only when the other machine enables This machine drives it and this PC enables this switch."))
-        for switch in (self.send, self.allow):
+        self.keyboard = widgets.Switch(tr("Keyboard writes on it"))
+        self.keyboard.setToolTip(tr("This PC's keyboard types on {name} whenever the pointer is on {name}; the mouse stays with whichever machine holds it."))
+        self.keyboard.toggled.connect(
+            lambda on: self._on_keys(self._entry.get("id"), on))
+        self.keyboard_pin = QCheckBox(tr("Even when the pointer is here"))
+        self.keyboard_pin.setToolTip(tr("The keyboard keeps writing on {name} wherever the pointer is; untick to have it follow the pointer again."))
+        self.keyboard_pin.toggled.connect(
+            lambda on: self._on_keys_pin(self._entry.get("id"), on))
+        self.keyboard.toggled.connect(self.keyboard_pin.setVisible)
+        for switch in (self.send, self.allow, self.keyboard):
             switch.setFont(theme.font(theme.TYPE["body"]))
         self.send.toggled.connect(lambda on: on_send(self.token, on))
         self.allow.toggled.connect(lambda on: on_allow(self.token, on))
@@ -423,6 +435,8 @@ class PeerRow(QWidget):
         directions.setSpacing(2)
         directions.addWidget(self.send)
         directions.addWidget(self.allow)
+        directions.addWidget(self.keyboard)
+        directions.addWidget(self.keyboard_pin)
         self.direction_group = QWidget()
         self.direction_group.setLayout(directions)
         self.direction_group.setVisible(False)
@@ -430,7 +444,7 @@ class PeerRow(QWidget):
         self.directions.setCheckable(True)
         self.directions.toggled.connect(self.direction_group.setVisible)
         self.directions.toggled.connect(lambda on: self.directions.setText(tr("Hide directions" if on else "Directions")))
-        for switch in (self.send, self.allow):
+        for switch in (self.send, self.allow, self.keyboard):
             switch.setMaximumWidth(300)
         controls.addStretch(1)
         controls.addWidget(self.in_use)
@@ -538,8 +552,16 @@ class PeerRow(QWidget):
                            (self.confirm_text, tr("Remove {name}? {note}").format(name=label, note=tr(KEEP_NOTE)))):
             if item.text() != text:
                 item.setText(text)
+        keys_shown = not self._phone and entry.get("platform") != "macos"
+        self.keyboard.setVisible(keys_shown and not asking)
+        self.keyboard_pin.setVisible(keys_shown and not asking and bool(entry.get("keys_lane")))
+        self.keyboard_pin.blockSignals(True)
+        self.keyboard_pin.setChecked(bool(entry.get("keys_pin")))
+        self.keyboard_pin.blockSignals(False)
+        self.keyboard_pin.setToolTip(tr("The keyboard keeps writing on {name} wherever the pointer is; untick to have it follow the pointer again.").format(name=label))
         for switch, value in ((self.in_use, entry.get("in_use", True) is True),
-                              (self.send, bool(entry.get("send"))), (self.allow, bool(entry.get("allow_drive")))):
+                              (self.send, bool(entry.get("send"))), (self.allow, bool(entry.get("allow_drive"))),
+                              (self.keyboard, bool(entry.get("keys_lane")))):
             if switch.isChecked() != value:
                 switch.blockSignals(True)
                 switch.setChecked(value)
@@ -551,6 +573,7 @@ class PeerRow(QWidget):
             self.in_use.setToolTip(tr("Off on this PC: {name} cannot connect or drive it. Turn it back on here to reconnect.").format(name=label))
         self.send.setToolTip(tr("Input moves only when this PC enables this switch and {name} enables It drives this PC.").format(name=label))
         self.allow.setToolTip(tr("Input moves only when {name} enables This PC drives it and this PC enables this switch.").format(name=label))
+        self.keyboard.setToolTip(tr("This PC's keyboard types on {name} whenever the pointer is on {name}; the mouse stays with whichever machine holds it.").format(name=label))
 
 
 class MachinesModule(widgets.Module):
@@ -560,11 +583,14 @@ class MachinesModule(widgets.Module):
                  on_remove: Callable, on_pair: Callable, on_rename: Optional[Callable] = None,
                  on_cycle: Optional[Callable] = None, on_repair: Optional[Callable] = None,
                  on_pair_phone: Optional[Callable] = None,
-                 on_pair_nearby: Optional[Callable] = None, on_pin: Optional[Callable] = None) -> None:
+                 on_pair_nearby: Optional[Callable] = None, on_pin: Optional[Callable] = None,
+                 on_keys: Optional[Callable] = None, on_keys_pin: Optional[Callable] = None) -> None:
         super().__init__(tr("Machines"))
         self._callbacks = (on_send, on_allow, on_in_use, on_left_out, on_remove,
                            on_rename or (lambda *_: None), on_cycle,
-                           on_repair or (lambda *_: None), on_pin)
+                           on_repair or (lambda *_: None), on_pin,
+                           on_keys or (lambda *_: None),
+                           on_keys_pin or (lambda *_: None))
         self.rows: dict = {}
         self.rows_layout = QVBoxLayout()
         self.rows_layout.setContentsMargins(0, 0, 0, 0)

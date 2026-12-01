@@ -1551,6 +1551,40 @@ malformed `layout` as a whole. Peers without `displays` receive the same machine
 nested display map or its offsets.
 Beamer 1.5.0 to 1.5.2 ignore this unknown optional member and keep their existing Crossing page.
 
+## 11. The keys lane
+
+A machine whose pointer is home, neither driving another nor driven by one, may put its keyboard
+on one chosen peer with the **keys lane**: a second keyboard writing there while the peer keeps
+its own pointer, its own mouse and its ownership rules untouched. This is the second half of the
+one-machine input of section 4 — the mouse and the keyboard chosen separately, which section 5
+ties together — for the person who sits at the laptop and types while the desktop's mouse drives
+both screens (GitHub issue #14). A receiver that does not know the lane ignores its message, and
+an initiator offers it only to a peer whose `caps` list `keys_lane`.
+
+**`keys`**, initiator to responder, `{on: bool}`: the initiator's keyboard is, or is no longer,
+to write on the responder. It takes no `focus`, raises no route, and ends no ownership: the lane
+exists only while the responder's owner is nobody (section 4). The initiator keeps the lane in
+step with where input is, on its own clock: it turns the lane off before it takes the peer's
+pointer or is taken itself, unless the person pinned it on, and it says `on` again while the lane
+is up, so a message lost to a link that stayed up cannot leave the receiver without a keyboard.
+
+**What the lane carries.** `keydown`, `keyup` and `text` (section 10) from the initiator, each
+injected as an owner's is (section 9 acknowledges them the same way), while the responder's
+pointer is its own. `mousemove`, `mousedown`, `mouseup`, `scroll` and `gesture` from a lane are
+dropped and still acknowledged: the mouse stays wherever the hands put it. A `clipboard` from a
+lane is set on the receiver while nobody owns it, as the take of section 5 sets one, and a frame
+larger than section 10's small message is read from a lane too.
+
+**Held keys.** The responder books them as an owner's (section 4) and releases them when the lane
+goes off, when its link ends, and when any peer takes it: nothing stays down from a keyboard
+nobody is watching. The initiator releases what it pressed before it says `off`, and swallows the
+physical releases of everything it sent, as it does for an ordinary let-go.
+
+**On the wire, the lane is one file's width of change:** no new fields on existing messages, no
+new rules for `focus`, `switch`, `accept` or `refuse`, and no version bump. A 1.5.21 peer that
+meets a lane initiator sees only input and `clipboard` messages it already drops from a
+non-owner, and an initiator that meets a 1.5.21 responder keeps its keyboard at home.
+
 ## Versions
 
 - **Wire version 6** is in Beamer 1.5.0 and later. It refuses versions 5 and below, and they refuse

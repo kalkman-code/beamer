@@ -55,6 +55,9 @@ WAKE_POLL_SECONDS = 0.5
 # How long a machine that is being driven waits for its driver to let go before it gives up on
 # the move it was asked for: the responder's own forced end is one second.
 LET_GO_WAIT_SECONDS = 1.5
+# How often the keys lane says it is on again, so a message lost to a link that stayed up cannot
+# leave the receiver without a keyboard it thinks it refused.
+KEYS_LANE_REASSERT_SECONDS = 5.0
 WAKING_STATUS = N_("Waking {name}…")
 NOT_WOKEN_STATUS = N_("{name} did not wake")
 NOT_CONNECTED_STATUS = N_("Not connected")
@@ -216,6 +219,13 @@ class LinkSender:
         self._clip_jobs = collections.deque()
         self._clip_busy = False
         self._statuses: dict = {}
+        # The keys lane (this patch): this PC's keyboard writing on one peer while its pointer
+        # stays here. `share_keyboard` in settings.json names the peer; the lane is on only
+        # while this PC neither drives nor is driven, and the peer said it takes the lane.
+        self._keys_target = None
+        self._keys_peer = None
+        self._keys_pin = False
+        self._keys_on_at = 0.0
         self._waking = set()
         self._wake_lock = threading.Lock()
         self._outbound: "queue.Queue[tuple]" = queue.Queue(maxsize=SEND_QUEUE_SIZE)
@@ -414,6 +424,11 @@ class LinkSender:
 
     def stop(self) -> None:
         self._buttons_held.clear()
+        peer = self._keys_peer
+        if peer is not None:
+            self._keys_peer = None
+            self._keys_lane_release(peer)
+            self.links.post(peer, protocol.keys_msg(False))
         self.set_redirecting(False)
         # The let-go and the releases ahead of it are sent before anything stops.
         deadline = self._clock() + 1.0
@@ -437,7 +452,11 @@ class LinkSender:
                 self._owner = owner_module.Owner(own, self._clock, self._resistance())
             elif self._owner is not None:
                 self._owner.resistance_px = self._resistance()
+        keys_target = protocol.read_id(getattr(config, "share_keyboard", "") or "") if config is not None else None
+        self._keys_target = keys_target or None
+        self._keys_pin = bool(getattr(config, "share_keyboard_pin", False)) if config is not None else False
         self.refresh()
+        self._keys_lane_refresh()
 
     def refresh(self) -> None:
         """Reads the peers and zones as the app holds them now, brings the links in step and
@@ -519,13 +538,96 @@ class LinkSender:
                 self._ignore_gate.keeps(ignored.key(vk), False)
             return True
         owner = self._owner
-        if owner is None or not owner.away:
+        if owner is None:
             return False
+        if not owner.away:
+            if self._keys_lane_active() is None:
+                return False
+            return True
         if not self._live():
             self._lost()
             return False
         if self._ignore_gate.keeps_tap(ignored.key(vk) if vk is not None else "key:dead"):
             return False
+        return True
+
+    # -- the keys lane (this patch) ------------------------------------------
+
+    def _keys_lane_refresh(self) -> None:
+        """Keeps the keyboard lane in step with where input is: on only while this PC's own input
+        is home -- neither driving a peer nor driven by one -- and the peer takes the lane. When
+        this PC's pointer is on the peer the owner flow carries the keyboard, so the lane is off
+        then; the tick's 100 ms converges every change, whatever caused it."""
+        target = self._keys_target
+        want = None
+        if target is not None:
+            owner = self._owner
+            entry = self._peers.get(target) or {}
+            if (owner is not None and not owner.away
+                    and (self._keys_pin or not self.driven())
+                    and entry.get("platform") != "macos"
+                    and "keys_lane" in self.links.caps(target)
+                    and self.links.live(target)):
+                want = target
+        if want == self._keys_peer:
+            if want is not None and self._clock() - self._keys_on_at >= KEYS_LANE_REASSERT_SECONDS:
+                self._keys_on_at = self._clock()
+                self.links.post(want, protocol.keys_msg(True))
+            return
+        peer = self._keys_peer
+        self._keys_peer = want
+        if want is None:
+            if peer is None:
+                return
+            # The releases go first, while the peer still takes the lane's keys; then it stops.
+            self._keys_lane_release(peer)
+            self.links.post(peer, protocol.keys_msg(False))
+        else:
+            self._keys_on_at = self._clock()
+            if not self.links.post(want, protocol.keys_msg(True)):
+                self._keys_peer = None
+            else:
+                self._keys_lane_clipboard(want)
+
+    def _keys_lane_clipboard(self, peer: bytes) -> None:
+        """The local clipboard goes to `peer` with the keyboard, as it goes with the pointer: read
+        on the clipboard's own thread, behind any work decided before it, dropped when the link
+        is gone by then."""
+        with self._clip_lock:
+            waiting = self._clip_wait.setdefault(peer, collections.deque())
+            try:
+                self._on_clipboard_locked(lambda: self._clipboard_then_rest(peer, waiting, None, None))
+            except RuntimeError:
+                # No thread at shutdown: nothing can wait behind a read that never starts.
+                if not waiting:
+                    self._clip_wait.pop(peer, None)
+
+    def _keys_lane_active(self) -> Optional[bytes]:
+        """The peer whose keyboard lane is on, for the hook thread: None when the lane is off
+        or its link has gone, so the key falls back to this PC."""
+        peer = self._keys_peer
+        if peer is None or not self.links.live(peer):
+            return None
+        return peer
+
+    def _keys_lane_release(self, peer: bytes) -> None:
+        """Sends the releases of what the lane pressed on `peer`; the receiver releases what it
+        holds when the lane switches off too, so a lost message leaves nothing stuck."""
+        with self._lock:
+            for lane_peer, physical in [held for held in self._sent_names if held[0] == peer]:
+                self._send(peer, {"type": protocol.MSG_KEYUP, "data": {"key": physical}})
+
+    def _keys_lane_input(self, peer: bytes, message: dict) -> bool:
+        """One keyboard event out on the lane: True, so the hook swallows it here."""
+        with self._lock:
+            self._send(peer, message)
+        return True
+
+    def _keys_lane_tap(self, peer: bytes, name: str) -> bool:
+        """A whole tap that goes nowhere but the peer, as the owner's _input_tap does."""
+        with self._lock:
+            for message in keytable.tap_messages(name, True):
+                self._send(peer, message)
         return True
 
     def on_key(self, name: str, down: bool, vk: Optional[int] = None, us: Optional[str] = None) -> bool:
@@ -544,7 +646,16 @@ class LinkSender:
                     return True
                 return False
             if not owner.away:
-                return False
+                keys_peer = self._keys_lane_active()
+                if keys_peer is None:
+                    return False
+                entry = ignored.key(vk) if vk is not None else f"key:{name}"
+                if self._ignore_gate.keeps_tap(entry):
+                    return False
+                if not self._keys_lane_tap(keys_peer, name):
+                    return False
+                self._input_method_tap_releases.add(held)
+                return True
             if not self._live():
                 self._lost()
                 return False
@@ -570,14 +681,20 @@ class LinkSender:
                 self._intent_keys_up.discard(vk)
                 self._ignore_gate.keeps(ignored.key(vk), False)
             return True
+        keys_peer = None
         if owner.away:
             if not self._live():
                 self._lost()
                 return False
             if self._ignore_gate.keeps(ignored.key(vk) if vk is not None else f"key:{name}", down):
                 return False
-        elif not down:
-            self._ignore_gate.keeps(ignored.key(vk) if vk is not None else f"key:{name}", False)
+        else:
+            keys_peer = self._keys_lane_active()
+            if keys_peer is not None and self._ignore_gate.keeps(
+                    ignored.key(vk) if vk is not None else f"key:{name}", down):
+                keys_peer = None
+            if keys_peer is None and not down:
+                self._ignore_gate.keeps(ignored.key(vk) if vk is not None else f"key:{name}", False)
         target = self._peers.get(owner.on) or {}
         to_mac = not sys.platform.startswith("linux") and target.get("platform") == "macos"
         to_linux = not sys.platform.startswith("linux") and target.get("platform") == "linux"
@@ -640,7 +757,10 @@ class LinkSender:
             self._pending_windows_key = None
             if pending_data is not None:
                 self._input({"type": protocol.MSG_KEYDOWN, "data": dict(pending_data)})
-        return self._input({"type": protocol.MSG_KEYDOWN if down else protocol.MSG_KEYUP, "data": dict(data)})
+        message = {"type": protocol.MSG_KEYDOWN if down else protocol.MSG_KEYUP, "data": dict(data)}
+        if keys_peer is not None:
+            return self._keys_lane_input(keys_peer, message)
+        return self._input(message)
 
     def on_text(self, text: str, vk: Optional[int] = None, down: bool = True) -> bool:
         """Sends a composed key sequence as text when this PC's input is away."""
@@ -651,6 +771,7 @@ class LinkSender:
         owner = self._owner
         if owner is None:
             return False
+        keys_peer = None
         if owner.away:
             if not self._live():
                 self._lost()
@@ -658,6 +779,15 @@ class LinkSender:
             elif (self._ignore_gate.keeps(ignored.key(vk), True) if vk is not None
                   else self._ignore_gate.keeps_tap("key:text")):
                 return False
+        else:
+            keys_peer = self._keys_lane_active()
+            if keys_peer is not None and (self._ignore_gate.keeps(ignored.key(vk), True) if vk is not None
+                                          else self._ignore_gate.keeps_tap("key:text")):
+                keys_peer = None
+        if keys_peer is not None:
+            message = protocol.text_msg(text)
+            message["_bracket_modifiers"] = True
+            return self._keys_lane_input(keys_peer, message)
         actions = []
         with self._lock:
             owner = self._owner
@@ -1009,6 +1139,7 @@ class LinkSender:
             self._queue(actions)
         self._report(actions)
         self.refresh()
+        self._keys_lane_refresh()
         self._report_status()
         if up and self.hw_learned is not None:
             threading.Thread(target=self._learn_hardware, args=(peer,), name="Beamer-links-hw", daemon=True).start()
@@ -1664,6 +1795,7 @@ class LinkSender:
         """What happens as time passes: the owner's waits and left-out peers, the zones following who
         can be reached, and following a peer's beacon to a new address."""
         owner = self._owner
+        self._keys_lane_refresh()
         if owner is None:
             return
         with self._lock:
