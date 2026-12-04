@@ -299,6 +299,45 @@ class PlanKeyInputsBareCharacterTests(unittest.TestCase):
         self.assertEqual(down_plan, [(0, ord("$"), KEYEVENTF_UNICODE)])
         self.assertEqual(char_vk_down, {})
 
+    def test_a_locked_pc_does_not_capitalise_a_lowercase_character(self):
+        """The character arrives with its case settled on the sender. A plain VK here would
+        apply this PC's Caps Lock on top, so a Mac sending "k" would type "K" on a locked PC --
+        and its own Caps Lock press only toggles this PC's lock, never the case."""
+        mods_down = set()
+        char_vk_down = {}
+        down_plan = plan_key_inputs("k", True, mods_down, char_vk_down, fake_vk_lookup, fake_scan_lookup,
+                                    caps_lock=True)
+        self.assertEqual(down_plan, [(0, ord("k"), KEYEVENTF_UNICODE)])
+        self.assertEqual(char_vk_down, {})
+        up_plan = plan_key_inputs("k", False, set(), char_vk_down, fake_vk_lookup, fake_scan_lookup,
+                                  caps_lock=True)
+        self.assertEqual(up_plan, [(0, ord("k"), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+
+    def test_an_unlocked_pc_keeps_the_vk_path_for_a_lowercase_character(self):
+        mods_down = set()
+        char_vk_down = {}
+        down_plan = plan_key_inputs("k", True, mods_down, char_vk_down, fake_vk_lookup, fake_scan_lookup,
+                                    caps_lock=False)
+        self.assertEqual(down_plan, [(0x4B, 0x25, 0)])
+
+    def test_shift_with_caps_lock_keeps_the_sent_capital(self):
+        """Shift and Caps Lock together type lowercase on Windows, so a capital that arrived
+        while both are down must not go out as the real shifted key."""
+        char_vk_down = {}
+        mods_down = {"shift"}
+        down_plan = plan_key_inputs("K", True, mods_down, char_vk_down, fake_vk_lookup, fake_scan_lookup,
+                                    caps_lock=True)
+        self.assertEqual(down_plan, [(0, ord("K"), KEYEVENTF_UNICODE)])
+        self.assertEqual(char_vk_down, {})
+
+    def test_a_chord_keeps_the_real_key_on_a_locked_pc(self):
+        for caps in (False, True):
+            with self.subTest(caps=caps):
+                char_vk_down = {}
+                down_plan = plan_key_inputs("k", True, {"ctrl"}, char_vk_down, fake_vk_lookup, fake_scan_lookup,
+                                            caps_lock=caps)
+                self.assertEqual(down_plan, [(0x4B, 0x25, 0)])
+
 
 class PlanKeyInputsNamedKeyTests(unittest.TestCase):
     def test_named_keys_use_scan_lookup(self):

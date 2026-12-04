@@ -156,6 +156,12 @@ class QuartzEventTranslator:
         self.modifier_down = set()
         self.printable_down = {}
         self.dead_keys = MacDeadKeys()
+        # Caps Lock presses made while this Mac drives another machine, which macOS
+        # never sees: the press is swallowed and the other machine's lock changes,
+        # so this Mac's own lock would stay as it was and keep composing every
+        # letter in that case. Each press counts here instead, and _wire_flags
+        # applies it, so a Caps Lock press changes what is typed.
+        self.caps_flip = False
         # Sub-pixel remainder carried across mousemove events: slow, precise
         # trackpad motion reports fractional per-event deltas that truncate
         # to zero if read as integers and dropped outright. Accumulating as
@@ -326,6 +332,20 @@ class QuartzEventTranslator:
         self._move_accum_x = 0.0
         self._move_accum_y = 0.0
 
+    def _wire_flags(self, event):
+        """The modifier flags as the machine being driven should read them.
+
+        While this Mac drives another machine, its Caps Lock press is swallowed
+        and only the other machine's lock moves, so macOS composes every letter
+        in the case this Mac's own lock still says. `caps_flip` counts the
+        presses macOS never saw, and flipping AlphaShift here composes the
+        character in the case the press asked for. At home the flip is cleared
+        and the flags are the event's own."""
+        flags = self.quartz.CGEventGetFlags(event)
+        if self.caps_flip:
+            flags ^= self.quartz.kCGEventFlagMaskAlphaShift
+        return flags
+
     def _modifier_transition(self, keycode, event):
         """Derive is_down from the event's own flags rather than toggling a
         remembered state. A missed key-up (tap timeout/restart) can no longer
@@ -363,7 +383,7 @@ class QuartzEventTranslator:
             self.dead_keys.swallowed.pop(keycode)
             self.dead_keys.pending = None
             return None
-        flags = self.quartz.CGEventGetFlags(event)
+        flags = self._wire_flags(event)
         translated = keyboard_layout.translation_for(keycode, flags)
         text = self.dead_keys.feed(keycode, down, translated, keyboard_layout.generation(), shortcut)
         if text is None:
@@ -403,6 +423,15 @@ class QuartzEventTranslator:
         length, characters = self.quartz.CGEventKeyboardGetUnicodeString(
             event, 16, None, None
         )
+        if (self.caps_flip and length and isinstance(characters, str) and len(characters) == 1
+                and characters.isprintable()):
+            # Composed in the case this Mac's own lock says, but the press that would have
+            # changed it went to the other machine: the layout's answer for the flipped
+            # lock is exact, and swapping the case covers a layout the table has not read.
+            translated = keyboard_layout.translation_for(keycode, self._wire_flags(event))
+            if isinstance(translated, str) and translated:
+                return translated
+            return characters.swapcase()
         if length and isinstance(characters, str) and len(characters) == 1 and characters.isprintable():
             return characters
         return keyboard_layout.char_for(keycode)
@@ -1575,6 +1604,8 @@ class KVMController:
     def _local_cleanup(self):
         self.redirecting = False
         self.translator.dead_keys.reset()
+        # Back home the Mac's own lock is the one that decides the case again.
+        self.translator.caps_flip = False
         self._set_cursor_follows_mouse(True)
         self.cursor_pin_point = None
         self.translator.reset_mouse_accumulators()
@@ -1870,6 +1901,11 @@ class KVMController:
                         self.ignore_gate.keeps(entry, False)
                     if kept:
                         return event
+                    if keycode == CAPS_LOCK_KEY_CODE:
+                        # macOS never sees this press, so its own lock stays put: count the
+                        # press here and the characters after it are composed in the case the
+                        # press asked for, the same case the other machine's lock now shows.
+                        self.translator.caps_flip = not self.translator.caps_flip
                 elif not result.is_down and self.ignore_gate.keeps(ignored.key(keycode), False):
                     return event
                 messages = result.messages

@@ -417,5 +417,92 @@ class EventTapSafetyTests(unittest.TestCase):
         self.assertEqual(plan, (0x00, None))
 
 
+class CapsLockWhileDrivingTests(unittest.TestCase):
+    """While this Mac drives another machine its Caps Lock press is swallowed, so macOS never
+    moves this Mac's own lock and every letter keeps being composed in that one case while only
+    the other machine's lock changes. That reads as a Caps Lock that cannot be turned off: the
+    press lands, the typed case never moves. Each press is counted here instead."""
+
+    def setUp(self):
+        self.controller = KVMController(
+            make_config(PAIRED_TOKEN),
+            logger=quiet_logger(),
+            quartz=FakeQuartz,
+            clock=FakeClock(),
+            link_factory=FakeLink,
+            system_event_converter=lambda event: event,
+        )
+
+    def letter(self, character, keycode=0x00, flags=0):
+        return {
+            FakeQuartz.kCGKeyboardEventKeycode: keycode,
+            "unicode": character,
+            "flags": flags,
+        }
+
+    def type_letter(self, event_type, character, keycode=0x00, flags=0):
+        event = self.letter(character, keycode, flags)
+        result = self.controller.translator.key_result(event_type, event, 0x3D, {})
+        return [(message["type"], message["data"]) for message in result.messages]
+
+    def typed(self, character, keycode=0x00):
+        return [(protocol.MSG_KEYDOWN,
+                 {"key": character, "us": bridge.PRINTABLE_KEY_FALLBACKS[keycode]})]
+
+    def press_caps(self):
+        event = {FakeQuartz.kCGKeyboardEventKeycode: CAPS_LOCK_KEY_CODE, "flags": 0}
+        return self.controller._event_tap_callback(None, FakeQuartz.kCGEventFlagsChanged, event, None)
+
+    def test_a_press_while_away_flips_the_case_that_is_typed(self):
+        redirect_to(self.controller)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+        self.press_caps()
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("A"))
+        self.press_caps()
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+
+    def test_a_press_that_starts_from_an_uppercase_mac_gives_lowercase(self):
+        """The stuck case: the Mac crossed while its own lock was on, so everything went out
+        uppercase and no press could change it."""
+        redirect_to(self.controller)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "A"), self.typed("A"))
+        self.press_caps()
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "E", keycode=0x0E), self.typed("e", 0x0E))
+
+    def test_a_shifted_letter_follows_the_flip(self):
+        redirect_to(self.controller)
+        self.press_caps()
+        flags = FakeQuartz.kCGEventFlagMaskShift
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "A", flags=flags), self.typed("a"))
+
+    def test_a_press_at_home_does_not_flip(self):
+        self.press_caps()
+        self.assertFalse(self.controller.translator.caps_flip)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+
+    def test_input_coming_home_clears_the_flip(self):
+        redirect_to(self.controller)
+        self.press_caps()
+        self.assertTrue(self.controller.translator.caps_flip)
+        self.controller._local_cleanup()
+        self.assertFalse(self.controller.translator.caps_flip)
+
+    def test_the_press_still_reaches_the_other_machine(self):
+        redirect_to(self.controller)
+        while not self.controller.outbound.empty():
+            self.controller.outbound.get_nowait()
+        self.press_caps()
+        sent = []
+        while not self.controller.outbound.empty():
+            sent.append(self.controller.outbound.get_nowait())
+        self.assertEqual(
+            [(message["type"], message["data"]) for message in sent],
+            [
+                (protocol.MSG_KEYDOWN, {"key": "caps_lock"}),
+                (protocol.MSG_KEYUP, {"key": "caps_lock"}),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

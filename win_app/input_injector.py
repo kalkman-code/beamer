@@ -319,6 +319,13 @@ def _keybd_input(vk: int, scan: int, flags: int) -> INPUT:
     return INPUT(type=INPUT_KEYBOARD, union=_INPUTUNION(ki=key_input))
 
 
+def caps_lock_on() -> bool:
+    """Caps Lock as Windows has it right now: the flip a plain letter key here would apply."""
+    if not _IS_WINDOWS:
+        return False
+    return bool(user32.GetKeyState(0x14) & 1)
+
+
 def _script(character: str) -> str:
     return unicodedata.name(character, "").split(" ")[0]
 
@@ -352,6 +359,7 @@ def plan_key_inputs(
     scan_lookup: ScanLookup,
     us: Optional[str] = None,
     place_lookup: Optional[PlaceLookup] = None,
+    caps_lock: bool = False,
 ) -> List[Tuple[int, int, int]]:
     """Pure planning logic: decide which (wVk, wScan, flags) tuples to send.
 
@@ -417,6 +425,14 @@ def plan_key_inputs(
         vk = result & 0xFF
         shift_state = (result >> 8) & 0xFF
         shift_only = shift_state == 0x01
+        # A character arrives with its case already settled on the sender, so this PC's Caps Lock
+        # must not have the last word over it: a plain key here would type capitals on a locked PC
+        # whatever was sent, and the sender's own Caps Lock press only toggles this PC's lock, so
+        # a locked PC would look like a Caps Lock that cannot be turned off. Chords are exempt:
+        # they have no case and must reach the app as the real key.
+        if (ch.isalpha() and not mods_down & CHORD_KEYS
+                and (bool(mods_down & SHIFT_KEYS) ^ bool(caps_lock)) != ch.isupper()):
+            return [(0, ord(ch), KEYEVENTF_UNICODE | keyup_flag)]
         # Chords need the real key; Caps Lock's character case must not imply a held Shift.
         if mods_down & CHORD_KEYS or shift_state == 0 or (shift_only and mods_down & SHIFT_KEYS):
             scan = scan_lookup(vk)
@@ -483,7 +499,8 @@ def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
         if not down:
             _named_down.pop(lowered, None)
     else:
-        plan = plan_key_inputs(name, down, _mods_down, _char_vk_down, _vk_key_scan, _map_virtual_key, us, _key_at)
+        plan = plan_key_inputs(name, down, _mods_down, _char_vk_down, _vk_key_scan, _map_virtual_key, us, _key_at,
+                               caps_lock=caps_lock_on())
         if down and plan and lowered in VK_MAP and lowered not in MODIFIER_KEYS:
             _named_down[lowered] = plan[0]
     if not plan:
