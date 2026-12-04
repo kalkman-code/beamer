@@ -275,6 +275,55 @@ class ModifierRecoveryTests(unittest.TestCase):
         self.user32.DestroyWindow.assert_called_once_with(10)
         self.assertEqual(self.hooks._callbacks, [])
 
+    def test_rearm_reinstalls_hooks_and_unhooks_previous_handles(self):
+        def dispatch(_message, _window, _first, _last):
+            self.hooks.rearm()
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 30, 31)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: self.hooks._window_proc(*args) or 1
+        self.run_hooks()
+
+        self.assertEqual(
+            [call.args[0] for call in self.user32.SetWindowsHookExW.call_args_list],
+            [
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_MOUSE_LL,
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_MOUSE_LL,
+            ],
+        )
+        self.assertEqual(
+            [call.args for call in self.user32.UnhookWindowsHookEx.call_args_list],
+            [(20,), (21,), (30,), (31,)],
+        )
+        self.assertEqual(self.hooks._handles, [])
+        self.assertEqual(self.hooks._hook_procs, [])
+
+    def test_rearm_keeps_existing_hook_when_reinstall_fails(self):
+        def dispatch(_message, _window, _first, _last):
+            self.hooks.rearm()
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 0, 31)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: self.hooks._window_proc(*args) or 1
+
+        with self.assertLogs(capture_win.LOGGER, level="WARNING"):
+            self.run_hooks()
+
+        self.assertEqual(
+            [call.args for call in self.user32.UnhookWindowsHookEx.call_args_list],
+            [(21,), (20,), (31,)],
+        )
+
+    def test_rearm_before_start_is_noop(self):
+        self.hooks.rearm()
+        self.user32.PostMessageW.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
