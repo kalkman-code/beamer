@@ -60,6 +60,7 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if _IS_WINDOWS else No
 
 WM_INPUT = 0x00FF
 WM_MODIFIER_RESYNC = 0x8001
+WM_REARM_HOOKS = 0x8002
 EVENT_SYSTEM_DESKTOPSWITCH = 0x0020
 WINEVENT_OUTOFCONTEXT = 0
 RID_INPUT = 0x10000003
@@ -545,6 +546,7 @@ class Hooks:
         self._composed_local: Dict[int, Union[DeadKey, TextInput]] = {}
         self._failure: Optional[BaseException] = None
         self._handles: List[int] = []
+        self._hook_procs: List[Tuple[int, object]] = []
         self._desktop_hook = None
         # Kept alive for as long as the hooks are installed: a callback that
         # is garbage collected while Windows still holds its address crashes
@@ -592,6 +594,35 @@ class Hooks:
         self._thread = None
         self._thread_id = None
 
+    def rearm(self) -> None:
+        """Move the low-level input hooks back to the top of the Windows hook chain.
+
+        Windows dispatches WH_KEYBOARD_LL and WH_MOUSE_LL in LIFO order, so any
+        hook tool started after Beamer intercepts input before Beamer can swallow
+        it. Reinstalling on the hook thread puts Beamer back first.
+        """
+        if user32 is None:
+            return
+        window = self._window
+        if window and not user32.PostMessageW(window, WM_REARM_HOOKS, 0, 0):
+            LOGGER.warning("Could not queue input hook rearm")
+
+    def _rearm_hooks(self) -> None:
+        if not self._hook_procs or not self._handles:
+            return
+        updated: List[int] = []
+        for (hook_id, proc), old_handle in zip(self._hook_procs, self._handles):
+            new_handle = user32.SetWindowsHookExW(hook_id, proc, None, 0)
+            if new_handle:
+                user32.UnhookWindowsHookEx(old_handle)
+                updated.append(new_handle)
+            else:
+                last_error = ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else 0
+                error = ctypes.WinError(last_error) if hasattr(ctypes, "WinError") else last_error
+                LOGGER.warning("Could not rearm input hook %s: %s", hook_id, error)
+                updated.append(old_handle)
+        self._handles = updated
+
     def _run(self) -> None:
         keyboard = _LL_HOOK_PROC(self._keyboard_proc)
         mouse = _LL_HOOK_PROC(self._mouse_proc)
@@ -608,7 +639,8 @@ class Hooks:
         try:
             self._window = _create_message_window(window_proc, module)
             _register_raw_mouse(self._window)
-            for hook_id, proc in ((WH_KEYBOARD_LL, keyboard), (WH_MOUSE_LL, mouse)):
+            self._hook_procs = [(WH_KEYBOARD_LL, keyboard), (WH_MOUSE_LL, mouse)]
+            for hook_id, proc in self._hook_procs:
                 # NULL, not this process's module handle: a low-level hook
                 # whose procedure lives in the calling process takes no
                 # module, and naming one that does not contain the procedure
@@ -642,6 +674,7 @@ class Hooks:
             for handle in self._handles:
                 user32.UnhookWindowsHookEx(handle)
             self._handles = []
+            self._hook_procs = []
             if self._window:
                 user32.DestroyWindow(self._window)
                 self._window = None
@@ -663,6 +696,12 @@ class Hooks:
             LOGGER.warning("Could not queue the keyboard state after an input desktop switch")
 
     def _window_proc(self, hwnd, message, wparam, lparam):
+        if message == WM_REARM_HOOKS:
+            try:
+                self._rearm_hooks()
+            except Exception:
+                LOGGER.exception("Could not rearm the input hooks")
+            return 0
         if message == WM_MODIFIER_RESYNC:
             try:
                 from desktop_win import _on_default_desktop
