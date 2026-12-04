@@ -55,13 +55,14 @@ def mac_translator():
                  "protocol": protocol, "keytable": keytable,
                  "keyboard_layout": injector.keyboard_layout, "MacDeadKeys": MacDeadKeys}
     cls = load_methods("mac_app/bridge.py", "QuartzEventTranslator",
-                       ["key_result", "_special_key_messages", "_dead_key_messages"], namespace)
+                       ["key_result", "_special_key_messages", "_dead_key_messages", "_wire_flags"], namespace)
     translator = cls()
     translator.quartz = SimpleNamespace(kCGKeyboardEventKeycode=9, kCGKeyboardEventAutorepeat=8,
         kCGEventFlagsChanged=12, kCGEventKeyDown=10, kCGEventKeyUp=11,
         CGEventGetIntegerValueField=lambda event, field: event.get(field, 0), CGEventGetFlags=lambda event: 0)
     translator.printable_down = {}
     translator.modifier_down = set()
+    translator.remote_caps_lock = None
     translator.dead_keys = MacDeadKeys()
     translator._unicode_character = lambda event, code: "0"
     return translator, injector
