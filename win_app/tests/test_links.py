@@ -344,6 +344,33 @@ class TakingTests(unittest.TestCase):
         self.assertFalse(self.sender.redirecting)
         self.assertIn(B, self.rig.links.closed)
 
+    def test_key_pressed_as_dead_link_drops_is_released_locally_after_reconnect(self):
+        self.sender.set_redirecting(True)
+        self.rig.accept_take()
+        self.rig.links.up_set.discard(B)
+
+        self.assertFalse(self.sender.on_key("alt", True, 0xA4))
+        self.assertFalse(self.sender.redirecting)
+        self.assertIn(("key", "alt"), self.sender._owner._here)
+
+        self.rig.bring_up(B)
+        self.assertTrue(self.sender.set_redirecting(True))
+        self.rig.links.sent.clear()
+
+        self.assertFalse(self.sender.on_key("alt", False, 0xA4))
+        self.assertNotIn(("key", "alt"), self.sender._owner._here)
+        self.assertEqual(self.rig.sent(B, protocol.MSG_KEYUP), [])
+
+    def test_key_held_on_peer_when_link_goes_quiet_still_swallows_release(self):
+        self.sender.set_redirecting(True)
+        self.rig.accept_take()
+        self.assertTrue(self.sender.on_key("a", True, 0x41, "a"))
+        self.rig.links.up_set.discard(B)
+
+        self.assertTrue(self.sender.on_key("a", False, 0x41, "a"))
+        self.assertFalse(self.sender.redirecting)
+        self.assertIn(B, self.rig.links.closed)
+
     def test_a_send_that_fails_brings_input_home(self):
         self.sender.set_redirecting(True)
         self.rig.links.fail_input = True
