@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from bridge_fakes import FakeQuartz
 from core import protocol, return_edge
+from core.tests.responder_harness import CAPS
 from two_machines import PC_TEXT, Duo, wait_for
 
 A_KEYCODE, COMMAND_KEYCODE = 0x00, 0x37
@@ -40,8 +41,10 @@ def command_event(down):
 
 
 class MacDrivesPcTests(unittest.TestCase):
+    pc_caps = None
+
     def setUp(self):
-        self.duo = Duo(crossing={"edge": "right", "resistance_px": 40}).listen()
+        self.duo = Duo(crossing={"edge": "right", "resistance_px": 40}, pc_caps=self.pc_caps).listen()
         self.addCleanup(self.duo.close)
         self.duo.link_mac_to_pc()
         self.pc = self.duo.pc_responder
@@ -72,6 +75,29 @@ class MacDrivesPcTests(unittest.TestCase):
         self.assertIsNone(self.tap((FakeQuartz.kCGEventFlagsChanged, event)))
         caps = [("key", "caps_lock", True), ("key", "caps_lock", False)]
         self.assertTrue(wait_for(lambda: [call for call in self.pc.injected() if call[0] == "key"] == caps), self.pc.injected())
+
+    def letters_after(self, *steps):
+        """What reaches the PC for the A key, pressed between Caps Lock presses on this Mac. macOS
+        never sees a press that is sent on, so each A arrives from it as "a" with no lock flag."""
+        self.cross()
+        expected = 0
+        for step in steps:
+            if step == "caps":
+                event = {FakeQuartz.kCGKeyboardEventKeycode: 0x39, "flags": 0}
+                self.assertIsNone(self.tap((FakeQuartz.kCGEventFlagsChanged, event)))
+            else:
+                self.assertIsNone(self.tap(key_event(True, A_KEYCODE, "a")))
+                self.assertIsNone(self.tap(key_event(False, A_KEYCODE, "a")))
+            expected += 2
+        cased = getattr(self, "cased", [])
+        seen = lambda: [call for call in self.pc.injected() if call[0] == "key"] + cased  # noqa: E731
+        self.assertTrue(wait_for(lambda: len(seen()) == expected), seen())
+        return seen()
+
+    def test_to_a_pc_without_caps_case_the_letters_keep_this_macs_own_lock(self):
+        # As 1.5.21 sends them, to a PC that types a plain key with its own lock on top.
+        keys = self.letters_after("a", "caps", "a")
+        self.assertEqual([name for _, name, down in keys if down], ["a", "caps_lock", "a"])
 
     def test_a_key_held_when_the_input_comes_home_is_released_on_the_pc_first(self):
         self.cross()
@@ -105,6 +131,43 @@ class MacDrivesPcTests(unittest.TestCase):
         self.assertFalse(self.duo.mac.redirecting)
         event_type, fields = key_event(True, A_KEYCODE, "a")
         self.assertIs(self.duo.mac._event_tap_callback(None, event_type, fields, None), fields)
+
+
+class MacDrivesPcWithCapsCaseTests(unittest.TestCase):
+    """The same Mac and PC with `caps_case` at both ends: the Mac's letters follow the Caps Lock
+    presses it sends, and the PC is handed them as letters whose case is settled."""
+
+    pc_caps = [*CAPS, "caps_case"]
+    setUp = MacDrivesPcTests.setUp
+    tap = MacDrivesPcTests.tap
+    cross = MacDrivesPcTests.cross
+    letters_after = MacDrivesPcTests.letters_after
+
+    def test_each_press_on_this_mac_turns_the_case_the_pc_types_over(self):
+        self.cased = []
+        self.pc.injector.inject_cased_key = lambda key, down, us=None: self.cased.append(("key", key, down))
+        keys = self.letters_after("a", "caps", "a", "caps", "a")
+        self.assertEqual([name for _, name, down in keys if down], ["a", "caps_lock", "A", "caps_lock", "a"])
+        self.assertEqual(self.pc.injected(), [], "a key reached the PC's plain call, where its own lock would apply")
+
+    def test_a_mac_that_crossed_with_its_lock_on_turns_it_off_with_one_press(self):
+        """The reported case: capitals that no Caps Lock press on the Mac's keyboard could end."""
+        self.cased = []
+        self.pc.injector.inject_cased_key = lambda key, down, us=None: self.cased.append(("key", key, down))
+        caps = FakeQuartz.kCGEventFlagMaskAlphaShift
+        with mock.patch.object(FakeQuartz, "CGEventSourceFlagsState", return_value=caps):
+            self.cross()
+        # While its own lock is on, macOS hands the tap capitals carrying the lock's flag.
+        capital = {FakeQuartz.kCGKeyboardEventKeycode: A_KEYCODE, "unicode": "A", "flags": caps}
+        for step in ("A", "caps", "A"):
+            if step == "caps":
+                event = {FakeQuartz.kCGKeyboardEventKeycode: 0x39, "flags": 0}
+                self.assertIsNone(self.tap((FakeQuartz.kCGEventFlagsChanged, event)))
+            else:
+                self.assertIsNone(self.tap((FakeQuartz.kCGEventKeyDown, dict(capital))))
+                self.assertIsNone(self.tap((FakeQuartz.kCGEventKeyUp, dict(capital))))
+        self.assertTrue(wait_for(lambda: len(self.cased) == 6), self.cased)
+        self.assertEqual([name for _, name, down in self.cased if down], ["A", "caps_lock", "a"])
 
 
 class PcDrivesMacTests(unittest.TestCase):

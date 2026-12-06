@@ -16,7 +16,7 @@ from core import protocol, receiver
 from core.tests import pngs
 from core.receiver import ServerState
 from core.tests.responder_harness import (
-    B, C, HERE, TOKENS, Initiator, Machine, entry, ident, silent_close, wait_for,
+    B, C, CAPS, HERE, TOKENS, Initiator, Machine, entry, ident, silent_close, wait_for,
 )
 
 ACCEPT, ACK, SWITCH, CLIPBOARD = protocol.MSG_ACCEPT, protocol.MSG_ACK, protocol.MSG_SWITCH, protocol.MSG_CLIPBOARD
@@ -182,6 +182,77 @@ class TheKeysPlace(Case):
         self.assertTrue(wait_for(lambda: len(self.machine.injector.keys_us) == 2))
         self.assertEqual(self.machine.injector.keys_us, ["c", "c"])
         self.assertEqual(self.machine.injected(), [("key", "с", True), ("key", "с", False)])
+
+
+class TheCaseOfALetter(Case):
+    """Between two machines that both say `caps_case` a letter is typed in the case it arrived in:
+    such a peer's keys go to the injector's `inject_cased_key`, where it has one (section 7)."""
+
+    caps = [*CAPS, "caps_case"]
+
+    def cased_injector(self):
+        cased = []
+        self.machine.injector.inject_cased_key = lambda key, down, us=None: cased.append((key, down, us))
+        return cased
+
+    def typed(self, **hello):
+        link = self.link(**hello)
+        route = link.take()
+        self.assertEqual(link.answer(route)[0], ACCEPT)
+        link.input(protocol.key_msg("keydown", "k", us="k"))
+        self.assertIsNotNone(link.acked(link.input(protocol.key_msg("keyup", "k", us="k"))))
+        return link
+
+    def test_a_peer_with_the_capability_has_its_keys_typed_as_they_arrive(self):
+        cased = self.cased_injector()
+        self.typed(caps=[*CAPS, "caps_case"])
+        self.assertEqual(cased, [("k", True, "k"), ("k", False, "k")])
+        self.assertEqual(self.machine.injected(), [])
+
+    def test_a_peer_without_it_is_typed_as_before(self):
+        cased = self.cased_injector()
+        self.typed(caps=list(CAPS))
+        self.assertEqual(cased, [])
+        self.assertEqual(self.machine.injected(), [("key", "k", True), ("key", "k", False)])
+
+    def test_an_injector_with_no_such_call_types_every_key_the_one_way(self):
+        self.typed(caps=[*CAPS, "caps_case"])
+        self.assertEqual(self.machine.injected(), [("key", "k", True), ("key", "k", False)])
+
+    def test_a_key_still_held_when_such_a_peer_lets_go_is_released_the_same_way(self):
+        cased = self.cased_injector()
+        link = self.link(caps=[*CAPS, "caps_case"])
+        route = link.take()
+        self.assertEqual(link.answer(route)[0], ACCEPT)
+        self.assertIsNotNone(link.acked(link.input(protocol.key_msg("keydown", "k", us="k"))))
+        link.let_go()
+        self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
+        self.assertTrue(wait_for(lambda: len(cased) == 2))
+        self.assertEqual(cased, [("k", True, "k"), ("k", False, "k")])
+
+
+class TheCaseOfALetterWhereThisMachineDoesNotSayIt(TheCaseOfALetter):
+    """A machine that does not say `caps_case` is sent letters in the case the sender's own lock
+    gives them, so it types every key as before, whatever the peer says."""
+
+    caps = list(CAPS)
+
+    def test_a_peer_with_the_capability_has_its_keys_typed_as_they_arrive(self):
+        cased = self.cased_injector()
+        self.typed(caps=[*CAPS, "caps_case"])
+        self.assertEqual(cased, [])
+        self.assertEqual(self.machine.injected(), [("key", "k", True), ("key", "k", False)])
+
+    def test_a_key_still_held_when_such_a_peer_lets_go_is_released_the_same_way(self):
+        cased = self.cased_injector()
+        link = self.link(caps=[*CAPS, "caps_case"])
+        route = link.take()
+        self.assertEqual(link.answer(route)[0], ACCEPT)
+        self.assertIsNotNone(link.acked(link.input(protocol.key_msg("keydown", "k", us="k"))))
+        link.let_go()
+        self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
+        self.assertTrue(wait_for(lambda: len(self.machine.injected()) == 2))
+        self.assertEqual(cased, [])
 
 
 class TheClipboardOnLettingGo(Case):

@@ -300,9 +300,9 @@ class PlanKeyInputsBareCharacterTests(unittest.TestCase):
         self.assertEqual(char_vk_down, {})
 
     def test_a_locked_pc_does_not_capitalise_a_lowercase_character(self):
-        """The character arrives with its case settled on the sender. A plain VK here would
-        apply this PC's Caps Lock on top, so a Mac sending "k" would type "K" on a locked PC --
-        and its own Caps Lock press only toggles this PC's lock, never the case."""
+        """From a peer with `caps_case` the character arrives with its case settled. A plain VK
+        here would apply this PC's Caps Lock on top, so a Mac sending "k" would type "K" on a
+        locked PC -- and its own Caps Lock press only toggles this PC's lock, never the case."""
         mods_down = set()
         char_vk_down = {}
         down_plan = plan_key_inputs("k", True, mods_down, char_vk_down, fake_vk_lookup, fake_scan_lookup,
@@ -337,6 +337,36 @@ class PlanKeyInputsBareCharacterTests(unittest.TestCase):
                 down_plan = plan_key_inputs("k", True, {"ctrl"}, char_vk_down, fake_vk_lookup, fake_scan_lookup,
                                             caps_lock=caps)
                 self.assertEqual(down_plan, [(0x4B, 0x25, 0)])
+
+    def test_a_peer_without_the_capability_leaves_a_plain_key_to_this_pcs_lock(self):
+        """An older sender composes with its own lock and never follows the presses it forwards,
+        so its letters are typed as 1.5.21 types them: the plain key, whatever this PC's lock."""
+        for name, mods, expected in (("k", set(), [(0x4B, 0x25, 0)]), ("K", {"shift"}, [(0x4B, 0x25, 0)]),
+                                     ("K", set(), [(0, ord("K"), KEYEVENTF_UNICODE)])):
+            with self.subTest(name=name, mods=mods):
+                self.assertEqual(plan_key_inputs(name, True, set(mods), {}, fake_vk_lookup, fake_scan_lookup), expected)
+
+    def test_inject_key_reads_this_pcs_lock_only_for_a_peer_with_the_capability(self):
+        sent = []
+        user32 = mock.Mock()
+        user32.GetKeyState.return_value = 1  # Caps Lock on
+        user32.VkKeyScanW.side_effect = fake_vk_lookup
+        user32.MapVirtualKeyW.side_effect = lambda vk, kind: fake_scan_lookup(vk)
+        with mock.patch.object(input_injector, "user32", user32), \
+                mock.patch.object(input_injector, "_IS_WINDOWS", True), \
+                mock.patch.object(input_injector, "_send_input", lambda *inputs: sent.extend(inputs)), \
+                mock.patch.object(input_injector, "_mods_down", set()), \
+                mock.patch.object(input_injector, "_char_vk_down", {}), \
+                mock.patch.object(input_injector, "_named_down", {}):
+            input_injector.inject_key("k", True)
+            input_injector.inject_key("k", False)
+            plain = [(item.union.ki.wVk, item.union.ki.wScan, item.union.ki.dwFlags) for item in sent]
+            del sent[:]
+            input_injector.inject_cased_key("k", True)
+            input_injector.inject_cased_key("k", False)
+            cased = [(item.union.ki.wVk, item.union.ki.wScan, item.union.ki.dwFlags) for item in sent]
+        self.assertEqual(plain, [(0x4B, 0x25, 0), (0x4B, 0x25, KEYEVENTF_KEYUP)])
+        self.assertEqual(cased, [(0, ord("k"), KEYEVENTF_UNICODE), (0, ord("k"), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
 
 
 class PlanKeyInputsNamedKeyTests(unittest.TestCase):

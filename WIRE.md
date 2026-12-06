@@ -487,6 +487,7 @@ Capabilities say what a machine does with a message it receives:
 | `layout` | with `settings`, it sends and receives the shared tile picture (`settings.data.layout`) |
 | `displays` | with `layout`, it sends and receives each machine's logical display rectangles and display-targeted edges |
 | `ping_rtt` | it sends and answers response-time probes on `ping` in both directions |
+| `caps_case` | it types a letter in the case it arrives in whatever its own Caps Lock, and the letters it sends follow the Caps Lock presses it sends (section 7) |
 
 A sender does not send a message its peer's capabilities do not cover. A receiver that gets one
 anyway drops it, and still acknowledges it when it carries a `seq`.
@@ -1147,6 +1148,18 @@ A key travels as `key`, a name, in `keydown` and `keyup`:
   releasing Shift around it as its own layout needs, and falls back to `us` when its layout has no
   key for the character. A name it cannot press is dropped; a receiver without `hangul` or `hanja`
   drops them in the same way as any unknown name.
+- **Caps Lock** is each machine's own, and a `caps_lock` press turns over the lock of the machine
+  it is typed on. What that does to a letter depends on the `caps_case` capability:
+  - **Both ends say `caps_case`.** The sender works out each letter's case from the lock its
+    Caps Lock presses ask for: its own lock as its input leaves, turned over once by each
+    `caps_lock` press it sends (a held key is one press), until its input comes home or moves to
+    a peer without the capability. The receiver types the letter in the case it arrives in,
+    whatever its own lock. So Caps Lock pressed on the sender's keyboard changes the case typed,
+    on whichever machine the input is.
+  - **Either end does not.** As before the capability: the sender names a letter with its own
+    lock, which on a Mac or a Windows PC the presses it sends on do not move, and a receiver may
+    type a plain key with its own lock applied on top. Neither end then acts on the other's
+    `caps_case`.
 - **A phone** has no physical keys to map. It shows a modifier row named for the platform it is
   driving and sends names directly: Command-C to a Mac is `keydown cmd`, `keydown "c"` with `us`
   `"c"`, `keyup "c"`, `keyup cmd`.
@@ -1593,6 +1606,9 @@ one against the code and against the primitives written out by hand.
   peers without the `layout` capability do not receive it.
 - `focus` and `switch` may carry the optional `display` and `side` pair for landing on a named
   display edge; peers without the `displays` capability receive neither field.
+- The `caps_case` capability: between two machines that say it, a letter's case follows the Caps
+  Lock presses its sender forwards (section 7). No message changes, and a pair where either end
+  lacks it behaves as before.
 
 ## Changes from the first design
 

@@ -732,6 +732,73 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(self.keys(), [])
 
 
+class CapsCaseTests(unittest.TestCase):
+    """The capture is told whose Caps Lock its letters follow (WIRE.md section 7): the presses sent
+    on, while the input is on a peer with `caps_case`, and this PC's own everywhere else."""
+
+    def setUp(self):
+        self.rig = Rig(
+            entries=[harness.entry(B, "Mac", side="left"), harness.entry(C, "Other", side="top")],
+            zones=[edge_zone(B), edge_zone(C)], up=(B, C),
+        )
+        self.sender = self.rig.sender
+        self.rig.links.caps_of[B] = CAPS | {"caps_case"}
+        self.told = []
+        self.sender.caps_case = lambda following: self.told.append(following)
+        self.sender.caps_lock_sent = lambda: self.told.append("press")
+
+    def go(self, peer=B):
+        self.sender.set_redirecting(True, peer=peer)
+        self.rig.accept_take(peer)
+
+    def caps_lock(self, down=True):
+        return self.sender.on_key("caps_lock", down, 0x14)
+
+    def test_input_landing_on_a_peer_with_the_capability_starts_the_following(self):
+        self.go()
+        self.assertEqual(self.told, [True])
+
+    def test_each_press_sent_there_is_reported_once_however_long_it_is_held(self):
+        self.go()
+        del self.told[:]
+        for down in (True, True, True, False, True, False):
+            self.assertTrue(self.caps_lock(down))
+        self.assertEqual(self.told, ["press", "press"])
+        self.assertEqual([m["type"] for m in self.rig.sent(B) if m["data"].get("key") == "caps_lock"],
+                         ["keydown", "keydown", "keydown", "keyup", "keydown", "keyup"])
+
+    def test_a_peer_without_the_capability_leaves_this_pcs_own_lock_in_charge(self):
+        self.go(C)
+        self.assertTrue(self.caps_lock())
+        self.assertEqual(self.told, [False])
+
+    def test_input_coming_home_ends_it(self):
+        self.go()
+        self.sender.set_redirecting(False)
+        self.assertEqual(self.told, [True, False])
+        self.assertFalse(self.caps_lock())
+        self.assertEqual(self.told, [True, False])
+
+    def test_a_hand_over_says_again_whose_lock_the_letters_follow(self):
+        self.go()
+        self.rig.inbound(B, protocol.switch_v6(self.sender._owner.route, C))
+        self.rig.inbound(C, protocol.accept_msg(self.sender._owner.route))
+        self.assertEqual(self.sender.owner, C)
+        self.assertEqual(self.told, [True, False])
+
+    def test_a_press_on_the_ignored_list_is_not_reported_as_sent(self):
+        self.sender.update_config(make_config(ignored_inputs=["key:20"]))
+        self.go()
+        del self.told[:]
+        self.assertFalse(self.caps_lock())
+        self.assertEqual(self.told, [])
+
+    def test_a_sender_with_no_capture_to_tell_works_as_before(self):
+        self.sender.caps_case = self.sender.caps_lock_sent = None
+        self.go()
+        self.assertTrue(self.caps_lock())
+
+
 class ReviewTests(unittest.TestCase):
     """What the cold reviews of step 5b found."""
 
