@@ -5452,6 +5452,8 @@ class WindowsApplication(QWidget):
     def _on_sender_redirecting(self, redirecting: bool) -> None:
         # On the sender's thread, not through the window's: input coming home must show the pointer
         # even while the window is busy.
+        if redirecting and hasattr(self.hooks, "rearm"):
+            self.hooks.rearm()
         self._set_driving_pointer(redirecting)
         self.bridge.redirecting.emit(redirecting)
 
