@@ -333,8 +333,24 @@ MODIFIER_NAMES = {
     "caps_lock",
 }
 
+_MODIFIER_VKS = frozenset({
+    0x10, 0x11, 0x12,
+    0x5B, 0x5C,
+    0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5,
+})
+
 VK_SHIFT = 0x10
 VK_CAPITAL = 0x14
+
+
+def _kernel_key_down(vk: int) -> bool:
+    if user32 is None:
+        return False
+    get_async = getattr(user32, "GetAsyncKeyState", None)
+    if get_async is None:
+        return False
+    state = get_async(vk)
+    return isinstance(state, int) and bool(state & 0x8000)
 
 
 class KeyboardState:
@@ -543,6 +559,8 @@ class Hooks:
         self._dead_keys_swallowed: Set[int] = set()
         self._text_keyups_swallowed: Set[int] = set()
         self._key_names: Dict[Tuple[int, bool, Optional[int]], Tuple[str, Optional[str]]] = {}
+        self._physical_vks: Dict[Tuple[int, bool, Optional[int]], int] = {}
+        self._seen_down_vks: Set[int] = set()
         self._composed_local: Dict[int, Union[DeadKey, TextInput]] = {}
         self._failure: Optional[BaseException] = None
         self._handles: List[int] = []
@@ -572,6 +590,14 @@ class Hooks:
         if self._failure is not None:
             raise self._failure
 
+    def _clear_key_state(self) -> None:
+        self._text_keyups_swallowed.clear()
+        self._key_names.clear()
+        self._physical_vks.clear()
+        self._seen_down_vks.clear()
+        self._dead_keys_swallowed.clear()
+        self._composed_local.clear()
+
     def stop(self) -> None:
         thread_id = self._thread_id
         if thread_id is not None:
@@ -582,15 +608,9 @@ class Hooks:
             if thread.is_alive():
                 LOGGER.error("The hook thread did not stop within two seconds")
             else:
-                self._text_keyups_swallowed.clear()
-                self._key_names.clear()
-                self._dead_keys_swallowed.clear()
-                self._composed_local.clear()
+                self._clear_key_state()
         else:
-            self._text_keyups_swallowed.clear()
-            self._key_names.clear()
-            self._dead_keys_swallowed.clear()
-            self._composed_local.clear()
+            self._clear_key_state()
         self._thread = None
         self._thread_id = None
 
@@ -685,10 +705,7 @@ class Hooks:
             # a freed callback on its first WM_INPUT.
             _unregister_window_class(module)
             self._callbacks = []
-            self._text_keyups_swallowed.clear()
-            self._key_names.clear()
-            self._dead_keys_swallowed.clear()
-            self._composed_local.clear()
+            self._clear_key_state()
 
     def _desktop_proc(self, _hook, _event, _hwnd, _object, _child, _thread, _time):
         # OUTOFCONTEXT delivers on this hook thread; defer the snapshot to its window queue.
@@ -755,6 +772,7 @@ class Hooks:
                     self._state.ctrl_down.discard(data.vkCode)
             if data.vkCode in self._composed_local:
                 if not down:
+                    self._seen_down_vks.discard(data.vkCode)
                     name = self._composed_local.pop(data.vkCode)
                     self._on_key(name, False, data.vkCode, None)
                 return user32.CallNextHookEx(None, code, wparam, lparam)
@@ -767,17 +785,25 @@ class Hooks:
             if held is not None:
                 if not down:
                     del self._key_names[physical]
+                    self._seen_down_vks.discard(data.vkCode)
+                    pressed_vk = self._physical_vks.pop(physical, None)
+                    if pressed_vk is not None:
+                        self._seen_down_vks.discard(pressed_vk)
                 if self._on_key(held[0], down, data.vkCode, held[1]):
+                    if not down and data.vkCode in _MODIFIER_VKS and _kernel_key_down(data.vkCode):
+                        return user32.CallNextHookEx(None, code, wparam, lparam)
                     return 1
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if data.vkCode in self._dead_keys_swallowed:
                 if not down:
                     self._dead_keys_swallowed.discard(data.vkCode)
+                    self._seen_down_vks.discard(data.vkCode)
                     self._on_key(DeadKey(""), False, data.vkCode, None)
                 return 1
             if data.vkCode in self._text_keyups_swallowed:
                 if not down:
                     self._text_keyups_swallowed.discard(data.vkCode)
+                    self._seen_down_vks.discard(data.vkCode)
                     self._on_key(TextInput(""), False, data.vkCode, None)
                 else:
                     repeated = key_name(data.vkCode, data.scanCode, self._state, _to_unicode, True)
@@ -785,6 +811,8 @@ class Hooks:
                         us = None if data.flags & LLKHF_EXTENDED else SCAN_TO_US.get(data.scanCode)
                         self._text_keyups_swallowed.discard(data.vkCode)
                         self._key_names[physical] = (repeated, us)
+                        self._physical_vks[physical] = data.vkCode
+                        self._seen_down_vks.add(data.vkCode)
                         if self._on_key(repeated, True, data.vkCode, us):
                             return 1
                         return user32.CallNextHookEx(None, code, wparam, lparam)
@@ -793,9 +821,19 @@ class Hooks:
                     elif isinstance(repeated, TextInput):
                         self._on_key(repeated, True, data.vkCode, None)
                 return 1
+            if not down:
+                was_seen = data.vkCode in self._seen_down_vks
+                self._seen_down_vks.discard(data.vkCode)
+                if not was_seen:
+                    # A key-up whose press this hook never saw (for example, another hook ate
+                    # KEYDOWN before rearm(), or the key went down before hooks started) must pass
+                    # downstream so neither that hook nor Windows leaves the key stuck down.
+                    return user32.CallNextHookEx(None, code, wparam, lparam)
             name = key_name(data.vkCode, data.scanCode, self._state, _to_unicode, down,
                             bool(data.flags & LLKHF_EXTENDED))
             if isinstance(name, TextInput):
+                if down:
+                    self._seen_down_vks.add(data.vkCode)
                 if down and self._on_key(name, down, data.vkCode, None):
                     self._text_keyups_swallowed.add(data.vkCode)
                     return 1
@@ -803,6 +841,8 @@ class Hooks:
                     self._composed_local[data.vkCode] = name
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if isinstance(name, DeadKey):
+                if down:
+                    self._seen_down_vks.add(data.vkCode)
                 if down and self._on_key(name, down, data.vkCode, None):
                     self._dead_keys_swallowed.add(data.vkCode)
                     return 1
@@ -816,7 +856,11 @@ class Hooks:
             if down:
                 # A repeat and release belong to this press even if layout or AltGr changes.
                 self._key_names[physical] = (name, us)
+                self._physical_vks[physical] = data.vkCode
+                self._seen_down_vks.add(data.vkCode)
             if self._on_key(name, down, data.vkCode, us):
+                if not down and data.vkCode in _MODIFIER_VKS and _kernel_key_down(data.vkCode):
+                    return user32.CallNextHookEx(None, code, wparam, lparam)
                 return 1
             if data.vkCode == VK_CAPITAL and down:
                 # Only an accepted first press changes this PC; swallowed presses belong to its peer.

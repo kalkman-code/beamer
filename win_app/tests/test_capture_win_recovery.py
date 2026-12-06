@@ -324,6 +324,88 @@ class ModifierRecoveryTests(unittest.TestCase):
         self.hooks.rearm()
         self.user32.PostMessageW.assert_not_called()
 
+    def test_unmatched_modifier_keyup_after_rearm_passes_downstream(self):
+        for wparam in (capture_win.WM_KEYUP, capture_win.WM_SYSKEYUP):
+            for vk, scan in ((0xA4, 0x38), (0xA0, 0x2A), (0xA2, 0x1D), (0x5B, 0x5B), (0x41, 0x1E)):
+                with self.subTest(wparam=wparam, vk=vk):
+                    self.events.clear()
+                    self.user32.CallNextHookEx.reset_mock()
+                    data = self.HookData(vk, scan, 0, 0, 0)
+                    result = self.hooks._keyboard_proc(capture_win.HC_ACTION, wparam, ctypes.byref(data))
+                    self.assertEqual(result, 99)
+                    self.user32.CallNextHookEx.assert_called_once()
+                    self.assertEqual(self.events, [])
+
+    def test_rearm_after_higher_hook_ate_left_alt_forwards_release_without_remote_keyup(self):
+        from links_rig import B, Rig
+
+        rig = Rig()
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.flush()
+        rig.links.sent.clear()
+        hooks = capture_win.Hooks(rig.sender.on_key, Mock(), Mock())
+
+        def dispatch(_message, _window, _first, _last):
+            hooks.rearm()
+            unmatched = self.HookData(0xA4, 0x38, 0, 0, 0)
+            unmatched_result = hooks._keyboard_proc(
+                capture_win.HC_ACTION, capture_win.WM_SYSKEYUP, ctypes.byref(unmatched),
+            )
+            self.assertEqual(unmatched_result, 99)
+
+            pressed = self.HookData(0xA4, 0x38, 0, 0, 0)
+            down_result = hooks._keyboard_proc(
+                capture_win.HC_ACTION, capture_win.WM_SYSKEYDOWN, ctypes.byref(pressed),
+            )
+            up_result = hooks._keyboard_proc(
+                capture_win.HC_ACTION, capture_win.WM_SYSKEYUP, ctypes.byref(pressed),
+            )
+            self.assertEqual((down_result, up_result), (1, 1))
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 30, 31)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: hooks._window_proc(*args) or 1
+
+        with patch.object(capture_win, "kernel32", Mock()), \
+                patch.object(capture_win, "_LL_HOOK_PROC", side_effect=lambda callback: callback), \
+                patch.object(capture_win, "_WNDPROC", side_effect=lambda callback: callback), \
+                patch.object(capture_win, "_WINEVENTPROC", side_effect=lambda callback: callback, create=True), \
+                patch.object(capture_win, "MSG", ctypes.c_long), \
+                patch.object(capture_win, "_create_message_window", return_value=10), \
+                patch.object(capture_win, "_register_raw_mouse"), \
+                patch.object(capture_win, "_unregister_window_class"):
+            hooks._run()
+
+        self.user32.CallNextHookEx.assert_called_once()
+        keys = [(m["type"], m["data"].get("key")) for m in rig.sent(B) if m["type"] in ("keydown", "keyup")]
+        self.assertEqual(keys, [("keydown", "alt"), ("keyup", "alt")])
+
+    def test_modifier_keyup_passes_downstream_when_kernel_still_holds_modifier(self):
+        self.key(0xA4, 0x38, down=True)
+        self.held = {0xA4}
+        self.user32.CallNextHookEx.reset_mock()
+
+        result = self.key(0xA4, 0x38, down=False)
+
+        self.assertEqual(result, 99)
+        self.user32.CallNextHookEx.assert_called_once()
+        self.assertEqual(self.hooks._seen_down_vks, set())
+        self.assertEqual(self.hooks._physical_vks, {})
+        self.assertEqual(self.hooks._key_names, {})
+
+    def test_stopping_hooks_clears_seen_down_vks(self):
+        self.key(0xA4, 0x38, down=True)
+        self.assertEqual(self.hooks._seen_down_vks, {0xA4})
+
+        self.hooks.stop()
+
+        self.assertEqual(self.hooks._seen_down_vks, set())
+        self.assertEqual(self.hooks._physical_vks, {})
+        self.assertEqual(self.key(0xA4, 0x38, down=False), 99)
+
 
 if __name__ == "__main__":
     unittest.main()
