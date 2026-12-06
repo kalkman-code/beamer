@@ -570,10 +570,9 @@ class LinkSender:
                 self._intent_keys_up.discard(vk)
                 self._ignore_gate.keeps(ignored.key(vk), False)
             return True
+        if owner.away and not self._live():
+            self._lost()
         if owner.away:
-            if not self._live():
-                self._lost()
-                return False
             if self._ignore_gate.keeps(ignored.key(vk) if vk is not None else f"key:{name}", down):
                 return False
         elif not down:
