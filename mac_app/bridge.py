@@ -99,7 +99,7 @@ ROUND_TRIP_MAX_AGE_SECONDS = 5.0
 # the ownership by force after one second), then goes ahead.
 LET_GO_WAIT_SECONDS = 1.3
 OWN_PLATFORM = "macos"
-CAPABILITIES = ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings", "design_sync", "layout", "profiles", "displays", "ping_rtt", "identify_screens", "motion_path")
+CAPABILITIES = ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings", "design_sync", "layout", "profiles", "displays", "ping_rtt", "identify_screens", "motion_path", "caps_case")
 MEDIA_KEY_NAMES = frozenset({"volume_mute", "volume_down", "volume_up", "media_next", "media_prev", "media_stop", "media_play_pause", "brightness_up", "brightness_down"})
 
 # Why input came home, in words, for the alert. A why that is not here comes home quietly.
@@ -156,6 +156,11 @@ class QuartzEventTranslator:
         self.modifier_down = set()
         self.printable_down = {}
         self.dead_keys = MacDeadKeys()
+        # The lock this Mac's letters are composed with while its input is on a peer with
+        # `caps_case` (WIRE.md section 7): its own as the input left, turned over once by each
+        # Caps Lock press made while it is there, whether or not macOS also changes its own flag.
+        # None at home and towards any other peer, where this Mac's own lock decides.
+        self.remote_caps_lock = None
         # Sub-pixel remainder carried across mousemove events: slow, precise
         # trackpad motion reports fractional per-event deltas that truncate
         # to zero if read as integers and dropped outright. Accumulating as
@@ -326,6 +331,14 @@ class QuartzEventTranslator:
         self._move_accum_x = 0.0
         self._move_accum_y = 0.0
 
+    def _wire_flags(self, event):
+        """Use the forwarded lock state without changing Shift, Option or Control."""
+        flags = self.quartz.CGEventGetFlags(event)
+        if self.remote_caps_lock is None:
+            return flags
+        mask = self.quartz.kCGEventFlagMaskAlphaShift
+        return flags | mask if self.remote_caps_lock else flags & ~mask
+
     def _modifier_transition(self, keycode, event):
         """Derive is_down from the event's own flags rather than toggling a
         remembered state. A missed key-up (tap timeout/restart) can no longer
@@ -363,7 +376,7 @@ class QuartzEventTranslator:
             self.dead_keys.swallowed.pop(keycode)
             self.dead_keys.pending = None
             return None
-        flags = self.quartz.CGEventGetFlags(event)
+        flags = self._wire_flags(event)
         translated = keyboard_layout.translation_for(keycode, flags)
         text = self.dead_keys.feed(keycode, down, translated, keyboard_layout.generation(), shortcut)
         if text is None:
@@ -403,6 +416,16 @@ class QuartzEventTranslator:
         length, characters = self.quartz.CGEventKeyboardGetUnicodeString(
             event, 16, None, None
         )
+        if self.remote_caps_lock is not None:
+            flags = self._wire_flags(event)
+            if flags != self.quartz.CGEventGetFlags(event):
+                translated = keyboard_layout.translation_for(keycode, flags)
+                if isinstance(translated, str) and len(translated) == 1:
+                    return translated
+                if length and isinstance(characters, str) and len(characters) == 1:
+                    swapped = characters.swapcase()
+                    if len(swapped) == 1 and swapped.isprintable():
+                        return swapped
         if length and isinstance(characters, str) and len(characters) == 1 and characters.isprintable():
             return characters
         return keyboard_layout.char_for(keycode)
@@ -568,15 +591,30 @@ class KVMController:
         if old != self._redirecting:
             self.logger.info("redirecting %s -> %s (thread %s)", old, self._redirecting, threading.current_thread().name)
             if self._redirecting:
+                self._follow_caps_lock(self.owner.on)
                 self._refresh_shake()
                 if self._shake_enabled:
                     self.shake.arm(self.clock())
                     with self._shake_presses_lock:
                         self.shake.held(self.clock(), bool(self._shake_presses))
             else:
+                self.translator.remote_caps_lock = None
                 self.shake.disarm()
         if not self._redirecting:
             self.pointer.show()
+
+    def _follow_caps_lock(self, peer):
+        """This Mac's input is on `peer`. A machine that says `caps_case`, as this Mac does, types
+        each letter in the case it arrives in, and the letters follow the Caps Lock presses made
+        while the input is there, starting from this Mac's own lock; macOS never sees a press that
+        is sent on, so its own lock would keep every letter in the case it had. To any other
+        machine they keep this Mac's own lock, as before the capability."""
+        link = self._peers_up.get(peer) if peer else None
+        if link is None or "caps_case" not in link.caps:
+            self.translator.remote_caps_lock = None
+        elif self.translator.remote_caps_lock is None:
+            flags = self.quartz.CGEventSourceFlagsState(self.quartz.kCGEventSourceStateHIDSystemState)
+            self.translator.remote_caps_lock = bool(flags & self.quartz.kCGEventFlagMaskAlphaShift)
 
     def __init__(
         self,
@@ -1868,6 +1906,10 @@ class KVMController:
                         # release, so it is a whole press to the gate too: a lone down would pin
                         # its route until input came home, whatever the list said by then.
                         self.ignore_gate.keeps(entry, False)
+                    if (keycode == CAPS_LOCK_KEY_CODE and result.is_down and not result.is_repeat
+                            and self.translator.remote_caps_lock is not None):
+                        # Sent on, or kept on this Mac by the ignored list: the letters follow it.
+                        self.translator.remote_caps_lock = not self.translator.remote_caps_lock
                     if kept:
                         return event
                 elif not result.is_down and self.ignore_gate.keeps(ignored.key(keycode), False):
@@ -2885,6 +2927,8 @@ class KVMController:
                 self.cursor_pin_point = self._capture_cursor_pin_point()
                 self._set_cursor_follows_mouse(False)
                 self.pointer.hide()
+            # Again for a hand-over from one machine to another, which leaves `redirecting` as it is.
+            self._follow_caps_lock(moved.to)
             self._last_peer = moved.to
             self.logger.info("redirecting input to %s", self._name_of(moved.to))
             return

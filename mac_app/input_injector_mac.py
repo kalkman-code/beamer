@@ -242,13 +242,20 @@ def _by_place(name: str, us: Optional[str], mods_down: Set[str]) -> Optional[int
     return None
 
 
-def plan_key_event(name: str, down: bool, mods_down: Set[str], held: Optional[Dict[str, int]] = None, us: Optional[str] = None) -> Optional[Tuple[int, Optional[str]]]:
+# In `held`, in place of a key code: the press was typed as text and so is everything after it.
+_TYPED_AS_TEXT = -1
+
+
+def plan_key_event(name: str, down: bool, mods_down: Set[str], held: Optional[Dict[str, int]] = None, us: Optional[str] = None,
+                   cased: bool = False) -> Optional[Tuple[int, Optional[str]]]:
     """Pure planning: (key code, unicode string or None) for one key, or None
     when there is nothing to send. Mutates `mods_down` exactly as inject_key
     does, so a test can inspect the bookkeeping. `held` keeps the key each
     character went down on, so its release lets go of that key even if the
     layout changed in between. `us` is where the key sits on a US keyboard,
-    sent by a physical keyboard and absent from a phone's."""
+    sent by a physical keyboard and absent from a phone's. `cased` is set for
+    a key from a peer whose letters carry their case (the `caps_case`
+    capability)."""
     lowered = name.lower()
     if lowered in MODIFIER_FLAG_NAMES:
         # Recorded before the event is built, so the modifier's own event
@@ -275,7 +282,15 @@ def plan_key_event(name: str, down: bool, mods_down: Set[str], held: Optional[Di
     if held is not None and name in held:
         # A repeat stays on the key the press went down on, even if the layout changed since, so
         # its release lets go of the key that is actually down.
-        return (held[name] if down else held.pop(name)), None
+        key_code = held[name] if down else held.pop(name)
+        return (0, name) if key_code == _TYPED_AS_TEXT else (key_code, None)
+    if cased and name.isalpha() and name.islower() and mods_down & {"shift", "shift_r"} and not mods_down & CHORD_MODIFIERS:
+        # A small letter with Shift held, as a keyboard with Caps Lock on sends one: the key with
+        # Shift's flag would type its capital. Remembered, so that its repeats and its release go
+        # the same way even after Shift is let go.
+        if held is not None and down:
+            held[name] = _TYPED_AS_TEXT
+        return 0, name
     key_code = keyboard_layout.code_for(name.lower())
     if key_code is None:
         key_code = _by_place(name, us, mods_down)
@@ -350,7 +365,7 @@ def _inject_shortcut(modifier: str, key: str) -> None:
 
 
 @_locked
-def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
+def inject_key(name: str, down: bool, us: Optional[str] = None, cased: bool = False) -> None:
     quartz = _require()
     lowered = name.lower()
     if lowered in MEDIA_NX_KEYS:
@@ -367,7 +382,7 @@ def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
         return
     if lowered == "dictation":
         name = lowered = "f5"
-    plan = plan_key_event(name, down, _mods_down, _held_codes, us)
+    plan = plan_key_event(name, down, _mods_down, _held_codes, us, cased)
     if plan is None:
         return
     key_code, text = plan
@@ -390,6 +405,12 @@ def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
             _keys_down.add(name)
         else:
             _keys_down.discard(name)
+
+
+def inject_cased_key(name: str, down: bool, us: Optional[str] = None) -> None:
+    """A key from a peer with the `caps_case` capability (WIRE.md section 2): each letter is typed
+    in the case it arrived in. The receiver calls this in place of inject_key for such a peer."""
+    inject_key(name, down, us, cased=True)
 
 
 def clamp_to_displays(x: int, y: int, rects) -> Tuple[int, int]:

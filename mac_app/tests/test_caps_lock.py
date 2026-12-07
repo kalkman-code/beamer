@@ -37,7 +37,8 @@ from bridge_fakes import (
     quiet_logger,
     redirect_to,
 )
-from fake_link import FakeLink
+from fake_link import CAPS, OTHER_ID, FakeLink, bring_up
+import input_injector_mac
 import keyboard_layout
 
 HID = FakeQuartz.kCGEventSourceStateHIDSystemState
@@ -289,6 +290,31 @@ class CapsLockLayoutSwitchTests(unittest.TestCase):
     def tearDown(self):
         keyboard_layout.install({})
 
+    @unittest.skipUnless(sys.platform == "darwin", "reads the current macOS keyboard layout")
+    def test_caps_flag_selects_the_native_caps_table(self):
+        carbon = keyboard_layout._Carbon()
+        source = carbon.carbon.TISCopyCurrentKeyboardLayoutInputSource()
+        if not source:
+            self.skipTest("No current keyboard layout")
+        try:
+            data = carbon.carbon.TISGetInputSourceProperty(source, carbon.layout_data_key)
+            if not data:
+                self.skipTest("Current input source has no layout table")
+            layout = carbon.core.CFDataGetBytePtr(data)
+            keyboard_type = carbon.carbon.LMGetKbdType()
+            keyboard_layout.install(carbon.layout_chars(source), carbon.layout_translations(source))
+            for code in keyboard_layout.LAYOUT_KEY_CODES:
+                plain = keyboard_layout.char_for(code)
+                # UCKeyTranslate expects alphaLock (0x0400) shifted down by eight.
+                locked, dead = carbon.translate(layout, code, keyboard_type, 0, 4)
+                if plain and locked and len(locked) == 1 and not dead and locked != plain:
+                    self.assertEqual(keyboard_layout.translation_for(code, FakeQuartz.kCGEventFlagMaskAlphaShift),
+                                     locked)
+                    return
+            self.skipTest("Current layout has no key changed by Caps Lock")
+        finally:
+            carbon.core.CFRelease(source)
+
     @unittest.skipUnless(sys.platform == "darwin", "reads macOS real input sources")
     def test_real_system_korean_sources_decode_cleanly(self):
         """On macOS, tests layout extraction from real installed Korean sources:
@@ -415,6 +441,233 @@ class EventTapSafetyTests(unittest.TestCase):
         # injector planning reads only cached lookups
         plan = input_injector_mac.plan_key_event("a", down=True, held={}, mods_down=frozenset())
         self.assertEqual(plan, (0x00, None))
+
+
+class CapsLockWhileDrivingTests(unittest.TestCase):
+    """To a peer with `caps_case`, the case sent on the wire follows each forwarded press exactly
+    once. To a peer without it, this Mac's own lock decides, as it did before the capability."""
+
+    peer_caps = CAPS + ("caps_case",)
+
+    def setUp(self):
+        self.controller = KVMController(
+            make_config(PAIRED_TOKEN),
+            logger=quiet_logger(),
+            quartz=FakeQuartz,
+            clock=FakeClock(),
+            link_factory=FakeLink,
+            system_event_converter=lambda event: event,
+        )
+        self.link = bring_up(self.controller, caps=self.peer_caps)
+
+    def letter(self, character, keycode=0x00, flags=0):
+        return {
+            FakeQuartz.kCGKeyboardEventKeycode: keycode,
+            "unicode": character,
+            "flags": flags,
+        }
+
+    def type_letter(self, event_type, character, keycode=0x00, flags=0):
+        event = self.letter(character, keycode, flags)
+        result = self.controller.translator.key_result(event_type, event, 0x3D, {})
+        if event_type == FakeQuartz.kCGEventKeyDown:
+            release = self.controller.translator.key_result(FakeQuartz.kCGEventKeyUp, event, 0x3D, {})
+            self.assertEqual(release.messages[0]["data"], result.messages[0]["data"])
+        return [(message["type"], message["data"]) for message in result.messages]
+
+    def typed(self, character, keycode=0x00):
+        return [(protocol.MSG_KEYDOWN,
+                 {"key": character, "us": bridge.PRINTABLE_KEY_FALLBACKS[keycode]})]
+
+    def press_caps(self):
+        event = {FakeQuartz.kCGKeyboardEventKeycode: CAPS_LOCK_KEY_CODE, "flags": 0}
+        return self.controller._event_tap_callback(None, FakeQuartz.kCGEventFlagsChanged, event, None)
+
+    def test_a_press_while_away_flips_the_case_that_is_typed(self):
+        redirect_to(self.controller)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+        self.press_caps()
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("A"))
+        self.press_caps()
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+
+    def test_a_press_that_starts_from_an_uppercase_mac_gives_lowercase(self):
+        """The stuck case: the Mac crossed while its own lock was on, so everything went out
+        uppercase and no press could change it."""
+        caps = FakeQuartz.kCGEventFlagMaskAlphaShift
+        with mock.patch.object(FakeQuartz, "CGEventSourceFlagsState", return_value=caps):
+            redirect_to(self.controller)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "A", flags=caps), self.typed("A"))
+        self.press_caps()
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "E", keycode=0x0E, flags=caps),
+                         self.typed("e", 0x0E))
+
+    def test_mac_already_reporting_new_lock_does_not_invert_twice(self):
+        redirect_to(self.controller)
+        self.press_caps()
+        caps = FakeQuartz.kCGEventFlagMaskAlphaShift
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "A", flags=caps), self.typed("A"))
+
+    def test_keydown_repeat_and_release_count_as_one_press(self):
+        redirect_to(self.controller)
+        event = self.letter("", CAPS_LOCK_KEY_CODE)
+        for kind, repeat in ((FakeQuartz.kCGEventKeyDown, 0), (FakeQuartz.kCGEventKeyDown, 1),
+                             (FakeQuartz.kCGEventKeyUp, 0)):
+            self.controller._event_tap_callback(None, kind, {**event, FakeQuartz.kCGKeyboardEventAutorepeat: repeat}, None)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("A"))
+
+    def test_a_shifted_letter_follows_the_flip(self):
+        redirect_to(self.controller)
+        self.press_caps()
+        flags = FakeQuartz.kCGEventFlagMaskShift
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "A", flags=flags), self.typed("a"))
+
+    def test_a_press_at_home_does_not_flip(self):
+        self.press_caps()
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+
+    def test_input_coming_home_clears_the_flip(self):
+        redirect_to(self.controller)
+        self.press_caps()
+        self.assertTrue(self.controller.translator.remote_caps_lock)
+        self.controller._local_cleanup()
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+
+    def test_the_press_still_reaches_the_other_machine(self):
+        redirect_to(self.controller)
+        while not self.controller.outbound.empty():
+            self.controller.outbound.get_nowait()
+        self.press_caps()
+        sent = []
+        while not self.controller.outbound.empty():
+            sent.append(self.controller.outbound.get_nowait())
+        self.assertEqual(
+            [(message["type"], message["data"]) for message in sent],
+            [
+                (protocol.MSG_KEYDOWN, {"key": "caps_lock"}),
+                (protocol.MSG_KEYUP, {"key": "caps_lock"}),
+            ],
+        )
+
+    def test_a_press_kept_on_this_mac_by_the_ignored_list_still_flips_the_case(self):
+        """macOS turns its own lock over for a press it is left with, so the letters that go on
+        being sent have to follow it."""
+        redirect_to(self.controller)
+        self.controller.ignore_gate.configure([ignored.key(CAPS_LOCK_KEY_CODE)], mouse_only=False)
+        event = {FakeQuartz.kCGKeyboardEventKeycode: CAPS_LOCK_KEY_CODE, "flags": 0}
+        self.assertIs(self.controller._event_tap_callback(None, FakeQuartz.kCGEventFlagsChanged, event, None), event)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("A"))
+
+    def test_a_hand_over_to_a_machine_without_the_capability_stops_following(self):
+        """Input handed from one machine to the next never comes home in between, so the move
+        itself has to say whose lock the letters take."""
+        redirect_to(self.controller)
+        self.press_caps()
+        self.assertTrue(self.controller.translator.remote_caps_lock)
+        with self.controller.book.lock:
+            peers = self.controller.book.data["peers"]
+            peers.append({**peers[0], "id": protocol.id_text(OTHER_ID), "token": "second", "send": True})
+        self.controller._sync_links()
+        self.controller.links["second"].up(self.controller, ident=OTHER_ID, name="Laptop", caps=CAPS)
+        self.controller._follow_caps_lock(protocol.id_text(OTHER_ID))
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+        self.controller._follow_caps_lock(self.link.peer_id)
+        self.assertFalse(self.controller.translator.remote_caps_lock)
+
+
+class CapsLockToAnOlderPeerTests(CapsLockWhileDrivingTests):
+    """A peer that does not say `caps_case` types a plain key with its own Caps Lock on top, as
+    1.5.21 does, so this Mac sends it what 1.5.21 sent: letters in the case its own lock gives."""
+
+    peer_caps = CAPS
+
+    def test_a_press_while_away_flips_the_case_that_is_typed(self):
+        redirect_to(self.controller)
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+        self.press_caps()
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+
+    def test_a_press_that_starts_from_an_uppercase_mac_gives_lowercase(self):
+        caps = FakeQuartz.kCGEventFlagMaskAlphaShift
+        with mock.patch.object(FakeQuartz, "CGEventSourceFlagsState", return_value=caps):
+            redirect_to(self.controller)
+        self.press_caps()
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "A", flags=caps), self.typed("A"))
+
+    def test_keydown_repeat_and_release_count_as_one_press(self):
+        redirect_to(self.controller)
+        event = self.letter("", CAPS_LOCK_KEY_CODE)
+        for kind in (FakeQuartz.kCGEventKeyDown, FakeQuartz.kCGEventKeyUp):
+            self.controller._event_tap_callback(None, kind, {**event, FakeQuartz.kCGKeyboardEventAutorepeat: 0}, None)
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "a"), self.typed("a"))
+
+    def test_a_shifted_letter_follows_the_flip(self):
+        redirect_to(self.controller)
+        self.press_caps()
+        flags = FakeQuartz.kCGEventFlagMaskShift
+        self.assertEqual(self.type_letter(FakeQuartz.kCGEventKeyDown, "A", flags=flags), self.typed("A"))
+
+    def test_input_coming_home_clears_the_flip(self):
+        redirect_to(self.controller)
+        self.press_caps()
+        self.controller._local_cleanup()
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+
+    def test_a_press_kept_on_this_mac_by_the_ignored_list_still_flips_the_case(self):
+        redirect_to(self.controller)
+        self.controller.ignore_gate.configure([ignored.key(CAPS_LOCK_KEY_CODE)], mouse_only=False)
+        self.press_caps()
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+
+    def test_a_hand_over_to_a_machine_without_the_capability_stops_following(self):
+        redirect_to(self.controller)
+        self.controller._follow_caps_lock(self.link.peer_id)
+        self.assertIsNone(self.controller.translator.remote_caps_lock)
+
+
+class CapabilityTests(unittest.TestCase):
+    def test_the_mac_says_caps_case_within_the_hellos_limit(self):
+        self.assertIn("caps_case", bridge.CAPABILITIES)
+        self.assertLessEqual(len(bridge.CAPABILITIES), protocol.MAX_CAPS)
+        hello = protocol.hello_v6(bytes(range(16)), "Mac", "macos", "1.5.21", list(bridge.CAPABILITIES), 24820)
+        self.assertIn("caps_case", protocol.read_hello(hello)["caps"])
+
+    def test_the_mac_injector_has_the_receivers_call_for_such_a_peers_keys(self):
+        self.assertTrue(callable(input_injector_mac.inject_cased_key))
+
+
+class MacInjectorCaseTests(unittest.TestCase):
+    """What the Mac types for a letter from a peer with `caps_case`: the character it was sent."""
+
+    def plan(self, name, mods=(), cased=True):
+        return input_injector_mac.plan_key_event(name, True, set(mods), {}, name.lower(), cased)
+
+    def test_a_small_letter_with_shift_held_is_typed_small(self):
+        # What a PC with Caps Lock on sends for Shift and a letter.
+        self.assertEqual(self.plan("a", ("shift",)), (0, "a"))
+        self.assertEqual(self.plan("a", ("shift_r",)), (0, "a"))
+
+    def test_the_other_letters_keep_their_key(self):
+        self.assertEqual(self.plan("a"), (0x00, None))
+        self.assertEqual(self.plan("A", ("shift",)), (0x00, None))
+        self.assertEqual(self.plan("A"), (0, "A"))
+
+    def test_its_repeat_and_release_go_the_same_way_after_shift_is_let_go(self):
+        held = {}
+        plan = lambda down, mods: input_injector_mac.plan_key_event("a", down, set(mods), held, "a", True)  # noqa: E731
+        self.assertEqual(plan(True, ("shift",)), (0, "a"))
+        self.assertEqual(plan(True, ()), (0, "a"))
+        self.assertEqual(plan(False, ()), (0, "a"))
+        self.assertEqual(held, {})
+        self.assertEqual(plan(True, ()), (0x00, None))
+
+    def test_a_chord_keeps_the_real_key(self):
+        self.assertEqual(self.plan("a", ("shift", "cmd")), (0x00, None))
+
+    def test_a_peer_without_the_capability_is_typed_as_before(self):
+        self.assertEqual(self.plan("a", ("shift",), cased=False), (0x00, None))
 
 
 if __name__ == "__main__":

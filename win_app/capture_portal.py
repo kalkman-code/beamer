@@ -56,6 +56,7 @@ from capture_x11 import (  # noqa: F401  (the same evdev names and titles as X11
     _BUTTONS,
     CHORD_MASK,
     KEYCODE_OFFSET,
+    LOCK_MASK,
     NOT_TRIGGER_VKS,
     UNRECORDABLE_TRIGGER_VKS,
     VK_TITLES,
@@ -432,7 +433,26 @@ class Hooks:
         self.on_permission: Optional[Callable[[str, str, bool], None]] = None
         self._session: Optional[_Session] = None
         self._beat = clock()
+        # The lock this machine's letters are named with while its input is on a peer with
+        # `caps_case` (WIRE.md section 7); None at home and towards any other peer.
+        self._sent_caps_lock: Optional[bool] = None
         self._reset()
+
+    def follow_caps_lock(self, following: bool) -> None:
+        """The sender's word that this machine's input is on a peer with `caps_case`, or no longer
+        is. While it is there the letters are named with the lock the presses sent on ask for,
+        starting from the lock the desktop last reported, whether or not the desktop goes on to
+        move its own lock for a press it has captured."""
+        if not following:
+            self._sent_caps_lock = None
+        elif self._sent_caps_lock is None:
+            locked = self._keymap.core_mods(self._mods[2]) if self._keymap is not None else 0
+            self._sent_caps_lock = bool(locked & LOCK_MASK)
+
+    def caps_lock_sent(self) -> None:
+        """The sender's word that one Caps Lock press went to that peer."""
+        if self._sent_caps_lock is not None:
+            self._sent_caps_lock = not self._sent_caps_lock
 
     def _reset(self) -> None:
         self._pending_push = None
@@ -1110,6 +1130,8 @@ class Hooks:
         if name is None and self._keymap is not None:
             depressed, latched, locked, group = self._mods
             mods = self._keymap.core_mods(depressed | latched | locked)
+            if self._sent_caps_lock is not None:
+                mods = mods | LOCK_MASK if self._sent_caps_lock else mods & ~LOCK_MASK
             for held in self._names_down:
                 held_code = held[1] if isinstance(held, tuple) else held
                 mods |= HELD_MODS.get(held_code, 0)

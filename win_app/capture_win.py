@@ -345,12 +345,17 @@ class KeyboardState:
     def __init__(self) -> None:
         self.shift_down = False
         self.caps_lock = False
+        # The lock this PC's letters are typed with while its input is on a peer with `caps_case`
+        # (WIRE.md section 7): its own as the input left, turned over by each Caps Lock press sent
+        # on. None at home and towards any other peer, where this PC's own lock decides.
+        self.sent_caps_lock: Optional[bool] = None
         self.altgr_down = False
         self.ctrl_down: Set[int] = set()
         self.pending_dead_key: Optional[str] = None
 
     def bytes_for(self, altgr: bool = True) -> Dict[int, int]:
-        state = {VK_SHIFT: 0x80 if self.shift_down else 0x00, VK_CAPITAL: 0x01 if self.caps_lock else 0x00}
+        caps_lock = self.caps_lock if self.sent_caps_lock is None else self.sent_caps_lock
+        state = {VK_SHIFT: 0x80 if self.shift_down else 0x00, VK_CAPITAL: 0x01 if caps_lock else 0x00}
         if altgr and self.altgr_down and not self.ctrl_down:
             state.update({0x11: 0x80, 0x12: 0x80, 0xA5: 0x80})
         return state
@@ -550,6 +555,23 @@ class Hooks:
         # is garbage collected while Windows still holds its address crashes
         # the process the next time a key is pressed.
         self._callbacks: List = []
+
+    def follow_caps_lock(self, following: bool) -> None:
+        """The sender's word that this PC's input is on a peer with `caps_case`, or no longer is.
+        While it is there the letters are typed with the lock the presses sent on ask for, which
+        starts as this PC's own: the hook swallows those presses, so its own lock never moves."""
+        state = self._state
+        if not following:
+            state.sent_caps_lock = None
+        elif state.sent_caps_lock is None:
+            state.sent_caps_lock = state.caps_lock
+
+    def caps_lock_sent(self) -> None:
+        """The sender's word that one Caps Lock press went to that peer. A press kept on this PC
+        is seen by the hook itself."""
+        state = self._state
+        if state.sent_caps_lock is not None:
+            state.sent_caps_lock = not state.sent_caps_lock
 
     def start(self) -> None:
         if user32 is None:
@@ -782,6 +804,8 @@ class Hooks:
             if data.vkCode == VK_CAPITAL and down:
                 # Only an accepted first press changes this PC; swallowed presses belong to its peer.
                 self._state.caps_lock = not self._state.caps_lock
+                # Kept here while the input is away (the ignored list): the letters follow it still.
+                self.caps_lock_sent()
         except Exception:
             # Never let an exception here swallow a key: fail open, log once
             # per event, and let Windows have it.

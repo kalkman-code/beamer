@@ -59,6 +59,10 @@ class FakeQuartz:
         return event.get("flags", 0)
 
     @staticmethod
+    def CGEventSourceFlagsState(_source):
+        return 0
+
+    @staticmethod
     def CGEventKeyboardGetUnicodeString(event, maximum, length, characters):
         value = event.get("unicode", "")
         return len(value.encode("utf-16-le")) // 2, value

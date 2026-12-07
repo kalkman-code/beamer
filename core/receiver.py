@@ -177,6 +177,16 @@ def text_runs(text: str) -> list:
     return runs
 
 
+def _key_injector(link, injector):
+    """The injector's call for a key from this link's peer. Between two machines that both say
+    `caps_case`, each letter arrives in the case the sender's Caps Lock presses ask for (section
+    7); an injector that would otherwise let this machine's own lock change that case has
+    `inject_cased_key` for those keys. Any other pair's keys are typed as before the capability."""
+    said = (getattr(link, "caps", None), getattr(link, "own_caps", None))
+    both = all(isinstance(caps, (frozenset, set, list, tuple)) and "caps_case" in caps for caps in said)
+    return (getattr(injector, "inject_cased_key", None) if both else None) or injector.inject_key
+
+
 def corner_offset(corner: str, edge: str) -> float:
     """Where a corner zone lands the pointer on the edge it crosses: the end nearest the corner,
     0.0 for a top or left end and 1.0 for a bottom or right one (section 8)."""
@@ -1367,7 +1377,7 @@ class LinkResponder:
                 link.held[("key", read["key"])] = read["us"]
             else:
                 link.held.pop(("key", read["key"]), None)
-            injector.inject_key(read["key"], down=down, us=read["us"])
+            _key_injector(link, injector)(read["key"], down=down, us=read["us"])
         elif kind == protocol.MSG_MOUSEMOVE:
             dx, dy = read["dx"], read["dy"]
             if scaled and not (dx or dy):
@@ -1451,7 +1461,7 @@ class LinkResponder:
         for (kind, name), us in reversed(list(link.held.items())):
             try:
                 if kind == "key":
-                    injector.inject_key(name, down=False, us=us)
+                    _key_injector(link, injector)(name, down=False, us=us)
                 else:
                     injector.inject_mouse_button(name, down=False)
             except Exception:

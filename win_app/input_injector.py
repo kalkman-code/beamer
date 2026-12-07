@@ -319,6 +319,13 @@ def _keybd_input(vk: int, scan: int, flags: int) -> INPUT:
     return INPUT(type=INPUT_KEYBOARD, union=_INPUTUNION(ki=key_input))
 
 
+def caps_lock_on() -> bool:
+    """Caps Lock as Windows has it right now: the flip a plain letter key here would apply."""
+    if not _IS_WINDOWS:
+        return False
+    return bool(user32.GetKeyState(0x14) & 1)
+
+
 def _script(character: str) -> str:
     return unicodedata.name(character, "").split(" ")[0]
 
@@ -352,6 +359,7 @@ def plan_key_inputs(
     scan_lookup: ScanLookup,
     us: Optional[str] = None,
     place_lookup: Optional[PlaceLookup] = None,
+    caps_lock: Optional[bool] = None,
 ) -> List[Tuple[int, int, int]]:
     """Pure planning logic: decide which (wVk, wScan, flags) tuples to send.
 
@@ -359,7 +367,10 @@ def plan_key_inputs(
     like inject_key does, so callers (tests) can inspect the bookkeeping.
     Returns an empty list if the key should be dropped. `us` is where the
     key sits on a US keyboard, sent by a physical keyboard and absent from
-    a phone's.
+    a phone's. `caps_lock` is this PC's Caps Lock, given only for a key from
+    a peer whose letters carry their case (the `caps_case` capability): the
+    letter is then typed in the case it arrived in. None leaves a plain key
+    to this PC's own lock, as every key was before that capability.
     """
     keyup_flag = 0 if down else KEYEVENTF_KEYUP
     lowered = name.lower()
@@ -417,6 +428,13 @@ def plan_key_inputs(
         vk = result & 0xFF
         shift_state = (result >> 8) & 0xFF
         shift_only = shift_state == 0x01
+        # From a peer whose letters carry their case, this PC's Caps Lock must not have the last
+        # word over it: a plain key here would type capitals on a locked PC whatever was sent, and
+        # a Caps Lock that came on could not be turned off from the sender's keyboard. Chords are
+        # exempt: they have no case and must reach the app as the real key.
+        if (caps_lock is not None and ch.isalpha() and not mods_down & CHORD_KEYS
+                and (bool(mods_down & SHIFT_KEYS) ^ caps_lock) != ch.isupper()):
+            return [(0, ord(ch), KEYEVENTF_UNICODE | keyup_flag)]
         # Chords need the real key; Caps Lock's character case must not imply a held Shift.
         if mods_down & CHORD_KEYS or shift_state == 0 or (shift_only and mods_down & SHIFT_KEYS):
             scan = scan_lookup(vk)
@@ -459,7 +477,7 @@ def _locked(function):
 
 
 @_locked
-def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
+def inject_key(name: str, down: bool, us: Optional[str] = None, cased: bool = False) -> None:
     LOGGER.debug("key %s %s (mods held: %s)", name, "down" if down else "up", sorted(_mods_down))
     lowered = name.lower()
     chords = {"search": (0x5B, 0x53), "dictation": (0x5B, 0x48), "mic_mute": (0x5B, 0x12, 0x4B)}
@@ -483,12 +501,20 @@ def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
         if not down:
             _named_down.pop(lowered, None)
     else:
-        plan = plan_key_inputs(name, down, _mods_down, _char_vk_down, _vk_key_scan, _map_virtual_key, us, _key_at)
+        plan = plan_key_inputs(name, down, _mods_down, _char_vk_down, _vk_key_scan, _map_virtual_key, us, _key_at,
+                               caps_lock=caps_lock_on() if cased else None)
         if down and plan and lowered in VK_MAP and lowered not in MODIFIER_KEYS:
             _named_down[lowered] = plan[0]
     if not plan:
         return
     _send_input(*(_keybd_input(vk, scan, flags) for vk, scan, flags in plan))
+
+
+def inject_cased_key(name: str, down: bool, us: Optional[str] = None) -> None:
+    """A key from a peer with the `caps_case` capability (WIRE.md section 2): its letters follow the
+    Caps Lock presses it forwarded, so each is typed in the case it arrived in. The receiver calls
+    this in place of inject_key for such a peer, and inject_key for every other."""
+    inject_key(name, down, us, cased=True)
 
 
 def plan_text_inputs(text: str) -> List[Tuple[int, int, int]]:

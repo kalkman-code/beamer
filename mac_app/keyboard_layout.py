@@ -55,8 +55,11 @@ def code_for(character) -> Optional[int]:
 
 
 def translation_for(keycode, flags):
-    # Carbon's modifier byte uses Caps=1, Shift=2 and Option=8, unlike CGEvent's flags.
-    modifiers = (flags >> 16) & 0x0b
+    # Shift and Option line up after shifting down the Quartz flags. Carbon's
+    # alphaLock is bit 2 of this byte; bit 0 would request Command instead.
+    modifiers = (flags >> 16) & 0x0a
+    if flags & (1 << 16):
+        modifiers |= 4
     return _translations.get((keycode, modifiers))
 
 
@@ -153,7 +156,7 @@ class _Carbon:
         kbd_type = self.carbon.LMGetKbdType()
         translations = {}
         dead_keys = []
-        for modifiers in (0, 1, 2, 3, 8, 9, 10, 11):
+        for modifiers in (0, 2, 4, 6, 8, 10, 12, 14):
             for code in (*LAYOUT_KEY_CODES, 0x31):
                 text, dead = self.translate(layout, code, kbd_type, 0, modifiers)
                 if dead:

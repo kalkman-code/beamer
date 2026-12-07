@@ -712,6 +712,11 @@ class WindowsApplication(QWidget):
             self.hooks = capture_win.Hooks(*hook_callbacks, on_seam=self.sender.seam_clip_position)
         else:
             self.hooks = capture_win.Hooks(*hook_callbacks)
+        # A capture that works out each letter's case itself follows the Caps Lock presses sent on
+        # (WIRE.md section 7). X11 has no need: the server's own lock follows them under the grab.
+        if hasattr(self.hooks, "follow_caps_lock"):
+            self.sender.caps_case = self.hooks.follow_caps_lock
+            self.sender.caps_lock_sent = self.hooks.caps_lock_sent
         if self.permission_state is not None and hasattr(self.hooks, "on_permission"):
             self.hooks.on_permission = lambda status, detail="", retryable=False: self.permission_state.report(
                 "capture", status, detail, retryable,
@@ -2028,7 +2033,7 @@ class WindowsApplication(QWidget):
             "platform": OWN_PLATFORM,
             "app": VERSION[:32] if VERSION.isascii() and VERSION.isprintable() else "dev",
             # A swipe has no shortcut every Linux desktop shares, so Linux does not offer gestures.
-            "caps": [cap for cap in ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings", "design_sync", "layout", "profiles", "displays", "identify_screens", "ping_rtt", "motion_path")
+            "caps": [cap for cap in ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings", "design_sync", "layout", "profiles", "displays", "identify_screens", "ping_rtt", "motion_path", "caps_case")
                      if not (cap == "gestures" and OWN_PLATFORM == "linux")],
             "port": self._settings_port,
         }

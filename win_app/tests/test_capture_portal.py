@@ -31,6 +31,83 @@ class CapturePortalNamesTests(unittest.TestCase):
         self.assertTrue({122, 123} <= capture_portal.NOT_TRIGGER_VKS)
 
 
+class FakeKeymap:
+    """XKB as far as these tests need it: the A key, with Shift and Caps Lock each turning its case
+    over. libei's mask and the core bits are the same numbers here."""
+
+    def core_mods(self, mask):
+        return mask
+
+    def keysym(self, keycode, mods, group):
+        if keycode != 30 + capture_portal.KEYCODE_OFFSET:
+            return 0
+        upper = bool(mods & 1) != bool(mods & capture_portal.LOCK_MASK)
+        return ord("A") if upper else ord("a")
+
+    def text(self, keysym):
+        return chr(keysym) if keysym else None
+
+
+class SentCapsLockTest(unittest.TestCase):
+    """While this machine's input is on a peer with `caps_case`, its letters are named with the lock
+    the Caps Lock presses sent on ask for (WIRE.md section 7), whatever the desktop reports."""
+
+    def setUp(self):
+        self.named = []
+        self.hooks = capture_portal.Hooks(self.on_key, None, None)
+        self.hooks._keymap = FakeKeymap()
+        self.device = object()
+
+    def on_key(self, name, down, vk, us):
+        if down:
+            self.named.append(name)
+        if name == "caps_lock" and down:
+            self.hooks.caps_lock_sent()
+        return True
+
+    def typed(self, *steps):
+        del self.named[:]
+        for step in steps:
+            for down in (True, False):
+                self.hooks._key_event(58 if step == "caps" else 30, down, self.device)
+        return [name for name in self.named if name != "caps_lock"]
+
+    def test_letters_follow_each_press_sent_to_a_peer_with_the_capability(self):
+        self.hooks.follow_caps_lock(True)
+        self.assertEqual(self.typed("a", "caps", "a", "caps", "a"), ["a", "A", "a"])
+
+    def test_they_start_from_the_desktops_lock_where_the_desktop_says_it(self):
+        self.hooks._mods = (0, 0, capture_portal.LOCK_MASK, 0)
+        self.hooks.follow_caps_lock(True)
+        self.assertEqual(self.typed("a", "caps", "a"), ["A", "a"])
+
+    def test_shift_still_turns_the_case_over(self):
+        self.hooks.follow_caps_lock(True)
+        self.typed("caps")
+        self.hooks._key_event(42, True, self.device)  # left Shift
+        self.assertEqual(self.typed("a"), ["a"])
+
+    def test_to_a_peer_without_the_capability_the_desktops_word_decides_as_before(self):
+        self.hooks.follow_caps_lock(False)
+        self.assertEqual(self.typed("a", "caps", "a"), ["a", "a"])
+        self.hooks._mods = (0, 0, capture_portal.LOCK_MASK, 0)
+        self.assertEqual(self.typed("a", "caps", "a"), ["A", "A"])
+
+    def test_input_coming_home_ends_it_and_the_next_visit_starts_afresh(self):
+        self.hooks.follow_caps_lock(True)
+        self.typed("caps")
+        self.hooks.follow_caps_lock(False)
+        self.assertIsNone(self.hooks._sent_caps_lock)
+        self.hooks.follow_caps_lock(True)
+        self.assertEqual(self.typed("a"), ["a"])
+
+    def test_a_hand_over_between_two_such_peers_keeps_what_the_presses_asked_for(self):
+        self.hooks.follow_caps_lock(True)
+        self.typed("caps")
+        self.hooks.follow_caps_lock(True)
+        self.assertEqual(self.typed("a"), ["A"])
+
+
 class BarrierTest(unittest.TestCase):
     def test_a_scoped_wayland_zone_does_not_create_barriers_on_another_display(self):
         screens = [Rect(0, 0, 1920, 1080), Rect(1920, 0, 1920, 1080)]

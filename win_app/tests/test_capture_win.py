@@ -503,6 +503,91 @@ class LockKeyHookTests(unittest.TestCase):
         self.assertFalse(native[0x14])
 
 
+class SentCapsLockTests(unittest.TestCase):
+    """While this PC's input is on a peer with `caps_case`, its letters are composed with the lock
+    the Caps Lock presses sent on ask for (WIRE.md section 7). The hook swallows those presses, so
+    this PC's own lock, and the letters it types at home, stay as they were."""
+
+    key = LockKeyHookTests.key
+    HookData = LockKeyHookTests.HookData
+
+    @staticmethod
+    def translate(vk, scan, keyboard):
+        return chr(vk) if keyboard[capture_win.VK_CAPITAL] else chr(vk).lower()
+
+    def setUp(self):
+        self.native = {0x14: False, "down": set()}
+        self.away = True
+        self.kept_here = set()
+        self.sent = []
+        self.hooks = capture_win.Hooks(self.on_key, Mock(), Mock())
+
+    def on_key(self, name, down, vk, us):
+        """The sender: everything goes to the peer while the input is away, but for a key on the
+        ignored list."""
+        if not self.away or name in self.kept_here:
+            return False
+        if down:
+            self.sent.append(name)
+        if name == "caps_lock" and down:
+            self.hooks.caps_lock_sent()
+        return True
+
+    def tap(self, vk):
+        with patch.object(capture_win, "_to_unicode", self.translate):
+            for down in (True, False):
+                self.key(self.hooks, vk, down, self.native)
+
+    def typed(self, *steps):
+        del self.sent[:]
+        for step in steps:
+            self.tap(0x14 if step == "caps" else 0x4B)
+        return [name for name in self.sent if name != "caps_lock"]
+
+    def test_letters_follow_each_press_sent_to_a_peer_with_the_capability(self):
+        self.hooks.follow_caps_lock(True)
+        self.assertEqual(self.typed("k", "caps", "k", "caps", "k"), ["k", "K", "k"])
+        self.assertFalse(self.native[0x14])
+        self.assertFalse(self.hooks._state.caps_lock)
+
+    def test_they_start_from_this_pcs_own_lock(self):
+        self.hooks._state.caps_lock = self.native[0x14] = True
+        self.hooks.follow_caps_lock(True)
+        self.assertEqual(self.typed("k", "caps", "k"), ["K", "k"])
+        self.assertTrue(self.native[0x14])
+        self.assertTrue(self.hooks._state.caps_lock)
+
+    def test_to_a_peer_without_the_capability_this_pcs_own_lock_decides(self):
+        self.hooks.follow_caps_lock(False)
+        self.assertEqual(self.typed("k", "caps", "k"), ["k", "k"])
+        self.hooks._state.caps_lock = True
+        self.assertEqual(self.typed("k", "caps", "k"), ["K", "K"])
+
+    def test_input_coming_home_goes_back_to_this_pcs_own_lock(self):
+        self.hooks.follow_caps_lock(True)
+        self.typed("caps")
+        self.assertTrue(self.hooks._state.sent_caps_lock)
+        self.hooks.follow_caps_lock(False)
+        self.assertIsNone(self.hooks._state.sent_caps_lock)
+        self.away = False
+        self.assertEqual(self.hooks._state.bytes_for()[capture_win.VK_CAPITAL], 0x00)
+
+    def test_a_hand_over_between_two_such_peers_keeps_what_the_presses_asked_for(self):
+        self.hooks.follow_caps_lock(True)
+        self.typed("caps")
+        self.hooks.follow_caps_lock(True)
+        self.assertTrue(self.hooks._state.sent_caps_lock)
+
+    def test_a_press_kept_on_this_pc_while_away_is_followed_too(self):
+        """A Caps Lock on the ignored list stays here and turns this PC's own lock over, and the
+        letters still being sent follow it."""
+        self.hooks.follow_caps_lock(True)
+        self.kept_here.add("caps_lock")
+        self.assertEqual(self.typed("k", "caps", "k"), ["k", "K"])
+        self.assertTrue(self.native[0x14])
+        self.assertTrue(self.hooks._state.caps_lock)
+
+
 class HandMotionTests(unittest.TestCase):
     """What the WM_INPUT reader keeps. Raw Input reports a SendInput move
     exactly as it reports the mouse, so the injector's stamp is the only

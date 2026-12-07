@@ -249,6 +249,14 @@ class LinkSender:
         self.identify_callback: Optional[Callable] = None
         self.paired_callback: Optional[Callable] = None
         self.link_callback: Optional[Callable[[bytes, bool], None]] = None
+        # Where this machine's letters take their case from (WIRE.md section 7), for a capture that
+        # composes them itself and an app that says `caps_case`: `caps_case(True)` when the input
+        # lands on a peer with that capability, `caps_case(False)` when it lands anywhere else, and
+        # `caps_lock_sent()` for each Caps Lock press sent to such a peer. Called on the thread
+        # that moved the input or read the key.
+        self.caps_case: Optional[Callable[[bool], None]] = None
+        self.caps_lock_sent: Optional[Callable[[], None]] = None
+        self._caps_case = False
 
         self.links = links(self) if links is not None else _default_links(self)
 
@@ -557,6 +565,7 @@ class LinkSender:
             return True
         # Main and keypad Enter share a VK; Num Lock can change a keypad key's VK mid-hold.
         held = name if name.startswith("numpad_") else vk if vk is not None else name
+        first_press = down and held not in self._keys_down
         if down:
             data = self._keys_down.get(held) or self._key_data(name, us)
             self._keys_down[held] = data
@@ -640,7 +649,10 @@ class LinkSender:
             self._pending_windows_key = None
             if pending_data is not None:
                 self._input({"type": protocol.MSG_KEYDOWN, "data": dict(pending_data)})
-        return self._input({"type": protocol.MSG_KEYDOWN if down else protocol.MSG_KEYUP, "data": dict(data)})
+        sent = self._input({"type": protocol.MSG_KEYDOWN if down else protocol.MSG_KEYUP, "data": dict(data)})
+        if sent and first_press and data["key"] == "caps_lock" and self._caps_case and self.caps_lock_sent is not None:
+            self._call(self.caps_lock_sent)
+        return sent
 
     def on_text(self, text: str, vk: Optional[int] = None, down: bool = True) -> bool:
         """Sends a composed key sequence as text when this PC's input is away."""
@@ -1507,8 +1519,10 @@ class LinkSender:
             if self._pin_point is None:
                 self._pin_point = self._desktop_module().cursor_position()
             LOGGER.info("input is on %s%s", self._name(moved.to), _at_edge(moved.edge))
+            self._follow_caps_case(moved.to)
             self._report_redirecting(True)
             return
+        self._follow_caps_case(None)
         self._pin_point = None
         self._ignore_gate.reset()
         # A fresh set of models, not a reset one: a model disarms itself at breakthrough so a burst
@@ -1561,6 +1575,15 @@ class LinkSender:
             self._arrival_callback(edge, x, y)
         except Exception:
             LOGGER.exception("Arrival callback failed")
+
+    def _follow_caps_case(self, peer: Optional[bytes]) -> None:
+        """Tells the capture whether the machine the input is on now types letters in the case they
+        arrive in. Only then do this machine's letters follow the Caps Lock presses it sends on; to
+        any other machine they keep this machine's own lock, as before the capability. The app sets
+        `caps_case` only where it says the capability itself, which is what the peer goes by."""
+        self._caps_case = peer is not None and "caps_case" in self.links.caps(peer)
+        if self.caps_case is not None:
+            self._call(self.caps_case, self._caps_case)
 
     def _report_redirecting(self, value: bool) -> None:
         if value == self._reported_redirecting:

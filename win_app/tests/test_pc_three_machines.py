@@ -486,6 +486,22 @@ class HeaderResponseTests(WindowTests):
     def test_windows_identity_advertises_ping_response_measurements(self):
         self.assertIn("ping_rtt", self.window._identity()["caps"])
 
+    def test_the_app_says_it_follows_caps_lock_and_joins_its_capture_to_the_sender(self):
+        """The capability is a promise both ways: the injector types a letter as it arrives, and
+        where the capture composes its letters itself it is told when to follow the presses sent
+        on. On X11 the server's own lock follows them, so there is nothing to join."""
+        from core import protocol
+
+        caps = self.window._identity()["caps"]
+        self.assertIn("caps_case", caps)
+        self.assertLessEqual(len(caps), protocol.MAX_CAPS)
+        hooks = self.window.hooks
+        if hasattr(hooks, "follow_caps_lock"):
+            self.assertEqual(self.window.sender.caps_case, hooks.follow_caps_lock)
+            self.assertEqual(self.window.sender.caps_lock_sent, hooks.caps_lock_sent)
+        else:
+            self.assertIsNone(self.window.sender.caps_case)
+
 
 class CrossingPageTests(WindowTests):
     def drop(self, peer, x, y, w=160, h=100, positions=None):
