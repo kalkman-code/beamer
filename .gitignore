@@ -27,3 +27,6 @@ docs/pdf/
 
 # Offscreen audit fixtures, measurements and renders.
 /renders/
+
+# Editor settings
+/.vscode/
