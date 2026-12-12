@@ -11,6 +11,7 @@ import bridge, clipboard_mac, config, crossing, gestures, key_codes, link_state,
 import notch_beam, notch_island, pages, pointer_hide, previews, settings_store, theme, tokens
 from core import pairing, protocol
 import wake, widgets
+import node_window, screen_view_feature
 
 assert ".app/" in bridge.__file__, bridge.__file__
 

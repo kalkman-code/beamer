@@ -128,7 +128,7 @@ class StatusText(Case):
     def test_a_version_7_preamble_names_the_peer_as_newer(self):
         self.machine.settings.peer(TOKENS[B])["host"] = "127.0.0.1"
         self.raw().sendall(b"BEAMY\x07" + os.urandom(8))
-        expected = (ServerState.ERROR, "Bee runs a newer Beamer: update Beamer on this machine")
+        expected = (ServerState.ERROR, "Bee runs a newer Beamer: update Beamer on this computer")
         self.assertTrue(wait_for(lambda: expected in self.machine.statuses), self.machine.statuses)
 
     def test_a_cleartext_frame_from_before_version_4_names_the_peer(self):
@@ -137,10 +137,37 @@ class StatusText(Case):
         expected = (ServerState.ERROR, "Update Beamer on Bee: it is older than this one")
         self.assertTrue(wait_for(lambda: expected in self.machine.statuses), self.machine.statuses)
 
-    def test_an_address_no_peer_has_is_named_as_it_is(self):
-        self.raw().sendall(b"BEAMY\x05" + os.urandom(8))
-        expected = (ServerState.ERROR, "Update Beamer on 127.0.0.1: it is older than this one")
-        self.assertTrue(wait_for(lambda: expected in self.machine.statuses), self.machine.statuses)
+    def test_silent_connections_from_one_address_cannot_crowd_out_the_handshakes(self):
+        # A displaced connection's thread lives until its 1 s preamble deadline (shutdown does not
+        # wake a blocked read on macOS), so forty silent connections a second from one address
+        # once held all 32 handshake threads and every other peer was closed at once.
+        responder = self.machine.responder
+        for _ in range(40):
+            try:
+                self.raw()
+            except ConnectionResetError:
+                # macOS can report the flood limiter's close during connect(), before recv().
+                pass
+        with responder._lock:
+            running = responder._handshaking
+        self.assertLessEqual(running, receiver.MAX_DISPLACED_PER_ADDRESS + 1, running)
+        self.assertLess(running, receiver.MAX_HANDSHAKE_THREADS)
+        self.assertTrue(wait_for(lambda: responder._displaced_by.get("127.0.0.1", 0) == 0, 3.0))
+        self.link()
+        self.assertTrue(wait_for(lambda: (ServerState.CONNECTED, "Connected to Bee") in self.machine.statuses))
+
+    def test_reset_flood_probes_still_require_a_real_authenticated_link(self):
+        with mock.patch.object(self, "raw", side_effect=ConnectionResetError) as probes:
+            self.test_silent_connections_from_one_address_cannot_crowd_out_the_handshakes()
+        self.assertEqual(probes.call_count, 40)
+
+    def test_an_address_no_peer_has_sets_no_status(self):
+        # Fourteen bytes from any host on the network must not park an error in the app.
+        for probe in (b"BEAMY\x05" + os.urandom(8), b"BEAMY\x07" + os.urandom(8), b"GET / HTTP/1.0\r\n"):
+            with self.subTest(probe=probe):
+                self.raw().sendall(probe)
+                self.assertFalse(wait_for(lambda: any(state == ServerState.ERROR for state, _ in self.machine.statuses), 0.5),
+                                 self.machine.statuses)
 
 
 class NothingThatMovesTheSeq(Case):
@@ -298,7 +325,7 @@ class LockScreen(Case):
         return [m["data"] for m in link.seen if m["type"] == SWITCH]
 
     def test_a_machine_that_locks_mid_drive_sends_its_owner_home_once(self):
-        # Issue 5, 30-09-2026: the owner's pointer was left stuck on the lock screen.
+        # The pointer was left stuck on the lock screen.
         lock = Unlock(locked=False)
         self.machine = self.start(lock)
         with mock.patch.object(receiver, "FORCED_END_SECONDS", 2.0):
@@ -439,7 +466,7 @@ class Pressure(Case):
         self.assertNotIn(("move", -60, 0), self.machine.injected())
 
     def test_the_log_names_the_edge_a_pointer_landed_on_and_the_edge_it_pushed_through(self):
-        # 02-10 20:40: input bounced between two machines every half second, and neither log
+        # Input bounced between two machines every half second, and neither log
         # said which edges, so a bad arrangement could not be told from a hand wiggling at one.
         with self.assertLogs(receiver.LOGGER, level="INFO") as said:
             link = self.owner(resistance_px=0, reach=[], edge="right", offset=0.5)
@@ -525,7 +552,7 @@ class Binding(unittest.TestCase):
             self.assertTrue(wait_for(lambda: any(state == ServerState.ERROR for state, _ in machine.statuses), 3.0), machine.statuses)
             detail = next(detail for state, detail in machine.statuses if state == ServerState.ERROR)
             self.assertIn(f"port {port}", detail)
-            self.assertIn("Connection page", detail)
+            self.assertIn("Change the port on Advanced.", detail)
             holder.close()
             self.assertTrue(wait_for(lambda: (ServerState.WAITING, f"Waiting on port {port}") in machine.statuses, 3.0), machine.statuses)
 
@@ -596,7 +623,7 @@ class HelloAtItsLargest(unittest.TestCase):
 
     def test_a_hello_at_every_maximum_fits_and_reads_back(self):
         initiator, responder = self.pair()
-        hello = protocol.hello_v6(port=65535, hw="aa:bb:cc:dd:ee:ff", **self.largest())
+        hello = protocol.hello_v6(port=65535, hw="00:00:5e:00:53:01", **self.largest())
         frame = initiator.seal(hello)
         self.assertLessEqual(len(frame) - protocol.HEADER_SIZE, protocol.HELLO_MAX_BYTES)
         near, far = socket.socketpair()
@@ -608,7 +635,7 @@ class HelloAtItsLargest(unittest.TestCase):
 
     def test_a_welcome_at_every_maximum_fits_and_reads_back(self):
         initiator, responder = self.pair()
-        welcome = protocol.welcome_v6(accepts=True, hw="aa:bb:cc:dd:ee:ff", **self.largest())
+        welcome = protocol.welcome_v6(accepts=True, hw="00:00:5e:00:53:01", **self.largest())
         frame = responder.seal(welcome)
         self.assertLessEqual(len(frame) - protocol.HEADER_SIZE, protocol.HELLO_MAX_BYTES)
         near, far = socket.socketpair()
@@ -631,24 +658,41 @@ class InjectionErrors(Case):
         return [s for s in self.machine.statuses if s == (ServerState.CONNECTED, "Input error from Bee; see log")]
 
     def test_a_failing_injection_sets_the_status_by_label_and_the_link_stays(self):
-        self.fail()
-        link = self.owner()
-        seq = link.key("keydown", "a")
-        self.assertIsNotNone(link.acked(seq))
-        self.assertTrue(wait_for(lambda: len(self.said()) == 1), self.machine.statuses)
-        self.assertFalse(link.closed.is_set())
+        error = RuntimeError("the desktop refused the key")
+        self.fail(error)
+        with self.assertLogs(receiver.LOGGER, level="ERROR") as logged:
+            try:
+                link = self.owner()
+                seq = link.key("keydown", "a")
+                self.assertIsNotNone(link.acked(seq))
+                self.assertTrue(wait_for(lambda: len(self.said()) == 1), self.machine.statuses)
+                self.assertFalse(link.closed.is_set())
+            finally:
+                self.machine.stop()
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("core.receiver", "ERROR", "Input from %s could not be injected", ("Bee",), RuntimeError, error),
+                          ("core.receiver", "ERROR", "Could not release %r for %s", ("a", "Bee"), RuntimeError, error)])
 
     def test_it_is_said_once_per_interval(self):
-        self.fail()
-        link = self.owner()
-        with mock.patch.object(receiver, "INJECTION_ERROR_STATUS_INTERVAL_SECONDS", 3600.0):
-            for name in "abc":
-                self.assertIsNotNone(link.acked(link.key("keydown", name)))
-            self.assertTrue(wait_for(lambda: len(self.said()) == 1))
-            self.assertEqual(len(self.said()), 1)
-        with mock.patch.object(receiver, "INJECTION_ERROR_STATUS_INTERVAL_SECONDS", 0.0):
-            self.assertIsNotNone(link.acked(link.key("keydown", "d")))
-            self.assertTrue(wait_for(lambda: len(self.said()) == 2), self.machine.statuses)
+        error = RuntimeError("the desktop refused the key")
+        self.fail(error)
+        with self.assertLogs(receiver.LOGGER, level="ERROR") as logged:
+            try:
+                link = self.owner()
+                with mock.patch.object(receiver, "INJECTION_ERROR_STATUS_INTERVAL_SECONDS", 3600.0):
+                    for name in "abc":
+                        self.assertIsNotNone(link.acked(link.key("keydown", name)))
+                    self.assertTrue(wait_for(lambda: len(self.said()) == 1))
+                    self.assertEqual(len(self.said()), 1)
+                with mock.patch.object(receiver, "INJECTION_ERROR_STATUS_INTERVAL_SECONDS", 0.0):
+                    self.assertIsNotNone(link.acked(link.key("keydown", "d")))
+                    self.assertTrue(wait_for(lambda: len(self.said()) == 2), self.machine.statuses)
+            finally:
+                self.machine.stop()
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("core.receiver", "ERROR", "Input from %s could not be injected", ("Bee",), RuntimeError, error)] * 4
+                         + [("core.receiver", "ERROR", "Could not release %r for %s", (name, "Bee"), RuntimeError, error)
+                            for name in "dcba"])
 
 
 if __name__ == "__main__":

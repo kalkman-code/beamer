@@ -23,7 +23,7 @@ sys.path.insert(0, str(TESTS))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QFont
-from PySide6.QtWidgets import QApplication, QFrame, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QWidget
 
 import pages_win
 import theme
@@ -77,9 +77,11 @@ def widget_record(widget, origin):
 
 
 def measurements(window, key, width, scale):
-    scroll = window.stack.currentWidget()
-    page = scroll.widget()
-    column = page.findChild(QWidget, "page_column")
+    current = window.stack.currentWidget()
+    scroll = current if isinstance(current, QScrollArea) else current.findChild(QScrollArea)
+    page = scroll.widget() if scroll is not None else current
+    column = page.findChild(QWidget, "page_column") or page
+    viewport = scroll.viewport() if scroll is not None else page
     modules = [child for child in page.findChildren(QFrame)
                if child.property("vernier") == "module" and child.isVisible()]
     visible = [child for child in descendants(column) if child.isVisible()]
@@ -94,10 +96,7 @@ def measurements(window, key, width, scale):
         group = getattr(window, attr, None)
         if group is None:
             continue
-        row_groups[attr] = {
-            family: [widget_record(tile, group.view) for tile in choices._tiles.values()]
-            for family, choices in group.groups.items()
-        }
+        row_groups[attr] = {"catalogue": group.visible_values(), "list": widget_record(group.list, group.view)}
     swatches = getattr(window, "glow_colour_choice", None)
     return {
         "page": key,
@@ -116,13 +115,12 @@ def measurements(window, key, width, scale):
         },
         "sidebar": widget_record(window.sidebar, window),
         "page_column": widget_record(column, page),
-        "viewport": [scroll.viewport().width(), scroll.viewport().height()],
+        "viewport": [viewport.width(), viewport.height()],
         "document": [page.width(), page.height()],
         "sections": [widget_record(module, page) for module in modules],
         "overflowing_children": overflowing,
         "style_families": row_groups,
-        "swatches": ({value: widget_record(sw, swatches.view)
-                      for value, sw in swatches._swatches.items()} if swatches else {}),
+        "colour_choices": list(swatches.values) if swatches else [],
         "selected_sidebar": [name for name, button in window.sidebar._buttons.items()
                              if button.isChecked()],
         "focused_sidebar": [name for name, button in window.sidebar._buttons.items()
@@ -195,6 +193,8 @@ def run_case(width, scale):
             window._select_page(key)
             settle(app)
             scroll = window.stack.currentWidget()
+            if key == "design":
+                scroll = scroll.findChild(QScrollArea)
             page = scroll.widget()
             page_images = []
             for position in ("top", "middle", "bottom"):
@@ -228,6 +228,105 @@ def run_case(width, scale):
         window.close()
         window.deleteLater()
         app.processEvents()
+        synthetic_dir.cleanup()
+
+
+def run_sidebar(width, height, destination):
+    import tempfile
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    app = QApplication.instance() or QApplication([])
+    theme.init_fonts()
+    app.setFont(theme.font(theme.TYPE["body"]))
+    scratch = OUT / "sidebar-working"
+    scratch.mkdir(parents=True, exist_ok=True)
+    synthetic_dir = tempfile.TemporaryDirectory(prefix="beamer-sidebar-render-", dir=scratch)
+    window = SyntheticWindow(write_synthetic_settings(Path(synthetic_dir.name)))
+    window.full_screen_timer.stop()
+    window.refresh_timer.stop()
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+    window.resize(width, height)
+    window.show()
+    settle(app)
+    try:
+        path = destination / "sidebar-window.png"
+        image = window.grab().toImage()
+        if image.isNull() or not image.save(str(path)):
+            raise RuntimeError(f"sidebar render failed: {path}")
+        record = {
+            "window": [window.width(), window.height()],
+            "sidebar": rect_in(window.sidebar, window),
+            "items": {name: rect_in(button, window.sidebar)
+                      for name, button in window.sidebar._buttons.items()},
+            "footer": rect_in(window.sidebar.foot, window.sidebar)
+                      if hasattr(window.sidebar, "foot") else None,
+            "render": str(path),
+        }
+        (destination / "sidebar-measurements.json").write_text(json.dumps(record, indent=2) + "\n")
+        print(json.dumps(record))
+    finally:
+        window.server.stop()
+        window.close()
+        window.deleteLater()
+        settle(app)
+        synthetic_dir.cleanup()
+
+
+def run_settings_pages(destination):
+    import tempfile
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    app = QApplication.instance() or QApplication([])
+    theme.init_fonts()
+    app.setFont(theme.font(theme.TYPE["body"]))
+    scratch = OUT / "settings-pages-working"
+    scratch.mkdir(parents=True, exist_ok=True)
+    synthetic_dir = tempfile.TemporaryDirectory(prefix="beamer-settings-pages-", dir=scratch)
+    window = SyntheticWindow(write_synthetic_settings(Path(synthetic_dir.name)))
+    window.full_screen_timer.stop()
+    window.refresh_timer.stop()
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+    window.show()
+    settle(app)
+    records = []
+    try:
+        for width, height in ((640, 600), (900, 640)):
+            window.resize(width, height)
+            settle(app)
+            for key, _name, _purpose in pages_win.PAGES:
+                window._select_page(key)
+                settle(app)
+                current = window.stack.currentWidget()
+                scroll = current if isinstance(current, QScrollArea) else current.findChild(QScrollArea)
+                page = scroll.widget() if scroll is not None else current
+                record = measurements(window, key, width, 1.0)
+                record["requested_height_dip"] = height
+                for position, fraction in (("top", 0), ("bottom", 1)):
+                    if scroll is not None:
+                        bar = scroll.verticalScrollBar()
+                        bar.setValue(round(bar.minimum() + (bar.maximum() - bar.minimum()) * fraction))
+                        settle(app)
+                    path = destination / f"{key}-{width}x{height}-{position}.png"
+                    image = window.grab().toImage()
+                    if image.isNull() or not image.save(str(path)):
+                        raise RuntimeError(f"settings render failed: {path}")
+                path = destination / f"{key}-{width}x{height}-document.png"
+                image = capture_document(page)
+                if image.isNull() or not image.save(str(path)):
+                    raise RuntimeError(f"settings document render failed: {path}")
+                record["render"] = str(path)
+                record["actual_window_dip"] = [window.width(), window.height()]
+                record["document"] = [page.width(), page.height()]
+                records.append(record)
+                print(key, width, height, "document", page.size().width(), page.size().height(), flush=True)
+        (destination / "measurements.json").write_text(json.dumps(records, indent=2) + "\n")
+    finally:
+        window.server.stop()
+        window.close()
+        window.deleteLater()
+        settle(app)
         synthetic_dir.cleanup()
 
 
@@ -314,7 +413,7 @@ def run_crossing_state(state, destination):
         width, height = (640, 600) if state == 7 else (960, 760)
         window.resize(width, height)
         window.show()
-        window._select_page("crossing")
+        window._select_feature_capability("crossing-overview")
         settle(app)
         scroll = window.stack.currentWidget()
         chrome = window.height() - scroll.viewport().height()
@@ -328,8 +427,8 @@ def run_crossing_state(state, destination):
         record = {"state": state, "file": str(destination), "size": [raster.width(), raster.height()],
                   "ledger_narrow": window.crossing_ledger.narrow,
                   "map_height": window.atlas_canvas.height(),
-                  "hint_gap": (window.atlas_canvas_hint.mapTo(window.ways_module, QPoint()).y()
-                               - window.atlas_canvas.mapTo(window.ways_module, QPoint(0, window.atlas_canvas.height())).y()),
+                  "hint_gap": (window.atlas_canvas_hint.mapTo(window.arrangement_module, QPoint()).y()
+                               - window.atlas_canvas.mapTo(window.arrangement_module, QPoint(0, window.atlas_canvas.height())).y()),
                   "horizontal_scroll": scroll.horizontalScrollBar().maximum(),
                   "rows": [{"name": row.name.full_text, "status": row.status.text(),
                              "edges": {side: chip.kind for side, chip in row.edge_chips.chips.items() if not chip.isHidden()},
@@ -389,6 +488,8 @@ def run_test_suite(selectors=()):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--crossing-state":
         run_crossing_state(int(sys.argv[2]), sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--settings-pages":
+        run_settings_pages(sys.argv[2])
     elif len(sys.argv) == 2 and sys.argv[1] == "--matrix":
         run_matrix()
     elif len(sys.argv) == 3 and sys.argv[1] == "--compare":
@@ -397,6 +498,8 @@ if __name__ == "__main__":
         run_test_suite(sys.argv[2:])
     elif len(sys.argv) == 4 and sys.argv[1] == "--case":
         run_case(int(sys.argv[2]), sys.argv[3])
+    elif len(sys.argv) == 5 and sys.argv[1] == "--sidebar":
+        run_sidebar(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
     else:
-        print("usage: render_settings_layout.py --matrix | --case WIDTH SCALE", file=sys.stderr)
+        print("usage: render_settings_layout.py --matrix | --case WIDTH SCALE | --sidebar WIDTH HEIGHT OUT", file=sys.stderr)
         raise SystemExit(2)

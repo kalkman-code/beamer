@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from bridge import KVMController
 from core import protocol
-from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger, settle
+from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger, settle, stop_controller
 from fake_link import CAPS, OTHER_ID, PEER_ID, FakeLink, bring_up
 
 
@@ -28,6 +28,7 @@ class Base(unittest.TestCase):
             make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=self.clock,
             clipboard=self.clipboard, link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080),
         )
+        self.addCleanup(stop_controller, self.controller)
         self.alerts = []
         self.controller.on_user_alert = lambda title, message: self.alerts.append(message)
         self.crossings = []
@@ -77,13 +78,15 @@ class AckStallRecoveryTests(Base):
 
 class HardwareHookTests(unittest.TestCase):
     def controller(self, **kwargs):
-        return KVMController(
+        controller = KVMController(
             make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
             clipboard=FakeClipboard("hello"), link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080), **kwargs,
         )
+        self.addCleanup(stop_controller, controller)
+        return controller
 
     def test_each_link_is_handed_the_controllers_hardware_hook(self):
-        hook = lambda host: "aa:bb:cc:dd:ee:ff"
+        hook = lambda host: "00:00:5e:00:53:01"
         self.assertIs(self.controller(hardware=hook)._primary_link.hardware, hook)
 
     def test_no_hook_leaves_the_link_without_one(self):
@@ -500,7 +503,7 @@ class ComingHomeTests(Base):
         message = protocol.switch_v6(1, protocol.read_id(self.own))
         message["data"]["taken_over_by"] = protocol.id_text(OTHER_ID)
         self.arrives(message)
-        self.assertEqual(self.alerts, ["Another machine took over Office PC"])
+        self.assertEqual(self.alerts, ["Another computer took over Office PC"])
 
     def test_the_peer_sending_input_home_lands_the_pointer_where_it_left(self):
         self.arrives(protocol.switch_v6(1, protocol.read_id(self.own), "right", 0.25))
@@ -516,7 +519,24 @@ class ComingHomeTests(Base):
         with self.assertLogs(self.controller.logger, level="INFO") as said:
             self.arrives(protocol.switch_v6(1, protocol.read_id(self.own), "right", 0.25))
         moves = [line for line in said.output if "move applied:" in line]
-        self.assertTrue(moves and "at the right edge" in moves[-1], said.output)
+        self.assertTrue(moves and "at the right edge of this Mac" in moves[-1], said.output)
+
+    def test_the_log_names_the_machine_whose_edge_a_take_lands_at(self):
+        # The PC's arrival edge was read as this Mac's departure edge; the harness then pushed
+        # this Mac's left edge, which had no zone.
+        self.controller.set_redirecting(False)
+        with self.assertLogs(self.controller.logger, level="INFO") as said:
+            self.controller.set_redirecting(True, edge="left", offset=0.5)
+        moves = [line for line in said.output if "move applied: to Office PC" in line]
+        self.assertTrue(moves and "at the left edge of Office PC" in moves[-1], said.output)
+
+    def test_a_take_to_a_named_display_logs_the_side_it_lands_on(self):
+        # A headless visit's `edge` is this Mac's departure side; the pointer lands on `side`.
+        self.controller.set_redirecting(False)
+        with self.assertLogs(self.controller.logger, level="INFO") as said:
+            self.controller.set_redirecting(True, edge="right", offset=0.5, display="0", side="bottom")
+        moves = [line for line in said.output if "move applied: to Office PC" in line]
+        self.assertTrue(moves and "at the bottom edge of Office PC" in moves[-1], said.output)
 
     def test_a_send_home_without_a_position_still_returns_input_and_shows_the_arrival(self):
         self.arrives(protocol.switch_v6(1, protocol.read_id(self.own)))
@@ -526,7 +546,7 @@ class ComingHomeTests(Base):
     def test_a_refusal_for_the_current_route_sends_input_home_with_the_reason(self):
         self.arrives(protocol.refuse_msg(1, "owned"))
         self.assertFalse(self.controller.redirecting)
-        self.assertEqual(self.alerts, ["Can't cross to Office PC: another machine is driving it."])
+        self.assertEqual(self.alerts, ["Can't cross to Office PC: another computer is driving it."])
 
     def test_a_refusal_names_the_other_machine_that_owns_the_responder(self):
         peer = dict(self.controller.book.data["peers"][0], id=protocol.id_text(OTHER_ID),
@@ -572,6 +592,7 @@ class ClipboardTests(Base):
                                   ("x" * (protocol.CLIPBOARD_MAX_BYTES + 1), None, CAPS),
                                   (None, b"not a PNG", CAPS), ("unsupported", None, ())):
             with self.subTest(text_length=len(text or ""), image=image, caps=caps):
+                self.doCleanups()
                 self.setUp()
                 self.up(caps=caps)
                 self.clipboard.copy(text)
@@ -994,11 +1015,39 @@ class LinkSetTests(Base):
         self.controller._link_state(self.link, False, "Office PC is unreachable from this machine.")
         self.assertEqual(self.controller.connection_status, "Office PC is unreachable from this machine.")
 
+    def test_down_log_uses_the_saved_peer_name_without_token_fragments(self):
+        token = self.link.token
+        with self.controller.book.lock:
+            peer = next(entry for entry in self.controller.book.data["peers"] if entry.get("token") == token)
+            peer["name"] = "Office PC"
+        with self.assertLogs(self.controller.logger, "WARNING") as logged:
+            self.controller._link_state(self.link, False, "Connection timed out.")
+        message = logged.records[0].getMessage()
+        self.assertEqual(message, "link to Office PC: Connection timed out.")
+        self.assertFalse(any(token[i:i + 6] in message for i in range(len(token) - 5)))
+
+    def test_a_peer_book_read_failure_does_not_stop_link_down_cleanup(self):
+        token = self.link.token
+        self.up()
+        callbacks = []
+        self.controller.on_status_change = lambda: callbacks.append(self.peer not in self.controller._peers_up)
+        self.controller.book.read = mock.Mock(side_effect=OSError("peer book is locked"))
+
+        with self.assertLogs(self.controller.logger, "WARNING") as logged:
+            self.controller._link_state(self.link, False, "Connection timed out.")
+
+        self.assertNotIn(self.peer, self.controller._peers_up)
+        self.assertIn(True, callbacks)
+        message = logged.records[0].getMessage()
+        self.assertEqual(message, "link to a paired computer: Connection timed out.")
+        self.assertFalse(any(token[i:i + 6] in message for i in range(len(token) - 5)))
+
     def test_a_locked_peer_is_called_unlocking(self):
         self.up()
         self.link.peer_locked = True
         self.assertTrue(self.controller.windows_locked)
-        self.assertEqual(self.controller.connection_status, "Unlocking 192.0.2.10…")
+        self.assertEqual(self.controller.peer_label, "Office PC")
+        self.assertEqual(self.controller.connection_status, "Unlocking Office PC…")
 
     def test_the_round_trip_is_the_upper_median_of_the_last_trips_on_the_machine_input_is_on(self):
         self.up()
@@ -1078,17 +1127,16 @@ class GestureNamesTests(Base):
 
 class UnreachableWordsTests(Base):
     def test_a_hand_over_refused_as_owned_says_so_rather_than_could_not_be_reached(self):
-        # Opus review: owned and busy left WHY_TEXT, so an onward refusal fell back to "could not be reached".
+        # Owned and busy left WHY_TEXT, so an onward refusal fell back to an unreachable notice.
         from core.owner import Unreachable
         self.up()
         self.controller._on_unreachable(Unreachable(self.peer, "owned", OTHER_ID))
-        self.assertEqual(self.alerts, ["Can't cross to Office PC: another machine is driving it."])
+        self.assertEqual(self.alerts, ["Can't cross to Office PC: another computer is driving it."])
 
 
 class ItsOwnKeyboardTests(Base):
-    """beta.4 on 02-10-2026: the Mac's tap kept swallowing every key for nine minutes while its owner
-    said input was home, and the outbound worker dropped each one without a word. A Mac that thinks
-    it is redirecting never keeps its keyboard while its input is home."""
+    """The Mac's tap kept swallowing keys after input came home, and the outbound worker dropped
+    them. When input is home the local keyboard must work even if the tap still thinks it is away."""
 
     def tap(self, kind, keycode=0x00, character="a"):
         event = {FakeQuartz.kCGKeyboardEventKeycode: keycode, FakeQuartz.kCGKeyboardEventAutorepeat: 0, "unicode": character}
@@ -1202,6 +1250,132 @@ class ItsOwnKeyboardTests(Base):
             self.assertEqual(self.controller.redirecting, self.controller.owner.away)
             self.controller.set_redirecting(False)
             self.assertFalse(self.controller.redirecting or self.controller.owner.away)
+
+
+class StoppedLinkRetryTests(Base):
+    def test_stopped_wanted_link_retries_with_backoff_and_treats_cancellation_as_normal_flow(self):
+        self.controller.start()
+        self.up()
+        initial_starts = self.link.start_count
+
+        scheduled = []
+
+        class CapturingTimer:
+            def __init__(self, delay, fn, args=()):
+                self.delay = delay
+                self.fn = fn
+                self.args = args
+                self.daemon = False
+                self.cancelled = False
+                self.started = False
+                scheduled.append(self)
+
+            def start(self):
+                self.started = True
+
+            def cancel(self):
+                self.cancelled = True
+
+        with mock.patch("bridge.threading.Timer", CapturingTimer):
+            with self.assertLogs(self.controller.logger, level="INFO") as said:
+                self.link.stop()
+                self.link.down(self.controller, "This link was stopped", "off")
+            self.assertFalse(any(line.startswith("WARNING:") for line in said.output), said.output)
+            self.assertEqual(self.controller.connection_status, "Waiting to connect")
+            self.assertEqual(len(scheduled), 1)
+            self.assertAlmostEqual(scheduled[0].delay, 0.1)
+            self.assertTrue(scheduled[0].started)
+
+            # Fire first retry; link starts again.
+            scheduled[0].fn(*scheduled[0].args)
+            self.assertEqual(self.link.start_count, initial_starts + 1)
+            self.assertTrue(self.link.running)
+
+            # A second stop backs off exponentially (0.2s, then 0.4s).
+            self.link.stop()
+            self.link.down(self.controller, "This link was stopped", "off")
+            self.assertEqual(len(scheduled), 2)
+            self.assertAlmostEqual(scheduled[1].delay, 0.2)
+            scheduled[1].fn(*scheduled[1].args)
+            self.assertEqual(self.link.start_count, initial_starts + 2)
+
+            self.link.stop()
+            self.link.down(self.controller, "This link was stopped", "off")
+            self.assertEqual(len(scheduled), 3)
+            self.assertAlmostEqual(scheduled[2].delay, 0.4)
+
+            # Reconnecting clears the backoff so a later stop starts from the base interval again.
+            self.up()
+            self.assertTrue(scheduled[2].cancelled)
+            self.link.stop()
+            self.link.down(self.controller, "This link was stopped", "off")
+            self.assertEqual(len(scheduled), 4)
+            self.assertAlmostEqual(scheduled[3].delay, 0.1)
+
+    def test_stopped_link_is_not_retried_when_send_is_off_or_controller_is_stopping(self):
+        self.controller.start()
+        self.up()
+        scheduled = []
+
+        class CapturingTimer:
+            def __init__(self, delay, fn, args=()):
+                self.delay = delay
+                self.fn = fn
+                self.args = args
+                self.daemon = False
+                scheduled.append(self)
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                pass
+
+        with mock.patch("bridge.threading.Timer", CapturingTimer):
+            self.controller.book.data["peers"][0]["send"] = False
+            self.link.stop()
+            self.link.down(self.controller, "Sending to this computer was switched off", "off")
+            self.assertEqual(scheduled, [])
+
+            self.controller.book.data["peers"][0]["send"] = True
+            self.controller.stop()
+            self.link.down(self.controller, "This link was stopped", "off")
+            self.assertEqual(scheduled, [])
+
+    def test_sync_links_and_inbound_link_retry_an_existing_stopped_link(self):
+        self.controller.start()
+        self.up()
+        scheduled = []
+
+        class CapturingTimer:
+            def __init__(self, delay, fn, args=()):
+                self.delay = delay
+                self.fn = fn
+                self.args = args
+                self.daemon = False
+                scheduled.append(self)
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                pass
+
+        with mock.patch("bridge.threading.Timer", CapturingTimer):
+            # Stopped without calling _link_state: _sync_links still schedules retry.
+            self.link.stop()
+            self.controller._sync_links()
+            self.assertEqual(len(scheduled), 1)
+            scheduled[0].fn(*scheduled[0].args)
+            self.assertTrue(self.link.running)
+
+            # Inbound arrival also nudges a stopped outbound link.
+            self.link.stop()
+            self.controller._clear_stopped_retry(self.link.token)
+            self.controller.on_inbound_link(PEER_ID, True)
+            self.assertEqual(len(scheduled), 2)
+            scheduled[1].fn(*scheduled[1].args)
+            self.assertTrue(self.link.running)
 
 
 if __name__ == "__main__":

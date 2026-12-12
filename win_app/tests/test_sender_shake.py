@@ -16,7 +16,7 @@ PEER = b"peer-peer-peer-01"
 
 def qualifying_windows_trace(start=0.31):
     strokes = qualifying_strokes(length=STROKE_WINDOWS * 1.25)
-    strokes.append((1, STROKE_WINDOWS * 0.25 + 0.001, 0.02))
+    strokes.append((-1, STROKE_WINDOWS * 0.25 + 0.001, 0.02))
     return trace(strokes, start=start)
 
 
@@ -33,6 +33,10 @@ class Owner:
         self.away = True
         self.on = PEER
         self.homes = 0
+        self.input_mode = "both"
+
+    def sends(self, category):
+        return self.input_mode in ("both", category)
 
     def go(self, peer):
         if peer is None and self.away:
@@ -54,6 +58,11 @@ class ShakeSenderTests(unittest.TestCase):
         self.sender._buttons_held = set()
         self.sender._shake_home_pending = False
         self.sender._shake_detector = None
+        self.sender._headless_runtime = None
+        self.sender._headless_route = None
+        self.sender._headless_model = None
+        self.sender._display_peer_source = None
+        self.sender._home_hold = None
         self.sender._keys_down = {}
         self.sender._peers = {}
         self.sender._intent_windows_up = set()
@@ -62,6 +71,8 @@ class ShakeSenderTests(unittest.TestCase):
         self.sender._ignore_gate = sender.ignored.Gate()
         self.sender._config_lock = __import__("threading").RLock()
         self.sender._config = None
+        self.sender.local_actions = None
+        self.sender.mouse_shortcuts = sender.MouseShortcuts()
         self.sender._input_messages = []
         self.sender._input = lambda message: self.sender._input_messages.append(message) or True
         self.sender._queue = lambda actions: None
@@ -69,6 +80,7 @@ class ShakeSenderTests(unittest.TestCase):
         self.sender.links = type("Links", (), {"live": lambda _self, _peer: True})()
         self.edge_calls = []
         self.sender._press_edge = lambda dx, dy: self.edge_calls.append((dx, dy))
+        self.sender._press_display_peer = lambda dx, dy: False
 
     def arm_away(self, on_shake=None):
         self.sender.set_shake(True, STROKE_WINDOWS, on_shake)

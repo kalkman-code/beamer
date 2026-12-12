@@ -7,6 +7,7 @@ others unconverted."""
 import atexit
 import ctypes
 import logging
+import hashlib
 import os
 import sys
 import threading
@@ -34,12 +35,18 @@ if _IS_WINDOWS:
     user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
     user32.EnumDisplayMonitors.argtypes = [ctypes.c_void_p, ctypes.c_void_p, MONITORENUMPROC, ctypes.c_ssize_t]
     user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.IsZoomed.argtypes = [ctypes.c_void_p]
     user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
     user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
     user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(RECT)]
+    user32.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(RECT)]
+    user32.ClientToScreen.argtypes = [ctypes.c_void_p, ctypes.POINTER(POINT)]
+    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    user32.IsIconic.argtypes = [ctypes.c_void_p]
     user32.MonitorFromWindow.restype = ctypes.c_void_p
     user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user32.EnumDisplayDevicesW.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong]
     user32.GetAsyncKeyState.restype = ctypes.c_short
     user32.CreateCursor.restype = ctypes.c_void_p
     user32.CreateCursor.argtypes = [
@@ -89,6 +96,56 @@ def display_map() -> dict:
     return {str(index): rect for index, rect in enumerate(monitors())}
 
 
+class MONITORINFOEX(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT),
+                ("dwFlags", ctypes.c_ulong), ("szDevice", ctypes.c_wchar * 32)]
+
+
+class DISPLAY_DEVICE(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_ulong), ("DeviceName", ctypes.c_wchar * 32),
+                ("DeviceString", ctypes.c_wchar * 128), ("StateFlags", ctypes.c_ulong),
+                ("DeviceID", ctypes.c_wchar * 128), ("DeviceKey", ctypes.c_wchar * 128)]
+
+
+def local_display_map() -> dict:
+    """Hardware interface identities, kept separate from protocol display indices."""
+    _require()
+    rows = []
+    def collect(monitor, _dc, _rect, _data):
+        info = MONITORINFOEX()
+        info.cbSize = ctypes.sizeof(info)
+        device = DISPLAY_DEVICE()
+        device.cb = ctypes.sizeof(device)
+        if user32.GetMonitorInfoW(monitor, ctypes.byref(info)) and user32.EnumDisplayDevicesW(
+                info.szDevice, 0, ctypes.byref(device), 1) and device.DeviceID:
+            ident = "win:" + hashlib.sha256(device.DeviceID.encode("utf-8")).hexdigest()
+            r = info.rcMonitor
+            rows.append((ident, Rect(r.left, r.top, r.right-r.left, r.bottom-r.top)))
+        return 1
+    if not user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(collect), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return {key: rect for key, rect in rows if sum(other == key for other, _ in rows) == 1}
+
+
+def local_action_state() -> dict:
+    _require()
+    foreground = user32.GetForegroundWindow()
+    state = ctypes.c_int(0)
+    queried = ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0
+    fullscreen = "unknown"
+    if queried and state.value == 3 and not user32.IsZoomed(foreground) and _foreground_covers_its_monitor():
+        fullscreen = "confirmed"
+    elif queried and state.value not in (2, 3, 4):
+        fullscreen = "windowed"
+    bounds = RECT()
+    fullscreen_rect = None
+    if fullscreen == "confirmed" and user32.GetWindowRect(foreground, ctypes.byref(bounds)):
+        fullscreen_rect = Rect(bounds.left, bounds.top, bounds.right-bounds.left, bounds.bottom-bounds.top)
+    return dict(fullscreen=fullscreen, fullscreen_rect=fullscreen_rect, app=_foreground_app_name() or "", window=foreground,
+                buttons=any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (1, 2, 4, 5, 6)),
+                modifiers=any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x10, 0x11, 0x12, 0x5b, 0x5c)))
+
+
 def cursor_position() -> Tuple[int, int]:
     _require()
     point = POINT()
@@ -129,6 +186,10 @@ def set_cursor_position_with_callback(x: int, y: int, on_placed=None, *, place_i
 
     blocker = input_injector.foreground_blocker()
     input_injector.report_input_problem(blocker, operation="SetCursorPos", error=error)
+    # Placed through this function again, so a refusal after the restart is logged too.
+    if input_injector.release_gameinput_foreground(after=lambda: set_cursor_position_with_callback(
+            x, y, on_placed, place_if_current=place_if_current)):
+        return
     # A hold at the return edge lands here on every move, so once per blocker.
     if blocker.key != _refused_under[0]:
         _refused_under[0] = blocker.key
@@ -156,25 +217,97 @@ _EXCLUSIVE_STATES = {3, 4}
 QUNS_BUSY = 2
 # The desktop and the taskbar are monitor-sized and foreground whenever the desktop is clicked.
 _SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+_GWL_STYLE = -16
+_WS_CAPTION = 0x00C00000
+_WS_THICKFRAME = 0x00040000
+_BORDERLESS_FORBIDDEN_STYLES = _WS_CAPTION | _WS_THICKFRAME
+
+
+def display_viewer(display):
+    """Identify the unobscured window whose client area exactly fills a host display."""
+    _require()
+    if not _on_default_desktop():
+        return None
+    screen = display_map().get(display)
+    if screen is None:
+        return None
+    found = []
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
+    def inspect(hwnd, _unused):
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return 1
+        name = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(hwnd, name, len(name))
+        if name.value in _SHELL_CLASSES:
+            return 1
+        bounds = RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(bounds)):
+            return 0
+        if (bounds.right <= screen.x or bounds.left >= screen.x + screen.width
+                or bounds.bottom <= screen.y or bounds.top >= screen.y + screen.height):
+            return 1
+        client, origin = RECT(), POINT()
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if (pid.value != os.getpid() and user32.GetClientRect(hwnd, ctypes.byref(client))
+                and user32.ClientToScreen(hwnd, ctypes.byref(origin))
+                and (origin.x, origin.y, client.right, client.bottom) ==
+                    (screen.x, screen.y, screen.width, screen.height)):
+            found.append((int(hwnd), pid.value))
+        # Any higher intersecting window means the viewer is obscured.
+        return 0
+    user32.EnumWindows.argtypes = [callback_type, ctypes.c_ssize_t]
+    user32.EnumWindows(callback_type(inspect), 0)
+    return found[0] if found else None
 
 
 def full_screen_app():
     """The name of the foreground app while it is full screen, else None. GUI thread, once a
     second, as the Mac checks."""
     _require()
-    pid = _foreground_process_id()
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = _window_process_id(hwnd)
     if pid is None or pid == os.getpid():
         return None
     state = ctypes.c_int(0)
-    if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
-        return None
-    if state.value in _EXCLUSIVE_STATES or (state.value == QUNS_BUSY and _foreground_covers_its_monitor()):
+    queried = ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0
+    if queried and (
+        state.value in _EXCLUSIVE_STATES
+        or (state.value == QUNS_BUSY and _foreground_covers_its_monitor())
+    ):
+        return _foreground_app_name() or "An app"
+    if _foreground_is_borderless_fullscreen(hwnd):
         return _foreground_app_name() or "An app"
     return None
 
 
-def _foreground_process_id():
+def foreground_app():
+    """The foreground application's process name (without .exe), or None for Beamer/shell."""
+    _require()
     hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = _window_process_id(hwnd)
+    if pid is None or pid == os.getpid():
+        return None
+    if _window_class_name(hwnd) in _SHELL_CLASSES:
+        return None
+    return _foreground_app_name(hwnd)
+
+
+def foreground_app_ids() -> Tuple[str, ...]:
+    """Process identifiers (stem and executable name) for the foreground application."""
+    name = foreground_app()
+    if not name:
+        return ()
+    if name.lower().endswith(".exe") and len(name) > 4:
+        return (name[:-4], name)
+    return (name, f"{name}.exe")
+
+
+def _window_process_id(hwnd):
     if not hwnd:
         return None
     pid = ctypes.c_ulong(0)
@@ -182,17 +315,24 @@ def _foreground_process_id():
     return pid.value
 
 
+def _foreground_process_id():
+    return _window_process_id(user32.GetForegroundWindow())
+
+
+def _window_class_name(hwnd) -> str:
+    name = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, name, 64)
+    return name.value
+
+
 class MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
 
 
-def _foreground_covers_its_monitor() -> bool:
-    hwnd = user32.GetForegroundWindow()
+def _window_covers_its_monitor(hwnd, *, exact: bool = True) -> bool:
     if not hwnd:
         return False
-    name = ctypes.create_unicode_buffer(64)
-    user32.GetClassNameW(hwnd, name, 64)
-    if name.value in _SHELL_CLASSES:
+    if _window_class_name(hwnd) in _SHELL_CLASSES:
         return False
     window = RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(window)):
@@ -203,9 +343,38 @@ def _foreground_covers_its_monitor() -> bool:
     if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
         return False
     screen = info.rcMonitor
-    return (window.left, window.top, window.right, window.bottom) == (
-        screen.left, screen.top, screen.right, screen.bottom
+    if screen.right <= screen.left or screen.bottom <= screen.top:
+        return False
+    if exact:
+        return (window.left, window.top, window.right, window.bottom) == (
+            screen.left, screen.top, screen.right, screen.bottom
+        )
+    return (
+        window.left <= screen.left
+        and window.top <= screen.top
+        and window.right >= screen.right
+        and window.bottom >= screen.bottom
     )
+
+
+def _foreground_covers_its_monitor() -> bool:
+    return _window_covers_its_monitor(user32.GetForegroundWindow(), exact=True)
+
+
+def _foreground_is_borderless_fullscreen(hwnd=None) -> bool:
+    """Detect borderless full-screen games even when SHQueryUserNotificationState skips QUNS_BUSY."""
+    if hwnd is None:
+        hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return False
+    if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return False
+    if _window_class_name(hwnd) in _SHELL_CLASSES:
+        return False
+    style = user32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
+    if style & _BORDERLESS_FORBIDDEN_STYLES:
+        return False
+    return _window_covers_its_monitor(hwnd, exact=False)
 
 
 # The hook reports logical buttons; GetAsyncKeyState reads physical ones, so with the buttons
@@ -223,13 +392,14 @@ def button_down(name: str) -> bool:
     return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
 
-def _foreground_app_name():
-    hwnd = user32.GetForegroundWindow()
+def _foreground_app_name(hwnd=None):
+    if hwnd is None:
+        hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return None
     pid = ctypes.c_ulong(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    handle =kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return None
     try:
@@ -256,6 +426,61 @@ _pointer_lock = threading.Lock()
 _pointer_hidden_for = set()
 _guard = [0]
 _exit_hook = [False]
+_pointer_snapshot = None
+
+
+def capture_pointer():
+    """Copy the current cursor, including application cursors, without moving or hiding it."""
+    if _pointer_hidden_for:
+        return _pointer_snapshot
+    from PySide6.QtGui import QImage
+    from core.cursor_dissolve import Snapshot
+    import cursor_overlay
+
+    api, gdi = cursor_overlay.user32, cursor_overlay.gdi32
+    if api is None:
+        return None
+    current = cursor_overlay.CURSORINFO(cbSize=ctypes.sizeof(cursor_overlay.CURSORINFO))
+    if not api.GetCursorInfo(ctypes.byref(current)) or not current.hCursor:
+        return None
+    info = cursor_overlay.ICONINFO()
+    if not api.GetIconInfo(current.hCursor, ctypes.byref(info)):
+        return None
+    try:
+        # Qt rejects monochrome HCURSORs; the existing mouseless overlay uses this icon conversion.
+        info.fIcon = True
+        icon = api.CreateIconIndirect(ctypes.byref(info))
+        if not icon:
+            return None
+        try:
+            image = QImage.fromHICON(icon).convertToFormat(QImage.Format.Format_RGBA8888)
+        finally:
+            api.DestroyIcon(icon)
+        if image.isNull() or not 0 < image.width() <= 1024 or not 0 < image.height() <= 1024:
+            return None
+        scale = _cursor_scale(current.ptScreenPos)
+        return Snapshot(image.width(), image.height(), bytes(image.constBits()),
+                        (info.xHotspot, info.yHotspot), scale)
+    finally:
+        for bitmap in (info.hbmMask, info.hbmColor):
+            if bitmap:
+                gdi.DeleteObject(bitmap)
+
+
+def _cursor_scale(point):
+    try:
+        user32.MonitorFromPoint.argtypes = [POINT, ctypes.c_ulong]
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        monitor = user32.MonitorFromPoint(POINT(point.x, point.y), 2)
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        shcore.GetDpiForMonitor.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                          ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        xdpi, ydpi = ctypes.c_uint(), ctypes.c_uint()
+        if shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(xdpi), ctypes.byref(ydpi)) == 0 and xdpi.value:
+            return xdpi.value / 96.0
+    except (AttributeError, OSError):
+        pass
+    return 1.0
 
 
 _GWL_EXSTYLE = -20
@@ -293,9 +518,16 @@ def hide_pointer(reason: str) -> None:
     The lock screen, Ctrl+Alt+Del and a UAC prompt share the session's cursors but not the hooks, so
     a pointer hidden while driving would be a blank one moving over a password box. A guard gives the
     cursors back for as long as another desktop has the input, and blanks them again on return."""
+    global _pointer_snapshot
     _require()
     with _pointer_lock:
         first = not _pointer_hidden_for
+        if first:
+            try:
+                _pointer_snapshot = capture_pointer()
+            except Exception:
+                _pointer_snapshot = None
+                LOGGER.exception("Could not copy the cursor before hiding it")
         _pointer_hidden_for.add(reason)
         if not first:
             return
@@ -366,9 +598,9 @@ def show_pointer(reason: str) -> None:
     with _pointer_lock:
         if reason not in _pointer_hidden_for:
             return
-        _pointer_hidden_for.discard(reason)
-        if not _pointer_hidden_for:
+        if len(_pointer_hidden_for) == 1:
             _restore_pointer()
+        _pointer_hidden_for.discard(reason)
 
 
 def restore_pointer() -> None:
@@ -377,15 +609,14 @@ def restore_pointer() -> None:
     with _pointer_lock:
         marker = _pointer_marker()
         if _pointer_hidden_for or (marker and os.path.exists(marker)):
-            _pointer_hidden_for.clear()
             _restore_pointer()
+            _pointer_hidden_for.clear()
 
 
 def _restore_pointer() -> None:
-    _guard[0] += 1
     if not user32.SystemParametersInfoW(_SPI_SETCURSORS, 0, None, 0):
-        LOGGER.warning("Could not reload the system cursors (error %s)", ctypes.get_last_error())
-        return
+        raise OSError(ctypes.get_last_error(), "Could not reload the system cursors")
+    _guard[0] += 1
     marker = _pointer_marker()
     if marker:
         try:

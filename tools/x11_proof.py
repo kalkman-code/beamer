@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from linux_proof_process import OwnedProcess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -226,6 +227,100 @@ def proof_injection_and_capture():
         hooks.stop()
 
 
+def passive_key_grab(keycode):
+    """A second client holding a passive grab on `keycode`, as a desktop shortcut daemon does."""
+    from Xlib import X, display
+
+    other = display.Display()
+    other.screen().root.grab_key(keycode, X.AnyModifier, False, X.GrabModeAsync, X.GrabModeAsync)
+    other.sync()
+    return other
+
+
+def proof_key_routes():
+    """Selected-key routing: the chosen key goes to the router and never to local apps, other keys
+    stay local, a local answer plays the key here, and a key another client grabbed stays local."""
+    import capture_x11
+    import inject_x11
+    from core import protocol
+
+    peer = protocol.id_text(bytes(range(1, 17)))
+    routed, cancelled, answer = [], [], [True]
+    seen = Seen()
+    routes = {"f8": peer}
+    hooks = capture_x11.Hooks(seen.on_key, seen.on_mouse, seen.on_motion)
+    hooks.grab_while(lambda: False)
+    hooks.configure_key_routes(lambda: routes, lambda *event: routed.append(event[:2]) or answer[0],
+                               lambda: cancelled.append(True))
+    f8 = 66 + capture_x11.KEYCODE_OFFSET
+    hooks.start()
+    try:
+        hooks.drop_injected = False
+        check("a selected key is reserved on a real X server", wait(lambda: f8 in hooks._route_codes),
+              hooks._route_codes)
+        listener = Listener()
+        seen.take()
+        inject_x11.inject_key("f8", True)
+        inject_x11.inject_key("f8", False)
+        presses = listener.presses()
+        keys, _, _ = seen.take()
+        check("a routed key goes to the router, press and release", routed == [("f8", True), ("f8", False)], routed)
+        check("a routed key reaches no local app", presses == 0, presses)
+        check("a routed key is not handled as a local key", not keys, keys)
+
+        routed.clear()
+        inject_x11.inject_key("w", True)
+        inject_x11.inject_key("w", False)
+        check("an unselected key stays local while a route is held", listener.presses() == 1)
+        check("an unselected key never reaches the router", not routed, routed)
+        seen.take()
+
+        answer[0] = False
+        routed.clear()
+        inject_x11.inject_key("f8", True)
+        inject_x11.inject_key("f8", False)
+        presses = listener.presses()
+        check("a local answer still asks the router", routed == [("f8", True), ("f8", False)], routed)
+        check("a local answer plays the key to local apps", presses == 1, presses)
+        check("the selected key is reserved again after a local play", wait(lambda: f8 in hooks._route_codes),
+              hooks._route_codes)
+        answer[0] = True
+        seen.take()
+
+        routes.clear()
+        check("removing the route lets the key go", wait(lambda: f8 not in hooks._route_codes), hooks._route_codes)
+        inject_x11.inject_key("f8", True)
+        inject_x11.inject_key("f8", False)
+        check("an unrouted key reaches local apps again", listener.presses() == 1)
+        seen.take()
+    finally:
+        hooks.stop()
+        inject_x11.release_all()
+
+    holder = passive_key_grab(f8)
+    try:
+        routed.clear()
+        routes["f8"] = peer
+        hooks = capture_x11.Hooks(seen.on_key, seen.on_mouse, seen.on_motion)
+        hooks.grab_while(lambda: False)
+        hooks.configure_key_routes(lambda: routes, lambda *event: routed.append(event[:2]) or True,
+                                   lambda: cancelled.append(True))
+        hooks.start()
+        try:
+            hooks.drop_injected = False
+            time.sleep(0.5)
+            check("a key another client grabbed is not reserved", f8 not in hooks._route_codes, hooks._route_codes)
+            inject_x11.inject_key("f8", True)
+            inject_x11.inject_key("f8", False)
+            time.sleep(0.3)
+            check("a key another client grabbed is never routed", not routed, routed)
+        finally:
+            hooks.stop()
+            inject_x11.release_all()
+    finally:
+        holder.close()
+
+
 def proof_seams():
     """Exercise directional XFixes seam barriers with real XTest pointer motion.
 
@@ -332,11 +427,19 @@ def proof_layout(hooks, seen, listener, away):
 
     fake(87)
     keys, _, _ = seen.take()
-    check("the keypad with Num Lock off moves (end)", names(keys) == [("end", True), ("end", False)], keys)
+    from capture_x11 import character
+    connection = hooks._connection
+    mods, group = connection.state()
+    check("the keypad retains its identity with Num Lock off and resolves to End",
+          names(keys) == [("numpad_1", True), ("numpad_1", False)]
+          and character(87, mods, group, connection.keymap) == "end", keys)
     fake(77)
     fake(87)
     keys, _, _ = seen.take()
-    check("the keypad with Num Lock on types (1)", [k for k in names(keys) if k[0] != "num_lock"] == [("1", True), ("1", False)], keys)
+    mods, group = connection.state()
+    check("the keypad retains its identity with Num Lock on and resolves to 1",
+          [k for k in names(keys) if k[0] != "num_lock"] == [("numpad_1", True), ("numpad_1", False)]
+          and character(87, mods, group, connection.keymap) == "1", keys)
     fake(77)
     seen.take()
 
@@ -406,10 +509,10 @@ def proof_layout(hooks, seen, listener, away):
 
 
 def proof_killed_process_lets_go():
-    child = subprocess.Popen([sys.executable, __file__, "grab-and-hang"], stdout=subprocess.PIPE, text=True)
+    child = OwnedProcess([sys.executable, __file__, "grab-and-hang"], stdout=subprocess.PIPE, text=True)
     line = child.stdout.readline().strip()
     check("a child process holds the grab", line == "grabbed" and not other_client_grab(), line)
-    os.kill(child.pid, signal.SIGKILL)
+    child.kill()
     child.wait()
     check("a killed process's grab goes with its socket", wait(other_client_grab))
 
@@ -463,7 +566,7 @@ def clipboard_owner():
     png = png_bytes()
 
     def other(*args, **kwargs):
-        return subprocess.Popen([sys.executable, __file__, "clipboard-other", *args], stdout=subprocess.PIPE,
+        return OwnedProcess([sys.executable, __file__, "clipboard-other", *args], stdout=subprocess.PIPE,
                                 stdin=subprocess.PIPE, text=True, **kwargs)
 
     def run():
@@ -527,6 +630,12 @@ if __name__ == "__main__":
         clipboard_owner()
     elif len(sys.argv) > 1 and sys.argv[1] == "clipboard-other":
         clipboard_other(sys.argv[2])
+    elif len(sys.argv) > 1 and sys.argv[1] == "key-routes":
+        import capture_x11
+        capture_x11.SELECTED_KEY_ROUTING_QUALIFIED = True
+        proof_key_routes()
+        print(f"{len(failures)} failed" if failures else "all passed", flush=True)
+        sys.exit(min(len(failures), 100))
     else:
         proof_injection_and_capture()
         proof_seams()

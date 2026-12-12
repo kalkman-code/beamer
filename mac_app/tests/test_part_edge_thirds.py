@@ -31,6 +31,9 @@ class PartEdgeThirds(Page):
             peers.append((SEA, token(150), "Sea", {"side": "left"}))
             zones.append({"peer": SEA, "kind": "edge"})
         window = self.build(peers, zones)
+        self.assertTrue(window.crossing_page.arranging)
+        self.assertFalse(window.crossing_page.frame.isHidden())
+        window.atlas_canvas.set_easy_mode(False)
         own = self.store.current()["machine_id"]
         x, y = {"right": (160, 0), "left": (-160, 0), "top": (0, -90), "bottom": (0, 90)}[side]
         tiles = {own: {"x": 0, "y": 0, "w": 160, "h": 90},

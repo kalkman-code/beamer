@@ -61,6 +61,13 @@ def set_mover(mover: Optional[Callable[[int, int], None]]) -> None:
         _mover = mover
 
 
+def clear_mover(mover: Callable[[int, int], None]) -> None:
+    global _mover
+    with _lock:
+        if _mover is mover:
+            _mover = None
+
+
 def set_captured(captured: bool) -> None:
     """Whether the InputCapture session holds the pointer: then nothing is moved for real, and the
     position is where the pointer is let go."""
@@ -278,6 +285,9 @@ def absolute_position(x: int, y: int) -> Optional[Tuple[int, int]]:
     return x, y
 
 
+cursor_concealment_supported = False
+
+
 def cursor_position() -> Tuple[int, int]:
     found = position()
     if found is not None:
@@ -306,3 +316,11 @@ def button_down(name: str) -> bool:
 
 def full_screen_app() -> Optional[str]:
     return None
+
+
+def foreground_app() -> Optional[str]:
+    return None
+
+
+def foreground_app_ids() -> Tuple[str, ...]:
+    return ()

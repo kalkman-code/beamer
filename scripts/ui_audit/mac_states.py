@@ -20,7 +20,12 @@ class FakePairing:
         return self.heard
 
     def qr_text(self, address):
-        return "beamer://pair?code=123456" if address and not self.tcp_error else None
+        return pairing.qr_text(address, self.tcp_port, self.code, bytes(range(16))) if address and self.code and not self.tcp_error else None
+
+    def pocket_qr_texts(self, address="192.0.2.1"):
+        inner = self.qr_text(address)
+        return {platform: pairing.pocket_qr_text(inner, platform) if inner else url
+                for platform, url in pairing.POCKET_URLS.items()}
 
     def begin_pairing(self):
         self.code = "123456"
@@ -54,12 +59,12 @@ def menus(control):
     tray.controller, tray.control_window, tray.settings_store = control.controller, control, control.settings_store
     tray._send_keys = []
     tray.toggle_item = rumps.MenuItem(app.TOGGLE_ITEM, callback=lambda _: None)
-    tray.send_item = rumps.MenuItem("This Mac drives other machines", callback=lambda _: None)
-    tray.receive_item = rumps.MenuItem("Other machines drive this Mac", callback=lambda _: None)
+    tray.send_item = rumps.MenuItem("This Mac drives other computers", callback=lambda _: None)
+    tray.receive_item = rumps.MenuItem("Other computers drive this Mac", callback=lambda _: None)
     tray._menu = rumps.rumps.Menu()
     tray.menu = [rumps.MenuItem(f"Beamer {app.VERSION}"), None, rumps.MenuItem(app.link_state.describe(control.controller).word),
                            tray.toggle_item, rumps.MenuItem("Resume crossing" if control.controller.crossing_paused else "Pause crossing"), None, tray.send_item,
-                           tray.receive_item, None, rumps.MenuItem("Settings…"), rumps.MenuItem("Reload configuration"),
+                           tray.receive_item, None, rumps.MenuItem("Settings…"), rumps.MenuItem("Reload settings"),
                            rumps.MenuItem("Open log folder"), None, rumps.MenuItem("About Beamer"), rumps.MenuItem("Quit Beamer")]
     if control.controller.peer_label:
         tray.toggle_item.title = "Return input to Mac" if control.controller.redirecting else f"Send input to {control.controller.peer_label}"
@@ -172,7 +177,7 @@ def main():
                 link = next(iter(control.controller.links.values()))
                 link._live = False
                 link.kind = "unauthenticated" if mode == "token-refused" else "older"
-                link.status = "That machine refused the connection; remove this pairing and pair it again."
+                link.status = "That computer refused the connection; remove this pairing and pair it again."
             control.refresh()
             capture(control, "overview", "long-" + mode, results)
             for row in menus(control):

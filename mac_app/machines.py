@@ -38,12 +38,14 @@ def platform_name(platform: str) -> str:
 
 
 def row(entry: dict, label: str, live: bool, kind: str, status: str, here: bool, driving: bool, inbound: bool,
-        has_link: bool) -> Row:
+        has_link: bool, *, hide=False) -> Row:
     """`live`, `kind` and `status` are the outbound link's, and `has_link` whether this Mac dials
     the machine at all; `inbound` is whether the machine has a link up to this Mac; `here` and
     `driving` are where input is."""
     host, port = entry.get("host"), entry.get("port")
-    address = tr("{address} · port {port}").format(address=host, port=port) if host and port else tr("No address")
+    address = "" if hide else host or tr("No address")
+    if port and not hide:
+        address = tr("{address} · port {port}").format(address=address, port=port)
     return Row(
         entry["token"], label, platform_name(entry.get("platform", "")), address,
         _state(entry, label, live, kind, status, here, driving, inbound, has_link), entry.get("in_use", True) is True,
@@ -58,10 +60,13 @@ def _state(entry, label, live, kind, status, here, driving, inbound, has_link) -
         return LinkState("dormant", AMBER, N_("Needs re-pair"), N_("Needs re-pair"), reason, AMBER)
     if entry.get("in_use", True) is not True:
         return LinkState("not_in_use", AMBER, N_("NOT IN USE"), N_("NOT IN USE"), tr("{name} is not in use on this Mac.").format(name=label), AMBER)
+    if entry.get("_group_pending"):
+        return LinkState("group_pending", AMBER, N_("Group pending"), N_("Group pending"),
+                         tr("Group membership needs confirmation before input can move."), AMBER)
     if not protocol.linkable(entry):
         return LinkState(
             "pair_again", AMBER, N_("Pair again"), N_("Pair again"),
-            tr("{name} was paired on Beamer 1.4. Pair the two again to link them on 1.5.0.").format(name=label), AMBER,
+            tr("{name} uses an older pairing. Pair the two computers again.").format(name=label), AMBER,
         )
     if driving:
         return LinkState(

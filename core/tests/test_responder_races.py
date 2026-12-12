@@ -1,5 +1,4 @@
-"""The responder's races and resource bounds, each found by the cold reviews of step 4a (a fresh
-Opus as an attacker, and Gemini 3.1 Pro on the handshake), written before its fix."""
+"""The responder's connection races and resource bounds under concurrent activity."""
 
 import os
 import socket
@@ -32,7 +31,7 @@ class Case(unittest.TestCase):
 
     def own(self, link, **fields):
         route = link.take(**fields)
-        self.assertEqual(link.answer(route), (ACCEPT, {"route": route}))
+        self.assertEqual(link.answer(route), (ACCEPT, {"route": route, "crossing_local_held": False}))
         return route
 
 
@@ -171,13 +170,23 @@ class BusyIsDecidedAfterTheClaimIsVisible(Case):
 
 class AnAppCallbackThatRaises(Case):
     def test_a_zones_callback_that_raises_leaves_the_link_working(self):
+        error = RuntimeError("the settings are being rewritten")
+        calls = []
         def broken():
-            raise RuntimeError("the settings are being rewritten")
+            calls.append(None)
+            raise error
 
-        self.machine.responder._zones = broken
-        b = self.link(B)
-        self.own(b)
-        self.assertEqual(self.machine.responder.links(), {B})
+        with self.assertLogs(receiver.LOGGER, level="ERROR") as logged:
+            self.machine.responder._zones = broken
+            try:
+                b = self.link(B)
+                self.own(b)
+                self.assertEqual(self.machine.responder.links(), {B})
+            finally:
+                self.machine.stop()
+        self.assertGreater(len(calls), 0)
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("core.receiver", "ERROR", "Could not read the zones", (), RuntimeError, error)] * len(calls))
 
 
 class Unlocking(Case):
@@ -224,6 +233,7 @@ class Unlocking(Case):
 class TheLinkReplaced(Case):
     def test_a_take_on_a_replaced_link_is_never_accepted(self):
         first = self.link(B)
+        self.assertTrue(wait_for(lambda: B in self.machine.responder.links()))
         old = self.machine.responder._links[B]
         real_close = receiver._Link.close
 

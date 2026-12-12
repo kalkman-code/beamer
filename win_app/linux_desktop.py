@@ -11,4 +11,6 @@ def desktop(environ=None) -> str:
         return "kde"
     if "gnome" in names:
         return "gnome"
+    if "hyprland" in names:
+        return "hyprland"
     return ""

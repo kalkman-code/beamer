@@ -15,7 +15,7 @@ from core import ignored
 from core import protocol
 import settings_store
 from bridge import KVMController
-from bridge_fakes import PAIRED_TOKEN, FakeClock, FakeQuartz, make_config, quiet_logger, redirect_to
+from bridge_fakes import PAIRED_TOKEN, FakeClock, FakeQuartz, make_config, quiet_logger, redirect_to, stop_controller
 from fake_link import FakeLink
 
 KEY_F13 = 0x69
@@ -45,14 +45,17 @@ class TapTests(unittest.TestCase):
                                        (protocol.MSG_MOUSEUP, {"button": "left"})])
 
     def setUp(self):
+        config = make_config(PAIRED_TOKEN)
         self.controller = KVMController(
-            replace(make_config(PAIRED_TOKEN), ignored_inputs=[ignored.key(KEY_F13), ignored.button("back"), ignored.media("volume_up")]),
+            replace(config, crossing={**config.crossing, "media_policy": "send"},
+                    ignored_inputs=[ignored.key(KEY_F13), ignored.button("back"), ignored.media("volume_up")]),
             logger=quiet_logger(),
             quartz=FakeQuartz,
             clock=FakeClock(),
             link_factory=FakeLink,
             system_event_converter=lambda event: event,
         )
+        self.addCleanup(stop_controller, self.controller)
         redirect_to(self.controller)
 
     def tap(self, event_type, event):
@@ -128,14 +131,14 @@ class TapTests(unittest.TestCase):
         self.assertIsNone(self.controller._handle_system_event(mute))
         self.assertEqual(self.sent(), [(protocol.MSG_KEYDOWN, {"key": "volume_mute"})])
 
-    def test_coming_home_forgets_what_went_across(self):
+    def test_coming_home_still_swallows_the_release_of_a_remote_press(self):
         self.configure([])
         self.tap(FakeQuartz.kCGEventKeyDown, key_event(KEY_F13))
         self.configure([ignored.key(KEY_F13)])
         self.controller._return_local()
         redirect_to(self.controller)
         up = key_event(KEY_F13)
-        self.assertIs(self.tap(FakeQuartz.kCGEventKeyUp, up), up)
+        self.assertIsNone(self.tap(FakeQuartz.kCGEventKeyUp, up))
 
     def test_ignored_key_kept_here_stays_local_after_return_and_setting_change(self):
         down = key_event(KEY_F13)
@@ -166,6 +169,7 @@ class SettingsTests(unittest.TestCase):
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
         raw.pop("mouse_only")
         self.assertFalse(settings_store.config_module.parse_config(raw).mouse_only)
+        raw.pop("input_mode")
         with tempfile.TemporaryDirectory() as directory:
             store = settings_store.SettingsStore(Path(directory) / "settings.json")
             raw["mouse_only"] = True

@@ -20,8 +20,8 @@ AppKit.NSApplication.sharedApplication()
 import kvm_bridge_app  # noqa: E402
 import pages  # noqa: E402
 import settings_store  # noqa: E402
-from bridge_fakes import PAIRED_TOKEN  # noqa: E402
-from core import protocol, settings_sync  # noqa: E402
+from bridge_fakes import PAIRED_TOKEN, stop_controller  # noqa: E402
+from core import peerlist, profiles, protocol, settings_sync, ways  # noqa: E402
 from fake_link import FakeLink, bring_up  # noqa: E402
 from wake import WakingController  # noqa: E402
 
@@ -88,10 +88,18 @@ class SameOnBothTests(unittest.TestCase):
         logger = logging.getLogger("test-same-on-both")
         with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
                 mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
+            self.controller = WakingController(self.store.load(), logger=logger, link_factory=FakeLink,
+                                               book=self.store.book())
+            self.addCleanup(stop_controller, self.controller)
             self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                WakingController(self.store.load(), logger=logger, link_factory=FakeLink, book=self.store.book()), self.store, logger
+                self.controller, self.store, logger
             )
+            from test_window_geometry import preload_pages
+            preload_pages(self.window)
         self.addCleanup(self.window.appearance_watch.stop)
+        self.addCleanup(self.window.window.setContentView_, None)
+        self.addCleanup(self.window.window.close)
+        self.addCleanup(self.window.previews.stop)
         self.sent = []
         self.sources = []
         self.window.controller.send_settings = lambda data, source=None: self.sent.append(data) or self.sources.append(source) or True
@@ -103,19 +111,136 @@ class SameOnBothTests(unittest.TestCase):
                                  "name": "Paired test PC", "host": "192.0.2.20", "platform": "windows",
                                  "port": protocol.DEFAULT_PORT})
 
+    def follow_group(self, group, value_key):
+        self.pair_sources(PEER)
+        raw = settings_store.config_to_raw(self.window.controller.cfg)
+        raw.update(same_on_both=True, same_groups=[group])
+        held = settings_sync.held_stamps(self.window.controller.cfg.same_stamps,
+                                         self.window.controller.cfg.same_set_at,
+                                         self.window.controller.cfg.same_by)
+        held[value_key] = (100, PEER)
+        raw["same_stamps"] = settings_sync.stored_stamps(held)
+        self.window.controller.apply_settings(self.store.save(raw))
+        self.window._show_same()
+
+    def take_over_design(self):
+        self.follow_group("design", "effect_length")
+        self.sent.clear()
+        self.window.length_select.value = "short"
+        self.window._apply_settings()
+
     def test_off_by_default_with_each_page_its_own(self):
-        self.assertFalse(self.window.same_checks["everything"].state())
-        self.assertEqual(set(self.window.same_checks), {"crossing", "design", "shortcut", "names", "everything"})
+        self.assertFalse(self.window.same_checks["everything"].value)
+        self.assertEqual(set(self.window.same_checks), {"crossing", "design", "shortcut", "names", "ways", "everything"})
         self.assertEqual(self.window.scope_labels["design"].text, pages.SCOPE["design"])
         self.assertTrue(all(note.view.isHidden() for note in self.window.own_notes))
 
-    def test_everything_can_be_turned_off(self):
-        self.window._set_same_groups(settings_sync.ALL_GROUPS)
-        everything = self.window.same_checks["everything"]
-        everything.setState_(AppKit.NSControlStateValueOff)
-        self.window.sameGroupsChanged_(everything)
+    def test_module_switches_are_mounted_where_their_groups_act(self):
+        for group, module in (("crossing", self.window.resistance_module.view),
+                              ("shortcut", self.window.crossing_modules["shortcut"]),
+                              ("design", self.window.design_shared_heading),
+                              ("names", self.window.panel.own_name_module_view)):
+            self.assertTrue(self.window.same_checks[group].view.isDescendantOf_(module))
+            self.assertIsNotNone(self.window.same_markers[group].view.superview())
+        self.assertIsNotNone(self.window.crossing_same_switch.view.superview())
+        self.assertIsNotNone(self.window.shortcut_same_switch.view.superview())
+        self.assertIsNotNone(self.window.design_shared_heading.superview())
+        self.assertIsNotNone(self.window.panel.own_name_module_view)
 
+    def test_each_module_switch_changes_only_its_group(self):
+        self.pair_sources(PEER)
+        for group in ("crossing", "design", "shortcut", "names"):
+            self.window._set_same_groups([])
+            switch = self.window.same_checks[group]
+            switch.value = False
+            switch._toggle()
+            self.assertEqual(self.window.controller.cfg.same_groups, [group])
+
+    def test_ways_switch_is_shared_from_the_crossing_module(self):
+        ways = self.window.same_checks["ways"]
+        self.assertIs(ways, self.window.ways_switch)
+        self.assertIsNotNone(ways.view.superview())
+
+    def test_master_from_off_and_some_selects_all_and_from_all_selects_none(self):
+        self.pair_sources(PEER)
+        master = self.window.same_master_switch
+        master.on_change(True)
+        self.assertEqual(set(self.window.controller.cfg.same_groups), set(settings_sync.ALL_GROUPS))
+        self.assertTrue(profiles.same_ways_on(self.store.current()))
+        master.on_change(False)
         self.assertEqual(self.window.controller.cfg.same_groups, [])
+        self.assertFalse(profiles.same_ways_on(self.store.current()))
+        self.window._set_same_groups(["design"])
+        master.on_change(False)
+        self.assertEqual(set(self.window.controller.cfg.same_groups), set(settings_sync.ALL_GROUPS))
+        self.assertTrue(profiles.same_ways_on(self.store.current()))
+
+    def test_markers_follow_stamps_and_show_set_here_and_off(self):
+        self.follow_group("crossing", "resistance_px")
+        marker = self.window.same_markers["crossing"]
+        self.assertEqual(marker.words.text, "Following Paired test PC")
+        self.assertEqual(marker.detail.text, "Shared value comes from this paired computer")
+
+        held = settings_sync.held_stamps(self.window.controller.cfg.same_stamps,
+                                         self.window.controller.cfg.same_set_at,
+                                         self.window.controller.cfg.same_by)
+        held["resistance_px"] = (101, self.window.own_id())
+        raw = settings_store.config_to_raw(self.window.controller.cfg)
+        raw["same_stamps"] = settings_sync.stored_stamps(held)
+        self.window.controller.apply_settings(self.store.save(raw))
+        self.window._show_same()
+        self.assertEqual(marker.words.text, "Set here")
+
+        raw["same_groups"] = []
+        raw["same_on_both"] = False
+        self.window.controller.apply_settings(self.store.save(raw))
+        self.window._show_same()
+        self.assertTrue(marker.chip.isHidden())
+        self.assertIn("Turning on copies this Mac's crossing", marker.detail.text)
+
+    def test_local_change_to_following_design_sends_and_offers_undo(self):
+        self.take_over_design()
+
+        marker = self.window.same_markers["design"]
+        self.assertEqual(marker.words.text, "Set here just now")
+        self.assertFalse(marker.undo_button.view.isHidden())
+        self.assertEqual(self.sent[-1]["design"]["effect_length"], "short")
+
+    def test_undo_restores_previous_design_value_and_sends_it(self):
+        self.take_over_design()
+        self.window._undo_same("design")
+        self.assertEqual(self.window.controller.cfg.crossing["effect_length"], "normal")
+        self.assertEqual(self.sent[-1]["design"]["effect_length"], "normal")
+        self.assertEqual(self.window.same_markers["design"].words.text, "Set here")
+
+    def test_undo_offer_expires_using_injected_clock(self):
+        self.window._set_same_groups(["design"])
+        clock = mock.Mock(return_value=5.0)
+        self.window._same_undo = settings_sync.UndoSlot(clock)
+        self.window._same_undo.offer("design", {"effect_length": "normal"})
+        self.window._show_same()
+        marker = self.window.same_markers["design"]
+        self.assertFalse(marker.undo_button.view.isHidden())
+        clock.return_value += settings_sync.UNDO_SECONDS
+        self.window._show_same()
+        self.assertTrue(marker.undo_button.view.isHidden())
+
+    def test_undo_offer_ends_when_leaving_its_page(self):
+        self.window._set_same_groups(["design"])
+        self.window._same_undo.offer("design", {"effect_length": "normal"})
+        target = next(key for key in self.window.pages if key != self.window.page)
+        self.window._select_page(target)
+        self.assertIsNone(self.window._same_undo.group)
+
+    def test_arriving_design_change_clears_its_undo_offer(self):
+        self.pair_sources(PEER)
+        self.window._set_same_groups(["design"])
+        self.window._same_undo.offer("design", {"effect_length": "normal"})
+        data = settings_sync.message_data(True, 200, {"effect_length": "long"}, by=PEER,
+                                          groups=["design"])
+        self.window.apply_same(data, peer=PEER)
+        self.assertIsNone(self.window._same_undo.group)
+        self.assertEqual(self.window.controller.cfg.crossing["effect_length"], "long")
 
     def test_revert_restores_the_saved_values_and_announces_them(self):
         self.pair_sources(PEER)
@@ -194,7 +319,7 @@ class SameOnBothTests(unittest.TestCase):
         data = self.window.same_state()
 
         self.assertFalse(data["on"])
-        self.assertEqual(set(data["design_sync"]["values"]), set(settings_sync.DESIGN_KEYS))
+        self.assertEqual(set(data["design_sync"]["values"]), set(settings_sync.FOLLOW_KEYS))
         self.assertEqual(data["design_sync"]["values"]["effect_size"], "medium")
 
     def test_a_followed_machine_changes_this_design_and_this_mac_announces_its_own_state(self):
@@ -334,16 +459,17 @@ class SameOnBothTests(unittest.TestCase):
 
     def followed_controls(self):
         w = self.window
-        return [w.length_select, w.size_select, w.landing_box, *w.glow_style_select.rows,
-                *w.switch_style_select.rows, *w.glow_colour_select.rows]
+        return [w.length_select, w.size_select, w.frame_rate_select, w.landing_box, w.glow_style_select,
+                w.switch_style_select]
 
     def test_following_locks_the_followed_design_controls_under_a_banner(self):
         self.follow()
 
         self.assertFalse(any(control.enabled for control in self.followed_controls()))
+        self.assertFalse(self.window.glow_colour_select.enabled)
         self.assertTrue(self.window.glow_box.enabled)
         self.assertFalse(self.window.follow_banner.isHidden())
-        self.assertEqual(self.window.follow_banner_label.text, "Following Paired test PC's design")
+        self.assertEqual(self.window.follow_banner_label.text, "Matching Paired test PC's design")
 
     def test_a_click_on_a_locked_control_changes_nothing_and_keeps_following(self):
         self.follow(effect_length="long")
@@ -365,10 +491,78 @@ class SameOnBothTests(unittest.TestCase):
         cfg = self.window.controller.cfg
         self.assertEqual(cfg.design_follow_peer, "")
         self.assertTrue(all(control.enabled for control in self.followed_controls()))
+        self.assertTrue(self.window.glow_colour_select.enabled)
         self.assertTrue(self.window.follow_banner.isHidden())
         self.assertEqual((self.window.length_select.value, cfg.crossing["effect_length"]), ("long", "long"))
         self.assertEqual((self.window.glow_colour_select.value, cfg.crossing["glow_colour"]), ("ocean", "ocean"))
         self.assertEqual(self.sent[-1]["design_sync"]["values"]["effect_length"], "long")
+
+    def rapid_choices(self, rounds=50):
+        """Native cell presses with event processing, including the debounced save."""
+        import Foundation
+
+        w = self.window
+        groups = [(w.glow_style_select, lambda: w.glow_style_select.keys, w.glow_style_select.radio_cells),
+                  (w.switch_style_select, lambda: w.switch_style_select.keys, w.switch_style_select.radio_cells),
+                  (w.glow_colour_select, w.glow_colour_select.visible_values, w.glow_colour_select.grid_cells)]
+        for i in range(rounds):
+            group, values, cells = groups[i % 3]
+            values = [value for value in values() if not value.startswith("custom")]
+            value = values[(i // 3 + i) % len(values)]
+            if group is w.glow_colour_select:
+                self.assert_colours_follow_animation()
+                if not group.enabled:
+                    continue
+            cells[value].press()
+            self.assertEqual(group.value, value)
+            Foundation.NSRunLoop.currentRunLoop().runUntilDate_(
+                Foundation.NSDate.dateWithTimeIntervalSinceNow_(0.002))
+        Foundation.NSRunLoop.currentRunLoop().runUntilDate_(
+            Foundation.NSDate.dateWithTimeIntervalSinceNow_(0.6))
+        crossing = w.controller.cfg.crossing
+        self.assertEqual(crossing["glow_style"], w.glow_style_select.value)
+        self.assertEqual(crossing["glow_colour"], w.glow_colour_select.value)
+        self.assertEqual(crossing["shortcut_arrival_style"], w.switch_style_select.value)
+
+    def assert_colours_follow_animation(self):
+        """Colours grey exactly when the chosen animation takes none, with the way back shown."""
+        from core.colour_catalogue import colour_role
+
+        w = self.window
+        style = w.glow_style_select.value
+        supported, _note = colour_role("crossing", style, style)
+        self.assertEqual(w.glow_colour_select.enabled, supported, style)
+        self.assertEqual(w.colour_unlock_button.view.isHidden(), supported, style)
+
+    def assert_design_live(self):
+        self.assertTrue(all(control.enabled for control in self.followed_controls()))
+        self.assert_colours_follow_animation()
+        self.assertTrue(self.window.follow_banner.isHidden())
+        self.assertEqual(self.window.controller.cfg.design_follow_peer, "")
+
+    def test_rapid_style_and_colour_choices_never_lock_or_follow(self):
+        self.assert_design_live()
+        self.rapid_choices()
+        self.assert_design_live()
+        self.window._set_same_groups(["design"])
+        self.assert_design_live()
+        self.window._set_same_groups([])
+        self.rapid_choices()
+        self.assert_design_live()
+
+    def test_rapid_choices_after_stop_following_stay_live_through_same_design_toggles(self):
+        self.follow(effect_length="long")
+        self.assertFalse(any(control.enabled for control in self.followed_controls()))
+        self.window.stopFollowing_(None)
+        self.assert_design_live()
+        for _ in range(3):
+            self.rapid_choices(20)
+            self.assert_design_live()
+            self.window._set_same_groups(["design"])
+            self.assert_design_live()
+            self.rapid_choices(20)
+            self.window._set_same_groups([])
+            self.assert_design_live()
 
     def test_removing_the_followed_machine_resets_the_local_selection(self):
         entry = {**settings_store.PEER_DEFAULTS, "id": PEER, "token": "peer-token", "name": "Peer",
@@ -394,22 +588,128 @@ class SameOnBothTests(unittest.TestCase):
         cell = next(cell for value, cell in self.window.follow_select.items if value == PEER)
         self.assertFalse(cell.isEnabled())
         self.assertEqual(next(title for value, title in self.window.follow_select.choices if value == PEER), "Old PC")
-        self.assertEqual(cell.toolTip(), "Design not available yet: connect to this machine with Beamer 1.5.0 beta.6 or later.")
+        self.assertEqual(cell.toolTip(), "Design unavailable. Connect this computer and update Beamer on it.")
         self.assertEqual(self.window.follow_note.text, cell.toolTip())
 
+    def test_status_refresh_keeps_focus_on_unchanged_design_choices(self):
+        self.pair_sources(PEER)
+        self.window._refresh_design_follow()
+        self.window._select_page("design")
+        next(section for section in self.window.design_sections if section.key == "follow-design").set_open(True)
+        self.window.window.contentView().layoutSubtreeIfNeeded()
+        selector = self.window.follow_select
+        cell = selector.popup
+        self.assertIs(cell.window(), self.window.window)
+        self.assertFalse(cell.isHiddenOrHasHiddenAncestor())
+        self.assertTrue(self.window.window.makeFirstResponder_(cell))
+
+        self.window._show_same()
+        self.window._show_same()
+
+        self.assertIs(self.window.follow_select, selector)
+        self.assertEqual(self.window.window.firstResponder(), cell)
+
+    def test_a_design_choice_becomes_enabled_when_its_state_arrives(self):
+        entry = {**settings_store.PEER_DEFAULTS, "id": PEER, "token": "peer-token", "name": "Peer",
+                 "platform": "windows", "port": protocol.DEFAULT_PORT}
+        self.store.add_peer(entry)
+        self.window._design_peer_caps = lambda: {PEER: frozenset({"settings", "design_sync"})}
+        self.window._refresh_design_follow()
+        before = next(cell for value, cell in self.window.follow_select.items if value == PEER)
+        self.assertFalse(before.isEnabled())
+
+        self.window._design_states[PEER] = {}
+        self.window._refresh_design_follow()
+
+        after = next(cell for value, cell in self.window.follow_select.items if value == PEER)
+        self.assertTrue(after.isEnabled())
+
+    def test_design_machine_names_follow_hide_addresses_in_choices_and_notes(self):
+        entry = {**settings_store.PEER_DEFAULTS, "id": PEER, "token": "peer-token", "name": "Desk 192.0.2.70",
+                 "platform": "windows", "port": protocol.DEFAULT_PORT}
+        self.store.add_peer(entry)
+        self.window.controller.cfg.design_follow_peer = PEER
+
+        for hide in (False, True, False):
+            with self.subTest(hide=hide):
+                self.window.controller.cfg.hide_addresses = hide
+                self.window._refresh_design_follow()
+                title = next(title for value, title in self.window.follow_select.choices if value == PEER)
+                cell = next(cell for value, cell in self.window.follow_select.items if value == PEER)
+                expected = peerlist.label_for(self.store.current()["peers"], peer_id=PEER, hide=hide)
+                self.assertEqual(title, expected)
+                self.assertEqual(cell.title(), expected)
+                self.assertEqual(self.window.follow_select.popup.accessibilityValue(), expected)
+                self.assertIn(expected, self.window.follow_banner_label.text)
+                if hide:
+                    self.assertNotIn("192.0.2.70", self.window.follow_note.text)
+
+    def test_design_choice_tooltip_tracks_why_a_peer_is_unavailable(self):
+        entry = {**settings_store.PEER_DEFAULTS, "id": PEER, "token": "peer-token", "name": "Peer",
+                 "platform": "windows", "port": protocol.DEFAULT_PORT}
+        self.store.add_peer(entry)
+
+        for caps, expected in (({PEER: {"settings", "design_sync"}}, settings_sync.DESIGN_UNAVAILABLE),
+                               ({PEER: set()}, settings_sync.NEEDS_DESIGN_SYNC),
+                               ({PEER: {"settings", "design_sync"}}, settings_sync.DESIGN_UNAVAILABLE)):
+            with self.subTest(caps=caps), mock.patch.object(self.window, "_design_peer_caps", return_value=caps):
+                self.window._refresh_design_follow()
+                cell = next(cell for value, cell in self.window.follow_select.items if value == PEER)
+                self.assertFalse(cell.isEnabled())
+                self.assertEqual(cell.toolTip(), expected)
+
+    def test_same_settings_notes_and_scopes_follow_hide_addresses(self):
+        settings = self.store.current()
+        self.store.save_settings({**settings, "peers": [{**peer, "name": "Desk 192.0.2.70"}
+                                                       for peer in settings["peers"]]})
+        raw = settings_store.config_to_raw(self.store.load())
+        raw["same_on_both"] = True
+        raw["same_groups"] = list(settings_sync.ALL_GROUPS)
+        self.window.controller.apply_settings(self.store.save(raw))
+
+        for hide in (False, True, False):
+            with self.subTest(hide=hide):
+                self.window.controller.cfg.hide_addresses = hide
+                self.window._show_same()
+                expected = next(iter(peerlist.labels(self.store.current()["peers"], hide=hide).values()))
+                groups = settings_sync.normalise_groups(self.window.controller.cfg.same_groups)
+                self.assertEqual(self.window.same_note.text, settings_sync.group_note(groups, True))
+                for page in ("design", "crossing"):
+                    self.assertEqual(self.window.scope_labels[page].text,
+                                     settings_sync.scope(page, expected, True, pages.SCOPE[page], "mac", groups=groups))
+                if hide:
+                    self.assertNotIn("192.0.2.70", self.window.same_note.text)
+                    self.assertTrue(all("192.0.2.70" not in label.text for label in self.window.scope_labels.values()))
+
     def test_the_pcs_settings_arrive_and_this_macs_own_stay(self):
+        legacy = self.store.current()["peers"][0]
+        self.store.add_peer({**settings_store.PEER_DEFAULTS, "id": PEER, "token": PAIRED_TOKEN,
+                             "name": "Paired test PC", "host": "192.0.2.20", "platform": "windows",
+                             "port": protocol.DEFAULT_PORT, "side": "left", "linked": True,
+                             "jump_key": "ctrl+shift+f8"}, replaced=legacy)
+        self.store.set_ways(PEER, methods=["edge", "notch"], parts=list(ways.PARTS), corner="top_left")
+        self.window.controller.apply_settings(self.store.load())
+        before = self.store.current()
+        own_row = copy.deepcopy(profiles.in_force(before)[0])
+        self.assertFalse(profiles.same_ways_on(before))
+        self.assertTrue(own_row[PEER]["ways"]["edge"])
+        self.assertTrue(own_row[PEER]["ways"]["notch"])
+        self.assertEqual(self.window.controller.cfg.crossing["methods"], ["shortcut", "edge", "notch"])
         local_ways = {peer["id"]: (copy.deepcopy(peer.get("ways")), peer.get("jump_key"))
-                      for peer in self.store.current()["peers"]}
-        self.window.apply_same(pc_message(True, 100))
+                      for peer in before["peers"]}
+        self.window.apply_same(pc_message(True, 100), peer=PEER)
         cfg = self.window.controller.cfg
         self.assertTrue(cfg.same_on_both)
         self.assertEqual(cfg.crossing["methods"], ["edge", "notch"])
+        self.assertFalse(profiles.same_ways_on(self.store.current()))
+        self.assertEqual(profiles.in_force(self.store.current())[0], own_row)
+        self.assertFalse(self.store.current()["shortcut"])
         self.assertEqual((cfg.crossing["glow_style"], cfg.crossing["effect_length"]), ("beam", "long"))
         self.assertEqual((cfg.trigger_key, cfg.trigger_style, cfg.double_tap_ms), ("cmd_r", "hold", 400))
         self.assertEqual(self.store.load().crossing["glow_colour"], "ocean")
         self.assertEqual(self.window.glow_style_select.value, "beam")
         self.assertEqual(self.window.resistance_ruler.value, 60)
-        self.assertTrue(self.window.same_checks["crossing"].state())
+        self.assertTrue(self.window.same_checks["crossing"].value)
         self.assertEqual({peer["id"]: (peer.get("ways"), peer.get("jump_key"))
                           for peer in self.store.current()["peers"]}, local_ways)
 
@@ -499,7 +799,7 @@ class SameOnBothTests(unittest.TestCase):
         self.assertFalse(self.sent[0]["on"])
         self.assertEqual(self.sent[0]["design_sync"]["values"]["effect_length"], "short")
 
-    def test_changing_size_redraws_the_design_tiles(self):
+    def test_changing_size_redraws_the_shared_design_preview(self):
         from unittest import mock
 
         stills = [mock.Mock() for _ in self.window.effect_stills]
@@ -517,8 +817,8 @@ class SameOnBothTests(unittest.TestCase):
         bring_up(self.window.controller, caps=("clipboard",))
         self.assertIs(self.window.controller.peer_settings, False)
         self.window._show_same()
-        self.assertTrue(self.window.same_checks["crossing"].state())
-        self.assertTrue(self.window.same_checks["crossing"].isEnabled())
+        self.assertTrue(self.window.same_checks["crossing"].value)
+        self.assertTrue(self.window.same_checks["crossing"].enabled)
         self.assertFalse(self.window.same_old_note.view.isHidden())
 
     def test_names_only_keeps_design_following_and_local_scope(self):
@@ -536,7 +836,7 @@ class SameOnBothTests(unittest.TestCase):
         self.assertEqual(self.window.controller.cfg.crossing["block_while_dragging"], local_drag_guard)
         self.assertEqual(self.window.resistance_ruler.value, local_resistance)
         self.assertEqual(self.window.scope_labels["design"].text, pages.SCOPE["design"])
-        self.assertIn("Names", self.window.same_note.text)
+        self.assertEqual("Shares names with compatible paired computers.", self.window.same_note.text)
 
     def test_revert_restores_this_machines_name_and_shares_it(self):
         self.pair_sources(PEER)
@@ -626,6 +926,29 @@ class SameOnBothTests(unittest.TestCase):
         self.assertEqual(settings_store.config_to_raw(self.window.controller.cfg), before)
         self.assertEqual(self.sent, [])
         self.assertNotIn(HIGH, self.window._design_states)
+
+    def test_master_table_lists_all_groups_and_explains_its_override(self):
+        self.window._show_same()
+        self.assertEqual(tuple(self.window.same_table_states), settings_sync.MASTER_GROUPS)
+        self.assertEqual(self.window.same_count.text, "0 of 5 groups shared.")
+        self.assertIn("Overrides every page's own choice", self.window.same_warning_text.text)
+        self.assertEqual(self.window.same_table_states["ways"][1].text, "Off")
+
+    def test_same_controls_fit_the_minimum_window_width(self):
+        self.window.window.setFrame_display_(((100000, 100000), (640, 540)), False)
+        for page in ("readiness", "crossing", "design", "computers"):
+            self.window._select_page(page)
+            self.window.window.contentView().layoutSubtreeIfNeeded()
+        content = self.window.window.contentView()
+        content_width = content.bounds().size.width
+        views = [self.window.same_master_switch.view, self.window.same_warning,
+                 self.window.same_table, self.window.crossing_same_marker.view,
+                 self.window.shortcut_same_marker.view, self.window.design_shared_heading,
+                 self.window.design_same_marker.view, self.window.names_same_marker.view]
+        for view in views:
+            rect = view.convertRect_toView_(view.bounds(), content)
+            self.assertGreaterEqual(rect.origin.x, -1)
+            self.assertLessEqual(rect.origin.x + rect.size.width, content_width + 1)
 
 
 if __name__ == "__main__":

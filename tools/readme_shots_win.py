@@ -62,8 +62,8 @@ platform.node = lambda: own_name
 socket.gethostname = lambda: own_name
 pairing.machine_name = lambda: own_name
 fixture = {
-    "host": "192.168.1.20", "port": 24820, "auth_token": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "paired_with": "MacBook Pro",
-    "mac_host": "192.168.1.10", "mac_return_edge": "left", "glow_colour": "signal",
+    "host": "192.0.2.20", "port": 24820, "auth_token": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "paired_with": "MacBook Pro",
+    "mac_host": "192.0.2.10", "mac_return_edge": "left", "glow_colour": "signal",
     "ignored_inputs": ["button:back", "button:forward", "key:175", "key:174"],
     "appearance": appearance,
 }
@@ -116,7 +116,7 @@ elif LINUX:
 else:
     (folder / "config.json").write_text(json.dumps(fixture))
 window = kvm_bridge_win.WindowsApplication(folder / "settings.json")
-window._set_status(ServerState.CONNECTED, "Connected to 192.0.2.11" if four else "Connected to 192.168.1.10")
+window._set_status(ServerState.CONNECTED, "Connected to 192.0.2.11" if four else "Connected to 192.0.2.10")
 if LINUX or four:
     window.sender.links.up = lambda _peer: True
 if four:
@@ -127,6 +127,9 @@ if four:
         status, kind, caps = "", "live", {"settings", "layout"}  # without "layout" a peer reads as pre-1.5.2
 
         def live(self):
+            return True
+
+        def post(self, _message):
             return True
 
     window.sender.links._link = lambda _peer: _UpLink()
@@ -217,9 +220,12 @@ for key in pages:
         rendered_texts.extend(visible_widget_texts())
 
 if four:
+    private_markers = os.environ.get("BEAMER_PRIVATE_SCREENSHOT_MARKERS", "")
+    if not private_markers.strip():
+        raise SystemExit("Set BEAMER_PRIVATE_SCREENSHOT_MARKERS to the private text markers for this run")
+    # Remote peer names stay injected at runtime so machine-specific text is not in the source export.
     banned = [real_hostname, real_hostname.split(".", 1)[0], real_username,
-              "10.0.0.", "fedora",
-              *filter(None, os.environ.get("BEAMER_SHOT_DENY", "").split(","))]
+              *filter(None, private_markers.split(os.pathsep))]
     rendered_texts.extend(("Desk PC", "Studio Mac", "Laptop", "Linux box"))
     found = [text for text in rendered_texts if text and
              any(term and term.casefold() in text.casefold() for term in banned)]

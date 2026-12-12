@@ -4,7 +4,7 @@ import base64
 import unittest
 from types import SimpleNamespace
 
-from core import settings_sync
+from core import protocol, settings_sync
 
 KEYS = {"alt_r", "cmd_r", "f13"}
 NOW = 1790000000
@@ -22,8 +22,11 @@ def mac_raw(**crossing):
         "frame_rate": "display",
         "shortcut_arrival": True,
         "shortcut_goes_to": "last",
+        "media_policy": "local", "home_chord": "alt+shift+cmd+f12", "pause_chord": "",
         "shortcut_arrival_style": "match", "notch_style": "beam", "notch_after_ms": 1200, "haptics": True,
         "hold_full_screen": False,
+        "surprise_style": False, "surprise_style_pool": "all", "surprise_styles": [],
+        "surprise_colour": False, "surprise_size": False, "surprise_length": False,
     }
     base.update(crossing)
     return {"trigger_key": "alt_r", "trigger_style": "double_tap", "double_tap_ms": 300,
@@ -35,9 +38,12 @@ def pc_config(**fields):
         crossing_methods=["edge", "shortcut"], crossing_edge_parts=["middle"], crossing_corner="top_left",
         crossing_resistance_px=120, block_while_dragging=True, trigger_key="cmd_r", trigger_style="double_tap",
         shortcut_goes_to="last",
+        media_policy="local", home_chord="alt+shift+cmd+f12", pause_chord="",
         double_tap_ms=300, glow_style="glow", glow_colour="signal", effect_length="normal", effect_size="medium",
         shortcut_arrival=True, shortcut_arrival_style="match", mac_return_edge="left", edge_glow=True,
         frame_rate="display",
+        surprise_style=False, surprise_style_pool="all", surprise_styles=[], surprise_colour=False,
+        surprise_size=False, surprise_length=False,
         appearance="light",
     )
     base.update(fields)
@@ -45,6 +51,109 @@ def pc_config(**fields):
 
 
 class MessageTests(unittest.TestCase):
+    def test_pause_chord_sync_preserves_activation_modifiers_and_unset(self):
+        for chord in ("ctrl+alt+p", "cmd+shift+p", ""):
+            with self.subTest(chord=chord):
+                values = settings_sync.mac_values(mac_raw(pause_chord=chord))
+                pc = pc_config()
+                settings_sync.apply_pc(pc, {"pause_chord": values["pause_chord"]})
+                self.assertEqual(pc.pause_chord, chord)
+                back = settings_sync.apply_mac(mac_raw(), {"pause_chord": pc.pause_chord})
+                self.assertEqual(back["crossing"]["pause_chord"], chord)
+
+    def test_follow_design_includes_crossing_controls_and_safe_reciprocal_snapshot(self):
+        leader, follower = protocol.id_text(bytes([1]) * 16), protocol.id_text(bytes([2]) * 16)
+        crossing = {follower: {"side": "right", "edge": True, "thirds": ["middle"],
+                               "edges": ["right"], "corners": ["top_right"]}}
+        data = settings_sync.message_data(False, 10, design_state={
+            "set_at": 20, "by": leader, "path": [leader], "crossing": crossing,
+            "values": {"glow_style": "beam", "resistance_px": 230, "shortcut": True}})
+        state = settings_sync.read_design_state(data, KEYS)
+        self.assertEqual(state["crossing"], crossing)
+        taken = settings_sync.followed_design(
+            {"glow_style": "glow", "resistance_px": 40, "shortcut": False},
+            state, leader, leader, False, 500, follower, own_id=follower, force=True)
+        self.assertEqual(taken["crossing"], crossing)
+        self.assertEqual(taken["values"]["resistance_px"], 230)
+        self.assertIs(taken["values"]["shortcut"], False)
+
+    def test_bad_optional_follow_crossing_cannot_change_local_routes(self):
+        leader = b64(bytes([1]) * 16)
+        data = settings_sync.message_data(False, 10, design_state={
+            "set_at": 20, "by": leader, "crossing": {"bad id": {"side": "right"}},
+            "values": {"glow_style": "beam"}})
+        state = settings_sync.read_design_state(data, KEYS)
+        self.assertNotIn("crossing", state)
+        self.assertEqual(state["values"]["glow_style"], "beam")
+
+    def test_shared_design_precedence_does_not_pause_reciprocal_crossing(self):
+        leader, follower = protocol.id_text(bytes([1]) * 16), protocol.id_text(bytes([2]) * 16)
+        crossing = {follower: {"side": "right", "edge": True, "thirds": ["middle"],
+                               "edges": [], "corners": []}}
+        state = {"set_at": 20, "by": leader, "path": [leader], "crossing": crossing,
+                 "values": {"glow_style": "beam", "resistance_px": 230}}
+        current = {"glow_style": "glow", "resistance_px": 120}
+        taken = settings_sync.followed_design(current, state, leader, leader, True, 10, follower,
+                                              own_id=follower)
+        self.assertEqual(taken["values"], current)
+        self.assertEqual(taken["crossing"], crossing)
+
+    def test_disabled_emergency_return_round_trips_in_shortcut_sync(self):
+        raw = mac_raw(home_chord="")
+        data = settings_sync.message_data(True, 50, settings_sync.mac_values(raw), groups=["shortcut"])
+        received = settings_sync.read(data, KEYS)[2]
+        self.assertIn("home_chord", received)
+        self.assertEqual(received["home_chord"], "")
+        config = pc_config()
+        settings_sync.apply_pc(config, received)
+        self.assertEqual(config.home_chord, "")
+        returned = settings_sync.message_data(True, 51, settings_sync.pc_values(config), groups=["shortcut"])
+        back = settings_sync.apply_mac(mac_raw(), settings_sync.read(returned, KEYS)[2])
+        self.assertEqual(back["crossing"]["home_chord"], "")
+
+    def test_shared_default_values_replace_legacy_local_crossing_aliases(self):
+        raw = mac_raw(resistance_px=400, own_screens_resistance_px=400)
+        updated = settings_sync.apply_mac(raw, {"resistance_px": 120})
+        self.assertEqual((updated["crossing"]["resistance_px"],
+                          updated["crossing"]["own_screens_resistance_px"]), (120, 120))
+        self.assertEqual(raw["crossing"]["own_screens_resistance_px"], 400)
+        pc = pc_config(own_screens_resistance_px=400)
+        settings_sync.apply_pc(pc, {"resistance_px": 120})
+        self.assertEqual((pc.crossing_resistance_px, pc.own_screens_resistance_px), (120, 120))
+
+    def test_shared_crossing_updates_keep_legacy_local_controls_synchronised(self):
+        pc = pc_config(own_screens_resistance_px=180)
+        settings_sync.apply_pc(pc, {"resistance_px": 230})
+        self.assertEqual((pc.crossing_resistance_px, pc.own_screens_resistance_px), (230, 230))
+
+    def test_media_and_home_controls_round_trip_between_platforms(self):
+        for policy in ("local", "follow", "send", "receive"):
+            with self.subTest(policy=policy):
+                raw = mac_raw(media_policy=policy, home_chord="ctrl+shift+f12")
+                message = settings_sync.message_data(True, 50, settings_sync.mac_values(raw))
+                received = settings_sync.read(message, KEYS)[2]
+                pc = pc_config()
+                settings_sync.apply_pc(pc, received)
+                self.assertEqual((pc.media_policy, pc.home_chord), (policy, "ctrl+shift+f12"))
+                back = settings_sync.apply_mac(mac_raw(), settings_sync.pc_values(pc))
+                self.assertEqual((back["crossing"]["media_policy"], back["crossing"]["home_chord"]),
+                                 (policy, "ctrl+shift+f12"))
+
+    def test_directional_media_policy_changes_perspective_once_without_mutating_source(self):
+        author, relay = b64(b"\x01" * 16), b64(b"\x02" * 16)
+        original = settings_sync.message_data(True, 50, {"media_policy": "send"}, by=author)
+        delivered = settings_sync.for_capabilities(original, (), own_id=author)
+        self.assertEqual(original["crossing"]["media_policy"], "send")
+        self.assertEqual(delivered["crossing"]["media_policy"], "receive")
+        forwarded = settings_sync.for_capabilities(delivered, (), own_id=relay)
+        self.assertEqual(forwarded["crossing"]["media_policy"], "receive")
+
+    def test_invalid_media_and_home_values_do_not_replace_local_preferences(self):
+        message = settings_sync.message_data(True, 50, {"media_policy": "invalid", "home_chord": []})
+        received = settings_sync.read(message, KEYS)[2]
+        pc = pc_config(media_policy="receive", home_chord="ctrl+shift+f12")
+        settings_sync.apply_pc(pc, received)
+        self.assertEqual((pc.media_policy, pc.home_chord), ("receive", "ctrl+shift+f12"))
     def test_admin_mode_is_never_transmitted_or_applied(self):
         config = pc_config(run_as_administrator=True)
         self.assertNotIn("run_as_administrator", settings_sync.pc_values(config))
@@ -58,6 +167,17 @@ class MessageTests(unittest.TestCase):
 
     def test_pc_modifier_style_is_local_and_not_part_of_same_on_all_machines(self):
         self.assertNotIn("modifier_style", settings_sync.CROSSING_KEYS + settings_sync.DESIGN_KEYS)
+
+    def test_surprise_design_round_trips_between_mac_and_pc(self):
+        values = {
+            "surprise_style": True, "surprise_style_pool": "selected", "surprise_styles": ["beam", "glow"],
+            "surprise_colour": True, "surprise_size": True, "surprise_length": True,
+        }
+        mac = settings_sync.apply_mac(mac_raw(), values)
+        self.assertEqual({key: settings_sync.mac_values(mac)[key] for key in values}, values)
+        pc = pc_config()
+        settings_sync.apply_pc(pc, values)
+        self.assertEqual({key: settings_sync.pc_values(pc)[key] for key in values}, values)
 
     def test_left_out_peer_fields_are_not_carried_by_same_on_all_machines(self):
         data = settings_sync.message_data(True, 7, {"left_out": True, "left_out_ways": ["edge"]})
@@ -265,9 +385,12 @@ class MessageTests(unittest.TestCase):
     def test_explicit_follow_adopts_all_design_values_despite_a_newer_local_stamp(self):
         peer = b64(bytes([2]) * 16)
         current = settings_sync.mac_values(mac_raw())
-        desired = dict(glow_style="beam", glow_colour="ocean", effect_length="long",
+        desired = dict(glow_style="beam", glow_colour="ocean", shortcut_colour="sunset", effect_length="long",
                        effect_size="large", effect_pace=2.0, effect_size_fraction=0.06,
-                       frame_rate="display", shortcut_arrival=False, shortcut_arrival_style="locator")
+                       frame_rate="display", shortcut_arrival=False, shortcut_arrival_style="locator",
+                       surprise_style=False, surprise_style_pool="all", surprise_styles=[],
+                       surprise_colour=False, surprise_size=False, surprise_length=False, crossing_designs={},
+                       style_favourites={"crossing": [], "switch": []})
         state = {"set_at": 10, "by": peer, "values": desired}
         taken = settings_sync.followed_design(current, state, peer, peer, False, 500, "", force=True)
         self.assertEqual({key: taken["values"][key] for key in settings_sync.DESIGN_KEYS}, desired)
@@ -482,9 +605,9 @@ class MessageTests(unittest.TestCase):
         self.assertIsNone(settings_sync.snapshot_for_arrival(
             data, 100, KEYS, "", ["shortcut"], {"trigger_key": "alt_r"}, now=NOW, applied_values={}))
 
-    def test_an_update_without_design_values_does_not_advance_direct_design(self):
+    def test_crossing_controls_advance_the_follow_state_but_empty_updates_do_not(self):
         current = settings_sync.mac_values(mac_raw())
-        self.assertIsNone(settings_sync.design_change_stamp(current, {"resistance_px": 60}, 10, None, ""))
+        self.assertIsNotNone(settings_sync.design_change_stamp(current, {"resistance_px": 60}, 10, None, ""))
         self.assertIsNone(settings_sync.design_change_stamp(current, {}, 10, None, ""))
 
     def test_names_obey_the_accepted_policy_when_an_old_selection_arrives_late(self):
@@ -712,6 +835,11 @@ class RelayTests(unittest.TestCase):
 
 
 class WordsTests(unittest.TestCase):
+    def test_names_group_is_lowercase_inside_the_shared_sentence(self):
+        note = settings_sync.group_note(["names"], True)
+        self.assertIn("names", note)
+        self.assertNotIn("Names", note)
+
     def test_a_shared_page_says_so_only_while_on(self):
         own = "For this Mac only; the other machine keeps its own."
         everyone = settings_sync.who(["Studio", "Laptop"])
@@ -722,17 +850,15 @@ class WordsTests(unittest.TestCase):
 
     def test_one_machine_is_named_and_none_or_several_are_every_paired_machine(self):
         self.assertEqual(settings_sync.who(["Studio"]), "Studio")
-        self.assertEqual(settings_sync.who([]), "every paired machine")
-        self.assertEqual(settings_sync.who(["Studio", "Laptop"]), "every paired machine")
+        self.assertEqual(settings_sync.who([]), "every paired computer")
+        self.assertEqual(settings_sync.who(["Studio", "Laptop"]), "every paired computer")
         self.assertEqual(settings_sync.scope("design", "Studio", True, "x"),
                          "Style, colour, length, size and landing animation stay in step. Animation enable and window appearance stay local.")
 
-    def test_the_switch_note_names_shared_values_and_an_old_peer(self):
-        self.assertIn("resistance, drag protection, Shortcut", settings_sync.switch_note("Studio", True, False))
-        self.assertIn("previous separate values are not restored", settings_sync.switch_note("Studio", False, False))
-        self.assertIn("compatible paired machines", settings_sync.switch_note("every paired machine", True, False))
+    def test_the_switch_detail_names_what_stays_local(self):
         self.assertIn("catch up when they reconnect", settings_sync.switch_detail())
-        self.assertIn("Studio's Beamer is too old", settings_sync.switch_note("Studio", True, True))
+        for platform in ("", "mac"):
+            self.assertIn("other jump keys", settings_sync.switch_detail(platform))
 
 
 class RealIdTests(unittest.TestCase):
@@ -784,13 +910,129 @@ class FollowLockTests(unittest.TestCase):
     def test_following_a_paired_desktop_locks_its_design_controls(self):
         desktops = [{"id": self.OTHER}, {"id": self.PC, "name": "DESK-PC"}]
         self.assertEqual(settings_sync.follow_lock(self.PC, False, desktops), desktops[1])
-        self.assertEqual(settings_sync.following_banner("DESK-PC"), "Following DESK-PC's design")
+        self.assertEqual(settings_sync.following_banner("DESK-PC"), "Matching DESK-PC's design")
 
     def test_unlocked_with_no_selection_with_same_on_or_once_the_machine_is_unpaired(self):
         desktops = [{"id": self.PC}]
         self.assertIsNone(settings_sync.follow_lock("", False, desktops))
         self.assertIsNone(settings_sync.follow_lock(self.PC, True, desktops))
         self.assertIsNone(settings_sync.follow_lock(self.OTHER, False, desktops))
+
+
+class SameMixStateTests(unittest.TestCase):
+    OWN, PEER, UNKNOWN = (b64(bytes([n]) * 16) for n in (31, 32, 33))
+
+    def test_group_source_uses_newest_key_and_names_entry(self):
+        stamps = {"resistance_px": [10, self.PEER], "block_while_dragging": [20, self.OWN]}
+        self.assertEqual(settings_sync.group_source(stamps, 5, self.PEER, "crossing"), (self.OWN, 20))
+        names = {"a": {"label": "A", "set_at": 12, "by": self.OWN},
+                 "b": {"label": "B", "set_at": 15, "by": self.PEER}}
+        self.assertEqual(settings_sync.group_source({}, 0, "", "names", names), (self.PEER, 15))
+        self.assertEqual(settings_sync.group_source({}, 0, "", "names", {}), ("", 0))
+
+    def test_group_state_covers_off_here_following_and_unknown_source(self):
+        self.assertEqual(settings_sync.group_state(False, ["crossing"], "crossing", self.PEER, self.OWN), "off")
+        self.assertEqual(settings_sync.group_state(True, ["crossing"], "crossing", self.OWN, self.OWN), "here")
+        self.assertEqual(settings_sync.group_state(True, ["crossing"], "crossing", self.UNKNOWN, self.OWN), "following")
+        self.assertEqual(settings_sync.group_state(True, ["design"], "crossing", "", self.OWN), "off")
+
+    def test_marker_text_for_each_state_and_just_now(self):
+        self.assertEqual(settings_sync.marker("following", "design", name="Desk"),
+                         ("Following Desk", "Shared value comes from this paired computer"))
+        self.assertEqual(settings_sync.marker("here", "crossing", machines="Desk"),
+                         ("Set here", "Shared from this PC with Desk."))
+        self.assertEqual(settings_sync.marker("here", "crossing", machines="Desk", just_now=True)[0],
+                         "Set here just now")
+        self.assertEqual(settings_sync.marker("here", "design", machines="Desk", platform="mac")[1],
+                         "Shared from this Mac with Desk.")
+        self.assertEqual(settings_sync.marker("off", "design", machines="Desk")[0], "")
+
+    def test_names_group_is_lowercase_inside_an_instruction(self):
+        self.assertEqual(settings_sync.marker("off", "names", machines="Desk")[1],
+                         "Turning on copies this PC's names to Desk.")
+
+    def test_master_level_target_count_and_warning(self):
+        self.assertEqual(settings_sync.master_level([]), "off")
+        self.assertEqual(settings_sync.master_level(["crossing"]), "some")
+        self.assertEqual(settings_sync.master_level(settings_sync.MASTER_GROUPS), "all")
+        self.assertEqual(settings_sync.master_target(["crossing"]), settings_sync.MASTER_GROUPS)
+        self.assertEqual(settings_sync.master_target(settings_sync.MASTER_GROUPS), ())
+        self.assertEqual(settings_sync.master_count([]), "0 of 5 groups shared.")
+        self.assertEqual(settings_sync.master_count(["crossing"]), "1 of 5 groups shared.")
+        self.assertEqual(settings_sync.master_count(settings_sync.MASTER_GROUPS), "5 of 5 groups shared.")
+        off = settings_sync.master_warning([], "Desk")
+        some = settings_sync.master_warning(["crossing"], "Desk")
+        all_on = settings_sync.master_warning(settings_sync.MASTER_GROUPS, "Desk")
+        self.assertIn("Crossing", off)
+        self.assertIn("Names", off)
+        self.assertIn("Desk", off)
+        self.assertIn("Crossing", some)
+        self.assertIn("Design", some)
+        self.assertIn("Desk", some)
+        self.assertIn("Everything is on", all_on)
+
+    def test_shortcut_group_summary_names_home_and_media_keys(self):
+        detail = settings_sync.MASTER_DETAILS["shortcut"]
+        self.assertIn("Home", detail)
+        self.assertIn("media keys", detail)
+
+    def test_undo_slot_expires_and_can_only_be_taken_once(self):
+        now = [10.0]
+        slot = settings_sync.UndoSlot(lambda: now[0])
+        slot.offer("crossing", {"resistance_px": 120, "block_while_dragging": True})
+        self.assertTrue(slot.live("crossing"))
+        self.assertEqual(slot.take(), {"resistance_px": 120, "block_while_dragging": True})
+        self.assertIsNone(slot.take())
+        slot.offer("design", {"glow_colour": "ocean"})
+        now[0] += settings_sync.UNDO_SECONDS
+        self.assertFalse(slot.live())
+        self.assertIsNone(slot.take())
+
+    def test_names_takeover_holds_the_previous_name_entries(self):
+        before = {"names": {"peer": {"label": "Before", "set_at": 4, "by": self.OWN}}}
+        after = {"names": {"peer": {"label": "After", "set_at": 5, "by": self.OWN}}}
+        self.assertEqual(settings_sync.taken_over({"names": "following"}, after, before, ["names"]),
+                         ("names",))
+        slot = settings_sync.UndoSlot(lambda: 10.0)
+        slot.offer("names", before)
+        self.assertEqual(slot.take(), before["names"])
+
+    def test_taken_over_and_matching_banner(self):
+        before = {"resistance_px": 120, "block_while_dragging": True}
+        after = {"resistance_px": 80, "block_while_dragging": True}
+        self.assertEqual(settings_sync.taken_over({"crossing": "following"}, after, before, ["crossing"]),
+                         ("crossing",))
+        self.assertEqual(settings_sync.taken_over({"crossing": "here"}, after, before, ["crossing"]), ())
+        self.assertEqual(settings_sync.matching_banner("DESK-PC"), "Matching DESK-PC's design")
+
+
+class SameUndoBoundsTests(unittest.TestCase):
+    """What Undo holds and what ends it."""
+
+    def test_per_crossing_overrides_are_neither_offered_nor_held(self):
+        before = {"glow_style": "glow", "crossing_designs": {"a": {"glow_colour": "ocean"}}}
+        after = {"glow_style": "glow", "crossing_designs": {"a": {"glow_colour": "sunset"}}}
+        self.assertEqual(settings_sync.taken_over({"design": "following"}, after, before, ["design"]), ())
+        slot = settings_sync.UndoSlot(lambda: 0.0)
+        slot.offer("design", {"glow_style": "beam", "crossing_designs": {"a": {}}})
+        self.assertEqual(slot.take(), {"glow_style": "beam"})
+
+    def test_a_newer_stamp_with_the_same_value_ends_undo(self):
+        merged = {"policy": None, "on": True, "groups": ("crossing",), "values": {},
+                  "stamps": {"resistance_px": (300, "peer")}}
+        self.assertTrue(settings_sync.undo_ended_by("crossing", merged))
+        self.assertFalse(settings_sync.undo_ended_by("shortcut", merged))
+
+    def test_a_policy_that_stops_the_group_ends_undo(self):
+        merged = {"policy": (False, 300, {}), "on": False, "groups": (), "values": {}, "stamps": {}}
+        self.assertTrue(settings_sync.undo_ended_by("design", merged))
+        kept = {"policy": (True, 300, {}), "on": True, "groups": ("design",), "values": {}, "stamps": {}}
+        self.assertFalse(settings_sync.undo_ended_by("design", kept))
+
+    def test_names_end_on_an_accepted_rename(self):
+        self.assertTrue(settings_sync.undo_ended_by("names", None, names_changed=True))
+        self.assertFalse(settings_sync.undo_ended_by("names", None))
+        self.assertFalse(settings_sync.undo_ended_by(None, {"policy": None, "stamps": {}}))
 
 
 if __name__ == "__main__":

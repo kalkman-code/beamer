@@ -16,9 +16,11 @@ from __future__ import annotations
 import colorsys
 import functools
 import math
+import random
 import re
 from types import SimpleNamespace
 
+from . import custom_colours
 from core.i18n import N_
 
 TAU = math.pi * 2.0
@@ -33,7 +35,10 @@ def hash_n(n):
 
 
 def clamp(v, a=0.0, b=1.0):
-    return max(a, min(b, v))
+    # max(a, min(b, v)) without the calls, NaN included (it gives b); the designs call this a
+    # million times a second.
+    v = v if v < b else b
+    return v if v > a else a
 
 
 def lerp(a, b, u):
@@ -96,15 +101,15 @@ def legible(palette, dark, fx=None):
     vanished. On a light one the effects that draw a pack's colours as given have every colour
     lighter than LIGHT_CEILING brought down to it, as Mono, Pearl and Contrast all but vanished."""
     if not dark and tuple(palette) in NEW_LIGHT_PACKS:
-        return list(NEW_LIGHT_PACKS[tuple(palette)])
+        return _palette_result(palette, NEW_LIGHT_PACKS[tuple(palette)])
     if dark and tuple(palette) in NEW_DARK_PACKS:
-        return list(NEW_DARK_PACKS[tuple(palette)])
+        return _palette_result(palette, NEW_DARK_PACKS[tuple(palette)])
     if dark:
         low, high = DARK_FLOOR, 1.0
     elif getattr(fx, "id", None) in LIGHT_AS_GIVEN:
         low, high = 0.0, LIGHT_CEILING
     else:
-        return list(palette)
+        return _palette_result(palette, palette)
     out = []
     for colour in palette:
         r, g, b, _a = parse_colour(colour)
@@ -112,7 +117,12 @@ def legible(palette, dark, fx=None):
         if not low <= lightness <= high:
             r, g, b = colorsys.hls_to_rgb(h, clamp(lightness, low, high), sat)
         out.append("#%02x%02x%02x" % tuple(int(round(v * 255)) for v in (r, g, b)))
-    return out
+    return _palette_result(palette, out)
+
+
+def _palette_result(source, colours):
+    angle = getattr(source, "angle", None)
+    return custom_colours.Palette(colours, angle) if angle is not None else list(colours)
 
 
 def _apply(m, x, y):
@@ -131,6 +141,9 @@ def _scale_of(m):
     return math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
 
 
+from . import design_policy
+
+
 class Gradient:
     """A canvas gradient, its geometry already in screen points. `kind` is "linear" (x0, y0, x1, y1),
     "radial" (x0, y0, r0, x1, y1, r1) or "conic" (start angle, cx, cy); stops are (offset, rgba)."""
@@ -141,22 +154,78 @@ class Gradient:
         self.stops = []
 
     def addColorStop(self, offset, colour):
+        if len(self.stops) >= design_policy.MAX_STOPS:
+            raise design_policy.RenderLimit("gradient stop budget exceeded")
+        design_policy.finite((offset,))
         self.stops.append((clamp(float(offset)), parse_colour(colour)))
+
+
+class Mask:
+    """Opacity steps along one screen axis, the line (x0, y0, x1, y1) already in screen points.
+    Cell k spans `edges[k]` to `edges[k + 1]` of the way along the line and has opacity
+    `values[k]`; past either end the end cell carries on, so the path, not the mask, is the edge.
+    Replay resolves the cells per device pixel by coverage, which is what the same cells drawn as
+    abutting antialiased rects add up to under "lighter", without their seams."""
+
+    def __init__(self, geometry, edges, values):
+        self.geometry = geometry
+        self.edges = tuple(edges)
+        self.values = tuple(values)
+        design_policy.validate_mask(self)
+
+    def _key(self):
+        return self.geometry, self.edges, self.values
+
+    def __eq__(self, other):
+        return isinstance(other, Mask) and self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
+
+def mask_coverage(mask, a, b, first, count):
+    """`mask`'s opacity for device pixels `first` to `first + count` along its axis, where its
+    line runs from device coordinate `a` to `b` (either way round): each pixel the coverage-weighted
+    mean of the cells over it, the end cells extended past the line's ends."""
+    edges, values = mask.edges, mask.values
+    span = b - a
+    points = [a + edge * span for edge in edges]
+    if span < 0:
+        points.reverse()
+        values = values[::-1]
+    out = [0.0] * count
+    last = first + count
+    # The end cells carry on past the line, as far as the pixels asked for.
+    points[0] = min(points[0], first)
+    points[-1] = max(points[-1], last)
+    for k, value in enumerate(values):
+        lo, hi = max(points[k], first), min(points[k + 1], last)
+        if hi <= lo or value <= 0.0:
+            continue
+        pixel = math.floor(lo)
+        while pixel < hi:
+            out[pixel - first] += value * (min(hi, pixel + 1) - max(lo, pixel))
+            pixel += 1
+    return [min(1.0, value) for value in out]
 
 
 class Pen:
     """The recording canvas. Style properties keep their canvas names so ports stay line-for-line.
 
-    `ops` is a list of ("fill", path, paint, alpha, composite, rule) and
+    `ops` is a list of ("fill", path, paint, alpha, composite, rule),
+    ("masked", path, paint, alpha, composite, rule, masks), a fill whose opacity is also every
+    Mask in `masks`, and
     ("stroke", path, paint, alpha, composite, width, cap, join), where path is a list of
     ("M", x, y), ("L", x, y), ("Q", cx, cy, x, y), ("C", c1x, c1y, c2x, c2y, x, y) and ("Z",),
     and paint is an rgba tuple or a Gradient. `bounds` is a conservative box round everything drawn."""
 
-    def __init__(self):
+    def __init__(self, limits=None):
         self.ops = []
+        self.limits = limits or (design_policy.MAX_OPS, design_policy.MAX_SEGMENTS)
+        self._segments = 0
         self.bounds = None
         self._stack = []
-        self._path = []
+        self._path = design_policy.BoundedPath()
         self._start = None
         self._current = None
         self.fillStyle = "#000"
@@ -196,7 +265,7 @@ class Pen:
         self.transform(cos, sin, -sin, cos, 0, 0)
 
     def beginPath(self):
-        self._path = []
+        self._path = design_policy.BoundedPath()
         self._start = None
         self._current = None
 
@@ -212,6 +281,20 @@ class Pen:
         p = _apply(self._matrix, x, y)
         self._path.append(("L",) + p)
         self._current = p
+
+    def polyline(self, points):
+        """moveTo the first of `points` and lineTo the rest, as that loop of calls would record, with
+        the matrix applied once and the numbers checked together."""
+        a, b, c, d, e, f = self._matrix
+        segments = [("L" if i else "M", a * x + c * y + e, b * x + d * y + f) for i, (x, y) in enumerate(points)]
+        if not segments:
+            return
+        if len(self._path) + len(segments) > design_policy.MAX_PATH:
+            raise design_policy.RenderLimit("drawing path budget exceeded")
+        design_policy.finite_bulk([v for segment in segments for v in segment[1:]])
+        list.extend(self._path, segments)
+        self._start = segments[0][1:]
+        self._current = segments[-1][1:]
 
     def quadraticCurveTo(self, cx, cy, x, y):
         if self._current is None:
@@ -294,6 +377,22 @@ class Pen:
             self._record(("stroke", list(self._path), self._paint(self.strokeStyle), clamp(self.globalAlpha),
                           self.globalCompositeOperation, width, self.lineCap, self.lineJoin), width)
 
+    def portal_image(self, frame, x, y, width, height):
+        """Keep the screen upright beneath the transformed aperture, with a proportional cover crop."""
+        if not self._path:
+            return
+        corners = [_apply(self._matrix, px, py)
+                   for px, py in ((x, y), (x+width, y), (x, y+height), (x+width, y+height))]
+        left, top = min(p[0] for p in corners), min(p[1] for p in corners)
+        right, bottom = max(p[0] for p in corners), max(p[1] for p in corners)
+        scale = max((right-left)/frame.width, (bottom-top)/frame.height)
+        image_width, image_height = frame.width*scale, frame.height*scale
+        origin = ((left+right-image_width)/2, (top+bottom-image_height)/2)
+        right = (origin[0]+image_width, origin[1])
+        bottom = (origin[0], origin[1]+image_height)
+        self._record(('image', list(self._path), frame, clamp(self.globalAlpha),
+                      'source-over', origin+right+bottom), 0.0)
+
     def fillRect(self, x, y, w, h):
         saved = (self._path, self._start, self._current)
         self.beginPath()
@@ -301,15 +400,32 @@ class Pen:
         self.fill()
         self._path, self._start, self._current = saved
 
+    def createMask(self, x0, y0, x1, y1, edges, values):
+        """A Mask along the line from (x0, y0) to (x1, y1), which must stay level or upright."""
+        return Mask(_apply(self._matrix, x0, y0) + _apply(self._matrix, x1, y1), edges, values)
+
+    def fillRectMasked(self, x, y, w, h, masks):
+        """fillRect, its opacity also each of `masks` (no canvas equivalent)."""
+        saved = (self._path, self._start, self._current)
+        self.beginPath()
+        self.rect(x, y, w, h)
+        if self._path:
+            self._record(("masked", list(self._path), self._paint(self.fillStyle), clamp(self.globalAlpha),
+                          self.globalCompositeOperation, "nonzero", tuple(masks)), 0.0)
+        self._path, self._start, self._current = saved
+
     @staticmethod
     def _paint(style):
         return style if isinstance(style, Gradient) else parse_colour(style)
 
     def _record(self, op, width):
+        if len(self.ops) >= self.limits[0] or self._segments + len(op[1]) > self.limits[1]:
+            raise design_policy.RenderLimit("drawing recording budget exceeded")
+        design_policy.finite((op[3], width))
         if op[3] <= 0.0:
             return
         paint = op[2]
-        if not isinstance(paint, Gradient) and paint[3] <= 0.0:
+        if op[0] != 'image' and not isinstance(paint, Gradient) and paint[3] <= 0.0:
             return
         xs, ys = [], []
         for segment in op[1]:
@@ -325,6 +441,7 @@ class Pen:
             b = self.bounds
             self.bounds = (min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3]))
         self.ops.append(op)
+        self._segments += len(op[1])
 
 
 def round_rect(pen, x, y, w, h, r):
@@ -370,7 +487,7 @@ def state(screen_w, screen_h, os_name, method, palette, *, reduced=False, dark=T
     (seconds since breakthrough); arrival passes point, edge and since (seconds since landing)."""
     s = SimpleNamespace(
         screen=SimpleNamespace(w=float(screen_w), h=float(screen_h), os=os_name),
-        method=method, palette=list(palette), reduced=bool(reduced), scale=1.0, dark=bool(dark),
+        method=method, palette=_palette_result(palette, palette), reduced=bool(reduced), scale=1.0, dark=bool(dark),
         effect_size=effect_size, effect_size_fraction=effect_size_fraction, hash=hash_n, memo={},
     )
     if notch is not None:
@@ -419,30 +536,46 @@ def _light_aperture(pen, state, departing):
 # Every direction built, in the order the Design pages list them: each direction's quiet, medium
 # and showpiece effect, and its colour packs. Ids are settings values, so never rename one.
 ALL_DIRECTIONS = (
+    ("fx_two_portals", N_("Two portals"), ("two_portals",), ("linked_portals",)),
+    ("fx_ko_burst", N_("Knock-out burst"), ("ko_burst",), ("ko_burst_sunday_print", "ko_burst_halftone", "ko_burst_felt_tip")),
+    ("fx_bubble", N_("Bubble"), ("bubble",), ("bubble_print",)),
     ("fx_membrane", N_("Membrane"), ("skin", "film", "rupture"), ("oil_slick", "soap_bubble", "pearl", "opal", "sea_glass")),
+    ("fx_pipe_pop", N_("Pipe pop"), ("pipe_pop",), ("pipe_pop_sunday_print", "pipe_pop_halftone", "pipe_pop_felt_tip")),
     ("fx_sparks", N_("Sparks"), ("flint", "filings", "discharge"), ("ember", "forge", "sparkler_gold", "arc", "magnesium")),
     ("fx_instrument", N_("Instrument"), ("rule", "gauge", "rangefinder"), ("phosphor", "sodium", "contrast", "ruby", "cobalt")),
     ("fx_folio", N_("Folio"), ("crease", "pleat", "concertina"), ("vellum", "carbon_copy", "marbled", "moss", "plum")),
     ("fx_selvedge", N_("Selvedge"), ("thread", "weave", "jacquard"), ("flax", "madder", "tide", "woad", "saffron")),
-    ("fx_ink", N_("Ink"), ("capillary", "viscous_drop", "sumi_bloom"), ("indigo_ink", "matcha", "terracotta")),
-    ("fx_warp", N_("Warp"), ("light_slit", "hyperdrive", "wormhole"), ("neon", "vaporwave", "cyber")),
+    ("fx_swirl_gate", N_("Swirl gate"), ("swirl_gate",), ("swirl_gate_sunday_print", "swirl_gate_halftone", "swirl_gate_felt_tip")),
+    ("fx_rocket", N_("Rocket"), ("rocket_spark", "rocket", "rocket_blast"), ("smoke_ink",)),
+    ("fx_ink_splat", N_("Ink splat"), ("ink-splat",), ("ink_splat_sunday_print",)),
+    ("fx_lightning_hop", N_("Lightning hop"), ("lightning_hop",), ("storm", "alloy", "static")),
+    ("fx_slingshot", N_("Slingshot"), ("slingshot",), ("elastic",)),
+    ("fx_trapdoor", N_("Cartoon exits"), ("trapdoor",), ("trapdoor_sunday_print", "trapdoor_halftone", "trapdoor_felt_tip")),
+    ("fx_charge_orb", N_("Charge"), ("charge_orb",), ("ion_drive", "solar_arc", "prismatic")),
+    ("fx_pointer_handoff", N_("Pointer handoff"), ("circuit_run", "shadow_handoff"), ()),
+    ("fx_dissolve", N_("Dissolve"), ("dissolve",), ()),
 )
-# Directions kept in the code but offered nowhere: not on the Design pages, not as a setting. A
-# setting that chose one of their effects or packs becomes its stand-in when it is read, and a
-# switch that played one plays whatever the crossing plays.
-HIDDEN = ("fx_ink", "fx_warp")
+SWITCH_DIRECTIONS = (
+    ("fx_shortcut_return", N_("Shortcut return"), ("home_fold", "key_imprint"), ()),
+)
 STAND_INS = {"capillary": "glow", "viscous_drop": "glow", "sumi_bloom": "glow",
              "indigo_ink": "colourful", "matcha": "colourful", "terracotta": "colourful",
              "light_slit": "beam", "hyperdrive": "glow", "wormhole": "glow",
-             "neon": "colourful", "vaporwave": "colourful", "cyber": "colourful"}
-DIRECTIONS = tuple(direction for direction in ALL_DIRECTIONS if direction[0] not in HIDDEN)
+             "neon": "colourful", "vaporwave": "colourful", "cyber": "colourful",
+             "dig_through": "glow", "clay": "colourful", "blink": "glow",
+             "blink_sunday_print": "colourful", "blink_halftone": "colourful",
+             "blink_felt_tip": "colourful", "painted_tunnel": "glow", "brushwork": "colourful",
+             "paper-tear": "glow", "plain_paper": "colourful", "warm_paper": "colourful",
+             "blue_paper": "colourful", "whoosh": "glow", "speed": "colourful",
+             "teleporter": "glow", "scanline": "colourful"}
+RETIRED_EFFECTS = ("capillary", "viscous_drop", "sumi_bloom", "light_slit", "hyperdrive", "wormhole",
+                   "dig_through", "blink", "painted_tunnel", "paper-tear", "whoosh", "teleporter")
+DIRECTIONS = ALL_DIRECTIONS
 EFFECT_IDS = ("aperture",) + tuple(effect for _module, _name, effects, _packs in DIRECTIONS for effect in effects)
+SWITCH_ONLY_EFFECT_IDS = tuple(effect for _module, _name, effects, _packs in SWITCH_DIRECTIONS for effect in effects)
 # The effects whose designs draw a pack's colours as given on a light wallpaper; the others shade
 # them for light themselves.
-LIGHT_AS_GIVEN = ("aperture", "crease", "pleat", "concertina", "thread", "weave", "jacquard") + tuple(
-    effect for module, _name, effects, _packs in ALL_DIRECTIONS if module in ("fx_ink", "fx_warp")
-    for effect in effects
-)
+LIGHT_AS_GIVEN = ("aperture", "crease", "pleat", "concertina", "thread", "weave", "jacquard")
 MONO_PACKS = {
     'mono': (N_("White"), ['#ebebeb', '#969696', '#ebebeb']),
     'mono_silver': (N_("Silver"), ['#c9ced2', '#a8afb6', '#e1e5e8']),
@@ -487,7 +620,7 @@ NEW_LIGHT_PACKS = {
 }
 # Packs drawn in their own colours on a dark wallpaper rather than lifted to DARK_FLOOR. Lifted, Ink's
 # near-blacks kept their low saturation and became a steel grey lighter than lifted Graphite, which
-# the effects then add as light: the owner saw white (06-10 and 10-10). A deep blue-black reads as ink and
+# the effects then add as light, making them appear white. A deep blue-black reads as ink and
 # still shows on a dark desktop.
 NEW_DARK_PACKS = {
     tuple(MONO_PACKS['mono_ink'][1]): ('#2c3e66', '#1f2d4d', '#3b5287'),
@@ -501,7 +634,7 @@ def colour_groups(light_choices, with_effects=True):
               (GROUP_MONO, [(value, name) for value, (name, _stops) in MONO_PACKS.items()])]
     if with_effects:
         groups.extend((title, [(value, pack(value)[0]) for value in values])
-                      for _module, title, _effects, values in DIRECTIONS)
+                      for _module, title, _effects, values in DIRECTIONS if values)
         groups.append((GROUP_BRIGHT, [(value, name) for value, (name, _stops) in BRIGHT_PACKS.items()]))
     return groups
 
@@ -509,14 +642,14 @@ _loaded = None
 
 
 def _load():
-    """Imports the fx_* modules on first use, hidden ones included; each has EFFECTS (Effect list)
+    """Imports the offered fx_* modules on first use; each has EFFECTS (Effect list)
     and PACKS (dict of id to (name, colours)), in ALL_DIRECTIONS order."""
     global _loaded
     if _loaded is None:
         import importlib
         effects, packs = {}, {}
         effects["aperture"] = CLASSIC["aperture"]
-        for module_name, _name, effect_ids, pack_ids in ALL_DIRECTIONS:
+        for module_name, _name, effect_ids, pack_ids in ALL_DIRECTIONS + SWITCH_DIRECTIONS:
             module = importlib.import_module(f"{__package__}.{module_name}")
             by_id = {effect.id: effect for effect in module.EFFECTS}
             for effect_id in effect_ids:
@@ -619,22 +752,97 @@ def _classic_wall(pen, s, beam, x, y, length, inward, horizontal, strength, dept
     in the direction `inward` (+1 or -1). One gradient along the wall carries the palette and how lit
     each point is; canvas has no mask to cut it with a falloff inward, so it is stacked in layers of
     shrinking depth, which add up to the falloff."""
+    # The beam is a thin line with a short glow behind it; the glow a band that falls off evenly.
+    profile = ((0.05, 0.75), (0.16, 0.3), (0.45, 0.12)) if beam else tuple(((k + 1) / _CLASSIC_LAYERS, 1.0 / _CLASSIC_LAYERS)
+                                                                       for k in range(_CLASSIC_LAYERS))
+    if getattr(s.palette, "angle", None) is not None:
+        _classic_custom_wall(pen, s, profile, x, y, length, inward, horizontal, strength, depth, alpha_at)
+        return
+
     along = pen.createLinearGradient(x, y, x + length, y) if horizontal else pen.createLinearGradient(x, y, x, y + length)
     for i in range(_CLASSIC_STOPS + 1):
         u = i / _CLASSIC_STOPS
         r, g, b, _a = _palette_at(s.palette, u)
         along.addColorStop(u, (r, g, b, clamp(strength * alpha_at(u))))
     pen.fillStyle = along
-    # The beam is a thin line with a short glow behind it; the glow a band that falls off evenly.
-    profile = ((0.05, 0.75), (0.16, 0.3), (0.45, 0.12)) if beam else tuple(((k + 1) / _CLASSIC_LAYERS, 1.0 / _CLASSIC_LAYERS)
-                                                                       for k in range(_CLASSIC_LAYERS))
-    for reach, alpha in profile:
-        d = depth * reach
-        pen.globalAlpha = alpha
+    _classic_layers(pen, profile, x, y, length, inward, horizontal, depth, 1.0, None,
+                    len({stop[1][3] for stop in along.stops}) == 1)
+
+
+def _classic_custom_wall(pen, s, profile, x, y, length, inward, horizontal, strength, depth, alpha_at):
+    """_classic_wall for a custom palette: the palette's own angled gradient, lit along the wall by
+    `alpha_at` through a Mask of one cell per scene point."""
+    if horizontal:
+        origin_x, origin_y = x, y if inward > 0 else y - depth
+        band_w, band_h = length, depth
+    else:
+        origin_x, origin_y = (x if inward > 0 else x - depth), y
+        band_w, band_h = depth, length
+    x0, y0, x1, y1 = custom_colours.endpoints(band_w, band_h, s.palette.angle)
+    gradient = pen.createLinearGradient(origin_x + x0, origin_y + y0, origin_x + x1, origin_y + y1)
+    if len(s.palette) == 1:
+        colour = parse_colour(s.palette[0])
+        gradient.addColorStop(0.0, colour)
+        gradient.addColorStop(1.0, colour)
+    else:
+        for index, colour in enumerate(s.palette):
+            gradient.addColorStop(index / (len(s.palette) - 1), colour)
+    segments = max(1, min(design_policy.MAX_MASK_CELLS, math.ceil(length * _scale_of(pen._matrix))))
+    opacity = [alpha_at((index + 0.5) / segments) for index in range(segments)]
+    lit = None
+    amount = opacity[0]
+    if min(opacity) != max(opacity):
+        end = (x + length, y) if horizontal else (x, y + length)
+        lit = pen.createMask(x, y, *end, [index / segments for index in range(segments + 1)], opacity)
+        amount = 1.0
+    pen.fillStyle = gradient
+    _classic_layers(pen, profile, x, y, length, inward, horizontal, depth, strength * amount, lit,
+                    lit is None and len({stop[1][3] for stop in gradient.stops}) == 1)
+
+
+def _classic_layers(pen, profile, x, y, length, inward, horizontal, depth, alpha, lit, uniform):
+    """The wall's `profile` of (reach, alpha) layers in pen.fillStyle, each `alpha` times as opaque
+    and lit along the wall by the Mask `lit` when there is one. Layers of equal alpha that add up
+    to at most one, Glow's, merge into one fill with a Mask of their steps inward: exactly their sum
+    under "lighter", and under "source-over" when every point of a layer is equally opaque
+    (`uniform`), which makes stacking a single opacity per step."""
+    def band(d):
         if horizontal:
-            pen.fillRect(x, y if inward > 0 else y - d, length, d)
+            return (x, y if inward > 0 else y - d, length, d)
+        return (x if inward > 0 else x - d, y, d, length)
+
+    alphas = {layer_alpha for _reach, layer_alpha in profile}
+    lighter = pen.globalCompositeOperation == "lighter"
+    if len(alphas) == 1 and sum(a for _r, a in profile) <= 1.0 + 1e-9 and (lighter or uniform):
+        reaches = [reach for reach, _a in profile]
+        layer_alpha = profile[0][1]
+        paint = pen.fillStyle
+        stop_alpha = paint.stops[0][1][3] if isinstance(paint, Gradient) else parse_colour(paint)[3]
+        steps = []
+        for k in range(len(profile)):
+            covering = len(profile) - k
+            if lighter:
+                steps.append(layer_alpha * covering)
+            else:
+                single = clamp(alpha * layer_alpha) * stop_alpha
+                steps.append(0.0 if single <= 0.0 else (1.0 - (1.0 - single) ** covering) / (alpha * stop_alpha))
+        full = depth * reaches[-1]
+        if horizontal:
+            line = (x, y, x, y + inward * full)
         else:
-            pen.fillRect(x if inward > 0 else x - d, y, d, length)
+            line = (x, y, x + inward * full, y)
+        steps_mask = pen.createMask(*line, [0.0] + [reach / reaches[-1] for reach in reaches],
+                                    [clamp(step) for step in steps])
+        pen.globalAlpha = clamp(alpha)
+        pen.fillRectMasked(*band(full), (lit, steps_mask) if lit is not None else (steps_mask,))
+        pen.globalAlpha = 1.0
+        return
+    for reach, layer_alpha in profile:
+        pen.globalAlpha = clamp(alpha * layer_alpha)
+        if lit is None:
+            pen.fillRect(*band(depth * reach))
+        else:
+            pen.fillRectMasked(*band(depth * reach), (lit,))
     pen.globalAlpha = 1.0
 
 
@@ -697,7 +905,7 @@ CLASSIC = {
                    _classic_depart(True), lambda pen, s: None, CLASSIC_FINISH_S, 0.0),
     "aperture": Effect(
         "aperture", N_("Aperture"), "showpiece",
-        N_("A fine lens of light opens under pressure and closes softly behind the arriving pointer."),
+        N_("A ring of light opens as you push and closes behind the arriving pointer."),
         lambda pen, state: _light_aperture(pen, state, True),
         lambda pen, state: _light_aperture(pen, state, False), 0.62, 0.62,
     ),
@@ -712,25 +920,26 @@ def preview_effect(style):
 
 # What a switch into a machine may play, the Design pages' own choice for it: whatever the crossing
 # style plays ("match", which is the ring for Glow and Beam), the ring, or any one effect.
-SWITCH_STYLES = ("match", "locator") + EFFECT_IDS
+SWITCH_STYLES = ("match", "locator", "random") + EFFECT_IDS + SWITCH_ONLY_EFFECT_IDS
 
 
 def offered(style, colour, switch):
-    """A saved crossing style, colour and switch style, each hidden one swapped for its stand-in."""
-    hidden = {effect for module, _name, effects, _packs in ALL_DIRECTIONS if module in HIDDEN for effect in effects}
-    return STAND_INS.get(style, style), STAND_INS.get(colour, colour), "match" if switch in hidden else switch
+    """Replace retired saved styles and colours, and route retired switch styles to the crossing."""
+    from core.colour_catalogue import migrate
+    return (STAND_INS.get(style, style), migrate(STAND_INS.get(colour, colour)),
+            "match" if switch in RETIRED_EFFECTS else switch)
 
 
 def switch_style_groups():
     """The Design pages' choices for SWITCH_STYLES, as (group title or None, ((value, name), ...)),
     the effects grouped by direction as the style tiles are. Only the first group when the effects
     cannot load; the overlay has already said why."""
-    groups = [(None, (("match", N_("Same as crossing")), ("locator", N_("Ring"))))]
+    groups = [(None, (("match", N_("Same as crossing")), ("locator", N_("Ring")), ("random", N_("Randomise"))))]
     try:
         _load()
         light = ((N_("Light"), (("aperture", CLASSIC["aperture"].name),)),)
         found = [(title, tuple((effect_id, effect(effect_id).name) for effect_id in effect_ids))
-                 for _module, title, effect_ids, _packs in DIRECTIONS]
+                 for _module, title, effect_ids, _packs in DIRECTIONS + SWITCH_DIRECTIONS]
     except Exception:
         return groups
     return groups + list(light) + found
@@ -738,12 +947,17 @@ def switch_style_groups():
 
 def switch_effect(choice, crossing_style):
     """The Effect a switch plays for the `choice` setting beside the crossing's `crossing_style`."""
+    if choice == "random":
+        return random.choice((LOCATOR,) + tuple(effect(style) for style in EFFECT_IDS + SWITCH_ONLY_EFFECT_IDS))
     style = crossing_style if choice == "match" else choice
-    return effect(style) if style in EFFECT_IDS else LOCATOR
+    return effect(style) if style in EFFECT_IDS or style in SWITCH_ONLY_EFFECT_IDS else LOCATOR
 
 
 def pack(pack_id):
     """(name, colours) for a pack id, or None."""
+    custom = custom_colours.parse(pack_id)
+    if custom is not None:
+        return ("Custom", custom_colours.Palette(custom["stops"], custom["angle"]))
     return _load()[1].get(pack_id)
 
 
@@ -758,12 +972,13 @@ def draw(effect_obj, kind, s, origin=(0.0, 0.0), scale=1.0):
         return None
     if kind == "depart" and since is None and s.pressure <= 0.0:
         return None
-    pen = Pen()
+    pen = Pen(design_policy.BUILTIN_LIMITS.get(effect_obj.id))
     if origin != (0.0, 0.0):
         pen.translate(*origin)
     if scale != 1.0:
         pen.scale(scale, scale)
-    if effect_obj.id not in ("glow", "beam"):
+    if effect_obj.id not in ("glow", "beam") and not (
+            effect_obj.id == "dissolve" and getattr(s, "cursor_snapshot", None) is not None):
         k = effect_depth_scale(s)
         pen.scale(k, k)
         # Inverse-map the real geometry so authored distances grow while display edges,
@@ -774,7 +989,9 @@ def draw(effect_obj, kind, s, origin=(0.0, 0.0), scale=1.0):
                                   ("notch", ("x", "y", "w", "h", "r"))):
             value = getattr(s, field, None)
             if value is not None:
-                values = vars(value).copy()
+                # Class-attribute fields count too: a region may be a plain class, not a namespace.
+                values = {name: getattr(value, name) for name in dir(value)
+                          if not name.startswith("_") and not callable(getattr(value, name))}
                 for dimension in dimensions:
                     if dimension in values:
                         values[dimension] /= k
@@ -785,15 +1002,19 @@ def draw(effect_obj, kind, s, origin=(0.0, 0.0), scale=1.0):
         # the first touch and the drain to nothing each popped by that floor.
         k = s.pressure / PUSH_FADE
         pen.ops = [op[:3] + (op[3] * k,) + op[4:] for op in pen.ops]
+    # Pen enforces path and recording budgets as it is built; native replay validates the
+    # completed recording again, including any mutation after this function returns.
     return pen if pen.ops else None
 
 
 # The pressure below which a push fades in and out as a whole.
 PUSH_FADE = 0.1
+# How quickly Player's eased pressure follows the raw pressure, in seconds.
+PRESSURE_EASE_S = 0.04
 
 
 PREVIEW_SCREEN = (800.0, 450.0)
-PREVIEW_GAP = 40.0
+PREVIEW_GAP = 0.0
 PREVIEW_NOTCH = {"x": 307.5, "y": 0.0, "w": 185.0, "h": 32.0, "r": 10.0}
 PREVIEW_POINTER = ((0.0, 0.0), (0.0, 1.0), (0.26, 0.76), (0.44, 1.12),
                    (0.56, 1.06), (0.39, 0.7), (0.72, 0.7))
@@ -804,15 +1025,57 @@ PREVIEW_LOOP_S = 4.4
 PREVIEW_REAL = 2.0
 _P_GLIDE, _P_PUSH, _P_CROSS, _P_REST = 0.4, 0.6, 2.2, 3.4
 # Each tile's resting frame, in seconds from the crossing at pace 1 (before it, the push), picked from
-# the effect's real crossing timeline as its most recognisable moment; the renders are in Kalkman-Code's
-# docs/beamer-design-previews-10-10.
+# the effect's real crossing timeline at its most recognisable moment.
 STILL_AT = {"glow": -0.05, "beam": 0.05, "aperture": 0.0, "skin": 0.10, "film": 0.18,
             "rupture": 0.20, "flint": 0.05, "filings": 0.10, "discharge": 0.10, "rule": 0.0,
             "gauge": 0.20, "rangefinder": 0.08, "crease": 0.03, "pleat": 0.03,
-            "concertina": 0.03, "thread": 0.10, "weave": 0.10, "jacquard": 0.10}
-# A switch plays only the arrival, round a still pointer: never before 0.1s, and Rupture's rings read
+            "concertina": 0.03, "thread": 0.10, "weave": 0.10, "jacquard": 0.10,
+            "lightning_hop": 0.035, "rocket_spark": 0.035, "dissolve": 0.04}
+# Each half's moment for every shipped crossing style, still_halves' table: what measured_still_halves
+# finds, written out so the Design page never measures. test_style_previews checks it still agrees.
+STILL_HALVES = {
+    "edge": {
+        "glow": (2.2, 2.15), "beam": (2.2, 2.25), "aperture": (2.5, 2.2), "two_portals": (2.2, 2.3),
+        "ko_burst": (2.2, 2.3), "bubble": (2.25, 2.4), "skin": (2.2, 2.5), "film": (2.2, 2.55),
+        "rupture": (2.2, 2.6), "pipe_pop": (2.15, 2.3), "flint": (2.2, 2.25), "filings": (2.35, 2.3),
+        "discharge": (2.2, 2.3), "rule": (1.7, 2.2), "gauge": (2.25, 2.2), "rangefinder": (1.15, 2.2),
+        "crease": (2.25, 2.2), "pleat": (2.2, 2.2), "concertina": (2.2, 2.2), "thread": (2.3, 2.2),
+        "weave": (2.3, 2.2), "jacquard": (2.3, 2.2), "swirl_gate": (2, 2.3), "rocket_spark": (2.15, 2.3),
+        "rocket": (2.2, 2.3), "rocket_blast": (2.2, 2.3), "ink-splat": (2.2, 2.3),
+        "lightning_hop": (2.2, 2.45), "slingshot": (2.2, 2.35), "trapdoor": (2.15, 2.3),
+        "charge_orb": (2.15, 2.3), "circuit_run": (2.2, 2.45), "shadow_handoff": (2.2, 2.2),
+        "dissolve": (2.3, 2.2),
+    },
+    "corner": {
+        "glow": (2.2, 2.15), "beam": (2.2, 2.25), "aperture": (2.5, 2.2), "two_portals": (2.2, 2.3),
+        "ko_burst": (2.2, 2.3), "bubble": (2.25, 2.4), "skin": (2.2, 2.45), "film": (2.2, 2.55),
+        "rupture": (2.2, 2.6), "pipe_pop": (2.15, 2.3), "flint": (2.3, 2.25), "filings": (2.15, 2.3),
+        "discharge": (2.2, 2.35), "rule": (1.8, 2.2), "gauge": (2.25, 2.2), "rangefinder": (1.2, 2.2),
+        "crease": (2.5, 2.2), "pleat": (2.55, 2.2), "concertina": (2.65, 2.2), "thread": (2.3, 2.2),
+        "weave": (2.3, 2.2), "jacquard": (2.3, 2.2), "swirl_gate": (2.2, 2.3), "rocket_spark": (2.15, 2.3),
+        "rocket": (2.2, 2.3), "rocket_blast": (2.2, 2.3), "ink-splat": (2.2, 2.3),
+        "lightning_hop": (2.2, 2.3), "slingshot": (2.2, 2.35), "trapdoor": (2.25, 2.3),
+        "charge_orb": (2.15, 2.3), "circuit_run": (2.2, 2.45), "shadow_handoff": (2.2, 2.2),
+        "dissolve": (2.25, 2.2),
+    },
+    "notch": {
+        "glow": (2.15, 2.15), "beam": (2.25, 2.25), "aperture": (2.45, 2.2), "two_portals": (2.2, 2.3),
+        "ko_burst": (2.2, 2.3), "bubble": (2.3, 2.35), "skin": (2.3, 2.5), "film": (2.3, 2.55),
+        "rupture": (2.3, 2.6), "pipe_pop": (2.15, 2.3), "flint": (2.2, 2.25), "filings": (2.4, 2.3),
+        "discharge": (2.2, 2.3), "rule": (1.7, 2.2), "gauge": (2.15, 2.2), "rangefinder": (1.2, 2.2),
+        "crease": (2.5, 2.2), "pleat": (2.35, 2.2), "concertina": (2.25, 2.2), "thread": (2.3, 2.2),
+        "weave": (2.3, 2.2), "jacquard": (2.3, 2.2), "swirl_gate": (2.05, 2.3), "rocket_spark": (2.15, 2.3),
+        "rocket": (2.2, 2.3), "rocket_blast": (2.2, 2.3), "ink-splat": (2.2, 2.3),
+        "lightning_hop": (2.2, 2.45), "slingshot": (2.2, 2.35), "trapdoor": (2.15, 2.3),
+        "charge_orb": (2.15, 2.3), "circuit_run": (2.2, 2.45), "shadow_handoff": (2.2, 2.2),
+        "dissolve": (2.3, 2.2),
+    },
+}
+# A switch plays only the arrival, round a still pointer: normally from 0.1s, and Rupture's rings read
 # best before they spread.
-SWITCH_AT = {"rupture": 0.15}
+# Lightning's full-opacity strike precedes its dark scorch; Rocket's switch keeps its later smoke ring.
+# Circuit run reaches its longest fully opaque preview at the end of its alpha plateau.
+SWITCH_AT = {"rupture": 0.15, "lightning_hop": 0.035, "rocket_spark": 0.10, "circuit_run": 0.27, "dissolve": 0.04}
 PREVIEW_TILE_CROPS = {
     "edge": (680.0, 142.0, 240.0, 120.0),
     "corner": (680.0, -20.0, 240.0, 120.0),
@@ -829,19 +1092,26 @@ PREVIEW_TILE_VIEW = {"edge": (150.0, 340.0), "corner": (150.0, 340.0), "notch": 
 PREVIEW_TILE_ROOM = 2.5
 # Below and right of the pointer's tip, in scene points, the arrow's body: kept in every crossing's camera.
 PREVIEW_POINTER_ROOM = 24.0
-PREVIEW_LIGHT_CASING = 0.3
-# The most relative luminance a mark keeps on the Light card (#f1f0ea, 0.86): 3.4:1 against it.
-PREVIEW_LIGHT_MARK = 0.22
+# Dark outlines recede against both preview grounds, leaving the coloured marks legible.
+PREVIEW_CASING_ALPHA = 0.3
+# The most relative luminance a mark keeps on the Light card (#f1f0ea, 0.86): 3.6:1 before antialiasing.
+PREVIEW_LIGHT_MARK = 0.20
+# Glow's translucent falloff needs darker ink to reach 3:1 on the Light card.
+PREVIEW_LIGHT_GLOW = 0.10
 # A tile is about this many points across, and no stroke in it is drawn thinner than
 # PREVIEW_HAIRLINE points: shrunk whole, an effect's 1pt rules would fall to a third of a pixel and
 # vanish, where on screen they read as the hairlines they are. Every mark is lifted by the same
-# PREVIEW_MARK_ALPHA and PREVIEW_MARK_WIDTH, the least that keeps every tile at 3:1 on its card, still
+# PREVIEW_MARK_ALPHA and PREVIEW_MARK_WIDTH keep every tile at least 3:1 on its card, still
 # and hovering alike; the 5.9x strokes they replace merged Rupture's rings into one disc and hid its
 # torn membrane.
 PREVIEW_TILE_POINTS = 200.0
 PREVIEW_HAIRLINE = 1.25
-PREVIEW_MARK_ALPHA = 2.8
+PREVIEW_MARK_ALPHA = 3.2
 PREVIEW_MARK_WIDTH = 1.6
+# Styles whose marks are hairlines at the large stage's scale: drawn at the tile's width they
+# leave a few dozen pixels in the stage mid-play, so the stage widens them further.
+PREVIEW_THIN_STYLES = ("rocket_spark", "rule", "circuit_run", "pipe_pop", "thread")
+PREVIEW_THIN_WIDTH = 4.0
 
 
 
@@ -925,21 +1195,24 @@ def preview_scene(fx, t, method, palette, reduced=False, dark=True, pace=1.0, ef
                       point=point(at[0] * k, at[1] * k), along=at[1] / h if region["edge"] == "right" else at[0] / w,
                       pressure=pressure, tick=tick, since=None, pace=pace, effect_size=effect_size,
                       effect_size_fraction=effect_size_fraction, **common)
-            pen = draw(fx, "depart", s, mac_origin, 1.0 / k)
+            pen = _clipped(draw(fx, "depart", s, mac_origin, 1.0 / k), scene["screens"][0][:4])
             if pen is not None:
+                pen.on_pc = False
                 scene["pens"].append(pen)
         return scene
     since = (t - _P_CROSS) / pace
     s = state(rw, rh, "mac", method, palette, notch=mac_notch, region=real_region, point=point(at[0] * k, at[1] * k),
               along=0.5, pressure=0.0, tick=None, since=since, pace=pace, effect_size=effect_size,
               effect_size_fraction=effect_size_fraction, **common)
-    pen = draw(fx, "depart", s, mac_origin, 1.0 / k)
+    pen = _clipped(draw(fx, "depart", s, mac_origin, 1.0 / k), scene["screens"][0][:4])
     if pen is not None:
+        pen.on_pc = False
         scene["pens"].append(pen)
     s = state(rw, rh, "windows", method, palette, point=point(land[0] * k, land[1] * k), edge=land_edge, since=since, pace=pace,
               effect_size=effect_size, effect_size_fraction=effect_size_fraction, **common)
-    pen = draw(fx, "arrive", s, pc_origin, 1.0 / k)
+    pen = _clipped(draw(fx, "arrive", s, pc_origin, 1.0 / k), scene["screens"][1][:4])
     if pen is not None:
+        pen.on_pc = True
         scene["pens"].append(pen)
     u = ease_in_out(clamp((t - _P_CROSS - 0.1) / (_P_REST - _P_CROSS - 0.1)))
     p = (lerp(pointer_land[0], inside[0], u), lerp(pointer_land[1], inside[1], u))
@@ -976,61 +1249,47 @@ def preview_switch_scene(fx, t, palette, os_name="mac", reduced=False, dark=True
     return scene
 
 
-def _moved(pen, dx, dy):
-    """`pen` with everything it draws, its bounds and its clip moved by (dx, dy)."""
-    def moved_path(path):
-        return [(segment[0],) + tuple(v + (dx if i % 2 == 0 else dy) for i, v in enumerate(segment[1:]))
-                for segment in path]
-    gradients = {}
-
-    def moved_paint(paint):
-        if not isinstance(paint, Gradient):
-            return paint
-        if id(paint) not in gradients:
-            g = paint.geometry
-            if paint.kind == "linear":
-                geometry = (g[0] + dx, g[1] + dy, g[2] + dx, g[3] + dy)
-            elif paint.kind == "radial":
-                geometry = (g[0] + dx, g[1] + dy, g[2], g[3] + dx, g[4] + dy, g[5])
-            else:
-                geometry = (g[0], g[1] + dx, g[2] + dy)
-            gradients[id(paint)] = Gradient(paint.kind, geometry)
-            gradients[id(paint)].stops = list(paint.stops)
-        return gradients[id(paint)]
-
-    pen.ops = [(op[0], moved_path(op[1]), moved_paint(op[2])) + op[3:] for op in pen.ops]
-    for name in ("bounds", "clip"):
-        box = getattr(pen, name)
-        if box is not None:
-            setattr(pen, name, (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy))
-    return pen
-
-
 @functools.lru_cache(maxsize=1024)
-def _deepened(rgb):
+def _deepened(rgb, light_limit):
     """`rgb` darkened, hue and saturation kept, until its relative luminance is at most
-    PREVIEW_LIGHT_MARK: light oranges, greens and pinks drawn for a desktop sit near 2:1 on the
+    `light_limit`: light oranges, greens and pinks drawn for a desktop sit near 2:1 on the
     Light card."""
     def luminance(colour):
         return sum(w * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
                    for c, w in zip(colour, (.2126, .7152, .0722)))
-    if luminance(rgb) <= PREVIEW_LIGHT_MARK:
+    if luminance(rgb) <= light_limit:
         return rgb
     low, high = 0.0, 1.0
     for _ in range(16):
         middle = (low + high) / 2
-        low, high = (middle, high) if luminance(tuple(c * middle for c in rgb)) <= PREVIEW_LIGHT_MARK else (low, middle)
+        low, high = (middle, high) if luminance(tuple(c * middle for c in rgb)) <= light_limit else (low, middle)
     return tuple(c * low for c in rgb)
 
 
-def _stronger(pen, alpha, floor, casing_alpha=1.0, deepen=False, width=1.0):
+def _minimum_rectangles(path, floor):
+    """Keep batched particle centres fixed when their fill would shrink below a preview pixel."""
+    path = list(path)
+    for i in range(len(path) - 4):
+        points = path[i:i + 5]
+        if tuple(point[0] for point in points) != ("M", "L", "L", "L", "Z"):
+            continue
+        (_, x0, y0), (_, x1, y1), (_, x2, y2), (_, x3, y3), _ = points
+        if y0 != y1 or x1 != x2 or y2 != y3 or x3 != x0 or x1 <= x0 or y2 <= y0:
+            continue
+        dx, dy = max(0, floor - (x1 - x0)) / 2, max(0, floor - (y2 - y0)) / 2
+        path[i:i + 4] = [("M", x0 - dx, y0 - dy), ("L", x1 + dx, y1 - dy),
+                         ("L", x2 + dx, y2 + dy), ("L", x3 - dx, y3 + dy)]
+    return path
+
+
+def _stronger(pen, alpha, floor, casing_alpha=1.0, light_limit=None, width=1.0, fill_floor=0.0):
     """`pen` with every stroke `width` times as wide but none thinner than `floor`, every coloured
     op `alpha` times as opaque,
-    gradient stops included, and with `deepen` its colours _deepened. The dark casing most effects
+    gradient stops included, and with `light_limit` its colours _deepened. The dark casing most effects
     stroke under a mark is not strengthened but taken to `casing_alpha` of its own opacity: drawn
     for a desktop, at a tile's zoom on a light card it outlines every mark in black."""
     gradients = {}
-    tone = _deepened if deepen else (lambda rgb: rgb)
+    tone = (lambda rgb: _deepened(rgb, light_limit)) if light_limit is not None else (lambda rgb: rgb)
 
     def stronger_paint(paint):
         if not isinstance(paint, Gradient):
@@ -1052,21 +1311,42 @@ def _stronger(pen, alpha, floor, casing_alpha=1.0, deepen=False, width=1.0):
         else:
             op = op[:2] + (stronger_paint(paint), min(1.0, op[3] * alpha)) + op[4:]
         if op[0] == "stroke":
-            op = op[:5] + (max(op[5] * width, floor),) + op[6:]
+            stroke_width = op[5] if casing else op[5] * width
+            op = op[:5] + (max(stroke_width, floor),) + op[6:]
+        elif op[0] == "fill" and fill_floor:
+            op = (op[0], _minimum_rectangles(op[1], fill_floor)) + op[2:]
         ops.append(op)
     pen.ops = ops
     return pen
 
 
 def preview_still_scene(fx, t, place, palette, reduced=False, dark=True, pace=1.0, effect_size="medium", live=False,
-                        view_width=None, effect_size_fraction=None, notch_geometry=None):
+                        view_width=None, effect_size_fraction=None, notch_geometry=None, halves=False,
+                        view_scale=None):
     """A Design tile's specimen of frame `t`: the Mac's and the PC's halves of the effect
     each clipped to its own screen and joined at the seam the pointer crosses, `seam` that line in
-    scene points (None for a switch, which crosses nothing). Strokes are widened to look
-    PREVIEW_STILL_WIDTH times their weight whatever `view_width` (still_view's) zooms them to. A
+    scene points (None for a switch, which crosses nothing). `view_scale` keeps strokes at least
+    PREVIEW_HAIRLINE points and tiny rectangle fills two points across in the actual canvas. A
     crossing keeps both screen fragments and the pointer; a switch still remains a mark specimen.
-    A still strengthens the marks. Reduced motion freezes that same frame. On
-    the Light card both fade the casing and deepen the colours, so hovering never changes them."""
+    With `halves` a crossing tile's resting picture is not frame `t` but two halves, each at
+    still_halves' moment, so neither half is caught before or after its peak. A still strengthens
+    the marks. Reduced motion freezes the resting frame. On the Light card both fade the casing and
+    deepen the colours, so hovering never changes them."""
+    if halves and place != "switch" and (reduced or not live):
+        mac_t, pc_t = still_halves(fx, place)
+        mac, pc = (_still_frame(fx, at, place, palette, dark, effect_size, view_width,
+                                effect_size_fraction, notch_geometry, view_scale=view_scale) for at in (mac_t, pc_t))
+        mac["pens"] = [pen for pen in mac["pens"] if not pen.on_pc] + [pen for pen in pc["pens"] if pen.on_pc]
+        # The pointer of the later half, which has gone furthest on its way across.
+        mac["pointer"] = (pc if pc_t >= mac_t else mac)["pointer"]
+        return mac
+    return _still_frame(fx, t, place, palette, dark, effect_size, view_width, effect_size_fraction,
+                        notch_geometry, reduced, pace, live, view_scale)
+
+
+def _still_frame(fx, t, place, palette, dark=True, effect_size="medium", view_width=None, effect_size_fraction=None,
+                 notch_geometry=None, reduced=False, pace=1.0, live=True, view_scale=None):
+    """preview_still_scene's one frame `t`, every pen marked `on_pc` for the screen it is clipped to."""
     w, h = PREVIEW_SCREEN
     if place != "switch" and reduced:
         t = still_time(fx, place, effect_size, pace, effect_size_fraction)
@@ -1085,33 +1365,33 @@ def preview_still_scene(fx, t, place, palette, reduced=False, dark=True, pace=1.
     else:
         scene = preview_scene(fx, t, place, palette, reduced=reduced, dark=dark, pace=pace, effect_size=effect_size,
                               effect_size_fraction=effect_size_fraction, notch_geometry=notch_geometry)
-        # The PC's half moves across the gap onto the Mac's edge. A pen is the PC's when its middle
-        # is past the middle of the gap: an arrival may reach back over the edge it lands at.
         if place == "notch":
-            axis, middle, shift = 1, h + PREVIEW_GAP / 2.0, (0.0, PREVIEW_GAP)
-            scene["seam"] = (0.0, h + PREVIEW_GAP, w, h + PREVIEW_GAP)
+            scene["seam"] = (0.0, h, w, h)
         else:
-            axis, middle, shift = 0, w + PREVIEW_GAP / 2.0, (-PREVIEW_GAP, 0.0)
             scene["seam"] = (w, 0.0, w, h)
-        mac, pc = (screen[:4] for screen in scene["screens"])
-        for pen in scene["pens"]:
-            on_pc = (pen.bounds[axis] + pen.bounds[axis + 2]) / 2.0 > middle
-            if place == "notch":
-                on_pc = not on_pc
-            x, y, sw, sh = pc if on_pc else mac
-            pen.clip = (x, y, x + sw, y + sh)
-            if on_pc:
-                _moved(pen, *shift)
-        if scene["pointer"] is not None and scene["pointer"][2] == "windows":
-            px, py, os_name = scene["pointer"]
-            scene["pointer"] = (px + shift[0], py + shift[1], os_name)
-        scene["screens"] = [scene["screens"][0],
-                            (pc[0] + shift[0], pc[1] + shift[1], pc[2], pc[3], "windows")]
     if place == "switch":
         scene["screens"] = []
     floor = PREVIEW_HAIRLINE * (view_width or PREVIEW_TILE_CROPS[place][2]) / PREVIEW_TILE_POINTS
+    fill_floor = floor if view_scale is not None else 0.0
+    if view_scale is not None and view_scale > 0:
+        floor = PREVIEW_HAIRLINE / view_scale
+        # A two-point fill keeps a complete pixel at every fractional alignment at 1x.
+        fill_floor = 2.0 / view_scale
+        # Rule's sparse, axis-aligned cross needs a full pixel even between pixel centres.
+        if _still_key(fx) == "rule" and place == "switch":
+            floor = max(floor, 2.0 / view_scale)
+    light_limit = None
+    if not dark:
+        light_limit = PREVIEW_LIGHT_GLOW if fx.id == "glow" else PREVIEW_LIGHT_MARK
+    mark_width = PREVIEW_MARK_WIDTH
+    if view_scale is not None and place == "notch" and _still_key(fx) in (
+            "lightning_hop", "shadow_handoff", "circuit_run", "dissolve"):
+        mark_width = max(mark_width, 32.0)
+    if view_scale is not None and place != "notch" and _still_key(fx) in PREVIEW_THIN_STYLES:
+        mark_width = max(mark_width, PREVIEW_THIN_WIDTH)
     for pen in scene["pens"]:
-        _stronger(pen, PREVIEW_MARK_ALPHA, floor, 1.0 if dark else PREVIEW_LIGHT_CASING, not dark, PREVIEW_MARK_WIDTH)
+        _stronger(pen, PREVIEW_MARK_ALPHA, floor, PREVIEW_CASING_ALPHA, light_limit,
+                  mark_width, fill_floor=fill_floor)
     if not live and place == "switch":
         scene["pointer"] = None
     return scene
@@ -1119,7 +1399,8 @@ def preview_still_scene(fx, t, place, palette, reduced=False, dark=True, pace=1.
 
 def _op_boxes(scene):
     """(box, alpha) for every op in `scene`'s pens: the box round its points and its stroke, cut
-    to its pen's clip, and how opaque it is at most. Ops the clip leaves nothing of are skipped."""
+    to its pen's clip, and how opaque it is at most (a masked op: on average over its Masks). Ops
+    the clip leaves nothing of are skipped."""
     for pen in scene["pens"]:
         clip = pen.clip or (-math.inf, -math.inf, math.inf, math.inf)
         for op in pen.ops:
@@ -1133,16 +1414,62 @@ def _op_boxes(scene):
                 continue
             paint = op[2]
             paint_alpha = max((stop[1][3] for stop in paint.stops), default=1.0) if isinstance(paint, Gradient) else paint[3]
+            for mask in (op[6] if op[0] == "masked" else ()):
+                paint_alpha *= sum(value * (b - a) for value, a, b in zip(mask.values, mask.edges, mask.edges[1:])) / \
+                    max(1e-9, mask.edges[-1] - mask.edges[0])
             yield (x0, y0, x1, y1), op[3] * paint_alpha
 
 
-@functools.lru_cache(maxsize=256)
-def _still_view(effect, place, effect_size, pace, effect_size_fraction):
+def still_halves(effect, place):
+    """(Mac's moment, PC's moment) at Normal, in seconds on the preview loop, that a crossing still
+    shows each half at: the frame in which that half's marks cover the most, opacity weighted.
+    STILL_HALVES holds the shipped effects' answers, measured_still_halves the measurement."""
+    effect_id = effect.id if isinstance(effect, Effect) else effect
+    known = STILL_HALVES.get(place, {}).get(effect_id)
+    if known is not None and (not isinstance(effect, Effect) or _still_key(effect) == effect_id):
+        return known
+    return measured_still_halves(_still_key(effect), place)
+
+
+# The frames measured_still_halves samples: the push to the rest, at Normal.
+_HALF_SAMPLES = 57
+# A frame covering at least this share of a half's most counts as that half's peak.
+PEAK_SHARE = 0.98
+
+
+@functools.lru_cache(maxsize=128)
+def measured_still_halves(effect, place):
     fx = effect if isinstance(effect, Effect) else preview_effect(effect)
+    covers = []
+    for index in range(_HALF_SAMPLES):
+        t = round(_P_PUSH + index * (_P_REST - _P_PUSH) / (_HALF_SAMPLES - 1), 3)
+        scene = _still_frame(fx, t, place, ("#ffffff",))
+        cover = [0.0, 0.0]
+        for pen in scene["pens"]:
+            for (x0, y0, x1, y1), alpha in _op_boxes({"pens": [pen]}):
+                cover[pen.on_pc] += (x1 - x0) * (y1 - y0) * min(1.0, alpha)
+        covers.append((t, cover))
+    held = round(still_time(fx, place), 3)
+    moments = []
+    for half in (0, 1):
+        peak = max(cover[half] for _t, cover in covers)
+        # A mark that holds its size, Beam's line through the push, peaks at the crossing, where
+        # it is brightest, not where it first reaches its full length.
+        near_peak = [t for t, cover in covers if peak and cover[half] >= PEAK_SHARE * peak]
+        moments.append(min(near_peak, key=lambda t: abs(t - _P_CROSS)) if near_peak else held)
+    return tuple(moments)
+
+
+@functools.lru_cache(maxsize=256)
+def _still_view(effect, place, effect_size, pace, effect_size_fraction, resting=False):
+    fx = effect if isinstance(effect, Effect) else preview_effect(effect)
+    # Fitted round the halves a tile's still shows.
     scene = preview_still_scene(fx, still_time(effect, place, effect_size, pace, effect_size_fraction), place,
-                                ("#ffffff",), pace=pace, effect_size=effect_size, live=True,
-                                effect_size_fraction=effect_size_fraction)
-    return _fit(scene, place, _journey(place)) or PREVIEW_TILE_CROPS[place]
+                                ("#ffffff",), pace=pace, effect_size=effect_size, live=place == "switch",
+                                effect_size_fraction=effect_size_fraction, halves=True)
+    minimum_width = 0.0 if resting and (place == "switch" or fx.id == "dissolve") else None
+    return _fit(scene, place, None if resting else _journey(place),
+                minimum_width=minimum_width) or PREVIEW_TILE_CROPS[place]
 
 
 @functools.lru_cache(maxsize=8)
@@ -1157,7 +1484,7 @@ def _journey(place):
     return (min(xs), min(ys), max(xs) + PREVIEW_POINTER_ROOM, max(ys) + PREVIEW_POINTER_ROOM)
 
 
-def _fit(scene, place, keep=None):
+def _fit(scene, place, keep=None, *, minimum_width=None):
     """The 2:1 view still_view describes for `scene`, holding `keep` too, or None when it draws nothing."""
     boxes = [box for box, _alpha in _op_boxes(scene)] + ([keep] if keep is not None else [])
     if not boxes:
@@ -1171,6 +1498,8 @@ def _fit(scene, place, keep=None):
         cx, cy = (cx, scene["seam"][1]) if level else (scene["seam"][0], cy)
     half_w, half_h = max(cx - left, right - cx), max(cy - top, bottom - cy)
     low, high = PREVIEW_TILE_VIEW[place]
+    if minimum_width is not None:
+        low = minimum_width
     width = 1.15 * max(2.0 * half_w, 4.0 * half_h)
     w, h = PREVIEW_SCREEN
     if scene["seam"] is not None and (right - left if level else bottom - top) >= 0.9 * (w if level else h):
@@ -1187,15 +1516,24 @@ def _fit(scene, place, keep=None):
     return (cx - width / 2.0, cy - width / 4.0, width, width / 2.0)
 
 
-def still_view(effect, place, effect_size="medium", pace=1.0, effect_size_fraction=None):
+def still_view(effect, place, effect_size="medium", pace=1.0, effect_size_fraction=None, *, resting=False):
     """The part of preview_still_scene a Design tile shows for `effect` at `place`, (x, y, w, h) in
     scene points, 2:1, fitted round the marks of its resting frame: an effect shown at its real size
     against the whole pointer journey filled a hundredth of its tile. The pointer glides in from
-    outside it. Idle, reduced motion and the hover loop share the camera. It is fitted at Normal, as
-    the still is drawn, and at Medium Size so changing Size never zooms away its growth."""
+    outside it. By default the camera holds the whole pointer journey. Resting Lightning, Rocket Spark
+    and pointer handoff tiles, plus the Rule switch, fit the marks more closely; playback keeps its original camera.
+    It is fitted at Normal, as the still is drawn, so a Length step neither moves it nor builds a scene."""
     still_time(effect, place, effect_size, pace, effect_size_fraction)
+    key = _still_key(effect)
+    resting = bool(resting and (key in ("circuit_run", "shadow_handoff", "dissolve")
+                               or (key == "rule" and place == "switch")
+                               or (key in ("lightning_hop", "rocket_spark") and place != "switch")))
     # Size is a visual comparison: fitting anew to its marks would zoom out as they grow.
-    return _still_view(_still_key(effect), place, "medium", 1.0, None)
+    view = _still_view(key, place, "medium", 1.0, None, resting)
+    if resting and place == "notch" and view[2] < 840:
+        centre_x, centre_y = view[0] + view[2] / 2, view[1] + view[3] / 2
+        return (centre_x - 420, centre_y - 210, 840, 420)
+    return view
 
 
 def still_time(effect, place, effect_size="medium", pace=1.0, effect_size_fraction=None):
@@ -1227,7 +1565,7 @@ DESIGN_READOUT_WIDTH = 58
 _PACE_STEPS = (0.5, 1.0, 2.0)
 # The Design pages' Frame rate: each machine plays every effect at its own display's refresh, or a
 # half or a quarter of it.
-FRAME_RATES = (("display", N_("Match display"), 1), ("half", N_("Half"), 2), ("quarter", N_("Quarter"), 4))
+FRAME_RATES = (("display", N_("Display rate"), 1), ("half", N_("Half rate"), 2), ("quarter", N_("Quarter rate"), 4))
 _PACE_PRESETS = ("short", "normal", "long")
 _SIZE_STOPS = (0.03, 0.045, 0.06)
 _SIZE_PRESETS = ("small", "medium", "large")
@@ -1307,6 +1645,10 @@ def pace(length):
     return PACES.get(length, 1.0)
 
 
+def format_pace(value):
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
 def play_through_seconds(style, effect_pace=1.0):
     """The selected crossing style's playback time, before the hand-driven push, in seconds."""
     fx = LOCATOR if style == "locator" else preview_effect(style) or preview_effect("glow")
@@ -1339,6 +1681,7 @@ class Player:
         self.pace = pace
         self.effect_size = "medium"
         self.effect_size_fraction = None
+        self.cursor_snapshot = None
 
     def push(self, now, method, region, at, pressure, tick_index=None, display=None):
         """`region` is dict(kind, edge, corner?, x, y, w, h); `at` is (x, y) of the pinned pointer.
@@ -1363,9 +1706,10 @@ class Player:
         if self.depart is not None and self.depart["crossed_at"] is None and self.depart["pressure"] <= 0.0:
             self.depart = None
 
-    def arrive(self, now, method, at, edge, display=None):
+    def arrive(self, now, method, at, edge, display=None, portal_view=None):
         """A crossing landed the pointer here. It replaces a switch arrival still waiting to start."""
-        self.arrival = {"method": method, "at": at, "edge": edge, "started": now, "switch": False, "display": display}
+        self.arrival = {"method": method, "at": at, "edge": edge, "started": now, "switch": False,
+                        "display": display, "portal_view": portal_view}
         self.crossed_at = now
 
     def crossed_in(self, now):
@@ -1386,7 +1730,7 @@ class Player:
         self.arrival = {"method": "switch", "at": at, "edge": edge, "started": now + SWITCH_SETTLE_S, "switch": True,
                         "fx": fx, "display": display}
 
-    def frames(self, now, fx, screen, palette, reduced, dark, notch=None):
+    def frames(self, now, fx, screen, palette, reduced, dark, notch=None, portal_view=None):
         """Pens for this frame. `screen` is (w, h, os name); `notch` the Mac's dict(x, y, w, h, r)."""
         pens = []
         w, h, os_name = screen
@@ -1396,6 +1740,15 @@ class Player:
             if since is not None and since > fx.depart_seconds + 0.05:
                 self.depart = None
             elif since is not None or d["pressure"] > 0.0:
+                if since is None:
+                    # Pressure rises a step per pointer event and drains between them, so read
+                    # raw it jumps forward and slips back out of time with the frames. Effects
+                    # that move with it can follow this instead, eased on the frame clock; it
+                    # holds its value from the crossing on.
+                    eased, at = d.get("eased"), d.get("eased_at")
+                    d["eased"] = d["pressure"] if eased is None else eased + (d["pressure"] - eased) * (
+                        1.0 - math.exp(-max(0.0, now - at) / PRESSURE_EASE_S))
+                    d["eased_at"] = now
                 frame, local_notch = _frame(d.get("display"), w, h, notch)
                 ox, oy, fw, fh = frame
                 region = _region_on(d["region"], frame)
@@ -1410,12 +1763,21 @@ class Player:
                           notch=local_notch, effect_size=self.effect_size,
                           effect_size_fraction=self.effect_size_fraction,
                           region=SimpleNamespace(**region), point=point(x, y), along=along,
-                          pressure=d["pressure"], tick=tick, since=since, pace=self.pace)
+                          pressure=d["pressure"], pressure_eased=d.get("eased", 1.0), tick=tick,
+                          since=since, pace=self.pace,
+                          cursor_snapshot=self.cursor_snapshot,
+                          portal_frame=(portal_view[0] if portal_view is not None and now < portal_view[2]
+                              and portal_view[1]['edge'] == region['edge']
+                              and max(abs(a-b) for a,b in zip(portal_view[1]['screen'], frame)) <= 2
+                              and max(abs(a-b) for a,b in zip(portal_view[1]['point'], d['at'])) <= 24 else None))
                 pen = _clipped(draw(fx, "depart", s, (ox, oy)), frame)
                 if pen is not None:
                     pens.append(pen)
         a = self.arrival
         if a is not None:
+            arrival_view = a.get("portal_view")
+            if arrival_view is not None and now >= arrival_view[1]:
+                a["portal_view"] = arrival_view = None
             since = (now - a["started"]) / self.pace
             arrival_fx = a.get("fx") or fx
             if since > arrival_fx.arrive_seconds + 0.05:
@@ -1429,7 +1791,8 @@ class Player:
                           dark=dark, notch=None if a["switch"] else local_notch, effect_size=self.effect_size,
                           effect_size_fraction=self.effect_size_fraction,
                           point=point(a["at"][0] - ox, a["at"][1] - oy), edge=a["edge"], since=since,
-                          pace=self.pace)
+                          pace=self.pace, cursor_snapshot=self.cursor_snapshot,
+                          portal_frame=arrival_view[0] if arrival_view is not None else None)
                 pen = _clipped(draw(arrival_fx, "arrive", s, (ox, oy)), frame)
                 if pen is not None:
                     pens.append(pen)

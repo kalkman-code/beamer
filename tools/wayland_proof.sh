@@ -11,7 +11,7 @@ python="${PYTHON:-python3}"
 system_python="${SYSTEM_PYTHON:-/usr/bin/python3}"
 layout="${BEAMER_MONITOR_LAYOUT:-single}"
 if [ -z "${BEAMER_PROOF_DIR:-}" ]; then
-    for tool in gnome-shell dbus-run-session wl-paste; do
+    for tool in gnome-shell dbus-run-session wl-copy wl-paste; do
         command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 2; }
     done
     BEAMER_PROOF_DIR="$(mktemp -d)"
@@ -45,7 +45,7 @@ for _ in $(seq 100); do
 done
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 touch "$BEAMER_PROOF_DIR/commands"
-# Beamer's remembered permissions start empty: a fresh state directory.
+# Beamer's remembered permissions start empty: a fresh state folder.
 export XDG_STATE_HOME="$BEAMER_PROOF_DIR/state"
 sleep 2
 if [ "$layout" != single ]; then

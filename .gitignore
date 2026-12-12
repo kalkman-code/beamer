@@ -24,6 +24,10 @@ docs/pdf/
 # Linux bundles, OSTree build repositories and flatpak-builder's cache.
 /dist/
 /.flatpak-builder/
+/SOURCE_SHA.json
 
 # Offscreen audit fixtures, measurements and renders.
 /renders/
+/.asks3-profile/
+/build/deskset-tests/
+/build/deskset-install-mount/

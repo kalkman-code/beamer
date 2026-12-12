@@ -1,0 +1,250 @@
+name: Linux Packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - 'beamerd/**'
+      - 'win_app/**'
+      - 'native/**'
+      - 'packaging/linux/**'
+      - 'flatpak/uk.co.kalkman.beamer.desktop'
+      - 'locales/**'
+      - 'tools/dependency_licences.py'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'VERSION'
+      - '.github/workflows/linux-packages.yml'
+  pull_request:
+    paths:
+      - 'core/**'
+      - 'beamerd/**'
+      - 'win_app/**'
+      - 'native/**'
+      - 'packaging/linux/**'
+      - 'flatpak/uk.co.kalkman.beamer.desktop'
+      - 'locales/**'
+      - 'tools/dependency_licences.py'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'VERSION'
+      - '.github/workflows/linux-packages.yml'
+permissions:
+  contents: read
+jobs:
+  packaging-tests:
+    name: Packaging unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Linux packaging unit tests
+        run: |
+          python3 -B -m unittest \
+            core.tests.test_linux_packages \
+            core.tests.test_libei_distro_symbols \
+            tools.tests.test_linux_source_installer \
+            -v
+
+  deb:
+    name: Debian/Ubuntu .deb (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ubuntu 24.04 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates git python3 python3-venv python3-dev build-essential cmake pkg-config \
+            qt6-base-dev libx11-dev libxrandr-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libei1 libxkbcommon-x11-0 libxcb-cursor0 libopus0 dpkg-dev pipewire-bin
+      - name: Create build environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir \
+            -r win_app/requirements-linux.txt pyinstaller cryptography packaging
+      - name: Build .deb package
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" packaging/linux/build.py \
+            --format deb --output "$RUNNER_TEMP/beamer-deb"
+      - name: Inspect, install and smoke-test .deb package
+        run: |
+          set -euo pipefail
+          DEB=$(find "$RUNNER_TEMP/beamer-deb/package" -maxdepth 1 -name 'beamer-*.deb' | head -n 1)
+          test -f "$DEB"
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB" | head -n 40
+          sudo apt-get install -y "$DEB"
+          test -x /usr/bin/beamer
+          test -x /usr/bin/beamerd
+          test -f /usr/share/applications/uk.co.kalkman.beamer.desktop
+          test -f /usr/lib/systemd/system/beamerd.service
+          if ldd /usr/lib/beamer/_internal/libheadless-viewer.so | grep -q 'not found'; then
+            ldd /usr/lib/beamer/_internal/libheadless-viewer.so
+            exit 1
+          fi
+          /usr/bin/beamerd --help
+          QT_QPA_PLATFORM=offscreen /usr/bin/beamer --help
+
+  rpm:
+    name: Fedora .rpm (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: registry.fedoraproject.org/fedora:44
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Fedora 44 build dependencies
+        run: |
+          dnf install -y \
+            ca-certificates git python3 python3-devel gcc-c++ cmake pkgconf-pkg-config \
+            qt6-qtbase-devel libX11-devel libXrandr-devel gstreamer1-devel \
+            gstreamer1-plugins-base-devel libei libxkbcommon-x11 xcb-util-cursor \
+            opus rpm-build rpmdevtools pipewire-utils
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Create build environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --no-cache-dir \
+            -r win_app/requirements-linux.txt pyinstaller cryptography packaging
+      - name: Build .rpm package
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" packaging/linux/build.py \
+            --format rpm --output "$RUNNER_TEMP/beamer-rpm"
+      - name: Inspect, install and smoke-test .rpm package
+        run: |
+          set -euo pipefail
+          RPM=$(find "$RUNNER_TEMP/beamer-rpm/package" -maxdepth 1 -name 'beamer-*.rpm' | head -n 1)
+          test -f "$RPM"
+          rpm -qip "$RPM"
+          rpm -qlp "$RPM" | head -n 40
+          dnf install -y "$RPM"
+          test -x /usr/bin/beamer
+          test -x /usr/bin/beamerd
+          test -f /usr/share/applications/uk.co.kalkman.beamer.desktop
+          test -f /usr/lib/systemd/system/beamerd.service
+          if ldd /usr/lib/beamer/_internal/libheadless-viewer.so | grep -q 'not found'; then
+            ldd /usr/lib/beamer/_internal/libheadless-viewer.so
+            exit 1
+          fi
+          /usr/bin/beamerd --help
+          QT_QPA_PLATFORM=offscreen /usr/bin/beamer --help
+
+  arch:
+    name: Arch Linux PKGBUILD (x86_64)
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Arch Linux build and runtime dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git python cmake pkgconf \
+            qt6-base qt6-svg qt6-wayland pyside6 \
+            python-cryptography python-jeepney python-pynacl python-secretstorage \
+            python-six python-xlib \
+            libei libx11 libxrandr libxcb xcb-util-cursor \
+            libxkbcommon libxkbcommon-x11 \
+            gstreamer gst-plugins-base-libs gst-plugins-good gst-plugins-bad \
+            opus dbus systemd
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Render source archive and build Arch package
+        run: |
+          set -euo pipefail
+          python packaging/linux/source_archive.py --output "$RUNNER_TEMP/beamer-arch"
+          useradd -m builder
+          chown -R builder:builder "$RUNNER_TEMP/beamer-arch"
+          su - builder -c "cd '$RUNNER_TEMP/beamer-arch' && makepkg --noconfirm"
+      - name: Install and smoke-test Arch package
+        run: |
+          set -euo pipefail
+          PKG=$(find "$RUNNER_TEMP/beamer-arch" -maxdepth 1 -name 'beamer-*.pkg.tar.*' ! -name '*-debug-*' | head -n 1)
+          test -f "$PKG"
+          pacman -U --noconfirm "$PKG"
+          test -x /usr/bin/beamer
+          test -x /usr/bin/beamerd
+          test -f /usr/share/applications/uk.co.kalkman.beamer.desktop
+          test -f /usr/lib/systemd/system/beamerd.service
+          if ldd /usr/lib/beamer/win_app/libheadless-viewer.so | grep -q 'not found'; then
+            ldd /usr/lib/beamer/win_app/libheadless-viewer.so
+            exit 1
+          fi
+          /usr/bin/beamerd --help
+          QT_QPA_PLATFORM=offscreen /usr/bin/beamer --help
+
+  nix:
+    name: Nix flake (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Check flake outputs and Home Manager module evaluation
+        run: |
+          set -euo pipefail
+          nix flake show --json | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          system = "${{ matrix.system }}"
+          for key in ("default", "beamer", "linux-native"):
+              assert key in data["packages"][system], f"missing packages.{system}.{key}"
+          for key in ("default", "beamer", "beamerd"):
+              assert key in data["apps"][system], f"missing apps.{system}.{key}"
+          for key in ("default", "beamer"):
+              assert key in data["homeManagerModules"], f"missing homeManagerModules.{key}"
+          print("flake outputs verified for", system)
+          '
+          nix eval --impure --expr '
+            let
+              flake = builtins.getFlake (toString ./.);
+              pkgs = import flake.inputs.nixpkgs { system = "${{ matrix.system }}"; };
+              evaluated = pkgs.lib.evalModules {
+                modules = [
+                  ({ lib, ... }: {
+                    options.home.packages = lib.mkOption { type = lib.types.listOf lib.types.package; default = []; };
+                    options.systemd.user.services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = {}; };
+                  })
+                  flake.homeManagerModules.default
+                  { services.beamer.enable = true; }
+                ];
+                specialArgs = { inherit pkgs; };
+              };
+            in evaluated.config.systemd.user.services.beamer.Service.ExecStart
+          '
+      - name: Build and smoke-test Nix package
+        run: |
+          set -euo pipefail
+          nix build .#default --print-build-logs
+          test -x ./result/bin/beamer
+          test -x ./result/bin/beamerd
+          test -f ./result/share/applications/uk.co.kalkman.beamer.desktop
+          test -f ./result/lib/systemd/system/beamerd.service
+          test -f ./result/lib/beamer/win_app/libheadless-viewer.so
+          ./result/bin/beamerd --help
+          QT_QPA_PLATFORM=offscreen ./result/bin/beamer --help

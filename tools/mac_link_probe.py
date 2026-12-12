@@ -78,12 +78,10 @@ controller = WakingController(cfg, quartz=NoInputQuartz(), book=book, identity=l
     'id': own, 'name': 'Synthetic Mac', 'platform': 'macos', 'app': '1.5.20',
     'caps': ['ping_rtt'], 'port': 0}, logger=logger)
 import json
-from types import SimpleNamespace
 from unittest import mock
 sys.path.insert(0, str(Path(sys.prefix)))
 import kvm_bridge_app as app
 import settings_store
-import rumps.rumps as rumps_module
 from Foundation import NSDate, NSRunLoop
 app.AppKit.NSApplication.sharedApplication()
 app.AppKit.NSApp.setActivationPolicy_(app.AppKit.NSApplicationActivationPolicyProhibited)
@@ -101,10 +99,12 @@ window.windows_input = mock.Mock()
 window.windows_input.server.links.return_value = []
 window.windows_input.server.owner = None
 window.windows_input.server.caps_of.return_value = None
-tray = SimpleNamespace(controller=controller, menu=rumps_module.Menu(), _send_keys=[],
-                       toggle_item=app.rumps.MenuItem(app.TOGGLE_ITEM), _send_to=lambda peer: None)
-tray.menu.add(tray.toggle_item)
-tray._peer_live = lambda entry: app.TrayApp._peer_live(tray, entry)
+tray = app.TrayApp.__new__(app.TrayApp)
+tray.controller, tray.control_window, tray.windows_input = controller, window, window.windows_input
+tray.settings_store, tray.logger, tray.update_notice = store, logger, None
+menu = app.AppKit.NSMenu.new()
+tray.tray_menu = app.TrayMenu.alloc().initWithOwner_menu_(tray, menu)
+tray.tray_menu.menuNeedsUpdate_(menu)
 print('offscreen window and native menu ready', flush=True)
 controller.start()
 deadline = time.monotonic() + 10
@@ -118,7 +118,7 @@ try:
         assert controller.connected, controller.connection_status
         assert not failures, failures
         window.refresh()
-        app.TrayApp._machine_items(tray)
+        tray.tray_menu.menuNeedsUpdate_(menu)
         NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
         time.sleep(0.1)
 finally:

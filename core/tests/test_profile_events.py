@@ -36,6 +36,35 @@ def base():
 
 
 class ProfileEventTests(unittest.TestCase):
+    def test_remove_unpaired_peer_archives_and_updates_the_active_row(self):
+        held = base()
+        row = held["crossing_desk"]["profiles"][profiles.DESK_ID]["rows"][OWN]["value"]
+        row[OTHER] = copy.deepcopy(row[PEER])
+        held["crossing_desk"]["status"][OWN] = {"set_at": 20, "by": OWN, "value": {
+            "in_force": "desk", "profile": profiles.DESK_ID, "row": [10, OWN], "waiting": [OTHER],
+        }}
+
+        out = crossing_state.remove_unpaired_peers(held, OWN, [OTHER], platform="mac", now=50)
+
+        self.assertTrue(out["accepted"])
+        saved = out["settings"]
+        active = saved["crossing_desk"]["profiles"][profiles.DESK_ID]
+        self.assertNotIn(OTHER, active["rows"][OWN]["value"])
+        self.assertTrue(any(OTHER in item["row"] for item in saved["crossing_own"]["saved"]))
+        self.assertEqual(saved["crossing_desk"]["status"][OWN]["value"]["waiting"], [])
+        self.assertIn(("row", profiles.DESK_ID, OWN), out["send_desk"])
+
+    def test_remove_unpaired_peer_refuses_an_id_not_reported_as_waiting(self):
+        held = base()
+        held["crossing_desk"]["status"][OWN] = {"set_at": 20, "by": OWN, "value": {
+            "in_force": "desk", "profile": profiles.DESK_ID, "row": [10, OWN], "waiting": [],
+        }}
+        out = crossing_state.remove_unpaired_peers(held, OWN, [PEER], platform="mac", now=50)
+
+        self.assertFalse(out["accepted"])
+        self.assertEqual(out["settings"], held)
+        self.assertEqual(out["reason"], "profile_row_missing")
+
     def test_existing_crossing_events_reconcile_and_report_desk_paths(self):
         held = base()
         out = crossing_state.edit_ways(held, PEER, thirds=["start"], platform="mac",
@@ -58,17 +87,17 @@ class ProfileEventTests(unittest.TestCase):
         self.assertEqual(row["value"], before)
         self.assertEqual(row["set_at"], 40)
 
-    def test_own_override_is_local_and_share_mine_writes_the_active_desk_row(self):
+    def test_legacy_keep_own_action_migrates_its_row_into_the_active_desk(self):
         held = base()
+        own_row = copy.deepcopy(held["crossing_own"]["row"])
+        own_row[PEER]["ways"]["edge"] = False
+        held["crossing_own"]["row"] = own_row
         enabled = crossing_state.set_own_ways(held, True, platform="mac", now=41)
-        self.assertTrue(enabled["settings"]["crossing_own"]["use_own"])
-        edited = crossing_state.edit_ways(enabled["settings"], PEER, edge=False, platform="mac",
-                                          live=lambda _: True, gone=lambda _: False, now=42)
-        changed = edited["settings"]["crossing_own"]["row"]
-        shared = crossing_state.share_mine(edited["settings"], platform="mac", now=43)
-        row = shared["settings"]["crossing_desk"]["profiles"][profiles.DESK_ID]["rows"][OWN]
-        self.assertEqual(row["value"], changed)
-        self.assertTrue(any(path[0] == "row" for path in shared["send_desk"]))
+        self.assertFalse(enabled["settings"]["crossing_own"]["use_own"])
+        row = enabled["settings"]["crossing_desk"]["profiles"][profiles.DESK_ID]["rows"][OWN]
+        self.assertEqual(row["value"], own_row)
+        self.assertEqual(profiles.in_force(enabled["settings"]), (own_row, True))
+        self.assertIn(("row", profiles.DESK_ID, OWN), enabled["send_desk"])
 
     def test_edit_other_changes_only_the_target_machine_row(self):
         held = base()
@@ -254,7 +283,7 @@ class ProfileEventTests(unittest.TestCase):
         profiles.archive(held, old, "edited", 11)
         saved_id = held["crossing_own"]["saved"][0]["id"]
         out = crossing_state.restore_saved(held, saved_id, platform="mac", now=90)
-        self.assertFalse(out["settings"]["crossing_own"]["row"][PEER]["ways"]["edge"])
+        self.assertFalse(profiles.in_force(out["settings"])[0][PEER]["ways"]["edge"])
         self.assertGreaterEqual(len(out["settings"]["crossing_own"]["saved"]), 2)
 
     def test_deleting_saved_row_does_not_change_live_or_desk_state(self):

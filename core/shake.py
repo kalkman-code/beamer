@@ -4,17 +4,17 @@ from collections import deque
 
 
 # Capture units differ by backend and device; these are hardware-tuned starting values, not inches.
-STROKE_MAC = 48.0
-STROKE_WINDOWS = 192.0
-STROKE_X11 = 192.0
-STROKE_WAYLAND = 48.0
+STROKE_MAC = 36.0
+STROKE_WINDOWS = 144.0
+STROKE_X11 = 144.0
+STROKE_WAYLAND = 36.0
 
 
 def stroke_at_sensitivity(stroke, sensitivity):
     """Scale the capture backend's stroke length by the shared 50–200% preference."""
     return float(stroke) * 100 / int(sensitivity)
 
-_WINDOW = 0.650
+_WINDOW = 0.600
 _PAUSE = 0.120
 _ARM_DELAY = 0.300
 _SCROLL_QUIET = 0.250
@@ -24,7 +24,7 @@ _EPSILON = 1e-9
 
 
 class ShakeDetector:
-    def __init__(self, stroke=48.0):
+    def __init__(self, stroke=STROKE_MAC):
         self.stroke = float(stroke)
         self._armed_at = None
         self._cooldown_until = 0.0
@@ -51,8 +51,20 @@ class ShakeDetector:
         self._held = False
         self.reset()
 
+    def _push(self, t, dx, dy):
+        """The window's travel per axis kept as running totals: summing the whole 0.6 s window
+        on every event was 600 iterations a move at 1000 Hz, two thirds of the tap callback."""
+        self._events.append((t, dx, dy))
+        self._x_travel += abs(dx)
+        self._y_travel += abs(dy)
+        while self._events and t - self._events[0][0] > _WINDOW:
+            _t, old_dx, old_dy = self._events.popleft()
+            self._x_travel -= abs(old_dx)
+            self._y_travel -= abs(old_dy)
+
     def reset(self):
         self._events.clear()
+        self._x_travel = self._y_travel = 0.0
         self._samples = []
         self._axis = None
         self._position = 0.0
@@ -86,15 +98,11 @@ class ShakeDetector:
         if dx == 0 and dy == 0:
             return False
 
-        self._events.append((t, dx, dy))
-        while self._events and t - self._events[0][0] > _WINDOW:
-            self._events.popleft()
-        x_travel = sum(abs(event[1]) for event in self._events)
-        y_travel = sum(abs(event[2]) for event in self._events)
-        axis = 0 if x_travel >= y_travel else 1
+        self._push(t, dx, dy)
+        axis = 0 if self._x_travel >= self._y_travel else 1
         if self._axis is not None and axis != self._axis:
             self.reset()
-            self._events.append((t, dx, dy))
+            self._push(t, dx, dy)
             axis = 0 if abs(dx) >= abs(dy) else 1
         if self._axis is None:
             self._axis = axis
@@ -160,9 +168,9 @@ class ShakeDetector:
         return False
 
     def _qualifies(self):
-        if len(self._strokes) < 4:
+        if len(self._strokes) < 3:
             return False
-        strokes = list(self._strokes)[-4:]
+        strokes = list(self._strokes)[-3:]
         if any(
             s["distance"] + _EPSILON < self.stroke
             or not 0.030 - _EPSILON <= s["duration"] <= 0.200 + _EPSILON
@@ -172,9 +180,10 @@ class ShakeDetector:
         ):
             return False
         total = sum(s["distance"] for s in strokes)
-        if total + _EPSILON < 5 * self.stroke:
+        if total + _EPSILON < 3.75 * self.stroke:
             return False
-        if abs(strokes[-1]["end"] - strokes[0]["start"]) > 2 * self.stroke + _EPSILON:
+        if (abs(strokes[1]["end"] - strokes[0]["start"]) > 2 * self.stroke + _EPSILON
+                or abs(strokes[2]["end"] - strokes[0]["end"]) > 2 * self.stroke + _EPSILON):
             return False
         if sum(s["cross"] for s in strokes) > total / 2 + _EPSILON:
             return False

@@ -1,0 +1,1048 @@
+"""Selected-process capture and pinned-output WASAPI playback; no device fallback."""
+
+from array import array
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import struct
+import subprocess
+import sys
+import threading
+import time
+import weakref
+
+from core.audio_devices import OutputMonitor, OUTPUT_MONITOR_RETRY_SECONDS, default_endpoint
+from core.audio_apps import ALL_APPS
+
+FRAME_BYTES = 1920
+NO_WINDOW = 0x08000000
+MAX_SOURCES = 4
+VIRTUAL_MIC_TOKENS = (
+    'vb-audio',
+    'vb-cable',
+    'cable input',
+    'cable output',
+    'voicemeeter',
+    'virtual audio',
+    'virtual cable',
+    'virtual mic',
+    'blackhole',
+    'beamer virtual',
+)
+SYSTEM_IMAGES = frozenset(('system', 'secure system', 'registry', 'smss.exe', 'csrss.exe',
+    'wininit.exe', 'services.exe', 'lsass.exe', 'svchost.exe', 'winlogon.exe', 'fontdrvhost.exe',
+    'dwm.exe', 'audiodg.exe', 'sihost.exe', 'taskhostw.exe', 'runtimebroker.exe',
+    'searchhost.exe', 'startmenuexperiencehost.exe', 'shellexperiencehost.exe', 'dllhost.exe',
+    'applicationframehost.exe', 'textinputhost.exe', 'ctfmon.exe', 'lockapp.exe'))
+
+
+def is_virtual_mic_device(name):
+    if not isinstance(name, str):
+        return False
+    lowered = name.casefold()
+    return any(token in lowered for token in VIRTUAL_MIC_TOKENS)
+
+
+def _physical_endpoint(row):
+    names = (row['name'], row.get('interface_name', ''))
+    return not row.get('virtual') and all(
+        not is_virtual_mic_device(name) and not any(
+            word in name.casefold() for word in ('loopback', 'stereo mix', 'what u hear'))
+        for name in names)
+
+
+def _cable_pair(outputs, inputs):
+    def group(rows):
+        devices = {}
+        for row in rows:
+            interface = row.get('interface_name', '').strip().casefold()
+            if row.get('available') is True and re.fullmatch(r'vb-audio (?:virtual )?cable(?: [a-d])?', interface):
+                key = interface, row.get('container_id', '').casefold()
+                devices.setdefault(key, []).append(row)
+        return devices
+
+    renders, recordings = group(outputs), group(inputs)
+    candidates = [key for key in renders if key in recordings]
+    if len(candidates) == 1:
+        key = candidates[0]
+        if len(renders[key]) == len(recordings[key]) == 1 and renders[key][0]['id'] != recordings[key][0]['id']:
+            return renders[key][0], recordings[key][0]
+    return None
+
+
+class _WindowsLocalSpeakerMute:
+    """Mute the default Windows render endpoint while streaming and restore prior state."""
+
+    def __init__(self, helper, *, runner=None):
+        self._helper = helper
+        self._runner = runner or subprocess.run
+        self._muted_by_us = False
+        self._lock = threading.Lock()
+
+    def _run(self, arguments):
+        return self._runner([self._helper, *arguments], capture_output=True, text=True,
+                            timeout=1.5, check=False, creationflags=NO_WINDOW)
+
+    def acquire(self):
+        with self._lock:
+            if self._muted_by_us:
+                return True
+            try:
+                state = self._run(['mute-local-get'])
+                if state.returncode != 0:
+                    return False
+                data = json.loads((state.stdout or '').strip() or '{}')
+                if data.get('muted') is True:
+                    return False
+                muted = self._run(['mute-local-set', '1'])
+                if muted.returncode == 0:
+                    self._muted_by_us = True
+                    return True
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            return False
+
+    def restore(self):
+        with self._lock:
+            if not self._muted_by_us:
+                return False
+            self._muted_by_us = False
+            try:
+                restored = self._run(['mute-local-set', '0'])
+                return restored.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False
+
+
+class WindowsAudioTask:
+    """An MMCSS registration owned and released by the calling audio thread."""
+
+    def __init__(self):
+        self.handle = None
+        self.active = False
+        if sys.platform != 'win32':
+            return
+        self.api = ctypes.WinDLL('avrt', use_last_error=True)
+        self.api.AvSetMmThreadCharacteristicsW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)]
+        self.api.AvSetMmThreadCharacteristicsW.restype = wintypes.HANDLE
+        self.api.AvRevertMmThreadCharacteristics.argtypes = [wintypes.HANDLE]
+        self.api.AvRevertMmThreadCharacteristics.restype = wintypes.BOOL
+        index = wintypes.DWORD(0)
+        self.handle = self.api.AvSetMmThreadCharacteristicsW('Pro Audio', ctypes.byref(index))
+        if not self.handle:
+            raise OSError('Windows audio scheduling request failed')
+        self.active = True
+
+    def close(self):
+        if self.handle:
+            handle, self.handle = self.handle, None
+            self.active = False
+            if not self.api.AvRevertMmThreadCharacteristics(handle):
+                raise OSError('Windows audio scheduling release failed')
+
+
+def _window_pids():
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user.EnumChildWindows.argtypes = [wintypes.HWND, callback_type, wintypes.LPARAM]
+    user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    get_style = user.GetWindowLongPtrW if ctypes.sizeof(ctypes.c_void_p) == 8 else user.GetWindowLongW
+    get_style.argtypes = [wintypes.HWND, ctypes.c_int]
+    get_style.restype = ctypes.c_ssize_t
+    dwm = ctypes.WinDLL('dwmapi')
+    dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    result = set()
+    def inspect(hwnd, _):
+        if user.IsWindowVisible(hwnd) and user.GetWindowTextLengthW(hwnd):
+            window_class = ctypes.create_unicode_buffer(256)
+            user.GetClassNameW(hwnd, window_class, len(window_class))
+            if window_class.value in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+                return True
+            if get_style(hwnd, -20) & 0x80:
+                return True
+            cloaked = wintypes.DWORD()
+            if dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+                return True
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if window_class.value == 'ApplicationFrameWindow':
+                def child(child_hwnd, _data):
+                    child_pid = wintypes.DWORD()
+                    user.GetWindowThreadProcessId(child_hwnd, ctypes.byref(child_pid))
+                    if child_pid.value != pid.value and user.IsWindowVisible(child_hwnd):
+                        result.add(child_pid.value)
+                    return True
+                user.EnumChildWindows(hwnd, callback_type(child), 0)
+            else:
+                result.add(pid.value)
+        return True
+    user.EnumWindows(callback_type(inspect), 0)
+    return result
+
+
+def _audio_pids():
+    from comtypes import CoInitialize, CoUninitialize, COMError
+    from pycaw.api.audiopolicy import IAudioSessionControl2
+    from pycaw.pycaw import AudioUtilities
+    CoInitialize()
+    try:
+        pids = set()
+        for device in AudioUtilities.GetAllDevices(data_flow=0, device_state=1):
+            try:
+                sessions = device.AudioSessionManager.GetSessionEnumerator()
+                for index in range(sessions.GetCount()):
+                    session = sessions.GetSession(index).QueryInterface(IAudioSessionControl2)
+                    pid = session.GetProcessId()
+                    if pid and session.GetState() != 2:
+                        pids.add(pid)
+            except COMError:
+                # A device can disappear between endpoint and session enumeration.
+                continue
+        return pids
+    except COMError:
+        return set()
+    finally:
+        CoUninitialize()
+
+
+def _process_app(pid):
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        path, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+        if not kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+            return None
+        executable = path.value
+    finally:
+        kernel.CloseHandle(handle)
+    from win32api import GetFileVersionInfo
+    from pywintypes import error as WindowsAPIError
+    name = Path(executable).stem
+    try:
+        for language, codepage in GetFileVersionInfo(executable, r'\VarFileInfo\Translation'):
+            description = GetFileVersionInfo(executable,
+                f'\\StringFileInfo\\{language:04x}{codepage:04x}\\FileDescription').strip()
+            if description:
+                name = description
+                break
+    except (OSError, WindowsAPIError):
+        pass
+    return executable, name
+
+
+class PCMResampler:
+    """The AUDWIN-proven interpolation, kept in core so production never imports probes."""
+
+    def __init__(self, rate):
+        if type(rate) is not int or rate not in (8000, 16000, 22050, 32000, 44100, 48000, 96000):
+            raise ValueError('Unsupported input sample rate')
+        self.rate, self.samples, self.position = rate, array('h'), 0
+
+    def feed(self, pcm):
+        if len(pcm) % 4:
+            raise ValueError('Partial stereo PCM frame')
+        incoming = array('h', pcm)
+        if sys.byteorder != 'little':
+            incoming.byteswap()
+        self.samples.extend(incoming)
+        result = array('h')
+        frames = len(self.samples) // 2
+        while self.position // 48000 + 1 < frames:
+            index, fraction = divmod(self.position, 48000)
+            for channel in range(2):
+                a, b = self.samples[index * 2 + channel], self.samples[(index + 1) * 2 + channel]
+                result.append(round(a + (b - a) * fraction / 48000))
+            self.position += self.rate
+        consumed = min(self.position // 48000, frames)
+        del self.samples[:consumed * 2]
+        self.position -= consumed * 48000
+        if sys.byteorder != 'little':
+            result.byteswap()
+        return result.tobytes()
+
+
+def _exact(stream, size):
+    data = bytearray()
+    while len(data) < size:
+        block = stream.read(size - len(data))
+        if not block:
+            raise EOFError('Windows capture session ended; choose the source again to resume')
+        data.extend(block)
+    return bytes(data)
+
+
+def _read_record(stream, rate, expected):
+    stamp, count, flags = struct.unpack('<QII', _exact(stream, 16))
+    if not 0 < count <= rate or not stamp or flags & ~7:
+        raise ValueError('Invalid native capture record')
+    if flags & 4:
+        raise ValueError('WASAPI timestamp error')
+    # Process loopback flags a discontinuity (and jumps its clock) when a quiet source starts
+    # playing; the reader resyncs its timeline instead of failing the stream (windows-23-30-69).
+    jump = expected is not None and (bool(flags & 1) or abs(stamp - expected) > 1_000_000)
+    return stamp, count, _exact(stream, count * 4), jump
+
+
+class _ProcessGuard:
+    def __init__(self, pid):
+        self.kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        self.kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.kernel.OpenProcess.restype = wintypes.HANDLE
+        self.kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self.kernel.WaitForSingleObject.restype = wintypes.DWORD
+        self.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.kernel.CloseHandle.restype = wintypes.BOOL
+        self.handle = self.kernel.OpenProcess(0x00100000, False, pid)
+        if not self.handle:
+            raise OSError('Selected source process cannot be monitored')
+
+    def alive(self):
+        return bool(self.handle) and self.kernel.WaitForSingleObject(self.handle, 0) == 258
+
+    def close(self):
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=.25)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=.25)
+
+
+class WindowsCaptureWorker:
+    def _initialise_state(self):
+        self.closed = threading.Event()
+        self.records = queue.Queue(maxsize=32)
+        self._error = None
+        self._fatal = False
+        self._stderr = bytearray()
+        self._close_lock = threading.Lock()
+        self._owns_guard = True
+        self._on_close = None
+        self._mic_start = None
+        self._mic_ready = False
+        self._mic_denied = False
+
+    def __init__(self, helper, pid, *, rate=48000, guard=None, owns_guard=True,
+                 exclude_tree=False, mic=False, mic_endpoint=None, mic_selected=False, on_close=None):
+        if type(rate) is not int or rate not in (44100, 48000):
+            raise ValueError('Native Windows capture supports 44.1 or 48 kHz')
+        self._initialise_state()
+        if mic_endpoint is not None:
+            self._mic_start = threading.Event()
+        self._on_close = on_close
+        self._owns_guard = owns_guard or guard is None
+        self.guard = guard or _ProcessGuard(pid)
+        try:
+            if not self.guard.alive():
+                raise OSError('Selected source process exited')
+            if mic:
+                command = [helper, 'capture-mic-live', str(rate), str(os.getpid())]
+                if mic_endpoint is not None:
+                    command.append(mic_endpoint)
+                    if mic_selected:
+                        command.append('--selected')
+            else:
+                if exclude_tree and pid != os.getpid():
+                    raise ValueError('All apps must exclude Beamer itself')
+                mode = 'capture-all-live' if exclude_tree else 'capture-live'
+                command = [helper, mode, str(pid), str(rate), str(os.getpid())]
+            self.process = subprocess.Popen(command,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                creationflags=NO_WINDOW, bufsize=0, close_fds=True)
+        except BaseException:
+            if self._owns_guard:
+                self.guard.close()
+            raise
+        self.stderr_reader = threading.Thread(target=self._drain_stderr, name='beamer-audio-win-errors', daemon=True)
+        self.reader = threading.Thread(target=lambda: self._read(rate), name='beamer-audio-win-capture', daemon=True)
+        self.stderr_reader.start()
+        self.reader.start()
+
+    def _drain_stderr(self):
+        try:
+            while not self.closed.is_set():
+                block = self.process.stderr.readline(1024) if self._mic_start else self.process.stderr.read(1024)
+                if not block:
+                    return
+                self._stderr.extend(block)
+                del self._stderr[:-4096]
+                if self._mic_start and not self._mic_start.is_set():
+                    try:
+                        report = json.loads(block)
+                    except (UnicodeError, ValueError):
+                        continue
+                    if isinstance(report, dict):
+                        if report.get('activation') == 'mic-capture':
+                            self._mic_ready = True
+                            self._mic_start.set()
+                        elif (report.get('stage') in ('mic capture endpoint', 'mic capture Activate',
+                                                      'mic capture Initialize', 'mic capture Start')
+                              and str(report.get('hresult', '')).upper() == '0X80070005'):
+                            self._mic_denied = True
+                            self._mic_start.set()
+        except (OSError, ValueError):
+            pass
+        finally:
+            if self._mic_start:
+                self._mic_start.set()
+
+    def wait_mic_ready(self):
+        if self._mic_start.wait(2) and self._mic_ready and self.process.poll() is None:
+            return
+        self.close()
+        if self._mic_denied:
+            raise PermissionError('Windows denied desktop microphone access')
+        raise OSError('Windows microphone worker did not start')
+
+    def _read(self, rate):
+        expected, origin, produced = None, None, 0
+        resampler, pending = PCMResampler(rate), bytearray()
+        try:
+            while not self.closed.is_set():
+                stamp, count, pcm, jump = _read_record(self.process.stdout, rate, expected)
+                if not self.guard.alive():
+                    raise OSError('Selected source process exited')
+                expected = stamp + count * 1_000_000_000 // rate
+                if origin is None:
+                    origin = stamp
+                elif jump:
+                    # Drop the part-frame and restart the timeline, never earlier than the last frame's end.
+                    origin = max(stamp, origin + produced * 1_000_000_000 // 48000)
+                    produced = 0
+                    resampler, pending = PCMResampler(rate), bytearray()
+                pending.extend(resampler.feed(pcm))
+                while len(pending) >= FRAME_BYTES:
+                    block = bytes(pending[:FRAME_BYTES])
+                    del pending[:FRAME_BYTES]
+                    try:
+                        self.records.put_nowait((origin + produced * 1_000_000_000 // 48000, block))
+                    except queue.Full:
+                        raise OSError('Windows capture queue exceeded 32 frames') from None
+                    produced += 480
+        except (EOFError, OSError, ValueError) as error:
+            self._error = error
+            self._fatal = not isinstance(error, EOFError)
+            if self._fatal:
+                try:
+                    _stop_process(self.process)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+    def read_frame(self, timeout):
+        if not isinstance(timeout, (int, float)) or not 0 < timeout <= 5:
+            raise ValueError('Capture requires a bounded timeout')
+        end = time.monotonic() + timeout
+        while True:
+            if self.closed.is_set():
+                raise EOFError('Windows capture is stopped')
+            if self._fatal or (self._error is not None and self.records.empty()):
+                error = self._error
+                details = bytes(self._stderr).decode('utf-8', 'replace').strip()[:512]
+                self.close()
+                raise EOFError(str(error) + (': ' + details if details else ''))
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Windows capture frame timed out')
+            try:
+                return self.records.get(timeout=min(remaining, .025))
+            except queue.Empty:
+                continue
+
+    def close(self):
+        with self._close_lock:
+            if self.closed.is_set():
+                return
+            self.closed.set()
+            try:
+                _stop_process(self.process)
+            finally:
+                if self._owns_guard:
+                    self.guard.close()
+                for pipe in (self.process.stdout, self.process.stderr):
+                    pipe.close()
+                for thread in (self.reader, self.stderr_reader):
+                    if thread is not None and thread is not threading.current_thread():
+                        thread.join(timeout=.25)
+                while not self.records.empty():
+                    try:
+                        self.records.get_nowait()
+                    except queue.Empty:
+                        break
+                if getattr(self, '_on_close', None) is not None:
+                    self._on_close()
+
+
+class _MixedCapture:
+    def __init__(self, workers, *, on_close=None):
+        self.workers = workers
+        self._on_close = on_close
+        self._closed = False
+
+    def read_frame(self, timeout):
+        if not isinstance(timeout, (int, float)) or not 0 < timeout <= 5:
+            raise ValueError('Capture requires a bounded timeout')
+        end = time.monotonic() + timeout
+        def read(index):
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Windows source mixing timed out')
+            return self.workers[index].read_frame(remaining)
+        try:
+            blocks = [read(index) for index in range(len(self.workers))]
+            # Sources start independently; discard older whole frames before mixing their timelines.
+            for _ in range(32):
+                newest = max(stamp for stamp, _ in blocks)
+                lagging = [index for index, (stamp, _) in enumerate(blocks) if newest - stamp >= 10_000_000]
+                if not lagging:
+                    break
+                for index in lagging:
+                    blocks[index] = read(index)
+            if max(stamp for stamp, _ in blocks) - min(stamp for stamp, _ in blocks) >= 10_000_000:
+                raise OSError('Windows source timelines cannot be aligned')
+            samples = [array('h', pcm) for _, pcm in blocks]
+            if sys.byteorder != 'little':
+                for values in samples:
+                    values.byteswap()
+            result = array('h', (max(-32768, min(32767, sum(values))) for values in zip(*samples)))
+            if sys.byteorder != 'little':
+                result.byteswap()
+            return max(stamp for stamp, _ in blocks), result.tobytes()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        try:
+            for worker in self.workers:
+                worker.close()
+        finally:
+            if not getattr(self, '_closed', False):
+                self._closed = True
+                if getattr(self, '_on_close', None) is not None:
+                    self._on_close()
+
+
+class WindowsPlaybackWorker:
+    """Bounded PCM transport; a blocked Windows pipe never stalls the audio mixer."""
+
+    def __init__(self, helper, output_id, *, startup_timeout=5.0):
+        self.closed = threading.Event()
+        self.ready = threading.Event()
+        self.records = queue.Queue(maxsize=2)
+        self.expired = self.written = 0
+        self._error = None
+        self._stderr = bytearray()
+        self._close_lock = threading.Lock()
+        self.process = subprocess.Popen([helper, 'playback', output_id, '--consent'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=NO_WINDOW, bufsize=0, close_fds=True)
+        self.reader = threading.Thread(target=self._watch, name='beamer-audio-win-output', daemon=True)
+        self.errors = threading.Thread(target=self._drain_stderr, name='beamer-audio-win-output-errors', daemon=True)
+        self.writer = threading.Thread(target=self._write, name='beamer-audio-win-playback', daemon=True)
+        self.reader.start()
+        self.errors.start()
+        try:
+            if not self.ready.wait(startup_timeout):
+                raise TimeoutError('Windows audio output startup timed out')
+            self._check_alive()
+            self.writer.start()
+        except BaseException:
+            self.close()
+            raise
+
+    def _watch(self):
+        try:
+            if _exact(self.process.stdout, 6) != b'ready\n':
+                raise OSError('Windows audio output refused the selected endpoint')
+            self.ready.set()
+            self.process.stdout.read(1)
+            if not self.closed.is_set():
+                self._error = OSError('Windows audio output device was lost')
+        except (EOFError, OSError, ValueError) as error:
+            if not self.closed.is_set():
+                self._error = error
+        finally:
+            self.ready.set()
+
+    def _drain_stderr(self):
+        try:
+            while not self.closed.is_set():
+                block = self.process.stderr.read(1024)
+                if not block:
+                    break
+                self._stderr.extend(block)
+                del self._stderr[:-4096]
+        except (OSError, ValueError):
+            pass
+
+    def _check_alive(self):
+        if self.closed.is_set() or self._error is not None or self.process.poll() is not None:
+            details = bytes(self._stderr).decode('utf-8', 'replace').strip()[:512]
+            raise EOFError('Windows audio output device was lost' + (': ' + details if details else ''))
+
+    def _write(self):
+        scheduling = None
+        try:
+            scheduling = WindowsAudioTask()
+            self.audio_scheduling = scheduling.active
+            while not self.closed.is_set():
+                try:
+                    deadline, pcm = self.records.get(timeout=.025)
+                except queue.Empty:
+                    continue
+                self._check_alive()
+                remaining = deadline - time.monotonic_ns()
+                if remaining <= 0:
+                    self.expired += 1
+                    continue
+                # Python 3.12 monotonic uses GetTickCount64; the helper schedules against QPC.
+                native_deadline = time.perf_counter_ns() + remaining
+                record = struct.pack('<Q', native_deadline) + pcm
+                if self.process.stdin.write(record) != len(record):
+                    raise OSError('Partial Windows playback record')
+                self.written += 1
+        except (EOFError, OSError, ValueError) as error:
+            self._error = error
+            if not self.closed.is_set():
+                self.close()
+        finally:
+            if scheduling is not None:
+                try:
+                    scheduling.close()
+                    self.audio_scheduling_released = True
+                except OSError as error:
+                    self.audio_scheduling_released = False
+                    self._error = error
+                    if not self.closed.is_set():
+                        self.close()
+
+    def write_frame(self, pcm, deadline):
+        self._check_alive()
+        if not isinstance(pcm, bytes) or len(pcm) != FRAME_BYTES:
+            raise ValueError('Expected one 10 ms stereo signed-16 frame')
+        if type(deadline) is not int or not 0 < deadline < 2**64:
+            raise ValueError('Expected monotonic nanosecond playback deadline')
+        now = time.monotonic_ns()
+        if deadline <= now:
+            return False
+        if deadline - now > 60_000_000:
+            raise ValueError('Playback deadline exceeds native queue limit')
+        try:
+            self.records.put_nowait((deadline, pcm))
+        except queue.Full:
+            return False
+        return True
+
+    def close(self):
+        with self._close_lock:
+            if self.closed.is_set():
+                return
+            self.closed.set()
+            # Terminate before closing stdin: Windows pipe writes can block in the writer.
+            try:
+                _stop_process(self.process)
+            finally:
+                for thread in (self.writer, self.reader, self.errors):
+                    if thread.ident is not None and thread is not threading.current_thread():
+                        thread.join(timeout=.25)
+                for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
+                    pipe.close()
+                while not self.records.empty():
+                    try:
+                        self.records.get_nowait()
+                    except queue.Empty:
+                        break
+
+
+class WindowsAudioAdapter:
+    def __init__(self, helper=None, *, local_mute_factory=None):
+        self.helper = str(helper or Path(getattr(sys, '_MEIPASS', Path(sys.executable).parent)) / 'windows_audio.exe')
+        self._local_mute_factory = local_mute_factory or (lambda: _WindowsLocalSpeakerMute(self.helper))
+        self.sources = ()
+        self._names = {}
+        self._consented = False
+        # A retained process object, rather than its recyclable PID/name, owns the approval.
+        self._guards = {}
+        self._workers = weakref.WeakSet()
+        self._automatic_workers = weakref.WeakSet()
+        self._players = weakref.WeakSet()
+        self._mic_workers = weakref.WeakSet()
+        self._mic_players = weakref.WeakSet()
+        self._output_monitor = None
+        self._monitor_retry_at = 0.0
+        self._outputs_changed = None
+        self._lock = threading.RLock()
+        self._closed = False
+
+    def _available(self):
+        return sys.platform == 'win32' and os.path.isfile(self.helper)
+
+    def enumerate_sources(self):
+        if sys.platform != 'win32':
+            return []
+        groups = {}
+        for row in self._application_processes():
+            pid, identity = int(row['id']), row['app_id'].replace('\\', '/').casefold()
+            image = identity.rsplit('/', 1)[-1]
+            if (pid in (0, 4, os.getpid(), os.getppid()) or image in SYSTEM_IMAGES
+                    or image.startswith('beamer') or not (row.get('audio') or row.get('window'))):
+                continue
+            key = 'windows:' + identity
+            if key not in groups:
+                groups[key] = dict(row, app_id=key, available=True)
+            else:
+                group = groups[key]
+                # WASAPI process loopback includes descendants of the window-owning app.
+                if row.get('window') and not group.get('window'):
+                    group['id'] = row['id']
+                group['audio'] = bool(group.get('audio') or row.get('audio'))
+                group['window'] = bool(group.get('window') or row.get('window'))
+        return sorted(groups.values(), key=lambda row: (not row.get('audio', False),
+                                                        row['name'].casefold(), row['app_id']))
+
+    def _application_processes(self):
+        windows = _window_pids()
+        try:
+            audio = _audio_pids()
+        except (ImportError, OSError):
+            audio = set()
+        result = []
+        for pid in sorted(windows | audio):
+            app = _process_app(pid)
+            if app:
+                path, name = app
+                result.append(dict(id=str(pid), app_id=path, name=name[:512],
+                                   audio=pid in audio, window=pid in windows))
+        return result
+
+    def enumerate_outputs(self):
+        if self._closed or not self._available():
+            return []
+        with self._lock:
+            now = time.monotonic()
+            if (self._output_monitor is not None and self._output_monitor.failed
+                    and now >= self._monitor_retry_at):
+                self._output_monitor.close()
+                self._output_monitor = None
+            if self._output_monitor is None:
+                self._monitor_retry_at = now + OUTPUT_MONITOR_RETRY_SECONDS
+                self._output_monitor = OutputMonitor([self.helper, 'outputs-watch'],
+                    on_change=self._outputs_changed, creationflags=NO_WINDOW)
+            return self._output_monitor.snapshot()
+
+    def set_outputs_changed(self, callback):
+        self._outputs_changed = callback
+        if self._output_monitor is not None:
+            self._output_monitor.on_change = callback
+
+    def _selected_live(self):
+        # The retained handle owns consent. Picker visibility is not process liveness.
+        return (not self._closed and bool(self.sources) and set(self._guards) == set(self.sources)
+                and all(guard.alive() for guard in self._guards.values()))
+
+    def _release_selection(self):
+        self._consented = False
+        error = None
+        try:
+            for worker in list(self._workers):
+                try:
+                    worker.close()
+                except Exception as failure:
+                    error = error or failure
+        finally:
+            self._workers.clear()
+            for guard in self._guards.values():
+                guard.close()
+            self._guards.clear()
+        if error is not None:
+            raise error
+
+    def set_sources(self, pids):
+        if isinstance(pids, (tuple, list)) and tuple(pids) == (ALL_APPS,):
+            with self._lock:
+                if self._closed:
+                    raise OSError('Windows audio adapter is closed')
+                if self.sources == (ALL_APPS,) and self._selected_live():
+                    return
+                self._release_selection()
+                self.sources, self._names = (), {}
+                guard = _ProcessGuard(os.getpid())
+                if not guard.alive():
+                    guard.close()
+                    raise OSError('Beamer process exited')
+                self._guards = {ALL_APPS: guard}
+                self.sources = (ALL_APPS,)
+            return
+        if (not isinstance(pids, (tuple, list)) or not 1 <= len(pids) <= MAX_SOURCES
+                or any(type(pid) is not int or not 0 < pid <= 2**32 - 1
+                       or pid in (os.getpid(), os.getppid()) for pid in pids)
+                or len(set(pids)) != len(pids)):
+            raise ValueError('Choose between one and four source process IDs')
+        sources = tuple(sorted(pids))
+        live = {int(value['id']): value['name'] for value in self.enumerate_sources()}
+        if any(pid not in live for pid in sources):
+            raise ValueError('Selected source process is unavailable')
+        names = {pid: live[pid] for pid in sources}
+        with self._lock:
+            if self._closed:
+                raise OSError('Windows audio adapter is closed')
+            if (sources == self.sources and names == self._names
+                    and self._selected_live()):
+                return
+            self._release_selection()
+            guards = {}
+            try:
+                for pid in sources:
+                    guards[pid] = _ProcessGuard(pid)
+                    if not guards[pid].alive():
+                        raise OSError('Selected source process exited')
+            except BaseException:
+                for guard in guards.values():
+                    guard.close()
+                self.sources, self._names = (), {}
+                raise
+            self.sources, self._names, self._guards = sources, names, guards
+
+    def enumerate_mic_outputs(self, outputs=None):
+        devices = self.enumerate_outputs() if outputs is None else outputs
+        return [dict(item, virtual=True) for item in devices
+                if isinstance(item, dict) and item.get('available') is True
+                and isinstance(item.get('id'), str) and item['id']
+                and is_virtual_mic_device(item.get('name', ''))]
+
+    def enumerate_mic_inputs(self):
+        self.enumerate_outputs()
+        with self._lock:
+            _, inputs = self._output_monitor.device_snapshot() if self._output_monitor else ([], [])
+            return inputs
+
+    def request_permission(self):
+        with self._lock:
+            self._consented = self._available() and self._selected_live()
+            return 'ready' if self._consented else 'unavailable'
+
+    def request_mic_permission(self):
+        with self._lock:
+            return 'ready' if (not self._closed and self._available()) else 'unavailable'
+
+    def snapshot(self):
+        with self._lock:
+            available = not self._closed and self._available()
+            outputs = self.enumerate_outputs() if available else []
+            mic_outputs = self.enumerate_mic_outputs(outputs) if available else []
+            try:
+                ready = available and self._consented and self._selected_live()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                ready = False
+            if not ready:
+                self._consented = False
+            return dict(capture_available=available, playback_available=available and bool(outputs),
+                        outputs=outputs, route=self.sources,
+                        default_output=default_endpoint(outputs, allowed=lambda row:
+                            not row.get('virtual') and not is_virtual_mic_device(row['name'])),
+                        permission='ready' if ready else 'not_determined' if available else 'unavailable',
+                        mic_capture_available=available,
+                        mic_playback_available=available and bool(mic_outputs),
+                        mic_permission='ready' if available else 'unavailable',
+                        mic_outputs=mic_outputs,
+                        mic_inputs=[row for row in self.enumerate_mic_inputs() if _physical_endpoint(row)] if available else [])
+
+    def snapshot_automatic(self, role):
+        with self._lock:
+            state = self.snapshot()
+            available = state['capture_available']
+            # A single native publication contains both sides of the current cable pair.
+            if available and self._output_monitor is not None:
+                state['outputs'], inputs = self._output_monitor.device_snapshot()
+                discovery_failed = self._output_monitor.failed
+            else:
+                inputs, discovery_failed = [], True
+        if role == 'controller':
+            state.update(default_output=default_endpoint(state['outputs'], allowed=_physical_endpoint),
+                         default_mic=default_endpoint(inputs, allowed=_physical_endpoint),
+                         mic_inputs=[row for row in inputs if _physical_endpoint(row)])
+            if discovery_failed:
+                state['automatic_blockers'] = dict.fromkeys(('receive', 'mic_send'), 'backend_unavailable')
+        else:
+            pair = _cable_pair(state['outputs'], inputs)
+            state.update(sound_capture_endpoint='wasapi-all-apps' if available else '',
+                         automatic_capture_available=available,
+                         automatic_permission='ready' if available else 'unavailable',
+                         mic_playback_available=bool(pair),
+                         virtual_mic_output=pair[0]['id'] if pair else '',
+                         virtual_mic_input=pair[1]['id'] if pair else '',
+                         virtual_mic_input_name=pair[1]['name'] if pair else '')
+            if discovery_failed:
+                state['automatic_blockers'] = {'mic_receive': 'backend_unavailable'}
+            if not available:
+                state.setdefault('automatic_blockers', {})['send'] = 'backend_unavailable'
+        return state
+
+    def capture_automatic(self, endpoint, *, mute_local_speaker=False):
+        with self._lock:
+            if self._closed or not self._available() or endpoint != 'wasapi-all-apps':
+                raise OSError('Windows All apps capture is unavailable')
+            mute_guard = self._local_mute_factory() if mute_local_speaker else None
+            if mute_guard is not None:
+                mute_guard.acquire()
+            try:
+                worker = WindowsCaptureWorker(self.helper, os.getpid(), exclude_tree=True,
+                                              on_close=mute_guard.restore if mute_guard else None)
+            except BaseException:
+                if mute_guard is not None:
+                    mute_guard.restore()
+                raise
+            self._automatic_workers.add(worker)
+            return worker
+
+    def control_speaker_mute(self):
+        return self._local_mute_factory()
+
+    def retry_automatic_discovery(self):
+        with self._lock:
+            self._monitor_retry_at = 0.
+
+    def capture_approved_app(self, pids, endpoint):
+        with self._lock:
+            if not self._available() or self._closed or endpoint != 'wasapi-all-apps':
+                raise OSError('Windows application audio capture is unavailable')
+            workers = []
+            try:
+                for pid in pids:
+                    worker = WindowsCaptureWorker(self.helper, pid)
+                    self._automatic_workers.add(worker)
+                    workers.append(worker)
+            except BaseException:
+                for worker in workers:
+                    worker.close()
+                raise
+            return workers[0] if len(workers) == 1 else _MixedCapture(workers)
+
+    def capture_automatic_mic(self, endpoint, *, selected=False):
+        return self._capture_mic(mic_endpoint=endpoint, selected=selected)
+
+    def capture(self, pids, *, mute_local_speaker=False):
+        with self._lock:
+            all_apps = isinstance(pids, (tuple, list)) and tuple(pids) == (ALL_APPS,)
+            if (not isinstance(pids, (tuple, list)) or (not all_apps and any(type(pid) is not int for pid in pids))
+                    or tuple(sorted(pids)) != self.sources or not self._consented or not self._available()
+                    or not self._selected_live()):
+                self._consented = False
+                raise PermissionError('Select and explicitly authorise these source processes first')
+            mute_guard = self._local_mute_factory() if mute_local_speaker else None
+            if mute_guard is not None:
+                mute_guard.acquire()
+            workers = []
+            try:
+                if all_apps:
+                    kwargs = dict(guard=self._guards[ALL_APPS], owns_guard=False, exclude_tree=True)
+                    if mute_guard is not None:
+                        kwargs['on_close'] = mute_guard.restore
+                    worker = WindowsCaptureWorker(self.helper, os.getpid(), **kwargs)
+                    self._workers.add(worker)
+                    return worker
+                if len(self.sources) == 1:
+                    kwargs = dict(guard=self._guards[self.sources[0]], owns_guard=False)
+                    if mute_guard is not None:
+                        kwargs['on_close'] = mute_guard.restore
+                    worker = WindowsCaptureWorker(self.helper, self.sources[0], **kwargs)
+                    self._workers.add(worker)
+                    return worker
+                for pid in self.sources:
+                    worker = WindowsCaptureWorker(self.helper, pid, guard=self._guards[pid], owns_guard=False)
+                    workers.append(worker)
+                    self._workers.add(worker)
+            except BaseException:
+                for worker in workers:
+                    worker.close()
+                if mute_guard is not None:
+                    mute_guard.restore()
+                raise
+            return (_MixedCapture(workers, on_close=mute_guard.restore)
+                    if mute_guard is not None else _MixedCapture(workers))
+
+    def capture_mic(self):
+        return self._capture_mic()
+
+    def _capture_mic(self, *, mic_endpoint=None, selected=False):
+        with self._lock:
+            if self._closed or not self._available():
+                raise OSError('Windows microphone capture is unavailable')
+            options = {} if mic_endpoint is None else {'mic_endpoint': mic_endpoint}
+            if selected:
+                options['mic_selected'] = True
+            worker = WindowsCaptureWorker(self.helper, os.getpid(), mic=True, **options)
+            self._mic_workers.add(worker)
+        if mic_endpoint is not None:
+            worker.wait_mic_ready()
+        return worker
+
+    def playback(self, output_id):
+        # The service calls this only after authenticated peer/source/output consent checks.
+        with self._lock:
+            if self._closed or not self._available():
+                raise OSError('Windows audio output is unavailable')
+            if (not isinstance(output_id, str) or not any(value['id'] == output_id
+                    and value['available'] is True for value in self.enumerate_outputs())):
+                raise ValueError('Selected output device is unavailable')
+            worker = WindowsPlaybackWorker(self.helper, output_id)
+            self._players.add(worker)
+            return worker
+
+    def playback_mic(self, output_id):
+        with self._lock:
+            if self._closed or not self._available():
+                raise OSError('Windows virtual microphone output is unavailable')
+            if (not isinstance(output_id, str) or not any(value['id'] == output_id
+                    and value['available'] is True for value in self.enumerate_outputs())):
+                raise ValueError('Selected virtual microphone device is unavailable')
+            worker = WindowsPlaybackWorker(self.helper, output_id)
+            self._mic_players.add(worker)
+            return worker
+
+    def playback_automatic_mic(self, output_id):
+        with self._lock:
+            state = self.snapshot_automatic('controlled')
+            if not output_id or state['virtual_mic_output'] != output_id:
+                raise ValueError('The paired Windows virtual microphone changed')
+            return self.playback_mic(output_id)
+
+    def close(self):
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                try:
+                    self._release_selection()
+                finally:
+                    for worker in list(self._automatic_workers) + list(self._mic_workers):
+                        worker.close()
+                    self._automatic_workers.clear()
+                    self._mic_workers.clear()
+                    for player in list(self._players) + list(self._mic_players):
+                        player.close()
+                    self._players.clear()
+                    self._mic_players.clear()
+                    if self._output_monitor is not None:
+                        self._output_monitor.close()

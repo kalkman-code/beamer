@@ -153,7 +153,7 @@ class InterpretTests(InstallerAdviceAssertions, unittest.TestCase):
         self.assertEqual(status.public_interfaces, ())
         advice = advise(status)
         self.assertEqual(advice.action, "check")
-        self.assertIn("lets your other machines reach Beamer", advice.sentence)
+        self.assertIn("lets your other computers reach Beamer", advice.sentence)
 
     def test_rule_scoped_to_a_profile_the_lan_is_not_on(self):
         # The installer's Private-only rule, but the LAN has been reclassified Public.
@@ -226,6 +226,31 @@ class InterpretTests(InstallerAdviceAssertions, unittest.TestCase):
         self.assertTrue(status.covered)
         self.assertEqual(advise(status).action, "check")
 
+    def test_hotspot_rules_never_count_as_covering_another_public_network(self):
+        # GitHub #73: the installer's Public rules only admit 192.168.137.0/24 to 192.168.137.1,
+        # so a cafe's Public Wi-Fi is still uncovered and the advice must still say so.
+        hotspot = [dict(item, display=name) for item, name in (
+            (rule(profile="Public"), "Beamer Receiver Hotspot (TCP-In)"),
+            (pairing_rule(profile="Public"), "Beamer Pairing Hotspot (UDP-In)"),
+            (pairing_tcp_rule(profile="Public"), "Beamer Pairing Hotspot (TCP-In)"),
+        )]
+        self.assertEqual({item["display"] for item in hotspot}, firewall_win.HOTSPOT_RULE_NAMES)
+        cafe = [network("Public", alias="Wi-Fi", index=7)]
+        alone = interpret(payload(hotspot, cafe), EXE, PORT)
+        self.assertFalse(alone.allowed)
+        self.assertFalse(alone.covered)
+        self.assertFalse(alone.pairing_allowed)
+        self.assertFalse(alone.pairing_tcp_allowed)
+        installed = interpret(payload([rule(), pairing_rule(), pairing_tcp_rule(), *hotspot], cafe), EXE, PORT)
+        self.assertTrue(installed.allowed)
+        self.assertFalse(installed.covered)
+        self.assertFalse(installed.pairing_covered)
+        self.assertEqual(installed.public_interfaces, ((7, "Wi-Fi"),))
+        self.assertIn("Windows Settings", advise(installed).sentence)
+        home = interpret(payload([rule(), pairing_rule(), pairing_tcp_rule(), *hotspot]), EXE, PORT)
+        self.assertTrue(home.covered and home.pairing_covered and home.pairing_tcp_covered)
+        self.assertIn("lets your other computers reach Beamer", advise(home).sentence)
+
     def test_domain_lan_missing_receiver_rules_requires_administrator(self):
         for rules in ([], [rule(), pairing_rule(), pairing_tcp_rule()]):
             with self.subTest(rules=rules):
@@ -264,8 +289,13 @@ class InterpretTests(InstallerAdviceAssertions, unittest.TestCase):
     def test_permission_refusal_does_not_claim_missing_rules(self):
         raw = json.dumps({"error": "permission-denied", "category": 18, "hresult": -2147024891})
         with mock.patch.object(firewall_win, "is_elevated", return_value=False), \
-                mock.patch.object(firewall_win, "_powershell", return_value=raw):
+                mock.patch.object(firewall_win, "_powershell", return_value=raw), \
+                self.assertLogs(firewall_win.LOGGER, level="WARNING") as logged:
             status = firewall_win.status(EXE, PORT)
+        self.assertEqual(
+            [(record.name, record.levelname, record.msg, record.args, record.exc_info)
+             for record in logged.records],
+            [("firewall_win", "WARNING", "Firewall status query failed: %s", json.loads(raw), None)])
         self.assertEqual(status.error, "permission-denied")
         self.assertFalse(status.elevated)
         self.assertFalse(status.allowed)
@@ -283,7 +313,11 @@ class InterpretTests(InstallerAdviceAssertions, unittest.TestCase):
             with self.subTest(failure=type(failure).__name__), \
                     mock.patch.object(firewall_win, "is_elevated", return_value=False), \
                     mock.patch.object(firewall_win, "_powershell", side_effect=failure):
-                status = firewall_win.status(EXE, PORT)
+                with self.assertLogs(firewall_win.LOGGER, level="ERROR") as logged:
+                    status = firewall_win.status(EXE, PORT)
+            self.assertEqual(len(logged.records), 1)
+            self.assertEqual(logged.records[0].getMessage(), "Firewall status failed")
+            self.assertIs(logged.records[0].exc_info[1], failure)
             self.assertEqual(status.error, "query-failed")
             self.assertFalse(firewall_win.missing_rule(status))
             self.assertNotIn(str(failure), advise(status).sentence)
@@ -297,14 +331,28 @@ class InterpretTests(InstallerAdviceAssertions, unittest.TestCase):
     def test_malformed_status_payload_does_not_claim_missing_rules(self):
         for raw in ('{"error":"unrecognised diagnostic"}', '{"rules":[],"networks":[]} trailing'):
             with self.subTest(raw=raw), mock.patch.object(firewall_win, "_powershell", return_value=raw):
-                status = firewall_win.status(EXE, PORT)
+                if " trailing" in raw:
+                    with self.assertLogs(firewall_win.LOGGER, level="ERROR") as logged:
+                        status = firewall_win.status(EXE, PORT)
+                    self.assertEqual(len(logged.records), 1)
+                    self.assertEqual(logged.records[0].getMessage(), "Firewall status failed")
+                    self.assertIs(logged.records[0].exc_info[0], json.JSONDecodeError)
+                    self.assertEqual(str(logged.records[0].exc_info[1]),
+                                     "Extra data: line 1 column 28 (char 27)")
+                else:
+                    status = firewall_win.status(EXE, PORT)
             self.assertEqual(status.error, "query-failed")
             self.assertFalse(firewall_win.missing_rule(status))
 
     def test_status_off_windows_reports_an_error_not_a_crash(self):
         if firewall_win._IS_WINDOWS:
             self.skipTest("the Windows path shells out")
-        status = firewall_win.status(EXE, PORT)
+        with self.assertLogs(firewall_win.LOGGER, level="ERROR") as logged:
+            status = firewall_win.status(EXE, PORT)
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(), "Firewall status failed")
+        self.assertIs(logged.records[0].exc_info[0], RuntimeError)
+        self.assertEqual(str(logged.records[0].exc_info[1]), "Windows Firewall is only available on Windows")
         self.assertTrue(status.error)
         self.assertFalse(status.allowed)
 
@@ -370,6 +418,21 @@ class RepairScriptTests(unittest.TestCase):
         self.assertIn(f"-DisplayName 'Beamer Pairing (TCP-In)' -Direction Inbound -Protocol TCP -LocalPort {firewall_win.PAIRING_PORT} ", rendered)
         self.assertEqual(rendered.count("-Profile Private "), 3)
 
+    def test_repair_writes_the_hotspot_rules_scoped_to_the_sharing_address(self):
+        # GitHub #73: repair's removal drops every rule for the program, so it writes the
+        # installer's hotspot rules again, each Public only for 192.168.137.1 from its /24.
+        rendered = firewall_win._HOTSPOT_SCRIPT.format(exe=firewall_win._quote(EXE), port=PORT,
+                                                      pairing_port=firewall_win.PAIRING_PORT)
+        lines = [line for line in rendered.splitlines() if line.startswith("New-NetFirewallRule")]
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            self.assertIn("-Profile Public -LocalAddress 192.168.137.1 -RemoteAddress 192.168.137.0/24 -Program $exe", line)
+        names = {line.split("-DisplayName '")[1].split("'")[0] for line in lines}
+        self.assertEqual(names, firewall_win.HOTSPOT_RULE_NAMES)
+
+    def test_status_payload_carries_the_display_name_the_hotspot_exclusion_reads(self):
+        self.assertIn("display = $rule.DisplayName", firewall_win._STATUS_SCRIPT)
+
     def test_the_removal_never_runs_bare(self):
         # A bare Remove-NetFirewallRule deletes every rule on the machine.
         rendered = firewall_win._REMOVE_SCRIPT.format(
@@ -389,9 +452,8 @@ NOT_FOUND = "Remove-NetFirewallRule : The requested object could not be found."
 
 
 class RepairToleratesAbsentRulesTests(unittest.TestCase):
-    """1.5.0-beta.2, fresh install on the rig (01-10-2026): a rule enumerated twice (once by its
-    program, once by its display name) is removed once and then "not found", which aborted repair
-    before any rule was written. A rule that is already gone is the state removal wants."""
+    """A rule enumerated twice, by program and by name, is removed on the first attempt. Treat
+    its absence on the second attempt as success so repair can write the replacement rules."""
 
     def run_repair(self, remove_error=None):
         calls = []
@@ -408,8 +470,11 @@ class RepairToleratesAbsentRulesTests(unittest.TestCase):
 
     def test_a_rule_already_gone_does_not_stop_the_new_rules_being_written(self):
         calls = self.run_repair(NOT_FOUND)
-        self.assertEqual(sum("New-NetFirewallRule" in call for call in calls), 1)
-        self.assertEqual(calls[-1].count("New-NetFirewallRule"), 3)
+        written = [call for call in calls if "New-NetFirewallRule" in call]
+        self.assertEqual(len(written), 2)
+        self.assertEqual(written[0].count("New-NetFirewallRule"), 3)
+        self.assertNotIn("Public", written[0])
+        self.assertEqual(written[1].count("New-NetFirewallRule"), 3)
 
     def test_any_other_removal_failure_still_fails_and_writes_nothing(self):
         calls = []
@@ -464,7 +529,7 @@ class PairingRuleTests(InstallerAdviceAssertions, unittest.TestCase):
         self.assertTrue(status.pairing_allowed)
         advice = advise(status)
         self.assertEqual(advice.action, "check")
-        self.assertIn("discover this PC", advice.sentence)
+        self.assertIn("discover this computer", advice.sentence)
 
     def test_a_disabled_pairing_rule_does_not_count(self):
         status = interpret(payload([rule(), pairing_rule(enabled="False")]), EXE, PORT)

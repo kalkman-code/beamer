@@ -159,6 +159,27 @@ class NameTests(unittest.TestCase):
         self.assertEqual(on_key.call_args_list[1].args[1:], (False, 0x41, None))
         self.assertEqual(hooks._text_keyups_swallowed, set())
 
+    def test_key_up_falls_back_to_held_key_with_same_scan_and_e0(self):
+        class HookData(ctypes.Structure):
+            _fields_ = [("vkCode", ctypes.c_ulong), ("scanCode", ctypes.c_ulong),
+                        ("flags", ctypes.c_ulong), ("time", ctypes.c_ulong),
+                        ("dwExtraInfo", ctypes.c_size_t)]
+
+        on_key = Mock(return_value=True)
+        hooks = capture_win.Hooks(on_key, Mock(), Mock())
+        data = HookData(0x51, 0x10, 0, 0, 0)
+        user32 = Mock()
+        with patch.object(capture_win, "KBDLLHOOKSTRUCT", HookData, create=True), \
+                patch.object(capture_win, "user32", user32), \
+                patch.object(capture_win, "key_name", return_value="q"):
+            hooks._keyboard_proc(capture_win.HC_ACTION, capture_win.WM_KEYDOWN, ctypes.byref(data))
+            data.vkCode = 0x41
+            key_up = hooks._keyboard_proc(capture_win.HC_ACTION, capture_win.WM_KEYUP, ctypes.byref(data))
+
+        self.assertEqual(key_up, 1)
+        self.assertEqual(on_key.call_args_list[-1].args[:2], ("q", False))
+        self.assertEqual(hooks._key_names, {})
+
     def test_stopping_hooks_clears_pending_text_key_releases(self):
         hooks = capture_win.Hooks(Mock(), Mock(), Mock())
         hooks._text_keyups_swallowed.add(0x41)

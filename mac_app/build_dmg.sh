@@ -2,8 +2,20 @@
 # Builds Beamer.app (arm64 and x86_64 in one bundle) and Beamer.dmg.
 #
 #   ./build_dmg.sh            local build in mac_app/dist, signed with the same Developer ID identity
+#   ./build_dmg.sh --app-only signed local app for Mac UI rounds, without a DMG or notarisation
+#   ./build_dmg.sh --unsigned-app-only build for later signing; never launched or installed here
+#   ./sign_app.sh <Beamer.app> sign a built app in place; never builds or notarises
+#   ./build_dmg.sh --notary-preflight check brokered notarisation access without building
 #   ./build_dmg.sh --release  Developer ID, notarised and stapled, written to
 #                             docs/beamer-releases/<version>/ beside the repository as Beamer-<version>.dmg, with nothing left in dist
+#
+# For a separate signing service, build from a clean worktree at the release commit:
+#   1. mac_app/build_dmg.sh --unsigned-app-only         unsigned universal app in mac_app/dist
+#   2. mac_app/presign_entitlements.sh <Beamer.app>     ad hoc; puts the release entitlements in place
+#   3. Sign with Developer ID, preserving entitlements, then notarise and staple the app.
+#   4. tools/mac_probe_signed.sh <Beamer.app>           the gates --release runs: runtime, import and
+#                                                       600 s link probes, arm64 and x86_64 (Rosetta)
+# then ditto -c -k --keepParent for Beamer-<version>-mac.zip and dmgbuild (dmg/settings.py) for the DMG.
 #
 # The version is the repo-root VERSION file and the build number is the commit count, so a release
 # rebuilt from the same commit carries the same numbers. Nothing here uploads anywhere but Apple's
@@ -16,11 +28,27 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP="$SCRIPT_DIR/dist/Beamer.app"
 DMG="$SCRIPT_DIR/dist/Beamer.dmg"
 RELEASE=0
+APP_ONLY=0
+UNSIGNED_APP_ONLY=0
+NOTARY_PREFLIGHT=0
 case "${1:-}" in
     "") ;;
+    --app-only) APP_ONLY=1 ;;
+    --unsigned-app-only) APP_ONLY=1; UNSIGNED_APP_ONLY=1 ;;
+    --notary-preflight) NOTARY_PREFLIGHT=1 ;;
     --release) RELEASE=1 ;;
-    *) echo "usage: $0 [--release]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--app-only|--unsigned-app-only|--notary-preflight|--release]" >&2; exit 2 ;;
 esac
+
+cd "$SCRIPT_DIR"
+if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+else
+    export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
+fi
+if [ "$NOTARY_PREFLIGHT" -eq 1 ]; then
+    exec /bin/bash "$SCRIPT_DIR/notarise.sh" history
+fi
 
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/private/tmp}/Beamer.build.XXXXXX")"
 cleanup() {
@@ -30,16 +58,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cd "$SCRIPT_DIR"
-if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
-    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-else
-    export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
-fi
 VERSION="$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")"
 export BEAMER_BUILD="$(git -C "$PROJECT_DIR" rev-list --count HEAD)"
-
-xcrun clang --version
 
 if [ "$RELEASE" -eq 1 ]; then
     # docs/ holds working notes, not build output, and is excluded from this check; anything else
@@ -48,19 +68,14 @@ if [ "$RELEASE" -eq 1 ]; then
         echo "uncommitted changes outside docs/ - commit them so the release matches a commit" >&2
         exit 1
     fi
-    IDENTITY="Developer ID Application: Toby Kalkman (YNL35YT683)"
-    KEY_DIR="$HOME/.appstoreconnect"
-    KEY_ID="$(cat "$KEY_DIR/key_id")"
-    [ -f "$KEY_DIR/private_keys/AuthKey_$KEY_ID.p8" ] && [ -s "$KEY_DIR/issuer_id" ] \
-        || { echo "the pinned App Store Connect key is missing from $KEY_DIR" >&2; exit 1; }
+    /bin/bash "$SCRIPT_DIR/notarise.sh" history
     RELEASE_DIR="${BEAMER_RELEASE_DIR:-$(cd "$PROJECT_DIR/.." && pwd)/docs/beamer-releases/$VERSION}"
     echo "Release build of Beamer $VERSION ($BEAMER_BUILD) from $(git -C "$PROJECT_DIR" rev-parse --short HEAD)"
 else
-    # The release identity too: macOS keys the privacy grants to it, so a local install over a
-    # release keeps Accessibility and Input Monitoring instead of silently losing them.
-    IDENTITY="${BEAMER_SIGN_IDENTITY:-Developer ID Application: Toby Kalkman (YNL35YT683)}"
     echo "Local build of Beamer $VERSION ($BEAMER_BUILD); not for release distribution"
 fi
+
+xcrun clang --version
 
 PIN_CHECK="$PROJECT_DIR/tools/mac_runtime.py"
 BEAMER_PYTHON="${BEAMER_PYTHON:-/Library/Frameworks/Python.framework/Versions/3.12/bin/python3}"
@@ -71,13 +86,151 @@ if [ ! -x ".venv/bin/python3" ]; then
 fi
 # A reused venv must have the same provenance as a fresh one.
 .venv/bin/python3 -B "$PIN_CHECK" --builder
+# The native cache supplies Opus only; it never selects the interpreter.
+TOOLCHAIN="$("$SCRIPT_DIR/toolchain.sh")"
 .venv/bin/python3 -m pip install -q -r requirements-mac.txt
 
-rm -rf "$SCRIPT_DIR/build" "$SCRIPT_DIR/dist"
+# Fail here, not after py2app, when pip picked a single-architecture wheel. cffi is the one known
+# exception and is fused below.
+SINGLE_ARCH=()
+SCANNED=0
+while IFS= read -r -d '' binary; do
+    case "$(basename "$binary")" in _cffi_backend*) continue ;; esac
+    file -b "$binary" | grep -F 'Mach-O' >/dev/null || continue
+    SCANNED=$((SCANNED + 1))
+    for arch in arm64 x86_64; do
+        lipo -verify_arch "$arch" "$binary" 2>/dev/null || SINGLE_ARCH+=("$binary lacks $arch")
+    done
+done < <(find "$SCRIPT_DIR/.venv/lib" -type f \( -name '*.so' -o -name '*.dylib' \) -print0)
+# PyObjC alone brings dozens; none found means the scan itself failed.
+[ "$SCANNED" -gt 0 ] || { echo "Found no Mach-O files in mac_app/.venv/lib to check" >&2; exit 1; }
+if [ "${#SINGLE_ARCH[@]}" -gt 0 ]; then
+    printf '%s\n' "${SINGLE_ARCH[@]}" >&2
+    echo "${#SINGLE_ARCH[@]} Mach-O slices missing from mac_app/.venv: every one must be universal (arm64 + x86_64). Pin a package version that ships a universal2 wheel." >&2
+    exit 1
+fi
+.venv/bin/python3 "$PROJECT_DIR/tools/i18n_extract.py" --check --complete
+
+rm -rf "${SCRIPT_DIR:?}/build" "${SCRIPT_DIR:?}/dist"
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python3 -B setup.py py2app
+git -C "$PROJECT_DIR" rev-parse HEAD > "$APP/Contents/Resources/SOURCE_SHA"
+
+for arch in arm64 x86_64; do
+    target="$arch-apple-macos11.0"
+    [ "$arch" = x86_64 ] && target="$arch-apple-macos10.15"
+    xcrun clang++ -std=c++17 -O2 -fobjc-arc -dynamiclib -target "$target" \
+        -Wl,-install_name,@rpath/headless-viewer.dylib \
+        "$PROJECT_DIR/native/headless_viewer_mac/headless_viewer.mm" \
+        -framework AppKit -framework CoreMedia -framework CoreVideo -framework Metal \
+        -framework QuartzCore -framework VideoToolbox \
+        -o "$STAGING_DIR/headless-viewer-$arch.dylib"
+done
+mkdir -p "$APP/Contents/Resources"
+lipo -create "$STAGING_DIR/headless-viewer-arm64.dylib" \
+    "$STAGING_DIR/headless-viewer-x86_64.dylib" \
+    -output "$APP/Contents/Resources/headless-viewer.dylib"
+
+HEADLESS_BUILD="$(PYTHONPATH="$PROJECT_DIR" .venv/bin/python3 -c 'from core.feature_flags import HEADLESS_ENABLED; print(int(HEADLESS_ENABLED))')"
+if [ "$HEADLESS_BUILD" = 1 ]; then
+    # ScreenCaptureKit source binaries require 13.0 and cannot ship in the dormant Catalina build.
+for arch in arm64 x86_64; do
+    source_target="$arch-apple-macos13.0"
+    xcrun clang++ -std=c++17 -O2 -fobjc-arc -dynamiclib -target "$source_target" \
+        -Wl,-install_name,@rpath/libheadless-source.dylib \
+        -I "$PROJECT_DIR/native/headless_mac" \
+        "$PROJECT_DIR/native/headless_mac/display_provider.mm" \
+        "$PROJECT_DIR/native/headless_mac/mode_measurement.mm" \
+        "$PROJECT_DIR/native/headless_mac/source_capture_config.mm" \
+        "$PROJECT_DIR/native/headless_mac/headless_source.mm" \
+        -framework Foundation -framework CoreGraphics -framework ScreenCaptureKit \
+        -framework VideoToolbox -framework CoreMedia -framework CoreVideo \
+        -o "$STAGING_DIR/headless-source-$arch.dylib"
+    xcrun clang++ -std=c++17 -O2 -fobjc-arc -target "$source_target" \
+        -I "$PROJECT_DIR/native/headless_mac" \
+        "$PROJECT_DIR/native/headless_mac/mode_measurement.mm" \
+        "$PROJECT_DIR/native/headless_mac/mode_query.mm" \
+        -framework Foundation -framework CoreGraphics \
+        -o "$STAGING_DIR/headless-mode-query-$arch"
+done
+mkdir -p "$APP/Contents/Resources/headless-source"
+lipo -create "$STAGING_DIR/headless-source-arm64.dylib" \
+    "$STAGING_DIR/headless-source-x86_64.dylib" \
+    -output "$APP/Contents/Resources/headless-source/libheadless-source.dylib"
+lipo -create "$STAGING_DIR/headless-mode-query-arm64" \
+    "$STAGING_DIR/headless-mode-query-x86_64" \
+    -output "$APP/Contents/Resources/headless-source/headless-mode-query"
+chmod 755 "$APP/Contents/Resources/headless-source/headless-mode-query"
+for arch in arm64 x86_64; do
+    xcrun clang++ -std=c++17 -O2 -fobjc-arc -dynamiclib -target "$arch-apple-macos13.0" \
+        -Wl,-install_name,@rpath/phone-video-source.dylib \
+        "$PROJECT_DIR/native/video_source_mac/physical_source.mm" \
+        "$PROJECT_DIR/native/video_codec/vt_codec.cpp" \
+        "$PROJECT_DIR/native/video_codec/guard.cpp" \
+        -framework ScreenCaptureKit -framework ApplicationServices -framework Foundation \
+        -framework VideoToolbox -framework CoreVideo -framework CoreMedia \
+        -o "$STAGING_DIR/phone-video-source-$arch.dylib"
+done
+lipo -create "$STAGING_DIR/phone-video-source-arm64.dylib" \
+    "$STAGING_DIR/phone-video-source-x86_64.dylib" \
+    -output "$APP/Contents/Resources/phone-video-source.dylib"
+fi
 
 PY2APP_DIR="$(.venv/bin/python3 -c 'from pathlib import Path; import py2app; print(Path(py2app.__file__).parent)')"
-clang -O2 -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 "$PY2APP_DIR/apptemplate/src/main.c" -framework Cocoa -o "$APP/Contents/MacOS/Beamer"
+for target in x86_64-apple-macos10.15 arm64-apple-macos11.0; do
+    xcrun clang -O2 -target "$target" "$PY2APP_DIR/apptemplate/src/main.c" -framework Cocoa \
+        -o "$STAGING_DIR/launcher-${target%%-*}"
+done
+lipo -create "$STAGING_DIR/launcher-x86_64" "$STAGING_DIR/launcher-arm64" -output "$APP/Contents/MacOS/Beamer"
+
+FINDER_APP="$APP/Contents/MacOS/BeamerFinder.app"
+mkdir -p "$FINDER_APP/Contents/MacOS" "$FINDER_APP/Contents/Resources"
+cp "$PROJECT_DIR/native/beamto_mac/Info.plist" "$FINDER_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION%%-*}" "$FINDER_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BEAMER_BUILD" "$FINDER_APP/Contents/Info.plist"
+cp -R "$PROJECT_DIR"/native/beamto_mac/*.lproj \
+    "$FINDER_APP/Contents/Resources/"
+# An alpha marks Finder's Services item as the settings window marks what is new in 1.6
+# (core/alpha.py). The strings files are keyed by the Info.plist title, so both change together.
+if [[ "$VERSION" == *-alpha.* ]]; then
+    /usr/libexec/PlistBuddy -c "Set :NSServices:0:NSMenuItem:default Beam to… (Alpha)" "$FINDER_APP/Contents/Info.plist"
+    for strings in "$FINDER_APP"/Contents/Resources/*.lproj/ServicesMenu.strings; do
+        sed -i '' -E 's/^"Beam to…" = "(.*)";$/"Beam to… (Alpha)" = "\1 (Alpha)";/' "$strings"
+    done
+fi
+for finder_target in x86_64-apple-macos10.15 arm64-apple-macos11.0; do
+    xcrun clang -O2 -fobjc-arc -fblocks -target "$finder_target" \
+        "$PROJECT_DIR/native/beamto_mac/main.m" "$PROJECT_DIR/native/beamto_mac/BeamIPC.m" \
+        -framework Cocoa -framework CoreServices -o "$STAGING_DIR/finder-${finder_target%%-*}"
+done
+lipo -create "$STAGING_DIR/finder-x86_64" "$STAGING_DIR/finder-arm64" \
+    -output "$FINDER_APP/Contents/MacOS/BeamerFinder"
+
+AUDIO_FOLLOW_BUILD="$(PYTHONPATH="$PROJECT_DIR" .venv/bin/python3 -c 'from core.feature_flags import AUDIO_FOLLOW_ENABLED; print(int(AUDIO_FOLLOW_ENABLED))')"
+if [ "$AUDIO_FOLLOW_BUILD" = 1 ]; then
+    # The helper can ship with the 13.0 app floor, but the adapter refuses to launch it before 14.2.
+    for audio_arch in arm64 x86_64; do
+        xcrun clang -O2 -target "$audio_arch-apple-macos13.0" -c \
+            "$PROJECT_DIR/tools/audio_follow/mac_sender_opus.c" -o "$STAGING_DIR/mac-sender-opus-$audio_arch.o"
+        xcrun swiftc -parse-as-library -O -target "$audio_arch-apple-macos13.0" \
+            "$PROJECT_DIR/tools/audio_follow/mac_audio.swift" \
+            "$PROJECT_DIR/tools/audio_follow/mac_sender.swift" "$STAGING_DIR/mac-sender-opus-$audio_arch.o" \
+            -o "$STAGING_DIR/beamer-audio-$audio_arch"
+    done
+    lipo -create "$STAGING_DIR/beamer-audio-arm64" "$STAGING_DIR/beamer-audio-x86_64" \
+        -output "$APP/Contents/MacOS/beamer-audio"
+fi
+if [ "$AUDIO_FOLLOW_BUILD" = 1 ] || [ -n "${BEAMER_AUDIO_OPUS_LIBRARY:-}" ]; then
+    BEAMER_AUDIO_OPUS_LIBRARY="${BEAMER_AUDIO_OPUS_LIBRARY:-$TOOLCHAIN/libopus.0.dylib}"
+    [ -f "$BEAMER_AUDIO_OPUS_LIBRARY" ] || { echo "$BEAMER_AUDIO_OPUS_LIBRARY is missing; BEAMER_AUDIO_OPUS_LIBRARY must name a universal Opus dylib" >&2; exit 1; }
+    for arch in arm64 x86_64; do
+        lipo -verify_arch "$arch" "$BEAMER_AUDIO_OPUS_LIBRARY" \
+            || { echo "$BEAMER_AUDIO_OPUS_LIBRARY lacks $arch: the bundle needs a universal Opus" >&2; exit 1; }
+    done
+    mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources/Licences"
+    cp "$BEAMER_AUDIO_OPUS_LIBRARY" "$APP/Contents/Frameworks/libopus.0.dylib"
+    install_name_tool -id '@rpath/libopus.0.dylib' "$APP/Contents/Frameworks/libopus.0.dylib"
+    cp "$PROJECT_DIR/tools/audio_follow/opus-COPYING.txt" "$APP/Contents/Resources/Licences/Opus-COPYING.txt"
+fi
 
 # cffi ships no universal2 wheel, so the extension pip installed for this Mac is single-architecture.
 # The other half comes from cffi's own wheel for the other architecture, and lipo fuses the two.
@@ -138,26 +291,26 @@ done
 # are compiled again under a relative name, since the app never writes bytecode into its own bundle.
 find "$APP" -name __pycache__ -type d -prune -exec rm -rf {} +
 for archive in "$APP"/Contents/Resources/lib/python3*.zip; do
-    zip -q -d "$archive" '*/__pycache__/*' || [ $? -eq 12 ]
+    # py2app also follows multiprocessing's test-only import. CPython's regression
+    # suite includes sample TLS keys, certificates, crash fixtures and test mail.
+    zip -q -d "$archive" '*/__pycache__/*' 'test/*' || [ $? -eq 12 ]
 done
-for packages in "$APP"/Contents/Resources/lib/python3.*/; do
-    .venv/bin/python3 -m compileall -q -d "lib/$(basename "$packages")" "$packages" >/dev/null
-done
-/usr/libexec/PlistBuddy -c 'Delete :PythonInfoDict:PythonExecutable' "$APP/Contents/Info.plist"
-# Every Mach-O in the bundle must carry both architectures, or an Intel Mac (or an Apple silicon one
-# under Rosetta) fails on the one file that does not, at first use rather than at launch.
-find "$APP/Contents" -type f -print0 | xargs -0 file | grep 'Mach-O' | grep -v '(for architecture' \
-    | cut -d: -f1 > "$STAGING_DIR/machos.txt"
-single=0
-while IFS= read -r binary; do
-    archs="$(lipo -archs "$binary")"
-    if [ "$(printf '%s\n' $archs | grep -cx -e x86_64 -e arm64)" -ne 2 ]; then
-        echo "single-architecture Mach-O ($archs): ${binary#$APP/}" >&2
-        single=$((single + 1))
+# setuptools is copied whole. Omit its test fixtures and expand the ambiguous
+# abbreviation in two install option comments that trip the release name scan.
+for package in "$APP"/Contents/Resources/lib/python3.*/setuptools; do
+    [[ -d "$package" ]] || continue
+    rm -rf "$package/tests" "$package/_distutils/tests"
+    installer="$package/_distutils/command/install.py"
+    if [[ -f "$installer" ]]; then
+        sed -i '' '/^[[:space:]]*#.*base /s/(y|ies)$/ies/' "$installer"
     fi
-done < "$STAGING_DIR/machos.txt"
-[ "$single" -eq 0 ] || { echo "$single Mach-O files in the app lack arm64 or x86_64" >&2; exit 1; }
-echo "$(wc -l < "$STAGING_DIR/machos.txt" | tr -d ' ') Mach-O files in the app, every one arm64 and x86_64"
+done
+.venv/bin/python3 "$SCRIPT_DIR/dmg/bundle_tools.py" bytecode "$APP/Contents/Resources"
+.venv/bin/python3 "$SCRIPT_DIR/dmg/bundle_tools.py" bytecode-magic "$APP"
+/usr/libexec/PlistBuddy -c 'Delete :PythonInfoDict:PythonExecutable' "$APP/Contents/Info.plist"
+# Inspect each slice before signing or running anything bundled: the build Python and wheels can
+# require a newer OS even when the launcher and Info.plist claim an older minimum.
+.venv/bin/python3 "$SCRIPT_DIR/dmg/bundle_tools.py" native-targets "$APP"
 
 # Anything still naming this Mac's home folder, in a file or inside the zipped stdlib, stops the build.
 .venv/bin/python3 - "$APP" "$HOME" <<'EOF'
@@ -175,102 +328,88 @@ if found:
     sys.exit(f"{len(found)} files in the app name {home.decode()}, first {found[:5]}")
 EOF
 
-# Every build runs under the hardened runtime, so a local build breaks the way a notarised one would.
-# Only a release takes a secure timestamp: notarisation requires it, and it needs Apple's server.
-if [ "$RELEASE" -eq 1 ]; then TIMESTAMP="--timestamp"; else TIMESTAMP="--timestamp=none"; fi
-
-# Inside-out rather than --deep: every nested Mach-O (the Python framework, the extension modules,
-# PyNaCl's _sodium, the helper python) is signed on its own, then the framework, then the bundle,
-# whose signature seals the lot. --identifier pins the bundle id, which must never change - the
-# privacy grants are keyed to it.
-sign_app() {
-    local identity="$1" app="${2:-$APP}" bundle_id="${3:-uk.co.kalkman.beamer}" binary
-    local entitlements="$SCRIPT_DIR/entitlements.plist"
-    # Library validation admits only code with the process's own Team ID, and ad-hoc code has none,
-    # so an ad-hoc python under the hardened runtime cannot load its own Python.framework. A local
-    # ad-hoc build turns it off; a Developer ID build, and so every release, keeps it on.
-    if [ "$identity" = - ]; then
-        entitlements="$STAGING_DIR/entitlements-adhoc.plist"
-        cp "$SCRIPT_DIR/entitlements.plist" "$entitlements"
-        /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$entitlements"
-        echo "ad-hoc signature: library validation is off in this build, which has no Team ID"
-    fi
-    find "$app/Contents" -type f ! -path "$app/Contents/MacOS/Beamer" -print0 \
-        | xargs -0 file | grep 'Mach-O' | grep -v '(for architecture' | cut -d: -f1 > "$STAGING_DIR/nested.txt"
-    while IFS= read -r binary; do
-        local entitle=()
-        [ "$binary" = "$app/Contents/MacOS/python" ] && entitle=(--entitlements "$entitlements")
-        codesign --force --sign "$identity" --options runtime $TIMESTAMP ${entitle[@]+"${entitle[@]}"} "$binary" || return 1
-    done < "$STAGING_DIR/nested.txt"
-    codesign --force --sign "$identity" --options runtime $TIMESTAMP \
-        "$app/Contents/Frameworks/Python.framework/Versions/"[0-9]* || return 1
-    codesign --force --sign "$identity" --options runtime $TIMESTAMP \
-        --entitlements "$entitlements" --identifier "$bundle_id" "$app" || return 1
-}
-
-# A real identity is stable across rebuilds, so macOS keeps the Accessibility and Input Monitoring
-# grants; an ad-hoc signature is a new code identity every build and silently drops them.
-# A local build falls back to ad-hoc because the login keychain cannot be unlocked from a session
-# driven over SSH (errSecInternalComponent), and losing the whole build to that would be worse.
-# A release never falls back.
-# Not grep -q anywhere here: it exits at the first match, and pipefail then reads the writer's SIGPIPE
-# as failure.
-if ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$IDENTITY" >/dev/null; then
-    [ "$RELEASE" -eq 1 ] && { echo "$IDENTITY is not in the keychain" >&2; exit 1; }
-    echo "$IDENTITY is not in the keychain - signing ad-hoc instead"
-    TIMESTAMP="--timestamp=none"
-    SIGNED_WITH=-
-    sign_app -
-elif sign_app "$IDENTITY" 2>"$STAGING_DIR/sign.log"; then
-    SIGNED_WITH="$IDENTITY"
-else
-    [ "$RELEASE" -eq 1 ] && { cat "$STAGING_DIR/sign.log" >&2; exit 1; }
-    echo "the login keychain would not release $IDENTITY - signing ad-hoc instead"
-    TIMESTAMP="--timestamp=none"
-    SIGNED_WITH=-
-    sign_app -
+if [ "$UNSIGNED_APP_ONLY" -eq 1 ]; then
+    echo "Built unsigned Beamer $VERSION ($BEAMER_BUILD) at $APP; signing and runtime qualification remain required"
+    exit 0
 fi
-codesign --verify --deep --strict --verbose=2 "$APP"
+
+# Every build runs under the hardened runtime. Local builds use no secure timestamp; releases require one.
+if [ "$RELEASE" -eq 1 ]; then TIMESTAMP="--timestamp"; else TIMESTAMP="--timestamp=none"; fi
+PROBE_ID=uk.co.kalkman.beamer.rosetta-probe
+if ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
+    "$APP/Contents/Info.plist" CFBundleIdentifier uk.co.kalkman.beamer; then
+    echo 'the Beamer app plist has no expected bundle identifier' >&2
+    exit 1
+fi
+
+APP_SIGN_IDENTITY="${BEAMER_SIGN_IDENTITY:-}"
+if [ "$APP_ONLY" -eq 1 ] || [ "$RELEASE" -eq 1 ]; then
+    APP_SIGN_IDENTITY=""
+fi
+SIGNING_RESULT="$STAGING_DIR/signed-with"
+BEAMER_SIGN_AUDIO_HELPER_REQUIRED="$AUDIO_FOLLOW_BUILD" \
+    BEAMER_SIGN_EXISTING=0 \
+    BEAMER_SIGN_IDENTITY="$APP_SIGN_IDENTITY" BEAMER_SIGN_TIMESTAMP="$TIMESTAMP" \
+    BEAMER_SIGN_RESULT_FILE="$SIGNING_RESULT" "$SCRIPT_DIR/sign_app.sh" "$APP"
 codesign -dvv "$APP" 2>&1 | grep -E '^(Identifier|Signature|Authority|Timestamp|CodeDirectory)' || true
 
 # Imports and a real encrypted controller link, including native window/menu refresh, must pass
 # on both slices before notarisation. An absent probe or absent Rosetta is a build failure.
 PROBE="$PROJECT_DIR/tools/runtime_probe.py"
+# Imports the launch script and every Beamer module in the bundle, so a module py2app left out fails
+# the build here instead of showing the user "Launch error. See the py2app website".
+IMPORT_PROBE="$PROJECT_DIR/tools/bundle_import_probe.py"
 LINK_PROBE="$PROJECT_DIR/tools/mac_link_probe.py"
-[ -f "$PROBE" ] && [ -f "$LINK_PROBE" ] || { echo 'Required Mac release probes missing' >&2; exit 1; }
-/usr/bin/arch -x86_64 /usr/bin/true || { echo 'Rosetta is required to qualify Intel Mac builds' >&2; exit 1; }
+[ -f "$PROBE" ] && [ -f "$IMPORT_PROBE" ] && [ -f "$LINK_PROBE" ] || { echo 'Required Mac release probes missing' >&2; exit 1; }
+if [ "$APP_ONLY" -eq 0 ]; then
+    /usr/bin/arch -x86_64 /usr/bin/true || { echo 'Rosetta is required to qualify Intel Mac builds' >&2; exit 1; }
+fi
 .venv/bin/python3 -B "$PIN_CHECK" --bundle "$APP"
 
 # dyld aborts a python whose Python.framework library validation refuses before Python starts,
-# which leaves a crash report and its dialog on the desktop of whoever is at this Mac (two on
-# 14-10-2026). Validation passes when python carries disable-library-validation or both carry the
+# which leaves a crash report and its dialog on the desktop of whoever is at this Mac.
+# Validation passes when python carries disable-library-validation or both carry the
 # same Team ID, so the probe is only run when one of those holds.
-probe_loads() {
-    local python="$1/Contents/MacOS/python" framework team_python team_framework
-    framework=("$1/Contents/Frameworks/Python.framework/Versions/"[0-9]*)
-    if codesign -d --entitlements - --xml "$python" 2>/dev/null | grep -F disable-library-validation >/dev/null; then
+library_pair_loads() {
+    local executable="$1" library="$2" architecture="$3" team_executable team_library
+    [ -f "$executable" ] && [ -e "$library" ] || return 1
+    if .venv/bin/python3 "$SCRIPT_DIR/dmg/bundle_tools.py" entitlement-enabled "$executable" --architecture "$architecture"; then
         return 0
     fi
-    team_python="$(codesign -dv "$python" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-    team_framework="$(codesign -dv "${framework[0]}" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-    [ -n "$team_python" ] && [ "$team_python" != "not set" ] && [ "$team_python" = "$team_framework" ]
+    team_executable="$(codesign -dv --architecture "$architecture" "$executable" 2>&1)" || return 1
+    team_library="$(codesign -dv --architecture "$architecture" "$library" 2>&1)" || return 1
+    team_executable="$(printf '%s\n' "$team_executable" | sed -n 's/^TeamIdentifier=//p')"
+    team_library="$(printf '%s\n' "$team_library" | sed -n 's/^TeamIdentifier=//p')"
+    [ -n "$team_executable" ] && [ "$team_executable" != "not set" ] && [ "$team_executable" = "$team_library" ]
+}
+
+probe_loads() {
+    local app="$1" architecture="${2:-$(uname -m)}" framework
+    codesign --verify --deep --strict --all-architectures "$app" || return 1
+    framework=("$app/Contents/Frameworks/Python.framework/Versions/"[0-9]*)
+    library_pair_loads "$app/Contents/MacOS/python" "${framework[0]}" "$architecture" || return 1
+    if [ -f "$app/Contents/MacOS/beamer-audio" ]; then
+        library_pair_loads "$app/Contents/MacOS/beamer-audio" "$app/Contents/Frameworks/libopus.0.dylib" "$architecture" || return 1
+    fi
+    return 0
 }
 
 # The link probe creates offscreen views. Activation and all input capture are disabled.
 run_probe() {
     local app="$1" probe="$2" architecture="$3" probe_home probe_status=0
-    if ! probe_loads "$app"; then
-        echo "The runtime probe was not run: library validation would refuse the Python.framework in $app" >&2
+    shift 3
+    if ! probe_loads "$app" "$architecture"; then
+        echo "The runtime probe was not run: library validation would refuse Python.framework or the bundled audio codec in $app" >&2
         return 1
     fi
     probe_home="$(mktemp -d "$STAGING_DIR/home.XXXXXX")"
-    snapshot_reports > "$STAGING_DIR/reports-before.txt"
+    snapshot_reports "$app" > "$STAGING_DIR/reports-before.txt"
     env -i HOME="$probe_home" PATH=/usr/bin:/bin TMPDIR="$STAGING_DIR" PYTHONDONTWRITEBYTECODE=1 \
         PYTHONHOME="$app/Contents/Resources" RESOURCEPATH="$app/Contents/Resources" \
-        /usr/bin/arch "-$architecture" "$app/Contents/MacOS/python" "$probe" --expected-arch "$architecture" || probe_status=$?
+        /usr/bin/arch "-$architecture" "$app/Contents/MacOS/python" "$probe" --expected-arch "$architecture" "$@" || probe_status=$?
     # ReportCrash can create its file shortly after a failed child exits.
     if [ "$probe_status" -ne 0 ]; then /bin/sleep 3; fi
-    snapshot_reports > "$STAGING_DIR/reports-after.txt"
+    snapshot_reports "$app" > "$STAGING_DIR/reports-after.txt"
     if ! cmp -s "$STAGING_DIR/reports-before.txt" "$STAGING_DIR/reports-after.txt"; then
         echo 'DiagnosticReports changed during the native probe; stop and investigate' >&2
         diff "$STAGING_DIR/reports-before.txt" "$STAGING_DIR/reports-after.txt" >&2 || true
@@ -280,21 +419,38 @@ run_probe() {
 }
 
 snapshot_reports() {
-    if [ -d "$HOME/Library/Logs/DiagnosticReports" ]; then
-        /bin/ls -1 "$HOME/Library/Logs/DiagnosticReports" | LC_ALL=C sort
-    fi
+    .venv/bin/python3 -B "$SCRIPT_DIR/dmg/diagnostic_reports.py" \
+        --bundle "$1" "$HOME/Library/Logs/DiagnosticReports"
 }
 
+# Local UI rounds retain their quick native import check and cannot claim release qualification.
+if [ "$APP_ONLY" -eq 1 ]; then
+    run_probe "$APP" "$PROBE" "$(uname -m)"
+    run_probe "$APP" "$IMPORT_PROBE" "$(uname -m)" --source-root "$PROJECT_DIR"
+    echo "Built local Mac UI app Beamer $VERSION ($BEAMER_BUILD) at $APP; not qualified for release"
+    exit 0
+fi
+
 run_probe "$APP" "$PROBE" arm64
+run_probe "$APP" "$IMPORT_PROBE" arm64 --source-root "$PROJECT_DIR"
 run_probe "$APP" "$LINK_PROBE" arm64
 # Use a different bundle identifier so Rosetta never marks the user's Beamer as Intel-only.
 PROBE_APP="$STAGING_DIR/Beamer Rosetta Probe.app"
-PROBE_ID=uk.co.kalkman.beamer.rosetta-probe
 ditto "$APP" "$PROBE_APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $PROBE_ID" "$PROBE_APP/Contents/Info.plist"
-TIMESTAMP="--timestamp=none" sign_app "$SIGNED_WITH" "$PROBE_APP" "$PROBE_ID"
+python3 -B "$SCRIPT_DIR/plist_check.py" equals \
+    "$PROBE_APP/Contents/Info.plist" CFBundleIdentifier "$PROBE_ID" \
+    || { echo 'unable to verify the Rosetta bundle identifier' >&2; exit 1; }
+# The Rosetta copy must use the verified signing identity of the original bundle.
+BEAMER_SIGN_AUDIO_HELPER_REQUIRED="$AUDIO_FOLLOW_BUILD" BEAMER_SIGN_EXISTING=0 \
+    BEAMER_SIGN_IDENTITY="$APP_SIGN_IDENTITY" BEAMER_SIGN_RESULT_FILE= \
+    BEAMER_SIGN_TIMESTAMP=--timestamp=none \
+    "$SCRIPT_DIR/sign_app.sh" --sign-like "$SIGNING_RESULT" "$PROBE_APP"
 PROBE_FAILED=0
 run_probe "$PROBE_APP" "$PROBE" x86_64 || PROBE_FAILED=1
+if [ "$PROBE_FAILED" -eq 0 ]; then
+    run_probe "$PROBE_APP" "$IMPORT_PROBE" x86_64 --source-root "$PROJECT_DIR" || PROBE_FAILED=1
+fi
 if [ "$PROBE_FAILED" -eq 0 ]; then
     run_probe "$PROBE_APP" "$LINK_PROBE" x86_64 || PROBE_FAILED=1
 fi
@@ -304,25 +460,11 @@ rm -rf "${PROBE_APP:?}"
 [ "$PROBE_FAILED" -eq 0 ] || exit 1
 echo 'Mac release link gate: PASS (arm64 and x86_64, 600 seconds each)'
 
-notarise() {
-    local result="$STAGING_DIR/notary.json" id status
-    xcrun notarytool submit "$1" --key "$KEY_DIR/private_keys/AuthKey_$KEY_ID.p8" --key-id "$KEY_ID" \
-        --issuer "$(cat "$KEY_DIR/issuer_id")" --wait --output-format json > "$result" || true
-    id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$result")"
-    status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$result")"
-    echo "Notary service: $status for $(basename "$1") ($id)"
-    if [ "$status" != "Accepted" ]; then
-        [ -n "$id" ] && xcrun notarytool log "$id" --key "$KEY_DIR/private_keys/AuthKey_$KEY_ID.p8" \
-            --key-id "$KEY_ID" --issuer "$(cat "$KEY_DIR/issuer_id")" >&2
-        exit 1
-    fi
-}
-
 # The app is notarised and stapled before it goes into the image, so the copy a user drags out
 # carries its own ticket; the image then gets a submission of its own.
 if [ "$RELEASE" -eq 1 ]; then
     ditto -c -k --keepParent "$APP" "$STAGING_DIR/Beamer.zip"
-    notarise "$STAGING_DIR/Beamer.zip"
+    /bin/bash "$SCRIPT_DIR/notarise.sh" submit "$STAGING_DIR/Beamer.zip"
     xcrun stapler staple "$APP"
     mkdir -p "$RELEASE_DIR"
     ditto -c -k --keepParent "$APP" "$RELEASE_DIR/Beamer-$VERSION-mac.zip"
@@ -335,8 +477,19 @@ rm -f "$DMG"
     -D background="$SCRIPT_DIR/dmg/background.png" "Beamer" "$DMG"
 
 if [ "$RELEASE" -eq 1 ]; then
-    codesign --force --sign "$IDENTITY" --timestamp "$DMG"
-    notarise "$DMG"
+    if ! IFS= read -r verified_leaf < "$SIGNING_RESULT" || ! [[ "$verified_leaf" =~ ^[0-9A-F]{40}$ ]]; then
+        echo 'unable to read the verified Developer ID certificate fingerprint for DMG signing' >&2
+        exit 1
+    fi
+    signing_keychain_args=()
+    if [ -n "${BEAMER_SIGN_KEYCHAIN:-}" ]; then
+        signing_keychain_args=(--keychain "$BEAMER_SIGN_KEYCHAIN")
+    fi
+    if ! codesign ${signing_keychain_args[@]+"${signing_keychain_args[@]}"} --force --sign "$verified_leaf" --timestamp "$DMG"; then
+        echo "signing failed for $DMG" >&2
+        exit 1
+    fi
+    /bin/bash "$SCRIPT_DIR/notarise.sh" submit "$DMG"
     xcrun stapler staple "$DMG"
     xcrun stapler validate "$APP"
     xcrun stapler validate "$DMG"

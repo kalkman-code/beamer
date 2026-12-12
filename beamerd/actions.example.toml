@@ -1,0 +1,7 @@
+[[action]]
+id = "fixture-status"
+label = "Check fixture"
+peers = ["REPLACE_WITH_PAIRING_KEY_ID"]
+argv = ["/usr/bin/true"]
+timeout = 5
+cooldown = 2

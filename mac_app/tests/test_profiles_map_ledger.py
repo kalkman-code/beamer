@@ -29,11 +29,19 @@ class ProfilesMap(unittest.TestCase):
                            "home", "other", **options)
         return canvas
 
-    def test_profile_word_is_secondary_status_and_preserves_crossing_outcome(self):
+    def test_profile_word_is_accessible_alongside_screen_number_and_crossing_outcome(self):
         canvas = self.canvas(tile_words={"home": "Desk", "other": "Own"}, machine_picker=True)
-        self.assertEqual(canvas.state_for_tile["other"].string(), "Own")
+        self.assertEqual(canvas.state_for_tile["other"].string(), "Screen 1")
+        other = next(child for child in canvas.accessibilityChildren()
+                     if child.kind == "tile" and child.key == "other")
+        self.assertEqual(other.accessibilityLabel(), "Other, Own")
         self.assertEqual(canvas.outcome_for_tile["other"].string(), "Crosses")
         self.assertIn("Own", canvas._description())
+
+    def test_thirds_grid_stays_inside_this_machine_instead_of_crossing_the_canvas(self):
+        canvas = self.canvas(machine_picker=True)
+        # Permanent interior 3x3 grid lines are removed in Easy mode; outer perimeter ticks appear on hover.
+        self.assertEqual(sum(not layer.isHidden() for layer in canvas.grid_layers), 0)
 
     def test_picker_draws_thirds_and_unlit_tracks_for_the_viewed_machine(self):
         canvas = self.canvas(machine_picker=True)
@@ -165,7 +173,9 @@ class ProfilesMap(unittest.TestCase):
                 mock.patch.object(canvas, "_third_hit", return_value=("other", "start")), \
                 mock.patch.object(diagram.AppKit, "NSCursor"):
             canvas.mouseDown_(event)
-        self.assertIsNone(canvas.third_pressed)
+            self.assertIsNone(canvas.third_pressed)
+            self.assertEqual(selected, [])
+            canvas.mouseUp_(event)
         self.assertEqual(selected, ["other"])
 
 
@@ -177,16 +187,20 @@ class ProfilesLedger(Page):
             with self.subTest(kind=kind):
                 chip.apply(kind, "Right", ["middle"], False)
                 with mock.patch.object(ledger.AppKit, "NSGraphicsContext"), \
-                        mock.patch.object(chip, "paint_box") as paint, \
+                        mock.patch.object(ledger.highlight_style, "paint_box") as paint, \
                         mock.patch.object(ledger, "_icon") as icon, \
                         mock.patch.object(ledger, "_stroke") as stroke, \
                         mock.patch.object(ledger.widgets, "attributed") as attributed:
                     attributed.return_value.size.return_value.height = 12
                     chip.drawRect_(chip.bounds())
-                self.assertEqual(paint.call_args.args[:4], (None, "rule", 1.0, False))
+                kw = paint.call_args.kwargs
+                self.assertEqual((kw["fills"], kw["border"], kw["border_alpha"], kw["dashed"]), ((), "rule", 1.0, False))
                 self.assertEqual(attributed.call_args.kwargs["ink"], "ink_3")
-                self.assertEqual(icon.call_args.args[1], "ink_3")
+                icon.assert_not_called()
+                self.assertEqual(len(stroke.call_args_list), 3)
                 self.assertTrue(all(call.args[1] == "ink_3" for call in stroke.call_args_list))
+                self.assertTrue(all(call.args[2] == 1 for call in stroke.call_args_list))
+                self.assertEqual([call.args[3] for call in stroke.call_args_list], [1.5, 3, 1.5])
 
     def test_disabled_corner_chips_draw_solid_neutral_borders(self):
         button = ledger.widgets.box(None, None, 5, cls=ledger.CornerButton).setup("top_left", lambda: None)
@@ -195,10 +209,11 @@ class ProfilesLedger(Page):
             with self.subTest(kind=kind):
                 button.apply(kind, False)
                 with mock.patch.object(ledger.AppKit, "NSGraphicsContext"), \
-                        mock.patch.object(button, "paint_box") as paint, \
+                        mock.patch.object(ledger.highlight_style, "paint_box") as paint, \
                         mock.patch.object(ledger, "_stroke") as stroke:
                     button.drawRect_(button.bounds())
-                self.assertEqual(paint.call_args.args[:4], (None, "rule", 1.0, False))
+                kw = paint.call_args.kwargs
+                self.assertEqual((kw["fills"], kw["border"], kw["border_alpha"], kw["dashed"]), ((), "rule", 1.0, False))
                 self.assertEqual(stroke.call_args.args[1], "ink_3")
 
     def test_remote_row_click_selects_destination_without_switching_viewed_machine(self):
@@ -233,7 +248,8 @@ class ProfilesLedger(Page):
         self.assertEqual(row.cells["notch"].frame().size.height, 0)
         table.refresh(self.store.current(), BEE)
         self.assertFalse(row.cells["notch"].isHidden())
-        self.assertEqual(len(table.accessibilityColumns()), 5)
+        self.assertEqual(table.accessibilityColumns(), [table.headers[index].view for index in (0, 1, 2, 4)])
+        self.assertTrue(table.headers[3].view.isHidden())
 
     def test_read_only_disables_edges_corners_and_notch_then_local_restores_controls(self):
         window = self.two()

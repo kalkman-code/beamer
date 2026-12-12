@@ -28,7 +28,8 @@ class Keymap:
 
 
 def shell(rig, capture):
-    return SimpleNamespace(sender=rig.sender, _trigger=capture.Trigger())
+    return SimpleNamespace(sender=rig.sender, _trigger=capture.Trigger(), _beam_capture=None,
+                           _beam_physical=lambda *_: None, _beam_input_fenced=lambda: False)
 
 
 def check_linux_key(capture, session, code, name, us):
@@ -62,9 +63,17 @@ def check_linux_key(capture, session, code, name, us):
 
 
 class CaptureSenderTests(unittest.TestCase):
+    def test_local_pointer_activity_keeps_reference_screen_lease_eligible(self):
+        runtime = mock.Mock()
+        local = SimpleNamespace(research=runtime, _headless_runtime=None, pointer_redirecting=False)
+        self.assertFalse(sender.LinkSender.on_pointer_move(local))
+        runtime.activity.assert_called_once_with()
+
     def check_backend(self, session):
         capture = platform_parts.load("linux", {"XDG_SESSION_TYPE": session}).capture
-        with mock.patch.object(kvm_bridge_win, "capture_win", capture), mock.patch.object(sender, "OWN_PLATFORM", "linux"):
+        with (mock.patch.object(kvm_bridge_win, "capture_win", capture),
+              mock.patch.object(kvm_bridge_win, "OWN_PLATFORM", "linux"),
+              mock.patch.object(sender, "OWN_PLATFORM", "linux")):
             for code, name, us in ((30, "a", "a"), (28, "enter", None), (42, "shift", None)):
                 with self.subTest(key=name):
                     check_linux_key(capture, session, code, name, us)

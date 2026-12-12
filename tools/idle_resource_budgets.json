@@ -1,0 +1,26 @@
+{
+  "darwin/mac": {
+    "min_seconds": 599,
+    "cpu_one_core_percent": 0.5,
+    "rss_max_bytes": 536870912,
+    "rss_growth_bytes": 8388608,
+    "window_refreshes": 0,
+    "status_timer_fires": 0
+  },
+  "linux/qt": {
+    "min_seconds": 599,
+    "cpu_one_core_percent": 0.5,
+    "rss_max_bytes": 268435456,
+    "rss_growth_bytes": 8388608,
+    "window_refreshes": 0,
+    "ui_timer_fires": 0
+  },
+  "win32/qt": {
+    "min_seconds": 599,
+    "cpu_one_core_percent": 0.5,
+    "rss_max_bytes": 268435456,
+    "rss_growth_bytes": 8388608,
+    "window_refreshes": 0,
+    "ui_timer_fires": 0
+  }
+}

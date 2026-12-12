@@ -43,7 +43,7 @@ pairing.machine_name = lambda: "Studio Mac"
 
 path = Path(tempfile.mkdtemp()) / "config.json"
 raw = settings_store.config_to_raw(settings_store.editable_default_config())
-raw.update(host="" if four else "192.168.1.20", auth_token="" if four else "synthetic", pc_name="" if four else "Desktop PC",
+raw.update(host="" if four else "192.0.2.20", auth_token="" if four else "synthetic", pc_name="" if four else "Desktop PC",
            ignored_inputs=["button:back", "button:forward", "media:volume_up", "key:105"],
            appearance=os.environ.get("APPEARANCE", "dark"))
 path.write_text(json.dumps(raw))
@@ -181,9 +181,12 @@ for key in PAGES:
         rendered_texts.extend(visible_window_texts())
 
 if four:
+    private_markers = os.environ.get("BEAMER_PRIVATE_SCREENSHOT_MARKERS", "")
+    if not private_markers.strip():
+        raise SystemExit("Set BEAMER_PRIVATE_SCREENSHOT_MARKERS to the private text markers for this run")
+    # Remote peer names stay injected at runtime so machine-specific text is not in the source export.
     banned = [real_hostname, real_hostname.split(".", 1)[0], real_username,
-              "10.0.0.", "fedora",
-              *filter(None, os.environ.get("BEAMER_SHOT_DENY", "").split(","))]
+              *filter(None, private_markers.split(os.pathsep))]
     rendered_texts.extend(("Desk PC", "Studio Mac", "Laptop", "Linux box"))
     matches = [text for text in rendered_texts
                if any(term and term.casefold() in str(text).casefold() for term in banned)]

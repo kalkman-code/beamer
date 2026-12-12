@@ -85,11 +85,13 @@ class FakeDisplay:
         self.flushes = 0
         self.closed = False
         self.dead = False
+        self.version_queries = 0
 
     def has_extension(self, name):
         return name == "RANDR" and self.randr is not None
 
     def xrandr_query_version(self):
+        self.version_queries += 1
         return SimpleNamespace(major_version=self.randr[0], minor_version=self.randr[1])
 
     def intern_atom(self, name):
@@ -131,6 +133,58 @@ class DesktopX11Test(unittest.TestCase):
         self.two_monitors()
         self.assertEqual(desktop_x11.monitors(), [Rect(-1280, 100, 1280, 1024), Rect(0, 0, 1920, 1080)])
         self.assertEqual(self.root.calls, [("xrandr_get_monitors", True)])
+
+    def test_monitors_reuses_geometry_for_one_second(self):
+        self.two_monitors()
+        with mock.patch.object(desktop_x11.time, "monotonic", return_value=10) as clock:
+            expected = desktop_x11.monitors()
+            self.root.monitor_list = []
+            clock.return_value = 10.999
+            self.assertEqual(desktop_x11.monitors(), expected)
+        self.assertEqual(self.root.calls, [("xrandr_get_monitors", True)])
+        self.assertEqual(self.display.version_queries, 1)
+
+    def test_monitors_refreshes_at_one_second_without_requerying_version(self):
+        self.two_monitors()
+        with mock.patch.object(desktop_x11.time, "monotonic", return_value=10) as clock:
+            desktop_x11.monitors()
+            self.root.monitor_list = self.root.monitor_list[:1]
+            clock.return_value = 11
+            self.assertEqual(desktop_x11.monitors(), [Rect(-1280, 100, 1280, 1024)])
+        self.assertEqual(len(self.root.calls), 2)
+        self.assertEqual(self.display.version_queries, 1)
+
+    def test_display_map_reuses_monitor_cache(self):
+        self.two_monitors()
+        with mock.patch.object(desktop_x11.time, "monotonic", return_value=10):
+            desktop_x11.monitors()
+            self.assertEqual(desktop_x11.display_map(), {
+                "0": Rect(-1280, 100, 1280, 1024), "1": Rect(0, 0, 1920, 1080),
+            })
+            desktop_x11.monitors()
+        self.assertEqual(len(self.root.calls), 1)
+
+    def test_reconnect_discards_geometry_and_randr_version(self):
+        for dropped in (False, True):
+            with self.subTest(dropped=dropped):
+                desktop_x11._reset()
+                self.display = FakeDisplay()
+                self.root = self.display.root
+                self.two_monitors()
+                with mock.patch.object(desktop_x11.time, "monotonic", return_value=10):
+                    desktop_x11.monitors()
+                    old = self.display
+                    if dropped:
+                        old.dead = True
+                        with self.assertRaises(FakeClosed):
+                            desktop_x11.cursor_position()
+                    else:
+                        desktop_x11._reset()
+                    self.display = FakeDisplay(randr=(1, 4))
+                    self.root = self.display.root
+                    self.assertEqual(desktop_x11.monitors(), [Rect(0, 0, 1600, 900)])
+                self.assertTrue(old.closed)
+                self.assertEqual(self.display.version_queries, 1)
 
     def test_monitors_falls_back_to_the_root_without_randr(self):
         self.display.randr = None

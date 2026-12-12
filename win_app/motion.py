@@ -4,9 +4,13 @@ while Windows' "Show animations in Windows" is off. Qt's own animations only, no
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QRect, QRectF, Qt, QVariantAnimation
+import time
+import weakref
+
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QRect, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel, QWidget
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel, QScrollArea, QWidget
+import theme
 
 DURATION = 200
 QWIDGETSIZE_MAX = 16777215
@@ -82,9 +86,30 @@ class _Fade(QGraphicsOpacityEffect):
     """Marks an opacity effect as motion's own, so it is never mistaken for a widget's dimming."""
 
 
+_BORROWED = "beamerMotionFade"
+
+
+def is_fade(effect) -> bool:
+    """True for motion's own fade: a _Fade, or a switched-off dim effect a fade has borrowed."""
+    return isinstance(effect, _Fade) or (isinstance(effect, QGraphicsOpacityEffect)
+                                         and bool(effect.property(_BORROWED)))
+
+
 def _fade_of(widget: QWidget):
+    import shiboken6
+    if not shiboken6.isValid(widget):
+        return None
     effect = widget.graphicsEffect()
-    if isinstance(effect, _Fade):
+    if is_fade(effect):
+        return effect
+    # A dim effect switched off (widgets.set_dimmed keeps it for the widget's life) paints nothing:
+    # the fade borrows it and hands it back switched off, rather than replacing it. Replacing it
+    # deleted the dim, so the next dim built a new QObject inside a slot, the construction that
+    # PySide 6.12's stale wrappers at recycled addresses can crash (08-12-2026).
+    if isinstance(effect, QGraphicsOpacityEffect) and not effect.isEnabled():
+        effect.setProperty(_BORROWED, True)
+        effect.setOpacity(1.0)
+        effect.setEnabled(True)
         return effect
     if effect is not None:
         return None
@@ -95,8 +120,17 @@ def _fade_of(widget: QWidget):
 
 
 def _drop_fade(widget: QWidget) -> None:
-    if isinstance(widget.graphicsEffect(), _Fade):
+    import shiboken6
+    if not shiboken6.isValid(widget):
+        return
+    effect = widget.graphicsEffect()
+    if isinstance(effect, _Fade):
         widget.setGraphicsEffect(None)
+    elif is_fade(effect):
+        from widgets import DIM_OPACITY  # widgets imports this module
+        effect.setEnabled(False)
+        effect.setOpacity(DIM_OPACITY)
+        effect.setProperty(_BORROWED, False)
 
 
 def _width_for(widget: QWidget) -> int:
@@ -111,6 +145,30 @@ def _width_for(widget: QWidget) -> int:
     return width
 
 
+def _pinned(owner: QWidget, height: int) -> None:
+    owner.setMinimumHeight(height)
+    # A minimum the page fit set is the fit's own while it still reads as applied; a pin that moved
+    # it would otherwise be taken for the widget's authored floor, and the fit would never lower it.
+    if "_column_fit_applied_height" in owner.__dict__:
+        owner._column_fit_applied_height = height
+
+
+def _lower_pin(slider: QWidget, owner: QWidget, amount: int) -> None:
+    _pinned(owner, owner.minimumHeight() - amount)
+    pins = slider.__dict__.setdefault("_motion_pins", {})
+    pins[owner] = pins.get(owner, 0) + amount
+
+
+def _return_pins(slider: QWidget) -> None:
+    """Gives back the minimum heights a slide lowered, for a slide cut short by the next one; the
+    page fit sets the minima that belong to the landed rows."""
+    for owner, amount in slider.__dict__.pop("_motion_pins", {}).items():
+        try:
+            _pinned(owner, owner.minimumHeight() + amount)
+        except RuntimeError:
+            pass
+
+
 def _natural_height(widget: QWidget) -> int:
     width = _width_for(widget)
     if widget.hasHeightForWidth() and width > 0:
@@ -120,30 +178,80 @@ def _natural_height(widget: QWidget) -> int:
     return widget.sizeHint().height()
 
 
+# Widgets whose height `set_shown` is sliding; each asks for layout again when it lands.
+_sliding = set()
+# Bound methods told (widget, animation) as a slide starts, held weakly.
+_slide_watchers = []
+
+
+def watch_slides(method) -> None:
+    """Calls the bound `method(widget, animation)` as each `set_shown` slide starts, before its
+    first frame, for as long as the method's object lives."""
+    _slide_watchers.append(weakref.WeakMethod(method))
+
+
+def _tell_watchers(widget: QWidget, animation) -> None:
+    import shiboken6
+    for ref in list(_slide_watchers):
+        method = ref()
+        if method is None or not shiboken6.isValid(method.__self__):
+            # Its object, or its Qt object, is gone.
+            _slide_watchers.remove(ref)
+            continue
+        try:
+            method(widget, animation)
+        except Exception:
+            # A watcher's fault must not stop the slide; it hears of the next one.
+            import logging
+            logging.getLogger(__name__).exception("slide watcher failed")
+
+
+def slides_within(root: QWidget) -> list:
+    """(widget, animation) for each `set_shown` slide running inside `root`, whose height a page
+    fit would measure while it is only passing through."""
+    found = []
+    for widget in list(_sliding):
+        try:
+            animation = getattr(widget, "_motion_runs", {}).get("shown")
+            if animation is None:
+                _sliding.discard(widget)
+            elif root.isAncestorOf(widget):
+                found.append((widget, animation))
+        except RuntimeError:
+            # Deleted mid-slide: its finish never ran.
+            _sliding.discard(widget)
+    return found
+
+
 def target_shown(widget: QWidget) -> bool:
     """Where `set_shown` is taking the widget, which may not be where it is yet."""
     target = getattr(widget, "_motion_shown", None)
     return (not widget.isHidden()) if target is None else target
 
 
-def set_shown(widget: QWidget, shown: bool, *, fade: bool = True) -> None:
+def set_shown(widget: QWidget, shown: bool, *, fade: bool = True, started_at=None) -> None:
     """Shows or hides a row or module by sliding its height open or shut and fading it; the cap on
     its height comes off at the end, so later layout is never held to the animated size."""
+    started_at = time.monotonic() if started_at is None else started_at
     shown = bool(shown)
     if target_shown(widget) == shown:
         return
+    _return_pins(widget)
     moving = running(widget, "shown")
     widget._motion_shown = shown
 
     layout = widget.layout()
 
     def finish():
+        _sliding.discard(widget)
+        _return_pins(widget)
         widget.setMaximumHeight(QWIDGETSIZE_MAX)
         _drop_fade(widget)
         if layout is not None and not layout.isEnabled():
             layout.setEnabled(True)
             layout.invalidate()
-        widget.setVisible(shown)
+        from widgets import set_visible  # widgets imports this module
+        set_visible(widget, shown)
         widget._motion_shown = None
 
     if not should_animate(widget):
@@ -164,12 +272,50 @@ def set_shown(widget: QWidget, shown: bool, *, fade: bool = True) -> None:
     widget.setMaximumHeight(start_height)
     widget.setVisible(True)
 
+    held = [start_height]
+
     def apply(t):
-        widget.setMaximumHeight(round(start_height + (end_height - start_height) * t))
+        cap = round(start_height + (end_height - start_height) * t)
+        widget.setMaximumHeight(cap)
+        if widget.minimumHeight() > cap:
+            # A height the page fit pinned for the open row would otherwise beat the cap, and the
+            # row would hold its full height all the way through a close.
+            _lower_pin(widget, widget, widget.minimumHeight() - cap)
+        taken = held[0] - cap
+        if not shown and taken > 0:
+            # The same pins on the rows and sections around it follow the slide down by what has
+            # slid away.
+            owner = widget.parentWidget()
+            while owner is not None and not isinstance(owner, QScrollArea):
+                if owner.minimumHeight() >= taken:
+                    _lower_pin(widget, owner, taken)
+                owner = owner.parentWidget()
+        held[0] = cap
         if fade is not None:
             fade.setOpacity(start_opacity + ((1.0 if shown else 0.0) - start_opacity) * t)
 
-    animate(widget, "shown", 0.0, 1.0, apply, finish)
+    animation = animate(widget, "shown", 0.0, 1.0, apply, finish)
+    if animation is not None:
+        # The animation runs 0 to 1, so a page fit that first sees it after a frame cannot read
+        # the height the slide started from.
+        animation.slide_from = start_height
+        _sliding.add(widget)
+        # Measurement, style changes and allocation happen inside the disclosure request.
+        # They consume its 200 ms response interval rather than precede another full interval.
+        elapsed = min(DURATION, max(0, round((time.monotonic() - started_at) * 1000)))
+        animation.setCurrentTime(elapsed)
+        if animation.state() != QAbstractAnimation.State.Running:
+            return
+        # Qt's animation clock ticks about every 16 ms, so the last frame lands up to a tick after
+        # the 200 ms, and the page fit waits on it (217 ms measured). The eased height is
+        # within a pixel of the end by then. A replaced slide takes this timer with it.
+        on_time = QTimer(animation)
+        on_time.setSingleShot(True)
+        on_time.setTimerType(Qt.TimerType.PreciseTimer)
+        on_time.timeout.connect(lambda: animation.setCurrentTime(animation.duration())
+                                if animation.state() == QAbstractAnimation.State.Running else None)
+        on_time.start(DURATION - elapsed)
+        _tell_watchers(widget, animation)
 
 
 def snapshot(widget: QWidget):
@@ -250,6 +396,7 @@ class Ring(QWidget):
         host.installEventFilter(self)
         self.show()
 
+    @theme.qt_override
     def eventFilter(self, watched, event) -> bool:
         # A ring being collected can still be asked, its host outliving it, with its fields gone.
         if watched is getattr(self, "_host", None) and event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
@@ -292,6 +439,7 @@ class Ring(QWidget):
 
         animate(self, "ring", 0.0, 1.0, apply)
 
+    @theme.qt_override
     def paintEvent(self, _event) -> None:
         rect = self.current()
         if rect is None:

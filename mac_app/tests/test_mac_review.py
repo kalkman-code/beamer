@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import bridge
-from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger
+from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger, stop_controller
 from core import protocol
 from fake_link import OTHER_ID, PEER_ID, FakeLink, bring_up
 from settings_store import SettingsStore
@@ -33,6 +33,7 @@ class Base(unittest.TestCase):
             make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=self.clock,
             clipboard=self.clipboard, link_factory=factory, desktop_bounds=lambda: (0, 0, 1920, 1080),
         )
+        self.addCleanup(stop_controller, self.controller)
         self.alerts = []
         self.controller.on_user_alert = lambda title, message: self.alerts.append(message)
         self.link = self.controller._primary_link
@@ -114,7 +115,8 @@ class LinkSetRaceTests(Base):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join()
+            thread.join(timeout=5.0)
+            self.assertFalse(thread.is_alive())
         self.assertEqual(len(self.made), 1)
         self.assertEqual(len(self.controller.links), 1)
 
@@ -169,13 +171,16 @@ class FailureTests(Base):
             raise RuntimeError("synthetic")
 
         self.controller._owner_tick = broken
+        # A pending owner deadline keeps the worker ticking every 50 ms; idle, it rests a second.
+        self.controller.owner.deadline = lambda: time.monotonic() + 60
         thread = threading.Thread(target=self.controller._outbound_worker, daemon=True)
         thread.start()
         time.sleep(0.3)
         self.assertTrue(thread.is_alive())
         self.assertGreater(len(calls), 1)
         self.controller.stop_event.set()
-        thread.join(2)
+        thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
 
 
 class CapabilityAndPairedTests(Base):
@@ -208,6 +213,9 @@ class CapabilityAndPairedTests(Base):
 
 class WrongLinkTests(Base):
     def test_a_failure_drops_the_link_input_was_on_not_the_first(self):
+        with self.controller.book.lock:
+            peers = self.controller.book.data["peers"]
+            peers.append({**peers[0], "id": protocol.id_text(OTHER_ID), "token": "second", "name": "Second"})
         second = FakeLink("second", self.controller.book, self.controller.identity)
         self.controller.links["second"] = second
         second.up(self.controller, ident=OTHER_ID, name="Second")

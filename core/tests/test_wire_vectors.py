@@ -9,8 +9,8 @@ through the frozen link and once through the raw primitives with no protocol.py 
 mistake in the copy and a mistake in the primitives cannot cancel out.
 
 Also here: the failures are refused the way callers expect (AuthenticationError, and the
-counter not spent), the pairing section's low-order shares are still refused, and no module of
-either app imports cryptography, whose macOS wheels no longer run on Intel Macs.
+counter not spent), the pairing section's low-order shares are still refused, and desktop imports
+do not load the server executor's optional cryptography dependency.
 """
 
 import ast
@@ -198,7 +198,7 @@ class PairingShareVectorTests(unittest.TestCase):
 
 
 class NoCryptographyTests(unittest.TestCase):
-    """cryptography 49 dropped x86_64 macOS wheels, so no module of either app may import it."""
+    """Desktop imports retain libsodium; only server-v4 execution needs ECDSA."""
 
     def test_no_module_imports_cryptography(self):
         offenders = []
@@ -209,11 +209,21 @@ class NoCryptographyTests(unittest.TestCase):
                     if not name.endswith(".py"):
                         continue
                     path = os.path.join(folder, name)
+                    relative = os.path.relpath(path, _REPO_ROOT).replace(os.sep, '/')
+                    if relative in {'core/tests/test_server_pairing.py', 'core/tests/test_server_actions.py',
+                                    'core/tests/test_server_runtime.py'}:
+                        continue
                     with open(path, encoding="utf-8") as handle:
                         tree = ast.parse(handle.read(), path)
                     for node in ast.walk(tree):
                         modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
                         if any(module == "cryptography" or module.startswith("cryptography.") for module in modules):
+                            allowed = {'core/pairing.py': '_server_key', 'core/server_actions.py': 'receive'}
+                            parent = next((item for item in ast.walk(tree)
+                                           if isinstance(item, ast.FunctionDef) and item.name == allowed.get(relative)
+                                           and node in ast.walk(item)), None)
+                            if parent is not None:
+                                continue
                             offenders.append(f"{os.path.relpath(path, _REPO_ROOT)}:{node.lineno}")
         self.assertEqual(offenders, [])
 

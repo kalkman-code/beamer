@@ -19,16 +19,20 @@ class PickerKeyboard(unittest.TestCase):
         tree = ast.parse(SOURCE)
         atlas = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AtlasCanvas")
         methods = [node for node in atlas.body if isinstance(node, ast.FunctionDef)
-                   and node.name in ("keyDown_", "select_tile", "reading_order")]
+                   and node.name in ("keyDown_", "select_tile", "reading_order", "_focus_tile")]
         for node in methods:
             node.decorator_list = []
         atlas.bases, atlas.decorator_list, atlas.body = [], [], methods
-        namespace = {"AppKit": SimpleNamespace(NSEventModifierFlagShift=1),
+        namespace = {"AppKit": SimpleNamespace(NSEventModifierFlagShift=1), "tr": lambda s: s,
                      "objc": SimpleNamespace(super=lambda *_: SimpleNamespace(keyDown_=mock.Mock()))}
         exec(compile(ast.Module(body=[atlas], type_ignores=[]), "diagram.py", "exec"), namespace)
         canvas = namespace["AtlasCanvas"]()
         canvas.machine_picker, canvas.read_only, canvas.cycle_enabled = picker, False, False
+        # The constructor starts the canvas outside the drawing-clear tool.
+        canvas.clear_mode = False
         canvas.selected = canvas.own_id = canvas.fixed_machine_id = "home"
+        canvas.labels = {"home": "This Mac", "other": "Studio PC"}
+        canvas.setAccessibilityLabel_ = mock.Mock()
         canvas.tiles = {"home": dict(x=0, y=0, w=160, h=90),
                         "other": dict(x=160, y=0, w=160, h=90)}
         canvas.on_select = mock.Mock()
@@ -44,10 +48,12 @@ class PickerKeyboard(unittest.TestCase):
         canvas = self.canvas()
         canvas.keyDown_(self.event(48))
         self.assertEqual(canvas.selected, "other")
+        canvas.setAccessibilityLabel_.assert_called_with("Selected computer: Studio PC")
         self.assertTrue(canvas.keyboard_focus)
         canvas.on_select.assert_not_called()
         canvas.keyDown_(self.event(48, shift=True))
         self.assertEqual(canvas.selected, "home")
+        canvas.setAccessibilityLabel_.assert_called_with("Selected computer: This Mac")
         canvas.on_select.assert_not_called()
         canvas._draw.assert_called_with(False)
 

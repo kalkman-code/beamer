@@ -1,4 +1,4 @@
-"""The offscreen Crossing page: stable per-machine ledger rows and menu routing."""
+"""The offscreen Crossing page: stable per-machine ledger rows."""
 
 import base64
 import copy
@@ -13,15 +13,14 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import AppKit
-import rumps.rumps as rumps_module
 
 AppKit.NSApplication.sharedApplication()
 
 import bridge
 import kvm_bridge_app
 import settings_store
-from bridge_fakes import PAIRED_TOKEN
-from core import protocol, ways
+from bridge_fakes import FakeClipboard, FakeQuartz, PAIRED_TOKEN, stop_controller
+from core import protocol, settings_sync, ways
 from fake_link import FakeLink
 from wake import WakingController
 
@@ -46,7 +45,7 @@ def press(button):
 
 class Page(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1])
+        self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         path = Path(self.directory.name) / "config.json"
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
@@ -58,7 +57,7 @@ class Page(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def build(self, peers, zones=()):
+    def build(self, peers, zones=(), *, first_arrival=False):
         settings = copy.deepcopy(self.store.current())
         own = settings["machine_id"]
         settings["peers"] = [entry(*peer[:3], **{"own": own, **(peer[3] if len(peer) > 3 else {})}) for peer in peers]
@@ -67,22 +66,67 @@ class Page(unittest.TestCase):
         logger = logging.getLogger("test-crossing-page-machines")
         book, identity = bridge.links_from_store(self.store, "1.5.2")
         self.controller = WakingController(self.store.load(), logger=logger, book=book, identity=identity,
-                                           link_factory=FakeLink)
+                                           link_factory=FakeLink, quartz=FakeQuartz, clipboard=FakeClipboard(),
+                                           desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, self.controller)
         self.controller.start_input_capture = mock.Mock()
+        self.controller._set_cursor_follows_mouse = mock.Mock()
         with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
                 mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
             self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
                 self.controller, self.store, logger)
+            from test_window_geometry import preload_pages
+            preload_pages(self.window)
+        select_page = self.window._select_page
+        legacy_routes = {
+            "crossing": ("crossing", "crossing"),
+            "keyboard": ("features", "input-mode"),
+            "files": ("transfers", "receiving"),
+            "design": ("design", None),
+        }
+
+        class RoutePages(dict):
+            def __missing__(self, key):
+                route = legacy_routes.get(key)
+                if route is None:
+                    raise KeyError(key)
+                return self[route[0]]
+
+        def select_current_route(key):
+            page, capability = legacy_routes.get(key, (key, None))
+            result = select_page(page)
+            if capability is not None and page in self.window.capability_ledgers:
+                self.window.capability_ledgers[page].select(capability)
+            return result
+
+        self.window._select_page = select_current_route
+        self.window.pages = RoutePages(self.window.pages)
         self.addCleanup(self.window.appearance_watch.stop)
+        self.addCleanup(self.window.window.setContentView_, None)
+        self.addCleanup(self.window.window.close)
+        self.addCleanup(self.window.previews.stop)
         self.window.windows_input = mock.Mock()
         self.window.windows_input.send_arrangement.return_value = True
         self.window.windows_input.server.links.return_value = [protocol.read_id(peer[0]) for peer in peers]
         self.window.windows_input.server.caps_of.return_value = None
+        self.window.windows_input.server.reverse_offers.return_value = []  # no phone offers control
+        self.window.windows_input.server.response_time_ms.return_value = None
         self.window.windows_input.server.owner = None
         self.sent = []
         self.sent_by = []
         self.controller.send_arrangement = lambda peer, edge, set_at, by=None: (
             self.sent.append((peer, edge, set_at)) or self.sent_by.append(by) or True)
+        if first_arrival:
+            self.assertEqual(self.window.page, "overview")
+            self.assertTrue(self.window.pages["computers"].isHidden())
+            with mock.patch.object(self.window.panel, "_build_rows",
+                                   wraps=self.window.panel._build_rows) as rebuild:
+                self.assertTrue(self.window.sidebar.rows["crossing"][1].accessibilityPerformPress())
+                rebuild.assert_not_called()
+            self.assertEqual(self.window.page, "crossing")
+            self.assertTrue(self.window.pages["computers"].isHidden())
+        else:
+            select_current_route("crossing")
         self.window._show_arrangement()
         return self.window
 
@@ -117,7 +161,31 @@ class Page(unittest.TestCase):
 
 class Machines(Page):
     def test_no_paired_machine_has_no_ledger_rows(self):
-        self.assertEqual(self.build([]).crossing_ledger.rows, {})
+        window = self.build([])
+        self.assertEqual(window.crossing_ledger.rows, {})
+        self.assertIsNotNone(window.own_screens_module)
+        self.assertIn("pair", window.own_screens_note.text.lower())
+
+    def test_own_screen_controls_save_locally_without_a_peer(self):
+        window = self.build([])
+        window.own_screens_resistance_box.value = True
+        window._own_screens_resistance_changed(True)
+        window.resistance_ruler.value = 175
+        window._preview_resistance(175)
+        window.hold_box.value = True
+        window._hold_changed(True)
+        self.later[-1]()
+        crossing = self.store.load().crossing
+        self.assertTrue(crossing["own_screens_resistance"])
+        self.assertEqual(crossing["own_screens_resistance_px"], 175)
+        self.assertEqual(crossing["resistance_px"], 175)
+        self.assertTrue(crossing["hold_full_screen"])
+        self.assertTrue(crossing["own_screens_hold_full_screen"])
+        self.assertEqual(self.store.current()["peers"], [])
+        shared = settings_sync.mac_values(settings_store.config_to_raw(self.store.load()))
+        self.assertNotIn("own_screens_resistance", shared)
+        self.assertNotIn("own_screens_resistance_px", shared)
+        self.assertNotIn("own_screens_hold_full_screen", shared)
 
     def test_each_paired_desktop_has_a_named_row_and_phone_has_none(self):
         window = self.build([(BEE, token(100), "Bee", {"side": "right"}),
@@ -173,87 +241,8 @@ class Machines(Page):
 
     def test_same_on_both_offers_granular_groups(self):
         window = self.two()
-        self.assertEqual(set(window.same_checks), {"crossing", "design", "shortcut", "names", "everything"})
-
-
-class TheMenuBar(Page):
-    def tray(self):
-        tray = mock.Mock()
-        tray.controller = self.controller
-        tray.control_window = self.window
-        return tray
-
-    def menu_tray(self):
-        tray = self.tray()
-        tray.menu = rumps_module.Menu()
-        tray.toggle_item = kvm_bridge_app.rumps.MenuItem(kvm_bridge_app.TOGGLE_ITEM)
-        tray.menu.add(tray.toggle_item)
-        tray.menu.add(kvm_bridge_app.rumps.MenuItem("Pause crossing"))
-        tray._send_keys = []
-        return tray
-
-    def titles(self, tray):
-        return [item.title for item in tray.menu.values() if not item.hidden]
-
-    def test_a_machine_menu_item_routes_input_to_that_peer(self):
-        self.two()
-        self.controller.event_tap = object()
-        self.controller.input_error = None
-        with mock.patch.object(self.controller, "set_redirecting", return_value=True) as switch:
-            kvm_bridge_app.TrayApp._send_to(self.tray(), SEA)
-        switch.assert_called_once_with(True, peer=SEA, reason="menu")
-
-    def test_the_current_machine_menu_item_brings_input_back(self):
-        self.two()
-        self.controller.event_tap = object()
-        self.controller.input_error = None
-        self.controller.owner.on = SEA
-        self.controller.redirecting = True
-        with mock.patch.object(self.controller, "set_redirecting", return_value=True) as switch:
-            kvm_bridge_app.TrayApp._send_to(self.tray(), SEA)
-        switch.assert_called_once_with(False)
-
-    def test_another_machine_menu_item_moves_input_directly(self):
-        self.two()
-        self.controller.event_tap = object()
-        self.controller.input_error = None
-        self.controller.owner.on = BEE
-        self.controller.redirecting = True
-        with mock.patch.object(self.controller, "set_redirecting", return_value=True) as switch:
-            kvm_bridge_app.TrayApp._send_to(self.tray(), SEA)
-        switch.assert_called_once_with(True, peer=SEA, reason="menu")
-
-    def test_two_machines_have_two_menu_items_and_current_says_bring_back(self):
-        self.two()
-        tray = self.menu_tray()
-        kvm_bridge_app.TrayApp._machine_items(tray)
-        self.assertEqual(self.titles(tray), ["Send input to Bee", "Send input to Sea", "Pause crossing"])
-        self.controller.owner.on = SEA
-        self.controller.redirecting = True
-        kvm_bridge_app.TrayApp._machine_items(tray)
-        self.assertEqual(self.titles(tray), ["Send input to Bee", "Bring input back", "Pause crossing"])
-
-    def test_one_machine_keeps_the_single_menu_item(self):
-        self.build([(BEE, token(100), "Bee", {"side": "left"})])
-        tray = self.menu_tray()
-        kvm_bridge_app.TrayApp._machine_items(tray)
-        self.assertEqual(self.titles(tray), [kvm_bridge_app.TOGGLE_ITEM, "Pause crossing"])
-
-    def test_a_send_disabled_machine_leaves_the_menu(self):
-        self.two()
-        tray = self.menu_tray()
-        self.store.set_peer(token(150), send=False)
-        kvm_bridge_app.TrayApp._machine_items(tray)
-        self.assertEqual(self.titles(tray), [kvm_bridge_app.TOGGLE_ITEM, "Pause crossing"])
-
-    def test_permissions_missing_prevent_the_menu_sending_input(self):
-        self.two()
-        self.controller.event_tap = None
-        tray = self.tray()
-        with mock.patch.object(self.controller, "set_redirecting") as switch:
-            kvm_bridge_app.TrayApp._send_to(tray, SEA)
-        switch.assert_not_called()
-        tray.notify_user.assert_called_once()
+        self.assertEqual(set(window.same_checks), {"crossing", "design", "shortcut", "names", "ways", "everything"})
+        self.assertIs(window.same_checks["everything"], window.same_master_switch)
 
 
 if __name__ == "__main__":

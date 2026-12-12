@@ -38,10 +38,12 @@ SWIPE_TYPE, MAGNIFY_TYPE = 31, 30
 
 
 class _Mac:
-    def __init__(self, name, clock):
+    def __init__(self, name, clock, *, cleanup=None):
         self.name = name
         self.port = free_port()
         self.dir = tempfile.TemporaryDirectory()
+        if cleanup is not None:
+            cleanup(self.dir.cleanup)
         self.store = SettingsStore(Path(self.dir.name) / "settings.json")
         settings = copy.deepcopy(self.store.current())
         settings["port"] = self.port
@@ -50,7 +52,7 @@ class _Mac:
         self.text = protocol.id_text(self.id)
         self.clock = clock
 
-    def pair_with(self, other, side, key_map):
+    def pair_with(self, other, side, key_map, *, cleanup=None):
         settings = copy.deepcopy(self.store.current())
         settings["peers"] = [entry(other.id, other.name, platform="macos", token=PAIRED_TOKEN, host="127.0.0.1",
                                    port=other.port, side=side)]
@@ -71,6 +73,8 @@ class _Mac:
             cfg, logger=quiet_logger(), quartz=FakeQuartz, clock=self.clock, desktop_bounds=lambda: BOUNDS,
             book=book, identity=identity, clipboard=self.clipboard,
         )
+        if cleanup is not None:
+            cleanup(bridge_fakes.stop_controller, self.controller)
         self.controller.on_user_alert = lambda title, message: None
         self.injector = FakeInjector()
         left, top, right, bottom = BOUNDS
@@ -81,6 +85,8 @@ class _Mac:
         ):
             self.input = windows_input.WindowsInput(
                 self.controller, logger=quiet_logger(), arrangement_callback=lambda *a: None, arrival_callback=lambda *a: None)
+            if cleanup is not None:
+                cleanup(self.input.server.stop)
 
     def listen(self):
         self.input.sync(self.cfg)
@@ -102,12 +108,12 @@ class _Pair:
         FakeQuartz.reset_cursor_spies()
         clock = FakeClock()
         key_map = config.DEFAULT_KEY_MAP if self.style == "semantic" else config.LEGACY_POSITIONAL_KEY_MAP
-        self.near, self.far = _Mac("Near Mac", clock), _Mac("Far Mac", clock)
-        self.near.pair_with(self.far, "right", dict(key_map))
-        self.far.pair_with(self.near, "left", dict(key_map))
+        self.near = _Mac("Near Mac", clock, cleanup=self.addCleanup)
+        self.far = _Mac("Far Mac", clock, cleanup=self.addCleanup)
+        self.near.pair_with(self.far, "right", dict(key_map), cleanup=self.addCleanup)
+        self.far.pair_with(self.near, "left", dict(key_map), cleanup=self.addCleanup)
         for mac in (self.near, self.far):
             mac.listen()
-            self.addCleanup(mac.close)
 
     def drive(self, driver, driven):
         driver.controller.start()

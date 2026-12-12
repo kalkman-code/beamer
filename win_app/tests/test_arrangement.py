@@ -72,7 +72,7 @@ class ArrangementTests(Folder):
         self.assertTrue(changed)
         self.assertEqual(self.peer(BT)["side"], "top")
         zones = [zone for zone in self.saved()["zones"] if zone["peer"] == BT and zone["kind"] == "edge"]
-        self.assertEqual(zones, [{"peer": BT, "kind": "edge"}])
+        self.assertEqual(zones, [{"peer": BT, "kind": "edge", "side": "top"}])
         self.assertEqual(notices, [])
         self.assertFalse(any(zone["peer"] == CT for zone in self.saved()["zones"]))
         self.assertTrue(self.peer(CT)["ways"]["edge"])
@@ -81,11 +81,11 @@ class ArrangementTests(Folder):
 class LearnedTests(Folder):
     def test_what_the_links_write_comes_back_in_the_flat_names(self):
         settings = self.saved()
-        settings["peers"][0].update(host="192.168.77.9", hw="aa:bb:cc:dd:ee:ff", name="Studio")
+        settings["peers"][0].update(host="192.0.2.9", hw="00:00:5e:00:53:01", name="Studio")
         app_config.write_settings(self.path, settings)
         learned = app_config.learned_fields(self.path)
-        self.assertEqual(learned["mac_host"], "192.168.77.9")
-        self.assertEqual(learned["mac_hardware_address"], "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(learned["mac_host"], "192.0.2.9")
+        self.assertEqual(learned["mac_hardware_address"], "00:00:5e:00:53:01")
         self.assertEqual(learned["paired_with"], "Studio")
         # A side is no longer the flat view's: no save writes one back (set_ways and apply_arrangement do).
         self.assertNotIn("mac_return_edge", learned)

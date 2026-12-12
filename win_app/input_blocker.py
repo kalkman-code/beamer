@@ -81,17 +81,28 @@ class ForegroundBlocker:
     def key(self) -> tuple[int, int, str]:
         return self.pid, self.hwnd, self.window_class
 
+    def blocking(self, *, receiver_elevated: bool = False) -> str | None:
+        """"system" or "admin" only when the foreground's own token proves Windows keeps Beamer's
+        input out; GameInput keeps its recovery task, and an unreadable process stays unknown."""
+        if self.window_class == GAMEINPUT_WINDOW_CLASS or not self.hwnd:
+            return None
+        if self.integrity is not None and self.integrity >= SECURITY_MANDATORY_SYSTEM_RID:
+            return "system"
+        if self.elevated is True and not receiver_elevated:
+            return "admin"
+        return None
+
     def message(self, *, receiver_elevated: bool = False) -> str:
         app = self.process_name or self.window_class or tr("the foreground window")
         if self.window_class == GAMEINPUT_WINDOW_CLASS:
-            return tr("Windows blocked Beamer's input because {app} is GameInput's system window. Click a normal window on this PC to continue.").format(app=app)
+            return tr("Windows blocked Beamer's input because {app} is GameInput's system window. Click a normal window on this computer to continue.").format(app=app)
         if self.integrity is not None and self.integrity >= SECURITY_MANDATORY_SYSTEM_RID:
-            return tr("Windows blocked Beamer's input because {app} is a system-level window. Use it locally and click a normal window on this PC to continue.").format(app=app)
+            return tr("Windows blocked Beamer's input because {app} is a system-level window. Use it locally and click a normal window on this computer to continue.").format(app=app)
         if self.elevated is True and not receiver_elevated:
-            return tr("Windows blocked Beamer's input because {app} is running as administrator. Click a normal window on this PC to continue.").format(app=app)
+            return tr("Windows blocked Beamer's input because {app} is running as administrator. Click a normal window on this computer to continue.").format(app=app)
         if self.query_error is not None:
-            return tr("Windows blocked Beamer's input while {app} was in front. Windows did not allow Beamer to inspect this window's process. Click a normal window on this PC to continue.").format(app=app)
-        return tr("Windows blocked Beamer's input while {app} was in front. Click a normal window on this PC to continue.").format(app=app)
+            return tr("Windows blocked Beamer's input while {app} was in front. Windows did not allow Beamer to inspect this window's process. Click a normal window on this computer to continue.").format(app=app)
+        return tr("Windows blocked Beamer's input while {app} was in front. Click a normal window on this computer to continue.").format(app=app)
 
 
 def _last_error() -> int:

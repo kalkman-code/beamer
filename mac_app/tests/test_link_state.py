@@ -7,15 +7,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import link_state
 import widgets
-from bridge_fakes import PAIRED_TOKEN, FakeClock, FakeQuartz, make_config, quiet_logger
+from bridge_fakes import PAIRED_TOKEN, FakeClock, FakeQuartz, make_config, quiet_logger, stop_controller
 from fake_link import FakeLink, bring_up
 from core.link import connection_ended
 from wake import WakingController, not_woken_status
 
 
-def controller(status="Connected to 192.168.1.3:51820", connected=True, kind="connected", **overrides):
+def controller(status="Connected to 192.0.2.3:51820", connected=True, kind="connected", **overrides):
     values = dict(
-        cfg=SimpleNamespace(host="192.168.1.3", port=51820, auth_token="t", pc_name="STUDIO-PC"),
+        cfg=SimpleNamespace(host="192.0.2.3", port=51820, auth_token="t", pc_name="example-pc"),
         connection_status=status,
         status_kind=kind,
         via_tunnel=False,
@@ -60,7 +60,7 @@ class LinkStateTest(unittest.TestCase):
         self.assertIn("Desk (AAAA)", idle.detail)
 
     def test_with_no_label_the_saved_name_stands_in_and_nothing_says_windows(self):
-        cfg = SimpleNamespace(host="192.168.1.3", port=51820, auth_token="t", pc_name="")
+        cfg = SimpleNamespace(host="192.0.2.3", port=51820, auth_token="t", pc_name="")
         words = [link_state.describe(controller(cfg=cfg, **kwargs)) for kwargs in (
             dict(receiving=True), dict(redirecting=True), dict(waking=True, connected=False),
             dict(connected=False, kind="unreachable"), dict(connected=False, kind="refused"))]
@@ -68,7 +68,7 @@ class LinkStateTest(unittest.TestCase):
             self.assertNotIn("Windows", state.word + state.detail)
             self.assertNotIn("PC", state.word + state.detail)
         bare = SimpleNamespace(host="", port=51820, auth_token="t", pc_name="")
-        self.assertEqual(link_state.peer_name(bare), "the other machine")
+        self.assertEqual(link_state.peer_name(bare), "the other computer")
 
     def test_a_refused_token_says_remove_then_pair_again(self):
         state = link_state.describe(controller(kind="unauthenticated", connected=False))
@@ -77,8 +77,9 @@ class LinkStateTest(unittest.TestCase):
     def test_connected_states(self):
         self.assertState("mac", "ink")
         self.assertState("windows", "signal", redirecting=True)
-        self.assertState("unlocking", "amber", status="Unlocking STUDIO-PC…", windows_locked=True, redirecting=True)
+        self.assertState("unlocking", "amber", status="Unlocking example-pc…", windows_locked=True, redirecting=True)
         self.assertState("paused", "ink", crossing_paused=True)
+        self.assertEqual(link_state.describe(controller(crossing_paused=True)).led, "ink_3")
         state = link_state.describe(controller(full_screen_app="Final Cut Pro"))
         self.assertEqual((state.key, state.word, state.detail),
                          ("full_screen", "Held", "Held: an app is full screen."))
@@ -109,12 +110,12 @@ class LinkStateTest(unittest.TestCase):
             (ended(61).kind, ended(61).text, "not_listening"),
             ("stopped", "Windows stopped responding", "stopped"),
             ("closed", "Windows closed the connection", "stopped"),
-            ("failed", "Connecting to 192.168.1.3:51820", "waiting"),
+            ("failed", "Connecting to 192.0.2.3:51820", "waiting"),
             ("failed", "Waiting to connect", "waiting"),
             ("failed", "Settings saved; reconnecting", "waiting"),
             ("failed", "Connection failed: broken pipe", "dropped"),
             ("failed", "", "dropped"),
-            ("off", "This link was stopped", "dropped"),
+            ("off", "This link was stopped", "waiting"),
             ("none", "", "dropped"),
         ]
         for kind, status, key in cases:
@@ -134,7 +135,7 @@ class LinkStateTest(unittest.TestCase):
         self.assertState("mac", "ink", kind="refused")
 
     def test_unpaired(self):
-        cfg = SimpleNamespace(host="192.168.1.3", port=51820, auth_token="", pc_name="")
+        cfg = SimpleNamespace(host="192.0.2.3", port=51820, auth_token="", pc_name="")
         self.assertEqual(link_state.describe(controller(connected=False, kind="refused", cfg=cfg)).key, "unpaired")
 
 
@@ -142,6 +143,7 @@ class ARealControllerTest(unittest.TestCase):
     def test_the_primary_links_kind_reaches_the_word(self):
         real = WakingController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
                              link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, real)
         self.assertEqual(link_state.describe(real).key, "waiting")
         link = bring_up(real)
         self.assertEqual(link_state.describe(real).key, "mac")
@@ -150,6 +152,67 @@ class ARealControllerTest(unittest.TestCase):
         self.assertEqual(link_state.describe(real).key, "not_listening")
         link.down(real, "Update Beamer on Office PC: it is older than this one", "older")
         self.assertEqual(link_state.describe(real).key, "version")
+
+    def test_cancellation_off_is_waiting_never_error_or_offline(self):
+        real = WakingController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
+                             link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, real)
+        link = bring_up(real)
+        link.down(real, "This link was stopped", "off")
+        state = link_state.describe(real)
+        self.assertEqual((state.key, state.tone, state.word), ("waiting", "amber", "Waiting"))
+
+    def test_live_inbound_link_shows_connected_when_outbound_is_stopped(self):
+        from core import protocol
+        from fake_link import PEER_ID
+        real = WakingController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
+                             link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, real)
+        link = bring_up(real, ident=PEER_ID, name="STUDIO-PC")
+        real.responder = SimpleNamespace(links=lambda: {PEER_ID}, caps_of=lambda _peer: frozenset())
+        link.stop()
+        link.down(real, "This link was stopped", "off")
+        self.assertTrue(real.connected)
+        self.assertTrue(real.peer_connected(protocol.id_text(PEER_ID)))
+        state = link_state.describe(real)
+        self.assertEqual((state.key, state.tone, state.word, state.tag), ("mac", "ink", "On Mac", "Linked"))
+
+    def test_inbound_link_from_another_peer_does_not_mark_target_peer_connected(self):
+        from core import protocol
+        from fake_link import OTHER_ID, PEER_ID
+        real = WakingController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
+                             link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, real)
+        link = bring_up(real, ident=PEER_ID, name="Primary PC")
+        other_text = protocol.id_text(OTHER_ID)
+        with real.book.lock:
+            real.book.data["peers"].append({
+                **real.book.data["peers"][0],
+                "id": other_text, "name": "Other PC", "token": "second-token", "send": True,
+            })
+        real.responder = SimpleNamespace(links=lambda: {OTHER_ID}, caps_of=lambda _peer: frozenset())
+        link.down(real, "Primary PC stopped responding", "stopped")
+        self.assertFalse(real.connected)
+        self.assertEqual(link_state.describe(real).key, "stopped")
+        self.assertTrue(real.peer_connected(other_text))
+        other_state = link_state.describe(real, peer=other_text)
+        self.assertEqual((other_state.key, other_state.tone), ("mac", "ink"))
+        self.assertIn("Other PC", other_state.detail)
+
+    def test_receive_only_peer_with_live_inbound_link_is_connected(self):
+        from core import protocol
+        from fake_link import PEER_ID
+        real = WakingController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
+                             link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, real)
+        with real.book.lock:
+            real.book.data["peers"][0].update(id=protocol.id_text(PEER_ID), name="Inbound PC", send=False)
+        real._sync_links()
+        self.assertIsNone(real._primary_link)
+        real.responder = SimpleNamespace(links=lambda: {PEER_ID}, caps_of=lambda _peer: frozenset())
+        self.assertTrue(real.connected)
+        self.assertEqual(real.peer_label, "Inbound PC")
+        self.assertEqual(link_state.describe(real).key, "mac")
 
 
 class RulerScaleTest(unittest.TestCase):

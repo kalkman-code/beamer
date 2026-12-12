@@ -49,6 +49,7 @@ import sys
 import threading
 from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
+from core import receiver
 from core.capture_types import DeadKey, TextInput, compose_dead_key as _compose_dead_key
 from input_injector import INJECTED_MARK, SCAN_TO_US
 
@@ -60,6 +61,10 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if _IS_WINDOWS else No
 
 WM_INPUT = 0x00FF
 WM_MODIFIER_RESYNC = 0x8001
+WM_REARM_HOOKS = 0x8002
+REARM_KEYBOARD = 1 << 0
+REARM_MOUSE = 1 << 1
+REARM_ALL = REARM_KEYBOARD | REARM_MOUSE
 EVENT_SYSTEM_DESKTOPSWITCH = 0x0020
 WINEVENT_OUTOFCONTEXT = 0
 RID_INPUT = 0x10000003
@@ -137,6 +142,33 @@ def mouse_event(message: int, mouse_data: int):
     if message == WM_MOUSEMOVE:
         return ("move",)
     return None
+
+
+def reserved_seam_position(before, point, display_map, models):
+    """Intersect the entire physical movement, even when it skips the viewer display."""
+    x, y = before
+    dx, dy = point[0] - x, point[1] - y
+    hits = []
+    for model in models:
+        rect = display_map.get(getattr(model, "display", None))
+        if rect is None or not (rect.x <= x <= rect.right and rect.y <= y <= rect.bottom):
+            continue
+        corner = getattr(model, "corner", None)
+        edges = corner.split("_") if corner else (getattr(model, "edge", None),)
+        for edge in edges:
+            if edge in ("left", "right") and dx * (-1 if edge == "left" else 1) > 0:
+                boundary = rect.x if edge == "left" else rect.right
+                fraction = (boundary - x) / dx
+                held = (boundary, round(y + fraction * dy))
+            elif edge in ("top", "bottom") and dy * (-1 if edge == "top" else 1) > 0:
+                boundary = rect.y if edge == "top" else rect.bottom
+                fraction = (boundary - y) / dy
+                held = (round(x + fraction * dx), boundary)
+            else:
+                continue
+            if 0 <= fraction <= 1 and model._at_edge([], held, display_map):
+                hits.append((fraction, held))
+    return min(hits, key=lambda hit: hit[0])[1] if hits else None
 
 
 def internal_seam_position(point, monitors, display_map, models):
@@ -332,8 +364,24 @@ MODIFIER_NAMES = {
     "caps_lock",
 }
 
+_MODIFIER_VKS = frozenset({
+    0x10, 0x11, 0x12,
+    0x5B, 0x5C,
+    0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5,
+})
+
 VK_SHIFT = 0x10
 VK_CAPITAL = 0x14
+
+
+def _kernel_key_down(vk: int) -> bool:
+    if user32 is None:
+        return False
+    get_async = getattr(user32, "GetAsyncKeyState", None)
+    if get_async is None:
+        return False
+    state = get_async(vk)
+    return isinstance(state, int) and bool(state & 0x8000)
 
 
 class KeyboardState:
@@ -344,13 +392,19 @@ class KeyboardState:
 
     def __init__(self) -> None:
         self.shift_down = False
+        self.shift_keys_down: Set[int] = set()
         self.caps_lock = False
+        # The lock this PC's letters are typed with while its keyboard is on a peer with `caps_case`
+        # (WIRE.md section 7): its own as the input left, turned over by each Caps Lock press sent
+        # on. None at home and towards any other peer, where this PC's own lock decides.
+        self.sent_caps_lock: Optional[bool] = None
         self.altgr_down = False
         self.ctrl_down: Set[int] = set()
         self.pending_dead_key: Optional[str] = None
 
     def bytes_for(self, altgr: bool = True) -> Dict[int, int]:
-        state = {VK_SHIFT: 0x80 if self.shift_down else 0x00, VK_CAPITAL: 0x01 if self.caps_lock else 0x00}
+        caps_lock = self.caps_lock if self.sent_caps_lock is None else self.sent_caps_lock
+        state = {VK_SHIFT: 0x80 if self.shift_down else 0x00, VK_CAPITAL: 0x01 if caps_lock else 0x00}
         if altgr and self.altgr_down and not self.ctrl_down:
             state.update({0x11: 0x80, 0x12: 0x80, 0xA5: 0x80})
         return state
@@ -395,6 +449,9 @@ def key_name(
         if state.ctrl_down:
             return character.character
         if down:
+            if state.pending_dead_key == character.character:
+                state.pending_dead_key = None
+                return TextInput(character.character)
             state.pending_dead_key = character.character
         return DeadKey(character.character)
     if not character or not character.isprintable():
@@ -528,11 +585,14 @@ class Hooks:
     reads cached geometry and must stay bounded like the other hook callbacks.
     """
 
-    def __init__(self, on_key, on_mouse, on_motion, on_seam=None) -> None:
+    def __init__(self, on_key, on_mouse, on_motion, on_seam=None, on_own_motion=None, *, touchpad=None) -> None:
         self._on_key = on_key
         self._on_mouse = on_mouse
         self._on_motion = on_motion
         self._on_seam = on_seam
+        self._on_own_motion = on_own_motion
+        self._touchpad = touchpad
+        self._last_mouse_point = None
         self._window = None
         self._thread: Optional[threading.Thread] = None
         self._thread_id: Optional[int] = None
@@ -541,15 +601,40 @@ class Hooks:
         self._injected_caps_down = False
         self._dead_keys_swallowed: Set[int] = set()
         self._text_keyups_swallowed: Set[int] = set()
-        self._key_names: Dict[Tuple[int, bool, Optional[int]], Tuple[str, Optional[str]]] = {}
+        self._key_names: Dict[Tuple[int, bool, Optional[int]], Tuple[str, Optional[str], int]] = {}
+        self._physical_vks: Dict[Tuple[int, bool, Optional[int]], int] = {}
+        self._seen_down_vks: Set[int] = set()
         self._composed_local: Dict[int, Union[DeadKey, TextInput]] = {}
         self._failure: Optional[BaseException] = None
+        self.on_failure: Optional[Callable[[BaseException], None]] = None
         self._handles: List[int] = []
+        self._hook_procs: List[Tuple[int, object]] = []
+        self._rearm_lock = threading.Lock()
+        self._pending_rearm_mask = 0
+        self._rearm_posted = False
+        self._rearmed_mask = 0
         self._desktop_hook = None
         # Kept alive for as long as the hooks are installed: a callback that
         # is garbage collected while Windows still holds its address crashes
         # the process the next time a key is pressed.
         self._callbacks: List = []
+
+    def follow_caps_lock(self, following: bool) -> None:
+        """The sender's word that this PC's keyboard is on a peer with `caps_case`, or no longer is.
+        While it is there the letters are typed with the lock the presses sent on ask for, which
+        starts as this PC's own: the hook swallows those presses, so its own lock never moves."""
+        state = self._state
+        if not following:
+            state.sent_caps_lock = None
+        elif state.sent_caps_lock is None:
+            state.sent_caps_lock = state.caps_lock
+
+    def caps_lock_sent(self) -> None:
+        """The sender's word that one Caps Lock press went to that peer. A press kept on this PC
+        is seen by the hook itself."""
+        state = self._state
+        if state.sent_caps_lock is not None:
+            state.sent_caps_lock = not state.sent_caps_lock
 
     def start(self) -> None:
         if user32 is None:
@@ -570,6 +655,15 @@ class Hooks:
         if self._failure is not None:
             raise self._failure
 
+    def _clear_key_state(self) -> None:
+        self._text_keyups_swallowed.clear()
+        self._key_names.clear()
+        self._physical_vks.clear()
+        self._seen_down_vks.clear()
+        self._dead_keys_swallowed.clear()
+        self._composed_local.clear()
+        self._state.sent_caps_lock = None
+
     def stop(self) -> None:
         thread_id = self._thread_id
         if thread_id is not None:
@@ -580,19 +674,102 @@ class Hooks:
             if thread.is_alive():
                 LOGGER.error("The hook thread did not stop within two seconds")
             else:
-                self._text_keyups_swallowed.clear()
-                self._key_names.clear()
-                self._dead_keys_swallowed.clear()
-                self._composed_local.clear()
+                self._clear_key_state()
         else:
-            self._text_keyups_swallowed.clear()
-            self._key_names.clear()
-            self._dead_keys_swallowed.clear()
-            self._composed_local.clear()
+            self._clear_key_state()
+        with self._rearm_lock:
+            self._pending_rearm_mask = 0
+            self._rearm_posted = False
+            self._rearmed_mask = 0
         self._thread = None
         self._thread_id = None
 
+    @staticmethod
+    def _rearm_mask(keyboard: bool, mouse: bool, input_mode: Optional[str] = None) -> int:
+        if input_mode is not None:
+            mode = str(input_mode).lower()
+            if mode == "keyboard":
+                return REARM_KEYBOARD
+            if mode == "mouse":
+                return REARM_MOUSE
+            return REARM_ALL
+        return (REARM_KEYBOARD if keyboard else 0) | (REARM_MOUSE if mouse else 0)
+
+    def rearm(self, *, keyboard: bool = True, mouse: bool = True, input_mode: Optional[str] = None) -> bool:
+        """Move selected low-level input hooks back to the top of the Windows hook chain.
+
+        Windows dispatches WH_KEYBOARD_LL and WH_MOUSE_LL in LIFO order, so any hook tool
+        started after Beamer intercepts input before Beamer can swallow it. Coalescing into a
+        bitmask avoids redundant reinstalls while reinstalling on the hook thread puts Beamer
+        back first.
+        """
+        mask = self._rearm_mask(keyboard, mouse, input_mode)
+        if not mask or user32 is None:
+            return False
+        window = self._window
+        if not window:
+            return False
+        with self._rearm_lock:
+            self._pending_rearm_mask |= mask
+            if self._rearm_posted:
+                return True
+            self._rearm_posted = True
+        if not user32.PostMessageW(window, WM_REARM_HOOKS, 0, 0):
+            with self._rearm_lock:
+                self._rearm_posted = False
+                self._pending_rearm_mask = 0
+                self._rearmed_mask &= ~mask
+            LOGGER.warning("Could not queue input hook rearm")
+            return False
+        return True
+
+    def rearm_for_mode(self, redirecting: bool, input_mode: str = "both") -> bool:
+        """Rearm only hooks newly required on redirection entry or live split-mode upgrade."""
+        if not redirecting:
+            with self._rearm_lock:
+                self._rearmed_mask = 0
+            return False
+        if user32 is None or not self._window:
+            return False
+        wanted = self._rearm_mask(True, True, input_mode)
+        with self._rearm_lock:
+            missing = wanted & ~self._rearmed_mask
+            if not missing:
+                return False
+            self._rearmed_mask |= missing
+        if not self.rearm(keyboard=bool(missing & REARM_KEYBOARD), mouse=bool(missing & REARM_MOUSE)):
+            with self._rearm_lock:
+                self._rearmed_mask &= ~missing
+            return False
+        return True
+
+    def _rearm_hooks(self, mask: int = REARM_ALL) -> None:
+        if not self._hook_procs or not self._handles or not mask:
+            return
+        updated: List[int] = []
+        for (hook_id, proc), old_handle in zip(self._hook_procs, self._handles):
+            bit = REARM_KEYBOARD if hook_id == WH_KEYBOARD_LL else REARM_MOUSE if hook_id == WH_MOUSE_LL else 0
+            if bit and not (mask & bit):
+                updated.append(old_handle)
+                continue
+            new_handle = user32.SetWindowsHookExW(hook_id, proc, None, 0)
+            if new_handle:
+                user32.UnhookWindowsHookEx(old_handle)
+                updated.append(new_handle)
+            else:
+                last_error = ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else 0
+                error = ctypes.WinError(last_error) if hasattr(ctypes, "WinError") else last_error
+                LOGGER.warning("Could not rearm input hook %s: %s", hook_id, error)
+                updated.append(old_handle)
+        self._handles = updated
+
+    def pointer_position(self):
+        """The last native pointer point observed by this hook thread."""
+        return self._last_mouse_point
+
     def _run(self) -> None:
+        # Windows removes a hook that stalls: a peer book read here never waits (the settings lock, the disk).
+        receiver.snapshot_only_thread()
         keyboard = _LL_HOOK_PROC(self._keyboard_proc)
         mouse = _LL_HOOK_PROC(self._mouse_proc)
         window_proc = _WNDPROC(self._window_proc)
@@ -606,9 +783,19 @@ class Hooks:
         if not kernel32.SetThreadPriority(kernel32.GetCurrentThread(), THREAD_PRIORITY_HIGHEST):
             LOGGER.warning("Could not raise the hook thread's priority: %s", ctypes.WinError(ctypes.get_last_error()))
         try:
+            point = POINT()
+            if user32.GetCursorPos(ctypes.byref(point)):
+                self._last_mouse_point = (point.x, point.y)
             self._window = _create_message_window(window_proc, module)
             _register_raw_mouse(self._window)
-            for hook_id, proc in ((WH_KEYBOARD_LL, keyboard), (WH_MOUSE_LL, mouse)):
+            if self._touchpad is not None:
+                try:
+                    self._touchpad.start(self._window)
+                except Exception:
+                    LOGGER.exception("Precision touchpad capture unavailable; keeping wheel fallback")
+                    self._touchpad = None
+            self._hook_procs = [(WH_KEYBOARD_LL, keyboard), (WH_MOUSE_LL, mouse)]
+            for hook_id, proc in self._hook_procs:
                 # NULL, not this process's module handle: a low-level hook
                 # whose procedure lives in the calling process takes no
                 # module, and naming one that does not contain the procedure
@@ -628,7 +815,12 @@ class Hooks:
             self._injected_caps_down = False
             self._ready.set()
             message = MSG()
-            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            while True:
+                status = user32.GetMessageW(ctypes.byref(message), None, 0, 0)
+                if status == -1:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if status == 0:
+                    break
                 user32.TranslateMessage(ctypes.byref(message))
                 user32.DispatchMessageW(ctypes.byref(message))
         except Exception as exc:
@@ -642,6 +834,18 @@ class Hooks:
             for handle in self._handles:
                 user32.UnhookWindowsHookEx(handle)
             self._handles = []
+            self._hook_procs = []
+            rearm_lock = getattr(self, "_rearm_lock", None)
+            if rearm_lock is not None:
+                with rearm_lock:
+                    self._pending_rearm_mask = 0
+                    self._rearm_posted = False
+                    self._rearmed_mask = 0
+            if self._touchpad is not None and self._window:
+                try:
+                    self._touchpad.stop(self._window)
+                except Exception:
+                    LOGGER.exception("Could not stop precision touchpad capture")
             if self._window:
                 user32.DestroyWindow(self._window)
                 self._window = None
@@ -652,10 +856,23 @@ class Hooks:
             # a freed callback on its first WM_INPUT.
             _unregister_window_class(module)
             self._callbacks = []
-            self._text_keyups_swallowed.clear()
-            self._key_names.clear()
-            self._dead_keys_swallowed.clear()
-            self._composed_local.clear()
+            clear_key_state = getattr(self, "_clear_key_state", None)
+            if callable(clear_key_state):
+                clear_key_state()
+            else:
+                for attr in ("_text_keyups_swallowed", "_key_names", "_physical_vks", "_seen_down_vks",
+                             "_dead_keys_swallowed", "_composed_local"):
+                    collection = getattr(self, attr, None)
+                    if collection is not None:
+                        collection.clear()
+                state = getattr(self, "_state", None)
+                if state is not None:
+                    state.sent_caps_lock = None
+            if self._failure is not None and self.on_failure is not None:
+                try:
+                    self.on_failure(self._failure)
+                except Exception:
+                    LOGGER.exception("The input capture failure could not be reported")
 
     def _desktop_proc(self, _hook, _event, _hwnd, _object, _child, _thread, _time):
         # OUTOFCONTEXT delivers on this hook thread; defer the snapshot to its window queue.
@@ -663,14 +880,34 @@ class Hooks:
             LOGGER.warning("Could not queue the keyboard state after an input desktop switch")
 
     def _window_proc(self, hwnd, message, wparam, lparam):
+        if message == WM_REARM_HOOKS:
+            try:
+                with self._rearm_lock:
+                    mask = self._pending_rearm_mask
+                    self._pending_rearm_mask = 0
+                    self._rearm_posted = False
+                self._rearm_hooks(mask or REARM_ALL)
+            except Exception:
+                LOGGER.exception("Could not rearm the input hooks")
+            return 0
+        if message == 0x0113 and wparam == 0xBEA4 and self._touchpad is not None:
+            try:
+                self._touchpad.tick()
+            except Exception:
+                LOGGER.exception("Precision touchpad inertia failed")
+            return 0
         if message == WM_MODIFIER_RESYNC:
             try:
                 from desktop_win import _on_default_desktop
 
                 # A secure desktop makes GetAsyncKeyState return zero even for held keys.
                 if _on_default_desktop():
+                    shift_down = {vk for vk in self._state.shift_keys_down
+                                  if user32.GetAsyncKeyState(vk) & 0x8000}
                     ctrl_down = {vk for vk in self._state.ctrl_down if user32.GetAsyncKeyState(vk) & 0x8000}
                     altgr_down = self._state.altgr_down and bool(user32.GetAsyncKeyState(0xA5) & 0x8000)
+                    self._state.shift_keys_down.intersection_update(shift_down)
+                    self._state.shift_down = bool(self._state.shift_keys_down)
                     # Only prune observed real Ctrl presses: AltGr's synthetic Ctrl also reads down.
                     self._state.ctrl_down.intersection_update(ctrl_down)
                     self._state.altgr_down = altgr_down
@@ -678,6 +915,11 @@ class Hooks:
                 LOGGER.exception("Could not restore the keyboard state after an input desktop switch")
             return 0
         if message == WM_INPUT:
+            if self._touchpad is not None:
+                try:
+                    self._touchpad.read(lparam)
+                except Exception:
+                    LOGGER.exception("Precision touchpad input failed; keeping raw mouse input")
             try:
                 motion = _raw_mouse_motion(lparam)
                 if motion is not None:
@@ -705,7 +947,11 @@ class Hooks:
                 # AltGr's synthetic Ctrl shares a VK with a real held Ctrl, but is not its release.
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if data.vkCode in (0xA0, 0xA1, 0x10):  # noqa: shift, either side
-                self._state.shift_down = down
+                if down:
+                    self._state.shift_keys_down.add(data.vkCode)
+                else:
+                    self._state.shift_keys_down.discard(data.vkCode)
+                self._state.shift_down = bool(self._state.shift_keys_down)
             elif data.vkCode == 0xA5:
                 self._state.altgr_down = down
             elif data.vkCode in (0x11, 0xA2, 0xA3) and data.scanCode != 0x21D:
@@ -716,6 +962,7 @@ class Hooks:
                     self._state.ctrl_down.discard(data.vkCode)
             if data.vkCode in self._composed_local:
                 if not down:
+                    self._seen_down_vks.discard(data.vkCode)
                     name = self._composed_local.pop(data.vkCode)
                     self._on_key(name, False, data.vkCode, None)
                 return user32.CallNextHookEx(None, code, wparam, lparam)
@@ -725,27 +972,45 @@ class Hooks:
             keypad = not extended and data.scanCode in NUMPAD_SCAN_NAMES
             physical = (data.scanCode, extended, None if keypad else data.vkCode)
             held = self._key_names.get(physical)
+            # A missing scan cannot identify which held key changed VK.
+            if held is None and not down and data.scanCode:
+                matches = [key for key in self._key_names if key[:2] == (data.scanCode, extended)]
+                if len(matches) == 1:
+                    physical = matches[0]
+                    held = self._key_names[physical]
             if held is not None:
                 if not down:
                     del self._key_names[physical]
-                if self._on_key(held[0], down, data.vkCode, held[1]):
+                    self._seen_down_vks.discard(data.vkCode)
+                    self._seen_down_vks.discard(held[2])
+                    pressed_vk = self._physical_vks.pop(physical, None)
+                    if pressed_vk is not None:
+                        self._seen_down_vks.discard(pressed_vk)
+                # Sender and ignore decisions use the press's VK, even when its release changes VK.
+                if self._on_key(held[0], down, held[2], held[1]):
+                    if not down and data.vkCode in _MODIFIER_VKS and _kernel_key_down(data.vkCode):
+                        return user32.CallNextHookEx(None, code, wparam, lparam)
                     return 1
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if data.vkCode in self._dead_keys_swallowed:
                 if not down:
                     self._dead_keys_swallowed.discard(data.vkCode)
+                    self._seen_down_vks.discard(data.vkCode)
                     self._on_key(DeadKey(""), False, data.vkCode, None)
                 return 1
             if data.vkCode in self._text_keyups_swallowed:
                 if not down:
                     self._text_keyups_swallowed.discard(data.vkCode)
+                    self._seen_down_vks.discard(data.vkCode)
                     self._on_key(TextInput(""), False, data.vkCode, None)
                 else:
                     repeated = key_name(data.vkCode, data.scanCode, self._state, _to_unicode, True)
                     if self._state.ctrl_down and isinstance(repeated, str):
                         us = None if data.flags & LLKHF_EXTENDED else SCAN_TO_US.get(data.scanCode)
                         self._text_keyups_swallowed.discard(data.vkCode)
-                        self._key_names[physical] = (repeated, us)
+                        self._key_names[physical] = (repeated, us, data.vkCode)
+                        self._physical_vks[physical] = data.vkCode
+                        self._seen_down_vks.add(data.vkCode)
                         if self._on_key(repeated, True, data.vkCode, us):
                             return 1
                         return user32.CallNextHookEx(None, code, wparam, lparam)
@@ -754,9 +1019,24 @@ class Hooks:
                     elif isinstance(repeated, TextInput):
                         self._on_key(repeated, True, data.vkCode, None)
                 return 1
+            if not down:
+                was_seen = data.vkCode in self._seen_down_vks
+                self._seen_down_vks.discard(data.vkCode)
+                if not was_seen:
+                    # A key-up whose press this hook never saw (for example, another hook ate
+                    # KEYDOWN before rearm(), or the key went down before hooks started) must pass
+                    # downstream so neither that hook nor Windows leaves the key stuck down.
+                    return user32.CallNextHookEx(None, code, wparam, lparam)
+            composing = down and self._state.pending_dead_key and not self._state.ctrl_down
             name = key_name(data.vkCode, data.scanCode, self._state, _to_unicode, down,
                             bool(data.flags & LLKHF_EXTENDED))
+            # A committed character no longer belongs to the physical base key.
+            # Sending é with us=e lets the receiving layout substitute that key.
+            if composing and isinstance(name, str) and len(name) == 1:
+                name = TextInput(name)
             if isinstance(name, TextInput):
+                if down:
+                    self._seen_down_vks.add(data.vkCode)
                 if down and self._on_key(name, down, data.vkCode, None):
                     self._text_keyups_swallowed.add(data.vkCode)
                     return 1
@@ -764,6 +1044,8 @@ class Hooks:
                     self._composed_local[data.vkCode] = name
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if isinstance(name, DeadKey):
+                if down:
+                    self._seen_down_vks.add(data.vkCode)
                 if down and self._on_key(name, down, data.vkCode, None):
                     self._dead_keys_swallowed.add(data.vkCode)
                     return 1
@@ -776,12 +1058,18 @@ class Hooks:
             us = None if data.flags & LLKHF_EXTENDED else SCAN_TO_US.get(data.scanCode)
             if down:
                 # A repeat and release belong to this press even if layout or AltGr changes.
-                self._key_names[physical] = (name, us)
+                self._key_names[physical] = (name, us, data.vkCode)
+                self._physical_vks[physical] = data.vkCode
+                self._seen_down_vks.add(data.vkCode)
             if self._on_key(name, down, data.vkCode, us):
+                if not down and data.vkCode in _MODIFIER_VKS and _kernel_key_down(data.vkCode):
+                    return user32.CallNextHookEx(None, code, wparam, lparam)
                 return 1
             if data.vkCode == VK_CAPITAL and down:
                 # Only an accepted first press changes this PC; swallowed presses belong to its peer.
                 self._state.caps_lock = not self._state.caps_lock
+                # Kept here while the input is away (the ignored list): the letters follow it still.
+                self.caps_lock_sent()
         except Exception:
             # Never let an exception here swallow a key: fail open, log once
             # per event, and let Windows have it.
@@ -796,17 +1084,40 @@ class Hooks:
             if data.flags & LLMHF_INJECTED and (
                 wparam == WM_MOUSEMOVE or data.dwExtraInfo == INJECTED_MARK
             ):
+                if wparam == WM_MOUSEMOVE:
+                    self._last_mouse_point = (data.pt.x, data.pt.y)
                 return user32.CallNextHookEx(None, code, wparam, lparam)
+            if (self._touchpad is not None
+                    and self._touchpad.consume_wheel(wparam, data.pt.x, data.pt.y, data.mouseData)):
+                return 1
+            before = None
+            dx = dy = 0
+            if wparam == WM_MOUSEMOVE and self._on_own_motion is not None:
+                before = self._last_mouse_point
+                if before is not None:
+                    dx, dy = data.pt.x - before[0], data.pt.y - before[1]
+            if self._on_mouse(wparam, data.pt.x, data.pt.y, data.mouseData):
+                if wparam == WM_MOUSEMOVE:
+                    point = POINT()
+                    if user32.GetCursorPos(ctypes.byref(point)):
+                        self._last_mouse_point = (point.x, point.y)
+                return 1
+            if before is not None and (dx or dy):
+                if self._on_own_motion(dx, dy, before):
+                    point = POINT()
+                    if user32.GetCursorPos(ctypes.byref(point)):
+                        self._last_mouse_point = (point.x, point.y)
+                    return 1
             if wparam == WM_MOUSEMOVE and self._on_seam is not None:
                 position = self._on_seam(data.pt.x, data.pt.y)
                 if position is not None and user32.SetCursorPos(*position):
+                    self._last_mouse_point = tuple(position)
                     return 1
-            if self._on_mouse(wparam, data.pt.x, data.pt.y, data.mouseData):
-                return 1
+            if wparam == WM_MOUSEMOVE:
+                self._last_mouse_point = (data.pt.x, data.pt.y)
         except Exception:
             LOGGER.exception("Mouse hook failed; passing the event through")
         return user32.CallNextHookEx(None, code, wparam, lparam)
-
 
 if _IS_WINDOWS:
     ULONG_PTR = ctypes.c_size_t

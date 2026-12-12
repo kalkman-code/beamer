@@ -24,6 +24,49 @@ class AtlasMapFeelTests(unittest.TestCase):
             {"home": "This PC", "peer": "Studio PC"},
             {"peer": {"state": "edge", "crosses": True}}, "peer", own_id="home")
 
+    def single_screen_pair(self):
+        canvas = self.canvas
+        canvas.set_easy_mode(True)
+        canvas.locked_at = lambda machine, display: machine == "peer"
+        canvas.on_screen_settings = mock.Mock()
+        canvas.set_tiles(
+            {"home": dict(x=-89, y=99, w=114, h=74, displays={"0": dict(x=0, y=0, w=3456, h=2234)}),
+             "peer": dict(x=25, y=100, w=127, h=72, displays={"0": dict(x=0, y=0, w=3840, h=2160)})},
+            {"home": "This PC", "peer": "Studio PC"},
+            {"peer": {"state": "edge", "linked": True, "crosses": True}}, "peer", own_id="home")
+        return canvas
+
+    def test_dragging_the_only_local_display_keeps_the_seam(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        canvas = self.single_screen_pair()
+        rect = canvas.tile_rect("home")
+        start = rect.center().toPoint()
+        end = start + QPoint(round(rect.width() / 4), 0)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(canvas, end)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+        canvas.on_screen_settings.assert_called_with("home", "0")
+        self.assertEqual(canvas.tile_rect("home"), rect)
+        self.assertAlmostEqual(rect.right(), canvas.tile_rect("peer").left())
+        self.drops.assert_not_called()
+
+    def test_lock_description_follows_screen_selection(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        canvas = self.single_screen_pair()
+        for key in ("peer", "home", "peer"):
+            point = canvas.tile_rect(key).center().toPoint()
+            QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point)
+            canvas.on_screen_settings.assert_called_with(key, "0")
+            if key == "peer":
+                self.assertIn("This screen is locked", canvas.accessibleDescription())
+            else:
+                self.assertIn("Selected computer: This PC", canvas.accessibleDescription())
+                self.assertNotIn("locked", canvas.accessibleDescription())
+
     def test_arrangement_box_centres_and_refits_after_a_peer_moves(self):
         canvas = self.canvas
         def box():

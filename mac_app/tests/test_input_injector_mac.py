@@ -75,6 +75,74 @@ class KeyPlanTests(unittest.TestCase):
     def test_a_character_off_the_table_is_typed_as_text(self):
         self.assertEqual(self.plan("é"), (0, "é"))
 
+    def test_foreign_layout_punctuation_uses_the_key_place_and_keeps_release(self):
+        cases = (("\"", "2", {"shift"}),
+                 ("№", "3", {"shift"}),
+                 (".", "/", set()),
+                 (",", "/", {"shift"}),
+                 ("ё", "`", set()))
+        for character, us, mods in cases:
+            with self.subTest(character=character, us=us, mods=mods):
+                code = injector.US_KEY_CODES[us]
+                held = {}
+                with mock.patch.object(injector.keyboard_layout, "code_for",
+                                       side_effect=lambda ch: None if ch == "ё" else 0x00), \
+                     mock.patch.object(injector.keyboard_layout, "char_for",
+                                       side_effect=lambda key, us=us: us if key == code else "x"):
+                    self.assertEqual(injector.plan_key_event(character, True, set(mods), held, us),
+                                     (code, None))
+                    self.assertEqual(held, {character: code})
+                    self.assertEqual(injector.plan_key_event(character, False, set(mods), held, us),
+                                     (code, None))
+                    self.assertEqual(held, {})
+
+    def test_us_punctuation_on_a_russian_mac_types_its_own_key(self):
+        # GitHub #44/#67, the Mac as target: an English PC's ; ' [ ] , . ` keys type ж э х ъ б ю ё,
+        # and its Shift+2 types ", as the Russian Mac's own keyboard does, even where Russian also
+        # has the character on another key.
+        russian = {"a": "ф", ";": "ж", "'": "э", "[": "х", "]": "ъ", ",": "б", ".": "ю", "`": "ё", "2": "2"}
+        codes = {injector.US_KEY_CODES[us]: here for us, here in russian.items()}
+        elsewhere = injector.US_KEY_CODES["7"]
+        for character, us, mods in ((";", ";", set()), ("'", "'", set()), ("[", "[", set()),
+                                    ("]", "]", set()), (",", ",", set()), (".", ".", set()),
+                                    ("`", "`", set()), ("@", "2", {"shift"})):
+            with self.subTest(character=character):
+                code = injector.US_KEY_CODES[us]
+                with mock.patch.object(injector.keyboard_layout, "code_for", return_value=elsewhere), \
+                     mock.patch.object(injector.keyboard_layout, "char_for", side_effect=codes.get):
+                    self.assertEqual(injector.plan_key_event(character, True, set(mods), {}, us), (code, None))
+
+    def test_us_punctuation_and_russian_target_mapping_are_preserved(self):
+        code = injector.US_KEY_CODES["2"]
+        with mock.patch.object(injector.keyboard_layout, "code_for", return_value=code), \
+             mock.patch.object(injector.keyboard_layout, "char_for", return_value="2"):
+            self.assertEqual(injector.plan_key_event("@", True, {"shift"}, {}, "2"), (code, None))
+
+        code = injector.US_KEY_CODES["z"]
+        with mock.patch.object(injector.keyboard_layout, "code_for", return_value=None), \
+             mock.patch.object(injector.keyboard_layout, "char_for",
+                               side_effect=lambda key: "я" if key == code else None):
+            held = {}
+            self.assertEqual(injector.plan_key_event("z", True, set(), held, "z"), (code, None))
+            self.assertEqual(injector.plan_key_event("z", False, set(), held, "z"), (code, None))
+
+    def test_accented_latin_letter_stays_text_and_missing_place_is_ignored(self):
+        code = injector.US_KEY_CODES["2"]
+        with mock.patch.object(injector.keyboard_layout, "code_for", return_value=None), \
+             mock.patch.object(injector.keyboard_layout, "char_for", return_value="2"):
+            self.assertEqual(injector.plan_key_event("é", True, set(), {}, "2"), (0, "é"))
+        with mock.patch.object(injector.keyboard_layout, "code_for", return_value=None), \
+             mock.patch.object(injector.keyboard_layout, "char_for", return_value=None):
+            self.assertEqual(injector.plan_key_event('"', True, {"shift"}, {}, "2"), (0, '"'))
+
+    def test_chord_character_still_uses_its_place(self):
+        code = injector.US_KEY_CODES["c"]
+        with mock.patch.object(injector.keyboard_layout, "code_for", return_value=None), \
+             mock.patch.object(injector.keyboard_layout, "char_for", return_value="c"):
+            held = {}
+            self.assertEqual(injector.plan_key_event("ф", True, {"cmd"}, held, "c"), (code, None))
+            self.assertEqual(injector.plan_key_event("ф", False, set(), held, "c"), (code, None))
+
     def test_modifiers_are_tracked_in_both_directions(self):
         mods = set()
         injector.plan_key_event("shift", True, mods)
@@ -109,6 +177,16 @@ class TextChunkTests(unittest.TestCase):
 
     def test_nothing_is_no_chunks(self):
         self.assertEqual(injector.text_chunks(""), [])
+
+    def test_combining_marks_and_zwj_sequences_survive_chunk_boundaries_unchanged(self):
+        for prefix, sequence in ((15, "e\u0301"), (14, "\U0001F469\u200d\U0001F4BB")):
+            with self.subTest(sequence=sequence):
+                text = "x" * prefix + sequence
+                chunks = injector.text_chunks(text)
+                self.assertGreater(len(chunks), 1)
+                self.assertEqual("".join(chunks), text)
+                self.assertTrue(all(len(chunk.encode("utf-16-le")) // 2 <= injector.TEXT_CHUNK_UNITS
+                                    for chunk in chunks))
 
 
 class ClampTests(unittest.TestCase):

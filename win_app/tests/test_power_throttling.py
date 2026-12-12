@@ -1,14 +1,14 @@
-"""The PC's Beamer is never slowed by Windows' power throttling (EcoQoS).
+"""The PC's Beamer stays responsive by opting out of Windows power throttling (EcoQoS).
 
-On 01-10-2026 at 11:30:58 and 11:33:00 the Mac's responder found the rig's link quiet while the Mac
-was not napped. Beamer lives in the tray with no window in front, which is what Windows' heuristics
-throttle, and the rig's Beamer.exe had never said either way (control and state masks both 0). A
-throttled process sends its pings and acks late, as the napped Mac did, so Beamer opts out at start,
-the counterpart of the Mac's App Nap fix."""
+Windows can throttle a tray app with no visible window when its policy is unspecified.
+Late pings and acknowledgements can then make a peer abandon the link. The Mac app's
+App Nap prevention addresses the corresponding delay on macOS."""
 
 import ctypes
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 PROCESS_POWER_THROTTLING = 4
@@ -57,13 +57,16 @@ class PowerThrottlingTests(unittest.TestCase):
 
         events = []
         kernel32 = FakeKernel32(events)
+        folder = self.enterContext(tempfile.TemporaryDirectory(prefix="beamer-power-startup-"))
+        config = Path(folder) / "settings.json"
+        config.write_text("{}", encoding="utf-8")
 
         def window(*args):
             events.append("window")
             raise Started()
 
         with mock.patch.object(kvm_bridge_win, "_claim_instance", return_value=lambda: None), \
-                mock.patch.object(sys, "argv", ["Beamer"]), \
+                mock.patch.object(sys, "argv", ["Beamer", "--config", str(config)]), \
                 mock.patch.object(kvm_bridge_win, "prepare_windows_startup"), \
                 mock.patch.object(kvm_bridge_win, "configure_logging", return_value=None), \
                 mock.patch.object(kvm_bridge_win, "_windows_kernel32", return_value=kernel32), \

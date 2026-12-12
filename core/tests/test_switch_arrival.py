@@ -101,6 +101,25 @@ class SwitchStyleTests(unittest.TestCase):
         self.assertEqual(sorted(offered), sorted(effects.SWITCH_STYLES))
         self.assertEqual(offered[:2], ["match", "locator"])
 
+    def test_shortcut_return_effects_are_switch_only(self):
+        self.assertEqual(effects.SWITCH_ONLY_EFFECT_IDS, ("home_fold", "key_imprint"))
+        self.assertTrue(set(effects.SWITCH_ONLY_EFFECT_IDS).issubset(effects.SWITCH_STYLES))
+        self.assertTrue(set(effects.SWITCH_ONLY_EFFECT_IDS).isdisjoint(effects.EFFECT_IDS))
+        self.assertEqual(effects.switch_effect("home_fold", "glow").id, "home_fold")
+        self.assertEqual(effects.switch_effect("key_imprint", "glow").id, "key_imprint")
+
+    def test_shortcut_return_effects_draw_bounded_reduced_motion_fallbacks(self):
+        for effect_id in effects.SWITCH_ONLY_EFFECT_IDS:
+            with self.subTest(effect=effect_id):
+                fx = effects.switch_effect(effect_id, "glow")
+                early = effects.draw(fx, "arrive", arrival_state(fx, 0.12, reduced=True))
+                late = effects.draw(fx, "arrive", arrival_state(fx, 0.52, reduced=True))
+                self.assertTrue(early.ops)
+                self.assertTrue(late.ops)
+                self.assertLessEqual(len(early.ops), 32)
+                self.assertEqual([(op[1], op[3], op[4]) for op in early.ops],
+                                 [(op[1], op[3], op[4]) for op in late.ops])
+
     def test_a_switch_plays_its_own_effect_beside_the_crossing_one(self):
         seen = []
         own = effects.Effect("own", "Own", "quiet", "", lambda pen, s: None,
@@ -179,12 +198,14 @@ class EveryEffectAwayFromAnEdgeTests(unittest.TestCase):
             for reduced in (False, True):
                 for dark in (True, False):
                     with self.subTest(effect=effect_id, reduced=reduced, dark=dark):
-                        pen = effects.draw(fx, "arrive", arrival_state(fx, 0.12, reduced, dark))
+                        state = arrival_state(fx, 0.12, reduced, dark)
+                        pen = effects.draw(fx, "arrive", state)
                         self.assertIsNotNone(pen, "drew nothing")
                         left, top, right, bottom = pen.bounds
                         centre = ((left + right) / 2, (top + bottom) / 2)
                         # Centred on the pointer, not left at the nearest edge 460pt away.
-                        self.assertLess(math.dist(centre, MID), 60.0)
+                        # Authored distances grow with the shared Size, so the allowance does too.
+                        self.assertLess(math.dist(centre, MID), 60.0 * max(1.0, effects.effect_depth_scale(state)))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 """Hide a driven machine's pointer once its driver lets go, until that pointer moves again.
 
 Without it the pointer stays wherever the driver last put it, and on a desk of two screens the one
-not in use still shows a pointer, so which machine has the input is a guess (rufusmp on Instagram,
-12-10-2026). Any movement shows it again, whoever makes it: this machine's own mouse or trackpad, or
+not in use still shows a pointer, making it hard to tell which machine has input.
+Any movement shows it again, whether from this machine's own mouse or trackpad or
 a driver coming back, whose first injected move is the end of the hide.
 
 Movement is read by polling the pointer's position, the one reading every platform has, and only

@@ -1,6 +1,6 @@
 """Both scroll axes keep the driving machine's direction on every receiver (WIRE.md section 6,
 `scroll`). The wire is the Mac's: Core Graphics axis 1 positive moves the view up, axis 2 positive
-moves it left, measured on macOS 27 on 13-10-2026 by handing CGEventCreateScrollWheelEvent's events
+moves it left, verified on macOS 27 by handing CGEventCreateScrollWheelEvent's events
 to an offscreen NSScrollView. Windows' horizontal wheel, X11's buttons 6 and 7 and libei's dx all
 run the other way, which is what reversed horizontal scrolling between a Mac and a PC.
 

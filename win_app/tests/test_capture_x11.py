@@ -205,6 +205,16 @@ class Harness(unittest.TestCase):
         for event in events:
             self.hooks._handle(event)
 
+    def test_disabled_beam_trigger_still_forwards_x11_raw_button(self):
+        class Trigger:
+            enabled = False
+            trigger_kind = "button"
+            trigger_name = "back"
+
+        self.hooks.configure_beam_trigger(None, controller=Trigger())
+        self.feed(("raw", capture_x11.XI_RAW_BUTTON_PRESS, 8, 6, 0, {}, 2, 0))
+        self.assertEqual(self.seen.mice, [(capture_x11.WM_XBUTTONDOWN, 1 << 16)])
+
     def messages(self):
         return [capture_x11.mouse_event(message, data) for message, data in self.seen.mice]
 
@@ -295,15 +305,20 @@ class KeyTest(Harness):
             away = True
             on = b"synthetic-peer"
 
+            def sends(self, category):
+                return category in ("keyboard", "mouse")
+
             def input(self, message):
                 messages.append(message)
                 return []
 
         link_sender = sender.LinkSender.__new__(sender.LinkSender)
         link_sender._owner = Owner()
+        link_sender._headless_runtime = None
         link_sender.links = type("Links", (), {"live": lambda _self, _peer: True})()
         link_sender._ignore_gate = sender.ignored.Gate(ignored)
         link_sender._input_method_tap_releases = set()
+        link_sender._keys_down = {}
         link_sender._lock = threading.RLock()
         link_sender._queue = lambda _actions: None
         link_sender._report = lambda _actions: None
@@ -528,6 +543,12 @@ class MouseTest(Harness):
         self.feed(raw(capture_x11.XI_RAW_MOTION, sourceid=7, values={0: 900.0, 1: 300.0}))
         self.assertEqual((self.seen.motions, self.seen.mice), ([], [(capture_x11.WM_MOUSEMOVE, 0)]))
 
+    def test_an_absolute_pointer_wakes_the_local_action_clock(self):
+        woken = []
+        self.hooks._on_absolute_motion = lambda: woken.append(True)
+        self.feed(raw(capture_x11.XI_RAW_MOTION, sourceid=7, values={0: 900.0, 1: 300.0}))
+        self.assertEqual(woken, [True])
+
     def test_a_new_device_is_read_on_a_hierarchy_change(self):
         self.connection.device_list.append(Device(9, capture_x11.XI_SLAVE_POINTER, "Virtual XTEST pointer 2"))
         self.feed(("hierarchy",), raw(capture_x11.XI_RAW_MOTION, sourceid=9, values={0: 5.0}))
@@ -594,6 +615,68 @@ class GrabTest(Harness):
         self.feed(raw(capture_x11.XI_RAW_MOTION, values={0: 4.0, 1: 0.0}, sequence=inside), raw(capture_x11.XI_RAW_BUTTON_PRESS, 1, sequence=inside))
         self.assertEqual(self.seen.motions, [(4, 0)])
         self.assertEqual(self.messages()[-1], ("button", "left", True))
+
+
+class SelectiveGrabTest(Harness):
+    def test_keyboard_only_leaves_pointer_events_local_without_replay(self):
+        self.hooks.grab_devices_while(lambda: True, lambda: False)
+        self.hooks._tick()
+        self.assertEqual(self.connection.grabs, [3])
+        self.seen.answer = False
+        self.feed(raw(capture_x11.XI_RAW_BUTTON_PRESS, 1, sequence=self.connection.serial),
+                  raw(capture_x11.XI_RAW_BUTTON_RELEASE, 1, sequence=self.connection.serial),
+                  raw(capture_x11.XI_RAW_MOTION, values={0: 2.0}, sequence=self.connection.serial))
+        self.assertFalse(any(call[0] == "fake_button" for call in self.connection.calls))
+        self.assertEqual(self.seen.motions, [(2, 0)])
+
+    def test_pointer_only_leaves_keyboard_events_local_without_replay(self):
+        self.hooks.grab_devices_while(lambda: False, lambda: True)
+        self.hooks._tick()
+        self.assertEqual(self.connection.grabs, [2])
+        self.seen.answer = False
+        self.feed(raw(capture_x11.XI_RAW_KEY_PRESS, 38, sourceid=8, sequence=self.connection.serial),
+                  raw(capture_x11.XI_RAW_KEY_RELEASE, 38, sourceid=8, sequence=self.connection.serial))
+        self.assertEqual(len(self.seen.keys), 2)
+        self.assertFalse(any(call[0] == "fake_key" for call in self.connection.calls))
+
+    def test_selection_changes_release_old_category_before_taking_new_one(self):
+        selected = [True, False]
+        self.hooks.grab_devices_while(lambda: selected[0], lambda: selected[1])
+        self.hooks._tick()
+        selected[:] = [False, True]
+        self.hooks._tick()
+        self.assertEqual(self.connection.grabs, [2])
+        self.assertEqual([call[:2] for call in self.connection.calls],
+                         [("grab", 3), ("ungrab", 3), ("grab", 2)])
+
+    def test_failure_to_add_selected_category_releases_everything(self):
+        selected = [False, True]
+        self.hooks.grab_devices_while(lambda: selected[0], lambda: selected[1])
+        self.hooks._tick()
+        selected[0] = True
+        self.connection.refuse = {3}
+        with self.assertLogs(capture_x11.LOGGER, "WARNING"):
+            self.hooks._tick()
+        self.assertEqual(self.connection.grabs, [])
+        self.assertFalse(self.hooks._taking)
+
+    def test_selective_predicate_failure_releases_every_category(self):
+        def broken():
+            raise RuntimeError("no")
+
+        self.hooks.grab_devices_while(lambda: True, lambda: True)
+        self.hooks._tick()
+        self.hooks.grab_devices_while(lambda: True, broken)
+        with self.assertLogs(capture_x11.LOGGER, "ERROR"):
+            self.hooks._tick()
+        self.assertEqual(self.connection.grabs, [])
+
+    def test_legacy_api_replaces_selective_policy(self):
+        self.hooks.grab_devices_while(lambda: True, lambda: False)
+        self.hooks._tick()
+        self.hooks.grab_while(lambda: True)
+        self.hooks._tick()
+        self.assertEqual(self.connection.grabs, [2, 3])
 
 
 class ThreadTest(unittest.TestCase):

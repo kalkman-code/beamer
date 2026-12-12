@@ -110,8 +110,10 @@ class TakingTheFarMachineTests(Wire):
         self.machine.away = True
         self.assertTrue(self.connected())
         self.controller.set_redirecting(True)
-        self.assertTrue(wait_for(lambda: not self.controller.redirecting), self.alerts)
-        self.assertIn("is driving another machine", self.alerts[-1])
+        self.assertTrue(wait_for(
+            lambda: not self.controller.redirecting
+            and any("is driving another computer" in text for text in self.alerts)), self.alerts)
+        self.assertIn("is driving another computer", self.alerts[-1])
 
     def test_the_far_machine_sending_input_home_brings_it_back_to_the_edge_it_left(self):
         self.assertTrue(self.connected())
@@ -126,7 +128,10 @@ class TakingTheFarMachineTests(Wire):
         self.controller.set_redirecting(True)
         self.assertTrue(wait_for(lambda: self.machine.responder.owner is not None))
         self.machine.responder.stop()
-        self.assertTrue(wait_for(lambda: not self.controller.redirecting, 5.0), self.alerts)
+        self.assertTrue(wait_for(
+            lambda: not self.controller.redirecting
+            and any("Lost the link" in text or "closed" in text for text in self.alerts),
+            5.0), self.alerts)
         self.assertTrue(any("Lost the link" in text or "closed" in text for text in self.alerts), self.alerts)
 
     def test_a_pairing_that_does_not_let_this_mac_drive_is_not_taken(self):
@@ -148,6 +153,37 @@ class TakingTheFarMachineTests(Wire):
         self.machine.clipboard.copy("copied there")
         self.controller.set_redirecting(False)
         self.assertTrue(wait_for(lambda: ("copied there", None) in self.clipboard.set_calls), self.clipboard.set_calls)
+
+    def test_stopped_outbound_link_retries_and_stays_connected_while_inbound_link_is_live(self):
+        from types import SimpleNamespace
+        import link_state
+        self.assertTrue(self.connected())
+        link = self.controller._primary_link
+        peer_bytes = self.machine.own
+        self.controller.responder = SimpleNamespace(
+            links=lambda: {peer_bytes},
+            caps_of=lambda _peer: frozenset(),
+            reverse_targets=lambda: {},
+            key_route_link_changed=lambda _link: None,
+            crossing_held=False,
+            driven=False,
+            peers_changed=lambda: None,
+            rearm=lambda: None,
+            send=lambda *_args, **_kwargs: False,
+        )
+        self.controller.cfg = self.controller.cfg.__class__(**{
+            **self.controller.cfg.__dict__,
+            "reconnect_interval_s": 0.05,
+        })
+        link.stop(wait=True)
+        # Inbound link is still live, so the Mac status remains connected rather than Disconnected.
+        self.assertTrue(self.controller.connected)
+        self.assertEqual(link_state.describe(self.controller).key, "mac")
+        # The stopped outbound link retries automatically with backoff and comes back up.
+        self.assertTrue(wait_for(lambda: link.live() and protocol.id_text(peer_bytes) in self.controller._peers_up, 5.0),
+                        self.controller.connection_status)
+        self.assertTrue(self.controller.set_redirecting(True))
+        self.assertTrue(wait_for(lambda: self.machine.responder.owner is not None))
 
 
 class DrivenMacTests(unittest.TestCase):

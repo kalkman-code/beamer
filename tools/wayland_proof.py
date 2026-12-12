@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from linux_proof_process import OwnedProcess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,9 +40,21 @@ COMMANDS = WORK / "commands"
 ESC, A, S, ONE, LEFTSHIFT, LEFTCTRL, LEFTALT, C, I = 1, 30, 31, 2, 42, 29, 56, 46, 23
 BTN_LEFT = 0x110
 CAPTURE_ANSWER = [(LEFTALT, I), (LEFTALT, S)]          # Allow Remote Input Capturing, Share
-REMOTE_ANSWER = [(LEFTALT, I), (LEFTALT, C), (LEFTALT, S)]  # Interaction, Clipboard, Share
+REMOTE_ANSWER = [(LEFTALT, I), (LEFTALT, C), (LEFTALT, S)]
 
 failures = []
+
+
+def register_proof_identity():
+    """Give source fixtures the same portal identity that an installed desktop app has."""
+    import portal
+    original = portal.JeepneyBus
+    def registered(*args, **kwargs):
+        bus = original(*args, **kwargs)
+        bus.call(portal.OBJECT_PATH, "org.freedesktop.host.portal.Registry", "Register", "sa{sv}",
+                 ("uk.co.kalkman.BeamerProof", {}))
+        return bus
+    portal.JeepneyBus = registered
 
 
 def check(name, ok, detail=""):
@@ -118,7 +131,7 @@ class Hand:
         with self._lock:
             self._call("NotifyPointerAxisDiscrete", "ui", (0, steps))
 
-    def answer_later(self, chords, delay=2.5, gap=0.8):
+    def answer_later(self, chords, delay=6.0, gap=0.8):
         def go():
             time.sleep(delay)
             for chord in chords:
@@ -139,7 +152,7 @@ class Observer:
 
     def launch(self):
         self.mark()
-        self._process = subprocess.Popen(
+        self._process = OwnedProcess(
             [os.environ.get("OBSERVER_PYTHON", "/usr/bin/python3"), str(Path(__file__).with_name("wayland_observer.py")),
              str(OBSERVED), str(COMMANDS)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ready = wait(lambda: self.seen("ready"), timeout=15)
@@ -268,6 +281,10 @@ def proof_two_monitor_barriers(hand, observer, layout):
 
     sender = Sender(axis="y", sign=-1)
     model = return_edge.ReturnEdge("top", display=display_a)
+    bx = b.x + b.width // 2
+    by = b.y + min(12, max(1, b.height // 8))
+    # Homing through (0, 0) after arming A's top barrier would capture setup motion.
+    hand.to(bx, by)
     hooks, enabled, _homes, _problems = start_capture(hand, sender, observer, [model])
     try:
         zones = list(hooks._zones)
@@ -285,9 +302,6 @@ def proof_two_monitor_barriers(hand, observer, layout):
         check("no display key was rejected by geometry matching", not hooks._unmatched_displays_logged,
               hooks._unmatched_displays_logged)
 
-        bx = b.x + b.width // 2
-        by = b.y + min(12, max(1, b.height // 8))
-        hand.to(bx, by)
         for _ in range(12):
             hand.move(0, -10)
             time.sleep(0.02)
@@ -296,7 +310,9 @@ def proof_two_monitor_barriers(hand, observer, layout):
               f"away={sender.away} holding={hooks.holding} position={desktop_portal.cursor_position()}")
 
         ax, ay = a.x + a.width // 2, a.y + min(12, max(1, a.height // 8))
-        hand.to(ax, ay)
+        end_y = max(min(rect.y for rect in rects), by - 120)
+        hand.move(0, ay - end_y)
+        hand.move(ax - bx, 0)
         for _ in range(12):
             hand.move(0, -10)
             time.sleep(0.02)
@@ -305,12 +321,16 @@ def proof_two_monitor_barriers(hand, observer, layout):
               f"away={sender.away} holding={hooks.holding} walls={hooks._walls}")
         if crossed:
             hand.tap(125, 42, ESC)
-            rearmed = wait(lambda: hooks._session is not None and hooks._session.enabled and not hooks.holding,
+            # Mutter unplugs its libei devices after cancellation; enabled alone is premature.
+            removed = wait(lambda: not hooks._devices, timeout=4)
+            rearmed = removed and wait(lambda: hooks._session is not None and hooks._session.enabled
+                                      and hooks._devices and not hooks.holding,
                            timeout=4)
             check("the Mutter cancel shortcut re-arms the capture session", rearmed,
-                  f"enabled={getattr(hooks._session, 'enabled', None)} walls={hooks._walls}")
+                  f"removed={removed} enabled={getattr(hooks._session, 'enabled', None)} walls={hooks._walls}")
             sender.away = False
-            hand.to(ax, ay)
+            sender.pushed = 0
+            hand.move(0, ay - a.y)
             for _ in range(12):
                 hand.move(0, -10)
                 time.sleep(0.02)
@@ -456,14 +476,14 @@ def capture_child():
 
 def proof_killed_process_lets_go(hand, observer):
     observer.close()
-    child = subprocess.Popen([sys.executable, __file__, "capture-child"], stdout=subprocess.PIPE, text=True)
+    child = OwnedProcess([sys.executable, __file__, "capture-child"], stdout=subprocess.PIPE, text=True)
     try:
         hand.answer_later(CAPTURE_ANSWER)
         enabled = child.stdout.readline().strip() == "enabled"
         observer.launch()
         push_to_edge(hand)
         away = child.stdout.readline().strip() == "away"
-        os.kill(child.pid, signal.SIGKILL)
+        child.kill()
         child.wait(timeout=5)
         observer.mark()
         time.sleep(0.5)
@@ -492,6 +512,7 @@ def proof_injection(hand, observer):
     check("remote control starts once the desktop is answered, with a keyboard, its layout and an absolute pointer",
           up and not problems, f"ready={remote.ready.is_set()} problems={problems}")
     if not up:
+        inject_portal.stop()
         return
     check("the desktop's permission is remembered", portal.TokenStore("remote-desktop").read() != "")
     observer.launch()
@@ -522,7 +543,7 @@ def proof_injection(hand, observer):
 
     observer.mark()
     # A letter straight after Caps Lock, as a sender sends one: in the new lock's case (KWin typed
-    # the old one before 1.5.3; 14-10-2026).
+    # the old one before 1.5.3).
     for name in ("caps_lock", "B", "caps_lock", "c"):
         inject_portal.inject_key(name, True, name.lower() if len(name) == 1 else None)
         inject_portal.inject_key(name, False, name.lower() if len(name) == 1 else None)
@@ -562,7 +583,7 @@ def proof_injection(hand, observer):
     check("release_all lets go of every key and button held for the peer", released,
           f"{observer.keys()} {observer.seen('button')}")
 
-    proof_clipboard(observer)
+    proof_clipboard(observer, hand)
 
     inject_portal.stop()
     inject_portal._remote = None
@@ -587,7 +608,7 @@ def png_bytes():
     return bytes(buffer.data())
 
 
-def proof_clipboard(observer):
+def proof_clipboard(observer, hand):
     import clipboard_portal
 
     observer.mark()
@@ -607,6 +628,8 @@ def proof_clipboard(observer):
     check("Beamer's own copy is not read back as a change", clipboard_portal.changed_contents() == (None, None))
 
     stamp = clipboard_portal.change_stamp()
+    hand.tap(A)
+    check("the copying app receives a fresh input serial", wait(lambda: ("a", True) in observer.keys()))
     observer.command("copy:from the desktop")
     moved = wait(lambda: clipboard_portal.change_stamp() != stamp, timeout=4)
     contents = clipboard_portal.changed_contents()
@@ -618,7 +641,11 @@ def proof_clipboard(observer):
     pasted = subprocess.run(["wl-paste", "--no-newline", "--type", "image/png"], capture_output=True, timeout=10)
     check("another app pastes Beamer's image", pasted.stdout == png,
           f"{len(pasted.stdout)} bytes, sha {hashlib.sha256(pasted.stdout).hexdigest()[:12]}")
-    copier = subprocess.Popen(["wl-copy", "--type", "image/png"], stdin=subprocess.PIPE)
+    # wl-copy forks a daemon that keeps serving the copy; given this process's stdout it would hold
+    # wayland_proof.sh's tee open after the result, so the run never ends.
+    with open(WORK / "wl-copy.log", "ab") as copy_log:
+        copier = OwnedProcess(["wl-copy", "--type", "image/png"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=copy_log)
     copier.communicate(png, timeout=10)
     wait(lambda: clipboard_portal.change_stamp() is not None, timeout=1)
     got = None
@@ -627,7 +654,9 @@ def proof_clipboard(observer):
         text, image = clipboard_portal.changed_contents()
         got = image
         time.sleep(0.1)
-    check("Beamer reads another app's image", got == png, f"{None if got is None else len(got)} bytes")
+    log = (WORK / "wl-copy.log").read_text(errors="replace").strip()
+    check("Beamer reads another app's image", got == png,
+          f"{None if got is None else len(got)} bytes; wl-copy exit {copier.returncode} {log}")
 
 
 def main():
@@ -641,13 +670,13 @@ def main():
 
         qt_app = QGuiApplication.instance() or QGuiApplication([])
     hand = Hand()
-    hand.tap(ESC)  # out of the Overview the headless shell starts in
     # The portal and its GNOME back end start on first use, slowly: woken here, so the first dialog
     # opens as soon as it is asked for.
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path",
                     "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.ReadAll", "[]"],
                    capture_output=True, timeout=30)
     time.sleep(1.0)
+    hand.tap(ESC)  # Leave Overview after the shell and portals have finished starting.
     observer = Observer()
     try:
         if layout in ("side-by-side", "stacked"):
@@ -663,6 +692,7 @@ def main():
 
 
 if __name__ == "__main__":
+    register_proof_identity()
     if len(sys.argv) > 1 and sys.argv[1] == "capture-child":
         capture_child()
     else:

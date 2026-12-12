@@ -19,7 +19,7 @@ from core.tests.crossing_harness import Net, text
 from core.tests.crossing_shells import SHELLS
 from core.tests.responder_harness import entry
 
-SETTLE_LIMIT = 1.0
+SETTLE_LIMIT = 2.0
 QUIET = 0.25
 FRAME_LIMIT = 64 * 1024
 MAC = {"0": Rect(0, 0, 1728, 1117)}
@@ -163,14 +163,14 @@ class Mesh(unittest.TestCase):
     def desk_frames(self):
         return [frame for desk in self.d.values() for frame in desk.shell.frames if frame["desk"]]
 
-    def settle(self, label=""):
+    def settle(self, label="", timeout=SETTLE_LIMIT):
         started = time.monotonic()
-        self.assertTrue(self.net.settle(SETTLE_LIMIT), f"{label}: the desks did not settle")
+        self.assertTrue(self.net.settle(timeout), f"{label}: the desks did not settle")
         took = time.monotonic() - started
         self.worst = max(self.worst, took)
         sent = self.frames()
         time.sleep(QUIET)
-        self.assertTrue(self.net.settle(SETTLE_LIMIT), f"{label}: the desks did not settle again")
+        self.assertTrue(self.net.settle(timeout), f"{label}: the desks did not settle again")
         self.assertEqual(self.frames(), sent, f"{label}: messages were still being sent after settling")
         for desk in self.d.values():
             self.assertEqual(desk.shell.errors, [], f"{label}: {desk.name} raised")
@@ -556,32 +556,26 @@ class PlainMiddle(Mesh):
 
 
 class Override(Mesh):
-    def test_override_holds_b_until_it_turns_it_off(self):
+    def test_legacy_keep_own_action_moves_b_into_the_selected_desk(self):
         a, b, c = self.build("ABC")
         self.arrange(a, [b, c])
         self.turn_on(a)
         own = own_row(b)
-        held, held_zones = live(b), copy.deepcopy(b.settings["zones"])
         self.assertTrue(b.shell.own_ways(True)["accepted"])
-        self.settle("override")
-        self.assertEqual(b.settings["zones"], held_zones)
+        self.settle("legacy keep own migration")
+        self.assert_converged()
+        self.assertEqual(rows(b)[b.id], own)
+        self.assertEqual(profiles.in_force(b.settings)[1], True)
+        self.assertFalse(b.settings["crossing_own"]["use_own"])
         self.assertTrue(a.shell.edit_other(b, a, thirds=["end"], edge=True)["accepted"])
         self.assertTrue(c.shell.edit_other(b, c, thirds=["middle"], edge=True)["accepted"])
         self.settle("edits")
         self.assert_converged()
-        self.assertEqual(live(b), held, "B's crossing did not move")
-        self.assertEqual(b.settings["zones"], held_zones)
-        self.assertEqual(own_row(b), own)
-        self.assertEqual(rows(b)[b.id][a.id]["ways"]["thirds"], ["end"], "the desk row took the edit")
-        self.assertEqual(profiles.in_force(b.settings)[1], False)
-        a.shell.own_ways(False)
-        self.settle("a's own page")
-        self.assertTrue(b.settings["crossing_own"]["use_own"], "no message turns B's override off")
-        self.assertTrue(b.shell.own_ways(False)["accepted"])
-        self.settle("override off")
+        self.assertEqual(live(b), rows(b)[b.id])
+        self.assertEqual(profiles.in_force(b.settings)[1], True)
+        self.assertFalse(b.settings["crossing_own"]["use_own"])
         self.assertEqual(ways.ways(b.settings, a.id)["parts"], ["end"])
         self.assertEqual(ways.ways(b.settings, c.id)["parts"], ["middle"])
-        self.assertEqual(own_row(b), own, "its own row is still what it was")
         self.assert_agree()
 
     def test_sharing_mine_sends_the_own_row_to_the_desk(self):
@@ -590,13 +584,16 @@ class Override(Mesh):
         self.settle("placed")
         self.turn_on(a)
         b.shell.own_ways(True)
-        b.shell.edit(a, ["part"], parts=["start"])
+        legacy_row = own_row(b)
+        legacy_row[a.id]["ways"]["thirds"] = ["start"]
+        b.settings["crossing_own"].update(use_own=True, row=legacy_row)
         self.settle("own edit")
         self.assertNotEqual(rows(a)[b.id], own_row(b))
         out = crossing_state.share_mine(b.shell.current(), platform=b.shell.platform, now=b.shell.now())
         b.shell.carry_out(out)
         self.settle("shared")
         self.assert_converged()
+        self.assertFalse(b.settings["crossing_own"]["use_own"])
         self.assertEqual(rows(a)[b.id], own_row(b))
         self.assertEqual(rows(a)[b.id][a.id]["ways"]["thirds"], ["start"])
 

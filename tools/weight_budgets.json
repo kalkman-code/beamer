@@ -1,0 +1,20 @@
+{
+  "startup": {
+    "darwin/mac": {
+      "ready_seconds": 4
+    },
+    "win32/qt": {
+      "indicator_seconds": 2,
+      "ready_seconds": 4
+    }
+  },
+  "win32/qt-wakeups": {
+    "min_seconds": 599,
+    "cpu_one_core_percent": 0.5,
+    "rss_max_bytes": 268435456,
+    "rss_growth_bytes": 8388608,
+    "window_refreshes": 0,
+    "context_switches_per_s": 5,
+    "native_timer_events_per_s": 2
+  }
+}

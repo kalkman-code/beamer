@@ -1,5 +1,5 @@
-"""rc14, 10-10-2026: the rig's corner sent input home onto the end of the Mac's bottom edge, and the
-hand still moving left from that push crossed the Mac's left zone to the loan laptop 14 ms later."""
+"""An incoming corner crossing lands on the end of the Mac's bottom edge. Without grace,
+leftward motion from the same push crossed the Mac's left zone 14 ms later."""
 
 import os
 import sys
@@ -14,10 +14,10 @@ BOUNDS = (0, 0, 1728, 1117)
 
 
 def three_ways():
-    """The Mac as the owner's log had it: the rig below, the loan laptop on the left, at 360 px."""
+    """The test Mac has a PC below and a laptop on the left at 360 px."""
     return CrossingEngine(resistance_px=360, ways=[
-        Ways("rig", frozenset({"edge"}), "bottom", frozenset(return_edge.PARTS), "top_right"),
-        Ways("acg", frozenset({"edge"}), "left", frozenset(return_edge.PARTS), "top_right"),
+        Ways("desk", frozenset({"edge"}), "bottom", frozenset(return_edge.PARTS), "top_right"),
+        Ways("loaner", frozenset({"edge"}), "left", frozenset(return_edge.PARTS), "top_right"),
     ])
 
 
@@ -40,24 +40,24 @@ class ArrivalGrace(unittest.TestCase):
             self.assertLessEqual(x, BOUNDS[2] - 1 - return_edge.LANDING_CLEAR_PX, offset)
 
     def test_coming_home_through_the_notch_lands_mid_notch_just_below_it(self):
-        # 1.5.3: an option to always come home through the same spot.
+        # Always return through the same spot.
         self.assertEqual(CrossingEngine.notch_arrival_point((790, 938), 32, BOUNDS, displays=[BOUNDS]), (864, 34))
 
-    def test_the_bridge_lands_at_the_notch_only_for_the_machine_returning_through_it(self):
+    def test_the_bridge_lands_at_the_notch_only_for_a_scoped_return_with_notch_geometry(self):
         from types import SimpleNamespace
         import bridge
         warped = []
         fake = SimpleNamespace(
             notch_range=(790, 938), notch_depth=32, logger=None,
-            book=SimpleNamespace(zones=lambda: [dict(peer="rig", kind="notch", return_here=True)]),
             _current_desktop_bounds=lambda: BOUNDS, _current_displays=lambda: [BOUNDS],
             _warp_cursor_to=warped.append, _notify_crossing=lambda *_: None)
-        bridge.KVMController._arrive(fake, "right", 0.5, peer="rig")
-        bridge.KVMController._arrive(fake, "right", 0.5, peer="acg")
+        bridge.KVMController._arrive(fake, "right", 0.5, peer="desk", prefer_notch=True)
+        bridge.KVMController._arrive(fake, "right", 0.5, peer="desk")
+        bridge.KVMController._arrive(fake, "right", 0.5, peer="loaner")
         fake.notch_range = None
-        bridge.KVMController._arrive(fake, "right", 0.5, peer="rig")
+        bridge.KVMController._arrive(fake, "right", 0.5, peer="desk", prefer_notch=True)
         self.assertEqual(warped[0], (864, 34))
-        self.assertEqual([point[0] for point in warped[1:]], [BOUNDS[2] - 1 - 2.0] * 2)
+        self.assertEqual([point[0] for point in warped[1:]], [BOUNDS[2] - 1 - 2.0] * 3)
 
     def test_the_push_that_brought_input_home_does_not_go_on_to_another_machine(self):
         machine = three_ways()
@@ -65,7 +65,7 @@ class ArrivalGrace(unittest.TestCase):
         self.assertIsNone(flick_left(machine, CrossingEngine.arrival_point("bottom", 0.0, BOUNDS)))
 
     def test_without_the_grace_the_same_flick_crosses(self):
-        self.assertEqual(flick_left(three_ways(), (0.0, 1112.0)).peer, "acg")
+        self.assertEqual(flick_left(three_ways(), (0.0, 1112.0)).peer, "loaner")
 
     def test_a_push_after_the_grace_crosses(self):
         machine = three_ways()
@@ -77,7 +77,7 @@ class ArrivalGrace(unittest.TestCase):
             if step.crossed:
                 break
         self.assertTrue(step.crossed)
-        self.assertEqual(step.peer, "acg")
+        self.assertEqual(step.peer, "loaner")
 
     def test_moving_back_off_an_edge_ends_its_grace_early(self):
         machine = three_ways()

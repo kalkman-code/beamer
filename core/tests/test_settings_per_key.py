@@ -1,4 +1,4 @@
-"""Same on all machines, value by value (rc14, 10-10-2026): an edit carries only what a person
+"""Same on all machines, value by value: an edit carries only what a person
 changed, so a value a machine missed or never set no longer overwrites real choices everywhere."""
 
 import unittest

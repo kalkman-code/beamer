@@ -4,7 +4,7 @@ are chosen, the capture is wired to the sender's zones and its way home, and mai
 clean exit with no desktop portal to reach. On X11 the X11 parts are chosen, the capture starts on
 a fake X connection holding the grab predicate, and the receiver listens. Either way, of Windows'
 modules only the pure pieces capture_x11 borrows are loaded. Skipped on
-Windows, where a faked platform would break the stdlib; the rig proves the other half, that
+Windows, where a faked platform would break the stdlib; the PC proves the other half, that
 Windows is unchanged."""
 
 import json
@@ -20,9 +20,9 @@ WINDOWS_ONLY = (
     "capture_win", "desktop_win", "clipboard_win", "autostart_win", "firewall_win", "unlock_win",
     "input_injector", "touchpad_injector", "winreg", "msvcrt",
 )
-PORT = 24993
 # capture_x11 borrows Windows' pure pieces (the trigger, the mouse messages, the US places).
-X11_ALLOWED = {"capture_win", "input_injector"}
+# The borrowed injector imports pure firewall advice; admin_mode imports pure task XML helpers.
+X11_ALLOWED = {"capture_win", "input_injector", "firewall_win", "autostart_win"}
 
 
 class FakeX:
@@ -68,6 +68,7 @@ def child(mode: str, config: Path) -> None:
         return
 
     import kvm_bridge_win
+    import feature_ledger
     from core.receiver import ServerState
 
     if mode == "window":
@@ -78,6 +79,8 @@ def child(mode: str, config: Path) -> None:
             "capture_portal", "inject_portal", "clipboard_portal", "desktop_portal", "autostart_x11"]
         app = QApplication([])
         window = kvm_bridge_win.WindowsApplication(config)
+        window.show()
+        app.processEvents()
         window.start()
         assert window.windowTitle() == "Beamer"
         assert "Wayland support is coming" not in window._status_detail, window._status_detail
@@ -96,13 +99,17 @@ def child(mode: str, config: Path) -> None:
         # Nothing is captured, so the shortcut cannot send input away.
         assert window.sender.input_held() is False
         assert window._identity()["platform"] == "linux"
+        assert "text" not in window._identity()["caps"]
         # What Wayland takes away, said where it applies, and no window drawn at an edge.
         assert platform_parts.WAYLAND is True
         assert "only brings input back" in window.wayland_shortcut_note.text()
         assert not window.wayland_shortcut_note.isHidden()
-        assert window.hold_switch.isHidden() and window.pointer_module.isHidden()
+        assert not feature_ledger.is_available(window.fullscreen_hold_module)
+        assert not feature_ledger.is_available(window.pointer_module)
+        assert not feature_ledger.is_available(window.idle_pointer_module)
+        assert not window.pointer_switch.isVisibleTo(window.features_page)
         assert "full-screen" in window.wayland_crossing_note.text() and not window.wayland_crossing_note.isHidden()
-        # The Send button only beeped on Wayland (KDE report, 13-10-2026): it is dimmed and says why.
+        # The Send button only beeped on Wayland. Now it is dimmed and says why.
         window._any_send = lambda: True  # a linked machine this PC drives
         window._refresh_window()
         assert not window.redirect_button.isEnabled() and not window.redirect_action.isEnabled()
@@ -172,6 +179,7 @@ def x11_child() -> None:
 
     import kvm_bridge_win
     import platform_parts
+    import feature_ledger
 
     assert platform_parts.capture is capture_x11
     assert platform_parts.injector.__name__ == "inject_x11"
@@ -180,21 +188,26 @@ def x11_child() -> None:
     assert platform_parts.desktop is desktop_x11
     app = QApplication([])
     window = kvm_bridge_win.WindowsApplication(Path(sys.argv[2]))
+    window.show()
+    app.processEvents()
     window.start()
     assert "Wayland" not in window._status_detail, window._status_detail
     assert window._identity()["platform"] == "linux"
     assert "gestures" not in window._identity()["caps"] and "text" in window._identity()["caps"]
-    assert platform_parts.WAYLAND is False and window.wayland_shortcut_note.isHidden() and not window.hold_switch.isHidden()
+    assert platform_parts.WAYLAND is False and window.wayland_shortcut_note.isHidden()
+    assert feature_ledger.is_available(window.fullscreen_hold_module)
+    assert window.hold_switch.isEnabled()
     window._any_send = lambda: True
     window._refresh_window()
     assert window.redirect_button.isEnabled() and window.wayland_send_note.isHidden()
-    assert window.hooks._predicate is not None and window.hooks._predicate() is False
+    assert window.hooks._device_predicates is not None
+    assert all(predicate() is False for predicate in window.hooks._device_predicates)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and not window.server.listening:
         app.processEvents()
         time.sleep(0.05)
     assert window.server.listening
-    socket.create_connection(("127.0.0.1", PORT), timeout=2).close()
+    socket.create_connection(("127.0.0.1", window._config.port), timeout=2).close()
     assert fake.devices_read >= 1, "the capture never started"
     window.quit()
     window.deleteLater()
@@ -210,15 +223,18 @@ class LinuxStartTest(unittest.TestCase):
             import PySide6  # noqa: F401
         except ImportError:
             self.skipTest("needs PySide6")
+        from core.tests.responder_harness import free_port
+
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "settings.json"
             (Path(directory) / "config.json").write_text(json.dumps({
-                "host": "192.0.2.20", "port": PORT, "auth_token": "synthetic", "paired_with": "MacBook Pro",
+                "host": "192.0.2.20", "port": free_port(), "auth_token": "synthetic", "paired_with": "MacBook Pro",
                 "mac_host": "192.0.2.10", "mac_return_edge": "left",
                 "allow_mac_to_drive": True, "send_to_mac": True,
             }))
             env = dict(os.environ, QT_QPA_PLATFORM="offscreen", XDG_CONFIG_HOME=directory, XDG_SESSION_TYPE="wayland")
             env.pop("LOCALAPPDATA", None)
+            env.pop("DISPLAY", None)
             for mode in ("window", "main", "main-hidden"):
                 done = subprocess.run(
                     [sys.executable, str(Path(__file__).resolve()), mode, str(config)],
@@ -242,6 +258,7 @@ class LinuxStartTest(unittest.TestCase):
             self.skipTest("needs PySide6")
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
         from core import protocol
+        from core.tests.responder_harness import free_port
 
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         import app_config
@@ -251,7 +268,7 @@ class LinuxStartTest(unittest.TestCase):
             # A machine paired by 1.5.0, so the hooks go in: neither a typed token nor one migrated
             # from 1.4.x links (protocol.linkable).
             settings = app_config.migrate({
-                "host": "192.0.2.20", "port": PORT, "auth_token": protocol.id_text(bytes(range(32))), "paired_with": "MacBook Pro",
+                "host": "192.0.2.20", "port": free_port(), "auth_token": protocol.id_text(bytes(range(32))), "paired_with": "MacBook Pro",
                 "mac_host": "192.0.2.10", "mac_return_edge": "left",
                 "allow_mac_to_drive": True, "send_to_mac": True,
             })

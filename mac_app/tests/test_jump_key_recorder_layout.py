@@ -26,6 +26,14 @@ class JumpKeyRecorderLayoutTests(unittest.TestCase):
         self.assertNotIn("Mono", font.fontName())
         self.assertEqual(recorder.line.orientation(), AppKit.NSUserInterfaceLayoutOrientationVertical)
 
+    def test_recorded_key_uses_body_type(self):
+        recorder = widgets.JumpKeyRecorder('ctrl+alt+h')
+        font = recorder.key.view.attributedStringValue().attribute_atIndex_effectiveRange_(
+            AppKit.NSFontAttributeName, 0, None
+        )[0]
+        self.assertEqual(font.pointSize(), theme.TYPE['body'])
+        self.assertNotIn('Mono', font.fontName())
+
 
 if __name__ == "__main__":
     unittest.main()

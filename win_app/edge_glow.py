@@ -23,7 +23,8 @@ from PySide6.QtGui import QColor, QCursor, QImage, QLinearGradient, QPainter, QP
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 import app_config
-from core import effects
+from core import effects, design_policy
+from core import custom_colours
 from core import return_edge as crossing
 from frame_clock import PREVIEW_MAX_RATE, frame_timer, start_paced
 import theme
@@ -187,7 +188,7 @@ def paint(painter: QPainter, rect: QRect, edge: str, style: str, colour: str, st
     painter.translate(rect.topLeft())
     local = QRect(0, 0, rect.width(), rect.height())
     painter.setOpacity(strength)
-    painter.fillRect(local, _colours(colour, along, length, dark))
+    painter.fillRect(local, _colours(colour, along, length, dark, local.width(), local.height()))
     painter.setOpacity(1.0)
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
     if beam:
@@ -213,6 +214,11 @@ def paint_corner(painter: QPainter, rect: QRect, corner: str, style: str, colour
     of its own, as its masks would otherwise cut the other wall's light."""
     vertical, horizontal = corner.split("_")
     ratio = painter.device().devicePixelRatioF() if painter.device() is not None else 1.0
+    try:
+        design_policy.check_surfaces([(rect.width(), rect.height(), ratio, 3)])
+        lease = design_policy.SurfaceLease([(rect.width(), rect.height(), ratio, 3)])
+    except design_policy.RenderLimit:
+        return
     for wall in (vertical, horizontal):
         layer = QImage(rect.size() * ratio, QImage.Format.Format_ARGB32_Premultiplied)
         layer.setDevicePixelRatio(ratio)
@@ -243,8 +249,13 @@ def _gradient_along(along: bool, length: int) -> QLinearGradient:
     return QLinearGradient(0, 0, 0, length) if along else QLinearGradient(0, 0, length, 0)
 
 
-def _colours(colour: str, along: bool, length: int, dark: bool = False) -> QLinearGradient:
-    gradient = _gradient_along(along, length)
+def _colours(colour: str, along: bool, length: int, dark: bool = False,
+             width: int | None = None, height: int | None = None) -> QLinearGradient:
+    custom = custom_colours.parse(colour)
+    if custom is not None and width is not None and height is not None:
+        gradient = QLinearGradient(*custom_colours.endpoints(width, height, custom["angle"]))
+    else:
+        gradient = _gradient_along(along, length)
     palette = effects.legible(app_config.palette_colours(colour), dark)
     if len(palette) == 1:
         palette = palette * 2
@@ -287,6 +298,7 @@ class EdgeGlow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._edge = "left"
         self._part = None
+        self._owner_override = None
         self._style = "glow"
         self._colour = "signal"
         self._size = "medium"
@@ -306,14 +318,19 @@ class EdgeGlow(QWidget):
         self._state.pace = effect_pace if effect_pace is not None else effects.pace(length)
         self._size_fraction = size_fraction
 
-    def set_pressure(self, edge: str, pressure: float, crossed: bool, part=None) -> None:
+    def set_pressure(self, edge: str, pressure: float, crossed: bool, part=None, owner=None) -> None:
         """`part` is the third of the edge being pushed for Part of the edge, which lights only
         that third, or the corner being pushed into, which lights that corner; None lights the
         whole edge."""
+        if custom_colours.valid(self._colour):
+            self._timer.stop()
+            self.hide()
+            return
         now = time.monotonic()
-        if edge != self._edge or part != self._part or self.isHidden():
+        if edge != self._edge or part != self._part or owner != self._owner_override or self.isHidden():
             self._edge, self._part = edge, part
-            self._place()
+            self._owner_override = owner
+            self._place(owner)
         self._state.push(pressure, crossed)
         self._updated_at = now
         if self.isHidden():
@@ -325,7 +342,7 @@ class EdgeGlow(QWidget):
         keep_on_top(self)
         self.update()
 
-    def _place(self) -> None:
+    def _place(self, owner_override=None) -> None:
         screens = QApplication.screens()
         if not screens:
             return
@@ -333,8 +350,8 @@ class EdgeGlow(QWidget):
         # The display the pointer is pushing on, as the effects' region takes it: on staggered
         # displays the outermost one may not be it, and a third of the wrong display would light.
         cursor = QCursor.pos()
-        owner = next((r for r in rects if r.x <= cursor.x() < r.x + r.width and r.y <= cursor.y() < r.y + r.height),
-                     None) or crossing.owning_monitor(rects, self._edge)
+        owner = owner_override or next((r for r in rects if r.x <= cursor.x() < r.x + r.width and r.y <= cursor.y() < r.y + r.height),
+                                       None) or crossing.owning_monitor(rects, self._edge)
         self._band = effects.edge_depth(owner.width, owner.height, self._size, self._size_fraction)
         if self._part in crossing.CORNERS:
             box = corner_of_monitor(owner, self._part, min(CORNER_ARM_PX, owner.width, owner.height))
@@ -364,6 +381,7 @@ class EdgeGlow(QWidget):
         keep_on_top(self)
         self.update()
 
+    @theme.qt_override
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         if self._part in crossing.CORNERS:
@@ -391,11 +409,8 @@ class GlowPreview(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-    def set_look(self, colour: str, edge: str) -> None:
-        if (colour, edge) != (self.colour, self.edge):
-            self.colour, self.edge = colour, edge
-            self.update()
 
+    @theme.qt_override
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -410,6 +425,12 @@ class GlowPreview(QWidget):
         # Painted on a layer of its own, as the real glow is on its own window: its masks cut the
         # glow, and on the widget itself they would cut the ground under it too.
         ratio = self.devicePixelRatioF()
+        try:
+            design_policy.check_surfaces([(self.width(), self.height(), ratio, 4)])
+            lease = design_policy.SurfaceLease([(self.width(), self.height(), ratio, 4)])
+        except design_policy.RenderLimit:
+            painter.end()
+            return
         layer = QImage(self.size() * ratio, QImage.Format.Format_ARGB32_Premultiplied)
         layer.setDevicePixelRatio(ratio)
         layer.fill(Qt.GlobalColor.transparent)

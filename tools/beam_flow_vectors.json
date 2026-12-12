@@ -1,0 +1,120 @@
+{
+  "format": "beamer-flow-vectors",
+  "version": 1,
+  "cases": [
+    {
+      "id": "portable-key",
+      "valid": true,
+      "content_hash": "c2fcc766f7f48f36c1e07b5d8370dacb684beb9e2bad5904cbae31794835aa8a",
+      "flow": {
+        "format": "beamer-flow",
+        "version": 1,
+        "name": "Portable key",
+        "steps": [{"kind": "key", "key": "space"}]
+      }
+    },
+    {
+      "id": "nested-condition-and-unverified-metadata",
+      "valid": true,
+      "content_hash": "ed60a388d98e6c3bbe47bd41adcf296019c39f8db485157f0d6aa104116df4b2",
+      "flow": {
+        "format": "beamer-flow",
+        "version": 1,
+        "name": "Review workspace",
+        "creator": "Example author",
+        "licence": "CC0-1.0",
+        "steps": [
+          {"kind": "key", "key": "space"},
+          {"kind": "if", "condition": {"kind": "last_result", "is": "success"},
+           "then": [{"kind": "beamer", "action": "show_action_list"}],
+           "else": [{"kind": "wait", "milliseconds": 250}]}
+        ]
+      }
+    },
+    {
+      "id": "literal-text-sensitive",
+      "valid": true,
+      "content_hash": "aa22bf430f4faa75cd08ab21c641fbbce8f3bfb360a4189cac0dde90c8959773",
+      "flow": {
+        "format": "beamer-flow",
+        "version": 1,
+        "name": "Sensitive example",
+        "steps": [{"kind": "text", "text": "Example text", "app": "editor"}]
+      }
+    },
+    {
+      "id": "reject-wrong-format",
+      "valid": false,
+      "flow": {
+        "format": "beamer-layout",
+        "version": 1,
+        "name": "Wrong format",
+        "steps": [{"kind": "key", "key": "space"}]
+      }
+    },
+    {
+      "id": "reject-unknown-property",
+      "valid": false,
+      "flow": {
+        "format": "beamer-flow",
+        "version": 1,
+        "name": "Unexpected authority",
+        "enabled": true,
+        "steps": [{"kind": "key", "key": "space"}]
+      }
+    },
+    {
+      "id": "reject-script-step",
+      "valid": false,
+      "flow": {
+        "format": "beamer-flow",
+        "version": 1,
+        "name": "No script",
+        "steps": [{"kind": "script", "source": "anything"}]
+      }
+    },
+    {
+      "id": "reject-switch-continuation",
+      "valid": false,
+      "flow": {
+        "format": "beamer-flow",
+        "version": 1,
+        "name": "No remote body courier",
+        "steps": [
+          {"kind": "switch_machine", "machine": "workstation"},
+          {"kind": "key", "key": "space"}
+        ]
+      }
+    },
+    {
+      "id": "reject-duplicate-keys-raw",
+      "valid": false,
+      "raw_base64": "eyJmb3JtYXQiOiJiZWFtZXItZmxvdyIsImZvcm1hdCI6ImJlYW1lci1mbG93IiwidmVyc2lvbiI6MSwibmFtZSI6IngiLCJzdGVwcyI6W3sia2luZCI6ImtleSIsImtleSI6InNwYWNlIn1dfQ=="
+    },
+    {
+      "id": "reject-invalid-utf8-raw",
+      "valid": false,
+      "raw_base64": "eyJmb3JtYXQiOiJiZWFtZXItZmxvdyIsInZlcnNpb24iOjEsIm5hbWUiOiJiYWT/Iiwic3RlcHMiOlt7ImtpbmQiOiJrZXkiLCJrZXkiOiJzcGFjZSJ9XX0="
+    },
+    {
+      "id": "reject-trailing-data-raw",
+      "valid": false,
+      "raw_base64": "eyJmb3JtYXQiOiJiZWFtZXItZmxvdyIsInZlcnNpb24iOjEsIm5hbWUiOiJ4Iiwic3RlcHMiOlt7ImtpbmQiOiJrZXkiLCJrZXkiOiJzcGFjZSJ9XX0ge30="
+    },
+    {
+      "id": "reject-nonfinite-nan-raw",
+      "valid": false,
+      "raw_base64": "eyJmb3JtYXQiOiJiZWFtZXItZmxvdyIsInZlcnNpb24iOk5hTiwibmFtZSI6IngiLCJzdGVwcyI6W3sia2luZCI6ImtleSIsImtleSI6InNwYWNlIn1dfQ=="
+    },
+    {
+      "id": "reject-nonfinite-overflow-raw",
+      "valid": false,
+      "raw_base64": "eyJmb3JtYXQiOiJiZWFtZXItZmxvdyIsInZlcnNpb24iOjEsIm5hbWUiOiJ4Iiwic3RlcHMiOlt7ImtpbmQiOiJtb3ZlIiwiZGlzcGxheSI6Im1haW4iLCJ4IjoxZTk5OSwieSI6MCwiYXBwIjoiZWRpdG9yIn1dfQ=="
+    },
+    {
+      "id": "reject-depth-25-raw",
+      "valid": false,
+      "raw_base64": "eyJmb3JtYXQiOiJiZWFtZXItZmxvdyIsInZlcnNpb24iOjEsIm5hbWUiOiJ4Iiwic3RlcHMiOlt7ImtpbmQiOiJrZXkiLCJrZXkiOiJzcGFjZSJ9XSwiZXh0cmEiOltbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1swXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXX0="
+    }
+  ]
+}

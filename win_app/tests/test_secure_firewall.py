@@ -15,19 +15,20 @@ SCRIPT = Path(__file__).resolve().parents[1] / "Manage-SecureDesktop.ps1"
 
 @unittest.skipUnless(POWERSHELL, "PowerShell is required")
 class SecureFirewallTests(unittest.TestCase):
-    def invoke(self, peers, ids, *, script=SCRIPT):
+    def invoke(self, peers, ids, *, script=SCRIPT, restore=False):
         with tempfile.TemporaryDirectory() as directory:
             settings = Path(directory) / "settings.json"
             settings.write_text(json.dumps({"peers": peers}), encoding="utf-8")
             env = dict(os.environ, BEAMER_FIREWALL_SCRIPT=str(script),
                        BEAMER_FIREWALL_SETTINGS=str(settings),
-                       BEAMER_FIREWALL_IDS=json.dumps(ids))
+                       BEAMER_FIREWALL_IDS=json.dumps(ids), BEAMER_FIREWALL_RESTORE=str(int(restore)),
+                       BEAMER_FIREWALL_SCOPE=json.dumps({"source_settings": str(settings), "peer_ids": ids}))
             return subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", r'''
 $ErrorActionPreference = 'Stop'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:BEAMER_FIREWALL_SCRIPT, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Script syntax errors' }
-foreach ($name in @('Get-ApprovedPeerAddresses', 'Enable-ApprovedPeerFirewall')) {
+foreach ($name in @('Get-ApprovedPeerAddresses', 'Enable-ApprovedPeerFirewall', 'Enable-GrantedPeerFirewall', 'Restore-UnchangedGrant')) {
     $function = $ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name}, $true)
     if (-not $function) { throw "Missing production function: $name" }
     . ([scriptblock]::Create($function.Extent.Text))
@@ -37,8 +38,28 @@ function Set-NetFirewallRule {
     param($DisplayName, $Profile, $RemoteAddress, $Enabled)
     $script:rule = @{name=$DisplayName; profile=$Profile; remote=@($RemoteAddress); enabled=$Enabled}
 }
-$addresses = @(Get-ApprovedPeerAddresses $env:BEAMER_FIREWALL_SETTINGS (ConvertFrom-Json $env:BEAMER_FIREWALL_IDS))
-Enable-ApprovedPeerFirewall $addresses
+function Disable-NetFirewallRule {
+    param($DisplayName)
+    $script:rule = @{name=$DisplayName; profile='Any'; remote=@(); enabled='False'}
+}
+function Get-FileHash { param($LiteralPath, $Algorithm) return @{Hash='unchanged'} }
+function New-ItemProperty { param($Path, $Name, $PropertyType, $Value, [switch]$Force) }
+function Set-Service { param($Name, $StartupType) }
+function Start-Service { param($Name) $script:started = $true }
+$Executable = 'Invoke-TestGrantScope'
+function Invoke-TestGrantScope([string]$Operation) {
+    $global:LASTEXITCODE = 0
+    if ($Operation -ceq '--can-start') { return }
+    if ($Operation -cne '--firewall-scope') { throw 'Unexpected worker operation' }
+    $env:BEAMER_FIREWALL_SCOPE
+}
+if ($env:BEAMER_FIREWALL_RESTORE -eq '1') {
+    $GrantFile = $env:BEAMER_FIREWALL_SETTINGS
+    $ApprovedKey = 'HKLM:\Synthetic'
+    $script:started = $false
+    Restore-UnchangedGrant @{Hash='unchanged';Approved=@('synthetic');Firewall=$true;Running=$true;StartType='Automatic'}
+    $script:rule.started = $script:started
+} else { Enable-GrantedPeerFirewall | Out-Null }
 $script:rule | ConvertTo-Json -Compress
 '''], env=env, capture_output=True, text=True, timeout=30)
 
@@ -68,6 +89,23 @@ $script:rule | ConvertTo-Json -Compress
                 result = self.invoke(peers, ids)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn('"enabled"', result.stdout)
+
+    def test_no_effective_grants_disable_the_rule(self):
+        result = self.invoke([], [])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rule = json.loads(result.stdout)
+        self.assertEqual(rule["enabled"], "False")
+        self.assertEqual(rule["remote"], [])
+
+    def test_rollback_restores_only_effective_address_scope(self):
+        for peers, ids, enabled in (([{"id": "a", "host": "192.0.2.1"}], ["a"], True), ([], [], False)):
+            with self.subTest(effective=enabled):
+                result = self.invoke(peers, ids, restore=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rule = json.loads(result.stdout)
+                self.assertEqual(rule["started"], enabled)
+                self.assertEqual(rule["enabled"], str(enabled))
+                self.assertEqual(rule["remote"], ["192.0.2.1"] if enabled else [])
 
 
 if __name__ == "__main__":

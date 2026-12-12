@@ -1,5 +1,5 @@
 """The Crossing map's thirds breaks, shortcut-cycle badge, fit, seam and notch dash, on a standalone
-canvas with synthetic tiles (rc14: ticks hung inside the lower tile and the tick read as a caret)."""
+canvas with synthetic tiles. Ticks must stay clear of the lower tile and read as a divider."""
 
 import sys
 import unittest
@@ -51,6 +51,11 @@ def canvas_for(tiles=ROW, size=(850, 260), desk=None, own=None):
                        cycle={key: True for key in tiles if key != OWN}, cycle_enabled=True)
     canvas._draw(False)
     return canvas
+
+
+def name_pad(frame):
+    """The name's side padding since 52b7ea120: 12pt on a tile at least 76pt wide, else 6pt."""
+    return 12 if frame[2] >= 76 else 6
 
 
 def rect_of(layer):
@@ -153,7 +158,7 @@ class MapTicks(unittest.TestCase):
                         self.assertAlmostEqual(value, wanted)
                     if key == OWN:
                         self.assertTrue(canvas.cycle_for_tile[key].isHidden())
-                        self.assertAlmostEqual(title[0], frame[0] + 8)
+                        self.assertAlmostEqual(title[0], frame[0] + name_pad(frame))
                         continue
                     box = rect_of(canvas.cycle_for_tile[key])
                     self.assertFalse(canvas.cycle_for_tile[key].isHidden())
@@ -163,7 +168,7 @@ class MapTicks(unittest.TestCase):
                     self.assertAlmostEqual(box[0], frame[0] + frame[2] - 24)
                     self.assertFalse(intersects(box, title))
                     if band == "small":
-                        self.assertGreaterEqual(title[2], frame[2] - 16 - 1e-9)
+                        self.assertGreaterEqual(title[2], frame[2] - 2 * name_pad(frame) - 1e-9)
                         self.assertAlmostEqual(title[1], frame[1] + 4)
                         self.assertAlmostEqual(box[1], frame[1] + frame[3] - 20)
                     else:
@@ -178,7 +183,7 @@ class MapTicks(unittest.TestCase):
         fedora, laptop = frames[FEDORA], frames[LAPTOP]
         self.assertAlmostEqual(short[0], fedora[0] + 30)
         self.assertAlmostEqual(short[0] - fedora[0], fedora[0] + fedora[2] - short[0] - short[2])
-        self.assertAlmostEqual(long[0], laptop[0] + 8)
+        self.assertAlmostEqual(long[0], laptop[0] + name_pad(laptop))
         self.assertAlmostEqual(long[0] + long[2], canvas._cycle_box(laptop)[0] - 6)
 
     def test_cycle_hit_tooltip_and_accessibility_frame_share_the_box(self):
@@ -260,7 +265,9 @@ class MapTicks(unittest.TestCase):
                 bottom = max(frame[1] + frame[3] for frame in frames.values())
                 self.assertAlmostEqual((left + right) / 2, size[0] / 2, delta=1)
                 self.assertAlmostEqual((top + bottom) / 2, size[1] / 2, delta=1)
-                room_w, room_h = size[0] - 2 * canvas.INSET, size[1] - 2 * canvas.INSET
+                _bx, by, _bw, bh = canvas._recentre_frame()
+                room_w = size[0] - 2 * canvas.INSET
+                room_h = max(1, size[1] - 2 * (by + bh + canvas.INSET))
                 self.assertTrue(abs(scale - 1.15) < 1e-9 or abs(right - left - room_w) <= 1
                                 or abs(bottom - top - room_h) <= 1, (scale, right - left, bottom - top))
                 self.assertLessEqual(right - left, room_w + 1e-6)
@@ -338,9 +345,14 @@ class MapTicks(unittest.TestCase):
         tiles = {**WITH_DISPLAYS, DESK: {**WITH_DISPLAYS[DESK], "displays": {"9": {"x": 0, "y": 0, "w": 1920, "h": 1080}}}}
         canvas = canvas_for(tiles)
         root = list(canvas.layer().sublayers())
+        # Since 52b7ea120 a machine with two or more displays names itself once, in a header above
+        # its screens, instead of in the tile title.
+        names = {key: canvas.cluster_header_layers[key] if len(tiles[key]["displays"]) > 1
+                 else canvas.label_for_tile[key] for key in (OWN, DESK)}
+        self.assertTrue(canvas.label_for_tile[OWN].isHidden())
         for key in (OWN, DESK):
             with self.subTest(peer=LABELS[key]):
-                title = canvas.label_for_tile[key]
+                title = names[key]
                 self.assertFalse(title.isHidden())
                 for layer in canvas.display_layers[key]:
                     self.assertGreater(root.index(title), root.index(layer))
@@ -350,7 +362,7 @@ class MapTicks(unittest.TestCase):
         canvas.cacheDisplayInRect_toBitmapImageRep_(bounds, rep)
         ratio = rep.pixelsWide() / bounds.size.width
         for key in (OWN, DESK):
-            x, y, width, height = rect_of(canvas.label_for_tile[key])
+            x, y, width, height = rect_of(names[key])
             bright = 0
             for py in range(round(y * ratio), round((y + height) * ratio)):
                 for px in range(round(x * ratio), round((x + width) * ratio)):

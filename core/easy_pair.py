@@ -12,10 +12,11 @@ from nacl.bindings import crypto_scalarmult_base
 
 from . import pairing as p
 
-PAIR_MODES = ["cpace_v3", "sas_v1"]
+PAIR_MODES = ["cpace_v3", "sas_v2"]
 EASY_TYPES = frozenset(("easy_commit", "easy_reveal", "easy_proof", "easy_approve"))
-DOMAIN = b"beamer-sas-v1/"
+DOMAIN = b"beamer-sas-v2/"
 WINDOW_SECONDS = 60.0
+SAS_DIGITS = 7
 
 
 def canonical(value):
@@ -121,6 +122,8 @@ class EasyPairWindow:
     def receive(self, message, address):
         if not self.active or self.peer is None or address != self.peer["address"]:
             return
+        if not isinstance(message, dict) or not isinstance(message.get("type"), str):
+            return
         if message.get("from") != self.peer["nearby"] or message.get("to") != self.window:
             return
         kind = message.get("type")
@@ -165,8 +168,8 @@ class EasyPairWindow:
                 counter = 0
                 while True:
                     value = int.from_bytes(hmac.new(sas_key, DOMAIN + b"digits\0" + counter.to_bytes(4, "big"), hashlib.sha512).digest()[:4], "big")
-                    if value < 4294000000:
-                        self._sas = f"{value % 1000000:06d}"
+                    if value < 4290000000:
+                        self._sas = f"{value % 10000000:07d}"
                         break
                     counter += 1
                 self.remote_reveal = reveal.copy()

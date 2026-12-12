@@ -36,6 +36,24 @@ class CrossingStateTests(unittest.TestCase):
     def args(self):
         return dict(platform="mac", live=lambda _: True, gone=lambda _: False, now=100)
 
+    def test_missing_or_empty_display_map_keeps_peer_input_permissions_on_both_desktops(self):
+        for platform in ("mac", "pc"):
+            for own_displays in ({}, None):
+                with self.subTest(platform=platform, own_displays=own_displays):
+                    held = settings()
+                    held["peers"][0].update(in_use=True, send=True, allow_drive=True)
+                    held["layout"][OWN]["displays"] = {
+                        "0": dict(x=0, y=0, w=1728, h=1117)}
+                    original = copy.deepcopy(held)
+                    out = self.state().displays_changed(
+                        held, platform=platform, own_displays=own_displays, now=100)
+                    self.assertEqual(held, original)
+                    peer = out["settings"]["peers"][0]
+                    for permission in ("in_use", "send", "allow_drive"):
+                        self.assertIs(peer[permission], True)
+                    self.assertEqual(out["settings"]["layout"][OWN]["displays"],
+                                     original["layout"][OWN]["displays"])
+
     def test_hand_close_waits_for_keep_alive_thread_to_exit(self):
         started = threading.Event()
         release = threading.Event()
@@ -470,14 +488,14 @@ class CrossingStateTests(unittest.TestCase):
         self.assertEqual(saved["zones"], [dict(peer=rig, kind="edge", display="0", side="left",
                                                target_display="0", target_side="right",
                                                contact_span=[0.0, 1.0], target_span=[0.0, 1.0]),
-                                          dict(peer=rig, kind="notch")])
+                                          dict(peer=rig, kind="notch", return_here=True)])
         self.assertFalse(self.state().migrate(saved, "mac")["changed"])
         held["zones"][0].update(off=True, page_off=True, aside=True)
         held["zones"][1]["page_parts"] = ["end"]
         saved = self.state().migrate(held, "mac")["settings"]
         self.assertFalse(saved["peers"][0]["ways"]["edge"])
         self.assertEqual(saved["peers"][0]["ways"]["thirds"], ["end"])
-        self.assertEqual(saved["zones"], [dict(peer=rig, kind="notch")])
+        self.assertEqual(saved["zones"], [dict(peer=rig, kind="notch", return_here=True)])
 
     def two_with_notch(self, a_notch, b_notch):
         held = settings()
@@ -490,7 +508,7 @@ class CrossingStateTests(unittest.TestCase):
         return held
 
     def test_the_notch_leads_to_one_machine_ticking_it_on_one_unticks_the_others(self):
-        # 1.5.3: the notch goes to one machine only.
+        # The notch goes to one machine only.
         held = self.state().edit_ways(self.two_with_notch(True, False), B, notch=True, **self.args())["settings"]
         self.assertEqual([entry["ways"]["notch"] for entry in held["peers"]], [False, True])
         self.assertNotIn("notch", ways.ways(held, A)["methods"])
@@ -506,7 +524,7 @@ class CrossingStateTests(unittest.TestCase):
         self.assertEqual([zone["peer"] for zone in saved["zones"] if zone["kind"] == "notch"], [A])
 
     def test_a_left_out_machine_never_keeps_the_notch_from_one_in_use(self):
-        # AGY review, 14-10: a left-out first machine held it, cleared the second, and no notch armed.
+        # A left-out first machine held it, cleared the second, and no notch armed.
         held = self.two_with_notch(True, True)
         held["peers"][0]["left_out"] = True
         self.assertNotIn("notch", ways.ways(held, A)["methods"])
@@ -530,7 +548,7 @@ class CrossingStateTests(unittest.TestCase):
         self.assertNotIn("notch_return", pc["peers"][1])
 
     def test_migration_keeps_a_left_out_machines_ways_for_put_back(self):
-        # Codex review, 10-10: rc12 kept the kinds in use in left_out_ways and turned every zone off.
+        # Keep the kinds in use in left_out_ways and turn every zone off.
         held = settings()
         held["peers"][0].update(left_out=True, left_out_ways=["edge", "corner", "notch"])
         held["zones"] = [dict(peer=A, kind="edge", off=True), dict(peer=A, kind="corner", corner="top_right",
@@ -545,7 +563,7 @@ class CrossingStateTests(unittest.TestCase):
         self.assertIn("notch", [zone["kind"] for zone in back["zones"]])
 
     def test_migration_keeps_a_pick_that_touches_no_contact_on(self):
-        # Codex review, 10-10: rc12 marked a picked third with no contact `unpicked`, still on.
+        # Keep a picked third with no contact marked `unpicked`, still on.
         held = settings()
         held["zones"] = [dict(peer=A, kind="edge", off=True),
                          dict(peer=A, kind="part", parts=["start"], off=True, unpicked=True, page_parts=["start"])]
@@ -554,7 +572,7 @@ class CrossingStateTests(unittest.TestCase):
         self.assertEqual(saved["peers"][0]["ways"]["thirds"], ["start"])
 
     def test_dragging_an_old_peer_sets_its_side_and_tells_it(self):
-        # Codex review, 10-10: a 1.5.1 peer crosses by its side; the map is how its side is set.
+        # A 1.5.1 peer crosses by its side; the map sets its side.
         held = settings()
         held["peers"][0]["side_set_at"] = 50
         tiles = dict(held["layout"], **{A: tile(-160)})
@@ -577,7 +595,7 @@ class CrossingStateTests(unittest.TestCase):
         self.assertTrue(out["forward_picture"])
 
     def test_migration_keeps_a_whole_edge_in_use_over_a_pick_left_on_an_off_part_zone(self):
-        # AGY review, 10-10: the page showed the whole edge, so migration must not shrink it to the pick.
+        # The page showed the whole edge, so migration must preserve it.
         held = settings()
         held["zones"] = [dict(peer=A, kind="edge"), dict(peer=A, kind="part", parts=["start"], off=True,
                                                          page_parts=["start"])]

@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import unittest
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
@@ -10,15 +11,25 @@ import autostart_win
 
 EXE = r"C:\Beamer\Beamer.exe"
 USER = r"PC\owner"
+windows_pywin32 = unittest.skipUnless(
+    sys.platform == "win32",
+    "Requires Windows pywin32 COM, shell or token bindings; covered on the Windows rig.",
+)
 
 
 class AdminModeTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(admin_mode, "enabled", return_value=False))
-        token_launcher = patch("win32api.OpenProcess", side_effect=AssertionError("Token-based launch is forbidden"))
-        token_launcher.start()
-        self.addCleanup(token_launcher.stop)
+        self.enterContext(patch.object(admin_mode, "_administrator_account", return_value=True))
+        if sys.platform == "win32":
+            self.enterContext(patch("win32api.OpenProcess", side_effect=AssertionError("Token-based launch is forbidden")))
+        else:
+            # Portable cases mock token queries; only their information-class constants are needed.
+            self.enterContext(patch.dict(sys.modules, {
+                "win32security": SimpleNamespace(TokenElevation=20, TokenElevationType=18),
+            }))
 
+    @windows_pywin32
     def test_unelevated_launch_uses_desktop_view_application_and_preserves_arguments(self):
         import pythoncom
         from win32com.client import dynamic
@@ -59,6 +70,7 @@ class AdminModeTests(unittest.TestCase):
         background.Application.ShellExecute.assert_called_once_with(
             EXE, '--hidden --relaunched --config "C:\\A & B\\owner\'s settings.json"', r"C:\Beamer", "open", 0)
 
+    @windows_pywin32
     def test_visible_unelevated_launch_shows_its_window(self):
         import pythoncom
         from win32com.client import dynamic
@@ -80,6 +92,7 @@ class AdminModeTests(unittest.TestCase):
             admin_mode._launch_unelevated([EXE, "--relaunched"])
         background.Application.ShellExecute.assert_called_once_with(EXE, "--relaunched", r"C:\Beamer", "open", 1)
 
+    @windows_pywin32
     def test_missing_desktop_refuses_launch_and_balances_com(self):
         import pythoncom
         from win32com.client import dynamic
@@ -95,6 +108,7 @@ class AdminModeTests(unittest.TestCase):
         uninitialise.assert_called_once_with()
         direct_launch.assert_not_called()
 
+    @windows_pywin32
     def test_shell_execution_failure_balances_com_without_another_launcher(self):
         import pythoncom
         from win32com.client import dynamic
@@ -115,6 +129,7 @@ class AdminModeTests(unittest.TestCase):
         uninitialise.assert_called_once_with()
         direct_launch.assert_not_called()
 
+    @windows_pywin32
     def test_failed_com_initialisation_is_not_uninitialised(self):
         import pythoncom
         with patch.object(pythoncom, "CoInitializeEx", side_effect=OSError("COM unavailable")), \
@@ -123,6 +138,7 @@ class AdminModeTests(unittest.TestCase):
                 admin_mode._launch_unelevated([EXE])
         uninitialise.assert_not_called()
 
+    @windows_pywin32
     def test_shell_unavailable_helper_result_reaches_the_setting_reason(self):
         import pythoncom
         import win32api
@@ -142,6 +158,7 @@ class AdminModeTests(unittest.TestCase):
         initialise.assert_called_once_with(pythoncom.COINIT_APARTMENTTHREADED)
         uninitialise.assert_called_once_with()
 
+    @windows_pywin32
     def test_declined_uac_balances_the_helper_worker_com_apartment(self):
         import pythoncom
         from win32com.shell import shell
@@ -153,6 +170,7 @@ class AdminModeTests(unittest.TestCase):
         initialise.assert_called_once_with(pythoncom.COINIT_APARTMENTTHREADED)
         uninitialise.assert_called_once_with()
 
+    @windows_pywin32
     def test_missing_shell_rolls_back_and_returns_its_distinct_helper_result(self):
         import pythoncom
         from win32com.client import dynamic
@@ -171,6 +189,15 @@ class AdminModeTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, "", "")
 
         transition = admin_mode._transition
+        transition_errors = []
+
+        def transition_with_fixture_runner(value, exe, user, **kwargs):
+            try:
+                return transition(value, exe, user, runner, **kwargs)
+            except admin_mode.DesktopShellUnavailable as error:
+                transition_errors.append(error)
+                raise
+
         with patch.object(pythoncom, "CoInitializeEx"), \
                 patch.object(pythoncom, "CoUninitialize"), \
                 patch.object(pythoncom, "CoCreateInstance", return_value=windows), \
@@ -183,11 +210,22 @@ class AdminModeTests(unittest.TestCase):
                 patch.object(autostart_win, "installed_exe", return_value=EXE), \
                 patch.object(autostart_win, "current_user", return_value=USER), \
                 patch.object(autostart_win, "migrate_legacy_task"), \
-                patch.object(admin_mode, "_transition", side_effect=lambda value, exe, user, **kwargs: transition(value, exe, user, runner, **kwargs)):
-            self.assertEqual(admin_mode.run_helper(["--set-admin-mode", "off"]), 2)
+                patch.object(admin_mode, "_transition", side_effect=transition_with_fixture_runner):
+            with self.assertLogs(admin_mode.LOGGER, level="ERROR") as logs:
+                self.assertEqual(admin_mode.run_helper(["--set-admin-mode", "off"]), 2)
+        self.assertEqual(len(transition_errors), 1)
+        self.assertEqual(len(logs.records), 1)
+        record = logs.records[0]
+        self.assertEqual((record.name, record.levelname, record.getMessage()),
+                         (admin_mode.LOGGER.name, "ERROR",
+                          "Could not find the desktop shell for the administrator setting change"))
+        self.assertIs(record.exc_info[0], admin_mode.DesktopShellUnavailable)
+        self.assertIs(record.exc_info[1], transition_errors[0])
+        windows.FindWindowSW.assert_called_once()
         self.assertEqual(ET.tostring(ET.fromstring(task)), ET.tostring(ET.fromstring(original)))
         restore.assert_called_once_with((1, 4))
 
+    @windows_pywin32
     def test_token_query_closes_non_context_manager_pyhandle(self):
         import win32security
         closed = []
@@ -215,8 +253,7 @@ class AdminModeTests(unittest.TestCase):
                 patch.object(admin_mode, "enabled", return_value=False), \
                 patch.object(admin_mode, "_run_elevated_helper", side_effect=OSError(1223, "cancelled")), \
                 patch.object(admin_mode, "_write_preference") as write:
-            with self.assertRaises(OSError):
-                admin_mode.change(True)
+            self.assertFalse(admin_mode.change(True))
         write.assert_not_called()
 
     def test_portable_and_source_builds_are_unavailable(self):
@@ -224,12 +261,36 @@ class AdminModeTests(unittest.TestCase):
                 patch.object(admin_mode.autostart_win, "installed_exe", return_value=None):
             self.assertTrue(admin_mode.unavailable_reason())
 
-    def test_standard_account_is_unavailable(self):
+    def test_standard_account_asks_once_without_passing_settings_or_saving_a_task(self):
         with patch.object(admin_mode.sys, "platform", "win32"), \
                 patch.object(admin_mode.autostart_win, "installed_exe", return_value=EXE), \
                 patch.object(admin_mode.autostart_win, "can_run_for_current_user", return_value=True), \
-                patch.object(admin_mode, "_administrator_account", return_value=False):
-            self.assertTrue(admin_mode.unavailable_reason())
+                patch.object(admin_mode, "_administrator_account", return_value=False), \
+                patch.object(admin_mode, "_request_elevation") as request:
+            self.assertEqual(admin_mode.unavailable_reason(), "")
+            self.assertTrue(admin_mode.change(True, r"C:\User\settings.json"))
+            request.assert_called_once_with(["--set-admin-mode", "once"])
+            request.side_effect = OSError(1223, "cancelled")
+            self.assertFalse(admin_mode.change(True))
+            with self.assertRaises(OSError):
+                admin_mode.change_startup(True)
+            self.assertEqual(request.call_count, 2)
+
+    def test_once_helper_requires_elevation_and_uses_approving_accounts_profile(self):
+        with patch.object(autostart_win, "installed_exe", return_value=EXE), \
+                patch.object(autostart_win, "can_run_for_current_user", return_value=False), \
+                patch.object(admin_mode, "_is_elevated", return_value=False) as elevated, \
+                patch.object(admin_mode, "_launch_replacement") as launch, \
+                patch.object(admin_mode, "_transition") as transition, \
+                patch.object(autostart_win, "migrate_legacy_task") as migrate:
+            args = ["--set-admin-mode", "once"]
+            self.assertEqual(admin_mode.run_helper(args), 1)
+            elevated.return_value = True
+            self.assertEqual(admin_mode.run_helper(args + ["--config", "/settings.json"]), 1)
+            self.assertEqual(admin_mode.run_helper(args), 0)
+            launch.assert_called_once_with(EXE, True, hidden=False)
+            transition.assert_not_called()
+            migrate.assert_not_called()
 
     def test_another_administrators_account_is_unavailable(self):
         with patch.object(admin_mode.sys, "platform", "win32"), \
@@ -346,6 +407,15 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(ET.tostring(original), ET.tostring(ET.fromstring(autostart_win.task_xml(EXE, USER))))
         write.assert_called_once_with(True)
         launch.assert_called_once_with(EXE, True)
+
+    def test_a_task_from_an_earlier_version_leaves_background_priority(self):
+        # Earlier versions wrote no priority, and Windows exports its default, 7, for those tasks.
+        for old in ("", "<Priority>7</Priority>"):
+            self.task = autostart_win.task_xml(EXE, USER).replace("<Priority>4</Priority>", old)
+            with self.subTest(old=old), patch.object(admin_mode, "_read_preference", return_value=None), \
+                    patch.object(admin_mode, "_write_preference"), patch.object(admin_mode, "_launch_replacement"):
+                admin_mode._transition(True, EXE, USER, self.runner)
+                self.assertEqual(ET.fromstring(self.task).findtext("{*}Settings/{*}Priority"), "4")
 
     def test_transition_accepts_the_omitted_default_runlevel(self):
         for value, expected in ((False, "LeastPrivilege"), (True, "HighestAvailable")):

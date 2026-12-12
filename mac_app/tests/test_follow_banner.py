@@ -26,7 +26,7 @@ class FollowBannerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         kvm_bridge_app.theme.init_fonts()
-        cls.control = offscreen_control_window()
+        cls.control = offscreen_control_window(cleanup=cls.addClassCleanup)
         follow(cls.control)
         cls.control._select_page("design")
 
@@ -49,7 +49,11 @@ class FollowBannerTests(unittest.TestCase):
                 self.assertGreaterEqual(column, widest, "a word is wider than its column")
                 natural = control.stop_follow_button.width.constant()
                 self.assertAlmostEqual(button.frame().size.width, natural, delta=1)
-                self.assertAlmostEqual(button.frame().size.height, 30, delta=1)
+                self.assertAlmostEqual(button.frame().size.height, button.intrinsicContentSize().height, delta=1)
+                self.assertGreaterEqual(button.frame().size.height, control.stop_follow_button.HEIGHTS["small"])
+                measured = button.attributedTitle().boundingRectWithSize_options_(
+                    (button.bounds().size.width - 24, 10000), AppKit.NSStringDrawingUsesLineFragmentOrigin)
+                self.assertGreaterEqual(button.frame().size.height, measured.size.height + 9)
                 self.assertGreater(label.frame().size.height, 0)
 
 

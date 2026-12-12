@@ -86,15 +86,15 @@ class ReviewFixTests(unittest.TestCase):
     def test_the_subnet_broadcast_of_a_home_address(self):
         from core import wol
 
-        self.assertEqual(wol.subnet_broadcast("192.168.1.10"), "192.168.1.255")
-        self.assertIsNone(wol.subnet_broadcast("mac.local"))
+        self.assertEqual(wol.subnet_broadcast("192.0.2.10"), "192.0.2.255")
+        self.assertIsNone(wol.subnet_broadcast("mac.example"))
         self.assertIsNone(wol.subnet_broadcast(None))
 
 
 class ConfigRangeTests(unittest.TestCase):
     def test_the_macs_ranges(self):
         config_to_dict(replace(default_config(), auth_token="t", double_tap_ms=50, crossing_resistance_px=500))
-        for change in ({"double_tap_ms": 40}, {"double_tap_ms": 2001}, {"crossing_resistance_px": 501}):
+        for change in ({"double_tap_ms": 40}, {"double_tap_ms": 2001}, {"crossing_resistance_px": 2001}):
             with self.assertRaises(ConfigError):
                 config_to_dict(replace(default_config(), auth_token="t", **change))
 
@@ -142,7 +142,7 @@ class HeldEdgeTests(unittest.TestCase):
         self.assertTrue(self.sender.redirecting)
 
     def test_a_full_screen_app_holds_the_edge(self):
-        # The hold is off by default since 02-10-2026.
+        # The hold is off by default.
         self.sender.update_config(make_config(hold_full_screen=True))
         self.sender.full_screen_app = "Game"
         self.push()
@@ -223,15 +223,15 @@ class AlertAndWakeTests(unittest.TestCase):
         self.assertEqual(self.packets, [])
 
     def test_a_switch_with_no_link_wakes_a_mac_whose_address_is_known(self):
-        rig = self.rig(hw="02:1A:2B:3C:0D:4E")
+        rig = self.rig(hw="00:00:5E:00:53:07")
         self.assertFalse(rig.sender.set_redirecting(True))
         self.assertTrue(wait_for(lambda: self.packets))
-        self.assertEqual(self.packets[0], ("02:1A:2B:3C:0D:4E", "192.168.77.9"))
+        self.assertEqual(self.packets[0], ("00:00:5E:00:53:07", "192.0.2.9"))
         self.assertTrue(wait_for(lambda: "Waking Mac…" in rig.alerts))
         rig.sender._stop_event.set()
 
     def test_a_mac_that_refused_the_token_is_not_woken(self):
-        rig = self.rig(hw="02:1A:2B:3C:0D:4E")
+        rig = self.rig(hw="00:00:5E:00:53:07")
         rig.links.refusing.add(B)
         rig.sender.on_status(rig.links.key_of(rig.settings.data["peers"][0]), False, "Mac refused the pairing")
         self.assertFalse(rig.sender.set_redirecting(True))

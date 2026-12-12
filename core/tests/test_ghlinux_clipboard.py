@@ -31,13 +31,14 @@ class X11Stamps(unittest.TestCase):
         self.app = object()
         gui = NS(instance=lambda: self.app, clipboard=lambda: self.clipboard)
         self.ns = functions("clipboard_x11.py", {"change_stamp", "write_stamp", "_on_data_changed", "_connect",
-                                                "_stamp", "_write"},
+                                                "_stamp", "_write", "_write_bundle"},
                             {"QGuiApplication": gui, "_connected_to": None, "_change_counter": 0,
                              "_synced_counter": None, "_write_stamp": None,
                              "Optional": Optional, "QMimeData": Mock, "_own_token": 0,
-                             "OWN_FORMAT": "application/x-beamer-own", "PNG_MIME": "image/png",
+                             "_ANY_STAMP": object(), "OWN_FORMAT": "application/x-beamer-own",
+                             "PNG_MIME": "image/png", "normalise_bundle": lambda bundle: bundle,
                              "_is_own_write": lambda clipboard: self.own,
-                             "_on_gui": lambda fn, *args, default: fn(*args) if self.app else default})
+                             "_on_gui": lambda fn, *args, default, wait=True: fn(*args) if self.app else default})
 
     def notify(self):
         for handler in self.handlers:
@@ -65,27 +66,31 @@ class X11Stamps(unittest.TestCase):
         self.app = None
         self.assertIsNone(self.ns["change_stamp"]())
 
-    def test_legacy_write_advances_once_with_sync_or_deferred_notifications(self):
+    def test_both_write_paths_advance_once_with_sync_or_deferred_notifications(self):
         self.ns["change_stamp"]()
-        for deferred in (False, True):
-            with self.subTest(deferred=deferred):
-                before = self.ns["change_stamp"]()
-                self.ns["_synced_counter"] = before
-                def publish(mime):
-                    self.own = True
-                    if not deferred:
-                        self.notify()
-                self.clipboard.setMimeData = publish
-                written = self.ns["_write"]("remote", None)
-                self.assertTrue(written)
-                cached = self.ns["write_stamp"]()
-                self.assertEqual(cached, before + 1)
-                self.notify()
-                self.assertEqual(self.ns["change_stamp"](), cached)
-                self.own = False
-                self.notify()
-                self.assertEqual(self.ns["change_stamp"](), cached + 1)
-                self.assertEqual(self.ns["write_stamp"](), cached)
+        for rich in (False, True):
+            for deferred in (False, True):
+                with self.subTest(rich=rich, deferred=deferred):
+                    before = self.ns["change_stamp"]()
+                    self.ns["_synced_counter"] = before
+                    def publish(mime):
+                        self.own = True
+                        if not deferred:
+                            self.notify()
+                    self.clipboard.setMimeData = publish
+                    if rich:
+                        written = self.ns["_write_bundle"]({"representations": {"text/plain": b"remote"}})
+                    else:
+                        written = self.ns["_write"]("remote", None)
+                    self.assertTrue(written)
+                    cached = self.ns["write_stamp"]()
+                    self.assertEqual(cached, before + 1)
+                    self.notify()
+                    self.assertEqual(self.ns["change_stamp"](), cached)
+                    self.own = False
+                    self.notify()
+                    self.assertEqual(self.ns["change_stamp"](), cached + 1)
+                    self.assertEqual(self.ns["write_stamp"](), cached)
 
 
 if __name__ == "__main__":

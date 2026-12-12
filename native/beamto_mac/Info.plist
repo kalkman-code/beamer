@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>uk.co.kalkman.beamer.finder</string>
+    <key>CFBundleExecutable</key><string>BeamerFinder</string>
+    <key>CFBundleName</key><string>Beamer Finder</string>
+    <key>CFBundleDisplayName</key><string>Beamer Finder</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>10.15</string>
+    <key>LSUIElement</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleDevelopmentRegion</key><string>en_GB</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>it</string></array>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMessage</key><string>beamTo</string>
+            <key>NSPortName</key><string>Beamer Finder</string>
+            <key>NSMenuItem</key><dict><key>default</key><string>Beam to…</string></dict>
+            <key>NSSendFileTypes</key><array><string>public.item</string></array>
+            <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+            <key>NSRestricted</key><true/>
+        </dict>
+    </array>
+</dict>
+</plist>

@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import struct
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,6 +15,7 @@ from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
 import effect_overlay
 from core import effects
+from core.return_edge import Rect
 
 
 def recorded_frame(pens):
@@ -24,6 +26,9 @@ def recorded_frame(pens):
             return [value(part) for part in item]
         return item
     return [(pen.bounds, getattr(pen, "clip", None), value(pen.ops)) for pen in pens]
+
+
+HYPRLAND = {"XDG_CURRENT_DESKTOP": "Hyprland"}
 
 
 def transparent_image(size):
@@ -46,23 +51,46 @@ class HelperWindowTests(unittest.TestCase):
             self.assertTrue(widget.windowFlags() & Qt.WindowType.WindowTransparentForInput)
             widget.close()
 
-    def test_completed_effect_clears_without_unmapping(self):
-        overlay, glow = effect_overlay_x11.create_overlays()
+    def test_completed_effect_clears_and_unmaps_between_crossings(self):
+        overlay, glow = effect_overlay_x11.create_overlays(environ=HYPRLAND)
         overlay.show()
         overlay._dirty_rect = QRect(10, 20, 30, 40)
         updates = []
         overlay.update = lambda rect: updates.append(QRect(rect))
         overlay._clear_fixed()
         self.assertEqual(updates, [QRect(10, 20, 30, 40)])
-        self.assertFalse(overlay._hide_after_paint)
-        self.assertFalse(overlay.isHidden())
+        self.assertTrue(overlay._hide_after_paint)
         self.assertFalse(overlay._timer.isActive())
-        overlay.stop()
+        image = QImage(overlay.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        painter = QPainter(image)
+        overlay.render(painter, QPoint(0, 0))
+        painter.end()
+        self.assertFalse(overlay._hide_after_paint)
+        self.assertTrue(overlay.isHidden())
+        overlay.show()
+        overlay._clear_fixed()
         self.assertTrue(overlay.isHidden())
         glow.close()
 
-    def test_next_effect_reuses_the_transparent_mapped_surface(self):
-        overlay, glow = effect_overlay_x11.create_overlays()
+    def test_gnome_keeps_the_cleared_surface_mapped_so_the_dash_never_flashes(self):
+        for value in ("GNOME", "ubuntu:GNOME"):
+            with self.subTest(desktop=value):
+                overlay, glow = effect_overlay_x11.create_overlays(environ={"XDG_CURRENT_DESKTOP": value})
+                overlay.show()
+                overlay._dirty_rect = QRect(10, 20, 30, 40)
+                updates = []
+                overlay.update = lambda rect: updates.append(QRect(rect))
+                overlay._clear_fixed()
+                self.assertEqual(updates, [QRect(10, 20, 30, 40)])
+                self.assertFalse(overlay._hide_after_paint)
+                self.assertFalse(overlay._timer.isActive())
+                self.assertFalse(overlay.isHidden())
+                overlay.stop()
+                overlay.close()
+                glow.close()
+
+    def test_next_effect_remaps_the_cleared_surface_after_unmapping_idle(self):
+        overlay, glow = effect_overlay_x11.create_overlays(environ=HYPRLAND)
         overlay.configure("discharge", "signal")
         overlay.show = mock.Mock(wraps=overlay.show)
         now = [10.0]
@@ -71,6 +99,7 @@ class HelperWindowTests(unittest.TestCase):
             for start in (10.0, 20.0):
                 now[0] = start
                 overlay.arrive("edge", "left", QPointF(1, 100))
+                self.assertFalse(overlay.isHidden())
                 for step in range(1, 100):
                     now[0] = start + step * 0.05
                     overlay._tick()
@@ -83,8 +112,8 @@ class HelperWindowTests(unittest.TestCase):
                 overlay.render(painter, QPoint(0, 0))
                 painter.end()
                 self.assertEqual(image, transparent_image(image.size()))
-                self.assertFalse(overlay.isHidden())
-        overlay.show.assert_called_once()
+                self.assertTrue(overlay.isHidden())
+        self.assertEqual(overlay.show.call_count, 2)
         overlay.stop()
         glow.close()
 
@@ -171,8 +200,54 @@ class ProxyTests(unittest.TestCase):
             on_failure=lambda: self.failed.append(True), popen=lambda *args, **kwargs: self.process
         )
 
+    def test_arrival_snapshot_preserves_the_original_deadline_across_the_helper_queue(self):
+        from core.portal_peek import Frame
+        jpeg = b'\xff\xd8\xff\xc0\x00\x0b\x08' + struct.pack('>HH', 9, 16) + b'\x01\x01\x11\x00\xff\xd9'
+        frame = Frame(jpeg, 16, 9, 'jpeg')
+        with mock.patch.object(effect_overlay_x11.time, 'monotonic', return_value=10.1):
+            self.proxy.arrive('edge', 'left', 0, 432, [0, 0, 1536, 864], portal_view=(frame, 10.6))
+        command = json.loads(self.process.stdin.lines[-1])
+        overlay = mock.Mock()
+        with mock.patch.object(effect_overlay_x11.time, 'monotonic', return_value=10.4):
+            effect_overlay_x11.dispatch(command, overlay, mock.Mock(), QRect(0, 0, 1536, 864), QPointF)
+        overlay.arrive.assert_called_once()
+        received = overlay.arrive.call_args.kwargs['portal_view']
+        self.assertEqual(received[0], frame)
+        self.assertAlmostEqual(received[1], 10.6)
+        overlay.reset_mock()
+        with mock.patch.object(effect_overlay_x11.time, 'monotonic', return_value=10.6):
+            effect_overlay_x11.dispatch(command, overlay, mock.Mock(), QRect(0, 0, 1536, 864), QPointF)
+        overlay.arrive.assert_called_once_with('edge', 'left', QPointF(0, 432))
+
+    def test_departure_snapshot_does_not_gain_a_fresh_helper_preview_lifetime(self):
+        from core.portal_peek import Frame
+        jpeg = b'\xff\xd8\xff\xc0\x00\x0b\x08' + struct.pack('>HH', 9, 16) + b'\x01\x01\x11\x00\xff\xd9'
+        frame = Frame(jpeg, 16, 9, 'jpeg')
+        candidate = dict(peer='private-peer', edge='left', point=(0, 432), screen=(0, 0, 1536, 864))
+        with mock.patch.object(effect_overlay_x11.time, 'monotonic', return_value=10.1):
+            self.proxy.portal_peek(frame, candidate, QRect(0, 0, 1536, 864), expires_at=10.3)
+        command = json.loads(self.process.stdin.lines[-1])
+        self.assertNotIn('peer', command['candidate'])
+        overlay = mock.Mock()
+        with mock.patch.object(effect_overlay_x11.time, 'monotonic', return_value=10.25):
+            effect_overlay_x11.dispatch(command, overlay, mock.Mock(), QRect(0, 0, 1536, 864), QPointF)
+        self.assertAlmostEqual(overlay.portal_peek.call_args.kwargs['expires_at'], 10.3)
+        overlay.reset_mock()
+        with mock.patch.object(effect_overlay_x11.time, 'monotonic', return_value=10.3):
+            effect_overlay_x11.dispatch(command, overlay, mock.Mock(), QRect(0, 0, 1536, 864), QPointF)
+        overlay.portal_peek.assert_called_once_with(None)
+
+    def test_helper_rejects_an_unbounded_or_invalid_snapshot(self):
+        for payload in (None, {}, dict(sent_at=10, remaining=.61, message={}),
+                        dict(sent_at=float('nan'), remaining=.1, message={}),
+                        dict(sent_at=10, remaining=.1, message={})):
+            with mock.patch.object(effect_overlay_x11.time, 'monotonic', return_value=10.05):
+                self.assertIsNone(effect_overlay_x11._unpack_view(payload))
+
     def test_calls_write_the_helper_protocol(self):
-        self.proxy.configure("flint", "ocean", "long", "large", 1.35, 0.052)
+        surprise_settings = {"surprise_style": True, "surprise_style_pool": "all", "surprise_styles": []}
+        self.proxy.configure("flint", "ocean", "long", "large", 1.35, 0.052,
+                             surprise_settings=surprise_settings, surprise_crossing=True)
         self.proxy.push("right", 0.7, False, part="end")
         self.proxy.arrive("edge", "left", 768, 432, [0, 0, 1536, 864])
         self.proxy.crossed_in()
@@ -183,7 +258,8 @@ class ProxyTests(unittest.TestCase):
 
         self.assertEqual([json.loads(line) for line in self.process.stdin.lines], [
             {"op": "effect_configure", "style": "flint", "colour": "ocean", "length": "long", "size": "large",
-             "effect_pace": 1.35, "size_fraction": 0.052, "divisor": 1},
+             "effect_pace": 1.35, "size_fraction": 0.052, "surprise_settings": surprise_settings,
+             "surprise_crossing": True, "divisor": 1},
             {"op": "push", "edge": "right", "pressure": 0.7, "crossed": False, "part": "end"},
             {"op": "arrive", "method": "edge", "edge": "left", "x": 768, "y": 432, "desk": [0, 0, 1536, 864]},
             {"op": "crossed_in"},
@@ -193,6 +269,28 @@ class ProxyTests(unittest.TestCase):
             {"op": "glow_pressure", "edge": "bottom", "pressure": 1.0, "crossed": True, "part": "start"},
             {"op": "stop"},
         ])
+
+    def test_dispatch_forwards_surprise_settings_to_the_overlay(self):
+        overlay = mock.Mock()
+        command = {
+            "op": "effect_configure", "style": "flint", "colour": "ocean", "length": "long", "size": "large",
+            "effect_pace": 1.35, "size_fraction": 0.052,
+            "surprise_settings": {"surprise_style": True}, "surprise_crossing": True,
+        }
+        with mock.patch("frame_clock.set_divisor"):
+            effect_overlay_x11.dispatch(command, overlay, mock.Mock(), None)
+        overlay.configure.assert_called_once_with("flint", "ocean", "long", "large", 1.35, 0.052,
+                                                  {"surprise_style": True}, True)
+
+    def test_surprise_style_roll_can_render_classic_glow(self):
+        overlay, glow = effect_overlay_x11.create_overlays()
+        self.addCleanup(overlay.close)
+        self.addCleanup(glow.close)
+        settings = {"surprise_style": True, "surprise_style_pool": "selected", "surprise_styles": ["glow"]}
+        with mock.patch.object(effect_overlay, "surprise") as picker:
+            picker.roll.return_value = {"glow_style": "glow"}
+            overlay.configure("flint", "ocean", surprise_settings=settings, surprise_crossing=True)
+        self.assertIs(overlay._fx, effects.CLASSIC["glow"])
 
     def test_the_frame_rate_divisor_reaches_the_helper_process(self):
         import frame_clock
@@ -205,6 +303,19 @@ class ProxyTests(unittest.TestCase):
         overlay, glow = mock.Mock(), mock.Mock()
         effect_overlay_x11.dispatch(sent, overlay, glow, None)
         self.assertEqual(frame_clock.divisor(), 4)
+
+    def test_shake_starts_the_helper_with_the_frame_rate_divisor(self):
+        import frame_clock
+        self.addCleanup(frame_clock.set_divisor, 1)
+        frame_clock.set_divisor(4)
+        self.proxy.play_shake("cloud-dust", 100, 200, [0, 0, 1920, 1080])
+        sent = json.loads(self.process.stdin.lines[-1])
+        self.assertEqual(sent["divisor"], 4)
+        overlay = mock.Mock()
+        with mock.patch("frame_clock.set_divisor") as set_divisor:
+            effect_overlay_x11.dispatch(sent, overlay, mock.Mock(), QRect(0, 0, 1920, 1080))
+        set_divisor.assert_called_once_with(4)
+        overlay.play_shake.assert_called_once_with("cloud-dust", (100.0, 200.0))
 
     def test_push_with_cursor_serialises_the_cursor_and_desktop_bounds(self):
         self.proxy.push("right", 0.7, False, cursor=QPointF(1590, 440), desk=QRect(100, -20, 1600, 900))
@@ -220,6 +331,16 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(json.loads(self.process.stdin.lines[0]), {
             "op": "push", "edge": "right", "pressure": 0.7, "crossed": False, "part": "end",
         })
+
+    def test_local_glow_owner_is_serialised_and_restored_in_the_helper(self):
+        owner = Rect(100, -50, 800, 600)
+        self.proxy.set_pressure("right", 0.4, False, owner=owner)
+        sent = json.loads(self.process.stdin.lines[-1])
+        self.assertEqual(sent["owner"], [100, -50, 800, 600])
+
+        glow = mock.Mock()
+        effect_overlay_x11.dispatch(sent, mock.Mock(), glow, None)
+        glow.set_pressure.assert_called_once_with("right", 0.4, False, None, owner)
 
     def test_helper_exit_marks_proxy_failed_once(self):
         self.proxy.configure("flint", "ocean")
@@ -302,7 +423,7 @@ class DispatchTests(unittest.TestCase):
             effect_overlay_x11.dispatch(command, overlay, glow, Bounds(), lambda x, y: (x, y))
 
         self.assertEqual(overlay.configure.call_args.args,
-                         ("flint", "ocean", "normal", "medium", 1.4, 0.055))
+                         ("flint", "ocean", "normal", "medium", 1.4, 0.055, None, False))
         self.assertEqual(overlay.push.call_args, mock.call("right", 0.5, False, cursor=(1636, 814), part=None))
         effect_overlay_x11.dispatch(
             {"op": "push", "edge": "left", "pressure": 0.2, "crossed": False}, overlay, glow, Bounds(),
@@ -313,7 +434,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(overlay.switched.call_args.args, ((868, 382), "match"))
         self.assertEqual(glow.configure.call_args.args,
                          ("beam", "sunset", "short", "small", 0.8, 0.025))
-        self.assertEqual(glow.set_pressure.call_args, mock.call("bottom", 1.0, True, "end"))
+        self.assertEqual(glow.set_pressure.call_args, mock.call("bottom", 1.0, True, "end", None))
         overlay.crossed_in.assert_called_once_with()
         self.assertTrue(effect_overlay_x11.dispatch(commands[-1], overlay, glow, Bounds()))
         overlay.stop.assert_called_once_with()

@@ -3,11 +3,15 @@ machine cases, which need the Mac's code too, are in mac_app/tests/test_crossing
 of the peer's (WIRE.md section 8): an edge zone is the peer's whole side, a part zone some thirds
 of it, a corner zone names its corner and the edge it crosses, whatever the side is."""
 
+import copy
+from contextlib import nullcontext
 import itertools
 import json
 import logging
 import types
+import threading
 import unittest
+from unittest.mock import Mock, patch
 import os
 import sys
 
@@ -15,7 +19,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import app_config
 from app_config import default_config
-from core import protocol
+from core import protocol, virtual_desktops
 from core.receiver import corner_offset
 from core.return_edge import CORNERS, EDGES, OPPOSITE
 from core.tests import responder_harness as harness
@@ -229,7 +233,7 @@ class WhatIsSharedTests(unittest.TestCase):
 
         line = pages_win.SCOPE["crossing"]
         self.assertNotIn("Two are shared", line)
-        self.assertIn("Its side is shared with that machine", line)
+        self.assertIn("Its side is shared with that computer", line)
 
 
 try:
@@ -251,7 +255,10 @@ def real_window(path):
     settings = app_config.load_settings(path)
     settings["port"] = harness.free_port()
     app_config.write_settings(path, settings)
-    window = kvm_bridge_win.WindowsApplication(path)
+    native_drag = patch('file_drag_win.NativeFileDrag', return_value=Mock(
+        handing_off=False, native_running=threading.Event())) if sys.platform == 'win32' else nullcontext()
+    with native_drag:
+        window = kvm_bridge_win.WindowsApplication(path)
     window._send_to = lambda peer, message: True
     return window
 
@@ -278,6 +285,7 @@ class ArrangementHeldByBothTests(unittest.TestCase):
         app_config.write_settings(self.path, settings)
         self.refreshed = []
         self.page = types.SimpleNamespace(
+            isVisible=lambda: True, isMinimized=lambda: False,
             _config=default_config(), config_path=self.path, _on_alert=lambda title, message: None,
             _pull_peer_fields=lambda: self.refreshed.append("pulled"),
             sender=types.SimpleNamespace(refresh=lambda: self.refreshed.append("sender"),
@@ -299,7 +307,12 @@ class ArrangementHeldByBothTests(unittest.TestCase):
             _crossing_settings=lambda: app_config.load_settings(self.path),
         )
         self.page._config.machine_id = self.own
-        self.page._crossing_event_args = lambda: dict(platform="pc", capable={self.own},
+        self.page._config.virtual_desktops = virtual_desktops.normalise(
+            self.page._config.virtual_desktops, platform=kvm_bridge_win.OWN_PLATFORM)
+        self.page.local_actions = types.SimpleNamespace(
+            config=copy.deepcopy(self.page._config.virtual_desktops), replace=Mock())
+        self.page.bridge = types.SimpleNamespace(local_zone_runtime_changed=types.SimpleNamespace(emit=Mock()))
+        self.page._crossing_event_args = lambda: dict(platform=app_config.CROSSING_PLATFORM, capable={self.own},
                                                      live=self.page._live, gone=self.page._gone, now=1000)
         self.page._carry_crossing = types.MethodType(kvm_bridge_win.WindowsApplication._carry_crossing, self.page)
         self.page._reflect_ways = lambda: None
@@ -316,6 +329,8 @@ class ArrangementHeldByBothTests(unittest.TestCase):
         self.arrive("top", 200)
         self.assertEqual(self.side(), "bottom")
         self.assertEqual(self.refreshed, ["updated", "sender", "server", "rearmed", "shake", "answered"])
+        self.page.local_actions.replace.assert_not_called()
+        self.page.bridge.local_zone_runtime_changed.emit.assert_not_called()
 
     def test_an_older_arrangement_is_ignored(self):
         self.arrive("top", 50)
@@ -351,7 +366,10 @@ class WaysReachTheDesignPageTests(unittest.TestCase):
         settings["peers"] = [harness.entry(harness.B, "Mac", side="right")]
         app_config.write_settings(path, settings)
         window = real_window(path)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.quit)
         self.addCleanup(window.server.stop)
+        window.show()
         looked = []
         window._reflect_look = lambda: looked.append(sorted(window._ways_in()))
         window._ways_changed("corner", True)

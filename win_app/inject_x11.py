@@ -11,7 +11,7 @@ Text input tries AltGr levels and canonical dead-accent sequences before remappi
 retains a held key on X11; Wayland uses those sequences because its keymap cannot be changed.
 
 Auto-repeat is the server's, as for a key held on this machine's own keyboard: the server repeats
-a key XTest holds (measured on Xvfb, 01-10-2026), so the peer's repeats of a held key are not
+a key XTest holds (verified on Xvfb), so the peer's repeats of a held key are not
 pressed again, or every held key would repeat twice as fast. The exception is a key typed with
 Shift changed around it, whose server repeats would come out under the Shift the user holds: its
 server repeat is turned off while it is held and each of the peer's repeats is typed again.
@@ -252,11 +252,27 @@ def _warn_once(message: str, item: str) -> None:
         LOGGER.warning(message, item)
 
 
-def plan_key(name: str, down: bool, us: Optional[str], state: KeyState, layout: Layout, group: int, locks: int) -> list:
+def _cased_shift(character: str, keycode: int, layout: Layout, group: int, locks: int) -> Optional[bool]:
+    """Whether `keycode` needs Shift, with the locks as they are, to type `character`'s letter in
+    `character`'s case, read from the keysyms the key gives on its two levels; None when neither
+    level gives the letter in that case."""
+    for shift in (False, True):
+        text = layout.keymap.text(layout.keymap.keysym(keycode, locks | (SHIFT_MASK if shift else 0), group))
+        if text and len(text) == 1 and text.isalpha() and text.isupper() == character.isupper():
+            return shift
+    return None
+
+
+def plan_key(name: str, down: bool, us: Optional[str], state: KeyState, layout: Layout, group: int, locks: int,
+             cased: bool = False) -> list:
     """Steps for one key message: (PRESS, keycode), (RELEASE, keycode), (MAP, keycode, keysym,
     evicting), (NO_REPEAT, keycode) or (REPEAT, keycode). `locks` is the Caps Lock and Num Lock
     bits as they are. Updates `state`. Empty for a name this machine cannot press, and for the
-    peer's repeat of a key the server is already repeating."""
+    peer's repeat of a key the server is already repeating. `cased` is set for a key from a peer
+    with the `caps_case` capability (WIRE.md section 7): a letter is then typed in the case it
+    arrived in whatever this machine's own Caps Lock, Shift pressed or let go around it as the
+    key's keysyms under that lock need, even when it falls back to the key at its US place. The
+    lock itself is never pressed for it."""
     lowered = name.lower() if len(name) > 1 else name
     if lowered in ("search", "spotlight"):
         lowered = "cmd"
@@ -303,6 +319,12 @@ def plan_key(name: str, down: bool, us: Optional[str], state: KeyState, layout: 
         keycode, shift = held
         # Shift is worked out again: the peer may have pressed or let go of its own since.
         return [] if shift is None else [(RELEASE, keycode)] + _shift_around(keycode, shift, state)
+    place = (_by_place(character, us, state.mods_down, lambda key: layout.place(key, group))
+             if not character.isalpha() and not chord else None)
+    if place is not None:
+        # Punctuation from another layout goes by its key, as on Windows (GitHub #67).
+        state.chars_down[character] = (place[0], None)
+        return [(PRESS, place[0])]
     found = layout.find(character, group, locks)
     if found is not None:
         keycode, shift = found
@@ -315,6 +337,14 @@ def plan_key(name: str, down: bool, us: Optional[str], state: KeyState, layout: 
         return [(NO_REPEAT, keycode)] + steps
     place = _by_place(character, us, state.mods_down, lambda key: layout.place(key, group))
     if place is not None:
+        shift = _cased_shift(character, place[0], layout, group, locks) if cased and character.isalpha() and not chord else None
+        if shift is not None:
+            # This layout's letter at the sender's key, in the sender's case: without this the
+            # receiver's own Caps Lock would decide it.
+            steps = _shift_around(place[0], shift, state)
+            if len(steps) > 1:
+                state.chars_down[character] = (place[0], shift)
+                return [(NO_REPEAT, place[0])] + steps
         state.chars_down[character] = (place[0], None)
         return [(PRESS, place[0])]
     strokes = layout.sequence(character, group, locks) if not chord and not layout.can_remap else None
@@ -378,6 +408,21 @@ def scroll_buttons(whole_y: int, whole_x: int) -> List[int]:
     return buttons + [7 if whole_x > 0 else 6] * abs(whole_x)
 
 
+_live_connections = set()
+_live_connections_lock = threading.Lock()
+
+
+def _restore_live_connections():
+    with _live_connections_lock:
+        connections = tuple(_live_connections)
+    for connection in connections:
+        connection._restore_at_exit()
+
+
+# unregister() leaves slots in CPython's registry, so reconnects share one exit callback.
+atexit.register(_restore_live_connections)
+
+
 class _Connection:
     """The injector's X connection: XTest, the keymap and per-key auto-repeat."""
 
@@ -389,17 +434,23 @@ class _Connection:
 
         self._X, self._xtest = X, xtest
         self.display = display.Display()
+        self.keymap = None
         try:
             if not self.display.has_extension("XTEST"):
                 raise RuntimeError("This X server has no XTEST extension")
             self.keymap = xkb_x11.Keymap(self.display.get_display_name())
+            self.root = self.display.screen().root
+            self._repeat_off: Set[int] = set()
+            self._restore_left_over()
         except Exception:
-            self.display.close()
+            try:
+                if self.keymap is not None:
+                    self.keymap.close()
+            finally:
+                self.display.close()
             raise
-        self.root = self.display.screen().root
-        self._repeat_off: Set[int] = set()
-        self._restore_left_over()
-        atexit.register(self._restore_at_exit)
+        with _live_connections_lock:
+            _live_connections.add(self)
 
     def _restore_left_over(self) -> None:
         try:
@@ -494,10 +545,13 @@ class _Connection:
         self.display.flush()
 
     def close(self) -> None:
-        atexit.unregister(self._restore_at_exit)
+        with _live_connections_lock:
+            _live_connections.discard(self)
         try:
-            self.restore_repeat()
-            self.keymap.close()
+            try:
+                self.restore_repeat()
+            finally:
+                self.keymap.close()
         finally:
             self.display.close()
 
@@ -559,15 +613,22 @@ def _current_layout(connection) -> Layout:
 
 
 @_locked
-def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
+def inject_key(name: str, down: bool, us: Optional[str] = None, cased: bool = False) -> None:
     def go(connection):
         layout = _current_layout(connection)
         group, locks = connection.state() if len(name) == 1 else (0, 0)
-        steps = plan_key(name, down, us, _state, layout, group, locks)
+        steps = plan_key(name, down, us, _state, layout, group, locks, cased=cased)
         if steps:
             connection.run(steps)
 
     _talk(go)
+
+
+def inject_cased_key(name: str, down: bool, us: Optional[str] = None) -> None:
+    """A key from a peer with the `caps_case` capability (WIRE.md section 2): each letter is typed
+    in the case it arrived in, whatever this machine's Caps Lock. The receiver calls this in place
+    of inject_key for such a peer, and inject_key for every other."""
+    inject_key(name, down, us, cased=True)
 
 
 @_locked

@@ -31,6 +31,10 @@ class PhoneUiTests(unittest.TestCase):
         self.peers = [self.phone, self.desktop]
         self.book = mock.Mock()
         self.book.peers.return_value = self.peers
+        self.book.read.return_value = self.peers
+        # The controller reads its clipboard settings under the book's lock since 0c4158cf4.
+        self.book.lock = threading.RLock()
+        self.book._load.return_value = {}
 
     def test_phone_does_not_affect_same_capability_or_receive_settings(self):
         inbound = WindowsInput.__new__(WindowsInput)
@@ -57,7 +61,8 @@ class PhoneUiTests(unittest.TestCase):
                                  controller=SimpleNamespace(book=self.book, _peers_up={}), windows_input=mock.Mock())
         window.windows_input.server.links.return_value = [protocol.read_id(self.phone["id"])]
         window.windows_input.server.caps_of.return_value = ["settings", "design_sync"]
-        rows = SimpleNamespace(rows={}, addSubview_=mock.Mock(), reflow=mock.Mock(),
+        rows = SimpleNamespace(rows={}, headers=[SimpleNamespace(set=mock.Mock()) for _ in range(5)],
+                               addSubview_=mock.Mock(), reflow=mock.Mock(),
                                control=SimpleNamespace(has_notch=True))
         row = mock.Mock()
         row.setup.return_value = row
@@ -91,7 +96,8 @@ class PhoneUiTests(unittest.TestCase):
         self.assertNotIn(left_out, views)
 
     def test_phone_messages_cannot_set_same_or_match(self):
-        window = SimpleNamespace(controller=SimpleNamespace(book=self.book), _design_states={})
+        window = SimpleNamespace(controller=SimpleNamespace(book=self.book), _design_states={},
+            settings_store=SimpleNamespace(current=lambda: {"peers": self.peers}))
         kvm_bridge_app.ControlWindow.apply_same(window, {"on": True}, self.phone["id"])
         kvm_bridge_app.ControlWindow._receive_design(window, {"on": True}, self.phone["id"])
         self.assertEqual(window._design_states, {})
@@ -107,7 +113,7 @@ class PhoneUiTests(unittest.TestCase):
         self.assertIn(self.desktop["token"], controller.links)
 
     def test_phone_never_supplies_a_wake_address(self):
-        self.phone.update(hw="aa:bb:cc:dd:ee:ff", host="192.0.2.20")
+        self.phone.update(hw="00:00:5e:00:53:01", host="192.0.2.20")
         controller = SimpleNamespace(book=self.book, _memory=None)
         self.assertEqual(WakingController._wake_address(controller, self.phone["id"]), ("", ""))
 

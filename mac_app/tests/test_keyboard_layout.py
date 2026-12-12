@@ -14,6 +14,7 @@ import config
 import keyboard_layout
 import input_injector_mac as injector
 from core import protocol
+from core.capture_types import DeadKey
 from bridge import QuartzEventTranslator
 from bridge_fakes import FakeQuartz
 
@@ -28,6 +29,29 @@ class LayoutTest(unittest.TestCase):
 
 
 class TableTests(LayoutTest):
+    def test_caps_lock_dead_key_composition_uses_the_carbon_caps_table(self):
+        keyboard_layout.install({39: None}, {
+            (39, 0): DeadKey("'", compositions={(8, 0): "ç", (8, 4): "Ç"}),
+            (8, 0): "c", (8, 4): "C",
+        })
+        for flags, expected in ((0, "ç"), (1 << 16, "Ç")):
+            with self.subTest(flags=flags):
+                translator = QuartzEventTranslator(FakeQuartz)
+
+                def feed(code, down, flags=0):
+                    event = {FakeQuartz.kCGKeyboardEventKeycode: code,
+                             FakeQuartz.kCGKeyboardEventAutorepeat: 0,
+                             "flags": flags, "unicode": "c" if code == 8 else ""}
+                    return translator.key_result(
+                        FakeQuartz.kCGEventKeyDown if down else FakeQuartz.kCGEventKeyUp,
+                        event, None, {}).messages
+
+                self.assertEqual(feed(39, True), [])
+                self.assertEqual(feed(39, False), [])
+                self.assertEqual(feed(8, True, flags),
+                                 [{"type": protocol.MSG_TEXT, "data": {"text": expected}}])
+                self.assertEqual(feed(8, False, flags), [])
+
     def test_us_positions_until_a_layout_is_read(self):
         self.assertEqual(keyboard_layout.char_for(0x06), "z")
         self.assertEqual(keyboard_layout.code_for("z"), 0x06)

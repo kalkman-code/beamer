@@ -12,8 +12,13 @@ threshold. That mechanism is what keeps a slow lean against the edge from ever b
 """
 
 from dataclasses import dataclass
+import logging
 
+from core import crossing_resistance
 from core import return_edge
+from core.settings_catalogue import CONTROL_DEFAULTS
+
+LOGGER = logging.getLogger("Beamer")
 
 EDGES = ("left", "right", "top", "bottom")
 CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")
@@ -28,10 +33,13 @@ OPPOSITE = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
 
 DEFAULT_CROSSING = {
     "methods": ["shortcut", "edge"],
+    "media_policy": "local",
+    "home_chord": "ctrl+alt+shift+h",
+    "pause_chord": "",
     "shortcut_goes_to": "last",
     "edge": "right",
     "corner": "top_right",
-    "resistance_px": 120,
+    "resistance_px": CONTROL_DEFAULTS["resistance_px"],
     "haptics": True,
     "glow": True,
     "notch_style": "beam",
@@ -42,19 +50,33 @@ DEFAULT_CROSSING = {
     "glow_colour": "colourful",
     "block_while_dragging": True,
     # A full-screen app in front holds this Mac's edges. This Mac's own choice, never shared.
-    "hold_full_screen": False,
+    "hold_full_screen": CONTROL_DEFAULTS["hold_full_screen"],
+    # Local monitor seams belong to this Mac and are never part of peer settings sync.
+    "own_screens_resistance": False,
+    crossing_resistance.KEY: None,
+    "own_screens_resistance_px": 120,
+    "own_screens_hold_full_screen": False,
     # "Part of the edge": the thirds of `edge` that cross, as return_edge.PARTS names them.
     "edge_parts": ["middle"],
     # A switch by the shortcut or a menu, not a crossing, plays an arrival around the pointer.
     "shortcut_arrival": True,
     # What that plays: "match" for whatever the crossing style plays, else see effects.SWITCH_STYLES.
     "shortcut_arrival_style": "match",
+    "shortcut_colour": "match",
     # How long an effect takes to play through once the pointer crosses: see effects.LENGTHS.
-    "effect_length": "normal",
-    "effect_size": "medium",
-    "effect_pace": 1.0,
-    "effect_size_fraction": 0.045,
+    "effect_length": CONTROL_DEFAULTS["effect_length"],
+    "effect_size": CONTROL_DEFAULTS["effect_size"],
+    "effect_pace": CONTROL_DEFAULTS["effect_pace"],
+    "effect_size_fraction": CONTROL_DEFAULTS["effect_size_fraction"],
     "frame_rate": "display",
+    "surprise_style": False,
+    "surprise_style_pool": "all",
+    "surprise_styles": [],
+    "surprise_colour": False,
+    "surprise_size": False,
+    "surprise_length": False,
+    # Sparse per-crossing design overrides over the default above: see core/crossing_designs.py.
+    "crossing_designs": {},
     # Unix seconds at the moment this Mac last changed the arrangement -- which
     # edge leads to the PC. Either machine may change it, so when two ends meet
     # holding different answers the newer stamp wins. Never read by the engine;
@@ -71,6 +93,10 @@ EDGE_TOLERANCE = 1.5
 # Pressure below this passes events through untouched: a lean of a pixel or two per event
 # would otherwise alternate between pinning and releasing the pointer at the trackpad's rate.
 HOLD_MIN_PX = 3.0
+DRAG_CAPTURE_GRACE_S = .15
+# A file held in a trackpad click-drag cannot re-grip, so it runs out of pad long before
+# 120 px of decaying push. Two or three dragged events against the wall still make it deliberate.
+CARRY_RESISTANCE_PX = 24.0
 
 
 def tick_fires(steps, pressure):
@@ -101,9 +127,13 @@ class Step:
     mac_edge: str = None
     region: tuple = None
     via: str = None
+    way: str = None
     peer: str = None
     display: str = None
     side: str = None
+    source_display: str = None
+    arrival_current: object = None
+    pass_drag: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +153,14 @@ class Ways:
     target_span: tuple = None
 
 
+def notch_return_span(step, notch_range, bounds, *, enabled=True):
+    if not enabled or step.via != "notch" or notch_range is None:
+        return None
+    left, _top, right, _bottom = bounds
+    width = max(1, right - left)
+    return [max(0.0, (notch_range[0] - left) / width), min(1.0, (notch_range[1] - left) / width)]
+
+
 class CrossingEngine:
     def __init__(
         self,
@@ -133,11 +171,14 @@ class CrossingEngine:
         block_while_dragging=True,
         parts=("middle",),
         ways=None,
+        resistance_overrides=None,
     ):
         if ways is None:
             ways = [Ways(None, frozenset(methods), edge, frozenset(parts), corner)]
         self.ways = list(ways)
         self.resistance_px = float(resistance_px)
+        self._carrying = False
+        self.resistance_overrides = resistance_overrides
         self.block_while_dragging = block_while_dragging
         # Outside reset(): a click while the pointer lands must not end the grace (keep_grace for a rebuild).
         self._grace_inward = dict.fromkeys(EDGES, 0.0)
@@ -151,7 +192,7 @@ class CrossingEngine:
         """The pointer has just landed here from another machine: for ARRIVAL_GRACE_SECONDS no zone
         builds pressure until the pointer has moved ARRIVAL_GRACE_PX back from its edge, as on the PC.
         The hand still moving from the push that brought it here otherwise crossed the zone beside the
-        landing, 14 ms after it (rc14, 10-10-2026)."""
+        landing, only 14 ms later."""
         self._grace_inward = dict.fromkeys(EDGES, 0.0)
         self._grace_at = now
 
@@ -187,6 +228,8 @@ class CrossingEngine:
             edge = zone.get("side", sides[peer])
             corner_key = zone.get("corner") if zone.get("kind") == "corner" else None
             contact_span = return_edge._normalised_span(zone.get("contact_span"))
+            if "contact_span" in zone and contact_span is None:
+                continue
             target_span = return_edge._normalised_span(zone.get("target_span"))
             key = (peer, display, edge, corner_key, zone.get("target_display"), contact_span, target_span)
             held = found.setdefault(key, {"methods": set(), "parts": ("middle",), "corner": "top_right",
@@ -213,7 +256,7 @@ class CrossingEngine:
                 for (peer, display, edge, _corner, _target_display, _contact_span, _target_span), held
                 in found.items() if held["methods"]]
         return cls(resistance_px=crossing["resistance_px"], block_while_dragging=crossing["block_while_dragging"],
-                   ways=ways)
+                   ways=ways, resistance_overrides=crossing.get(crossing_resistance.KEY))
 
     @property
     def armed(self):
@@ -242,6 +285,7 @@ class CrossingEngine:
         return self.ways[0].corner if self.ways else "top_right"
 
     def reset(self):
+        self._clear_drag_capture()
         self.touching = False
         self.pressure = 0.0
         self.pin = None
@@ -254,19 +298,36 @@ class CrossingEngine:
         self._last_x = None
         self._last_y = None
 
+    def _clear_drag_capture(self):
+        self._drag_capture_contact = None
+        self._drag_capture_since = None
+        self._drag_capture_expired = False
+        self._drag_capture_push = 0.0
+        self._pending_file_cross = None
+
+    def take_pending_file_cross(self):
+        """Finder has identified the drag. Use the push already measured by the event tap."""
+        step = self._pending_file_cross
+        if step is not None:
+            self.reset()
+        return step
+
     def pressure_at(self, now):
         """Pressure as a fraction, decayed to `now` without recording anything — for the glow,
         which has to keep fading after the last event arrives."""
-        if self.resistance_px <= 0 or self._last_at is None:
+        if self._wall() <= 0 or self._last_at is None:
             return 0.0
-        remaining = self.pressure - self._decay(now - self._last_at)
-        return max(0.0, min(1.0, remaining / self.resistance_px))
+        remaining = self.pressure - (0.0 if self._carrying else self._decay(now - self._last_at))
+        return max(0.0, min(1.0, remaining / self._wall()))
 
-    def feed(self, x, y, dx, dy, bounds, now, notch_range=None, dragging=False, displays=None, ready=None):
+    def feed(self, x, y, dx, dy, bounds, now, notch_range=None, dragging=False, displays=None, ready=None,
+             capture_pending=None, carrying=False):
         """`displays` is each display's (left, top, right, bottom), which Part of the edge measures
         its thirds along; without them it measures along `bounds`. `ready(peer)` says whether a
-        machine can take input now: one that cannot has no wall."""
-        if self._last_at is not None:
+        machine can take input now: one that cannot has no wall. `carrying` is a file drag held at
+        the edge: it crosses at CARRY_RESISTANCE_PX and its push does not decay."""
+        self._carrying = carrying
+        if self._last_at is not None and not carrying:
             self.pressure = max(0.0, self.pressure - self._decay(now - self._last_at))
         self._last_at = now
         previous_x, previous_y = self._last_x, self._last_y
@@ -278,10 +339,6 @@ class CrossingEngine:
                 for edge, inward in (("left", dx), ("right", -dx), ("top", dy), ("bottom", -dy)):
                     if inward > 0:
                         self._grace_inward[edge] += inward
-        if dragging and self.block_while_dragging:
-            self.touching = False
-            return self._release()
-
         self._seam_overshoot = False
         self._seam_pin = None
         target = self._target(x, y, bounds, notch_range, displays, ready=ready,
@@ -290,6 +347,7 @@ class CrossingEngine:
         # drains to nothing between events and releases, but is still against the edge.
         self.touching = target is not None
         if target is None:
+            self._clear_drag_capture()
             return self._release()
         mac_edge, region, diagonal, via, peer = target
         if self._seam_overshoot and previous_x is None and self._seam_previous is not None:
@@ -311,7 +369,40 @@ class CrossingEngine:
                 mac_edge, region, diagonal, via, peer = edge_target
                 outward, inward = self._push(mac_edge, diagonal, x, y, dx, dy, previous_x, previous_y, self._push_box)
         if self._grace_at is not None and self._grace_inward.get(mac_edge, 0.0) < return_edge.ARRIVAL_GRACE_PX:
+            self._clear_drag_capture()
             return self._release()
+        protected = dragging and self.block_while_dragging and not carrying
+        drag_pin = self._drag_pin(self._seam_pin or (x, y), self._push_box) if dragging else None
+        contact = (peer, mac_edge, self._selected_way.display if self._selected_way else None)
+        if capture_pending is not None and capture_pending(peer):
+            since = self._drag_capture_since
+            if contact != self._drag_capture_contact or since is None:
+                self._clear_drag_capture()
+                since = now
+                self._drag_capture_contact, self._drag_capture_since = contact, since
+                LOGGER.info("Native file drag Mac first left-drag edge contact: edge=%s display=%s",
+                            mac_edge, contact[2])
+            if protected or now - since < DRAG_CAPTURE_GRACE_S:
+                self._drag_capture_push = max(0.0, self._drag_capture_push + outward - inward)
+                wall = min(self.resistance_px, CARRY_RESISTANCE_PX)
+                self._pending_file_cross = (
+                    self._cross_step(bounds, displays, mac_edge, region, via, peer, drag_pin)
+                    if self._drag_capture_push > 0 and self._drag_capture_push >= wall else None)
+                return self._pass_drag(drag_pin)
+            if not self._drag_capture_expired:
+                LOGGER.info("Native file drag Mac capture grace expired: edge=%s elapsed_ms=%.1f",
+                            mac_edge, (now - since) * 1000)
+                self._drag_capture_expired = True
+            self._drag_capture_push = 0.0
+            self._pending_file_cross = None
+        else:
+            capture_push = self._drag_capture_push if carrying and contact == self._drag_capture_contact else 0.0
+            self._clear_drag_capture()
+            if capture_push:
+                self.pressure = capture_push
+                self._peer = peer
+        if protected:
+            return self._pass_drag(drag_pin)
         if self._peer is not None and peer != self._peer:
             # Pressure built against one machine's zone is not a push on another's beside it.
             self.pressure = 0.0
@@ -321,33 +412,15 @@ class CrossingEngine:
         before = self.pressure
         self.pressure = max(0.0, self.pressure + outward - inward)
         if self.pressure <= 0.0:
-            return self._release()
+            return self._pass_drag(drag_pin) if carrying and dragging else self._release()
         if self.pin is None:
-            self.pin = self._seam_pin or (self._pin_point(x, y, self._push_box)
-                                          if self._seam_overshoot else (x, y))
+            self.pin = drag_pin or self._seam_pin or (self._pin_point(x, y, self._push_box)
+                                                     if self._seam_overshoot else (x, y))
         self.mac_edge = mac_edge
         self.region = region
 
-        if outward > 0.0 and self.pressure >= self.resistance_px:
-            source_bounds = bounds
-            display = self._selected_way.display if self._selected_way else None
-            if isinstance(display, str) and display.isdigit() and int(display) < len(displays or ()):
-                source_bounds = displays[int(display)]
-            step = Step(
-                pressure=1.0,
-                crossed=True,
-                pin=self.pin,
-                edge=OPPOSITE[mac_edge],
-                offset=self._landing_offset(self._offset(mac_edge, self.pin, source_bounds),
-                                            self._selected_way),
-                mac_edge=mac_edge,
-                region=region,
-                via=via,
-                peer=peer,
-                display=self._selected_way.target_display if self._selected_way else None,
-                side=(self._selected_way.target_side or OPPOSITE[mac_edge])
-                     if self._selected_way and self._selected_way.target_display else None,
-            )
+        if (outward > 0.0 or carrying and inward == 0.0) and self.pressure >= self._wall():
+            step = self._cross_step(bounds, displays, mac_edge, region, via, peer, self.pin)
             self.reset()
             return step
         # Ticks are counted against the highest quarter this push has reached, not the
@@ -356,7 +429,7 @@ class CrossingEngine:
         quarter = self._quarter(self.pressure)
         tick = quarter > self._quarter_reached
         self._quarter_reached = max(self._quarter_reached, quarter)
-        holding = before >= HOLD_MIN_PX or self._seam_overshoot
+        holding = carrying and dragging or before >= HOLD_MIN_PX or self._seam_overshoot
         if holding:
             self._last_x, self._last_y = self.pin
         return Step(
@@ -367,33 +440,89 @@ class CrossingEngine:
             mac_edge=mac_edge,
             region=region,
             via=via,
+            way=self._design_way(via, mac_edge, self.pin),
             peer=peer,
         )
 
+    def _pass_drag(self, pin):
+        self._release()
+        self._last_x, self._last_y = pin
+        return Step(pin=pin, pass_drag=True)
+
+    def _cross_step(self, bounds, displays, mac_edge, region, via, peer, pin):
+        way = self._selected_way
+        display = way.display if way else None
+        source_bounds = bounds
+        if isinstance(display, str) and display.isdigit() and int(display) < len(displays or ()):
+            source_bounds = displays[int(display)]
+        edge = OPPOSITE[mac_edge]
+        return Step(
+            pressure=1.0,
+            crossed=True,
+            pin=pin,
+            edge=edge,
+            offset=self._landing_offset(self._offset(mac_edge, pin, source_bounds), way),
+            mac_edge=mac_edge,
+            region=region,
+            via=via,
+            way=self._design_way(via, mac_edge, pin),
+            peer=peer,
+            display=way.target_display if way else None,
+            side=(way.target_side or edge) if way and way.target_display else None,
+            source_display=display,
+        )
+
+    def _design_way(self, via, edge, point):
+        way = self._selected_way
+        if way is None or way.peer is None:
+            return None
+        if via == "notch":
+            return "notch"
+        if via == "corner":
+            return f"corner:{way.corner}"
+        if "part" in way.methods:
+            part = return_edge.part_of(self._offset(edge, point, self._push_box))
+            if not way.parts or part in way.parts:
+                return f"part:{way.edge}:{part}"
+        if "edge" in way.methods:
+            return f"edge:{way.edge}"
+        return None
+
     @staticmethod
-    def arrival_point(edge, offset, bounds, inset=2.0, displays=None, display=None, side=None):
+    def arrival_point(edge, offset, bounds, inset=2.0, displays=None, display=None, side=None, center=False):
         """Where the pointer lands when input comes home through a Mac `edge`, `offset` of the
         way along it, a couple of points inside so the arrival itself is not already a push. With
         `displays`, on the display return_edge.landing_monitor picks, so a staggered or stacked
-        arrangement never lands it in a gap or on the wrong display."""
+        arrangement never lands it in a gap or on the wrong display. When `center` is True, lands
+        at the centre of that destination display (or `bounds` when no displays are given)."""
         left, top, right, bottom = bounds
-        offset = max(0.0, min(1.0, float(offset)))
+        offset = max(0.0, min(1.0, float(offset))) if offset is not None else 0.5
         along_side = edge in ("left", "right")
         if displays:
             rects = [return_edge.Rect(d[0], d[1], d[2] - d[0], d[3] - d[1]) for d in displays]
-            if isinstance(display, str) and display.isdigit() and int(display) < len(displays) and side in EDGES:
+            if (isinstance(display, str) and display.isdigit() and int(display) < len(displays)
+                    and (side in EDGES or center)):
                 owner = displays[int(display)]
-                edge = side
+                if side in EDGES:
+                    edge = side
                 left, top, right, bottom = owner
                 along = top + offset * (bottom - 1 - top) if edge in ("left", "right") else left + offset * (right - 1 - left)
-            else:
+            elif edge in EDGES:
                 # The fraction is of the whole edge, as on the PC (return_edge.arrival_position): laid
                 # across the one display it lands on, it put the pointer up to a display's width off.
                 along = top + offset * (bottom - 1 - top) if along_side else left + offset * (right - 1 - left)
                 owner = displays[rects.index(return_edge.landing_monitor(rects, edge, along))]
                 left, top, right, bottom = owner
+            else:
+                owner = displays[0]
+                left, top, right, bottom = owner
+                along = (top + bottom - 1) / 2.0
         else:
             along = top + offset * (bottom - 1 - top) if along_side else left + offset * (right - 1 - left)
+        if center:
+            cx = min(max(left + (right - left) / 2.0, left), max(left, right - 1))
+            cy = min(max(top + (bottom - top) / 2.0, top), max(top, bottom - 1))
+            return (cx, cy)
         # Clear of both ends, as on the PC (return_edge.LANDING_CLEAR_PX): at an end the pointer sat on
         # the edge beside it, and the hand still moving crossed that edge to its machine.
         low, high = (top, bottom - 1) if edge in ("left", "right") else (left, right - 1)
@@ -418,7 +547,7 @@ class CrossingEngine:
         return CrossingEngine.arrival_point("top", offset, bounds, inset=depth + 2.0, displays=displays)
 
     def _decay(self, elapsed):
-        if elapsed <= 0 or self.resistance_px <= 0:
+        if elapsed <= 0 or self._wall() <= 0:
             return 0.0
         return DECAY_PX_PER_SECOND * elapsed
 
@@ -432,15 +561,23 @@ class CrossingEngine:
         self._selected_way = None
         return Step()
 
+    def _wall(self):
+        # The glow and ticks fill against the push that crosses, including when carrying a file.
+        way = self._selected_way
+        threshold = (crossing_resistance.distance(self.resistance_overrides, way.display, way.peer,
+                                                  way.target_display, self.resistance_px)
+                     if way is not None else self.resistance_px)
+        return min(threshold, CARRY_RESISTANCE_PX) if self._carrying else threshold
+
     def _fraction(self, pressure):
-        if self.resistance_px <= 0:
+        if self._wall() <= 0:
             return 0.0
-        return max(0.0, min(1.0, pressure / self.resistance_px))
+        return max(0.0, min(1.0, pressure / self._wall()))
 
     def _quarter(self, pressure):
-        if self.resistance_px <= 0:
+        if self._wall() <= 0:
             return 0
-        return min(3, int(4 * pressure / self.resistance_px))
+        return min(3, int(4 * pressure / self._wall()))
 
     def _target(self, x, y, bounds, notch_range, displays=None, corner=True, ready=None,
                 previous=None, delta=(0.0, 0.0)):
@@ -593,8 +730,13 @@ class CrossingEngine:
                     return way.edge, self._part_strip(way.edge, local_bounds, part), None, "edge", way.peer
         for way in ways:
             if "notch" in way.methods and notch_range is not None and at["top"]:
+                if way.display is not None:
+                    screen = display_frames.get(way.display)
+                    if screen is None or not (screen[0] <= x < screen[2] and screen[1] <= y < screen[3]):
+                        continue
                 notch_left, notch_right = notch_range
                 if notch_left <= x <= notch_right:
+                    self._selected_way = way
                     return "top", (notch_left, top, notch_right - notch_left, 1), None, "notch", way.peer
         return None
 
@@ -647,6 +789,13 @@ class CrossingEngine:
     def _pin_point(x, y, bounds):
         left, top, right, bottom = bounds
         return min(max(x, left), right - 1), min(max(y, top), bottom - 1)
+
+    @staticmethod
+    def _drag_pin(point, bounds):
+        # Keep AppKit's drag inside the display so its edge dwell cannot switch Spaces.
+        left, top, right, bottom = bounds
+        x, y = point
+        return min(max(x, left + 1), right - 2), min(max(y, top + 1), bottom - 2)
 
     @staticmethod
     def _exposed(edge, x, y, own, displays):
@@ -723,3 +872,6 @@ class CrossingEngine:
             span = right - 1 - left
             fraction = (x - left) / span if span > 0 else 0.0
         return round(max(0.0, min(1.0, fraction)), 4)
+
+
+arrival_point = CrossingEngine.arrival_point

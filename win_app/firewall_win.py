@@ -32,6 +32,12 @@ PAIRING_PORT = protocol.PAIRING_PORT
 # Pairing version 3 also hosts the pairing exchange over TCP on the same number while a code is
 # on screen. Judged on its own: without it another machine still finds this PC, then fails to finish pairing.
 PAIRING_TCP_RULE_NAME = "Beamer Pairing (TCP-In)"
+# The installer's Public rules for a Mobile Hotspot or Internet Connection Sharing host: they
+# admit only traffic to 192.168.137.1 from 192.168.137.0/24 (GitHub #73). They say nothing about
+# any other Public network, so they never count as covering one.
+HOTSPOT_RULE_NAMES = frozenset({
+    "Beamer Receiver Hotspot (TCP-In)", "Beamer Pairing Hotspot (UDP-In)", "Beamer Pairing Hotspot (TCP-In)",
+})
 _IS_WINDOWS = sys.platform == "win32"
 
 
@@ -143,9 +149,11 @@ def _lan_networks(networks: Sequence[dict]) -> list:
 
 
 def interpret(payload: dict, exe: str, port: int, elevated: bool = True) -> FirewallStatus:
-    rules = [rule for rule in payload.get("rules", []) if _rule_applies(rule, exe, port)]
+    # Payload rules carry their display name as "display"; only the hotspot ones are set aside.
+    listed = [rule for rule in payload.get("rules", []) if str(rule.get("display", "")) not in HOTSPOT_RULE_NAMES]
+    rules = [rule for rule in listed if _rule_applies(rule, exe, port)]
     pairing_rules = {
-        transport: [rule for rule in payload.get("rules", []) if _rule_applies(rule, exe, PAIRING_PORT, transport)]
+        transport: [rule for rule in listed if _rule_applies(rule, exe, PAIRING_PORT, transport)]
         for transport in ("udp", "tcp")
     }
     networks = list(payload.get("networks", []))
@@ -213,8 +221,7 @@ def advise(status: FirewallStatus) -> Advice:
     if healthy:
         where = tr("this private network") if "Private" in status.lan_profiles else tr("this network")
         return Advice(
-            tr("Windows Firewall lets your other machines reach Beamer on port {port} on {where}, and lets a new machine "
-            "discover this PC.").format(port=port, where=where),
+            tr('Windows Firewall lets your other computers reach Beamer on port {port} on {where}, and lets a new computer discover this computer.').format(port=port, where=where),
             tr("Check again"),
             "check",
         )
@@ -343,6 +350,15 @@ New-NetFirewallRule -DisplayName {pairing_name} -Direction Inbound -Protocol UDP
 New-NetFirewallRule -DisplayName {pairing_tcp_name} -Direction Inbound -Protocol TCP -LocalPort {pairing_port} -Action Allow -Profile {profiles} -Program $exe | Out-Null
 """
 
+# The installer's three hotspot rules, written again by repair() because its removal drops every
+# rule for this program. Each is Public only for traffic to 192.168.137.1 from 192.168.137.0/24.
+_HOTSPOT_SCRIPT = _PREAMBLE + """
+$exe = {exe}
+New-NetFirewallRule -DisplayName 'Beamer Receiver Hotspot (TCP-In)' -Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -Profile Public -LocalAddress 192.168.137.1 -RemoteAddress 192.168.137.0/24 -Program $exe | Out-Null
+New-NetFirewallRule -DisplayName 'Beamer Pairing Hotspot (UDP-In)' -Direction Inbound -Protocol UDP -LocalPort {pairing_port} -Action Allow -Profile Public -LocalAddress 192.168.137.1 -RemoteAddress 192.168.137.0/24 -Program $exe | Out-Null
+New-NetFirewallRule -DisplayName 'Beamer Pairing Hotspot (TCP-In)' -Direction Inbound -Protocol TCP -LocalPort {pairing_port} -Action Allow -Profile Public -LocalAddress 192.168.137.1 -RemoteAddress 192.168.137.0/24 -Program $exe | Out-Null
+"""
+
 _TRUST_SCRIPT = _PREAMBLE + """
 foreach ($index in @({indexes})) {{ Set-NetConnectionProfile -InterfaceIndex $index -NetworkCategory Private }}
 """
@@ -377,8 +393,9 @@ def status(exe: str, port: int) -> FirewallStatus:
 
 def repair(exe: str, port: int, profiles: Sequence[str] = ("Private",)) -> None:
     """Drop every inbound rule for this executable, blocking ones included, and write the one
-    the installer would have. Never Public: that opens the port on every untrusted network the
-    machine ever joins, which is the wrong trade for a KVM; trust_network() is the fix for that."""
+    the installer would have. Never Public beyond the hotspot rules: an unscoped Public rule opens
+    the port on every untrusted network the machine ever joins, which is the wrong trade for a KVM;
+    trust_network() is the fix for that."""
     wanted = [p for p in profiles if p in ("Private", "Domain")] or ["Private"]
     names = dict(
         exe=_quote(exe),
@@ -395,6 +412,7 @@ def repair(exe: str, port: int, profiles: Sequence[str] = ("Private",)) -> None:
             raise
         LOGGER.info("A firewall rule was already gone while repairing: %s", exc)
     _powershell(_ADD_SCRIPT.format(port=int(port), pairing_port=PAIRING_PORT, profiles=",".join(wanted), **names))
+    _powershell(_HOTSPOT_SCRIPT.format(exe=names["exe"], port=int(port), pairing_port=PAIRING_PORT))
 
 
 def trust_network(interface_indexes: Sequence[int]) -> None:

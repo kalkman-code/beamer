@@ -26,6 +26,7 @@ class HookApi:
 class WindowsReleaseTests(unittest.TestCase):
     def setUp(self):
         self.sender = accents.AccentTests.link_sender()
+        self.to_unicode = capture_win._to_unicode
         def route(name, down, vk, us):
             if isinstance(name, capture_win.TextInput):
                 return self.sender.on_text(name.text, vk, down)
@@ -49,6 +50,71 @@ class WindowsReleaseTests(unittest.TestCase):
     def messages(self):
         return accents.AccentTests.messages(self.sender)
 
+    def test_us_international_acute_commits_text_without_a_physical_e_fallback(self):
+        class International(accents.CaptureApi, HookApi):
+            def ToUnicodeEx(self, vk, scan, state, buffer, size, flags, layout):
+                buffer[0] = "'" if vk == 0xde else "e"
+                return -1 if vk == 0xde else 1
+
+        self.translate = self.to_unicode
+        with patch.object(capture_win, "user32", International()):
+            for down in (True, False):
+                self.assertEqual(self.feed(0xde, down, 0x28), 1)
+            self.assertEqual(self.messages(), [])
+            for down in (True, False):
+                self.assertEqual(self.feed(0x45, down, 0x12), 1)
+            self.assertEqual(self.messages(), [{"type": "text", "text": "é", "seq": 1}])
+            self.assertFalse(self.sender._keys_down)
+            self.assertFalse(self.hooks._text_keyups_swallowed)
+
+    def test_acute_variants_commit_case_cedilla_and_literal_text(self):
+        for accent, base, expected in (("´", "e", "é"), ("'", "E", "É"), ("'", "c", "ç"), ("'", "s", "'s")):
+            with self.subTest(accent=accent, base=base):
+                self.translate = lambda vk, *_: capture_win.DeadKey(accent) if vk == 0xde else base
+                for vk, scan in ((0xde, 0x28), (ord(base.upper()), {"e": 0x12, "c": 0x2e, "s": 0x1f}[base.lower()])):
+                    for down in (True, False):
+                        self.assertEqual(self.feed(vk, down, scan), 1)
+                self.assertEqual(self.messages(), [{"type": "text", "text": expected, "seq": 1}])
+
+    def test_acute_then_space_or_second_apostrophe_commits_one_literal_apostrophe(self):
+        for vk, scan in ((0x20, 0x39), (0xde, 0x28)):
+            self.translate = lambda *_: capture_win.DeadKey("'")
+            for key, code in ((0xde, 0x28), (vk, scan)):
+                for down in (True, False):
+                    self.assertEqual(self.feed(key, down, code), 1)
+            self.assertEqual(self.messages(), [{"type": "text", "text": "'", "seq": 1}])
+            self.assertIsNone(self.hooks._state.pending_dead_key)
+
+    def test_num_lock_reaches_only_the_peer_and_is_not_echoed(self):
+        with patch.object(capture_win.user32, "CallNextHookEx", return_value=99) as local:
+            for down in (True, True, False):
+                self.assertEqual(self.feed(0x90, down, 0x45, capture_win.LLKHF_EXTENDED), 1)
+            local.assert_not_called()
+        messages = self.messages()
+        self.assertEqual([(m["type"], m["key"]) for m in messages],
+                         [("keydown", "num_lock"), ("keydown", "num_lock"), ("keyup", "num_lock")])
+        self.assertEqual(self.sender._keys_down, {})
+        target = capture_win.Hooks(lambda *args: self.fail("injected Num Lock echoed"), None, None)
+        with patch.object(capture_win.user32, "CallNextHookEx", return_value=99) as recipient:
+            for message in messages:
+                down = message["type"] == "keydown"
+                data = HookData(0x90, 0x45, capture_win.LLKHF_INJECTED | capture_win.LLKHF_EXTENDED,
+                                0, capture_win.INJECTED_MARK)
+                self.assertEqual(target._keyboard_proc(capture_win.HC_ACTION,
+                    capture_win.WM_KEYDOWN if down else capture_win.WM_KEYUP, ctypes.byref(data)), 99)
+            self.assertEqual(recipient.call_count, 3)
+
+    def test_num_lock_after_return_reaches_only_local_windows(self):
+        for down in (True, False):
+            self.feed(0x90, down, 0x45, capture_win.LLKHF_EXTENDED)
+        self.messages()
+        self.sender._owner.on = None
+        with patch.object(capture_win.user32, "CallNextHookEx", return_value=99) as local:
+            for down in (True, False):
+                self.assertEqual(self.feed(0x90, down, 0x45, capture_win.LLKHF_EXTENDED), 99)
+            self.assertEqual(local.call_count, 2)
+        self.assertEqual(self.messages(), [])
+
     def test_ordinary_repeat_cannot_turn_into_altgr_text_and_lose_its_release(self):
         self.feed(0x45, True, 0x12)
         self.feed(0xa5, True)
@@ -71,6 +137,43 @@ class WindowsReleaseTests(unittest.TestCase):
                 self.assertEqual([(m["type"], m.get("key")) for m in self.messages()],
                                  [("keydown", "'"), ("keyup", "'")])
                 self.assertEqual(self.sender._keys_down, {})
+
+    def test_changed_layout_vk_releases_sender_and_ignore_gate_by_original_press(self):
+        self.translate = lambda *args: "q"
+        self.assertEqual(self.feed(0x51, True, 0x10), 1)
+        self.assertEqual(self.feed(0x41, False, 0x10), 1)
+        self.assertEqual([(m["type"], m.get("key")) for m in self.messages()],
+                         [("keydown", "q"), ("keyup", "q")])
+        self.assertEqual(self.sender._keys_down, {})
+
+        self.sender._ignore_gate.configure(["key:81"])
+        self.assertEqual(self.feed(0x51, True, 0x10), 99)
+        self.assertEqual(self.feed(0x51, False, 0x10), 99)
+        self.assertEqual(self.messages(), [])
+
+    def test_changed_layout_vk_finishes_locally_retained_press(self):
+        self.translate = lambda *args: "q"
+        self.sender._ignore_gate.configure(["key:81"])
+        self.assertEqual(self.feed(0x51, True, 0x10), 99)
+        self.assertEqual(self.feed(0x41, False, 0x10), 99)
+        self.assertEqual(self.messages(), [])
+        self.sender._ignore_gate.configure([])
+
+        self.assertEqual(self.feed(0x51, True, 0x10), 1)
+        self.assertEqual(self.feed(0x51, False, 0x10), 1)
+        self.assertEqual([(m["type"], m.get("key")) for m in self.messages()],
+                         [("keydown", "q"), ("keyup", "q")])
+
+    def test_num_lock_vk_change_finishes_ignore_decision_for_next_press(self):
+        self.assertEqual(self.feed(0x61, True, 0x4f), 1)
+        self.assertEqual(self.feed(0x23, False, 0x4f), 1)
+        self.assertEqual([(m["type"], m.get("key")) for m in self.messages()],
+                         [("keydown", "numpad_1"), ("keyup", "numpad_1")])
+        self.sender._ignore_gate.configure(["key:97"])
+
+        self.assertEqual(self.feed(0x61, True, 0x4f), 99)
+        self.assertEqual(self.feed(0x61, False, 0x4f), 99)
+        self.assertEqual(self.messages(), [])
 
     def test_swallowed_dead_release_does_not_depend_on_new_layout(self):
         self.translate = lambda *args: capture_win.DeadKey("´")
@@ -142,6 +245,27 @@ class WindowsReleaseTests(unittest.TestCase):
         self.assertFalse(any(m["type"] == "text" for m in messages))
         self.assertEqual([(m["type"], m.get("key")) for m in messages if m.get("key") == "x"],
                          [("keydown", "x"), ("keyup", "x")])
+        self.assertEqual(self.sender._keys_down, {})
+
+    def test_repeated_shift_enter_clears_a_pending_circumflex_before_later_typing(self):
+        self.translate = lambda vk, *args: (capture_win.DeadKey("^") if vk == 0xde else
+                                            "P" if self.hooks._state.shift_down else "p")
+        self.feed(0xde, True, 0x28)
+        self.feed(0xde, False, 0x28)
+        self.feed(0xa0, True, 0x2a)
+        for _ in range(7):
+            self.feed(0x0d, True, 0x1c)
+            self.feed(0x0d, False, 0x1c)
+        self.feed(0xa0, False, 0x2a)
+        self.feed(0x50, True, 0x19)
+        self.feed(0x50, False, 0x19)
+        messages = self.messages()
+        self.assertFalse(any(message["type"] == "text" for message in messages))
+        self.assertEqual([(message["type"], message.get("key")) for message in messages],
+                         [("keydown", "shift"),
+                          *[(kind, "enter") for _ in range(7) for kind in ("keydown", "keyup")],
+                          ("keyup", "shift"), ("keydown", "p"), ("keyup", "p")])
+        self.assertIsNone(self.hooks._state.pending_dead_key)
         self.assertEqual(self.sender._keys_down, {})
 
     def test_text_release_allows_new_ignore_rule_on_the_next_press(self):

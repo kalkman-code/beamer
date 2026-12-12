@@ -39,3 +39,27 @@ class VisibleTextTests(unittest.TestCase):
         self.assertEqual(label.toolTip(), "Organizing a colorful favorite")
         self.assertEqual(action.text(), "Initializing canceled")
         self.assertEqual(notices, [("Initializing", "Canceled colorful behavior")])
+
+    def test_sidebar_response_and_footer_translate_templates_before_peer_names(self):
+        pseudo = i18n.load("qps")
+        with mock.patch.object(i18n, "_translations", pseudo):
+            sidebar = widgets.Sidebar([], lambda _key: None, foot="Beamer")
+            try:
+                self.assertEqual(sidebar.foot.toolTip(), i18n.tr("Open in your browser"))
+                for peer in ("", "Favourite centre"):
+                    for value in (17, None):
+                        with self.subTest(peer=peer, value=value):
+                            sidebar.set_link("good", "", peer, value, connected=True)
+                            expected = (i18n.tr("Response: {value} ms").format(value=value)
+                                        if value is not None else i18n.tr("Response: —"))
+                            self.assertEqual(sidebar.response_time.text(), expected)
+                            self.assertTrue(sidebar.response_time.toolTip().startswith("⟦"))
+                            self.assertEqual(sidebar.response_time.accessibleName(),
+                                             sidebar.response_time.toolTip())
+                            if peer:
+                                self.assertIn(peer, sidebar.response_time.toolTip())
+                sidebar.set_link("quiet", "", connected=False)
+                self.assertEqual(sidebar.response_time.accessibleName(),
+                                 i18n.tr("Response time: disconnected"))
+            finally:
+                sidebar.deleteLater()

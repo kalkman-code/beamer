@@ -1,0 +1,660 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "manifest-request",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_get",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "resource": "manifest"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "no-layout-direction-relay",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_get",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "resource": "manifest"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "manifest-continuation",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_get",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "resource": "manifest",
+          "cursor": "opaque-two",
+          "collection_revision": 4
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "cursor-requires-revision",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_get",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "resource": "manifest",
+          "cursor": "opaque-two"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "whole-profile-cas",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_put",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "base_revision": 4,
+          "schema": 1,
+          "profile": {
+            "version": 1,
+            "screen": "drawer",
+            "name": "Everyday",
+            "desktop_id": null,
+            "density": "grid",
+            "zones": {
+              "grid": "drawer_grid"
+            },
+            "modules": {},
+            "edge_scrolling": false,
+            "presenter_flavour": null,
+            "pointer_style": null,
+            "pages": [
+              {
+                "tiles": [
+                  {
+                    "kind": "shortcut",
+                    "name": "Copy",
+                    "colour": "blue",
+                    "icon": "copy",
+                    "action": "copy"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "creation-cas",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_put",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "base_revision": 0,
+          "schema": 1,
+          "profile": {
+            "version": 1,
+            "screen": "drawer",
+            "name": "Everyday",
+            "desktop_id": null,
+            "density": "grid",
+            "zones": {
+              "grid": "drawer_grid"
+            },
+            "modules": {},
+            "edge_scrolling": false,
+            "presenter_flavour": null,
+            "pointer_style": null,
+            "pages": [
+              {
+                "tiles": [
+                  {
+                    "kind": "shortcut",
+                    "name": "Copy",
+                    "colour": "blue",
+                    "icon": "copy",
+                    "action": "copy"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "boolean-cas-rejected",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_put",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "base_revision": true,
+          "schema": 1,
+          "profile": {
+            "version": 1,
+            "screen": "drawer",
+            "name": "Everyday",
+            "desktop_id": null,
+            "density": "grid",
+            "zones": {
+              "grid": "drawer_grid"
+            },
+            "modules": {},
+            "edge_scrolling": false,
+            "presenter_flavour": null,
+            "pointer_style": null,
+            "pages": [
+              {
+                "tiles": [
+                  {
+                    "kind": "shortcut",
+                    "name": "Copy",
+                    "colour": "blue",
+                    "icon": "copy",
+                    "action": "copy"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "make-default-collection-cas",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_put",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "base_revision": 4,
+          "schema": 1,
+          "profile": {
+            "version": 1,
+            "screen": "drawer",
+            "name": "Everyday",
+            "desktop_id": null,
+            "density": "grid",
+            "zones": {
+              "grid": "drawer_grid"
+            },
+            "modules": {},
+            "edge_scrolling": false,
+            "presenter_flavour": null,
+            "pointer_style": null,
+            "pages": [
+              {
+                "tiles": [
+                  {
+                    "kind": "shortcut",
+                    "name": "Copy",
+                    "colour": "blue",
+                    "icon": "copy",
+                    "action": "copy"
+                  }
+                ]
+              }
+            ]
+          },
+          "make_default": {
+            "screen": "drawer",
+            "desktop_id": null
+          },
+          "base_collection_revision": 9
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "make-default-requires-collection-cas",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_put",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "base_revision": 4,
+          "schema": 1,
+          "profile": {
+            "version": 1,
+            "screen": "drawer",
+            "name": "Everyday",
+            "desktop_id": null,
+            "density": "grid",
+            "zones": {
+              "grid": "drawer_grid"
+            },
+            "modules": {},
+            "edge_scrolling": false,
+            "presenter_flavour": null,
+            "pointer_style": null,
+            "pages": [
+              {
+                "tiles": [
+                  {
+                    "kind": "shortcut",
+                    "name": "Copy",
+                    "colour": "blue",
+                    "icon": "copy",
+                    "action": "copy"
+                  }
+                ]
+              }
+            ]
+          },
+          "make_default": {
+            "screen": "drawer",
+            "desktop_id": null
+          }
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "result-applied",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "applied"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-conflict",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "conflict"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-invalid_profile",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "invalid_profile"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-unsupported_schema",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "unsupported_schema"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-permission_denied",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "permission_denied"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-not_found",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "not_found"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-too_large",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "too_large"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-busy",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "busy"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-invalid_operation",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "invalid_operation"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-invalid_defaults",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "invalid_defaults"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "result-snapshot_changed",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "collection_revision": 9,
+          "revision": 5,
+          "status": "snapshot_changed"
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "unknown-status",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_result",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "collection_revision": 9,
+          "status": "force_applied"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "future-schema-resource-retained",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_profile",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "collection_revision": 9,
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "revision": 5,
+          "schema": 2,
+          "profile": {
+            "future": "read-only"
+          }
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "delete-last-profile-check-is-phone-semantic",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_delete",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "profile_id": "00000000-0000-4000-8000-000000000001",
+          "base_revision": 4,
+          "base_collection_revision": 9
+        }
+      },
+      "expected": true
+    },
+    {
+      "id": "duplicate-default-scopes",
+      "rule": "wire_valid",
+      "direction": "to_phone",
+      "input": {
+        "type": "phone_layout_defaults",
+        "data": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "operation_id": "00000000-0000-4000-8000-000000000003",
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "base_collection_revision": 9,
+          "defaults": [
+            {
+              "screen": "drawer",
+              "desktop_id": null,
+              "profile_id": "00000000-0000-4000-8000-000000000001"
+            },
+            {
+              "screen": "drawer",
+              "desktop_id": null,
+              "profile_id": "00000000-0000-4000-8000-000000000001"
+            }
+          ]
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "changed-notification",
+      "rule": "wire_valid",
+      "direction": "from_phone",
+      "input": {
+        "type": "phone_layout_changed",
+        "data": {
+          "phone_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "collection_revision": 10,
+          "changed": [
+            {
+              "profile_id": "00000000-0000-4000-8000-000000000001",
+              "revision": 5
+            }
+          ],
+          "deleted": []
+        }
+      },
+      "expected": true
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "identical-operation-replay",
+      "steps": [
+        "Commit operation_id and profile atomically at base revision 4",
+        "Retry identical operation_id and identical payload"
+      ],
+      "expected": "Return original applied receipt; keep revision 5"
+    },
+    {
+      "id": "operation-id-payload-mismatch",
+      "steps": [
+        "Commit operation_id at base revision 4",
+        "Retry the same operation_id with another profile body"
+      ],
+      "expected": "invalid_operation; retain revision 5"
+    },
+    {
+      "id": "two-desktop-cas",
+      "steps": [
+        "Desktop A and desktop B read revision 4",
+        "A commits operation A at base 4",
+        "B submits operation B at base 4"
+      ],
+      "expected": "A applied revision 5; B conflict current revision 5; B draft retained"
+    },
+    {
+      "id": "receipt-after-newer-draft",
+      "steps": [
+        "Submit draft A",
+        "Edit newer draft B while A is pending",
+        "Receive applied receipt for A"
+      ],
+      "expected": "A becomes confirmed; B remains dirty"
+    },
+    {
+      "id": "reconnect-queue-conflict",
+      "steps": [
+        "Queue unsent draft at base 4",
+        "Phone edits locally to revision 5",
+        "Fetch fresh manifest on reconnect"
+      ],
+      "expected": "Retain queued draft; do not send; require explicit review"
+    },
+    {
+      "id": "receipt-retention-expired",
+      "steps": [
+        "Persist pending operation",
+        "Wait beyond seven days",
+        "Reconnect"
+      ],
+      "expected": "Fetch phone state; do not retry or allocate a new operation id until explicit review"
+    },
+    {
+      "id": "permission-revoked",
+      "steps": [
+        "Persist queued and pending writes",
+        "Receive permission_denied"
+      ],
+      "expected": "Remove queued and pending delivery; retain draft and mark cached resource unavailable"
+    },
+    {
+      "id": "deletion-tombstone",
+      "steps": [
+        "Delete profile at revision 5 and persist tombstone",
+        "Receive old base revision 4 update"
+      ],
+      "expected": "not_found or conflict; never recreate deleted profile"
+    }
+  ]
+}

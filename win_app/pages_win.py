@@ -5,46 +5,117 @@ Pure, so the rules are tested without Qt.
 
 from __future__ import annotations
 
-import re
+import math
+import socket
 import threading
 import time
 
-from core import effects
+from core import display_identity, effects, feature_flags, overview
+from core import desk_zones, drawn
 from core import peerlist
+from core.display_identity import HIDDEN
 from core.i18n import N_, joined, tr, trc
+from core.settings_catalogue import PAGE_TITLES
+# The card that opens Readiness while first-launch setup has a step left.
+from core.first_setup import CROSS as SETUP_CROSS, TITLE as SETUP_TITLE
 from core.ways import CORNER_NAMES_LOWER, EDGE_NAMES, part_names, parts_phrase, toggle_part
 
-# (key, name, what the page is for), in sidebar order, which is setup order; Ctrl+1 is the first.
+# (key, name, what the page is for), in sidebar order; Ctrl+1 is the first.
 PAGES = (
-    ("overview", N_("Overview"),
-     N_("The machines paired with this PC, where input is right now, and the controls you reach for "
-     "every day. Pair a machine here first.")),
-    ("crossing", N_("Crossing"),
-     N_("Choose how the pointer or a key moves input to each machine, and how hard the edge "
-     "pushes back first.")),
-    ("keyboard", N_("Keyboard"),
-     N_("How this PC's Ctrl and Windows keys arrive on another machine, the keys and buttons that stay "
-     "here, and how fast another machine's pointer moves here.")),
-    ("design", N_("Design"),
-     N_("How crossing looks on this PC: the light as you push toward another machine, and where the "
-     "pointer lands.")),
-    ("connection", N_("Connection"),
-     N_("This PC's network access, address and listening port; hide addresses in this window and tray.")),
+    ("overview", PAGE_TITLES["overview"], overview.PURPOSE),
+    ("crossing", PAGE_TITLES["crossing"],
+     N_("Arrange computers and choose how input moves between them.")),
+    ("features", PAGE_TITLES["features"],
+     N_("Choose keyboard and mouse settings for this computer.")),
+    ("design", PAGE_TITLES["design"],
+     N_("Choose animations for crossings, shortcuts and shaking. Adjust their colour and timing.")),
+    ("mobile", PAGE_TITLES["mobile"],
+     N_("Pair a phone or tablet, check its connection and choose where its phone zone sits.")),
+    ("transfers", PAGE_TITLES["transfers"],
+     N_("Send and receive files. Choose what the clipboard shares between computers.")),
+    ("audio", PAGE_TITLES["audio"], ''),
+    ("computers", N_("Computers"),
+     N_("Pair computers, name them and choose which way input can move.")),
+    ("readiness", PAGE_TITLES["readiness"],
+     N_("Check permissions, setup and recovery.")),
+    ("app", PAGE_TITLES["app"],
+     N_("Choose how Beamer starts up.")),
 )
+if feature_flags.APP_BEAM_ENABLED:
+    PAGES = PAGES[:7] + (("app-beam", N_("App Beam"), N_("Share one selected app window with a paired computer. View only; allow each session.")),) + PAGES[7:]
+if not feature_flags.PHONE_FEATURES:
+    PAGES = tuple(page for page in PAGES if page[0] != "mobile")
 KEYS = tuple(page[0] for page in PAGES)
+
+_DESTINATION_PAGES = {
+    "crossing": "crossing", "beam": "features",
+    "keyboard": "features", "mobile": "mobile",
+    "files": "transfers", "audio": "audio", "connection": "computers",
+    "advanced": "computers", "diagnostics": "computers", "frame-rate": "design",
+}
+
+
+SECURE_INPUT_UNAVAILABLE = N_("Not available in this build. Use this PC's own keyboard at Windows sign-in, the lock screen and permission prompts.")
+
+
+def grants_in(statuses: dict) -> bool:
+    """Every portal row ready; vacuously true where the system asks for nothing."""
+    return all(status == "ready" for status in statuses.values())
+
+
+def opening_page(last, setup_open: bool) -> str:
+    """Readiness while setup is showing, so a first run starts where its steps are; after that the
+    last page viewed in this run, else Overview."""
+    if setup_open:
+        return "readiness"
+    page = page_for_destination(last) if last else None
+    return page if page in KEYS else "overview"
+
+
+def page_for_destination(page: str) -> str:
+    """Map an older control destination to its owning page in the redesigned sidebar."""
+    if page == "mobile" and not feature_flags.PHONE_FEATURES:
+        return "overview"
+    return _DESTINATION_PAGES.get(page, page)
+
+
+def complete_word_elision(full_text: str, elided_text: str) -> str:
+    """Drop a trailing fragment when Qt's right-elided text ends inside a word."""
+    if not elided_text.endswith("…"):
+        return elided_text
+    prefix = elided_text[:-1].rstrip()
+    words = prefix.rsplit(None, 1)
+    left, shown_word = words if len(words) == 2 else ("", prefix)
+    if not full_text.startswith(left):
+        return f"{left}…" if left else "…"
+    source_tail = full_text[len(left):].lstrip()
+    source_word = source_tail.split(None, 1)[0] if source_tail else ""
+    if source_word and source_word != shown_word:
+        return f"{left}…" if left else "…"
+    return elided_text
+
+
 # Under the purpose on the pages whose settings are this PC's alone, so nobody looks for another
 # machine's on the PC: each app sets only its own machine.
 SCOPE = {
-    "crossing": N_("Ways below lead to the selected machine. Its side is shared with that machine. Resistance, drag protection and Shortcut apply to this PC's input for every destination."),
-    "design": N_("Used on this screen. Shared animation settings may follow another machine; Animate and window appearance stay on this PC."),
-    "keyboard": N_("Modifier keys and Stays here belong to this PC's input. Pointer speed and scrolling belong to this screen when another machine drives it. Every machine keeps its own."),
+    "files": N_('Receiving, the size limit and destination belong to this computer only.'),
+    "audio": N_("This computer and explicitly allowed paired audio sources."),
+    "crossing": N_("Ways below lead to the selected computer. Its side is shared with that computer. Resistance, drag protection and Shortcut apply to this computer's input for every destination."),
+    "design": N_('Crossing styles may follow another computer. Window appearance and frame rate stay on this computer.'),
+    "keyboard": N_("Modifier keys and Stays here belong to this computer's input. Pointer speed and scrolling belong to this screen when another computer drives it. Every computer keeps its own."),
 }
 # With Same on all machines on, under each row of the shared pages that stays this PC's own.
-OWN_ROW = N_("This PC only.")
+OWN_ROW = N_('This computer only.')
 # The window's footer; the first sentence goes on Connection, whose changes wait for its button.
-FOOTER_APPLY = N_("Changes apply as you make them.")
 FOOTER_TRAY = N_("Closing this window keeps Beamer running in the tray.")
-FOOTER_BOTH = N_("Changes apply as you make them. Closing this window keeps Beamer running in the tray.")
+FOOTER_QUIT = N_("Closing this window quits Beamer.")
+FOOTER_APPLIES = N_("Changes apply as you make them.")
+
+
+PERMISSION_ROWS = {
+    "capture": (N_("Send input — Input Capture"), N_("Request permission to send input again")),
+    "remote": (N_("Receive input — Remote Desktop"), N_("Request permission to receive input again")),
+}
 
 
 PERMISSION_STATUS_LABELS = {
@@ -53,7 +124,7 @@ PERMISSION_STATUS_LABELS = {
 }
 
 
-def saved_ways_label(item, settings):
+def saved_ways_label(item, settings, *, hide=False):
     reasons = {
         "upgrade": N_("Before Beamer 1.5.5"), "older_version": N_("From an older Beamer"),
         "sync_off": N_("When Same ways went off"), "seeded": N_("When Same ways went on"),
@@ -61,8 +132,9 @@ def saved_ways_label(item, settings):
     }
     if item.get("why") == "replaced_by":
         author = item.get("by")
-        name = (settings.get("name") if author == settings.get("machine_id") else
-                peerlist.label_for(settings.get("peers", []), peer_id=author)) or tr("another machine")
+        name = ((tr('This computer') if hide else settings.get("name"))
+                if author == settings.get("machine_id") else
+                peerlist.label_for(settings.get("peers", []), peer_id=author, hide=hide)) or tr('another computer')
         reason = tr("Before {name} changed it").format(name=name)
     else:
         reason = tr(reasons.get(item.get("why"), N_("Earlier ways")))  # N_ table: saved ways archive reasons
@@ -121,24 +193,30 @@ def linux_permissions_visible(platform: str, wayland: bool) -> bool:
     return platform.startswith("linux") and wayland
 
 
-def footer(page: str) -> str:
-    return tr(FOOTER_TRAY if page == "connection" else FOOTER_BOTH)
+def footer(page: str, tray: bool = True) -> str:
+    """Closing the window keeps Beamer running only while the tray icon is up; otherwise it quits."""
+    close = tr(FOOTER_TRAY if tray else FOOTER_QUIT)
+    if page == "overview":
+        return ""
+    if page in ("computers", "readiness", "advanced", "mobile"):
+        return close
+    return f"{tr(FOOTER_APPLIES)} {close}"
 
 
 def dots(config_error: bool, firewall_tone: str | None, dormant: bool = False) -> dict:
     """Page key to the tone of its sidebar dot, for the pages that need one.
 
-    `firewall_tone` is the note tone Connection's firewall module is already showing -- "note" is
+    `firewall_tone` is the note tone Readiness' firewall module is already showing -- "note" is
     its healthy end-state (the button just offers a manual re-check), so only "note-amber" and
     "note-fault" earn a dot; a plain boolean would also mark the healthy state. Both problems sit
-    on Connection, and a fault outranks amber. A dormant pairing marks Overview and Crossing amber."""
+    on Readiness, and a fault outranks amber. A dormant pairing marks Readiness and Features amber."""
     marks = {}
     if config_error or firewall_tone == "note-fault":
-        marks["connection"] = "fault"
+        marks["readiness"] = "fault"
     elif firewall_tone == "note-amber":
-        marks["connection"] = "amber"
+        marks["readiness"] = "amber"
     if dormant:
-        marks.update({"overview": "amber", "crossing": "amber"})
+        marks.update({"computers": "amber", "readiness": "amber", "features": "amber"})
     return marks
 
 
@@ -208,7 +286,7 @@ def place_note(style: str, place: str, methods) -> str:
     ways = {"edge": {"edge", "part"}, "corner": {"corner"}}[place]
     if set(methods) & ways:
         return ""
-    return tr("{place} is not one of this PC's ways in, so this only shows how it would look. Turn it on under Crossing.").format(
+    return tr("{place} is not one of this computer's ways in, so this only shows how it would look. Turn it on in Crossing.").format(
         place=PLACES[place].capitalize())
 
 
@@ -218,10 +296,10 @@ def share_sentence(holders, side, name):
     names = joined(holders)
     if len(holders) == 1:
         # Translators: {side} is the direction of the screen edge.
-        return tr("{names} already crosses from the {side} edge of this PC. The thirds you pick go to {name}; the rest stay with {holder}.").format(
+        return tr('{names} already crosses from the {side} edge of this computer. The thirds you pick go to {name}; the rest stay with {holder}.').format(
             names=names, side=tr(EDGE_NAMES.get(side, side)) if side in EDGE_NAMES else side, name=name, holder=holders[0])
     # Translators: {side} is the direction of the screen edge.
-    return tr("{names} already cross from the {side} edge of this PC. The thirds you pick go to {name}; the rest stay where they are.").format(
+    return tr('{names} already cross from the {side} edge of this computer. The thirds you pick go to {name}; the rest stay where they are.').format(
         names=names, side=tr(EDGE_NAMES.get(side, side)) if side in EDGE_NAMES else side, name=name)
 
 
@@ -241,34 +319,34 @@ def toggle_way(methods, way, on) -> list:
     return [method for method in WAYS if method in chosen]
 
 
-def not_learned_edge(name: str = "the other machine") -> str:
+def not_learned_edge(name: str = 'the other computer') -> str:
     """Under Where it is, while this PC holds no side for the machine named."""
     return tr("Not learned yet: choose a side here or on {name}.").format(name=name)
 
 
-def crossing_machines(peers: list) -> list:
+def crossing_machines(peers: list, *, hide=False) -> list:
     """(id, label) for every paired machine a zone can lead to, in the list's order: never a phone,
     which is never dialled (WIRE.md section 5). The entry migrated from 1.4.x has the id ""."""
-    labels = peerlist.labels(peers)
+    labels = peerlist.labels(peers, hide=hide)
     return [(entry.get("id") or "", labels[entry["token"]]) for entry in peers
             if entry.get("in_use", True) is True and entry.get("port") != 0]
 
 
-def crossing_state_sentence(paired, heard, sending, connected, armed, paused, full_screen_app, name="the other machine") -> str:
+def crossing_state_sentence(paired, heard, sending, connected, armed, paused, full_screen_app, name='the other computer') -> str:
     """The Crossing page's line under Pause: why nothing can cross, first match wins, and only then
     whether crossing is on, held or paused. `name` is the machine it is about."""
     if not paired:
-        return tr("Not paired yet, so no edge or shortcut moves input until you pair a machine above.")
+        return tr('Not paired yet, so no edge or shortcut moves input until you pair a computer above.')
     if not heard:
-        return tr("Waiting to hear from {name}. This PC cannot push into it until it has connected once.").format(name=name)
+        return tr('Waiting to hear from {name}. This computer cannot push into it until it has connected once.').format(name=name)
     if not sending:
-        return tr("This PC does not drive {name}, so edges and the shortcut do nothing.").format(name=name)
+        return tr('This computer does not drive {name}, so edges and the shortcut do nothing.').format(name=name)
     if not connected:
-        return tr("Not connected to {name}, so edges and the shortcut do nothing yet. Check that it is switched on and lets this PC drive it.").format(name=name)
+        return tr('Not connected to {name}, so edges and the shortcut do nothing yet. Check that it is switched on and lets this computer drive it.').format(name=name)
     if not armed:
         return tr("Only the shortcut is switched on; there is nothing to pause.")
     if paused:
-        return tr("Pauses pointer crossing through this screen, including another machine's pointer. Shortcuts and jump keys still work. Resets when Beamer restarts.")
+        return tr("Pauses pointer crossing through this screen, including another computer's pointer. Shortcuts and jump keys still work. Resets when Beamer restarts.")
     if full_screen_app is not None:
         return tr("Held: an app is full screen.")
     return tr("On. Pause it to lean on an edge without switching.")
@@ -303,6 +381,7 @@ SIMPLE = "Simple"
 SWITCH_SIMPLE = (
     ("match", "Same as crossing", "Plays Glow"),
     ("locator", "Ring", "Closes onto the pointer"),
+    ("random", "Randomise", "Chooses an animation for each arrival"),
 )
 
 
@@ -312,7 +391,11 @@ def switch_groups() -> tuple:
         return ((SIMPLE, SWITCH_SIMPLE),)
     aperture = ((CLASSIC, (("aperture", effects.CLASSIC["aperture"].name,
                            effects.CLASSIC["aperture"].intensity.capitalize()),)),)
-    return ((SIMPLE, SWITCH_SIMPLE),) + aperture + style_groups()[1:]
+    returns = tuple((name, tuple((effect_id, effects.effect(effect_id).name,
+                                  effects.effect(effect_id).intensity.capitalize())
+                                 for effect_id in effect_ids))
+                    for _module, name, effect_ids, _packs in effects.SWITCH_DIRECTIONS)
+    return ((SIMPLE, SWITCH_SIMPLE),) + aperture + style_groups()[1:] + returns
 
 
 # The Crossing page's "Where your Mac is": the value is the edge of this PC that leads to the Mac.
@@ -333,7 +416,7 @@ def trigger_phrase(key_name: str, style: str) -> str:
     return tr("{key}, twice").format(key=key_name)
 
 
-SHORTCUT_SEVERAL = N_("The shortcut switches home or to the last available machine; if it is unavailable, another available machine can take input.")
+SHORTCUT_SEVERAL = N_('The shortcut switches home or to the last available computer; if it is unavailable, another available computer can take input.')
 
 
 def _or_join(items) -> str:
@@ -351,15 +434,15 @@ def ways_summary(methods, edge, parts, corner, key_name, style, name=None, sever
     sentence. With `several` machines paired the shortcut is not this one's, so it gets a sentence of
     its own."""
     if name is None:
-        name = tr("the other machine")
+        name = tr('the other computer')
     methods = set(methods)
     if not edge:
         # A PC's edge, thirds and corner all cross the side it holds; only the shortcut needs none.
         if "shortcut" in methods and not several:
             if style == "hold":
-                return tr("Input moves to {name} when you hold {key}. Its edges and corner wait until this PC knows which side {name} is on.").format(name=name, key=key_name)
-            return tr("Input moves to {name} when you press {key} twice. Its edges and corner wait until this PC knows which side {name} is on.").format(name=name, key=key_name)
-        return tr("Nothing moves input to {name} until this PC knows which side it is on.").format(name=name)
+                return tr('Input moves to {name} when you hold {key}. Its edges and corner wait until this computer knows which side {name} is on.').format(name=name, key=key_name)
+            return tr('Input moves to {name} when you press {key} twice. Its edges and corner wait until this computer knows which side {name} is on.').format(name=name, key=key_name)
+        return tr('Nothing moves input to {name} until this computer knows which side it is on.').format(name=name)
     ways = []
     if "edge" in methods:
         ways.append(tr("push through the whole {edge} edge").format(edge=tr(EDGE_NAMES[edge])))
@@ -372,60 +455,35 @@ def ways_summary(methods, edge, parts, corner, key_name, style, name=None, sever
     if shortcut and not several:
         ways.append(tr("hold {key}").format(key=key_name) if style == "hold" else tr("press {key} twice").format(key=key_name))
     if not ways and several:
-        return (tr("No edge or corner leads to {name} yet: choose one below. The shortcut switches home or to the last available machine; if it is unavailable, another available machine can take input.").format(name=name) if shortcut else
+        return (tr('No edge or corner leads to {name} yet: choose one below. The shortcut switches home or to the last available computer; if it is unavailable, another available computer can take input.').format(name=name) if shortcut else
                 tr("No edge or corner leads to {name} yet: choose one below.").format(name=name))
     if not ways:
         return tr("Nothing moves input to {name}: choose at least one way below.").format(name=name)
     phrase = _or_join(ways)
     if shortcut and several:
-        return tr("Input moves to {name} when you {ways}. The shortcut switches home or to the last available machine; if it is unavailable, another available machine can take input.").format(name=name, ways=phrase)
+        return tr('Input moves to {name} when you {ways}. The shortcut switches home or to the last available computer; if it is unavailable, another available computer can take input.').format(name=name, ways=phrase)
     return tr("Input moves to {name} when you {ways}.").format(name=name, ways=phrase)
 
 
-def ways_note(methods, edge, parts, corner, key_name, style, name, several=False) -> str:
-    methods = set(methods)
-    shortcut = tr("Hold {key}").format(key=key_name) if style == "hold" else tr("Double-tap {key}").format(key=key_name)
-    pointer = []
-    if edge:
-        if "part" in methods:
-            pointer.append(parts_phrase(edge, parts))
-        elif "edge" in methods:
-            pointer.append(tr("the {edge} edge").format(edge=tr(EDGE_NAMES[edge])))
-    if "corner" in methods:
-        pointer_corner = corner or "top_right"
-        pointer_name = (tr(CORNER_NAMES_LOWER[pointer_corner]) if pointer_corner in CORNER_NAMES_LOWER
-                        else pointer_corner.replace("_", " "))
-        pointer.append(tr("the {corner} corner").format(corner=pointer_name))
-    if pointer:
-        detail = _or_join(pointer)
-        action = tr("push through {ways}").format(ways=detail)
-        action = tr("push through {ways} to reach {name}").format(ways=detail, name=name) if several else action
-        if "shortcut" in methods:
-            return tr("{shortcut}, or {action}.").format(shortcut=shortcut, action=action)
-        sentence = tr("{action}.").format(action=action)
-        return sentence[0].upper() + sentence[1:]
-    if "shortcut" in methods:
-        return tr("{shortcut}.").format(shortcut=shortcut)
-    return tr("This PC is always in the shortcut's cycle.")
 
 
 def shortcut_destination_note(mode: str, hold: bool) -> str:
     if mode == "last":
-        note = tr("With Hold, input goes to the last machine.")
+        note = tr('With Hold, input goes to the last computer.')
     elif hold:
-        note = tr("With Hold, input goes to the first ready machine in order.")
+        note = tr('With Hold, input goes to the first ready computer in order.')
     else:
-        note = tr("The order follows the tiles from top to bottom, then left to right. This PC is always in the cycle.")
+        note = tr('The order follows the tiles from top to bottom, then left to right. This computer is always in the cycle.')
     if mode == "ticked":
-        note += " " + tr("Choose which machines join the cycle with the tick boxes on their tiles.")
+        note += " " + tr('Choose which computers join the cycle with the tick boxes on their tiles.')
     return note
 
 
 # The arrangement diagram. Each side of this PC has an angle, and a machine's screen travels round
 # this PC's between them: through a corner position, never across it.
 SIDE_ANGLE = {"right": 0.0, "top": 90.0, "left": 180.0, "bottom": 270.0}
-SIDE_WORDS = {"right": N_("to the right of this PC"), "left": N_("to the left of this PC"), "top": N_("above this PC"),
-              "bottom": N_("below this PC")}
+SIDE_WORDS = {"right": N_('to the right of this computer'), "left": N_('to the left of this computer'), "top": N_('above this computer'),
+              "bottom": N_('below this computer')}
 PART_ORDER = ("start", "middle", "end")
 
 
@@ -584,11 +642,114 @@ def push_depth(resistance: float, track: float) -> float:
     return max(0.0, min(1.0, resistance / RESISTANCE_MAX)) * track
 
 
-# An IPv4 address or a hardware address, anywhere in a line of text.
-_ADDRESS = re.compile(r"\b(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})\b")
-HIDDEN = "•••"
+def redact(text, hide, names=()):
+    if not hide or not text:
+        return text
+    hostname = socket.gethostname()
+    return display_identity.redact(text, hide, (*names, hostname, hostname.partition(".")[0]))
 
 
-def redact(text: str, hide: bool) -> str:
-    """`text` with every address in it replaced when `hide` is on."""
-    return _ADDRESS.sub(HIDDEN, text) if hide and text else text
+def crossing_view_state(computer_count, mode):
+    """Return the Crossing page sections that apply to this desk."""
+    one_computer = computer_count <= 1
+    shortcut_only = mode == "shortcut"
+    return {
+        "computer_list": not one_computer,
+        "layout": not one_computer and not shortcut_only,
+        "pause": not one_computer and not shortcut_only,
+        "joins": not one_computer and not shortcut_only,
+        "resistance": not one_computer and not shortcut_only,
+        "drag_protection": not one_computer and not shortcut_only,
+        "shortcut_only": shortcut_only,
+        "one_computer": one_computer,
+    }
+
+
+def crossing_computer_list_height(count: int, row_height: int, spacing: int = 4) -> int:
+    """Height for up to five visible computer rows; larger desks scroll within the list."""
+    rows = min(max(0, int(count)), 5)
+    return rows * max(1, int(row_height)) + max(0, rows - 1) * max(0, int(spacing))
+
+
+def perimeter_path(points, *, snap=True):
+    """Turn dragged `(side, fraction)` points into ordered edge pieces for desk_zones."""
+    sides = ("top", "right", "bottom", "left")
+    perimeter = {"top": lambda part: part, "right": lambda part: 1.0 + part,
+                 "bottom": lambda part: 3.0 - part, "left": lambda part: 4.0 - part}
+    values = [perimeter[side](min(1.0, max(0.0, fraction)))
+              for side, fraction in points if side in sides]
+    if not values:
+        return []
+    track = [values[0]]
+    for value in values[1:]:
+        previous = track[-1]
+        delta = ((value - (previous % 4.0) + 2.0) % 4.0) - 2.0
+        track.append(previous + delta)
+    low, high = min(track), max(track)
+    if high - low < 0.004:
+        return []
+    boundaries = [low] + [float(index) for index in range(math.floor(low) + 1, math.floor(high) + 1)
+                          if low < index < high] + [high]
+    if track[-1] < track[0]:
+        boundaries.reverse()
+    snap_points = (0.0, 0.25, 1 / 3, 0.5, 2 / 3, 0.75, 1.0)
+    pieces = []
+    for start, end in zip(boundaries, boundaries[1:]):
+        segment = math.floor((start + end) / 2)
+        index = segment % 4
+        side = sides[index]
+        if index in (0, 1):
+            first, last = start - segment, end - segment
+        else:
+            first, last = 1 - (start - segment), 1 - (end - segment)
+        start_fraction, end_fraction = sorted((max(0.0, min(1.0, first)),
+                                               max(0.0, min(1.0, last))))
+        if snap:
+            start_fraction = min(snap_points, key=lambda value: abs(value - start_fraction))
+            end_fraction = min(snap_points, key=lambda value: abs(value - end_fraction))
+        else:
+            start_fraction = round(start_fraction, drawn.SPAN_PLACES)
+            end_fraction = round(end_fraction, drawn.SPAN_PLACES)
+        if end_fraction - start_fraction >= 0.004:
+            pieces.append({"side": side, "span": [start_fraction, end_fraction]})
+    return pieces
+
+
+def paint_zone(document, computer: str, display: str, path: list, job: dict | None, *,
+               zone_id: str, notch_span=None, display_width_px=None) -> dict:
+    """Paint into the shared desk document, letting the core trim overlaps and notch clearance."""
+    return desk_zones.paint(document, computer, display, path, job, zone_id=zone_id,
+                            notch_span=notch_span, display_width_px=display_width_px)
+
+
+def erase_zone_path(document, computer: str, display: str, path: list) -> dict:
+    """Remove painted coverage on one display without disturbing other machines or notch state."""
+    base = desk_zones.normalise(document)
+    eraser = {"computer": computer, "display": display, "path": path}
+    remaining = []
+    for zone in base["zones"]:
+        if (zone["computer"], zone["display"]) != (computer, display):
+            remaining.append(zone)
+        elif zone.get("shape") == "corner":
+            if not desk_zones._conflicts(zone, eraser):
+                remaining.append(zone)
+        else:
+            cuts = [piece for piece in path if isinstance(piece, dict)]
+            pieces = []
+            for piece in zone["path"]:
+                covered = [cut["span"] for cut in cuts if cut.get("side") == piece["side"]]
+                pieces.extend({"side": piece["side"], "span": span}
+                              for span in drawn.cut(piece["span"], covered))
+            if pieces:
+                remaining.append(dict(zone, path=pieces))
+    return desk_zones.normalise({"version": desk_zones.VERSION, "zones": remaining,
+                                 "notches": base["notches"]})
+
+
+def set_zone_job(document, zone_id: str, job: dict | None) -> dict:
+    """Change one zone's job while preserving the shared document's canonical shape."""
+    base = desk_zones.normalise(document)
+    zones = [dict(zone, job=job) if zone["id"] == zone_id else zone for zone in base["zones"]]
+    result = desk_zones.normalise({"version": desk_zones.VERSION, "zones": zones,
+                                   "notches": base["notches"]})
+    return result if desk_zones.validate(result) else base

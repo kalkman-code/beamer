@@ -17,6 +17,8 @@ class QuitSignalsTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         self.app = QCoreApplication.instance() or QCoreApplication([])
         self.calls = []
+        # A detached launch inherits SIGINT as ignored, so remember what was really there.
+        self.before = {number: signal.getsignal(number) for number in quit_signals.SIGNALS}
         self.handler = quit_signals.QuitSignals(lambda: (self.calls.append("quit"), self.app.quit()))
         self.addCleanup(self.handler.close)
 
@@ -40,7 +42,8 @@ class QuitSignalsTests(unittest.TestCase):
     def test_close_restores_the_previous_handlers(self):
         self.handler.close()
         self.handler.close()
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+        for number, previous in self.before.items():
+            self.assertIs(signal.getsignal(number), previous)
 
 
 if __name__ == "__main__":

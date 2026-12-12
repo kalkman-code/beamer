@@ -120,6 +120,10 @@ def _allowed_directions(axis: str, blocked: set) -> int:
 
 def _zone_spans(model, rect: Rect, edge: str):
     low, high = (rect.y, rect.bottom) if edge in ("left", "right") else (rect.x, rect.right)
+    contact = getattr(model, "contact_span", None)
+    if contact is not None:
+        size = high - low + 1
+        return [(low + round(contact[0] * (size - 1)), low + round(contact[1] * (size - 1)))]
     if isinstance(model, PartEdge):
         size = high - low + 1
         return [(low + (part * size + 2) // 3,
@@ -153,7 +157,10 @@ class Controller:
 
     def configure(self, monitors: Iterable[Rect], resistance_px: int, enabled: bool = True,
                   display_map: dict = None, models: Iterable = ()) -> None:
-        resistance = max(0.0, float(resistance_px))
+        models = list(models)
+        resistance = max(*(getattr(model, "resistance_override", 0) for model in models),
+                         1.0 if any(getattr(model, "display_peer", False) for model in models) else 0.0,
+                         float(resistance_px))
         displays = list(monitors)
         wanted = armed_seams(displays, display_map or {}, models) if enabled and resistance > 0 else []
         # X protocol coordinates are signed 16-bit screen coordinates. Omit only unrepresentable

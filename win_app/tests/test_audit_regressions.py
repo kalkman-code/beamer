@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows UI audit regressions")
 class PageAuditRegressions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

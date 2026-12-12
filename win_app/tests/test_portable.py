@@ -1,4 +1,4 @@
-"""Synthetic portable acceptance cases; run offscreen from Claude, one module per process."""
+"""Synthetic portable acceptance checks, run offscreen in a separate process."""
 
 import json
 import os
@@ -19,7 +19,7 @@ import autostart_win
 import input_injector
 import kvm_bridge_win as kvm
 import theme
-from core import portable_runtime, protocol, updates
+from core import portable_runtime, profile_preferences, protocol, updates
 from core.portable_store import PortableStore
 from core.tests import responder_harness as h
 
@@ -38,9 +38,7 @@ class PortableTests(unittest.TestCase):
         theme.init_fonts()
 
     def setUp(self):
-        scratch = Path.home() / 'hub' / 'Scratch'
-        scratch.mkdir(parents=True, exist_ok=True)
-        directory = tempfile.TemporaryDirectory(prefix='port2-native-', dir=scratch)
+        directory = tempfile.TemporaryDirectory(prefix='port2-native-')
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name) / 'portable'
         (self.root / 'data').mkdir(parents=True)
@@ -117,16 +115,31 @@ class PortableTests(unittest.TestCase):
         app_config._backup_before_profile_upgrade(self.path)
         self.assertEqual({path.name for path in self.path.parent.iterdir()}, {'settings.beamer'})
 
+    def test_global_profile_upgrade_backs_up_the_encrypted_bytes(self):
+        settings = app_config.load_settings(self.path)
+        settings.pop(profile_preferences.KEY)
+        settings['hide_addresses'] = True
+        self.vault.write(settings)
+        source = self.path.read_bytes()
+        saved = app_config.load_settings(self.path)
+        self.assertTrue(saved['hide_addresses'])
+        self.assertIn(profile_preferences.KEY, saved)
+        backup = self.path.with_name(self.path.name + profile_preferences.BACKUP_SUFFIX)
+        self.assertEqual(backup.read_bytes(), source)
+        self.assertNotEqual(self.path.read_bytes(), source)
+        self.assertEqual({path.name for path in self.path.parent.iterdir()}, {self.path.name, backup.name})
+
     def test_cancel_unlock_leaves_pairings_locked_and_unchanged(self):
         before = self.path.read_bytes()
         portable_runtime.store = None
-        with mock.patch.object(kvm.QInputDialog, 'getText', return_value=('', False)):
+        with mock.patch.object(kvm, '_portable_passphrase', return_value=('', False)):
             self.assertFalse(kvm.unlock_portable())
         self.assertIsNone(portable_runtime.store)
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_cancel_bootstrap_never_constructs_native_application(self):
-        args = SimpleNamespace(config=self.path, hidden=True, relaunched=False, identify_x11=None)
+        args = SimpleNamespace(config=self.path, hidden=True, relaunched=False, identify_x11=None,
+                               node_qualify=False, node_relaunch=False)
         release = mock.Mock()
         app = mock.Mock()
         with mock.patch.object(portable_runtime, 'initialise'), \
@@ -154,7 +167,7 @@ class PortableTests(unittest.TestCase):
         app_config.write_settings(self.path, settings)
         before = self.path.read_bytes()
         portable_runtime.store = None
-        with mock.patch.object(kvm.QInputDialog, 'getText', side_effect=[('incorrect', True), (PASSWORD, True)]), \
+        with mock.patch.object(kvm, '_portable_passphrase', side_effect=[('incorrect', True), (PASSWORD, True)]), \
                 mock.patch.object(kvm.QMessageBox, 'warning') as warning:
             self.assertTrue(kvm.unlock_portable())
         warning.assert_called_once()
@@ -165,7 +178,7 @@ class PortableTests(unittest.TestCase):
         self.vault.lock()
         self.path.unlink()
         portable_runtime.store = None
-        with mock.patch.object(kvm.QInputDialog, 'getText', side_effect=[(PASSWORD, True), ('', False)]):
+        with mock.patch.object(kvm, '_portable_passphrase', side_effect=[(PASSWORD, True), ('', False)]):
             self.assertFalse(kvm.unlock_portable())
         self.assertIsNone(portable_runtime.store)
         self.assertFalse(self.path.exists())
@@ -176,7 +189,7 @@ class PortableTests(unittest.TestCase):
         portable_runtime.store = None
         answers = [('short', True), (PASSWORD, True), ('different long passphrase', True),
                    (PASSWORD, True), (PASSWORD, True)]
-        with mock.patch.object(kvm.QInputDialog, 'getText', side_effect=answers), \
+        with mock.patch.object(kvm, '_portable_passphrase', side_effect=answers), \
                 mock.patch.object(kvm.QMessageBox, 'warning') as warning:
             self.assertTrue(kvm.unlock_portable())
         self.assertEqual(warning.call_count, 2)
@@ -222,6 +235,8 @@ class PortableTests(unittest.TestCase):
     def test_manual_automatic_and_startup_firewall_paths_never_mutate_host(self):
         owner = SimpleNamespace(
             update_checker=SimpleNamespace(start=mock.Mock()), _listen=mock.Mock(),
+            _schedule_theme_prewarm=mock.Mock(),
+            _sync_mobile_services=mock.Mock(),
             firewall_note=mock.Mock(), firewall_button=mock.Mock(), _run_firewall=mock.Mock(),
             _firewall_advice=SimpleNamespace(action='repair', rule_profiles=('Private',)),
         )
@@ -236,6 +251,7 @@ class PortableTests(unittest.TestCase):
             kvm.WindowsApplication._on_firewall(owner, SimpleNamespace(elevated=True))
             kvm.WindowsApplication._check_firewall(owner)
         owner._listen.assert_called_once()
+        owner._sync_mobile_services.assert_called_once_with()
         owner._run_firewall.assert_not_called()
         owner.firewall_button.hide.assert_called_once()
         for operation in (repair, trust, status, thread):
@@ -358,13 +374,16 @@ class PortableTests(unittest.TestCase):
 
     def test_direct_input_start_methods_respect_blocked_controller(self):
         owner = SimpleNamespace(_input_controller_blocked=True,
-                                server=mock.Mock(), sender=mock.Mock(), hooks=mock.Mock())
-        config = SimpleNamespace(port=51234)
+                                server=mock.Mock(), sender=mock.Mock(), hooks=mock.Mock(),
+                                portal_feature=SimpleNamespace(runtime=mock.Mock()))
+        config = SimpleNamespace(port=51234, portal_peek_enabled=False)
         kvm.WindowsApplication._start_receiver(owner, config)
         kvm.WindowsApplication._start_sending(owner, config)
         owner.server.start.assert_not_called()
         owner.sender.start.assert_not_called()
         owner.hooks.start.assert_not_called()
+        self.assertEqual(owner.portal_feature.runtime.set_enabled.call_args_list,
+                         [mock.call(False), mock.call(False)])
 
     @unittest.skipUnless(sys.platform == 'win32', 'pointer restoration is a Windows desktop API')
     def test_blocked_controller_does_not_restore_pointer(self):
@@ -457,6 +476,25 @@ class PortableTests(unittest.TestCase):
         with mock.patch.object(kvm.QDesktopServices, 'openUrl') as opened:
             kvm.WindowsApplication.download_update(owner)
         opened.assert_not_called()
+
+
+class PortableLockTests(unittest.TestCase):
+    """GitHub #5: a locked portable PC sends the Mac's input home, and never knocks on an unlock provider."""
+
+    def test_a_locked_portable_pc_sends_its_owner_home(self):
+        from core.tests import test_lock_handover as lock
+        provider = mock.Mock(is_locked=mock.Mock(return_value=True))
+        instance, link = lock.responder(None)
+        instance._unlock = kvm.responder_unlock(provider, portable=True)
+        lock.two_checks(instance, link)
+        instance._send_home.assert_called_once_with(link)
+        self.assertFalse(instance._unlock.ensure_unlocked())
+        provider.ensure_unlocked.assert_not_called()
+
+    def test_the_installed_app_keeps_its_provider(self):
+        provider = object()
+        self.assertIs(kvm.responder_unlock(provider, portable=False), provider)
+        self.assertIsNone(kvm.responder_unlock(None, portable=True))
 
 
 if __name__ == '__main__':

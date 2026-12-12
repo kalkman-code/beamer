@@ -1,10 +1,12 @@
 """Synthetic crossing rows and registers; no desktop imports or real settings."""
 
 import copy
+import json
 import random
 import unittest
+from unittest import mock
 
-from core import protocol, settings_sync, ways
+from core import crossing_state, desk_zones, feature_flags, protocol, settings_sync, ways
 
 A, B, C, P = [protocol.id_text(bytes([n]) * 16) for n in (1, 2, 3, 4)]
 
@@ -14,6 +16,55 @@ def raw():
         allow_drive=True, linked=True, side="right", ways=dict(edge=False, thirds=["start"],
         edges=["left"], corner=False, notch=False))], zones=[],
         layout={A: dict(x=0, y=0, w=160, h=100), B: dict(x=160, y=0, w=160, h=100)})
+
+
+class LegacyDesktopZonesTests(unittest.TestCase):
+    def settings(self):
+        saved = raw()
+        saved["peers"] = [dict(id="", from_1_4=True, port=24820, send=True,
+                               side="left", side_set_at=12, side_by=A)]
+        saved["layout"] = {A: saved["layout"][A]}
+        saved["zones"] = [dict(peer="", kind="edge"),
+                          dict(peer="", kind="part", parts=["start", "end"], off=True),
+                          dict(peer="", kind="corner", corner="top_right", edge="right"),
+                          dict(peer="", kind="notch", off=True)]
+        return saved
+
+    def test_upgrade_reload_and_repeated_compile_keep_legacy_choices_out_of_wire_rows(self):
+        from core import profiles
+        for platform in ("mac", "pc", "linux"):
+            with self.subTest(platform=platform):
+                original = self.settings()
+                saved, _ = profiles.before_load(original, now=100)
+                saved, _ = profiles.after_load(saved, platform=platform, now=100)
+                self.assertEqual(saved["zones"], original["zones"])
+                reloaded, _ = profiles.before_load(json.loads(json.dumps(saved)), now=101)
+                reloaded, _ = profiles.after_load(reloaded, platform=platform, now=101)
+                self.assertEqual(reloaded, saved)
+                for _ in range(2):
+                    reloaded = crossing_state.migrate(reloaded, platform)["settings"]
+                    self.assertEqual(reloaded["zones"], original["zones"])
+                self.assertEqual(profiles.live_row(reloaded, send_only=False), {})
+                for profile in reloaded["crossing_desk"]["profiles"].values():
+                    for row in profile["rows"].values():
+                        self.assertNotIn("", row["value"])
+                self.assertEqual(original, self.settings())
+
+    def test_only_valid_unnamed_legacy_desktop_zones_survive(self):
+        for changes in ({"port": 0}, {"from_1_4": False}, {"id": B}):
+            with self.subTest(changes=changes):
+                saved = self.settings()
+                saved["peers"][0].update(changes)
+                compiled = ways.compile_layout(saved, saved["layout"])["settings"]["zones"]
+                self.assertFalse(any(zone.get("peer") == "" for zone in compiled))
+        saved = self.settings()
+        saved["peers"] = []
+        self.assertEqual(ways.compile_layout(saved, saved["layout"])["settings"]["zones"], [])
+        saved = self.settings()
+        saved["zones"] += [dict(peer="", kind="corner", corner="top", edge="right"),
+                           dict(peer="", kind="part", parts=[]), dict(peer="", kind="edge", off="yes")]
+        self.assertEqual(ways.compile_layout(saved, saved["layout"])["settings"]["zones"],
+                         self.settings()["zones"])
 
 
 class ProfilesTests(unittest.TestCase):
@@ -27,6 +78,73 @@ class ProfilesTests(unittest.TestCase):
         self.assertIn("upgraded", notes)
         return p.after_load(saved, platform="mac", now=100)[0]
 
+    def test_unknown_profile_peer_uses_a_safe_name_and_can_be_removed(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved = crossing_state.set_same_ways(saved, True, platform="mac", now=101)["settings"]
+        unknown = protocol.id_text(bytes([5]) * 16)
+        register = saved["crossing_desk"]["profiles"][p.DESK_ID]["rows"][A]
+        register["value"][unknown] = copy.deepcopy(register["value"][B])
+        saved["crossing_desk"]["status"][A] = {"value": {
+            "app": "1.6.0-test", "platform": "mac", "in_force": "desk",
+            "profile": p.DESK_ID, "row": [register["set_at"], register["by"]], "waiting": [unknown],
+        }}
+
+        line = p.machine_line(saved, A, linked=True, caps={"profiles"}, last_heard=None)
+        self.assertEqual(line, "Needs pairing with an unknown computer")
+        self.assertEqual(p.unlabelled_waiting(saved, A), [unknown])
+        self.assertNotIn(unknown, line)
+
+        saved["layout"][unknown] = {"name": "Studio PC"}
+        self.assertEqual(p._name(saved, unknown), "Studio PC")
+        self.assertEqual(p.unlabelled_waiting(saved, A), [])
+
+        phone = protocol.id_text(bytes([6]) * 16)
+        saved["peers"].append({"id": phone, "port": 0, "platform": "ios", "name": "My phone"})
+        register["value"][phone] = copy.deepcopy(register["value"][B])
+        saved["crossing_desk"]["status"][A]["value"]["waiting"] = [phone, unknown]
+        with mock.patch.object(feature_flags, "PHONE_FEATURES", False):
+            self.assertEqual(p._name(saved, phone), "an unknown computer")
+            self.assertEqual(p.unlabelled_waiting(saved, A), [])
+        with mock.patch.object(feature_flags, "PHONE_FEATURES", True):
+            self.assertEqual(p._name(saved, phone), "My phone")
+            self.assertEqual(p.unlabelled_waiting(saved, A), [])
+
+    def test_status_roundtrip_keeps_validated_mode_and_zone_revisions(self):
+        p = self.api()
+        saved = self.upgraded()
+        status = copy.deepcopy(saved["crossing_desk"]["status"][A])
+        self.assertTrue({"mode", "zones", "zone_revision"}.issubset(status["value"]))
+        status["value"]["unrecognised"] = "discard this"
+        envelope = dict(on=False, set_at=0, by="", desk={"status": {A: status}})
+
+        parsed = p.read_desk_state(envelope, now=101)["status"][A]
+
+        expected = copy.deepcopy(status)
+        expected["value"].pop("unrecognised")
+        self.assertEqual(parsed, expected)
+        for key, invalid in (("mode", ["invalid", A]), ("zones", [0, "invalid"]),
+                             ("zone_revision", "not a hash")):
+            with self.subTest(key=key):
+                malformed = copy.deepcopy(envelope)
+                malformed["desk"]["status"][A]["value"][key] = invalid
+                self.assertNotIn(A, p.read_desk_state(malformed, now=101).get("status", {}))
+
+    def test_new_profile_roundtrip_restores_empty_zone_register_containers(self):
+        p = self.api()
+        saved = self.upgraded()
+        created = crossing_state.new_profile(saved, "Sofa", platform="mac", now=101)
+        new_id = next(pid for pid in created["settings"]["crossing_desk"]["profiles"] if pid != p.DESK_ID)
+        incoming = p.desk_message(created["settings"], created["send_desk"])
+
+        merged, _paths, _forward, _answer, accepted, _reason = p.merge_desk(
+            saved, incoming, source=B, now=102)
+
+        self.assertTrue(accepted)
+        profile = merged["crossing_desk"]["profiles"][new_id]
+        self.assertEqual(profile["zone_registers"], {})
+        self.assertEqual(profile["notch_registers"], {})
+
     def test_upgrade_and_normalisation_do_not_lose_raw_ways(self):
         p = self.api()
         original = raw()
@@ -36,6 +154,126 @@ class ProfilesTests(unittest.TestCase):
         saved, _ = p.after_load(saved, platform="mac", now=100)
         self.assertEqual(saved["crossing_own"]["row"], p.live_row(saved))
         self.assertNotIn("crossing_own", original)
+
+    def test_local_waiting_ignores_stale_status_after_pairing(self):
+        p = self.api()
+        saved = crossing_state.set_same_ways(self.upgraded(), True, platform="mac", now=101)["settings"]
+        status = saved["crossing_desk"]["status"][A]["value"]
+        status["waiting"] = [B]
+
+        self.assertEqual(p.waiting_for_active_row(saved, A), [])
+        self.assertNotIn("Needs pairing", p.machine_line(saved, A, linked=True,
+                                                       caps={"profiles"}, last_heard=None))
+
+    def test_remote_waiting_does_not_use_this_computers_pairings(self):
+        p = self.api()
+        saved = crossing_state.set_same_ways(self.upgraded(), True, platform="mac", now=101)["settings"]
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        profile["rows"][C] = p.register({B: copy.deepcopy(profile["rows"][A]["value"][B])}, 102, C)
+        saved["crossing_desk"]["status"][C] = {"value": {
+            "in_force": "desk", "profile": p.DESK_ID, "row": [102, C], "waiting": [B]}}
+
+        self.assertEqual(p.waiting_for_active_row(saved, C), [B])
+
+    def test_hidden_phone_with_stale_desktop_port_is_not_waiting_or_named(self):
+        p = self.api()
+        saved = crossing_state.set_same_ways(self.upgraded(), True, platform="mac", now=101)["settings"]
+        saved["peers"][0].update(platform="ios", name="Old phone", port=24820)
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        profile["rows"][C] = p.register({B: copy.deepcopy(profile["rows"][A]["value"][B])}, 102, C)
+        saved["crossing_desk"]["status"][C] = {"value": {
+            "in_force": "desk", "profile": p.DESK_ID, "row": [102, C], "waiting": [B]}}
+
+        with mock.patch.object(feature_flags, "PHONE_FEATURES", False):
+            self.assertEqual(p.waiting_for_active_row(saved, C), [])
+            self.assertEqual(p._saved_name(saved, B), "")
+        with mock.patch.object(feature_flags, "PHONE_FEATURES", True):
+            self.assertEqual(p.waiting_for_active_row(saved, C), [B])
+            self.assertEqual(p._saved_name(saved, B), "Old phone")
+
+    def test_unshared_own_edges_ignore_saved_shortcut_mode(self):
+        p = self.api()
+        saved = self.upgraded()
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        profile["mode"] = p.register("shortcut", 101, A)
+        saved["crossing_own"]["row"][B]["ways"].update(edge=True, thirds=list(ways.PARTS))
+        saved["peers"][0]["ways"].update(edge=True, thirds=list(ways.PARTS))
+        saved["crossing_own"]["applied"] = p.live_row(saved, send_only=False)
+
+        self.assertTrue(p.runtime_row(saved)[B]["ways"]["edge"])
+        reconciled, _ = p.reconcile(saved, platform="pc", capable={A, B}, now=102)
+        self.assertTrue(any(zone.get("peer") == B and not zone.get("off")
+                            for zone in reconciled["zones"]))
+
+    def test_first_painted_local_actions_create_runtime_settings_and_can_be_deleted(self):
+        p = self.api()
+        saved = self.upgraded()
+        self.assertNotIn("virtual_desktops", saved)
+        document = {"version": 1, "zones": [
+            {"id": "first-wrap", "computer": A, "display": "0",
+             "path": [{"side": "left", "span": [0.0, 1.0]}], "job": {"kind": "wrap"}},
+            {"id": "first-next", "computer": A, "display": "0",
+             "path": [{"side": "right", "span": [0.0, 1.0]}], "job": {"kind": "next"}},
+        ], "notches": []}
+        saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+
+        self.assertEqual({action["id"] for action in saved["virtual_desktops"]["actions"]},
+                         {"first-wrap", "first-next"})
+        deleted = crossing_state.set_zone_document(saved, desk_zones.empty(), now=102)["settings"]
+        self.assertEqual(deleted["virtual_desktops"]["actions"], [])
+
+    def test_legacy_normalisation_keeps_painted_runtime_routes_and_erased_gaps(self):
+        saved = self.upgraded()
+        document = desk_zones.paint(desk_zones.empty(), A, "0",
+            [{"side": "left", "span": [0.2, 0.6]}], {"kind": "cross", "target": B}, zone_id="paint")
+        saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+        normalised = crossing_state.migrate(saved, "pc", capable={A, B})["settings"]
+        self.assertTrue(any(zone.get("side") == "left" and zone.get("contact_span") == [0.2, 0.6]
+                            for zone in normalised["zones"]))
+        erased = desk_zones.paint(document, A, "0",
+            [{"side": "left", "span": [0.3, 0.5]}], None, zone_id="erase")
+        saved = crossing_state.set_zone_document(normalised, erased, now=102)["settings"]
+        again = crossing_state.migrate(saved, "pc", capable={A, B})["settings"]
+        spans = [zone["contact_span"] for zone in again["zones"]
+                 if zone.get("side") == "left" and zone.get("drawn")]
+        self.assertEqual(spans, [[0.2, 0.3], [0.5, 0.6]])
+
+    def test_linux_painted_actions_keep_linux_default_shortcuts(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved["virtual_desktops"] = {"actions": []}
+        document = {"version": 1, "zones": [{"id": "next", "computer": A, "display": "0",
+            "path": [{"side": "right", "span": [0.1, 0.4]}], "job": {"kind": "next"}}], "notches": []}
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        p.put_zone_document(profile, p.DESK_ID, document, 101, A)
+        p.sync_legacy_zone_snapshot(profile)
+
+        reconciled, _ = p.reconcile(saved, platform="linux", now=102)
+
+        self.assertEqual(reconciled["virtual_desktops"]["shortcuts"]["next"], "cmd+page_down")
+        self.assertEqual(reconciled["virtual_desktops"]["shortcuts"]["previous"], "cmd+page_up")
+
+    def test_before_load_migrates_drawn_zones_and_keeps_desktop_actions(self):
+        p = self.api()
+        original = raw()
+        original["peers"][0]["drawn"] = {"display": "2", "path": [
+            {"side": "right", "span": [0.2, 0.8]}]}
+        original["virtual_desktops"] = {"actions": [
+            {"id": "wrap-id", "display": "2", "action": "wrap", "shape": "edge",
+             "edge": "left", "span": [0.0, 0.5], "enabled": True}]}
+
+        saved, _ = p.before_load(original, now=100)
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        zones = profile["zones"]["value"]["zones"]
+
+        self.assertEqual({zone["id"] for zone in zones}, {"legacy-cross-" + B, "wrap-id"})
+        self.assertEqual(saved["virtual_desktops"]["actions"][0]["id"], "wrap-id")
+        self.assertNotIn("drawn", saved["peers"][0])
+
+        loaded, _ = p.after_load(saved, platform="mac", now=100)
+        self.assertTrue(any(zone.get("peer") == B for zone in loaded["zones"]))
+        self.assertTrue(any(action["id"] == "wrap-id"
+                            for action in loaded["virtual_desktops"]["actions"]))
 
     def test_reconcile_captures_local_edit_once_and_applied_is_actual(self):
         p = self.api()
@@ -90,6 +328,7 @@ class ProfilesTests(unittest.TestCase):
                                       ways=dict(edge=False, notch=False)))
         saved, _ = p.reconcile(saved, platform="mac", now=101)
         saved = crossing_state.set_same_ways(saved, True, platform="mac", now=102)["settings"]
+        saved = crossing_state.set_crossing_mode(saved, "edges", platform="mac", now=103)["settings"]
         desk = saved["crossing_desk"]
         row = copy.deepcopy(desk["profiles"][p.DESK_ID]["rows"][A]["value"])
         row = {C: row[C], B: row[B]}
@@ -204,7 +443,7 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(p.pruned(settings), [A])
 
     def test_a_late_delta_for_a_pruned_profile_does_not_bring_it_back(self):
-        # Sol review: Q prunes the oldest tombstone, then that profile's own name arrives late.
+        # Q prunes the oldest tombstone, then that profile's own name arrives late.
         p = self.api()
         ids = [protocol.id_text(bytes([n]) * 16) for n in range(1, 66)]
         oldest, others, q = ids[0], ids[1:63], ids[63]
@@ -338,7 +577,7 @@ class ProfilesTests(unittest.TestCase):
         from core import crossing_state
         p = self.api()
         saved = self.upgraded()
-        saved["peers"][0].update(linked=True, allow_drive=True, name="Rig", side="left")
+        saved["peers"][0].update(linked=True, allow_drive=True, name="Desk", side="left")
         saved["peers"].append(dict(id=C, port=24821, send=True, allow_drive=True, linked=True,
                                    left_out=True, ways=dict(edge=True, thirds=list(ways.PARTS),
                                    edges=[], corner=False, notch=False)))
@@ -348,11 +587,10 @@ class ProfilesTests(unittest.TestCase):
             C: dict(x=-800, y=-50, w=160, h=100),
         }
         saved["zones"] = [{"peer": B, "kind": "edge", "side": "left"}]
-        own_zones = copy.deepcopy(saved["zones"])
         saved = crossing_state.set_same_ways(saved, True, platform="mac", now=102)["settings"]
 
         self.assertTrue(next(peer for peer in saved["peers"] if peer["id"] == C)["left_out"])
-        self.assertEqual(saved["zones"], own_zones)
+        self.assertFalse(any(zone.get("peer") == C for zone in saved["zones"]))
         viewed = p.view_settings(saved, B)
         states = ways.compile_layout(viewed, viewed["layout"], platform="mac", now=103)["tiles"]
         self.assertNotEqual(states.get(A, {}).get("state"), "overlap")
@@ -361,11 +599,22 @@ class ProfilesTests(unittest.TestCase):
         self.assertNotIn(C, p.machines_on_desk(saved))
         self.assertIn(B, p.machines_on_desk(saved))
 
+    def test_unzoned_desktop_peer_is_selectable_on_shared_desk(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved["peers"][0]["ways"] = dict(edge=False, thirds=[], edges=[], corner=False, notch=False)
+        saved = crossing_state.set_same_ways(saved, True, platform="mac", now=101)["settings"]
+        profile = saved["crossing_desk"]["profiles"][saved["crossing_desk"]["active"]["value"]]
+
+        self.assertNotIn(B, profile.get("rows", {}))
+        self.assertFalse(profile.get("zones", {}).get("value", {}).get("zones"))
+        self.assertIn(B, p.machines_on_desk(saved))
+
     def test_received_desk_view_shelves_a_peer_left_out_here(self):
         from core import crossing_state
         p = self.api()
         sender = self.upgraded()
-        sender["peers"][0].update(linked=True, allow_drive=True, name="Rig", side="left")
+        sender["peers"][0].update(linked=True, allow_drive=True, name="Desk", side="left")
         sender["peers"].append(dict(id=C, port=24821, send=True, allow_drive=True, linked=True,
                                     left_out=True, ways=dict(edge=True, thirds=list(ways.PARTS),
                                     edges=[], corner=False, notch=False)))
@@ -453,15 +702,35 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0][p.DESK_ID]["removed"], dict(set_at=102, by=B))
 
-    def test_old_version_edits_override_without_writing_desk(self):
+    def test_old_version_edits_are_migrated_into_the_selected_desk(self):
+        from core import crossing_state as events
         p = self.api()
         saved = self.upgraded()
-        desk = copy.deepcopy(saved["crossing_desk"])
+        saved = events.set_same_ways(saved, True, platform="mac", now=100)["settings"]
         saved["peers"][0]["ways"]["edge"] = True
         saved, notes = p.before_load(saved, now=101)
         self.assertIn("older_version", notes)
-        self.assertTrue(saved["crossing_own"]["use_own"])
-        self.assertEqual(saved["crossing_desk"], desk)
+        self.assertFalse(saved["crossing_own"]["use_own"])
+        self.assertTrue(p.in_force(saved)[1])
+        self.assertEqual(p.in_force(saved)[0], saved["crossing_own"]["row"])
+
+    def test_legacy_own_row_is_moved_to_the_selected_desk_profile(self):
+        from core import crossing_state as events
+        p = self.api()
+        saved = events.set_same_ways(self.upgraded(), True, platform="mac", now=101)["settings"]
+        active = saved["crossing_desk"]["active"]["value"]
+        own_row = copy.deepcopy(saved["crossing_own"]["row"])
+        desk_row = copy.deepcopy(saved["crossing_desk"]["profiles"][active]["rows"][A]["value"])
+        own_row[B]["ways"]["thirds"] = ["end"]
+        saved["crossing_own"].update(use_own=True, row=own_row)
+        saved["crossing_desk"]["profiles"][active]["rows"][A]["value"] = desk_row
+
+        migrated, _ = p.before_load(saved, now=102)
+
+        self.assertFalse(migrated["crossing_own"]["use_own"])
+        self.assertEqual(p.in_force(migrated), (own_row, True))
+        self.assertEqual(migrated["crossing_desk"]["profiles"][active]["rows"][A]["value"], own_row)
+        self.assertEqual(migrated["crossing_own"]["saved"][-1]["row"], desk_row)
 
     def test_wire_invalid_row_drops_alone_and_ahead_bound(self):
         p = self.api()
@@ -505,6 +774,52 @@ class ProfilesTests(unittest.TestCase):
         loaded, notes = p.before_load(saved, now=102)
         self.assertEqual(notes, [])
         self.assertIn(P, loaded["crossing_desk"]["profiles"])
+
+    def test_row_delta_before_metadata_does_not_author_a_newer_mode_or_zones(self):
+        p = self.api()
+        original = self.upgraded()
+        row_first = {"profiles": {P: {"rows": {C: dict(value={}, set_at=101, by=B)}}}}
+        delayed_zones = {"version": 1, "zones": [{"id": "delayed", "computer": C, "display": "0",
+            "path": [{"side": "right", "span": [0.2, 0.4]}], "job": {"kind": "wrap"}}], "notches": []}
+        metadata = {"profiles": {P: {
+            "name": dict(value="Sofa", set_at=100, by=B),
+            "mode": dict(value="edges", set_at=100, by=B),
+            "zones": dict(value=delayed_zones, set_at=100, by=B),
+        }}}
+        delayed, *_ = p.merge_desk(original, row_first, source=B, now=200)
+        delayed, *_ = p.merge_desk(delayed, metadata, source=B, now=201)
+        ordered, *_ = p.merge_desk(original, metadata, source=B, now=200)
+        ordered, *_ = p.merge_desk(ordered, row_first, source=B, now=201)
+
+        profile = delayed["crossing_desk"]["profiles"][P]
+        self.assertEqual(profile, ordered["crossing_desk"]["profiles"][P])
+        self.assertEqual(profile["mode"], metadata["profiles"][P]["mode"])
+        self.assertEqual(p.profile_zone_document(profile), delayed_zones)
+        self.assertEqual(profile["zones"], metadata["profiles"][P]["zones"])
+
+    def test_zone_delta_before_metadata_uses_only_its_real_register_stamp(self):
+        p = self.api()
+        original = self.upgraded()
+        zone = {"id": "first-zone", "computer": C, "display": "0",
+                "path": [{"side": "left", "span": [0.2, 0.4]}], "job": {"kind": "next"}}
+        zone_first = {"profiles": {P: {"zone_registers": {
+            zone["id"]: dict(value=zone, set_at=101, by=B)}}}}
+        metadata = {"profiles": {P: {
+            "name": dict(value="Sofa", set_at=100, by=B),
+            "mode": dict(value="edges", set_at=100, by=B),
+            "zones": dict(value=desk_zones.empty(), set_at=100, by=B),
+        }}}
+        delayed, *_ = p.merge_desk(original, zone_first, source=B, now=200)
+        delayed, *_ = p.merge_desk(delayed, metadata, source=B, now=201)
+        ordered, *_ = p.merge_desk(original, metadata, source=B, now=200)
+        ordered, *_ = p.merge_desk(ordered, zone_first, source=B, now=201)
+
+        profile = delayed["crossing_desk"]["profiles"][P]
+        self.assertEqual(profile, ordered["crossing_desk"]["profiles"][P])
+        self.assertEqual(profile["mode"], metadata["profiles"][P]["mode"])
+        self.assertEqual(profile["zones"]["set_at"], 101)
+        self.assertEqual(profile["zones"]["by"], B)
+        self.assertEqual(p.profile_zone_document(profile)["zones"], [zone])
 
     def test_bad_nested_register_is_preserved_not_executed(self):
         p = self.api()
@@ -675,6 +990,7 @@ class ProfilesTests(unittest.TestCase):
         row[B]["ways"]["notch"] = row[C]["ways"]["notch"] = True
         saved["crossing_own"]["row"] = {C: row[C], B: row[B]}
         saved["crossing_own"]["applied"] = p.live_row(saved)
+        saved = crossing_state.set_crossing_mode(saved, "edges", platform="mac", now=100)["settings"]
         saved, _ = p.reconcile(saved, platform="mac", now=101)
         # The receiving machine's peer order decides, as for corners (spec section 4), not row order.
         self.assertTrue(p.live_row(saved)[B]["ways"]["notch"])
@@ -700,7 +1016,7 @@ class ProfilesTests(unittest.TestCase):
         back = p.canonical_row({A: {"ways": {"edge": True, "thirds": ["end"]}}})
         saved["crossing_desk"]["profiles"][p.DESK_ID]["rows"][B] = dict(value=back, set_at=1, by=B)
         saved["layout"][B] = dict(x=160, y=0, w=160, h=300)
-        self.assertEqual(p.no_way_back(saved, A), [B])
+        self.assertEqual(p.no_way_back(saved, A), ["an unknown computer"])
         saved["layout"][B]["x"] = 400
         self.assertEqual(p.no_way_back(saved, A), [])
         saved["layout"][B]["x"] = 160
@@ -801,7 +1117,7 @@ class ProfilesTests(unittest.TestCase):
         desk["profiles"][p.DESK_ID]["rows"][B] = dict(value=back, set_at=10, by=B)
         desk["profiles"][P] = dict(rows={B: dict(value={}, set_at=11, by=B)}, home={})
         desk["status"][B] = dict(set_at=12, by=B, value=dict(platform="pc", in_force="desk", profile=P, row=[11, B]))
-        self.assertEqual(p.no_way_back(saved, A), [B])
+        self.assertEqual(p.no_way_back(saved, A), ["an unknown computer"])
         desk["status"][B]["value"]["in_force"] = "own"
         self.assertEqual(p.no_way_back(saved, A), [])
 
@@ -825,7 +1141,7 @@ class ProfilesTests(unittest.TestCase):
         for own, state in ((A, a), (B, b)):
             self.assertIn(own, state["crossing_desk"]["profiles"][p.DESK_ID]["rows"])
 
-    def test_offline_row_edit_wins_seed_but_waits_for_local_override(self):
+    def test_offline_row_edit_is_in_force_despite_the_legacy_own_flag(self):
         from core import crossing_state as events
         p = self.api()
         saved = self.upgraded()
@@ -836,7 +1152,7 @@ class ProfilesTests(unittest.TestCase):
             "rows": {A: dict(value=wanted, set_at=102, by=B)}}}}
         saved = events.set_own_ways(saved, True, platform="mac", now=100)["settings"]
         saved = events.desk_arrived(saved, state, source=B, platform="mac", now=604900)["settings"]
-        self.assertEqual(p.live_row(saved), own)
+        self.assertEqual(p.live_row(saved), wanted)
         self.assertEqual(saved["crossing_desk"]["profiles"][p.DESK_ID]["rows"][A]["value"], wanted)
         saved = events.set_own_ways(saved, False, platform="mac", now=604901)["settings"]
         self.assertEqual(p.live_row(saved), wanted)
@@ -897,7 +1213,7 @@ class ProfilesTests(unittest.TestCase):
                 protected.append(copy.deepcopy(saved["crossing_own"]["row"]))
                 saved = events.set_same_ways(saved, not p.same_ways_on(saved), platform="mac", now=now)["settings"]
             elif operation == "own":
-                saved = events.set_own_ways(saved, not saved["crossing_own"]["use_own"], platform="mac", now=now)["settings"]
+                saved = events.set_own_ways(saved, True, platform="mac", now=now)["settings"]
             elif operation == "profile":
                 saved = events.new_profile(saved, "Place", platform="mac", now=now)["settings"]
             elif operation in ("switch", "remove"):
@@ -919,6 +1235,364 @@ class ProfilesTests(unittest.TestCase):
             for row in protected:
                 self.assertIn(row, available, (step, operation))
             self.assertEqual(saved["crossing_own"]["applied"], p.live_row(saved), (step, operation))
+
+    def test_shortcut_mode_keeps_shared_rows_but_disables_runtime_crossings(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved = crossing_state.set_same_ways(saved, True, platform="mac", now=101)["settings"]
+        pid = saved["crossing_desk"]["active"]["value"]
+        before = copy.deepcopy(saved["crossing_desk"]["profiles"][pid]["rows"][A]["value"])
+
+        out = crossing_state.set_crossing_mode(saved, "shortcut", platform="mac", now=102)
+
+        self.assertTrue(out["accepted"])
+        self.assertIn(("mode", pid), out["send_desk"])
+        saved = out["settings"]
+        self.assertEqual(saved["crossing_desk"]["profiles"][pid]["rows"][A]["value"], before)
+        self.assertEqual(p.crossing_mode(saved), "shortcut")
+        status = saved["crossing_desk"]["status"][A]["value"]
+        self.assertEqual(status["mode"], [saved["crossing_desk"]["profiles"][pid]["mode"]["set_at"], A])
+        self.assertEqual(p.runtime_row(saved)[B]["ways"]["edge"], False)
+        self.assertEqual(p.runtime_row(saved)[B]["ways"]["corners"], [])
+        self.assertEqual(p.runtime_row(saved)[B]["ways"]["thirds"], [])
+        self.assertEqual(p.runtime_row(saved)[B]["ways"]["edges"],
+                         saved["crossing_desk"]["profiles"][pid]["rows"][A]["value"][B]["ways"]["edges"])
+
+    def test_shortcut_mode_register_merges_and_new_profiles_copy_it(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved = crossing_state.set_same_ways(saved, True, platform="mac", now=101)["settings"]
+        saved = crossing_state.set_crossing_mode(saved, "shortcut", platform="mac", now=102)["settings"]
+        pid = saved["crossing_desk"]["active"]["value"]
+        clone = crossing_state.new_profile(saved, "Shortcuts", platform="mac", now=103)
+        clone_id = next(key for key in clone["settings"]["crossing_desk"]["profiles"] if key != pid)
+        self.assertEqual(p.crossing_mode(clone["settings"], clone_id), "shortcut")
+        self.assertIn(("mode", clone_id), clone["send_desk"])
+
+        message = p.desk_message(saved, [("mode", pid)])
+        merged = crossing_state.desk_arrived(clone["settings"], message, source=B,
+                                             platform="mac", now=104)
+        self.assertEqual(p.crossing_mode(merged["settings"], pid), "shortcut")
+
+    def test_old_profile_mode_is_derived_from_saved_crossing_ways(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved = crossing_state.set_same_ways(saved, True, platform="mac", now=109)["settings"]
+        desk = saved["crossing_desk"]
+        pid = desk["active"]["value"]
+        desk["profiles"][pid].pop("mode")
+        desk["profiles"][pid]["rows"][A]["value"][B]["ways"]["edge"] = True
+        self.assertEqual(p.crossing_mode(saved), "edges")
+        desk["profiles"][pid]["rows"][A]["value"][B]["ways"].update(
+            edge=False, corner=False, corners=[], notch=False, drawn=[])
+        self.assertEqual(p.crossing_mode(saved), "shortcut")
+        self.assertEqual(p.before_load(saved, now=110)[0]["crossing_desk"]["profiles"][pid]["mode"]["value"],
+                         "shortcut")
+
+    def test_painted_join_maps_to_the_touching_display_on_the_target(self):
+        p = self.api()
+        document = {"version": 1, "zones": [{"id": "join", "computer": A,
+            "display": "mac-panel", "path": [{"side": "right", "span": [0.2, 0.8]}],
+            "job": {"kind": "cross", "target": B}}], "notches": []}
+        layout = {A: {"x": 0, "y": 0, "w": 160, "h": 100,
+                      "displays": {"mac-panel": {"x": 0, "y": 0, "w": 160, "h": 100}}},
+                  B: {"x": 160, "y": 0, "w": 160, "h": 100,
+                      "displays": {"pc-panel": {"x": 0, "y": 0, "w": 160, "h": 100}}}}
+
+        targets = p._zone_display_targets(document, layout, A)
+
+        self.assertEqual(targets[(B, "mac-panel", "right")], "pc-panel")
+
+    def test_zone_and_notch_registers_are_independent_and_merge_disjoint_edits(self):
+        p = self.api()
+        base = self.upgraded()
+        first = {"version": 1, "zones": [{"id": "one", "computer": A, "display": "0",
+            "path": [{"side": "top", "span": [0.0, 0.3]}], "job": {"kind": "wrap"}}],
+            "notches": [{"computer": A, "display": "0", "job": {"kind": "cross", "target": B}}]}
+        second = {"version": 1, "zones": [{"id": "two", "computer": A, "display": "0",
+            "path": [{"side": "top", "span": [0.6, 0.9]}], "job": {"kind": "next"}}],
+            "notches": [{"computer": A, "display": "1", "job": {"kind": "blocked"}}]}
+        left = crossing_state.set_zone_document(base, first, now=101)["settings"]
+        right = crossing_state.set_zone_document(base, second, now=102)["settings"]
+        profile = left["crossing_desk"]["profiles"][p.DESK_ID]
+        self.assertIn("one", profile["zone_registers"])
+        self.assertIn(A, profile["notch_registers"])
+        self.assertNotEqual(profile["zone_registers"]["one"]["set_at"],
+                            profile["notch_registers"][A]["0"]["set_at"])
+
+        merged_left = p.merge_desk(left, p.desk_message(right), source=B, now=103)[0]
+        merged_right = p.merge_desk(right, p.desk_message(left), source=B, now=103)[0]
+        self.assertEqual(p.zone_document(merged_left["crossing_desk"]["profiles"][p.DESK_ID]),
+                         p.zone_document(merged_right["crossing_desk"]["profiles"][p.DESK_ID]))
+        self.assertEqual({row["id"] for row in p.zone_document(
+            merged_left["crossing_desk"]["profiles"][p.DESK_ID])["zones"]}, {"one", "two"})
+
+    def test_zone_tombstone_blocks_a_late_register(self):
+        p = self.api()
+        base = self.upgraded()
+        document = {"version": 1, "zones": [{"id": "gone", "computer": A, "display": "0",
+            "path": [{"side": "right", "span": [0.1, 0.5]}], "job": {"kind": "wrap"}}], "notches": []}
+        created = crossing_state.set_zone_document(base, document, now=101)["settings"]
+        old_message = p.desk_message(created)
+        deleted = crossing_state.set_zone_document(created,
+            {"version": 1, "zones": [], "notches": []}, now=102)["settings"]
+        profile = deleted["crossing_desk"]["profiles"][p.DESK_ID]
+        self.assertIsNone(profile["zone_registers"]["gone"]["value"])
+
+        returned = p.merge_desk(deleted, old_message, source=B, now=103)[0]
+        self.assertEqual(p.zone_document(returned["crossing_desk"]["profiles"][p.DESK_ID])["zones"], [])
+
+    def test_zone_register_capability_sends_native_registers_or_legacy_snapshot(self):
+        p = self.api()
+        base = self.upgraded()
+        document = {"version": 1, "zones": [{"id": "edge", "computer": A, "display": "0",
+            "path": [{"side": "bottom", "span": [0.2, 0.7]}], "job": {"kind": "wrap"}}], "notches": []}
+        saved = crossing_state.set_zone_document(base, document, now=101)["settings"]
+        message = settings_sync.desk_message_data({}, p.desk_message(saved))
+
+        legacy = settings_sync.for_capabilities(message, {"profiles"})["desk"]
+        modern = settings_sync.for_capabilities(message, {"profiles", p.ZONE_REGISTERS_CAPABILITY})["desk"]
+        legacy_profile = legacy["profiles"][p.DESK_ID]
+        modern_profile = modern["profiles"][p.DESK_ID]
+        self.assertIn("zones", legacy_profile)
+        self.assertNotIn("zone_registers", legacy_profile)
+        self.assertIn("zone_registers", modern_profile)
+        self.assertNotIn("zones", modern_profile)
+        offered = ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings",
+                   "design_sync", "layout", "profiles", "displays", "display_peer_v1", "ping_rtt",
+                   "phone_layout_v1", "files_v1", "files_v2", "clipboard_v2", "desktop_context_v1",
+                   "desktop_actions_v1", "identify_screens", "motion_path", p.ZONE_REGISTERS_CAPABILITY)
+        self.assertIn(p.ZONE_REGISTERS_CAPABILITY, protocol.caps_for_peer(offered, "macos"))
+
+    def test_legacy_zone_snapshot_migrates_to_individual_registers(self):
+        p = self.api()
+        settings = self.upgraded()
+        profile = settings["crossing_desk"]["profiles"][p.DESK_ID]
+        profile.pop("zone_registers", None)
+        profile.pop("notch_registers", None)
+        document = {"version": 1, "zones": [{"id": "legacy", "computer": A, "display": "0",
+            "path": [{"side": "left", "span": [0.2, 0.7]}], "job": {"kind": "wrap"}}],
+            "notches": [{"computer": A, "display": "0", "job": None}]}
+        profile["zones"] = p.register(document, 77, B)
+
+        migrated, _notes = p.before_load(settings, now=80)
+        restored = migrated["crossing_desk"]["profiles"][p.DESK_ID]
+        self.assertEqual(restored["zone_registers"]["legacy"]["set_at"], 77)
+        self.assertEqual(restored["notch_registers"][A]["0"]["set_at"], 77)
+        self.assertEqual(p.zone_document(restored), document)
+
+    def test_legacy_snapshot_deletion_makes_tombstones_and_tie_break_is_stable(self):
+        p = self.api()
+        base = self.upgraded()
+        document = {"version": 1, "zones": [{"id": "legacy", "computer": A, "display": "0",
+            "path": [{"side": "left", "span": [0.2, 0.7]}], "job": {"kind": "wrap"}}], "notches": []}
+        current = crossing_state.set_zone_document(base, document, now=101)["settings"]
+        old_peer = p.desk_message(current)
+        legacy_profile = old_peer["profiles"][p.DESK_ID]
+        legacy_profile.pop("zone_registers", None)
+        legacy_profile.pop("notch_registers", None)
+        legacy_profile["zones"] = p.register({"version": 1, "zones": [], "notches": []}, 102, B)
+        merged = p.merge_desk(current, old_peer, source=B, now=103)[0]
+        self.assertIsNone(merged["crossing_desk"]["profiles"][p.DESK_ID]
+                          ["zone_registers"]["legacy"]["value"])
+
+        first = {"version": 1, "zones": [{"id": "same", "computer": A, "display": "0",
+            "path": [{"side": "right", "span": [0.1, 0.4]}], "job": {"kind": "wrap"}}], "notches": []}
+        second = {"version": 1, "zones": [{"id": "same", "computer": A, "display": "0",
+            "path": [{"side": "right", "span": [0.1, 0.4]}], "job": {"kind": "next"}}], "notches": []}
+        left = crossing_state.set_zone_document(base, first, now=110)["settings"]
+        right = crossing_state.set_zone_document(base, second, now=110)["settings"]
+        one = p.merge_desk(left, p.desk_message(right), source=B, now=111)[0]
+        two = p.merge_desk(right, p.desk_message(left), source=B, now=111)[0]
+        self.assertEqual(p.zone_document(one["crossing_desk"]["profiles"][p.DESK_ID]),
+                         p.zone_document(two["crossing_desk"]["profiles"][p.DESK_ID]))
+
+    def test_legacy_nonempty_snapshot_tombstones_omitted_zone(self):
+        p = self.api()
+        base = self.upgraded()
+        complete = {"version": 1, "zones": [
+            {"id": "keep", "computer": A, "display": "0",
+             "path": [{"side": "top", "span": [0.0, 0.3]}], "job": {"kind": "wrap"}},
+            {"id": "delete", "computer": A, "display": "0",
+             "path": [{"side": "top", "span": [0.6, 0.9]}], "job": {"kind": "next"}},
+        ], "notches": []}
+        current = crossing_state.set_zone_document(base, complete, now=101)["settings"]
+        incoming = p.desk_message(current)
+        profile = incoming["profiles"][p.DESK_ID]
+        profile.pop("zone_registers", None)
+        profile.pop("notch_registers", None)
+        partial = {"version": 1, "zones": [complete["zones"][0]], "notches": []}
+        profile["zones"] = p.register(partial, 103, B)
+
+        merged = p.merge_desk(current, incoming, source=B, now=104)[0]
+        stored = merged["crossing_desk"]["profiles"][p.DESK_ID]
+        self.assertEqual({zone["id"] for zone in p.zone_document(stored)["zones"]}, {"keep"})
+        self.assertIsNone(stored["zone_registers"]["delete"]["value"])
+
+    def test_initial_migration_seeds_registers_when_blank_desk_created_empty_maps(self):
+        p = self.api()
+        legacy = raw()
+        legacy["peers"][0]["ways"]["edge"] = True
+        legacy["peers"][0]["drawn"] = {"display": "0", "path": [
+            {"side": "right", "span": [0.2, 0.8]}]}
+
+        saved, _ = p.before_load(legacy, now=100)
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        self.assertEqual(len(profile["zones"]["value"]["zones"]), 1)
+        self.assertEqual(len(p.profile_zone_document(profile)["zones"]), 1)
+
+        restored, _ = p.after_load(saved, platform="mac", now=101)
+        self.assertTrue(any(zone.get("drawn") for zone in restored["zones"]))
+
+    def test_deleting_multi_piece_paint_removes_generated_desktop_actions(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved["virtual_desktops"] = {"actions": []}
+        document = {"version": 1, "zones": [{"id": "multi", "computer": A, "display": "0",
+            "path": [{"side": "top", "span": [0.1, 0.3]},
+                     {"side": "left", "span": [0.4, 0.6]}],
+            "job": {"kind": "wrap"}}], "notches": []}
+        saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+        ids = {action["id"] for action in saved["virtual_desktops"]["actions"]}
+        self.assertEqual(ids, {"multi-piece-1", "multi-piece-2"})
+
+        deleted = crossing_state.set_zone_document(saved,
+            {"version": 1, "zones": [], "notches": []}, now=102)["settings"]
+
+        self.assertFalse({action["id"] for action in deleted["virtual_desktops"]["actions"]} & ids)
+
+    def test_old_profile_mode_migration_uses_local_row_when_same_ways_is_off(self):
+        p = self.api()
+        saved = self.upgraded()
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        profile.pop("mode")
+        profile["rows"][A] = p.register({B: {"ways": {"edge": False, "thirds": ["start"]}}}, 100, A)
+        saved["crossing_own"]["row"][B]["ways"]["edge"] = True
+        self.assertFalse(p.same_ways_on(saved))
+
+        migrated, _ = p.before_load(saved, now=101)
+
+        self.assertEqual(migrated["crossing_desk"]["profiles"][p.DESK_ID]["mode"]["value"], "edges")
+
+    def test_reconcile_retains_draw_it_runtime_zones(self):
+        p = self.api()
+        saved = self.upgraded()
+        drawn_zone = {"peer": B, "kind": "edge", "drawn": True, "side": "right",
+                      "display": "0", "contact_span": [0.2, 0.7]}
+        saved["zones"] = [drawn_zone]
+
+        with mock.patch("core.profiles.ways.compile_layout", return_value={"accepted": False}):
+            reconciled, _ = p.reconcile(saved, platform="mac", now=101)
+
+        self.assertEqual(reconciled["zones"], [drawn_zone])
+
+    def test_reconcile_removes_actions_owned_by_inactive_profiles(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved["virtual_desktops"] = {"actions": []}
+        document = {"version": 1, "zones": [{"id": "inactive-zone", "computer": A,
+            "display": "0", "path": [{"side": "top", "span": [0.1, 0.3]},
+                                       {"side": "left", "span": [0.4, 0.6]}],
+            "job": {"kind": "wrap"}}], "notches": []}
+        saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+        generated = {action["id"] for action in saved["virtual_desktops"]["actions"]}
+        self.assertEqual(generated, {"inactive-zone-piece-1", "inactive-zone-piece-2"})
+        desk = saved["crossing_desk"]
+        other_id = P
+        desk["profiles"][other_id] = copy.deepcopy(desk["profiles"][p.DESK_ID])
+        desk["profiles"][other_id]["zone_registers"] = {}
+        desk["profiles"][other_id]["notch_registers"] = {}
+        desk["profiles"][other_id]["zones"] = p.register(desk_zones.empty(), 102, A)
+        desk["active"] = p.register(other_id, 102, A, held=desk["active"])
+
+        reconciled, _ = p.reconcile(saved, platform="mac", now=103)
+
+        self.assertFalse({action["id"] for action in reconciled["virtual_desktops"]["actions"]} & generated)
+
+    def test_reconcile_preserves_editor_actions_and_replaces_registered_zone_actions(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved["virtual_desktops"] = {"actions": [
+            {"id": "painted-wrap", "display": "0", "action": "wrap", "shape": "edge",
+             "edge": "left", "span": [0.1, 0.4], "enabled": True},
+            {"id": "editor-wrap", "display": "0", "action": "wrap", "shape": "edge",
+             "edge": "right", "span": [0.6, 0.9], "enabled": True},
+        ]}
+        document = {"version": 1, "zones": [{"id": "painted-wrap", "computer": A,
+            "display": "0", "path": [{"side": "left", "span": [0.1, 0.4]}],
+            "job": {"kind": "wrap"}}], "notches": []}
+        saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+
+        reconciled, _ = p.reconcile(saved, platform="mac", now=102)
+
+        actions = reconciled["virtual_desktops"]["actions"]
+        self.assertIn("editor-wrap", [action["id"] for action in actions])
+        self.assertEqual([action["id"] for action in actions].count("painted-wrap"), 1)
+        painted = next(action for action in actions if action["id"] == "painted-wrap")
+        self.assertEqual(painted["edge"], "left")
+
+    def test_reconcile_masks_painted_claims_from_legacy_routes_and_notches(self):
+        p = self.api()
+        saved = self.upgraded()
+        document = {"version": 1, "zones": [{"id": "hold", "computer": A, "display": "0",
+            "path": [{"side": "right", "span": [0.4, 0.6]}], "job": None}],
+            "notches": [{"computer": A, "display": "0", "job": None}]}
+        saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+        saved["zones"] = [
+            {"peer": B, "kind": "edge", "display": "0",
+             "contact_span": [0.0, 1.0]},
+            {"peer": B, "kind": "notch", "display": "0"},
+        ]
+
+        with mock.patch("core.profiles.ways.compile_layout", return_value={"accepted": False}):
+            reconciled, _ = p.reconcile(saved, platform="mac", now=102)
+
+        self.assertEqual(reconciled["zones"], [
+            {"peer": B, "kind": "edge", "side": "right", "display": "0",
+             "contact_span": [0.0, 0.4]},
+            {"peer": B, "kind": "edge", "side": "right", "display": "0",
+             "contact_span": [0.6, 1.0]},
+        ])
+
+    def test_reconcile_does_not_compile_painted_joins_to_left_out_targets(self):
+        p = self.api()
+        saved = self.upgraded()
+        saved["peers"][0]["left_out"] = True
+        document = {"version": 1, "zones": [{"id": "join", "computer": A, "display": "0",
+            "path": [{"side": "right", "span": [0.1, 0.5]}],
+            "job": {"kind": "cross", "target": B}}], "notches": []}
+        saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+
+        with mock.patch("core.profiles.ways.compile_layout", return_value={"accepted": False}):
+            reconciled, _ = p.reconcile(saved, platform="mac", now=102)
+
+        self.assertFalse(any(zone.get("drawn") and zone.get("peer") == B
+                             for zone in reconciled["zones"]))
+
+    def test_zone_register_revision_invalidates_reconcile_when_legacy_max_stamp_is_unchanged(self):
+        p = self.api()
+        saved = self.upgraded()
+        base = {"version": 1, "zones": [
+            {"id": "first", "computer": A, "display": "0",
+             "path": [{"side": "top", "span": [0.0, 0.3]}], "job": {"kind": "wrap"}},
+            {"id": "latest", "computer": A, "display": "0",
+             "path": [{"side": "top", "span": [0.6, 0.9]}], "job": {"kind": "next"}},
+        ], "notches": []}
+        saved = crossing_state.set_zone_document(saved, base, now=101)["settings"]
+        profile = saved["crossing_desk"]["profiles"][p.DESK_ID]
+        profile["zone_registers"]["latest"]["set_at"] = 1000
+        p.sync_legacy_zone_snapshot(profile)
+        saved, _ = p.reconcile(saved, platform="mac", now=1001)
+        self.assertTrue(p.reconciled(saved, platform="mac"))
+        aggregate_stamp = profile["zones"]["set_at"]
+
+        changed = copy.deepcopy(saved)
+        profile = changed["crossing_desk"]["profiles"][p.DESK_ID]
+        profile["zone_registers"]["first"]["value"]["job"] = {"kind": "previous"}
+        profile["zone_registers"]["first"]["set_at"] += 1
+        p.sync_legacy_zone_snapshot(profile)
+        self.assertEqual(profile["zones"]["set_at"], aggregate_stamp)
+        self.assertFalse(p.reconciled(changed, platform="mac"))
 
 
 if __name__ == "__main__":

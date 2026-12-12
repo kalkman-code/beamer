@@ -18,6 +18,7 @@ class OwnershipTests(unittest.TestCase):
         return SimpleNamespace(
             sender=mock.Mock(), _driven=False, _idle_pointer=None, _closing=False,
             _input_controller_blocked=blocked, _cursor_overlay=None,
+            _receive_awake=SimpleNamespace(update=mock.Mock()), _sync_home_pill=mock.Mock(),
             server=SimpleNamespace(owner=b"peer", pointer_owner=b"peer"),
             _refresh_tray_state=mock.Mock(), _refresh_tray_machines=mock.Mock(),
             _refresh_redirect_controls=mock.Mock(),

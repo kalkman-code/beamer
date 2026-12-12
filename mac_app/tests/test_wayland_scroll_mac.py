@@ -1,7 +1,6 @@
-"""GH16 synthetic Linux scroll through the wire parser and Mac injector's CGEvent call.
+"""Synthetic Linux scroll through the wire parser and the Mac injector's CGEvent call.
 
-Run in a Claude session, one module per process. Quartz posting is replaced; no live input.
-"""
+Run in a separate process. Quartz posting is replaced so there is no live input."""
 
 import json
 from pathlib import Path
@@ -29,7 +28,7 @@ class WaylandScrollMacTests(unittest.TestCase):
         self.addCleanup(injector.reset_scroll_remainders)
         self.responder = receiver.LinkResponder(None, lambda: {}, status_callback=None, injector=injector)
         self.responder.input_scale = receiver.InputScale()
-        self.link = SimpleNamespace(peer_platform="linux")
+        self.link = SimpleNamespace(peer_platform="linux", pointer_gesture=[])
 
     def deliver(self, messages):
         for seq, message in enumerate(messages, 1):
@@ -55,7 +54,7 @@ class WaylandScrollMacTests(unittest.TestCase):
             path.feed((603, 0, 15), (100,))
         self.deliver(path.messages())
         self.assertEqual(self.quartz.CGEventCreateScrollWheelEvent.call_args_list,
-                         [mock.call(None, 1, 2, -1, 0)] * 3)
+                         [mock.call(None, 1, 2, -3, 0)])
 
     def test_continuous_delta_and_stop_reach_mac(self):
         path = ScrollPath()
@@ -70,7 +69,7 @@ class WaylandScrollMacTests(unittest.TestCase):
             path.feed((603, 0, 120), (100,))
         self.deliver(path.messages())
         self.assertEqual(self.quartz.CGEventCreateScrollWheelEvent.call_args_list,
-                         [mock.call(None, 1, 2, -1, 0)] * 3)
+                         [mock.call(None, 1, 2, -3, 0)])
 
     def test_pixel_wire_input_keeps_pixel_units(self):
         self.deliver([protocol.scroll_msg(-10, 5, "pixel")])

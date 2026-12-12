@@ -88,11 +88,15 @@ class CornerMarks(Page):
         self.assertIn((BEE, "corner", "top_right"), canvas.mark_layers)
         self.assertNotIn((canvas.own_id, BEE, "signal"), canvas.contact_layers)
 
-    def test_disabled_ways_have_no_marks(self):
+    def test_disabled_ways_keep_dim_corner_targets_but_no_notch_mark(self):
         canvas = self.marked(off=True, notch=True, has_notch=True).atlas_canvas
         self.assertFalse(canvas.states[BEE]["corner_ways"])
         self.assertFalse(canvas.states[BEE].get("notch_way"))
-        self.assertEqual(canvas.mark_layers, {})
+        self.assertEqual(set(canvas.mark_layers), {
+            (BEE, "corner", corner)
+            for corner in ("top_left", "top_right", "bottom_left", "bottom_right")})
+        for layer in canvas.mark_layers.values():
+            self.assertAlmostEqual(layer.opacity(), 0.22)
 
     def test_corner_and_notch_stay_visible_when_edge_is_off(self):
         window = self.marked(notch=True, has_notch=True)
@@ -152,16 +156,22 @@ class CornerMarks(Page):
         for key, layer in layers.items():
             self.assertIs(canvas.mark_layers[key], layer)
 
-    def test_turning_ways_off_removes_stale_layers(self):
+    def test_turning_ways_off_dims_corner_targets_and_removes_notch_layer(self):
         window = self.marked(notch=True, has_notch=True)
         canvas = window.atlas_canvas
-        layers = list(canvas.mark_layers.values())
+        layers = dict(canvas.mark_layers)
         window._write_ways(BEE, corner=False, notch=False)
         window._load_ways()
         window._show_arrangement([])
-        self.assertEqual(canvas.mark_layers, {})
-        for layer in layers:
-            self.assertIsNone(layer.superlayer())
+        self.assertEqual(set(canvas.mark_layers), {
+            (BEE, "corner", corner)
+            for corner in ("top_left", "top_right", "bottom_left", "bottom_right")})
+        for key, layer in layers.items():
+            if key[1] == "notch":
+                self.assertIsNone(layer.superlayer())
+            else:
+                self.assertIs(canvas.mark_layers[key], layer)
+                self.assertAlmostEqual(layer.opacity(), 0.22)
 
 
 class CanvasCornerGeometry(unittest.TestCase):
@@ -250,13 +260,16 @@ class CanvasCornerGeometry(unittest.TestCase):
             outcome = canvas.outcome_for_tile[BEE]
             with self.subTest(tile_height=height):
                 self.assertAlmostEqual(frame[3], height)
+                # Easy mode Fix 3 puts the status pill below the tile, outside the screen frame,
+                # so it stays readable at 64 pt without overlapping the title or status line.
+                narrow = canvas._label_frame(BEE, frame)[2] < 100
                 self.assertFalse(outcome.isHidden())
                 self.assertEqual(outcome.string(), "Crosses")
-                self.assertEqual(status.isHidden(), height < 72)
-                self.assertEqual(canvas.dot_for_tile[BEE].isHidden(), height < 72)
+                self.assertEqual(status.isHidden(), height < 72 or narrow)
                 preceding = title if status.isHidden() else status
                 self.assertLessEqual(preceding.frame().origin.y + preceding.frame().size.height,
                                      outcome.frame().origin.y)
+                self.assertGreaterEqual(outcome.frame().origin.y, frame[1] + frame[3])
 
 
 if __name__ == "__main__":

@@ -9,9 +9,10 @@ import functools
 import math
 import os
 import time
+from collections import Counter
 from typing import TypedDict
 
-from core import profiles, protocol, return_edge, settings_sync, ways
+from core import desk_zones, drawn, profile_preferences, profiles, protocol, return_edge, settings_sync, ways
 
 
 class Outcome(TypedDict):
@@ -22,6 +23,7 @@ class Outcome(TypedDict):
     tiles: dict
     tell: list
     send_picture: bool
+    send_preferences: bool
     forward_picture: bool
     send_desk: list
     forward: dict
@@ -37,7 +39,7 @@ def _outcome(before, saved=None, result=None, *, accepted=True, tell=(),
     return Outcome(settings=saved, changed=saved != before, accepted=accepted,
                    snap=copy.deepcopy((result or {}).get("snap", {})),
                    tiles=copy.deepcopy((result or {}).get("tiles", {})),
-                   tell=list(dict.fromkeys(tell)), send_picture=send_picture,
+                   tell=list(dict.fromkeys(tell)), send_picture=send_picture, send_preferences=False,
                    forward_picture=forward_picture, send_desk=list(dict.fromkeys(send_desk)),
                    forward=copy.deepcopy(forward or {}), answer=copy.deepcopy(answer or {}),
                    reason=reason)
@@ -58,7 +60,7 @@ def _initial(settings, capable=(), fill=True):
         saved["layout"] = ways.derive_layout(saved, gap=0)
     elif fill:
         # A peer paired after the layout existed gets its tile here, or compile clears its side for
-        # want of a contact and every render invents a new place for it (rc13, the AC laptop). Not
+        # want of a contact and every render invents a new place for it. Not
         # stamped: a machine back from offline must not outrank the picture the others moved since.
         # Only a machine whose side is known: an unplaced one is never given a side it did not choose.
         # Only a picture machine: an old peer keeps its side without a tile, and a tile would make the
@@ -70,6 +72,14 @@ def _initial(settings, capable=(), fill=True):
                     and entry["id"] not in saved["layout"] and entry["id"] in derived):
                 saved["layout"][entry["id"]] = derived[entry["id"]]
     return saved
+
+
+def assign_display_peer(settings, display, peer, *, target_display=None):
+    """Assign a host display locally; peer=None clears it without sharing viewer ownership."""
+    from core import display_peers
+
+    saved, reason = display_peers.assign(settings, display, peer, target_display)
+    return _outcome(settings, saved, accepted=not reason, reason=reason)
 
 
 def _compile(saved, platform, *, capable=(), live=None, gone=None, now=None):
@@ -106,8 +116,24 @@ def drop(settings, tiles, moved, *, platform, capable, live, gone, now, snap_rad
         return _outcome(settings, accepted=False)
     held = saved["layout"]
     active = copy.deepcopy({peer: tile for peer, tile in tiles.items() if peer not in shelf})
+    before, after = held.get(moved, {}), active.get(moved, {})
+    display_edit = (isinstance(before, dict) and isinstance(after, dict)
+                    and before.get("display_offsets", {}) != after.get("display_offsets", {})
+                    and all(before.get(key) == after.get(key) for key in ("x", "y", "w", "h", "displays")))
     result = ways.compile_layout(saved, active, moved=moved, platform=platform,
                                 capable=capable, live=live, gone=gone, now=now)
+    if display_edit:
+        if not result["accepted"]:
+            return _outcome(settings, result=result, accepted=False)
+        changed_displays = {key for key in after.get("displays", {})
+                            if before.get("display_offsets", {}).get(key, {"x": 0, "y": 0})
+                            != after.get("display_offsets", {}).get(key, {"x": 0, "y": 0})}
+        surfaces = [(peer, frame) for peer, tile in active.items() for frame in ways._display_frames(tile, strict=peer == moved)]
+        if any(ways._overlaps(frame, other, ways.DISPLAY_CONTACT_TOLERANCE)
+               for peer, frame in surfaces if peer == moved and frame["display"] in changed_displays
+               for other_peer, other in surfaces
+               if (other_peer, other["display"]) != (peer, frame["display"])):
+            return _outcome(settings, result=result, accepted=False)
     if not result["accepted"]:
         snap = result.get("snap", {}).get(moved)
         if snap is None or snap == active.get(moved):
@@ -117,7 +143,7 @@ def drop(settings, tiles, moved, *, platform, capable, live, gone, now, snap_rad
                                     capable=capable, live=live, gone=gone, now=now)
         if not result["accepted"]:
             return _outcome(settings, result=result, accepted=False)
-    if moved in active and moved != saved.get("machine_id"):
+    if moved in active and moved != saved.get("machine_id") and not display_edit:
         original = active[moved]
         others = {peer: tile for peer, tile in active.items() if peer != moved}
         snap = ways.snap_position(original, saved["machine_id"], others, radius=snap_radius)
@@ -154,6 +180,7 @@ def edit_ways(settings, peer, *, platform, edge=None, thirds=None, edges=None, c
     if not ways._zoned(entry):
         raise ValueError("a phone cannot have ways")
     intent = entry["ways"]
+    held = (list(intent["thirds"]), list(intent["edges"]))
     for key, value in (("edge", edge), ("corner", corner), ("notch", notch)):
         if value is not None and (key != "notch" or platform == "mac"):
             intent[key] = bool(value)
@@ -170,6 +197,10 @@ def edit_ways(settings, peer, *, platform, edge=None, thirds=None, edges=None, c
             intent["thirds"] = picked
     if edges is not None:
         intent["edges"] = [side for side in ways.EDGES if isinstance(edges, list) and side in edges]
+    if (list(intent["thirds"]), list(intent["edges"])) != held:
+        # Picking other thirds or sides replaces a drawn crossing, as drawing replaced them. An app
+        # that sends the thirds with every Edge write sends them unchanged, which keeps it.
+        entry.pop("drawn", None)
     if corners is not None:
         picked = [value for value in ways.CORNERS if isinstance(corners, list) and value in corners
                   and ways.corner_holder(saved, value, exclude=peer) is None]
@@ -189,6 +220,41 @@ def edit_ways(settings, peer, *, platform, edge=None, thirds=None, edges=None, c
     return _outcome(settings, saved, result, tell=_tells(settings, saved))
 
 
+def draw(settings, peer, drawing, *, platform, live, gone, now, capable=()):
+    """Keep a crossing drawn on this machine's screen (core.drawn) as the way to `peer`, replacing
+    any drawing before it, and turn Edge on; None clears it, giving back the page's own ways. A
+    drawing is this machine's alone: it is never part of the shared ways or any message."""
+    saved = _initial(settings, capable)
+    entry = ways._entry(saved, peer)
+    if entry is None:
+        raise KeyError(peer)
+    if not ways._zoned(entry):
+        raise ValueError("a phone cannot have ways")
+    if drawing is None:
+        entry.pop("drawn", None)
+    else:
+        read = drawn.read(drawing)
+        if read is None:
+            raise ValueError("not a drawn crossing")
+        entry["drawn"] = read
+        entry["ways"]["edge"] = True
+        # The newest drawing wins: another machine's drawing gives up the stretches this one crosses.
+        for other in saved.get("peers", []):
+            held = drawn.read(other.get("drawn")) if other is not entry else None
+            if held is None or held["display"] != read["display"]:
+                continue
+            path = [{"side": piece["side"], "span": span} for piece in held["path"]
+                    for span in drawn.cut(piece["span"], [new["span"] for new in read["path"]
+                                                          if new["side"] == piece["side"]])]
+            if path:
+                other["drawn"] = dict(held, path=path[:drawn.MAX_PIECES])
+            else:
+                other.pop("drawn")
+    result = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
+    saved = result["settings"]
+    return _outcome(settings, saved, result, tell=_tells(settings, saved))
+
+
 def receive_picture(settings, state, *, source, platform, capable, live, gone, own_displays, now):
     """Take newer positions, retaining omitted displays and correcting only this owner's geometry."""
     if not settings_sync.layout_arrived(state, settings.get("layout_set_at"), settings.get("layout_by", "")):
@@ -203,6 +269,10 @@ def receive_picture(settings, state, *, source, platform, capable, live, gone, o
             if "display_offsets" in tile:
                 tile["display_offsets"] = {key: offset for key, offset in tile["display_offsets"].items()
                                            if key in tile["displays"]}
+        from core.physical_displays import valid_picture
+        if ("display_picture" not in tile and isinstance(tile.get("displays"), dict)
+                and valid_picture(held.get("display_picture"), tile["displays"])):
+            tile["display_picture"] = copy.deepcopy(held["display_picture"])
     own = saved.get("machine_id")
     saved.update(layout=layout, layout_set_at=state["set_at"], layout_by=state["by"])
     corrected = ways.refresh_displays(saved, own_displays, now=now)
@@ -314,12 +384,162 @@ def put_back(settings, peer, *, platform, live=None, gone=None, now=None, capabl
     return _outcome(settings, saved, result, tell=_tells(settings, saved), send_picture=moved)
 
 
+def repair_overlap(settings, *, platform, live, gone, now, capable=()):
+    """Recompute the repair from the latest settings, then commit it as a map move."""
+    layout = {peer: tile for peer, tile in ways.derive_layout(settings, gap=0).items()
+              if peer not in _shelf(settings, gone)}
+    repair = ways.overlap_snap(layout, settings.get("machine_id"))
+    if repair is None:
+        return _outcome(settings)
+    moved, tile = repair
+    return drop(settings, {**layout, moved: tile}, moved, platform=platform, live=live,
+                gone=gone, now=now, capable=capable, snap_radius=0)
+
+
 def displays_changed(settings, *, platform, own_displays, now, capable=()):
     saved = _initial(settings, capable)
     changed = ways.refresh_displays(saved, own_displays, now=now)
+    if changed:
+        from core import screen_sizes
+
+        own = saved["machine_id"]
+        tile = saved["layout"][own]
+        for display, held in tile.get(screen_sizes.MAP_FRAMES, {}).items():
+            detected = screen_sizes.detected(tile, display)
+            if held["auto"] and detected is not None and detected != tuple(held["pixels"]):
+                outcome = set_screen_resolution(saved, own, display, None, platform=platform,
+                                                live=None, gone=None, now=now, capable=capable)
+                if outcome["accepted"]:
+                    saved = outcome["settings"]
     result = _compile(saved, platform, capable=capable, now=now)
     saved = result["settings"]
     return _outcome(settings, saved, result, tell=_tells(settings, saved), send_picture=changed)
+
+
+def _size_routes(settings):
+    # Crossing spans may scale with the picture. The screens, sides and enabled routes must stay.
+    return Counter(
+        (zone.get("peer"), zone.get("display"), zone.get("side"), zone.get("target_display"),
+         zone.get("target_side"), zone.get("kind"), tuple(zone.get("parts", ())),
+         zone.get("corner"), zone.get("wrap"), zone.get("drawn"))
+        for zone in settings.get("zones", ())
+    )
+
+
+def set_screen_landing(settings, display, mode, *, platform=None, now=None):
+    from core import screen_options
+
+    own = settings.get("machine_id")
+    screens = settings.get("layout", {}).get(own, {}).get("displays", {})
+    if display not in screens or mode not in dict(screen_options.LANDING_CHOICES):
+        return _outcome(settings, accepted=False)
+    saved = copy.deepcopy(settings)
+    choices = {key: value for key, value in screen_options.normalise_landing(
+        saved.get(screen_options.LANDING)).items() if key in screens}
+    if mode:
+        choices[display] = mode
+    else:
+        choices.pop(display, None)
+    saved[screen_options.LANDING] = choices
+    return _outcome(settings, saved)
+
+
+def set_crossing_resistance(settings, same=None, selected=(), distance=None, *, platform=None, now=None):
+    from core import crossing_resistance
+    saved = copy.deepcopy(settings)
+    stored = crossing_resistance.normalise(saved.get(crossing_resistance.KEY))
+    if type(same) is bool:
+        stored["same"] = same
+    if distance is not None:
+        if not crossing_resistance._valid_distance(distance) or stored["same"]:
+            return _outcome(settings, accepted=False)
+        valid = {key for key, _screen, _contact in crossing_resistance.seams(
+            ways.derive_layout(saved, gap=0), saved.get("machine_id"), _shelf(saved))}
+        selected = valid.intersection(selected)
+        if not selected or len(stored["distances"].keys() | selected) > crossing_resistance.LIMIT:
+            return _outcome(settings, accepted=False)
+        for key in selected:
+            stored["distances"][key] = distance
+    saved[crossing_resistance.KEY] = crossing_resistance.normalise(stored)
+    return _outcome(settings, saved)
+
+
+def set_screen_resolution(settings, machine, display, pixels, *, platform, live, gone, now, capable=()):
+    """Change a screen's resolution on the map without losing any of its existing contacts."""
+    from core import screen_sizes
+
+    saved = _initial(settings, capable, fill=False)
+    shelf = _shelf(saved, gone)
+    tile = saved["layout"].get(machine)
+    if tile is None or machine in shelf:
+        return _outcome(settings, accepted=False, reason="size_arrangement")
+    auto = pixels is None
+    frame = next((item for item in ways._display_frames(tile) if item["display"] == display), None)
+    if auto:
+        pixels = screen_sizes.detected(tile, display)
+    if frame is None or not screen_sizes.valid_pixels(pixels):
+        return _outcome(settings, accepted=False, reason="invalid_resolution")
+    others = [other for peer, item in saved["layout"].items() if peer not in shelf
+              for other in ways._display_frames(item) if peer != machine or other["display"] != display]
+
+    def contact(a, b):
+        found = ways._rect_contact(a, b, ways.DISPLAY_CONTACT_TOLERANCE)
+        return found[:2] if found and found[0] == "corner" else found[:1] if found else ()
+
+    linked = [contact(frame, other) for other in others]
+    anchored = {side for relation in linked for side in (
+        relation[1].split("_") if relation and relation[0] == "corner" else relation)}
+    own_tile = saved["layout"].get(saved.get("machine_id"), tile)
+    scale = screen_sizes.pixel_scale(own_tile, ways._display_frames(own_tile))
+    resized = screen_sizes.resized(tile, frame, display, pixels, anchored, auto=auto, desk_scale=scale)
+    if not ways._valid_tile_displays(resized):
+        return _outcome(settings, accepted=False, reason="invalid_resolution")
+    updated = next(item for item in ways._display_frames(resized) if item["display"] == display)
+    if any(relation != contact(updated, other) or screen_sizes.overlaps_increased(frame, updated, other)
+           for relation, other in zip(linked, others)):
+        return _outcome(settings, accepted=False, reason="size_arrangement")
+    if resized == tile:
+        return _outcome(settings)
+    baseline = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
+    saved["layout"][machine] = resized
+    _stamp(saved, now)
+    result = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
+    if (not baseline["accepted"] or not result["accepted"]
+            or profiles.advanced_edges_on(result["settings"]) != profiles.advanced_edges_on(settings)):
+        return _outcome(settings, accepted=False, reason="size_arrangement")
+
+    def routes(configuration):
+        return {(z.get("peer"), z.get("display"), z.get("target_display"), z.get("side"), z.get("kind"),
+                 z.get("corner"), tuple(z.get("parts", ()))) for z in configuration.get("zones", [])}
+
+    if routes(baseline["settings"]) != routes(result["settings"]):
+        return _outcome(settings, accepted=False, reason="size_arrangement")
+    return _outcome(settings, result["settings"], result, tell=_tells(settings, result["settings"]),
+                    send_picture=True)
+
+
+def match_real_sizes(settings, *, platform, live, gone, now, capable=()):
+    from core import physical_displays
+
+    saved = _initial(settings, capable, fill=False)
+    shelf = _shelf(saved, gone)
+    active = {key: tile for key, tile in saved["layout"].items() if key not in shelf}
+    sized, unknown = physical_displays.match_real_sizes(active, saved["machine_id"])
+    if not ways.preserves_screen_placement(active, sized):
+        return _outcome(settings, accepted=False, reason="size_overlap")
+    layout = {**saved["layout"], **sized}
+    if layout == saved["layout"]:
+        return _outcome(settings, reason="unknown_sizes" if unknown else "")
+    baseline = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
+    saved["layout"] = layout
+    _stamp(saved, now)
+    result = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
+    if (not result["accepted"] or not baseline["accepted"]
+            or _size_routes(result["settings"]) != _size_routes(baseline["settings"])
+            or profiles.advanced_edges_on(result["settings"]) != profiles.advanced_edges_on(settings)):
+        return _outcome(settings, accepted=False, reason="size_arrangement")
+    return _outcome(settings, result["settings"], result, tell=_tells(settings, result["settings"]),
+                    send_picture=True, reason="unknown_sizes" if unknown else "")
 
 
 def paired(settings, *, platform, own_displays, now, capable=()):
@@ -351,13 +571,26 @@ def _platform(settings, supplied=None):
     return platform if platform in ("mac", "pc", "windows", "linux") else "windows"
 
 
+def _stamp_follow(before, outcome, now=None):
+    from core import crossing_follow
+
+    saved = outcome["settings"]
+    if outcome.get("accepted", True) and crossing_follow.snapshot(before) != crossing_follow.snapshot(saved):
+        saved["design_set_at"] = settings_sync.next_stamp(
+            max(before.get("design_set_at", 0), saved.get("design_set_at", 0)), time.time() if now is None else now)
+        saved["design_by"] = saved.get("machine_id", "")
+        outcome["changed"] = True
+        outcome["send_design"] = True
+    return outcome
+
+
 def _profile_event(function):
     """Reconcile profile-aware events at their shared boundary, including no-op events."""
     @functools.wraps(function)
     def wrapped(settings, *args, **kwargs):
         if (not isinstance(settings, dict) or "crossing_own" not in settings
                 or settings.get("_crossing_profiles_upgrade_pending") is True):
-            return function(settings, *args, **kwargs)
+            return _stamp_follow(settings, function(settings, *args, **kwargs), kwargs.get("now"))
         supplied_platform = kwargs.get("platform")
         if supplied_platform is None and function.__name__ == "migrate" and args:
             supplied_platform = args[0]
@@ -390,7 +623,8 @@ def _profile_event(function):
         saved, after_paths = out["settings"], []
         # Forwarded duplicates and stale-register replies leave the prepared settings
         # untouched. Projecting them again multiplies the work of every mesh relay.
-        if saved != prepared and not profiles.reconciled(saved, platform=platform, app=app):
+        if saved != prepared and (saved.get("zones") != prepared.get("zones")
+                                  or not profiles.reconciled(saved, platform=platform, app=app)):
             saved, after_paths = profiles.reconcile(saved, platform=platform,
                                                      capable=capable, live=live,
                                                      gone=gone, now=now, app=app)
@@ -406,13 +640,19 @@ def _profile_event(function):
             out["forward"] = {}
             out["answer"] = {}
             return out
+        selected = profiles.active_id(saved) != profiles.active_id(prepared)
+        if selected or profiles._preference_profiles(saved) != profiles._preference_profiles(prepared):
+            profiles.refresh_preferences(saved, previous=prepared)
+        if selected and function is _switch_profile:
+            out["send_design"] = profile_preferences.stamp_switch(prepared, saved, platform=platform, now=now)
         paths = [*before_paths, *out.get("send_desk", []), *after_paths]
         out["settings"] = saved
         out["changed"] = saved != original
+        out["send_preferences"] = selected
         out["send_desk"] = list(dict.fromkeys(paths))
         if out["changed"]:
             out["tell"] = list(dict.fromkeys([*out.get("tell", []), *_tells(original, saved)]))
-        return out
+        return _stamp_follow(original, out, now)
     return wrapped
 
 
@@ -456,8 +696,15 @@ def set_same_ways(settings, enabled, *, platform=None, now=None, capable=(), liv
 
 def set_own_ways(settings, use_own, *, platform=None, now=None, capable=(), live=None, gone=None):
     saved = copy.deepcopy(settings)
-    _own(saved)["use_own"] = bool(use_own)
-    return _outcome(settings, saved)
+    own = _own(saved)
+    own["use_own"] = False
+    if not use_own or not profiles.same_ways_on(saved):
+        return _outcome(settings, saved)
+    machine = saved.get("machine_id", "")
+    profile_id = _active(saved)
+    path = profiles.put_row(saved, profile_id, machine, own.get("row", {}), now,
+                            why="replaced_by", by=machine)
+    return _outcome(settings, saved, send_desk=[path])
 
 
 def share_mine(settings, *, platform=None, now=None):
@@ -465,7 +712,9 @@ def share_mine(settings, *, platform=None, now=None):
         return _outcome(settings, accepted=False, reason="sync_off")
     saved = copy.deepcopy(settings)
     pid, own = _active(saved), saved.get("machine_id", "")
-    path = profiles.put_row(saved, pid, own, _own(saved).get("row", {}), now,
+    legacy = _own(saved)
+    legacy["use_own"] = False
+    path = profiles.put_row(saved, pid, own, legacy.get("row", {}), now,
                             why="replaced_by", by=own)
     return _outcome(settings, saved, send_desk=[path])
 
@@ -475,7 +724,7 @@ def _edit_choice_row(row, peer, *, edge=None, thirds=None, edges=None, corners=N
                      platform="mac"):
     row = profiles.canonical_row(row)
     ways_row = row.setdefault(peer, {"ways": ways._read_intent({"peers": []}, peer),
-                                    "notch_return": False})
+                                    "notch_return": True})
     intent = ways_row["ways"]
     for key, value in (("edge", edge), ("corner", corner), ("notch", notch)):
         if value is not None and (key != "notch" or platform == "mac"):
@@ -562,6 +811,12 @@ def new_profile(settings, name, *, platform=None, now=None):
                       "value": profiles.canonical_row(register.get("value", {}))}
             for machine, register in source.get("rows", {}).items()}
     source_home = source.get("home", {})
+    source_mode = source.get("mode") or {}
+    mode = profiles.register(source_mode.get("value", profiles.crossing_mode(saved, pid)), now, own,
+                             held=source_mode, floor=int(desk.get("on", {}).get("set_at", 0)) + 1)
+    source_zones = profiles.profile_zone_document(source)
+    zones = profiles.register(source_zones, now, own,
+                              held=source.get("zones"), floor=int(desk.get("on", {}).get("set_at", 0)) + 1)
     source_shake = source_home.get("shake", {})
     shake = profiles.register(source_shake.get("value", True), now, own, held=source_shake,
                               floor=int(desk.get("on", {}).get("set_at", 0)) + 1)
@@ -570,11 +825,24 @@ def new_profile(settings, name, *, platform=None, now=None):
                                     held=source_sensitivity,
                                     floor=int(desk.get("on", {}).get("set_at", 0)) + 1)
     profile = {"name": profiles.register(trimmed, now, own), "removed": None,
+               "mode": mode, "zones": zones,
                "home": {"shake": shake, "sensitivity": sensitivity}, "rows": rows}
+    profile["zone_registers"], profile["notch_registers"] = {}, {}
+    zone_paths = profiles.put_zone_document(profile, new_id, source_zones, now, own,
+                                             int(desk.get("on", {}).get("set_at", 0)) + 1)
+    profiles.sync_legacy_zone_snapshot(profile)
+    # A new profile starts from the current layout, its padlocks included.
+    lock_paths = []
+    for computer, displays in sorted(source.get("lock_registers", {}).items()):
+        for display, held in sorted(displays.items()) if isinstance(displays, dict) else ():
+            if isinstance(held, dict) and type(held.get("value")) is bool:
+                lock_paths += profiles.put_screen_lock(profile, new_id, computer, display, held["value"],
+                                                       now, own, int(desk.get("on", {}).get("set_at", 0)) + 1)
     profiles_map[new_id] = profile
     if _desk_size(saved) > profiles.MAX_DESK_BYTES:
         return _outcome(settings, accepted=False, reason="desk_full")
-    paths = [("name", new_id), ("home", new_id, "shake"),
+    paths = [("name", new_id), ("mode", new_id), ("zones", new_id), *zone_paths, *lock_paths,
+             ("home", new_id, "shake"),
              ("home", new_id, "sensitivity"),
              *(('row', new_id, machine) for machine in rows)]
     return _outcome(settings, saved, send_desk=paths)
@@ -608,6 +876,33 @@ def remove_profile(settings, profile_id, *, platform=None, now=None):
     return _outcome(settings, saved, send_desk=[("removed", profile_id)])
 
 
+@_profile_event
+def remove_unpaired_peers(settings, machine, peers, *, platform=None, now=None):
+    """Remove unresolved peers from one machine's active profile row, preserving its earlier row."""
+    peer_ids = list(dict.fromkeys(peers)) if isinstance(peers, (list, tuple)) else []
+    if (protocol.read_id(machine) is None or not peer_ids
+            or any(protocol.read_id(peer) is None for peer in peer_ids)):
+        return _outcome(settings, accepted=False, reason="invalid_peer")
+    saved = copy.deepcopy(settings)
+    own, profile_id = saved.get("machine_id", ""), _active(saved)
+    status = _desk(saved).get("status", {}).get(machine, {})
+    value = status.get("value", {}) if isinstance(status, dict) else {}
+    profile = _desk(saved).get("profiles", {}).get(profile_id)
+    row_register = profile.get("rows", {}).get(machine) if isinstance(profile, dict) else None
+    if (not isinstance(row_register, dict) or not isinstance(value, dict)
+            or value.get("in_force") != "desk" or value.get("profile") != profile_id
+            or value.get("row") != [row_register.get("set_at"), row_register.get("by")]
+            or not set(peer_ids).issubset(profiles.waiting_for_active_row(saved, machine))):
+        return _outcome(settings, accepted=False, reason="profile_row_missing")
+    row = profiles.canonical_row(row_register.get("value", {}))
+    if any(peer not in row for peer in peer_ids):
+        return _outcome(settings, accepted=False, reason="peer_not_waiting")
+    for peer in peer_ids:
+        row.pop(peer)
+    path = profiles.put_row(saved, profile_id, machine, row, now, why="removed", by=own)
+    return _outcome(settings, saved, send_desk=[path])
+
+
 def switch_profile(settings, profile_id, *, platform=None, capable=(), live=None, gone=None, now=None):
     saved = copy.deepcopy(settings)
     desk = _desk(saved)
@@ -626,7 +921,7 @@ def switch_profile(settings, profile_id, *, platform=None, capable=(), live=None
     for peer, tile_value in saved.get("layout", {}).items():
         if not isinstance(tile_value, dict):
             continue
-        tile = {key: copy.deepcopy(tile_value[key]) for key in ("x", "y", "w", "h", "display_offsets")
+        tile = {key: copy.deepcopy(tile_value[key]) for key in ("x", "y", "w", "h", "display_offsets", "display_picture", "display_map_frames")
                 if key in tile_value}
         displays = tile_value.get("displays")
         if isinstance(displays, dict):
@@ -636,6 +931,7 @@ def switch_profile(settings, profile_id, *, platform=None, capable=(), live=None
                 tile.pop("display_offsets", None)
         else:
             tile.pop("display_offsets", None)
+            tile.pop("display_picture", None)
         old_tiles[peer] = tile
     old["picture"] = {"set_at": max(clock, int(old_picture.get("set_at", 0)) + 1),
                        "by": own, "tiles": old_tiles}
@@ -651,6 +947,13 @@ def switch_profile(settings, profile_id, *, platform=None, capable=(), live=None
         held = saved.get("layout", {}).get(peer, {})
         if isinstance(held, dict) and isinstance(held.get("displays"), dict):
             tile["displays"] = copy.deepcopy(held["displays"])
+            from core.physical_displays import valid_picture
+            if "display_picture" in tile and not valid_picture(tile["display_picture"], held["displays"]):
+                tile.pop("display_picture", None)
+            from core import screen_sizes
+            if screen_sizes.MAP_FRAMES in tile and not screen_sizes.valid_frames(
+                    tile[screen_sizes.MAP_FRAMES], tile["displays"]):
+                tile.pop(screen_sizes.MAP_FRAMES)
             offsets = tile.get("display_offsets")
             if isinstance(offsets, dict):
                 tile["display_offsets"] = {key: value for key, value in offsets.items()
@@ -659,6 +962,7 @@ def switch_profile(settings, profile_id, *, platform=None, capable=(), live=None
                     tile.pop("display_offsets", None)
         else:
             tile.pop("display_offsets", None)
+            tile.pop("display_picture", None)
         layout[peer] = tile
     layout = ways.retain_held_peer_tiles(saved, layout, saved.get("layout", {}), layout)
     saved["layout"] = layout
@@ -695,6 +999,21 @@ def set_shake(settings, enabled, *, platform=None, now=None):
     return _outcome(settings, saved, send_desk=paths)
 
 
+def set_crossing_mode(settings, mode, *, platform=None, now=None):
+    if mode not in ("edges", "shortcut"):
+        return _outcome(settings, accepted=False, reason="invalid_mode")
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk["profiles"][pid]
+    held = profile.get("mode")
+    profile["mode"] = profiles.register(mode, now, saved.get("machine_id", ""),
+                                        held=held,
+                                        floor=int(desk.get("on", {}).get("set_at", 0)) + 1)
+    paths = [("mode", pid)]
+    return _outcome(saved, saved, send_desk=paths)
+
+
 def set_shake_sensitivity(settings, sensitivity, *, platform=None, now=None):
     if type(sensitivity) is not int or not 50 <= sensitivity <= 200:
         return _outcome(settings, accepted=False, reason="invalid_sensitivity")
@@ -714,17 +1033,300 @@ def set_shake_sensitivity(settings, sensitivity, *, platform=None, now=None):
     return _outcome(settings, saved, send_desk=paths)
 
 
+def set_zone_document(settings, document, *, now=None):
+    if not desk_zones.validate(document):
+        return _outcome(settings, accepted=False, reason="invalid_zones")
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    paths = profiles.put_zone_document(profile, pid, document, now, saved.get("machine_id", ""), floor)
+    profiles.sync_legacy_zone_snapshot(profile)
+    paths.append(("zones", pid))
+    return _outcome(settings, saved, send_desk=paths)
+
+
+def set_screen_lock(settings, computer, display, locked, *, platform=None, now=None):
+    """Lock or unlock one Map screen in the active profile; a locked screen takes no zone edits and
+    does not move in Arrange."""
+    if (not isinstance(computer, str) or not 1 <= len(computer) <= 128 or not computer.isascii()
+            or display is not None and (not isinstance(display, str) or len(display) > 128
+                                        or not display.isascii()) or type(locked) is not bool):
+        return _outcome(settings, accepted=False, reason="invalid_screen")
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    held = profile.get("lock_registers", {}).get(computer, {}).get(display or "")
+    if not isinstance(held, dict) and profiles.screen_locked(saved, computer, display) is locked:
+        # Writing what the legacy whole-map flag already says would only stamp a no-op.
+        return _outcome(settings, saved)
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    paths = profiles.put_screen_lock(profile, pid, computer, display, locked, now,
+                                     saved.get("machine_id", ""), floor)
+    return _outcome(settings, saved, send_desk=paths)
+
+
+def _restore_paused_zones(document, backed_up):
+    current = desk_zones.normalise(document)
+    existing_by_id = {zone["id"]: zone for zone in current["zones"]}
+    changed = False
+    for zone in backed_up:
+        if not desk_zones.valid_zone(zone):
+            continue
+        if existing_by_id.get(zone["id"]) == zone:
+            continue
+        if zone["id"] in existing_by_id:
+            current = {"version": desk_zones.VERSION,
+                       "zones": [row for row in current["zones"] if row["id"] != zone["id"]],
+                       "notches": current["notches"]}
+        if zone.get("shape") == "corner":
+            current = desk_zones.paint_corner(current, zone["computer"], zone["display"],
+                                              zone["corner"], zone["job"], zone_id=zone["id"])
+        else:
+            current = desk_zones.paint(current, zone["computer"], zone["display"],
+                                       zone["path"], zone["job"], zone_id=zone["id"])
+        existing_by_id = {row["id"]: row for row in current["zones"]}
+        changed = True
+    return current, changed
+
+
+def set_advanced_edges(settings, enabled, *, platform=None, capable=(), live=None, gone=None, now=None):
+    """Switch this computer between Easy mode (False) and Advanced edges (True) without deleting custom zones."""
+    if type(enabled) is not bool:
+        return _outcome(settings, accepted=False, reason="invalid_mode")
+    saved = copy.deepcopy(settings)
+    desk, own = _desk(saved), _own(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    machine = saved.get("machine_id", "")
+    own["advanced_edges"] = enabled
+    own["advanced_upgrade_notice_dismissed"] = True
+    paths = []
+    if not enabled:
+        doc = profiles.profile_zone_document(profile)
+        shared = profiles.same_ways_on(saved)
+        local_custom = []
+        for zone in desk_zones.custom_zones(doc, computer=machine):
+            author = profiles._zone_author(profile, zone["id"])
+            if shared and author and author != machine:
+                continue
+            local_custom.append(zone)
+        existing_backup = list((own.get("paused_zones") or {}).get(pid, []))
+        merged = {zone["id"]: zone for zone in existing_backup if desk_zones.valid_zone(zone)}
+        for zone in local_custom:
+            merged.setdefault(zone["id"], copy.deepcopy(zone))
+        if merged:
+            own.setdefault("paused_zones", {})[pid] = list(merged.values())
+            own["custom_zones_paused"] = True
+        else:
+            own["custom_zones_paused"] = False
+    else:
+        own["custom_zones_paused"] = False
+        paused_map = own.get("paused_zones")
+        backed_up = paused_map.pop(pid, []) if isinstance(paused_map, dict) else []
+        if isinstance(paused_map, dict) and not paused_map:
+            own.pop("paused_zones", None)
+        if backed_up:
+            doc = profiles.profile_zone_document(profile)
+            restored, doc_changed = _restore_paused_zones(doc, backed_up)
+            if doc_changed:
+                floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+                paths = profiles.put_zone_document(profile, pid, restored, now, machine, floor)
+                profiles.sync_legacy_zone_snapshot(profile)
+                paths.append(("zones", pid))
+    return _outcome(settings, saved, send_desk=paths)
+
+
+def dismiss_advanced_upgrade_notice(settings, *, platform=None, now=None):
+    """Dismiss the one-time notice shown to upgrading users who opened in Advanced edges."""
+    saved = copy.deepcopy(settings)
+    _own(saved)["advanced_upgrade_notice_dismissed"] = True
+    return _outcome(settings, saved)
+
+
+def reset_custom_zones(settings, *, platform=None, capable=(), live=None, gone=None, now=None):
+    """Permanently delete this computer's custom painted zones in the active profile."""
+    saved = copy.deepcopy(settings)
+    desk, own = _desk(saved), _own(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    machine = saved.get("machine_id", "")
+    doc = profiles.profile_zone_document(profile)
+    paused_ids = profiles._paused_zone_ids(saved, profile, machine)
+    cleaned = desk_zones.without_custom_zones(doc, computer=machine)
+    cleaned = desk_zones.without_custom_zones(cleaned, computer=machine, zone_ids=paused_ids)
+    paths = []
+    if cleaned != doc:
+        floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+        paths = profiles.put_zone_document(profile, pid, cleaned, now, machine, floor)
+        profiles.sync_legacy_zone_snapshot(profile)
+        paths.append(("zones", pid))
+    paused_map = own.get("paused_zones")
+    if isinstance(paused_map, dict):
+        paused_map.pop(pid, None)
+        if not paused_map:
+            own.pop("paused_zones", None)
+    own["custom_zones_paused"] = False
+    return _outcome(settings, saved, send_desk=paths)
+
+
+def _own_known_displays(settings):
+    machine = settings.get("machine_id", "")
+    layout = settings.get("layout") if isinstance(settings.get("layout"), dict) else {}
+    tile = layout.get(machine) if isinstance(layout.get(machine), dict) else {}
+    displays = tile.get("displays") if isinstance(tile.get("displays"), dict) else {}
+    return tuple(str(key) for key in displays)
+
+
+def _backup_paused_before_easy_edit(saved, profile, pid, machine):
+    own = _own(saved)
+    if own.get("custom_zones_paused") is not True:
+        return
+    doc = profiles.profile_zone_document(profile)
+    shared = profiles.same_ways_on(saved)
+    existing = list((own.get("paused_zones") or {}).get(pid, []))
+    merged = {zone["id"]: zone for zone in existing if desk_zones.valid_zone(zone)}
+    for zone in desk_zones.custom_zones(doc, computer=machine):
+        author = profiles._zone_author(profile, zone["id"])
+        if shared and author and author != machine:
+            continue
+        merged.setdefault(zone["id"], copy.deepcopy(zone))
+    if merged:
+        own.setdefault("paused_zones", {})[pid] = list(merged.values())
+
+
+def easy_set_edge(settings, display, side, part, job=None, *, clear=False, touching_peer=None,
+                  notch_span=None, display_width_px=None, platform=None, capable=(),
+                  live=None, gone=None, now=None):
+    """Apply or clear a whole-edge or third override from the Easy mode popover."""
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    machine = saved.get("machine_id", "")
+    _backup_paused_before_easy_edit(saved, profile, pid, machine)
+    doc = profiles.profile_zone_document(profile)
+    try:
+        updated = desk_zones.easy_set_edge(
+            doc, machine, display, side, part, job, clear=clear,
+            notch_span=notch_span, display_width_px=display_width_px,
+            displays=_own_known_displays(saved),
+            paused_zone_ids=set(profiles._paused_zone_ids(saved, profile, machine)))
+    except ValueError:
+        return _outcome(settings, accepted=False, reason="invalid_zones")
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    paths = []
+    if updated != doc:
+        paths.extend(profiles.put_zone_document(profile, pid, updated, now, machine, floor))
+        profiles.sync_legacy_zone_snapshot(profile)
+        paths.append(("zones", pid))
+    if clear and isinstance(touching_peer, str) and touching_peer:
+        entry = ways._entry(saved, touching_peer)
+        if entry is not None:
+            intent = ways._read_intent(saved, touching_peer)
+            thirds = list(intent["thirds"])
+            parts_to_enable = list(ways.PARTS) if part == "whole" else [part]
+            changed_ways = False
+            if not intent["edge"]:
+                intent["edge"] = True
+                changed_ways = True
+            for p in parts_to_enable:
+                if p not in thirds:
+                    thirds.append(p)
+                    changed_ways = True
+            if changed_ways:
+                intent["thirds"] = [p for p in ways.PARTS if p in thirds]
+                entry["ways"] = intent
+    return _outcome(settings, saved, send_desk=paths)
+
+
+def easy_set_corner(settings, display, corner, job=None, *, clear=False, platform=None,
+                    capable=(), live=None, gone=None, now=None):
+    """Apply or clear a corner override from the Easy mode popover."""
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    machine = saved.get("machine_id", "")
+    _backup_paused_before_easy_edit(saved, profile, pid, machine)
+    doc = profiles.profile_zone_document(profile)
+    try:
+        updated = desk_zones.easy_set_corner(
+            doc, machine, display, corner, job, clear=clear,
+            displays=_own_known_displays(saved),
+            paused_zone_ids=set(profiles._paused_zone_ids(saved, profile, machine)))
+    except ValueError:
+        return _outcome(settings, accepted=False, reason="invalid_zones")
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    paths = []
+    if updated != doc:
+        paths.extend(profiles.put_zone_document(profile, pid, updated, now, machine, floor))
+        profiles.sync_legacy_zone_snapshot(profile)
+        paths.append(("zones", pid))
+    return _outcome(settings, saved, send_desk=paths)
+
+
+def easy_set_notch(settings, display, job=None, *, clear=False, platform=None,
+                   capable=(), live=None, gone=None, now=None):
+    """Apply or clear a display notch override from the Easy mode popover."""
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    machine = saved.get("machine_id", "")
+    doc = profiles.profile_zone_document(profile)
+    try:
+        updated = desk_zones.easy_set_notch(doc, machine, display, job, clear=clear)
+    except ValueError:
+        return _outcome(settings, accepted=False, reason="invalid_zones")
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    paths = []
+    if updated != doc:
+        paths.extend(profiles.put_zone_document(profile, pid, updated, now, machine, floor))
+        profiles.sync_legacy_zone_snapshot(profile)
+        paths.append(("zones", pid))
+    return _outcome(settings, saved, send_desk=paths)
+
+
 def restore_saved(settings, saved_id, *, platform=None, capable=(), live=None, gone=None, now=None):
     saved = copy.deepcopy(settings)
     archive = _own(saved).get("saved", [])
     item = next((entry for entry in archive if entry.get("id") == saved_id), None)
     if item is None or not isinstance(item.get("row"), dict):
         return _outcome(settings, accepted=False, reason="saved_missing")
+    own = _own(saved)
+    restored = profiles.canonical_row(item["row"])
+    if profiles.same_ways_on(saved):
+        profile_id = _active(saved)
+        machine = saved.get("machine_id", "")
+        path = profiles.put_row(saved, profile_id, machine, restored, now,
+                                why="restored", by=machine)
+        own["use_own"] = False
+        own.setdefault("editing", {}).pop(profile_id, None)
+        result = _compile(saved, _platform(saved, platform), capable=capable,
+                          live=live, gone=gone, now=now)
+        return _outcome(settings, result["settings"], result, send_desk=[path])
     profiles.archive(saved, profiles.in_force(saved)[0], "restored", now)
-    profiles.archive(saved, _own(saved).get("row", {}), "restored", now)
-    _own(saved)["row"] = profiles.canonical_row(item["row"])
-    _own(saved)["use_own"] = True
-    _own(saved).setdefault("editing", {}).pop("own", None)
+    profiles.archive(saved, own.get("row", {}), "restored", now)
+    own["row"] = restored
+    own["use_own"] = False
+    own.setdefault("editing", {}).pop("own", None)
     result = _compile(saved, _platform(saved, platform), capable=capable,
                       live=live, gone=gone, now=now)
     return _outcome(settings, result["settings"], result)
@@ -756,8 +1358,13 @@ def desk_arrived(settings, state, *, source, platform=None, capable=(), linked=T
                     forward=forward, answer=answer, reason=reason, owned=True)
 
 
-for _event in (drop, edit_ways, receive_picture, receive_arrangement, link_up, leave_out,
+_switch_profile = switch_profile
+
+for _event in (drop, match_real_sizes, edit_ways, draw, receive_picture, receive_arrangement, link_up, leave_out,
                put_back, displays_changed, paired, migrate, set_same_ways, set_own_ways,
                share_mine, edit_other, new_profile, rename_profile, remove_profile,
-               switch_profile, set_shake, set_shake_sensitivity, restore_saved, delete_saved, desk_arrived):
+               switch_profile, set_shake, set_crossing_mode, set_zone_document, set_screen_lock,
+               set_shake_sensitivity, set_advanced_edges, dismiss_advanced_upgrade_notice,
+               reset_custom_zones, easy_set_edge, easy_set_corner, easy_set_notch,
+               restore_saved, delete_saved, desk_arrived):
     globals()[_event.__name__] = _profile_event(_event)

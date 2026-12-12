@@ -11,3 +11,11 @@ def display_numbers(tile):
         return {"0": 1}
     return {frame["display"]: index + 1
             for index, frame in enumerate(ways._display_frames(tile))}
+
+
+def badge_numbers(tile, *, identifying=False):
+    """Map badge numbers: hidden on 1-screen computers unless Identify screens is active."""
+    numbers = display_numbers(tile)
+    if not identifying and len(numbers) <= 1:
+        return {}
+    return numbers

@@ -1,9 +1,13 @@
 """The secure worker's OS boundary, without injecting into a live desktop."""
 
 import ctypes
+from ctypes import wintypes
+import importlib
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from core.return_edge import Rect
 
 if sys.platform == "win32":
     import secure_desktop_win as secure
@@ -18,7 +22,7 @@ class DesktopGateTests(unittest.TestCase):
 
     def test_service_state_is_asked_once_per_two_seconds(self):
         """Three Service Control Manager calls per check, twice per input event, was 140 us of a
-        receiver's 150 us per event on the rig; the desktop name is still read every time."""
+        receiver's 150 us per event on the PC; the desktop name is still read every time."""
         clock = [100.0]
         with patch.object(secure, "service_running", return_value=True) as service, patch.object(
             secure, "input_desktop_name", side_effect=["Default", "Winlogon", "Default", "Default"]
@@ -125,6 +129,119 @@ class DesktopGateTests(unittest.TestCase):
         self.assertIsInstance(secure.current_session(), int)
         self.assertIsInstance(secure.active_console_session(), int)
         self.assertIn(secure.input_desktop_name(), (None, "Default", "Winlogon", "Disconnect"))
+
+    def test_winlogon_geometry_refuses_outside_bound_winlogon_desktop(self):
+        with patch.object(secure, "bind_secure_desktop", return_value=False):
+            for call in (secure.monitors, secure.display_map, secure.cursor_position,
+                         lambda: secure.set_cursor_position(0, 0)):
+                with self.subTest(call=call), self.assertRaises(PermissionError):
+                    call()
+
+
+class WinlogonDesktopAdapterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform == "win32":
+            cls.secure = secure
+        else:
+            with patch.object(ctypes, "WinDLL", side_effect=lambda *args, **kwargs: Mock(), create=True):
+                cls.secure = importlib.import_module("secure_desktop_win")
+
+    def setUp(self):
+        self.u32 = Mock()
+        self.k32 = Mock()
+        self.k32.GetCurrentThreadId.return_value = 42
+        self.enterContext(patch.object(self.secure, "u32", self.u32))
+        self.enterContext(patch.object(self.secure, "k32", self.k32))
+        self.enterContext(patch.object(self.secure, "MONITORENUMPROC", side_effect=lambda cb: cb))
+        self.enterContext(patch.object(ctypes, "get_last_error", return_value=5, create=True))
+        self.enterContext(patch.object(ctypes, "WinError", side_effect=lambda code: OSError(code, "win32"), create=True))
+
+    def test_bind_secure_desktop_switches_thread_to_winlogon_when_available(self):
+        self.u32.GetThreadDesktop.return_value = 100
+        with patch.object(self.secure, "secure_desktop_available", return_value=True), \
+                patch.object(self.secure, "desktop_name", return_value="Winlogon"):
+            self.assertTrue(self.secure.bind_secure_desktop())
+        self.u32.OpenDesktopW.assert_not_called()
+        self.u32.SetThreadDesktop.assert_not_called()
+
+        self.u32.OpenDesktopW.return_value = 200
+        self.u32.SetThreadDesktop.return_value = 1
+        with patch.object(self.secure, "secure_desktop_available", return_value=True), \
+                patch.object(self.secure, "desktop_name", side_effect=["Default", "Winlogon"]):
+            self.assertTrue(self.secure.bind_secure_desktop())
+        self.u32.OpenDesktopW.assert_called_once_with("Winlogon", 0, False, self.secure._DESKTOP_BIND_ACCESS)
+        self.u32.SetThreadDesktop.assert_called_once_with(200)
+        self.u32.CloseDesktop.assert_called_once_with(200)
+
+        self.u32.reset_mock()
+        self.u32.OpenDesktopW.return_value = 201
+        self.u32.SetThreadDesktop.return_value = 0
+        with patch.object(self.secure, "secure_desktop_available", return_value=True), \
+                patch.object(self.secure, "desktop_name", return_value="Default"):
+            self.assertFalse(self.secure.bind_secure_desktop())
+        self.u32.CloseDesktop.assert_called_once_with(201)
+
+        self.u32.reset_mock()
+        with patch.object(self.secure, "secure_desktop_available", return_value=False):
+            self.assertFalse(self.secure.bind_secure_desktop())
+        self.u32.OpenDesktopW.assert_not_called()
+        self.u32.SetThreadDesktop.assert_not_called()
+
+    def test_monitors_and_display_map_enumerate_winlogon_rects_with_negative_origins(self):
+        rectangles = [wintypes.RECT(-1920, 100, 0, 1180), wintypes.RECT(0, 0, 1920, 1080)]
+
+        def enumerate_monitors(_dc, _clip, callback, _lparam):
+            for index, rect in enumerate(rectangles):
+                callback(index + 1, None, ctypes.pointer(rect), 0)
+            return 1
+
+        self.u32.EnumDisplayMonitors.side_effect = enumerate_monitors
+        with patch.object(self.secure, "bind_secure_desktop", return_value=True):
+            self.assertEqual(self.secure.monitors(), [
+                Rect(-1920, 100, 1920, 1080),
+                Rect(0, 0, 1920, 1080),
+            ])
+            self.assertEqual(self.secure.display_map(), {
+                "0": Rect(-1920, 100, 1920, 1080),
+                "1": Rect(0, 0, 1920, 1080),
+            })
+        self.u32.EnumDisplayMonitors.side_effect = None
+        self.u32.EnumDisplayMonitors.return_value = 0
+        with patch.object(self.secure, "bind_secure_desktop", return_value=True), self.assertRaises(OSError):
+            self.secure.monitors()
+
+    def test_cursor_position_and_set_cursor_position_on_winlogon(self):
+        def read_pos(out_point):
+            out_point._obj.x = -12
+            out_point._obj.y = 540
+            return 1
+
+        self.u32.GetCursorPos.side_effect = read_pos
+        self.u32.SetCursorPos.return_value = 1
+        with patch.object(self.secure, "bind_secure_desktop", return_value=True):
+            self.assertEqual(self.secure.cursor_position(), (-12, 540))
+            self.secure.set_cursor_position(0, 540)
+        self.u32.SetCursorPos.assert_called_once_with(0, 540)
+
+        self.u32.GetCursorPos.side_effect = None
+        self.u32.GetCursorPos.return_value = 0
+        self.u32.SetCursorPos.return_value = 0
+        with patch.object(self.secure, "bind_secure_desktop", return_value=True):
+            with self.assertRaises(OSError):
+                self.secure.cursor_position()
+            with self.assertRaises(OSError):
+                self.secure.set_cursor_position(0, 540)
+
+    def test_geometry_calls_refuse_when_secure_desktop_is_unavailable(self):
+        with patch.object(self.secure, "bind_secure_desktop", return_value=False):
+            for call in (self.secure.monitors, self.secure.display_map, self.secure.cursor_position,
+                         lambda: self.secure.set_cursor_position(10, 20)):
+                with self.subTest(call=call), self.assertRaises(PermissionError):
+                    call()
+        self.u32.EnumDisplayMonitors.assert_not_called()
+        self.u32.GetCursorPos.assert_not_called()
+        self.u32.SetCursorPos.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """The Crossing map's thirds breaks, shortcut-cycle badge, status dot, fit and seam on a standalone Qt
-canvas with synthetic tiles (rc14: ticks hung inside the lower tile, the badge sat on the status dot)."""
+canvas with synthetic tiles. Ticks must clear the lower tile and the badge must clear the status dot."""
 
 import os
 import sys
@@ -185,16 +185,18 @@ class MapTicks(unittest.TestCase):
                      "small": lambda: self.assertTrue(44 <= rect.height() < 56),
                      "tiny": lambda: self.assertLess(rect.height(), 44)}[band]()
                     title = canvas._title_rect(key, rect)
+                    # The name keeps a 12px inset (6px on a tile under 76px wide), as on the Mac map.
+                    pad = 12 if rect.width() >= 76 else 6
                     if key == OWN:
                         self.assertFalse(canvas._shows_cycle(key))
-                        self.assertAlmostEqual(title.left(), rect.left() + 8)
+                        self.assertAlmostEqual(title.left(), rect.left() + pad)
                         continue
                     box = canvas._cycle_box(rect)
                     self.assertEqual((box.width(), box.height()), (16, 16))
                     self.assertAlmostEqual(box.left(), rect.right() - (36 if rect.height() < 56 else 24))
                     self.assertFalse(box.intersects(title))
                     if band == "small":
-                        self.assertGreaterEqual(title.width(), rect.width() - 16 - 1e-9)
+                        self.assertGreaterEqual(title.width(), rect.width() - 2 * pad - 1e-9)
                         self.assertAlmostEqual(title.top(), rect.top() + 4)
                         self.assertAlmostEqual(box.top(), rect.bottom() - 20)
                     else:
@@ -208,7 +210,7 @@ class MapTicks(unittest.TestCase):
         short, long = canvas._title_rect(FEDORA, fedora), canvas._title_rect(LAPTOP, laptop)
         self.assertAlmostEqual(short.left(), fedora.left() + 30)
         self.assertAlmostEqual(short.left() - fedora.left(), fedora.right() - short.right())
-        self.assertAlmostEqual(long.left(), laptop.left() + 8)
+        self.assertAlmostEqual(long.left(), laptop.left() + 12)
         self.assertAlmostEqual(long.right(), canvas._cycle_box(laptop).left() - 6)
 
     def test_cycle_hit_follows_the_badge_under_the_name(self):

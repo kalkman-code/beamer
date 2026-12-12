@@ -223,7 +223,7 @@ class LegibleColourTests(unittest.TestCase):
         return colorsys.rgb_to_hls(r, g, b)[1]
 
     def test_dark_colours_are_lifted_on_dark_and_keep_their_hue(self):
-        ink = effects.pack("indigo_ink")[1]
+        ink = ["#172033", "#334055", "#a8bdd0"]
         lifted = effects.legible(ink, True, effects.effect("flint"))
         self.assertTrue(all(self.lightness(c) >= effects.DARK_FLOOR - 0.01 for c in lifted))
         before = colorsys.rgb_to_hls(*effects.parse_colour(ink[0])[:3])[0]
@@ -233,8 +233,8 @@ class LegibleColourTests(unittest.TestCase):
 
     def test_pale_colours_come_down_on_light_only_for_effects_that_draw_them_as_given(self):
         pearl = effects.pack("pearl")[1]
-        for effect_id in ("hyperdrive", "capillary"):
-            drawn = effects.legible(pearl, False, effects.effect(effect_id))
+        for effect_id in effects.LIGHT_AS_GIVEN:
+            drawn = effects.legible(pearl, False, effects.preview_effect(effect_id))
             self.assertTrue(all(self.lightness(c) <= effects.LIGHT_CEILING + 0.01 for c in drawn))
         for effect_id in ("film", "flint", "gauge"):
             self.assertEqual(effects.legible(pearl, False, effects.effect(effect_id)), list(pearl))
@@ -260,6 +260,8 @@ class InkCornerTests(unittest.TestCase):
     def test_every_corner_draws_on_screen(self):
         w, h = 1728.0, 1117.0
         for effect_id in ("capillary", "viscous_drop", "sumi_bloom"):
+            migrated, _colour, _switch = effects.offered(effect_id, "signal", "match")
+            self.assertEqual(migrated, "glow")
             for corner in ("top_left", "top_right", "bottom_left", "bottom_right"):
                 for reduced in (False, True):
                     with self.subTest(effect=effect_id, corner=corner, reduced=reduced):
@@ -268,7 +270,7 @@ class InkCornerTests(unittest.TestCase):
                         s = effects.state(w, h, "mac", "corner", PALETTE, reduced=reduced, region=SimpleNamespace(**region),
                                           point=effects.point(*corner_point(display, corner)), along=0.0, pressure=0.8,
                                           tick=None, since=None)
-                        pen = effects.draw(effects.effect(effect_id), "depart", s)
+                        pen = effects.draw(effects.preview_effect(migrated), "depart", s)
                         points = [(seg[-2], seg[-1]) for op in pen.ops for seg in op[1] if len(seg) > 1]
                         on = [p for p in points if -1.0 <= p[0] <= w + 1.0 and -1.0 <= p[1] <= h + 1.0]
                         self.assertGreater(len(on) / len(points), 0.9)

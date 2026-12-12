@@ -59,7 +59,9 @@ def inside(bundle: str, names: list) -> int:
 def probe_mac(app: Path, names: list, arch: str) -> int:
     python = app / "Contents" / "MacOS" / "python"
     command = ([f"/usr/bin/arch", f"-{arch}"] if arch else []) + [str(python), str(Path(__file__).resolve()), "--inside", str(app), *names]
-    environment = {"HOME": os.environ["HOME"], "PATH": "/usr/bin:/bin", "PYTHONHOME": str(app / "Contents" / "Resources")}
+    resources = str(app / "Contents" / "Resources")
+    # py2app's boot sets RESOURCEPATH in the real app; core.design_presets finds its schema by it.
+    environment = {"HOME": os.environ["HOME"], "PATH": "/usr/bin:/bin", "PYTHONHOME": resources, "RESOURCEPATH": resources}
     with tempfile.TemporaryDirectory() as cwd:
         return subprocess.run(command, env=environment, cwd=cwd).returncode
 

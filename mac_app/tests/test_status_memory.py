@@ -67,7 +67,8 @@ class FollowRefresh(Page):
                            if stat.traceback[0].filename == widgets.__file__)
             self.assertLess(retained, 2048)
             row.refresh(settings, {**entry, "left_out": True}, True)
-            self.assertEqual(row.leave.title(), "Put back")
+            self.assertEqual(row.leave.title(), "Exclusion ›")
+            self.assertEqual(row.leave.accessibilityLabel(), "Put back Bee")
         finally:
             tracemalloc.stop()
 

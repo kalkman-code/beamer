@@ -9,9 +9,8 @@ bounded batches of events as `grab_while`'s predicate says; it lives on this thr
 connection, so a process that dies takes it with its socket, and a watchdog closes that socket if
 the thread stops answering while it holds the grab, as Windows removes a hook that stops answering.
 
-Raw events reach a client that holds a grab only through the grab's own event mask (proved on
-Xvfb on 01-10-2026: with an empty mask, a grabbed pointer's motion stopped arriving), so each grab
-asks for them again.
+Raw events reach a client that holds a grab only through the grab's own event mask. An empty
+mask stopped a grabbed pointer's motion on Xvfb, so each grab asks for those events again.
 
 Keys from inside a grab come from the grab's XI2 key events, which carry the state at the moment
 of the key: modifiers, layout group and the auto-repeat flag. Raw key events are used for keys
@@ -74,10 +73,13 @@ from capture_win import (  # noqa: F401  (re-exported for the bridge, which read
     mouse_event,
     wheel_notches,
 )
-from core import keytable
+from core import key_routes, keytable
 import x11_seams
 
 LOGGER = logging.getLogger(__name__)
+
+# The key-route probe checks passive and active XI2 transitions on Xvfb.
+SELECTED_KEY_ROUTING_QUALIFIED = True
 
 # XI2.h, so nothing here needs Xlib to import.
 XI_KEY_PRESS, XI_KEY_RELEASE = 2, 3
@@ -285,13 +287,15 @@ class _Connection:
     come out as plain tuples."""
 
     def __init__(self) -> None:
-        from Xlib import X, display
+        from Xlib import X, display, error
         from Xlib.ext import xinput, xtest
 
         import xkb_x11
 
         self._X, self._xinput, self._xtest = X, xinput, xtest
+        self._BadAccess = error.BadAccess
         self.display = display.Display()
+        self.keymap = None
         try:
             if not self.display.has_extension("XInputExtension"):
                 raise RuntimeError("This X server has no XInput extension")
@@ -305,6 +309,8 @@ class _Connection:
                 raise RuntimeError(f"This X server has XInput {reply.major_version}.{reply.minor_version}; Beamer needs 2.1")
             self.keymap = xkb_x11.Keymap(self.display.get_display_name())
             self.root = self.display.screen().root
+            self._beam_grab = None
+            self._route_grabs = set()
             self.root.xinput_select_events([(XI_ALL_MASTER_DEVICES, RAW_MASK), (XI_ALL_DEVICES, 1 << XI_HIERARCHY_CHANGED)])
             self._seam_controller = None
             self._seam_unavailable = False
@@ -317,7 +323,11 @@ class _Connection:
             pixmap.free()
             self.display.sync()
         except Exception:
-            self.display.close()
+            try:
+                if self.keymap is not None:
+                    self.keymap.close()
+            finally:
+                self.display.close()
             raise
 
     def events(self, timeout: float) -> list:
@@ -339,6 +349,14 @@ class _Connection:
                 found.append(("mapping", event.request))
             elif kind == GENERIC_EVENT and event.extension == self._opcode:
                 found.extend(self._generic(event))
+            elif self._beam_grab is not None:
+                grab_kind, grab_code = self._beam_grab
+                if (grab_kind == "button" and kind in (self._X.ButtonPress, self._X.ButtonRelease)
+                        and event.detail == grab_code):
+                    found.append(("beam", grab_kind, event.detail, kind == self._X.ButtonPress))
+                elif (grab_kind == "key" and kind in (self._X.KeyPress, self._X.KeyRelease)
+                      and event.detail == grab_code):
+                    found.append(("beam", grab_kind, event.detail, kind == self._X.KeyPress))
         return found
 
     def _generic(self, event) -> list:
@@ -381,6 +399,114 @@ class _Connection:
         )
         return request._serial if request.status == 0 else None
 
+    def configure_beam_trigger(self, trigger: Optional[str]) -> None:
+        """Install a passive root grab; declined presses are replayed to their original target."""
+        from Xlib import X
+
+        if self._beam_grab is not None:
+            old_kind, old_code = self._beam_grab
+            if old_kind == "button":
+                self.root.ungrab_button(old_code, X.AnyModifier)
+                self.display.ungrab_pointer(X.CurrentTime)
+            else:
+                self.root.ungrab_key(old_code, X.AnyModifier)
+                self.display.ungrab_keyboard(X.CurrentTime)
+            self.display.allow_events(X.AsyncBoth, X.CurrentTime)
+            self._beam_grab = None
+        if trigger is None:
+            self.display.sync()
+            return
+        kind, _, name = trigger.partition(":")
+
+        if kind == "button":
+            logical = {"middle": 2, "back": 8, "forward": 9}.get(name)
+            if logical is None:
+                raise ValueError("Unsupported X11 Beam mouse button")
+            self.root.grab_button(
+                logical, X.AnyModifier, False,
+                X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask,
+                X.GrabModeSync, X.GrabModeAsync, X.NONE, X.NONE,
+            )
+            self._beam_grab = (kind, logical)
+        elif kind == "key":
+            code = next((evdev + KEYCODE_OFFSET for evdev, key in VK_TO_NAME.items() if key == name), None)
+            if code is None:
+                raise ValueError("Unsupported X11 Beam key")
+            self.root.grab_key(code, X.AnyModifier, False, X.GrabModeSync, X.GrabModeAsync)
+            self._beam_grab = (kind, code)
+        else:
+            raise ValueError("Unsupported X11 Beam trigger")
+        self.display.sync()
+
+    def _core_key_free(self, code):
+        """Whether no other client holds a core passive grab on `code`. An XI2 passive grab succeeds
+        over a shortcut daemon's XGrabKey and would take its key (proved on Xvfb), so the core
+        protocol is asked with a momentary AnyModifier grab, which BadAccess refuses."""
+        refused = []
+        # Sync keyboard mode: a press landing inside the probe freezes rather than being taken, and
+        # ReplayKeyboard, sent after the ungrab, hands it on to the focused window.
+        self.root.grab_key(code, self._X.AnyModifier, False, self._X.GrabModeAsync,
+                           self._X.GrabModeSync, onerror=lambda err, *_: refused.append(err) or True)
+        self.display.sync()
+        if refused:
+            if any(not isinstance(err, self._BadAccess) for err in refused):
+                raise refused[0]
+            return False
+        self.root.ungrab_key(code, self._X.AnyModifier)
+        self.display.allow_events(self._X.ReplayKeyboard, self._X.CurrentTime)
+        return True
+
+    def configure_key_routes(self, codes):
+        """A failed AnyModifier request leaves that entire key on the local desktop."""
+        wanted = set(codes)
+        for code in self._route_grabs - wanted:
+            self.root.xinput_ungrab_keycode(XI_ALL_MASTER_DEVICES, code, [self._xinput.AnyModifier])
+        retained = self._route_grabs & wanted
+        for code in sorted(wanted - retained):
+            if not self._core_key_free(code):
+                LOGGER.warning("Another app reserves X11 keycode %s; leaving it local", code)
+                continue
+            reply = self.root.xinput_grab_keycode(
+                XI_ALL_MASTER_DEVICES, self._X.CurrentTime, code,
+                self._xinput.GrabModeAsync, self._xinput.GrabModeAsync,
+                False, (1 << XI_KEY_PRESS) | (1 << XI_KEY_RELEASE), [self._xinput.AnyModifier])
+            if not reply.modifiers:
+                retained.add(code)
+            else:
+                self.root.xinput_ungrab_keycode(XI_ALL_MASTER_DEVICES, code, [self._xinput.AnyModifier])
+                LOGGER.warning("Another app reserves X11 keycode %s; leaving it local", code)
+        self._route_grabs = retained
+        self.display.sync()
+        return set(retained)
+
+    def release_key_route_grab(self, master):
+        self.display.xinput_ungrab_device(master, self._X.CurrentTime)
+        self.display.sync()
+
+    def finish_beam_trigger(self, kind: str, accepted: bool) -> None:
+        from Xlib import X
+
+        if kind == "button":
+            mode = X.AsyncPointer if accepted else X.ReplayPointer
+        else:
+            mode = X.AsyncKeyboard if accepted else X.ReplayKeyboard
+        self.display.allow_events(mode, X.CurrentTime)
+        self.display.flush()
+
+    def grab_pointer_for_beam_key(self) -> bool:
+        from Xlib import X
+
+        result = self.root.grab_pointer(
+            False, X.PointerMotionMask | X.ButtonPressMask | X.ButtonReleaseMask,
+            X.GrabModeAsync, X.GrabModeAsync, X.NONE, self._cursor, X.CurrentTime,
+        )
+        self.display.sync()
+        return result.status == X.GrabSuccess
+
+    def ungrab_pointer_for_beam_key(self) -> None:
+        self.display.ungrab_pointer(self._X.CurrentTime)
+        self.display.sync()
+
     def ungrab(self, device: Device) -> int:
         request = self.display.xinput_ungrab_device(device.deviceid, self._X.CurrentTime)
         self.display.sync()
@@ -396,6 +522,10 @@ class _Connection:
 
     def pointer_mapping(self) -> List[int]:
         return list(self.display.get_pointer_mapping())
+
+    def pointer_position(self) -> Tuple[int, int]:
+        point = self.root.query_pointer()
+        return point.root_x, point.root_y
 
     def state(self) -> Tuple[int, int]:
         """(modifier bits, layout group) now. The core state carries the group in bits 13 and 14
@@ -413,10 +543,12 @@ class _Connection:
 
     def close(self) -> None:
         try:
-            if self._seam_controller is not None:
-                self._seam_controller.close()
-                self._seam_controller = None
-            self.keymap.close()
+            try:
+                if self._seam_controller is not None:
+                    self._seam_controller.close()
+                    self._seam_controller = None
+            finally:
+                self.keymap.close()
         finally:
             self.display.close()
 
@@ -471,10 +603,19 @@ class Hooks:
     `vk` is the evdev code. An answer of False to a key or button from inside a grab means it was
     this machine's, and it is played here."""
 
-    def __init__(self, on_key, on_mouse, on_motion, connect: Optional[Callable[[], object]] = None) -> None:
+    def __init__(self, on_key, on_mouse, on_motion, connect: Optional[Callable[[], object]] = None,
+                 on_own_motion=None) -> None:
         self._on_key = on_key
         self._on_mouse = on_mouse
         self._on_motion = on_motion
+        self._on_own_motion = on_own_motion
+        self._on_absolute_motion = None
+        self._last_pointer_position = None
+        self._beam_trigger: Optional[str] = None
+        self._beam_controller = None
+        self._beam_config_lock = threading.Lock()
+        self._beam_pending = None
+        self._beam_pointer_grabbed = False
         self._connect = connect or _Connection
         self._connection = None
         self._thread: Optional[threading.Thread] = None
@@ -482,6 +623,12 @@ class Hooks:
         self._stopping = threading.Event()
         self._failure: Optional[BaseException] = None
         self._predicate: Optional[Callable[[], bool]] = None
+        self._device_predicates = None
+        self._route_provider = self._route_callback = self._route_cancel = None
+        self._route_config = None
+        self._route_codes = set()
+        self._route_down = set()
+        self._route_raw_released = set()
         self._seam_lock = threading.Lock()
         self._seam_config = None
         # The proof harness turns this off to read its own injection back.
@@ -509,12 +656,90 @@ class Hooks:
         self._carry = [0.0, 0.0]
         self._scroll_carry: Dict[Tuple[int, int], float] = {}
         self._beat = time.monotonic()
+        self._follow_caps = False
+        self._sent_caps_lock: Optional[bool] = None
+        self._last_caps_lock = False
+
+    def follow_caps_lock(self, following: bool) -> None:
+        """The sender's word that this machine's keyboard is on a peer with `caps_case`, or no
+        longer is. Tracked lazily from the next X11 event's modifier state so off-thread calls
+        never touch the Xlib socket."""
+        if not following:
+            self._follow_caps = False
+            self._sent_caps_lock = None
+        else:
+            self._follow_caps = True
+
+    def caps_lock_sent(self) -> None:
+        """The sender's word that one Caps Lock press went to a `caps_case` peer."""
+        if not self._follow_caps:
+            return
+        if self._sent_caps_lock is None:
+            self._sent_caps_lock = not self._last_caps_lock
+        else:
+            self._sent_caps_lock = not self._sent_caps_lock
 
     def grab_while(self, predicate: Callable[[], bool]) -> None:
         """Hold every master device for as long as `predicate` is true: asked after every batch of
         events and at least every TICK_SECONDS. It runs on the capture thread, so it must be cheap
         and never block."""
         self._predicate = predicate
+        self._device_predicates = None
+
+    def grab_devices_while(self, keyboard: Callable[[], bool], pointer: Callable[[], bool]) -> None:
+        """Select the master categories to capture; predicates follow `grab_while`'s contract."""
+        self._device_predicates = (keyboard, pointer)
+
+    def configure_key_routes(self, provider, callback, cancel):
+        """The capture thread reads local policy; raw observation never invokes the router."""
+        self._route_provider, self._route_callback, self._route_cancel = provider, callback, cancel
+
+    def _sync_key_routes(self):
+        requested = {}
+        if SELECTED_KEY_ROUTING_QUALIFIED and self._route_provider is not None:
+            requested = key_routes.validate_routes(self._route_provider())
+        beam = self._beam_trigger
+        codes = {code + KEYCODE_OFFSET for code, name in VK_TO_NAME.items()
+                 if name in requested and beam != "key:" + name}
+        config = (tuple(sorted(requested.items())), beam)
+        if config == self._route_config:
+            return
+        if self._route_config is not None and self._route_down and self._route_cancel is not None:
+            self._route_cancel()
+        configure = getattr(self._connection, "configure_key_routes", None)
+        self._route_codes = set(configure(codes)) if callable(configure) else set()
+        self._route_config = config
+
+    def configure_beam_trigger(self, trigger: Optional[str], controller=None) -> None:
+        """Queue live changes; only the capture thread may alter an X11 grab."""
+        if trigger is not None:
+            kind, _, name = trigger.partition(":")
+            if kind == "key" and not name.startswith("f"):
+                raise ValueError("X11 Beam keyboard triggers must be spare function keys")
+        with self._beam_config_lock:
+            if self._thread is not None and self._thread.is_alive():
+                self._beam_pending = (trigger, controller)
+            else:
+                self._beam_trigger = trigger
+                self._beam_controller = controller
+                self._beam_pending = None
+
+    def _sync_beam_configuration(self) -> None:
+        with self._beam_config_lock:
+            pending, self._beam_pending = self._beam_pending, None
+        if pending is None:
+            return
+        trigger, controller = pending
+        old = self._beam_controller
+        if old is not None:
+            old.cancel("disabled")
+        self._release_beam_pointer_grab()
+        self._connection.configure_beam_trigger(trigger)
+        self._beam_trigger = trigger
+        self._beam_controller = controller
+
+    def pointer_position(self):
+        return self._last_pointer_position
 
     def configure_seams(self, monitors, resistance_px: int, display_map=None, models=()) -> None:
         """Enable X11 internal-monitor seam holds using X root-pixel rectangles.
@@ -524,6 +749,12 @@ class Hooks:
         """
         with self._seam_lock:
             self._seam_config = (monitors, max(0, int(resistance_px)), display_map, models)
+
+    @property
+    def display_peer_ready(self):
+        connection = self._connection
+        return (connection is not None and getattr(connection, "_seam_controller", None) is not None
+                and not getattr(connection, "_seam_unavailable", True))
 
     @property
     def grabbed(self) -> bool:
@@ -565,8 +796,15 @@ class Hooks:
         connection = None
         try:
             connection = self._connection = self._connect()
+            configure_trigger = getattr(connection, "configure_beam_trigger", None)
+            if callable(configure_trigger):
+                configure_trigger(self._beam_trigger)
             self._read_devices()
             self._buttons = connection.pointer_mapping()
+            self._sync_key_routes()
+            pointer_reader = getattr(connection, "pointer_position", None)
+            if callable(pointer_reader):
+                self._last_pointer_position = pointer_reader()
             self._beat = time.monotonic()
             threading.Thread(target=self._watch, args=(connection,), name="Beamer-hooks-watch", daemon=True).start()
             self._ready.set()
@@ -578,6 +816,9 @@ class Hooks:
                         self._handle(event)
                     except Exception:
                         LOGGER.exception("An input event could not be read; carrying on")
+                self._sync_beam_configuration()
+                self._sync_key_routes()
+                self._sync_beam_pointer_grab()
                 self._beat = time.monotonic()
                 self._tick()
         except Exception as exc:
@@ -591,6 +832,14 @@ class Hooks:
                 except Exception:
                     LOGGER.exception("Could not report that capture stopped")
         finally:
+            if self._route_down and self._route_cancel is not None:
+                try:
+                    self._route_cancel()
+                except Exception:
+                    LOGGER.exception("Could not cancel selected-key routes after capture stopped")
+            self._route_down.clear()
+            self._route_raw_released.clear()
+            self._release_beam_pointer_grab()
             self._let_go()
             self._release_played()
             if connection is not None:
@@ -599,6 +848,8 @@ class Hooks:
                 except Exception:
                     LOGGER.exception("The capture connection did not close cleanly")
             self._connection = None
+            self._follow_caps = False
+            self._sent_caps_lock = None
             self._stopping.set()
 
     def _watch(self, connection) -> None:
@@ -615,18 +866,27 @@ class Hooks:
     # The grab
 
     def _tick(self) -> None:
-        want = False
-        predicate = self._predicate
-        if predicate is not None:
-            try:
-                want = bool(predicate())
-            except Exception:
-                LOGGER.exception("Could not tell whether input is away; letting go")
-        self._sync_seams(not want)
-        if want and not self._grabbed:
-            self._take()
-        elif not want and self._grabbed:
+        if self._beam_controller is not None:
+            self._beam_controller.expire()
+        keyboard = pointer = False
+        try:
+            predicates = self._device_predicates
+            if predicates is not None:
+                keyboard, pointer = (bool(predicate()) for predicate in predicates)
+            elif self._predicate is not None:
+                keyboard = pointer = bool(self._predicate())
+        except Exception:
+            keyboard = pointer = False
+            LOGGER.exception("Could not tell whether input is away; letting go")
+        keyboard = keyboard or bool(self._route_down)
+        self._sync_seams(not pointer)
+        wanted = [device for device in self._masters
+                  if (device.use == XI_MASTER_KEYBOARD and keyboard)
+                  or (device.use == XI_MASTER_POINTER and pointer)]
+        if {device.deviceid for device in wanted} != {device.deviceid for device in self._grabbed}:
             self._let_go()
+            if wanted:
+                self._take(wanted)
 
     def _sync_seams(self, enabled: bool) -> None:
         configure = getattr(self._connection, "configure_seams", None)
@@ -652,12 +912,12 @@ class Hooks:
             except Exception:
                 LOGGER.exception("Could not clear X11 seam barriers")
 
-    def _take(self) -> None:
+    def _take(self, devices=None) -> None:
         self._taking = True
         try:
-            for device in self._masters:
+            for device in self._masters if devices is None else devices:
                 if not self._grab_one(device):
-                    # All or nothing: half a grab sends keys away while the pointer works here.
+                    # Every selected master must be held before this capture can be used.
                     # Another client's grab (an open menu) refuses ours; it is asked again next tick.
                     if not self._refused_said:
                         self._refused_said = True
@@ -739,6 +999,9 @@ class Hooks:
         """Play one event here that a grab kept from every app: the grab is let go around it, so
         XTest's copy reaches the focused window, then taken again, all of it or none."""
         held = next((device for device in self._grabbed if device.use == device_use), None)
+        selected = set(self._route_codes) if device_use == XI_MASTER_KEYBOARD else set()
+        if selected:
+            self._connection.configure_key_routes(())
         if held is not None:
             self._let_go_of(held)
         try:
@@ -748,6 +1011,10 @@ class Hooks:
         finally:
             if held is not None and not self._grab_one(held):
                 self._let_go()
+                if self._route_down and self._route_cancel is not None:
+                    self._route_cancel()
+            if selected:
+                self._route_codes = set(self._connection.configure_key_routes(selected))
 
     # Events
 
@@ -764,30 +1031,77 @@ class Hooks:
 
     def _handle(self, event: tuple) -> None:
         kind = event[0]
-        if kind == "raw":
+        if kind == "beam":
+            _, trigger_kind, detail, down = event
+            if trigger_kind == "button":
+                physical = self._buttons.index(detail) + 1 if detail in self._buttons else detail
+                self._button(physical, down, 0, True)
+            else:
+                self._key(detail, down, None, None, True)
+        elif kind == "raw":
             _, evtype, detail, sourceid, flags, raw, master, sequence = event
             if self.drop_injected and sourceid in self._xtest:
                 return
             if evtype in (XI_RAW_KEY_PRESS, XI_RAW_KEY_RELEASE):
+                if self._is_beam_key(detail):
+                    return
+                if (evtype == XI_RAW_KEY_RELEASE and detail in self._route_down
+                        and not self._inside(master, sequence)):
+                    # _replay lets routed grabs go for a moment; a routed key released then
+                    # sends only this raw release, so it is routed here and its grabbed twin dropped.
+                    self._route_raw_released.add(detail)
+                    self._key(detail, False, None, None, True)
+                    return
+                if (detail in self._route_codes and not self._inside(master, sequence)
+                        and (evtype == XI_RAW_KEY_PRESS or detail not in self._played_keys)):
+                    return
                 if not self._inside(master, sequence):  # inside a grab, its key event says it
                     self._key(detail, evtype == XI_RAW_KEY_PRESS, None, None, False)
             elif evtype in (XI_RAW_BUTTON_PRESS, XI_RAW_BUTTON_RELEASE):
+                if self._is_beam_button(detail):
+                    return
                 self._button(detail, evtype == XI_RAW_BUTTON_PRESS, flags, self._inside(master, sequence))
             elif evtype == XI_RAW_MOTION:
                 self._motion(sourceid, raw)
         elif kind == "key":
-            _, down, detail, sourceid, flags, mods, group, _master, _sequence = event
+            _, down, detail, sourceid, flags, mods, group, master, sequence = event
             if self.drop_injected and sourceid in self._xtest:
                 return
+            if detail in self._route_raw_released:
+                self._route_raw_released.discard(detail)
+                if not down:
+                    return
+            if down and detail in self._route_codes and not self._inside(master, sequence):
+                keyboards = [device for device in self._masters if device.use == XI_MASTER_KEYBOARD]
+                self._take([device for device in keyboards if device not in self._grabbed])
+                if not keyboards or {device.deviceid for device in keyboards} - {device.deviceid for device in self._grabbed}:
+                    try:
+                        self._connection.release_key_route_grab(master)
+                    except Exception:
+                        self._connection.abort()
+                        raise
+                    self._replay(XI_MASTER_KEYBOARD, lambda connection: connection.fake_key(detail, down))
+                    return
             self._key(detail, down, mods, group, True, repeat=bool(flags & XI_KEY_REPEAT))
         elif kind == "hierarchy":
             self._read_devices()
         elif kind == "mapping" and event[1] == MAPPING_POINTER:
             self._buttons = self._connection.pointer_mapping()
+        elif kind == "mapping":
+            if self._route_down and self._route_cancel is not None:
+                self._route_cancel()
+            self._route_config = None
 
     def _key(self, keycode: int, down: bool, mods: Optional[int], group: Optional[int], swallowed: bool,
              repeat: bool = False) -> None:
         code = keycode - KEYCODE_OFFSET
+        lock_mask = globals().get("LOCK_MASK", 2)
+        follow_caps = getattr(self, "_follow_caps", False)
+        sent_caps = getattr(self, "_sent_caps_lock", None)
+        if mods is not None:
+            self._last_caps_lock = bool(mods & lock_mask)
+            if follow_caps and sent_caps is None:
+                sent_caps = self._sent_caps_lock = self._last_caps_lock
         name = self._names_down.get(code) if down else self._names_down.pop(code, None)
         if name is None:
             name = VK_TO_NAME.get(code)
@@ -795,14 +1109,29 @@ class Hooks:
             if mods is None:
                 # Outside a grab an event carries no state: one round trip, for character keys only.
                 mods, group = self._connection.state()
-            name = character(keycode, mods, group, self._connection.keymap)
+                self._last_caps_lock = bool(mods & lock_mask)
+                if follow_caps and sent_caps is None:
+                    sent_caps = self._sent_caps_lock = self._last_caps_lock
+            eff_mods = mods
+            if sent_caps is not None:
+                eff_mods = mods | lock_mask if sent_caps else mods & ~lock_mask
+            name = character(keycode, eff_mods, group, self._connection.keymap)
             if name is None:
                 return
         if down:
             self._names_down[code] = name
         # A repeat follows the first press's local/remote decision; only a remotely handled IME
         # tap is swallowed here, leaving an ignored key's existing replay path untouched.
-        if (
+        selected = swallowed and (keycode in self._route_down or keycode in self._route_codes)
+        if selected and self._route_callback is not None:
+            answer = self._route_callback(name, down, keytable.EVDEV_US.get(code))
+            if answer is True and down:
+                self._route_down.add(keycode)
+            if not down:
+                self._route_down.discard(keycode)
+            if answer is None:
+                answer = self._on_key(name, down, code, keytable.EVDEV_US.get(code))
+        elif (
             down and repeat and name in ("hangul", "hanja")
             and self._ime_repeat_handled.get(code) is True
         ):
@@ -813,10 +1142,18 @@ class Hooks:
                 self._ime_repeat_handled[code] = answer
         if not down:
             self._ime_repeat_handled.pop(code, None)
+        if (self._beam_controller is not None and self._beam_controller.trigger_kind == "key"
+                and name == self._beam_controller.trigger_name and swallowed):
+            self._connection.finish_beam_trigger("key", bool(answer))
+            answer = True
         if not down and keycode in self._played_keys:
             self._play_key(keycode, False)  # its press was played here, whatever is answered now
         elif answer is False and swallowed:
             self._play_key(keycode, down)
+            if name == "caps_lock" and down and not repeat:
+                sent = getattr(self, "caps_lock_sent", None)
+                if callable(sent):
+                    sent()
 
     def _button(self, physical: int, down: bool, flags: int, swallowed: bool) -> None:
         buttons = self._buttons
@@ -835,10 +1172,45 @@ class Hooks:
         if fixed is not None:
             press, release, data = fixed
             answer = self._on_mouse(press if down else release, 0, 0, data)
+            if (self._beam_controller is not None and self._beam_controller.trigger_kind == "button"
+                    and logical == {"middle": 2, "back": 8, "forward": 9}.get(self._beam_controller.trigger_name)
+                    and swallowed):
+                self._connection.finish_beam_trigger("button", bool(answer))
+                answer = True
             if not down and logical in self._played_buttons:
                 self._play_button(logical, False)
             elif answer is False and swallowed:
                 self._play_button(logical, down)
+
+    def _is_beam_key(self, keycode: int) -> bool:
+        controller = self._beam_controller
+        return bool(controller is not None and controller.enabled and controller.trigger_kind == "key"
+                    and VK_TO_NAME.get(keycode - KEYCODE_OFFSET) == controller.trigger_name)
+
+    def _is_beam_button(self, physical: int) -> bool:
+        controller = self._beam_controller
+        if controller is None or not controller.enabled or controller.trigger_kind != "button":
+            return False
+        logical = self._buttons[physical - 1] if 0 < physical <= len(self._buttons) else physical
+        return logical == {"middle": 2, "back": 8, "forward": 9}.get(controller.trigger_name)
+
+    def _sync_beam_pointer_grab(self) -> None:
+        controller = self._beam_controller
+        if controller is None or controller.trigger_kind != "key":
+            return
+        if controller.active and not self._beam_pointer_grabbed:
+            self._beam_pointer_grabbed = self._connection.grab_pointer_for_beam_key()
+            if not self._beam_pointer_grabbed:
+                controller.cancel("modal")
+        elif not controller.active:
+            self._release_beam_pointer_grab()
+
+    def _release_beam_pointer_grab(self) -> None:
+        if self._beam_pointer_grabbed:
+            try:
+                self._connection.ungrab_pointer_for_beam_key()
+            finally:
+                self._beam_pointer_grabbed = False
 
     def _motion(self, sourceid: int, raw: Dict[int, float]) -> None:
         scrolls = self._scrolls.get(sourceid)
@@ -860,6 +1232,9 @@ class Hooks:
             return
         self._on_mouse(WM_MOUSEMOVE, 0, 0, 0)
         if sourceid in self._absolute:
+            # Absolute devices skip the delta path; the local-action tick samples their pointer.
+            if self._on_absolute_motion is not None:
+                self._on_absolute_motion()
             return
         carry = self._carry
         carry[0] += raw.get(0, 0.0)
@@ -868,4 +1243,21 @@ class Hooks:
         carry[0] -= dx
         carry[1] -= dy
         if dx or dy:
+            before = self._last_pointer_position
+            pointer_reader = getattr(self._connection, "pointer_position", None)
+            current = pointer_reader() if callable(pointer_reader) else None
+            if current is not None:
+                if before is None:
+                    before = current
+                self._last_pointer_position = current
+            if self._on_own_motion is not None and current is not None and before is not None:
+                try:
+                    move_x, move_y = current[0] - before[0], current[1] - before[1]
+                    blocked = self._on_own_motion(move_x, move_y, before)
+                    if blocked:
+                        self._last_pointer_position = pointer_reader()
+                except Exception:
+                    LOGGER.exception("Local-screen pointer sampling failed")
             self._on_motion(dx, dy)
+            if callable(pointer_reader):
+                self._last_pointer_position = pointer_reader()

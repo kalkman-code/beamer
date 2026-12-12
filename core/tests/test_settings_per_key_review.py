@@ -1,5 +1,4 @@
-"""Review cases for per-key sync (10-10-2026): a trigger clash round four desks, and a slider stamped apart from its preset.
-"""
+"""Per-key sync across a four-desk trigger clash and a slider stamped apart from its preset."""
 
 import copy
 import time

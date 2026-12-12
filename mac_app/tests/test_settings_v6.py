@@ -66,7 +66,7 @@ def legacy_1_4_3():
             "arrangement_set_at": 1790000000,
         },
         "pc_name": "Office PC",
-        "mac_address": "02:1a:2b:3c:0d:4e",
+        "mac_address": "00:00:5e:00:53:07",
         "send_to_windows": True,
         "allow_windows_to_drive": False,
         "check_updates": True,
@@ -111,6 +111,21 @@ class Base(unittest.TestCase):
 
 
 class MigrationTests(Base):
+    def test_drag_protection_defaults_on_for_a_fresh_install(self):
+        self.assertIs(self.store.load().crossing["block_while_dragging"], True)
+
+    def test_drag_protection_migration_preserves_an_explicit_off_choice(self):
+        for saved in ({}, {"block_while_dragging": False}):
+            with self.subTest(saved=saved):
+                self.path.unlink(missing_ok=True)
+                raw = legacy_1_4_3()
+                del raw["crossing"]["block_while_dragging"]
+                raw["crossing"].update(saved)
+                self.write_legacy(raw)
+                expected = saved.get("block_while_dragging", True)
+                self.assertIs(SettingsStore(self.path).load().crossing["block_while_dragging"], expected)
+                self.assertIs(SettingsStore(self.path).load().crossing["block_while_dragging"], expected)
+
     def test_the_macs_1_4_3_config_becomes_the_settings_the_tables_say(self):
         self.write_legacy(legacy_1_4_3())
         cfg = self.store.load()
@@ -129,7 +144,7 @@ class MigrationTests(Base):
             "token": TOKEN,
             "host": "192.0.2.20",
             "port": 24820,
-            "hw": "02:1a:2b:3c:0d:4e",
+            "hw": "00:00:5e:00:53:07",
             "send": True,
             "allow_drive": False,
             "in_use": True,
@@ -141,12 +156,13 @@ class MigrationTests(Base):
             "linked": False,
             "from_1_4": True,
             "jump_key": "",
+            "desktop_context": dict.fromkeys(("enabled", "window_titles", "media", "presentation", "notes"), False),
         }])
         self.assertEqual(cfg.host, "192.0.2.20")
         self.assertEqual(cfg.port, 24820)
         self.assertEqual(cfg.auth_token, TOKEN)
         self.assertEqual(cfg.pc_name, "Office PC")
-        self.assertEqual(cfg.mac_address, "02:1a:2b:3c:0d:4e")
+        self.assertEqual(cfg.mac_address, "00:00:5e:00:53:07")
         self.assertTrue(cfg.send_to_windows)
         self.assertFalse(cfg.allow_windows_to_drive)
         self.assertEqual(cfg.crossing["methods"], ["shortcut", "edge", "corner"])
@@ -257,7 +273,7 @@ class MigrationTests(Base):
         self.assertEqual(old.host, "192.0.2.20")
         self.assertEqual(old.auth_token, TOKEN)
         self.assertEqual(old.pc_name, "Office PC")
-        self.assertEqual(old.mac_address, "02:1a:2b:3c:0d:4e")
+        self.assertEqual(old.mac_address, "00:00:5e:00:53:07")
         self.assertEqual(old.crossing["methods"], ["shortcut", "edge", "corner"])
         self.assertEqual(old.crossing["edge"], "left")
         self.assertFalse(old.hide_addresses)
@@ -519,16 +535,16 @@ class SavingTests(Base):
 
     def test_a_flat_save_keeps_a_name_and_hardware_address_learnt_since_the_window_read(self):
         settings = self.settings()
-        settings["peers"][0].update(name="Learnt PC", hw="aa:bb:cc:dd:ee:01")
+        settings["peers"][0].update(name="Learnt PC", hw="00:00:5e:00:53:03")
         self.store.save_settings(settings)
         self.store.save(config_to_raw(replace(self.cfg, pointer_speed=2.0)))
         first = self.settings()["peers"][0]
-        self.assertEqual((first["name"], first["hw"]), ("Learnt PC", "aa:bb:cc:dd:ee:01"))
+        self.assertEqual((first["name"], first["hw"]), ("Learnt PC", "00:00:5e:00:53:03"))
         self.assertEqual(self.settings()["pointer_speed"], 2.0)
 
     def test_a_new_address_clears_what_was_learnt_at_the_old_one(self):
         settings = self.settings()
-        settings["peers"][0].update(name="Learnt PC", hw="aa:bb:cc:dd:ee:01")
+        settings["peers"][0].update(name="Learnt PC", hw="00:00:5e:00:53:03")
         self.store.save_settings(settings)
         self.store.save(config_to_raw(replace(self.cfg, host="192.0.2.99", pc_name="", mac_address="")))
         first = self.settings()["peers"][0]
@@ -655,9 +671,9 @@ class SavingTests(Base):
         self.store = SettingsStore(self.path)
 
     def test_a_machine_paired_with_no_zone_gets_its_edge_when_the_settings_are_read(self):
-        # The rig's beta.3 file of 01-10-2026: a second machine's side set, and no zone to cross by.
+        # The Windows beta.3 file supplies the second machine's side set without a crossing zone.
         self.second_machine("right")
-        self.assertIn({"peer": SECOND_ID, "kind": "edge"}, self.store.current()["zones"])
+        self.assertIn({"peer": SECOND_ID, "kind": "edge", "side": "right"}, self.store.current()["zones"])
 
     def test_loading_a_taken_side_keeps_edge_intent_without_off_flags_or_a_share_offer(self):
         self.second_machine("left")
@@ -1051,7 +1067,7 @@ class ReimportRefusalsTests(Base):
         settings["peers"] = [added]
         settings["zones"] = []
         self.store.save_settings(settings)
-        self.assertEqual(self.settings()["zones"], [{"peer": SECOND_ID, "kind": "edge"}])
+        self.assertEqual(self.settings()["zones"], [{"peer": SECOND_ID, "kind": "edge", "side": "left"}])
 
 
 class OverlapTests(Base):

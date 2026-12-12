@@ -29,16 +29,16 @@ class DormantRowTests(unittest.TestCase):
         row = machines.row(entry(dormant=True, dormant_reason="forgotten"), "Desk", False, "unreachable", "offline",
                            False, False, False, True)
         self.assertEqual((row.state.key, row.state.word, row.state.detail),
-                         ("dormant", "Needs re-pair", "The other machine no longer has this pairing."))
+                         ("dormant", "Needs re-pair", "The other computer no longer has this pairing."))
 
     def test_wrong_id_has_a_distinct_reason(self):
         row = machines.row(entry(dormant=True, dormant_reason="wrong_id"), "Desk", False, "wrong_id", "refused",
                            False, False, False, True)
-        self.assertEqual(row.state.detail, "The saved pairing now identifies a different machine.")
+        self.assertEqual(row.state.detail, "The saved pairing now identifies a different computer.")
 
     def test_dormant_machines_mark_overview_and_crossing_for_attention(self):
         self.assertEqual(pages.dots(True, True, "", dormant=True),
-                         {"overview": "amber", "crossing": "amber"})
+                         {"computers": "amber", "features": "amber"})
 
     def test_re_pair_opens_the_existing_code_sheet_for_the_saved_address(self):
         panel = machines_panel.MachinesPanel.__new__(machines_panel.MachinesPanel)
@@ -54,11 +54,13 @@ class DormantRowTests(unittest.TestCase):
         panel.chosen = None
         panel._heard_key = None
         panel.service = None
+        panel.sheet = mock.Mock()
         panel._refresh_nearby = mock.Mock()
 
         panel.re_pair(TOKEN)
 
         self.assertTrue(panel.open)
+        self.assertEqual(panel.step, "address")
         self.assertEqual(panel.find_field.setStringValue_.call_args_list,
                          [mock.call(""), mock.call("192.0.2.10")])
         panel.refresh.assert_called_once_with()
@@ -138,7 +140,8 @@ class DormantCrossingTests(Page):
     def test_existing_repair_path_opens_overview_and_prefills_saved_machine(self):
         window = self.build_dormant()
         window._re_pair_peer(PEER)
-        self.assertEqual(window.page, "overview")
+        self.assertEqual(window.page, "computers")
+        self.assertIs(window.panel.sheet.view.superview(), window.panel.pairing_host)
         self.assertTrue(window.panel.open)
         self.assertEqual(window.panel._address_text(), "192.0.2.30")
 
@@ -150,6 +153,7 @@ class DormantCrossingTests(Page):
         window = self.build_dormant(label="Office studio PC")
         window._machine_picked(PEER)
         window._select_page("crossing")
+        window.crossing_page.show_advanced_edges(True)
         window.window.setFrame_display_(((100000, 100000), (640, 900)), False)
         settle(window.window)
         window._begin_atlas_rename(PEER)
@@ -157,6 +161,7 @@ class DormantCrossingTests(Page):
         row = window.crossing_ledger.rows[PEER]
         self.assertTrue(row.renaming)
         self.assertFalse(row.name_field.isHidden())
+        self.assertFalse(row.name_field.isHiddenOrHasHiddenAncestor())
         self.assertGreater(row.name_field.frame().size.width, 0)
         self.assertFalse(row.rename_hint.view.isHidden())
         body = window.pages["crossing"].documentView().subviews()[0]

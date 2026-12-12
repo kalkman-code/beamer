@@ -12,8 +12,11 @@ import inject_portal
 import portal
 from portal_fakes import FakeBus, FakeEi, vardict, wait_for
 from core.tests.app_methods import load_methods
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
+import theme
 import widgets
+from core import peerlist
 
 
 class MemoryTokens:
@@ -220,18 +223,30 @@ class LinuxPermissionsTest(unittest.TestCase):
         namespace = {
             "pages_win": pages_win,
             "widgets": widgets,
+            "theme": theme,
             "QVBoxLayout": QVBoxLayout,
             "QHBoxLayout": QHBoxLayout,
             "QPushButton": widgets.ActionButton,
             "QWidget": QWidget,
             "sys": SimpleNamespace(platform=platform_name),
+            "_NATIVE_PLATFORM": platform_name,
+            "peerlist": peerlist,
+            "Qt": Qt,
             "platform_parts": SimpleNamespace(WAYLAND=wayland),
-            "machines_win": SimpleNamespace(MachinesModule=lambda *_args, **_kwargs: QWidget(),
-                                             PairingSheet=lambda *_args: QWidget()),
+            "feature_flags": SimpleNamespace(SECURE_DESKTOP_SERVICE_ENABLED=False),
+            "portable_runtime": SimpleNamespace(enabled=lambda: False),
+            "machines_win": SimpleNamespace(
+                MachinesModule=lambda *_args, **_kwargs: QWidget(),
+                PairingSheet=lambda *_args, **_kwargs: QWidget(),
+            ),
         }
         methods = ["_overview_page", "_permissions_module", "_on_permission", "_ask_permission_again"]
         klass = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", methods, namespace)
         surface = klass()
+        surface._setup_platform = lambda: "windows" if platform_name == "win32" else "linux"
+        surface._app_modules = []
+        surface.groups = None
+        surface.show_support_export = lambda: None
         surface.permission_state = pages_win.LinuxPermissionState() if pages_win.linux_permissions_visible(
             platform_name, wayland,
         ) else None
@@ -249,6 +264,9 @@ class LinuxPermissionsTest(unittest.TestCase):
         surface._link_module = surface._input_module = surface._same_module = surface._name_module = lambda *_args: QWidget()
         surface._sign_in_module = surface._tray_module = surface._updates_module = lambda *_args: QWidget()
         surface._refresh_peers = lambda: None
+        surface._shown = lambda text: text
+        surface._hide_addresses = False
+        surface._peer_entries = []
         return surface
 
     def test_refusal_during_select_devices_is_retryable(self):

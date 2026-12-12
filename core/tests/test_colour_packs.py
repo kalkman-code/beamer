@@ -23,15 +23,21 @@ def luminance(hex_value):
 
 
 class ColourPacksTests(unittest.TestCase):
-    def test_each_chromatic_group_offers_five_and_mono_has_a_neutral_home(self):
+    def test_original_chromatic_groups_offer_five_and_authored_effect_packs_are_available(self):
         groups = effects.colour_groups(tuple((key, key.capitalize()) for key in tokens.PALETTES))
+        palette_directions = [direction for direction in effects.DIRECTIONS if direction[3]]
         self.assertEqual([title for title, _ in groups],
-                         ['Light', 'Mono', 'Membrane', 'Sparks', 'Instrument', 'Folio', 'Selvedge', 'Bright'])
+                         ['Light', 'Mono'] + [title for _, title, _, _ in palette_directions] + ['Bright'])
         self.assertEqual(dict(groups)['Mono'], [(key, name) for key, (name, _) in MONO.items()])
         for title, choices in groups:
-            self.assertEqual(len(choices), 5, title)
+            if title in ('Light', 'Mono', 'Membrane', 'Sparks', 'Instrument', 'Folio', 'Selvedge', 'Bright'):
+                self.assertEqual(len(choices), 5, title)
             if title != 'Mono':
                 self.assertNotIn('mono', [value for value, _ in choices])
+        for (_, choices), (_, _, _, pack_ids) in zip(groups[2:-1], palette_directions):
+            self.assertEqual([value for value, _ in choices], list(pack_ids))
+            for value, name in choices:
+                self.assertEqual(effects.pack(value)[0], name)
 
     def test_mono_stops_and_shared_resolver_preserve_the_spec(self):
         for value, expected in MONO.items():
@@ -39,7 +45,7 @@ class ColourPacksTests(unittest.TestCase):
         self.assertEqual(effects.legible(MONO['mono_graphite'][1], True),
                          ['#6d7278', '#6b727b', '#868c94'])
         # Ink stays a deep blue-black on dark: lifted like the rest it became a steel grey lighter
-        # than Graphite, which reads as white once added as light (06-10 and 10-10).
+        # than Graphite, making the effect look white when added as light.
         self.assertEqual(effects.legible(MONO['mono_ink'][1], True), ['#2c3e66', '#1f2d4d', '#3b5287'])
         lightness = lambda colour: colorsys.rgb_to_hls(*effects.parse_colour(colour)[:3])[1]
         ink, graphite = (effects.legible(MONO[value][1], True) for value in ('mono_ink', 'mono_graphite'))

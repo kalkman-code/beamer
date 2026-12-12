@@ -21,11 +21,16 @@ def picked_row(window):
 
 
 class PartEdgeCornersTests(unittest.TestCase):
-    setUp = parity.CrossingPageParityTests.setUp
     tearDown = parity.CrossingPageParityTests.tearDown
     _open_window = parity.CrossingPageParityTests._open_window
     _close_window = parity.CrossingPageParityTests._close_window
     _stop_patches = parity.CrossingPageParityTests._stop_patches
+
+    def setUp(self):
+        parity.CrossingPageParityTests.setUp(self)
+        self.window.atlas_canvas.set_easy_mode(False)
+        parity.settle(self.window)
+        self.assertTrue(self.window.atlas_canvas.isVisible())
 
     def test_map_click_toggles_the_row_without_a_drag(self):
         window, peer = self.window, self.peers[0]["id"]
@@ -86,10 +91,14 @@ class PartEdgeCornersTests(unittest.TestCase):
         window._ledger_corner(peer, "top_right")
         canvas = window.atlas_canvas
         image = paint(canvas)
+        self.assertEqual(image.size(), canvas.size())
+        self.assertEqual(image.devicePixelRatio(), 1)
         self.assertTrue(canvas.states[peer]["crosses"])
         self.assertEqual(canvas.corner_marks, [(peer, "top_right", 1.0)])
         own = canvas.tile_rect(canvas._own_id())
         self.assertFalse(any(side == "right" for side, *_ in canvas.seam_paths))
+        self.assertTrue(image.rect().contains(band_point(canvas, "middle")))
+        self.assertTrue(image.rect().contains(round(own.right() + 5), round(own.top())))
         self.assertNotEqual(image.pixel(band_point(canvas, "middle")), diagram._colour("signal").rgb())
         self.assertEqual(image.pixel(round(own.right() + 5), round(own.top())), diagram._colour("signal").rgb())
 
@@ -137,8 +146,9 @@ class PartEdgeCornersTests(unittest.TestCase):
         window._layout_dropped(layout, peer)
         parity.settle(window)
         canvas = window.atlas_canvas
-        band = band_point(canvas, "end", "left")
         grip = canvas._resize_grip_rect(peer)
+        # A scaled end third's midpoint need not reach the fixed-size corner grip.
+        band = QPointF(grip.right() - 1, grip.center().y())
         self.assertTrue(grip.contains(QPointF(band)))
         self.assertIsNone(canvas._resize_at(QPointF(band)))
         self.assertEqual(canvas._third_at(QPointF(band)), (peer, "end"))

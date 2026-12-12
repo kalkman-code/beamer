@@ -71,7 +71,8 @@ def americanise(text: str) -> str:
     """Convert authored English templates for a US region, preserving format fields."""
     from core import i18n
 
-    if not isinstance(text, str) or not i18n.is_source() or not is_us_region():
+    if (not isinstance(text, str) or not i18n.is_source()
+            or not _WORD_PATTERN.search(text) or not is_us_region()):
         return text
 
     def replace(match: re.Match) -> str:

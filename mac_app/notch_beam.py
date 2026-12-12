@@ -29,7 +29,7 @@ import time
 import AppKit
 import Quartz
 
-from core import effects
+from core import effects, custom_colours
 import tokens
 from notch_island import (
     NOTCH_FALLBACK_HEIGHT,
@@ -96,6 +96,9 @@ def mask_edge_falloff(layer, edge, beam):
 def palette_values(name):
     """The hex colours of a glow_colour setting: one of tokens.PALETTES, else a crossing-effects
     pack, which any style may use, else Beamer's own signal."""
+    custom = custom_colours.palette(name)
+    if custom is not None:
+        return custom
     if name in tokens.PALETTES:
         return list(tokens.PALETTES[name])
     try:
@@ -104,6 +107,15 @@ def palette_values(name):
         # The effects' modules failed to load; the overlay has already said so.
         found = None
     return list(found[1]) if found is not None else list(tokens.PALETTES["signal"])
+
+
+def custom_gradient_points(name, width, height):
+    """Unit layer coordinates, converting the colour editor's downward screen angle to AppKit."""
+    spec = custom_colours.parse(name)
+    if spec is None or width <= 0 or height <= 0:
+        return None
+    x0, y0, x1, y1 = custom_colours.endpoints(width, height, spec["angle"])
+    return (x0 / width, 1 - y0 / height), (x1 / width, 1 - y1 / height)
 
 
 def dark_appearance():

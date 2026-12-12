@@ -7,6 +7,7 @@ import logging
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import rumps
 
 import notices
-from kvm_bridge_app import TrayApp, _set_tray_title, _tray_item
+from kvm_bridge_app import TrayApp
 from core import i18n, locale
 from core import peerlist
 
@@ -37,6 +38,9 @@ class FakeContent:
     def setBody_(self, text):
         self.body = text
 
+    def setCategoryIdentifier_(self, category):
+        self.category = category
+
     def setSound_(self, sound):
         self.sound = sound
 
@@ -54,6 +58,9 @@ class FakeCenter:
         self.asked = []
         self.added = []
         self.delegate = None
+
+    def setNotificationCategories_(self, categories):
+        self.categories = categories
 
     def setDelegate_(self, delegate):
         self.delegate = delegate
@@ -74,6 +81,10 @@ class FakeFramework:
     UNNotificationPresentationOptionBanner = 16
     UNNotificationPresentationOptionList = 8
     UNNotificationPresentationOptionSound = 2
+    UNNotificationActionOptionForeground = 4
+    UNNotificationAction = SimpleNamespace(actionWithIdentifier_title_options_=lambda *args: args)
+    UNNotificationCategory = SimpleNamespace(
+        categoryWithIdentifier_actions_intentIdentifiers_options_=lambda name, *_args: name)
     UNMutableNotificationContent = FakeContent
     UNNotificationRequest = FakeRequest
 
@@ -104,6 +115,25 @@ class NoticesTest(unittest.TestCase):
     def setUp(self):
         self.framework = FakeFramework()
         self.notices = notices.Notices(logging.getLogger("test-notices"), framework=lambda: self.framework)
+
+    def test_audio_notification_routes_only_the_matching_action_once(self):
+        actions = []
+        self.assertTrue(self.notices.post('Audio', 'Open Audio to answer.', audio_action=actions.append))
+        note = self.framework.center.added[-1]
+        self.assertEqual(note.content.category, 'beamer-audio-approval')
+        activate = self.framework.center.delegate.activate
+        activate('old-notification', 'beamer-audio-allow')
+        activate(note.ident, 'beamer-audio-allow')
+        activate(note.ident, 'beamer-audio-decline')
+        self.assertEqual(actions, [True])
+
+    def test_audio_notification_body_and_decline_dispatch_distinct_actions(self):
+        actions = []
+        for choice in ('com.apple.UNNotificationDefaultActionIdentifier', 'beamer-audio-decline'):
+            self.assertTrue(self.notices.post('Audio', 'Answer in Beamer.', audio_action=actions.append))
+            note = self.framework.center.added[-1]
+            self.framework.center.delegate.activate(note.ident, choice)
+        self.assertEqual(actions, [None, False])
 
     def test_asking_requests_alerts_and_sound_once(self):
         self.notices.ask()
@@ -164,19 +194,14 @@ class _FakeTrayApp:
         self.logger = logging.getLogger("test-notices-tray")
         self.controller = mock.Mock()
         self.controller.cfg.hide_addresses = True
+        self.controller.cfg.input_mode = "both"
+        self.controller.cfg.independent_sources = False
         self.notices = mock.Mock()
         self._refusal_notices = peerlist.RefusalThrottle()
         self._refresh_tray_state = mock.Mock()
 
 
 class TrayNoticeTest(unittest.TestCase):
-    def test_tray_menu_titles_use_american_spelling(self):
-        with mock.patch.object(locale, "is_us_region", return_value=True):
-            item = _tray_item(i18n.tr("Minimise"), callback=None)
-            self.assertEqual(item.title, "Minimize")
-            _set_tray_title(item, i18n.tr("Initialising"))
-        self.assertEqual(item.title, "Initializing")
-
     def test_the_tray_app_posts_through_the_notices_not_rumps_with_addresses_hidden_as_set(self):
         fake = _FakeTrayApp()
         with mock.patch.object(rumps, "notification") as old, mock.patch("AppKit.NSBeep"):
@@ -187,13 +212,17 @@ class TrayNoticeTest(unittest.TestCase):
         self.assertNotIn("192.0.2.30", body)
 
     def test_repeated_refusals_update_the_tray_but_post_one_notice(self):
-        fake = _FakeTrayApp()
-        with mock.patch.object(rumps, "notification") as old, mock.patch("AppKit.NSBeep"):
-            fake._notify_user_main("Beamer", "Can't cross to Bee: it is driving Sea.")
-            fake._notify_user_main("Beamer", "Can't cross to Bee: it is driving Sea.")
-        old.assert_not_called()
-        self.assertEqual(fake.notices.post.call_count, 1)
-        self.assertEqual(fake._refresh_tray_state.call_count, 2)
+        for message in ("Can't cross to Bee: it is driving Sea.",
+                        "Can't cross to Bee: another computer is driving it.",
+                        "Can't cross to Bee: it is driving another computer."):
+            with self.subTest(message=message):
+                fake = _FakeTrayApp()
+                with mock.patch.object(rumps, "notification") as old, mock.patch("AppKit.NSBeep"):
+                    fake._notify_user_main("Beamer", message)
+                    fake._notify_user_main("Beamer", message)
+                old.assert_not_called()
+                self.assertEqual(fake.notices.post.call_count, 1)
+                self.assertEqual(fake._refresh_tray_state.call_count, 2)
 
     def test_tray_state_names_the_current_input_owner(self):
         fake = _FakeTrayApp()
@@ -206,7 +235,15 @@ class TrayNoticeTest(unittest.TestCase):
         fake.controller.driver_label = "Bee"
         self.assertEqual(fake._drive_status(), "Driven by Bee")
         fake.controller.driver = None
-        self.assertEqual(fake._drive_status(), "Idle")
+        self.assertEqual(fake._drive_status(), "Input on this Mac")
+
+    def test_tray_state_names_the_selected_device(self):
+        fake = _FakeTrayApp()
+        fake.controller.redirecting = True
+        fake.controller.on_label = "Sea"
+        for mode, expected in (("keyboard", "Keyboard on Sea"), ("mouse", "Mouse on Sea")):
+            fake.controller.cfg.input_mode = mode
+            self.assertEqual(fake._drive_status(), expected)
 
 
 if __name__ == "__main__":

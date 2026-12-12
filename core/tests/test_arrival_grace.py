@@ -128,7 +128,7 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
         laptop = return_edge.Rect(-1440, -900, 1440, 900)
         mapped = {"main": main, "laptop": laptop}
         link = SimpleNamespace(peer_id=b"owner-peer-id!!!", name="Owner")
-        positions = []
+        positions, arrivals = [], []
         desktop = SimpleNamespace(
             monitors=lambda: [main, laptop], display_map=lambda: mapped,
             set_cursor_position_with_callback=lambda x, y, on_placed, *, place_if_current:
@@ -137,20 +137,25 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
         responder = receiver.LinkResponder.__new__(receiver.LinkResponder)
         responder._lock = threading.RLock()
         responder._owner, responder._visit = link, 1
-        responder._arriving_visit, responder._armed = 1, []
-        responder._callbacks = {"arrival": None}
+        responder._headless_input_binding = None
+        grace = mock.Mock()
+        responder._arriving_visit, responder._armed = 1, [(link.peer_id, grace)]
+        responder._callbacks = {"arrival": lambda *args: arrivals.append(args)}
 
         with mock.patch.object(receiver.LinkResponder, "_desktop_module", return_value=desktop), \
-                mock.patch.object(receiver.LinkResponder, "_begin_unlock"):
+                mock.patch.object(receiver.LinkResponder, "_begin_unlock"), \
+                self.assertNoLogs(receiver.LOGGER, level=logging.WARNING):
             responder._land(link, {"edge": "left", "offset": 0.5, "display": "main", "side": "left"}, 1)
 
         self.assertEqual(positions, [(0, 540)])
+        grace.start_grace.assert_called_once_with()
+        self.assertEqual(arrivals, [("left", 0, 540)])
 
     def test_take_starts_grace_only_for_the_zone_back_to_its_owner(self):
         self.assertEqual(self._take({"stay": True}), (return_edge.HOLD, return_edge.CROSS))
 
     def test_a_take_that_lands_on_an_edge_holds_every_zone(self):
-        # rc14 (10-10-2026): the push that brought input here went on through a zone to a third machine.
+        # A push that brought input here could carry on through a zone to a third machine.
         self.assertEqual(self._take({"stay": False, "edge": "right", "offset": 0.5}),
                          (return_edge.HOLD, return_edge.HOLD))
 
@@ -174,6 +179,7 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
         responder_instance = receiver.LinkResponder.__new__(receiver.LinkResponder)
         responder_instance._lock = threading.RLock()
         responder_instance._owner = link
+        responder_instance._headless_input_binding = None
         responder_instance._visit = 1
         responder_instance._arriving_visit = 1
         responder_instance._armed = [(protocol.id_text(link.peer_id), edge)]
@@ -196,6 +202,9 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
         responder = receiver.LinkResponder.__new__(receiver.LinkResponder)
         responder._lock = threading.RLock()
         responder._owner, responder._visit = link, 1
+        responder._headless_input_binding = None
+        responder._notify_lock = threading.RLock()
+        responder._owner_events = collections.deque()
         responder._arriving_visit, responder._armed = 1, []
         responder._callbacks = {"arrival": None}
         retries, warped_for = [], []
@@ -249,6 +258,9 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
         ]
         responder_instance = receiver.LinkResponder.__new__(receiver.LinkResponder)
         responder_instance._owner = None
+        responder_instance.beam_endpoint = None
+        responder_instance.pointer_style = receiver.pointer_style.PointerStyleState()
+        responder_instance._independent_mode = False
         responder_instance._reach = frozenset((other_peer,))
         responder_instance._resistance = 10
         responder_instance._notch_span = None
@@ -263,7 +275,7 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
         responder_instance._owner_events = collections.deque()
         responder_instance._clipboard_stamp = lambda: None
         link = SimpleNamespace(peer_id=owner_peer, own_id=b"this-machine-id!", name="Owner")
-        focus = {"reach": (other_peer,), "resistance_px": 10, **how}
+        focus = {"route": 1, "reach": (other_peer,), "resistance_px": 10, **how}
 
         after = responder_instance._own_locked(link, focus, peers, zones)
         if not focus["stay"] and land:

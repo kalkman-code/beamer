@@ -3,6 +3,7 @@ import sys
 import unittest
 import copy
 import tempfile
+import threading
 from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
@@ -10,7 +11,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "win_app"))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLineEdit
 
 import peers_view
 import pages_win
@@ -26,22 +27,22 @@ APP = QApplication.instance() or QApplication([])
 
 
 class DormantRowTests(unittest.TestCase):
-    def test_dormant_machines_mark_overview_and_crossing_for_attention(self):
+    def test_dormant_machines_mark_readiness_and_features_for_attention(self):
         self.assertEqual(pages_win.dots(False, None, dormant=True),
-                         {"overview": "amber", "crossing": "amber"})
+                         {"computers": "amber", "readiness": "amber", "features": "amber"})
 
     def test_row_shows_needs_repair_and_reason(self):
         state = peers_view.describe({"dormant": True, "dormant_reason": "forgotten", "send": True}, "Desk",
                                     up=False, driving=False, input_there=False, kind="unreachable", status="offline",
                                     waking=False)
-        self.assertEqual((state.word, state.detail), ("Needs re-pair", "The other machine no longer has this pairing."))
+        self.assertEqual((state.word, state.detail), ('Pair again', "The other computer no longer has this pairing."))
 
     def test_peer_row_exposes_a_repair_action(self):
         called = []
         row = PeerRow("token", lambda *_: None, lambda *_: None, lambda *_: None, lambda *_: None,
                       lambda *_: None, on_repair=called.append)
         self.assertTrue(hasattr(row, "repair_button"))
-        self.assertIn("Re-pair", row.repair_button.text())
+        self.assertIn("Pair again", row.repair_button.text())
         state = peers_view.describe({"dormant": True, "dormant_reason": "forgotten", "send": True}, "Desk",
                                     up=False, driving=False, input_there=False, kind="none", status="", waking=False)
         row.refresh({"id": "id", "name": "Desk", "port": 24820, "dormant": True,
@@ -51,6 +52,7 @@ class DormantRowTests(unittest.TestCase):
         self.assertEqual(called, ["token"])
 
     def test_re_pair_opens_the_existing_sheet_for_the_saved_address(self):
+        lifecycle = mock.Mock()
         app = SimpleNamespace(
             _peer_entries=[{"token": "token", "host": "192.0.2.10"}],
             _hide_addresses=lambda: False,
@@ -58,18 +60,27 @@ class DormantRowTests(unittest.TestCase):
             sheet=SimpleNamespace(address=mock.Mock(), setVisible=mock.Mock()),
             machines=SimpleNamespace(set_pairing_open=mock.Mock()),
             _refresh_pairing=mock.Mock(),
-            _cancel_nearby=mock.Mock(),
+            _cancel_nearby=lifecycle.cancel_nearby,
+            pairing=SimpleNamespace(cancel_pairing=lifecycle.cancel_code),
+            _mount_pairing_sheet=lifecycle.mount,
             _select_page=mock.Mock(),
+            _reveal_pairing_sheet=mock.Mock(),
         )
+        for name in ("_cancel_code", "_close_phone_pairing", "_open_pairing_sheet"):
+            setattr(app, name, getattr(kvm_bridge_win.WindowsApplication, name).__get__(app))
 
         kvm_bridge_win.WindowsApplication._re_pair(app, "token")
         app._cancel_nearby.assert_called_once_with()
+        self.assertEqual(lifecycle.mock_calls, [mock.call.cancel_nearby(), mock.call.cancel_code(),
+                                                mock.call.mount("computer")])
 
         self.assertTrue(app._pairing_open)
+        self.assertEqual(app._pairing_owner, "computer")
+        app._select_page.assert_called_once_with("computers")
         app.sheet.address.setText.assert_called_once_with("192.0.2.10")
-        app.sheet.setVisible.assert_called_once_with(True)
-        app.machines.set_pairing_open.assert_called_once_with(True)
-        app._refresh_pairing.assert_called_once_with()
+        self.assertEqual(app.sheet.setVisible.call_args_list, [mock.call(True)] * 2)
+        self.assertEqual(app.machines.set_pairing_open.call_args_list, [mock.call(True)] * 2)
+        self.assertEqual(app._refresh_pairing.call_args_list, [mock.call()] * 2)
 
     def test_programmatic_repair_selection_checks_the_real_discovery_button(self):
         selected = []
@@ -81,6 +92,7 @@ class DormantRowTests(unittest.TestCase):
              "pairing": pairing.PAIRING_V3, "pair_id": "other"},
         ])
         sheet.code.setText("123456")
+        sheet._refresh_pair_button()
 
         sheet._pick("192.0.2.10")
 
@@ -99,32 +111,84 @@ class DormantRowTests(unittest.TestCase):
         sheet = PairingSheet(lambda: None, lambda: None, lambda *args: None, selected.append)
         sheet.set_machines(machines)
         sheet.code.setText("123456")
+        sheet._refresh_pair_button()
         sheet._pick("192.0.2.11")
+        lifecycle = mock.Mock()
         app = SimpleNamespace(
             _peer_entries=[{"token": "token", "host": "192.0.2.10"}],
             _hide_addresses=lambda: True,
             _pairing_open=False,
             _shown=lambda text: text,
-            pairing=SimpleNamespace(machines=lambda: machines),
+            pairing=SimpleNamespace(machines=lambda: machines, cancel_pairing=lifecycle.cancel_code),
             sheet=sheet,
             machines=SimpleNamespace(set_pairing_open=mock.Mock()),
             _refresh_pairing=lambda: sheet.set_machines(machines),
-            _cancel_nearby=mock.Mock(),
+            _cancel_nearby=lifecycle.cancel_nearby,
+            _mount_pairing_sheet=lifecycle.mount,
             _select_page=mock.Mock(),
+            _reveal_pairing_sheet=mock.Mock(),
         )
+        for name in ("_cancel_code", "_close_phone_pairing", "_open_pairing_sheet"):
+            setattr(app, name, getattr(kvm_bridge_win.WindowsApplication, name).__get__(app))
 
         kvm_bridge_win.WindowsApplication._re_pair(app, "token")
         app._cancel_nearby.assert_called_once_with()
+        self.assertEqual(lifecycle.mock_calls, [mock.call.cancel_nearby(), mock.call.cancel_code(),
+                                                mock.call.mount("computer")])
 
+        self.assertTrue(app._pairing_open)
+        self.assertEqual(app._pairing_owner, "computer")
+        self.assertEqual(sheet.step, "code")
         self.assertEqual(sheet.chosen_machine()["address"], "192.0.2.10")
         self.assertTrue(sheet.pair_button.isEnabled())
         self.assertEqual(selected[-1]["address"], "192.0.2.10")
+
+    def test_re_pair_with_hidden_addresses_falls_back_to_masked_address_step_when_not_discovered(self):
+        machines = [
+            {"name": "Other", "address": "192.0.2.11", "platform": "windows",
+             "pairing": pairing.PAIRING_V3, "pair_id": "other"},
+        ]
+        selected = []
+        sheet = PairingSheet(lambda: None, lambda: None, lambda *args: None, selected.append,
+                             hide_addresses=lambda: True)
+        sheet.set_machines(machines)
+        lifecycle = mock.Mock()
+        app = SimpleNamespace(
+            _peer_entries=[{"token": "token", "host": "192.0.2.10"}],
+            _hide_addresses=lambda: True,
+            _pairing_open=False,
+            _shown=lambda text: text,
+            pairing=SimpleNamespace(machines=lambda: machines, cancel_pairing=lifecycle.cancel_code),
+            sheet=sheet,
+            machines=SimpleNamespace(set_pairing_open=mock.Mock()),
+            _refresh_pairing=lambda: sheet.set_machines(machines),
+            _cancel_nearby=lifecycle.cancel_nearby,
+            _mount_pairing_sheet=lifecycle.mount,
+            _select_page=mock.Mock(),
+            _reveal_pairing_sheet=mock.Mock(),
+        )
+        for name in ("_cancel_code", "_close_phone_pairing", "_open_pairing_sheet"):
+            setattr(app, name, getattr(kvm_bridge_win.WindowsApplication, name).__get__(app))
+
+        kvm_bridge_win.WindowsApplication._re_pair(app, "token")
+        app._cancel_nearby.assert_called_once_with()
+        self.assertTrue(app._pairing_open)
+        self.assertEqual(sheet.step, "address")
+        self.assertFalse(sheet.address_box.isHidden())
+        self.assertEqual(sheet.address.text(), "192.0.2.10")
+        self.assertEqual(sheet.address.echoMode(), QLineEdit.EchoMode.Password)
+        sheet.code.setText("123456")
+        sheet._refresh_pair_button()
+        self.assertTrue(sheet.pair_button.isEnabled())
 
 
 class DormantCrossingTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        if sys.platform == "win32":
+            self.enterContext(mock.patch("file_drag_win.NativeFileDrag", return_value=mock.Mock(
+                handing_off=False, native_running=threading.Event())))
         self.path = Path(self.directory.name) / "settings.json"
         self.peer = protocol.id_text(harness.B)
         self.other = protocol.id_text(harness.C)
@@ -142,8 +206,8 @@ class DormantCrossingTests(unittest.TestCase):
                 mock.patch.object(kvm_bridge_win.WindowsApplication, "_refresh_window"):
             self.window = kvm_bridge_win.WindowsApplication(self.path)
         self.window.full_screen_timer.stop()
-        self.addCleanup(self.window.server.stop)
         self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.quit)
 
     def test_persisted_dormant_peer_is_off_the_map_but_kept_in_the_ledger(self):
         window = self.window
@@ -242,6 +306,11 @@ class DormantCrossingTests(unittest.TestCase):
                 key: {"x": rect.x, "y": rect.y, "w": rect.width, "h": rect.height}
                 for key, rect in displays.items()
             }
+            from core.physical_displays import MeasuredRect
+            for key, rect in displays.items():
+                if isinstance(rect, MeasuredRect):
+                    expected_layout[self.own]["displays"][key].update(
+                        mm_w=rect.mm_width, mm_h=rect.mm_height)
         self.assertEqual(saved["layout"], expected_layout)
         self.assertNotIn("dormant", saved["peers"][0])
 

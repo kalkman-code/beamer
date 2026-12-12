@@ -16,6 +16,7 @@ import AppKit  # noqa: E402
 
 import theme  # noqa: E402
 import tokens  # noqa: E402
+from mac_app.macos_compat import native_dictionary  # noqa: E402
 
 # The window's content, in points; dmg_settings.py places the icons on these centres.
 WIDTH, HEIGHT = 640, 400
@@ -36,7 +37,7 @@ def text(words, size, weight, ink, centre_y):
         AppKit.NSForegroundColorAttributeName: colour(ink),
         AppKit.NSParagraphStyleAttributeName: style,
     }
-    string = AppKit.NSAttributedString.alloc().initWithString_attributes_(words, attributes)
+    string = AppKit.NSAttributedString.alloc().initWithString_attributes_(words, native_dictionary(attributes))
     height = string.size().height
     string.drawInRect_(AppKit.NSMakeRect(0, HEIGHT - centre_y - height / 2, WIDTH, height))
 
@@ -91,7 +92,7 @@ def draw(scale):
     head.fill()
 
     AppKit.NSGraphicsContext.restoreGraphicsState()
-    data = rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {})
+    data = rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, None)
     name = "background.png" if scale == 1 else f"background@{scale}x.png"
     data.writeToFile_atomically_(str(HERE / name), True)
     return HERE / name

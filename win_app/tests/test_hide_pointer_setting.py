@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -53,10 +55,25 @@ class HidePointerSettingTests(unittest.TestCase):
         patch = mock.patch.object(kvm_bridge_win, "desktop_win", self.desktop)
         patch.start()
         self.addCleanup(patch.stop)
+        if sys.platform == 'win32':
+            self.enterContext(mock.patch('file_drag_win.NativeFileDrag', return_value=mock.Mock(
+                handing_off=False, native_running=threading.Event())))
         self.window = kvm_bridge_win.WindowsApplication(self.config)
         self.addCleanup(self.window.deleteLater)
         self.addCleanup(self.window.server.stop)
         self.window._idle_pointer._settle = 60
+        pointer_redirecting = mock.patch.object(type(self.window.sender), "pointer_redirecting",
+                                                new_callable=mock.PropertyMock, return_value=True)
+        pointer_redirecting.start()
+        self.addCleanup(pointer_redirecting.stop)
+
+    def test_keyboard_only_sending_keeps_pointer_and_veil_local(self):
+        with mock.patch.object(type(self.window.sender), "pointer_redirecting",
+                               new_callable=mock.PropertyMock, return_value=False):
+            self.window._on_sender_redirecting(True)
+            self.app.processEvents()
+        self.assertNotIn(("hide", "driving"), self.desktop.calls)
+        self.assertTrue(self.window._veil is None or not self.window._veil.isVisible())
 
     def test_defaults_on_and_persists(self):
         self.assertTrue(self.window._config.hide_idle_pointer)
@@ -120,12 +137,14 @@ class HidePointerSettingTests(unittest.TestCase):
         self.window._idle_pointer.cancel()
         self.window._idle_pointer = self.window._make_idle_pointer()
         with mock.patch.object(kvm_bridge_win.platform_parts, "WAYLAND", True):
-            module = self.window._input_module()
+            self.window._pointer_feature_modules(self.window._config)
+            module = self.window.idle_pointer_module
+        self.addCleanup(self.window.fullscreen_hold_module.deleteLater)
         self.addCleanup(module.deleteLater)
         self.assertIsNone(self.window._idle_pointer)
         self.assertTrue(self.window.pointer_switch.isHidden())
         notes = [label for label in module.findChildren(QLabel)
-                 if "cannot hide the pointer after another machine stops driving" in label.text()]
+                 if "cannot hide the pointer after another computer stops driving this PC" in label.text()]
         self.assertEqual(len(notes), 1)
         self.assertFalse(notes[0].isHidden())
         self.desktop.calls.clear()
@@ -139,11 +158,13 @@ class HidePointerSettingTests(unittest.TestCase):
         from PySide6.QtWidgets import QLabel
 
         with mock.patch.object(kvm_bridge_win.platform_parts, "WAYLAND", False):
-            module = self.window._input_module()
+            self.window._pointer_feature_modules(self.window._config)
+            module = self.window.idle_pointer_module
+        self.addCleanup(self.window.fullscreen_hold_module.deleteLater)
         self.addCleanup(module.deleteLater)
         self.assertFalse(self.window.pointer_switch.isHidden())
         notes = [label for label in module.findChildren(QLabel)
-                 if "cannot hide the pointer after another machine stops driving" in label.text()]
+                 if "cannot hide the pointer after another computer stops driving this PC" in label.text()]
         self.assertEqual(len(notes), 1)
         self.assertTrue(notes[0].isHidden())
 

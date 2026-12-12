@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(beamer_phone_video_gst LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
+add_library(phone-video-gst SHARED encoded_source.cpp)
+target_link_libraries(phone-video-gst PRIVATE PkgConfig::GST)
+set_target_properties(phone-video-gst PROPERTIES PREFIX "")

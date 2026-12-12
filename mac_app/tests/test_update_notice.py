@@ -1,5 +1,6 @@
-"""Native update notice, built offscreen with synthetic settings; Claude pass only."""
+"""Native update notice, built offscreen with synthetic settings."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
 
@@ -13,6 +14,12 @@ FOUND = updates.Release("1.5.11", "https://github.com/kalkman-code/beamer/releas
 
 
 class UpdateNoticeTest(fixture.Page):
+    def _attach_tray(self, window):
+        tray = SimpleNamespace(controller=self.controller, control_window=window,
+                               tray_menu=mock.Mock(), update_notice=None, update_url=None)
+        window.update_handler = lambda found, manual=False: kvm.TrayApp._update_found(tray, found, manual=manual)
+        window.update_notice_handler = lambda notice: kvm.TrayApp._refresh_update_header(tray, notice)
+        return tray
     def test_hidden_notice_does_not_keep_a_width_link_to_the_window(self):
         window = self.build([])
         notice = window.update_notice.view
@@ -56,21 +63,17 @@ class UpdateNoticeTest(fixture.Page):
 
     def test_quiet_patch_does_not_change_menu_header_but_important_release_does_once(self):
         window = self.build([])
-        header = SimpleNamespace(title="", set_callback=lambda cb: setattr(header, "callback", cb))
-        tray = SimpleNamespace(controller=self.controller, control_window=window, header_item=header,
-                               open_update=lambda _sender: None, update_url=None)
-        window.update_handler = lambda found, **kw: kvm.TrayApp._update_found(tray, found, **kw)
+        tray = self._attach_tray(window)
         window.update_handler(updates.newer_release("1.5.10", {"tag_name": "v1.5.11"}))
-        self.assertIsNone(header.callback)
-        self.assertNotIn("available", header.title)
+        self.assertIsNone(tray.update_notice)
         important = updates.newer_release("1.5.10", {
             "tag_name": "v1.5.12", "body": "<!-- beamer-notify: important -->"})
         window.update_handler(important)
-        self.assertIsNotNone(header.callback)
+        self.assertEqual(tray.update_notice[:2], important[:2])
         window.dismissUpdate_(None)
         window.update_handler(important)
         self.assertTrue(window.update_notice.view.isHidden())
-        self.assertIsNone(header.callback)
+        self.assertIsNone(tray.update_notice)
 
     def test_explicit_check_resurfaces_a_dismissed_action_until_dismissed_again(self):
         window = self.build([])
@@ -118,7 +121,7 @@ class UpdateNoticeTest(fixture.Page):
 
     def test_dismissal_survives_rebuilding_and_other_settings_changes(self):
         window = self.build([])
-        window.show_update(FOUND)
+        window.show_update(FOUND, manual=True)
         self.assertFalse(window.update_notice.view.isHidden())
         self.assertFalse(window.window.isVisible())
         window.dismissUpdate_(None)
@@ -145,18 +148,42 @@ class UpdateNoticeTest(fixture.Page):
 
     def test_switching_off_clears_the_tray_download_action(self):
         window = self.build([])
-        header = SimpleNamespace(title="", set_callback=lambda callback: setattr(header, "callback", callback))
-        tray = SimpleNamespace(controller=self.controller, control_window=window, header_item=header,
-                               open_update=lambda _sender: None, update_url=None)
-        window.update_handler = lambda found: kvm.TrayApp._update_found(tray, found)
+        tray = self._attach_tray(window)
         window.update_handler(FOUND)
-        self.assertIsNotNone(header.callback)
+        self.assertEqual(tray.update_notice[:2], FOUND[:2])
         window._set_check_updates(False)
         self.assertIsNone(tray.update_url)
-        self.assertIsNone(header.callback)
-        self.assertNotIn("available", header.title)
+        self.assertIsNone(tray.update_notice)
         window.update_handler(FOUND)
-        self.assertIsNone(header.callback)
+        self.assertIsNone(tray.update_notice)
+
+    def test_dismissal_clears_global_actions_but_keeps_the_manually_found_download(self):
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic):
+                window = self.build([])
+                window.controller.update_config(replace(window.controller.cfg, check_updates=automatic))
+                tray = self._attach_tray(window)
+                window.update_checker = SimpleNamespace(check_now=mock.Mock())
+                window.checkForUpdates_(None)
+                window.update_checker.check_now.assert_called_once_with(manual=True)
+                window.show_update_check("available", FOUND)
+                self.assertFalse(window.update_notice.view.isHidden())
+                self.assertEqual(tray.update_notice[:2], FOUND[:2])
+                window.update_checker.check_now.reset_mock()
+                window.dismissUpdate_(None)
+                self.assertTrue(window.update_notice.view.isHidden())
+                self.assertFalse(window._manual_update)
+                self.assertIsNone(tray.update_notice)
+                self.assertIsNone(tray.update_url)
+                self.assertEqual(window._update, FOUND)
+                self.assertEqual(window.update_url, FOUND[1])
+                self.assertFalse(window.update_button.view.isHidden())
+                self.assertIn(FOUND[0], window.update_status.text)
+                window.update_checker.check_now.assert_not_called()
+                workspace = mock.Mock()
+                with mock.patch.object(kvm.AppKit, "NSWorkspace", SimpleNamespace(sharedWorkspace=lambda: workspace)):
+                    window.update_button.view.performClick_(None)
+                self.assertEqual(workspace.openURL_.call_args.args[0].absoluteString(), FOUND[1])
 
     def test_whats_new_opens_the_release_only_on_a_click(self):
         window = self.build([])
@@ -169,7 +196,27 @@ class UpdateNoticeTest(fixture.Page):
 
     def test_failed_save_keeps_the_notice_available(self):
         window = self.build([])
-        window.show_update(FOUND)
+        tray = self._attach_tray(window)
+        window.update_handler(FOUND, manual=True)
         with mock.patch.object(self.store, "save", side_effect=settings_store.SettingsError("read only")):
             window.dismissUpdate_(None)
         self.assertFalse(window.update_notice.view.isHidden())
+        self.assertTrue(window._manual_update)
+        self.assertEqual(tray.update_notice[:2], FOUND[:2])
+        self.assertEqual(tray.update_url, FOUND[1])
+
+    def test_manual_check_runs_with_automatic_checks_off(self):
+        window = self.build([])
+        window.controller.update_config(replace(window.controller.cfg, check_updates=False))
+        window.update_checker = SimpleNamespace(check_now=mock.Mock())
+        with mock.patch.object(window.update_checker, "check_now") as check:
+            window.checkForUpdates_(None)
+        check.assert_called_once_with(manual=True)
+        self.assertIn("Checking", window.update_status.text)
+
+    def test_quiet_patch_does_not_show_a_global_notice(self):
+        window = self.build([])
+        tray = self._attach_tray(window)
+        window.show_update(updates.Release("1.6.1", FOUND[1], False))
+        self.assertTrue(window.update_notice.view.isHidden())
+        self.assertIsNone(tray.update_notice)

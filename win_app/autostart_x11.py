@@ -79,6 +79,7 @@ def is_enabled(base: Optional[os.PathLike] = None) -> bool:
     except OSError:
         return False
     in_entry = False
+    values = {}
     for line in lines:
         line = line.strip()
         if line.startswith("["):
@@ -86,9 +87,10 @@ def is_enabled(base: Optional[os.PathLike] = None) -> bool:
         elif in_entry:
             key, _, value = line.partition("=")
             key, value = key.strip(), value.strip()
+            values[key] = value
             if (key == "Hidden" and value == "true") or (key == "X-GNOME-Autostart-enabled" and value == "false"):
                 return False
-    return True
+    return values.get("Type") == "Application" and bool(values.get("Exec"))
 
 
 def set_enabled(enabled: bool, exe: str, base: Optional[os.PathLike] = None) -> None:

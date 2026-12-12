@@ -5,9 +5,11 @@ from PySide6.QtGui import QAccessible, QColor, QFontMetrics, QPainter, QPainterP
 from PySide6.QtWidgets import (QAccessibleWidget, QCheckBox, QFrame, QGraphicsOpacityEffect,
                                QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QPushButton,
                                QSizePolicy, QStyle, QStyleOptionButton, QVBoxLayout, QWidget)
+from shiboken6 import isValid
 
 from core.i18n import N_, tr
-from core import profiles, ways
+from core import alpha as core_alpha, profiles, ways
+import highlight_style
 import theme
 import widgets
 
@@ -45,7 +47,7 @@ def _quiet_style(button):
 SIDE_NAMES = {"left": N_("Left"), "right": N_("Right"), "top": N_("Top"), "bottom": N_("Bottom")}
 CORNER_TITLES = {"top_left": N_("Top left"), "top_right": N_("Top right"),
                  "bottom_left": N_("Bottom left"), "bottom_right": N_("Bottom right")}
-CHIP_HEIGHT = 26
+CHIP_HEIGHT = 28
 
 
 def _tone(name, alpha=1.0):
@@ -65,62 +67,118 @@ class _Flow(QLayout):
     def __init__(self, parent=None, gap=6):
         super().__init__(parent)
         self._items, self._gap = [], gap
+        widgets.dispose_layout_items_on_destroy(self, self._items)
         self.setContentsMargins(0, 0, 0, 0)
 
+    @theme.qt_override
     def addItem(self, item):
         self._items.append(item)
 
+    def _live_items(self):
+        live = []
+        for item in self._items:
+            if not isValid(item):
+                continue
+            try:
+                widget = item.widget()
+            except RuntimeError:
+                continue
+            if widget is not None and not isValid(widget):
+                widgets.delete_layout_item(item)
+                continue
+            live.append(item)
+        if len(live) != len(self._items):
+            self._items[:] = live
+        return live
+
+    @theme.qt_override
     def count(self):
-        return len(self._items)
+        return len(self._live_items())
 
+    @theme.qt_override
     def itemAt(self, index):
-        return self._items[index] if 0 <= index < len(self._items) else None
+        items = self._live_items()
+        return items[index] if 0 <= index < len(items) else None
 
+    @theme.qt_override
     def takeAt(self, index):
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
+        items = self._live_items()
+        return self._items.pop(index) if 0 <= index < len(items) else None
 
-    def order(self, widgets):
-        by_widget = {item.widget(): item for item in self._items}
-        self._items = [by_widget[widget] for widget in widgets if widget in by_widget]
+    def order(self, ordered_widgets):
+        by_widget = {item.widget(): item for item in self._live_items() if item.widget() is not None}
+        self._items[:] = []
+        for widget in ordered_widgets:
+            if not isValid(widget):
+                continue
+            item = by_widget.pop(widget, None)
+            if item is None:
+                self.addWidget(widget)
+            else:
+                self._items.append(item)
+        for item in by_widget.values():
+            if isValid(item):
+                widgets.delete_layout_item(item)
         self.invalidate()
 
+    @theme.qt_override
     def hasHeightForWidth(self):
         return True
 
+    @theme.qt_override
     def heightForWidth(self, width):
         return self._place(QRect(0, 0, width, 0), False)
 
+    @theme.qt_override
     def minimumHeightForWidth(self, width):
         return self.heightForWidth(width)
 
+    @theme.qt_override
     def setGeometry(self, rect):
         super().setGeometry(rect)
         self._place(rect, True)
 
+    @theme.qt_override
     def sizeHint(self):
-        shown = [item for item in self._items if not item.isEmpty()]
-        width = sum(item.sizeHint().width() for item in shown) + self._gap * max(0, len(shown) - 1)
-        return QSize(width, CHIP_HEIGHT)
+        shown = [item for item in self._live_items() if not item.isEmpty()]
+        margins = self.contentsMargins()
+        width = (sum(item.sizeHint().width() for item in shown) + self._gap * max(0, len(shown) - 1)
+                 + margins.left() + margins.right())
+        return QSize(width, self.heightForWidth(width))
 
+    @theme.qt_override
     def minimumSize(self):
-        shown = [item for item in self._items if not item.isEmpty()]
-        return QSize(max((item.minimumSize().width() for item in shown), default=0), CHIP_HEIGHT if shown else 0)
+        shown = [item for item in self._live_items() if not item.isEmpty()]
+        margins = self.contentsMargins()
+        return QSize(max((item.minimumSize().width() for item in shown), default=0)
+                     + margins.left() + margins.right(),
+                     (CHIP_HEIGHT if shown else 0) + margins.top() + margins.bottom())
 
     def _place(self, rect, apply):
+        origin_y = rect.y()
+        margins = self.contentsMargins()
+        rect = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
         x, y, line = rect.x(), rect.y(), 0
-        for item in self._items:
-            if item.isEmpty():
-                continue
+        shown = [item for item in self._live_items() if not item.isEmpty()]
+        for item in shown:
             hint = item.sizeHint()
             width = min(hint.width(), max(1, rect.width()))
+            remaining = rect.right() + 1 - x
+            if isinstance(item.widget(), _Chip) and remaining >= item.widget().minimumSizeHint().width():
+                width = min(width, remaining)
             if x > rect.x() and x + width > rect.x() + rect.width():
                 x, y = rect.x(), y + line + self._gap
                 line = 0
+            if getattr(self, 'trailing_last', False) and item is shown[-1]:
+                # A destructive last action is separated by the free space on its line.
+                x = max(x, rect.x() + rect.width() - width)
+            widget = item.widget()
+            height = widget.heightForWidth(width) if isinstance(widget, _Chip) or widget.hasHeightForWidth() else hint.height()
             if apply:
-                item.setGeometry(QRect(QPoint(x, y), QSize(width, hint.height())))
+                item.setGeometry(QRect(QPoint(x, y), QSize(width, height)))
             x += width + self._gap
-            line = max(line, hint.height())
-        return y + line - rect.y() if line else 0
+            line = max(line, height)
+        return y + line - origin_y + margins.bottom() if line else margins.top() + margins.bottom()
 
 
 class _Segment(QPushButton):
@@ -138,6 +196,7 @@ class _Segment(QPushButton):
         self.setStyleSheet("QPushButton { background: transparent; border: 0; padding: 0; min-width: 0; min-height: 0; }"
                            " QPushButton[keyboard_ring=\"true\"]:focus { border: 1px solid " + theme.colour("signal") + "; }")
 
+    @theme.qt_override
     def nextCheckState(self):
         pass
 
@@ -151,8 +210,10 @@ class _Chip(QPushButton):
         self.edge_on = False
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(CHIP_HEIGHT)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(CHIP_HEIGHT)
+        # The flow owns height; a page-wide fit can observe a temporary chip width.
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setSizePolicy(policy)
         self.setStyleSheet("QPushButton { padding: 0; min-width: 0; min-height: 0; }")
         self.setFont(theme.font(12))
         self.clicked.connect(lambda _checked=False: on_click(self.side))
@@ -162,6 +223,7 @@ class _Chip(QPushButton):
             segment.hide()
             self.segments[third] = segment
 
+    @theme.qt_override
     def nextCheckState(self):
         pass
 
@@ -194,14 +256,23 @@ class _Chip(QPushButton):
 
     def _natural(self):
         advance = QFontMetrics(self.font()).horizontalAdvance(self.text_)
-        return 8 + 14 + 6 + advance + 10 + (28 if self.kind == "contact" else 0) + 2
+        return 8 + advance + 10 + (28 if self.kind == "contact" else 0) + 2
 
+    @theme.qt_override
     def sizeHint(self):
         return QSize(self._natural(), CHIP_HEIGHT)
 
+    @theme.qt_override
     def minimumSizeHint(self):
         return QSize(min(self._natural(), 84), CHIP_HEIGHT)
 
+    @theme.qt_override
+    def heightForWidth(self, width):
+        room = max(1, width - 18 - (28 if self.kind == "contact" else 0))
+        bounds = self.fontMetrics().boundingRect(QRect(0, 0, room, 10000), int(Qt.TextFlag.TextWordWrap), self.text_)
+        return max(CHIP_HEIGHT, bounds.height() + 10)
+
+    @theme.qt_override
     def resizeEvent(self, event):
         super().resizeEvent(event)
         bar_x = self.width() - 10 - 22
@@ -209,55 +280,27 @@ class _Chip(QPushButton):
             centre = bar_x + 1 + index * 7.3 + 2.5
             segment.setGeometry(round(centre - 4.5), 2, 9, CHIP_HEIGHT - 4)
 
+    @theme.qt_override
     def enterEvent(self, event):
         super().enterEvent(event)
         self.update()
 
+    @theme.qt_override
     def leaveEvent(self, event):
         super().leaveEvent(event)
         self.update()
 
+    @theme.qt_override
     def focusInEvent(self, event):
         super().focusInEvent(event)
         self.update()
 
+    @theme.qt_override
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
         self.update()
 
-    def _icon(self, painter, colour):
-        pen = QPen(colour, 1.5)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.save()
-        painter.translate(8, (CHIP_HEIGHT - 14) / 2)
-        path = QPainterPath()
-        if self.kind == "free":
-            path.moveTo(7, 3)
-            path.lineTo(7, 11)
-            path.moveTo(3, 7)
-            path.lineTo(11, 7)
-        elif self.kind in ("on", "kept"):
-            path.moveTo(10.5, 4.5)
-            path.lineTo(5, 4.5)
-            path.arcTo(QRectF(2.5, 4.5, 5, 5), 90, 180)
-            path.lineTo(11, 9.5)
-            path.moveTo(9, 7.5)
-            path.lineTo(11, 9.5)
-            path.lineTo(9, 11.5)
-        else:
-            path.moveTo(2, 2.5)
-            path.lineTo(2, 11.5)
-            path.moveTo(5, 7)
-            path.lineTo(12, 7)
-            path.moveTo(9.5, 4.5)
-            path.lineTo(12, 7)
-            path.lineTo(9.5, 9.5)
-        painter.drawPath(path)
-        painter.restore()
-
+    @theme.qt_override
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -265,43 +308,33 @@ class _Chip(QPushButton):
         lit = kind == "on" or (kind == "contact" and self.edge_on)
         hover = self.underMouse() and live
         pressed = self.isDown() and live
-        border, fill, ink, icon = _tone("edge"), None, _tone("ink_2"), _tone("ink_2")
+        border, fill, ink = _tone("edge"), None, _tone("ink_2")
         dashed = False
         if lit:
-            border, fill, ink, icon = _tone("signal"), _tone("signal_dim"), _tone("ink"), _tone("signal")
+            border, fill, ink = _tone("signal"), _tone("signal_dim"), _tone("ink")
         elif kind == "contact":
-            ink = icon = _tone("ink_3")
+            ink = _tone("ink_3")
         elif kind == "kept":
-            border, ink, icon, dashed = _tone("signal", .45), _tone("ink_3"), _tone("ink_3"), True
+            border, ink, dashed = _tone("signal", .45), _tone("ink_3"), True
         elif kind == "free":
             dashed = True
         elif kind == "held":
-            border, ink, icon = _tone("rule"), _tone("ink_3"), _tone("ink_3")
+            border, ink = _tone("rule"), _tone("ink_3")
             painter.setOpacity(.45)
         if not live:
-            border, fill, ink, icon, dashed = _tone("rule"), None, _tone("ink_3"), _tone("ink_3"), False
+            border, fill, ink, dashed = _tone("rule"), None, _tone("ink_3"), False
         if pressed:
             border, fill, ink, dashed = _tone("signal"), _mix("signal_dim", "signal", .12), _tone("ink"), False
         elif hover:
             border, fill, ink, dashed = _tone("ink_2"), _mix("panel", "well", .5), _tone("ink"), False
-        rect = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
-        pen = QPen(border, 1)
-        if dashed:
-            pen.setDashPattern([3.0, 3.0])
-        painter.setPen(pen)
-        painter.setBrush(fill if fill is not None else Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 5, 5)
-        if pressed:
-            painter.setPen(QPen(QColor(0, 0, 0, 90), 1))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 4, 4)
-        self._icon(painter, icon)
+        highlight_style.paint_box(painter, self.rect(), fill=fill, border=border, dashed=dashed,
+                                  pressed=pressed, focused=widgets.focus_ring_visible(self))
         bar = 28 if kind == "contact" else 0
         painter.setFont(self.font())
         painter.setPen(ink)
-        room = max(1, self.width() - 28 - 10 - bar)
-        painter.drawText(QRectF(28, 0, room, CHIP_HEIGHT), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                         QFontMetrics(self.font()).elidedText(self.text_, Qt.TextElideMode.ElideRight, round(room)))
+        room = max(1, self.width() - 8 - 10 - bar)
+        painter.drawText(QRectF(8, 0, room, self.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft |
+                         Qt.TextFlag.TextWordWrap, self.text_)
         if kind == "contact":
             bar_x = self.width() - 10 - 22
             for index, third in enumerate(ways.PARTS):
@@ -311,11 +344,6 @@ class _Chip(QPushButton):
                 painter.setPen(stroke)
                 start = bar_x + 1 + index * 7.3
                 painter.drawLine(QPointF(start, CHIP_HEIGHT / 2), QPointF(start + 5, CHIP_HEIGHT / 2))
-        if widgets.focus_ring_visible(self):
-            painter.setOpacity(1)
-            painter.setPen(QPen(_tone("signal"), 2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 5, 5)
         painter.end()
 
 
@@ -352,7 +380,7 @@ class EdgeChips(QWidget):
                 # A left-out row shows only the ways it keeps.
                 chip.hide()
                 continue
-            held_by = labels.get(sides[side].get("by"), tr("Another machine")) if kind == "held" else ""
+            held_by = labels.get(sides[side].get("by"), tr('Another computer')) if kind == "held" else ""
             if kind == "contact":
                 answer = tr("turn it off" if edge_on else "turn it on")
                 chip.set_state("contact", title, edge_on,
@@ -395,6 +423,7 @@ class _CornerButton(QPushButton):
         self.setStyleSheet("QPushButton { padding: 0; }")
         self.clicked.connect(lambda _checked=False: callback(self.corner))
 
+    @theme.qt_override
     def nextCheckState(self):
         pass
 
@@ -409,22 +438,27 @@ class _CornerButton(QPushButton):
         self.blockSignals(False)
         self.update()
 
+    @theme.qt_override
     def enterEvent(self, event):
         super().enterEvent(event)
         self.update()
 
+    @theme.qt_override
     def leaveEvent(self, event):
         super().leaveEvent(event)
         self.update()
 
+    @theme.qt_override
     def focusInEvent(self, event):
         super().focusInEvent(event)
         self.update()
 
+    @theme.qt_override
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
         self.update()
 
+    @theme.qt_override
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -447,12 +481,8 @@ class _CornerButton(QPushButton):
             border, dashed = _tone("ink_2"), False
             fill = fill if fill is not None else _mix("panel", "well", .5)
         painter.setOpacity(opacity)
-        pen = QPen(border, 1)
-        if dashed:
-            pen.setDashPattern([3.0, 3.0])
-        painter.setPen(pen)
-        painter.setBrush(fill if fill is not None else Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 5, 5)
+        highlight_style.paint_box(painter, self.rect(), fill=fill, border=border, dashed=dashed,
+                                  focused=widgets.focus_ring_visible(self))
         vertical, horizontal = self.corner.split("_")
         dx, dy = (1 if horizontal == "left" else -1), (1 if vertical == "top" else -1)
         # The 7 px bracket sits centred in the square, its corner towards the square's corner.
@@ -463,16 +493,10 @@ class _CornerButton(QPushButton):
         stroke.setCapStyle(Qt.PenCapStyle.RoundCap)
         stroke.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(stroke)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
         path = QPainterPath(QPointF(x, y + dy * 7))
         path.lineTo(x, y)
         path.lineTo(x + dx * 7, y)
         painter.drawPath(path)
-        if widgets.focus_ring_visible(self):
-            painter.setOpacity(1)
-            painter.setPen(QPen(_tone("signal"), 2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 5, 5)
         painter.end()
 
 
@@ -498,7 +522,7 @@ class CornerGrid(QWidget):
             kind = corners.get(corner, {}).get("state", "unavailable")
             title = tr(CORNER_TITLES[corner])
             if kind == "held":
-                holder = labels.get(corners[corner].get("by"), tr("Another machine"))
+                holder = labels.get(corners[corner].get("by"), tr('Another computer'))
                 button.set_state("held", tr("Left out: Put back to change its ways") if left_out else tr("{name}'s corner").format(name=holder), tr("{corner} corner, held by {name}").format(corner=title, name=holder), False)
             elif kind == "unavailable":
                 button.set_state("unavailable", tr("Left out: Put back to change its ways") if left_out else tr("Place {name} beside this {platform} first").format(name=name, platform=platform_word),
@@ -522,15 +546,18 @@ class _Name(QLabel):
         self.setToolTip(text)
         self._fit()
 
+    @theme.qt_override
     def sizeHint(self):
         return QSize(132, self.fontMetrics().height())
 
+    @theme.qt_override
     def minimumSizeHint(self):
         return QSize(0, self.fontMetrics().height())
 
     def _fit(self):
         self.setText(QFontMetrics(self.font()).elidedText(self.full_text, Qt.TextElideMode.ElideRight, max(1, self.width())))
 
+    @theme.qt_override
     def resizeEvent(self, event):
         self._fit()
         super().resizeEvent(event)
@@ -544,18 +571,25 @@ class _Jump(widgets.JumpKeyRecorder):
         self.key.setFont(theme.mono_font(theme.TYPE["small"]))
         self.hint.hide()
 
+    @theme.qt_override
     def sizeHint(self):
         return QSize(self.key.fontMetrics().horizontalAdvance(self.key.text()) + 10,
                      24 if not self.armed else 56)
 
+    @theme.qt_override
     def heightForWidth(self, width):
         return 24 if not self.armed else 56
 
     def set_value(self, value):
         super().set_value(value)
-        if not value and not self.armed:
+        if not value and not self.armed and not self.property('settings_page'):
             self.key.setText(tr("Set a key"))
         self._reflect_style()
+
+    def chord_title(self, value):
+        if self.property('settings_page'):
+            return (super().chord_title(value) if value else tr('Change jump shortcut')) + ' ›'
+        return super().chord_title(value)
 
     def _reflect_style(self):
         chip = bool(self.value) or self.armed
@@ -567,17 +601,23 @@ class _Jump(widgets.JumpKeyRecorder):
             _quiet_style(self)
 
     def _toggle(self):
+        navigate = getattr(self, 'open_settings', None)
+        if navigate is not None and navigate():
+            return
         super()._toggle()
         self._reflect_style()
         self.hint.setVisible(self.armed)
         self.updateGeometry()
 
     def cancel(self):
+        if not self.armed:
+            return
         super().cancel()
         self._reflect_style()
         self.hint.hide()
         self.updateGeometry()
 
+    @theme.qt_override
     def eventFilter(self, watched, event):
         if self.armed and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             self.cancel()
@@ -586,6 +626,7 @@ class _Jump(widgets.JumpKeyRecorder):
 
 
 class _Cycle(QCheckBox):
+    @theme.qt_override
     def paintEvent(self, event):
         super().paintEvent(event)
         if not self.isChecked():
@@ -606,10 +647,11 @@ class _Cycle(QCheckBox):
 
 
 # Machine, Edges, Corners, Keys: minimum width and stretch, the spec's minmax(132, 1.3fr), minmax(220, 2fr), 70, minmax(128, 1fr).
-COLUMNS = ((N_("Machine"), 132, 13), (N_("Edges"), 220, 20), (N_("Corners"), 70, 0), (N_("Keys"), 128, 10))
+COLUMNS = ((N_('Computer'), 132, 13), (N_("Edges"), 220, 20), (N_("Corners"), 70, 0), (N_("Keys"), 128, 10))
 
 
 class LedgerRow(QFrame):
+    @theme.qt_override
     def minimumSizeHint(self):
         return QSize(0, self.grid.minimumSize().height())
 
@@ -620,6 +662,7 @@ class LedgerRow(QFrame):
         self.setProperty("ledger_role", "row")
         self.setProperty("vernier", "plain")
         self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(12, 12, 0, 12)
         self.grid.setHorizontalSpacing(16)
@@ -653,17 +696,30 @@ class LedgerRow(QFrame):
         self.edit.hide()
         self.edit.returnPressed.connect(self.save_name)
         self.edit.installEventFilter(self)
-        self.rename_hint = widgets.label(tr("Return saves, Escape cancels · Only on this PC"), "small", wrap=True)
+        self.rename_hint = widgets.label(tr('Return saves, Escape cancels · Only on this computer'), "small", wrap=True)
         self.rename_hint.hide()
         machine.addWidget(self.name)
         machine.addWidget(self.edit)
         machine.addWidget(self.rename_hint)
         machine.addLayout(status_line)
+        from page_homes import link
+        self.design_link = link(owner, N_('Change animation in Design'), 'design', 'preview', elide=True, peer=peer)
+        self.design_link.setMaximumWidth(16777215)
+        cue_policy = self.design_link.sizePolicy()
+        cue_policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.design_link.setSizePolicy(cue_policy)
+        machine.addWidget(self.design_link)
+        self.rename = link(owner, N_('Computer settings'), 'computers', 'paired', elide=True, peer=peer)
+        self.rename.setMaximumWidth(16777215)
+        self.rename.clicked.disconnect()
+        self.rename.clicked.connect(self.begin_rename)
+        owner_cue_policy = self.rename.sizePolicy()
+        owner_cue_policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.rename.setSizePolicy(owner_cue_policy)
+        machine.addWidget(self.rename)
         actions = QHBoxLayout()
         actions.setSpacing(10)
-        self.rename = _quiet(tr("Rename"), self.begin_rename)
         self.leave = _quiet(tr("Leave out"), lambda: owner._canvas_left_out(peer, not self.left_out))
-        actions.addWidget(self.rename)
         actions.addWidget(self.leave)
         actions.addStretch()
         machine.addLayout(actions)
@@ -675,6 +731,20 @@ class LedgerRow(QFrame):
         edges.addWidget(self.edge_chips, 0, Qt.AlignmentFlag.AlignTop)
         self.edge_note = widgets.label(tr("Place it on the map"), "small", wrap=True)
         edges.addWidget(self.edge_note, 0, Qt.AlignmentFlag.AlignTop)
+        self.drawn_line = QWidget()
+        self.drawn_line.setProperty("vernier", "plain")
+        drawn_row = QHBoxLayout(self.drawn_line)
+        drawn_row.setContentsMargins(0, 0, 0, 0)
+        drawn_row.setSpacing(10)
+        self.drawn_note = widgets.label(core_alpha.titled(tr("Drawn on screen")), "small")
+        self.draw = _quiet(core_alpha.titled(tr("Draw it")), lambda: owner._ledger_draw(peer))
+        self.redraw = _quiet(core_alpha.titled(tr("Redraw")), lambda: owner._ledger_draw(peer))
+        self.undraw = _quiet(tr("Remove drawn crossing"), lambda: owner._ledger_clear_drawing(peer))
+        self.undraw.setAccessibleName(tr("Remove drawn crossing"))
+        for widget in (self.drawn_note, self.draw, self.redraw, self.undraw):
+            drawn_row.addWidget(widget)
+        drawn_row.addStretch()
+        edges.addWidget(self.drawn_line, 0, Qt.AlignmentFlag.AlignTop)
         edges.addStretch()
         self.corner_grid = CornerGrid(peer, owner)
         corners = QVBoxLayout(self.corner_cell)
@@ -693,6 +763,16 @@ class LedgerRow(QFrame):
         jump.setSpacing(5)
         jump.addWidget(widgets.label(tr("Jump"), "small"))
         self.jump = _Jump(lambda value: owner._ledger_jump(peer, value), owner._jump_arming)
+        self.jump.setProperty('settings_page', 'crossing')
+        self.jump.setProperty('settings_section', 'switching')
+        def open_shortcut():
+            if not hasattr(owner, 'settings_filter'):
+                return False
+            owner.settings_filter.navigate('crossing', 'switching', shortcut='peer:' + peer)
+            return True
+        self.jump.open_settings = open_shortcut
+        if hasattr(owner, 'settings_filter'):
+            self.jump.installEventFilter(owner.settings_filter)
         jump.addWidget(self.jump, 0, Qt.AlignmentFlag.AlignLeft)
         self.clear = _quiet(tr("Clear"), lambda: owner._ledger_jump(peer, ""))
         self.clear.setAccessibleName(tr("Clear jump key"))
@@ -709,7 +789,7 @@ class LedgerRow(QFrame):
         self.notch = QCheckBox(tr("Notch"))
         self.notch.toggled.connect(lambda on: owner._write_ways(peer=peer, notch=on))
         notch_layout.addWidget(self.notch)
-        self.notch_return = QCheckBox(tr("Return here"))
+        self.notch_return = QCheckBox(tr("Come back through the notch"))
         self.notch_return.toggled.connect(lambda on: owner._write_ways(peer=peer, notch_return=on))
         notch_layout.addWidget(self.notch_return)
         notch_layout.addStretch()
@@ -728,7 +808,7 @@ class LedgerRow(QFrame):
         self.keys.setVisible(not remote)
         self.notch_cell.setVisible(remote_mac)
         self.rename.setVisible(not remote)
-        self.leave.setVisible(not remote)
+        self.leave.setVisible(not remote and not hasattr(self.owner, 'settings_destinations'))
         if remote:
             self.jump.cancel()
             self.cancel_name()
@@ -737,28 +817,33 @@ class LedgerRow(QFrame):
             self.grid.setColumnMinimumWidth(col, 0)
             self.grid.setColumnStretch(col, 0)
         if narrow:
-            self.grid.addWidget(self.machine, 0, 0, 1, 2)
-            self.grid.addWidget(self.edge, 1, 0, 1, 2)
-            self.grid.addWidget(self.corner_cell, 2, 0)
+            self.grid.addWidget(self.machine, 0, 0)
+            self.grid.addWidget(self.edge, 0, 1)
+            self.grid.addWidget(self.corner_cell, 1, 0)
             if len(cells) == 4:
-                self.grid.addWidget(cells[3], 2, 1)
-            self.grid.setColumnMinimumWidth(0, COLUMNS[2][1])
-            self.grid.setColumnStretch(1, 1)
+                self.grid.addWidget(cells[3], 1, 1)
+            self.grid.setColumnMinimumWidth(0, COLUMNS[0][1])
+            self.grid.setColumnStretch(0, COLUMNS[0][2])
+            self.grid.setColumnStretch(1, COLUMNS[1][2])
         else:
             for index, (cell, (_title, minimum, stretch)) in enumerate(zip(cells, COLUMNS)):
                 self.grid.addWidget(cell, 0, index)
                 self.grid.setColumnMinimumWidth(index, minimum)
                 self.grid.setColumnStretch(index, stretch)
+        self.grid.invalidate()
+        self.updateGeometry()
 
     def reflect(self, settings, entry, name, side, linked, selected, trigger, labels, legacy="", reach=None):
         self.read_only = bool(getattr(self.owner, "_profile_read_only", lambda: False)())
+        self.map_locked = bool(getattr(self.owner, "_selected_screen_locked", lambda: False)())
         seen = (theme.is_dark(), id(settings), repr(entry), name, side, linked, selected, trigger,
-                repr(labels), legacy, repr(reach), self.remote, self.remote_mac, self.read_only)
+                repr(labels), legacy, repr(reach), self.remote, self.remote_mac, self.read_only, self.map_locked,
+                hasattr(self.owner, 'settings_destinations'))
         if seen == getattr(self, "_reflection_seen", None):
             return
         self._reflection_seen = seen
         self._reflection = (settings, entry, name, side, linked, selected, trigger, labels, legacy, reach)
-        for button in (self.rename, self.leave, self.clear):
+        for button in (self.leave, self.clear, self.draw, self.redraw, self.undraw):
             _quiet_style(button)
         self.entry, self.left_out, self.selected = entry, bool(entry.get("left_out")), selected
         self.setAccessibleName(name)
@@ -773,7 +858,7 @@ class LedgerRow(QFrame):
         self.dot.setStyleSheet(f"background: {theme.colour('amber' if legacy else 'signal' if linked and not self.left_out else 'ink_3')}; border-radius: 3px;")
         self.status.setAccessibleDescription(tr("Linked") if linked else status)
         self.leave.setText(tr("Put back" if self.left_out else "Leave out"))
-        self.leave.setToolTip(tr("Left out machines stay paired and linked. The shortcut, menu and clipboard still reach them." if self.left_out else "Leave this machine out of crossings"))
+        self.leave.setToolTip(tr("Left out computers stay paired and linked. The shortcut, menu and clipboard still reach them." if self.left_out else "Leave this computer out of crossings"))
         held = ways.ways(settings, self.peer)
         picked = ways.picked_thirds(held["methods"], held["parts"])
         edge_on = bool(picked)
@@ -784,30 +869,55 @@ class LedgerRow(QFrame):
                    for corner, value in corners.items()}
         contact = next((edge for edge, value in sides.items() if value.get("state") == "contact"), "")
         self.edge_chips.reflect(sides, name, labels, edge_on, picked if edge_on else (), contact, self.left_out)
-        self.edge_note.setVisible(not self.edge_chips.any_shown())
-        self.corner_grid.reflect(corners, name, labels, tr("Mac") if self.remote_mac else tr("PC"), self.left_out)
+        # A drawing stands in for the sides and thirds, so their chips go while it is there. It is
+        # this PC's own screen, so another machine's ways never show one.
+        # Shown by the zones it made, so a drawing kept but not in use (Edge off, its display gone)
+        # gives the page its ordinary controls back.
+        drawn = not self.remote and any(zone.get("drawn") and zone.get("peer") == self.peer
+                                        for zone in settings.get("zones", []))
+        drawable = not (self.remote or self.left_out or self.read_only or self.map_locked)
+        self.edge_chips.setVisible(not drawn)
+        self.edge_note.setVisible(not drawn and not self.edge_chips.any_shown())
+        self.drawn_line.setVisible(drawn or drawable)
+        self.drawn_note.setVisible(drawn)
+        self.draw.setVisible(drawable and not drawn)
+        self.draw.setText(tr("Draw a crossing to {name}").format(name=name))
+        self.draw.setToolTip(tr("Draw where the pointer crosses to {name}: along the screen's edge, round a corner if you like").format(name=name))
+        self.redraw.setVisible(drawable and drawn)
+        self.undraw.setVisible(drawable and drawn)
+        self.corner_grid.reflect(corners, name, labels, tr("Mac") if self.remote_mac else tr('computer'), self.left_out)
         self.edge_chips.setEnabled(not self.read_only)
         self.corner_grid.setEnabled(not self.read_only)
         self.notch_cell.setEnabled(not self.read_only and not self.left_out)
         notch_on = "notch" in held["methods"]
         for check, value in ((self.notch, notch_on),
-                             (self.notch_return, entry.get("notch_return", False))):
+                             (self.notch_return, entry.get("notch_return") is not False)):
             check.blockSignals(True)
             check.setChecked(bool(value))
             check.blockSignals(False)
         self.notch.setAccessibleName(tr("Notch, on") if notch_on else tr("Notch, off"))
         self.notch.setToolTip(tr("Push into the notch to reach {name}").format(name=name))
-        self.notch_return.setVisible(notch_on)
-        self.notch_return.setAccessibleName(tr("Return through the notch, on") if self.notch_return.isChecked()
-                                           else tr("Return through the notch, off"))
-        self.notch_return.setToolTip(tr("Coming back from {name}, arrive just below the notch").format(name=name))
+        self.notch_return.setVisible(self.remote_mac and notch_on)
+        if not self.notch_return.isHidden():
+            self.notch_return.setMinimumWidth(self.notch_return.sizeHint().width())
+        self.notch_return.setEnabled(not self.read_only and not self.left_out)
+        self.notch_return.setAccessibleName(tr("Come back through the notch, on") if self.notch_return.isChecked()
+                                           else tr("Come back through the notch, off"))
+        self.notch_return.setToolTip(tr("After a notch crossing, push through the same stretch of the other computer's edge to come home at the notch. The layout edge also works."))
         self.cycle.blockSignals(True)
         self.cycle.setText(trigger)
         self.cycle.setChecked(entry.get("shortcut_cycle", True))
         self.cycle.blockSignals(False)
         self.jump.set_value(entry.get("jump_key", ""))
-        self.jump.setToolTip(tr("Press {key} to send input to {name}; press again to bring it home.").format(key=self.jump.key.text(), name=name) if self.jump.value else tr("Choose a key combination to jump to {name} and back.").format(name=name))
-        self.clear.setVisible(bool(self.jump.value))
+        self.jump.setToolTip(tr("Press {key} to send input to {name}; press again to bring it home.").format(key=self.jump.key.text().removesuffix(' ›'), name=name) if self.jump.value else tr("Choose a key combination to jump to {name} and back.").format(name=name))
+        self.clear.setVisible(bool(self.jump.value) and not hasattr(self.owner, 'settings_destinations'))
+        if hasattr(self.owner, 'settings_destinations'):
+            self.cycle.hide()
+            self.leave.hide()
+            self.rename.set_full_text(tr('Computer settings') + ' ›')
+            destination = tr('Opens Switching shortcuts for {name}.').format(name=name)
+            self.jump.setToolTip(destination)
+            self.jump.setAccessibleDescription(destination)
         self.effect.setOpacity(.5 if self.left_out or not linked else 1)
         self.update()
 
@@ -816,9 +926,13 @@ class LedgerRow(QFrame):
             self.reflect(*self._reflection)
 
     def begin_rename(self):
+        if hasattr(self.owner, 'settings_filter'):
+            self.owner.settings_filter.navigate('computers', 'paired', peer=self.peer)
+            return
         if self.remote or self.read_only:
             return
-        self.edit.setText(self.entry.get("label") or self.entry.get("name") or "")
+        hide = getattr(self.owner, "_hide_addresses", lambda: False)()
+        self.edit.setText("" if hide else self.entry.get("label") or self.entry.get("name") or "")
         self.name.hide()
         self.edit.show()
         self.rename_hint.show()
@@ -835,6 +949,7 @@ class LedgerRow(QFrame):
         self.rename_hint.hide()
         self.name.show()
 
+    @theme.qt_override
     def eventFilter(self, watched, event):
         if watched is self.edit and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             self.cancel_name()
@@ -842,8 +957,9 @@ class LedgerRow(QFrame):
         if watched in (self.machine, self.name, self.status) and event.type() == QEvent.Type.MouseButtonPress:
             self.owner._choose_machine(self.peer)
             return True
-        return super().eventFilter(watched, event)
+        return False
 
+    @theme.qt_override
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
@@ -855,16 +971,18 @@ class LedgerRow(QFrame):
 
 
 class CrossingLedger(QWidget):
+    @theme.qt_override
     def minimumSizeHint(self):
         return QSize(0, self.column.minimumSize().height())
 
     def __init__(self, owner):
         super().__init__()
-        self.owner, self.rows, self.narrow = owner, {}, False
+        self.owner, self.rows, self.narrow = owner, {}, True
         self.setProperty("ledger_role", "table")
         self.setProperty("vernier", "plain")
-        self.setAccessibleName(tr("How each machine is reached"))
+        self.setAccessibleName(tr('How each computer is reached'))
         self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.column = QVBoxLayout(self)
         self.column.setContentsMargins(0, 0, 0, 0)
         self.column.setSpacing(0)
@@ -882,6 +1000,19 @@ class CrossingLedger(QWidget):
             head.setColumnStretch(index, stretch)
         self.header.setStyleSheet(f"border-bottom: 1px solid {theme.colour('rule')};")
         self.column.addWidget(self.header)
+        self.header.hide()
+
+    @theme.qt_override
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        narrow = self.width() < sum(column[1] for column in COLUMNS) + 60
+        if narrow != self.narrow:
+            self.narrow = narrow
+            self.header.setVisible(not narrow)
+            for row in self.rows.values():
+                row.reflow(narrow)
+            self.column.invalidate()
+            self.updateGeometry()
 
     def cancel_recording(self):
         for row in self.rows.values():
@@ -921,19 +1052,11 @@ class CrossingLedger(QWidget):
                 self.rows[peer] = row
             row.reflow(self.narrow, remote, remote_mac)
             if self.column.indexOf(row) != index + 1:
-                self.column.insertWidget(index + 1, row)
+                self.column.insertWidget(index + 1, widgets.detach_widget(row))
             own = layout.get(settings.get("machine_id"))
             tile = layout.get(peer)
             contact = ways._rect_contact(own, tile) if own and tile else None
             side = contact[0] if contact and contact[0] != "corner" else ""
-            row.reflect(settings, entries[peer], labels.get(peer, tr("Other machine")), side, live(peer), chosen == peer, trigger, labels, (legacy or {}).get(peer, ""), (reach or {}).get(peer))
+            row.reflect(settings, entries[peer], labels.get(peer, tr('Other computer')), side, live(peer), chosen == peer, trigger, labels, (legacy or {}).get(peer, ""), (reach or {}).get(peer))
         self.setVisible(bool(entries))
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        narrow = self.width() < 620
-        if narrow != self.narrow:
-            self.narrow = narrow
-            self.header.setVisible(not narrow)
-            for row in self.rows.values():
-                row.reflow(narrow)

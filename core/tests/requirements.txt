@@ -1,0 +1,5 @@
+jsonschema>=4
+# Server ECDSA tests only; desktop requirement files must not ask for it (test_wire_vectors).
+cryptography>=44,<47
+# tools/dependency_licences.py parses requirement markers; its tests import it.
+packaging>=23

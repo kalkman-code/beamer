@@ -42,7 +42,9 @@ class ProfilesSyncQtTests(unittest.TestCase):
             _crossing_event_args=lambda: dict(platform="pc", capable={self.own, self.a, self.b},
                                              live=lambda peer: True, gone=lambda peer: False, now=101),
             book=SimpleNamespace(peers=lambda: self.settings["peers"]),
+            portal_feature=SimpleNamespace(runtime=mock.Mock()),
         )
+        self.app._play_shake_animation = mock.Mock()
         self.app._desk_messages = lambda desk, caps: kvm.WindowsApplication._desk_messages(self.app, desk, caps)
         self.app._publish_desk = lambda settings=None: kvm.WindowsApplication._publish_desk(self.app, settings)
         # What linked peers were last told, as after the app's first publish at start.
@@ -115,7 +117,9 @@ class ProfilesSyncQtTests(unittest.TestCase):
         # What arrives is read first: read_desk_state keeps only stamped registers, so an unset
         # tombstone ("removed": None) is not passed on.
         self.assertEqual(arrived.call_args.args[1], profiles.read_desk_state(incoming))
-        self.app._carry_crossing.assert_called_once_with(outcome, source=self.a)
+        self.assertEqual(self.app._carry_crossing.call_args_list, [
+            mock.call(outcome, source=self.a, phase="persist"),
+            mock.call(outcome, source=self.a, phase="notify")])
         self.assertIsNone(self.app._profile_last_heard[self.a])
 
     def test_shake_notice_uses_local_count_and_stops_after_three(self):
@@ -132,13 +136,16 @@ class ProfilesSyncQtTests(unittest.TestCase):
 
     def test_startup_configures_shake_before_input_hooks_start(self):
         events = []
+        self.app.portal_feature.runtime.set_enabled.side_effect = lambda enabled: events.append("portal")
         self.app._any_send = lambda: True
+        self.app._needs_capture = lambda: True
         self.app._configure_trigger = lambda config: events.append("trigger")
         self.app._configure_shake = lambda: events.append("shake")
         self.app.hooks = SimpleNamespace(start=lambda: events.append("hooks"))
         self.app.sender = SimpleNamespace(start=lambda config: events.append("sender"))
         kvm.WindowsApplication._start_sending(self.app, self.config)
-        self.assertEqual(events, ["trigger", "shake", "hooks", "sender"])
+        self.app.portal_feature.runtime.set_enabled.assert_called_once_with(False)
+        self.assertEqual(events, ["portal", "trigger", "shake", "hooks", "sender"])
 
     def test_rejected_desk_cannot_change_settings_or_forward_registers(self):
         settings = copy.deepcopy(self.settings)

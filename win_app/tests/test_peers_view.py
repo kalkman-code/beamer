@@ -15,7 +15,7 @@ PEER_ID = protocol.id_text(b"\x01" * 16)
 
 
 def entry(**fields):
-    base = {"id": PEER_ID, "name": "Studio Mac", "platform": "macos", "token": GOOD, "host": "192.168.77.5",
+    base = {"id": PEER_ID, "name": "Studio Mac", "platform": "macos", "token": GOOD, "host": "192.0.2.5",
             "port": 24820, "send": True, "allow_drive": True, "linked": True}
     base.update(fields)
     return base
@@ -34,12 +34,12 @@ class DescribeTest(unittest.TestCase):
 
     def test_a_peer_whose_input_is_on_this_pc_is_driving_it(self):
         found = state(up=True, driving=True)
-        self.assertEqual((found.word, found.tone), ("Driving this PC", "signal"))
+        self.assertEqual((found.word, found.tone), ('Driving this computer', "signal"))
         self.assertIn("Studio Mac", found.detail)
 
     def test_the_machine_holding_this_pcs_input_says_input_is_there(self):
         found = state(up=True, input_there=True)
-        self.assertEqual((found.word, found.tone), ("Input here", "signal"))
+        self.assertEqual((found.word, found.tone), ('Input on other computer', "signal"))
         self.assertIn("Studio Mac", found.detail)
 
     def test_a_live_link_is_linked(self):
@@ -67,7 +67,7 @@ class DescribeTest(unittest.TestCase):
 
     def test_a_peer_that_closed_before_it_ever_linked_is_a_version_problem(self):
         found = state(entry(linked=False), kind="closed",
-                      status="Update Beamer on Studio Mac to 1.5.0; if it is up to date, pair the two again")
+                      status="Update Beamer on Studio Mac. If it is up to date, pair the two computers again.")
         self.assertEqual(found.word, "Version")
 
     def test_any_1_4_pairing_is_asked_to_pair_again(self):
@@ -77,7 +77,7 @@ class DescribeTest(unittest.TestCase):
             with self.subTest(peer=peer):
                 found = state(peer, up=peer.get("from_1_4") is True)
                 self.assertEqual((found.word, found.tone), ("Pair again", "amber"))
-                self.assertEqual(found.detail, "Studio Mac was paired on Beamer 1.4. Pair the two again to link them on 1.5.0.")
+                self.assertEqual(found.detail, "Pair with Studio Mac again to update the connection.")
 
     def test_sending_off_with_no_link_waits_for_the_other_end(self):
         found = state(entry(send=False))
@@ -99,8 +99,8 @@ class FactsTest(unittest.TestCase):
             self.assertEqual(peers_view.platform_name({"platform": platform}), name)
 
     def test_the_address_line_is_the_address_and_port_and_hides_on_request(self):
-        self.assertEqual(peers_view.address_line(entry(), False), "192.168.77.5 · port 24820")
-        self.assertNotIn("192.168.77.5", peers_view.address_line(entry(), True))
+        self.assertEqual(peers_view.address_line(entry(), False), "192.0.2.5 · port 24820")
+        self.assertNotIn("192.0.2.5", peers_view.address_line(entry(), True))
         self.assertEqual(peers_view.address_line(entry(host="", port=0), False), "No address")
         self.assertEqual(peers_view.address_line(entry(host=""), False), "No address")
 

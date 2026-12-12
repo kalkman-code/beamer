@@ -54,10 +54,10 @@ class PointerHider:
         self._background_tried = False
         atexit.register(self.show)
 
-    def hide(self) -> None:
+    def hide(self) -> bool:
         with self._lock:
             if self._hidden:
-                return
+                return True
             if not self._background_tried:
                 self._background_tried = True
                 try:
@@ -68,18 +68,24 @@ class PointerHider:
                 status = self.quartz.CGDisplayHideCursor(self.quartz.CGMainDisplayID())
             except Exception:
                 self.logger.exception("could not hide the pointer")
-                return
+                return False
             if status == 0:
                 self._hidden = True
             else:
                 self.logger.warning("the system would not hide the pointer (%s)", status)
+            return self._hidden
 
-    def show(self) -> None:
+    def show(self) -> bool:
         with self._lock:
             if not self._hidden:
-                return
-            self._hidden = False
+                return True
             try:
-                self.quartz.CGDisplayShowCursor(self.quartz.CGMainDisplayID())
+                status = self.quartz.CGDisplayShowCursor(self.quartz.CGMainDisplayID())
             except Exception:
                 self.logger.exception("could not show the pointer")
+                return False
+            if status == 0:
+                self._hidden = False
+            else:
+                self.logger.warning("the system would not show the pointer (%s)", status)
+            return not self._hidden

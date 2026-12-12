@@ -1,0 +1,56 @@
+"""Real selected-process capture level, with an owned source and the built helper."""
+from array import array
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+
+from core.audio_windows import WindowsCaptureWorker
+
+
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('BEAMER_TEST_AUDIO_HELPER'),
+                     'requires the source-built Windows audio helper')
+class WindowsCaptureGainTests(unittest.TestCase):
+    def test_selected_process_stereo_capture_preserves_source_level(self):
+        helper = os.environ['BEAMER_TEST_AUDIO_HELPER']
+        self.assertTrue(Path(helper).is_file())
+        source = subprocess.Popen([helper, 'tone', '997', '48000', '4'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+        worker = None
+        try:
+            self.assertEqual(source.stdout.readline().strip(), b'ready')
+            source.stdin.write(b's'); source.stdin.flush()
+            time.sleep(.25)
+            worker = WindowsCaptureWorker(helper, source.pid)
+            for _ in range(10):
+                worker.read_frame(2)
+            samples = array('h')
+            for _ in range(100):
+                _, pcm = worker.read_frame(2)
+                samples.frombytes(pcm)
+            for channel in range(2):
+                values = samples[channel::2]
+                real = sum(v * math.cos(2 * math.pi * 997 * i / 48000) for i, v in enumerate(values))
+                imag = sum(v * math.sin(2 * math.pi * 997 * i / 48000) for i, v in enumerate(values))
+                amplitude = 2 * math.hypot(real, imag) / len(values)
+                self.assertGreater(amplitude, 3800, f'channel {channel}: source amplitude 4000 became {amplitude:.2f}')
+                self.assertLess(amplitude, 4200)
+        finally:
+            if worker is not None:
+                worker.close()
+            source.communicate(timeout=6)
+        self.assertEqual(source.returncode, 0)
+
+    @unittest.skipUnless(os.environ.get('BEAMER_TEST_AUDIO_DOWNMIX'), 'requires built native downmix test')
+    def test_native_multichannel_format_and_downmix(self):
+        result = subprocess.run([os.environ['BEAMER_TEST_AUDIO_DOWNMIX']], capture_output=True,
+                                text=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -99,7 +99,11 @@ class Keymap:
             self.close()
             raise RuntimeError("This X server has no XKB extension")
         self._context = self._xkb.xkb_context_new(0)
-        self.reload()
+        try:
+            self.reload()
+        except Exception:
+            self.close()
+            raise
 
     @classmethod
     def from_text(cls, text: str) -> "Keymap":

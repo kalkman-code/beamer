@@ -5,11 +5,17 @@ from ctypes import wintypes as w
 import threading
 import time
 
+from core.return_edge import Rect
 import input_injector as keys
 
 INPUT = keys.INPUT
 SERVICE_NAME = "BeamerSecureDesktop"
 SECURE_PORT = 24822
+_WINFUNCTYPE = getattr(c, "WINFUNCTYPE", c.CFUNCTYPE)
+MONITORENUMPROC = _WINFUNCTYPE(w.BOOL, w.HANDLE, w.LPVOID, c.POINTER(w.RECT), c.c_ssize_t)
+_DESKTOP_BIND_ACCESS = 0x0001 | 0x0080  # DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS
+# The Windows object name of the secure desktop, never shown to the user.
+_SECURE_DESKTOP = "Winlogon"
 u32 = c.WinDLL("user32", use_last_error=True)
 k32 = c.WinDLL("kernel32", use_last_error=True)
 a32 = c.WinDLL("advapi32", use_last_error=True)
@@ -27,6 +33,9 @@ signature(u32, "CloseDesktop", w.BOOL, w.HANDLE)
 signature(u32, "GetUserObjectInformationW", w.BOOL, w.HANDLE, c.c_int, w.LPVOID, w.DWORD, c.POINTER(w.DWORD))
 signature(u32, "SetThreadDesktop", w.BOOL, w.HANDLE)
 signature(u32, "GetThreadDesktop", w.HANDLE, w.DWORD)
+signature(u32, "EnumDisplayMonitors", w.BOOL, w.LPVOID, w.LPVOID, MONITORENUMPROC, c.c_ssize_t)
+signature(u32, "GetCursorPos", w.BOOL, c.POINTER(w.POINT))
+signature(u32, "SetCursorPos", w.BOOL, c.c_int, c.c_int)
 signature(k32, "GetCurrentThreadId", w.DWORD)
 signature(k32, "GetCurrentProcessId", w.DWORD)
 signature(k32, "ProcessIdToSessionId", w.BOOL, w.DWORD, c.POINTER(w.DWORD))
@@ -95,8 +104,8 @@ def service_running():
 
 
 # The responder asks twice per input event and once per message it sends. `service_running` is
-# three Service Control Manager calls, an RPC to services.exe at 70 us a call on the rig
-# (28-10-2026), and whether the service exists changes only on install; the desktop name, which
+# three Service Control Manager calls, an RPC to services.exe at 70 us a call,
+# and whether the service exists changes only on install. The desktop name, which
 # changes on lock and UAC, stays a 1 us call made every time the service is present. With no
 # service the desktop is not read at all, as before the service existed; the one cost is that a
 # service installed under 2 s ago is not seen yet.
@@ -152,7 +161,52 @@ def bind_secure_desktop():
     original = u32.GetThreadDesktop(k32.GetCurrentThreadId())
     if desktop_name(original) == "Winlogon":
         return True
-    return False
+    handle = u32.OpenDesktopW(_SECURE_DESKTOP, 0, False, _DESKTOP_BIND_ACCESS)
+    if not handle:
+        return False
+    try:
+        if not u32.SetThreadDesktop(handle):
+            return False
+    finally:
+        u32.CloseDesktop(handle)
+    return desktop_name(u32.GetThreadDesktop(k32.GetCurrentThreadId())) == "Winlogon"
+
+
+def _require_secure_desktop():
+    if not bind_secure_desktop():
+        raise PermissionError("Secure input desktop is unavailable")
+
+
+def monitors():
+    _require_secure_desktop()
+    found = []
+
+    def collect(_monitor, _dc, rect, _lparam):
+        r = rect.contents
+        found.append(Rect(r.left, r.top, r.right - r.left, r.bottom - r.top))
+        return 1
+
+    if not u32.EnumDisplayMonitors(None, None, MONITORENUMPROC(collect), 0):
+        raise c.WinError(c.get_last_error())
+    return found
+
+
+def display_map():
+    return {str(index): rect for index, rect in enumerate(monitors())}
+
+
+def cursor_position():
+    _require_secure_desktop()
+    point = w.POINT()
+    if not u32.GetCursorPos(c.byref(point)):
+        raise c.WinError(c.get_last_error())
+    return point.x, point.y
+
+
+def set_cursor_position(x, y):
+    _require_secure_desktop()
+    if not u32.SetCursorPos(int(x), int(y)):
+        raise c.WinError(c.get_last_error())
 
 
 class SecureInjector:

@@ -226,8 +226,8 @@ class PhoneLink:
             self.close()
             raise
 
-    def send(self, kind, **data):
-        body = json.dumps({"type": kind, "data": data}, separators=(",", ":")).encode("utf-8")
+    def send(self, message_type, **data):
+        body = json.dumps({"type": message_type, "data": data}, separators=(",", ":")).encode("utf-8")
         with self.lock:
             self.counter += 1
             counter = struct.pack(">I", self.counter)

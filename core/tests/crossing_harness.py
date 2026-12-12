@@ -395,20 +395,27 @@ class Net:
         each shell counts what it sent and what it handled."""
         deadline = time.monotonic() + timeout
         quiet_since = None
-        while time.monotonic() < deadline:
+        frontier = None
+        while True:
             for desk in self.desks.values():
                 desk.hand.pump()
             busy = any(desk.shell.busy() for desk in self.desks.values())
             sent = sum(desk.shell.sent_count for desk in self.desks.values())
             handled = sum(desk.shell.handled_count for desk in self.desks.values())
+            now = time.monotonic()
+            current = (sent, handled)
             if not busy and sent == handled:
-                quiet_since = quiet_since or time.monotonic()
-                if time.monotonic() - quiet_since > 0.05:
+                if quiet_since is None or current != frontier:
+                    quiet_since = now
+                # A late poll may prove earlier quiet, but cannot count time after the deadline.
+                if min(now, deadline) - quiet_since > 0.05:
                     return True
             else:
                 quiet_since = None
-            time.sleep(0.003)
-        return False
+            frontier = current
+            if now >= deadline:
+                return False
+            time.sleep(min(0.003, deadline - now))
 
     # Where input is.
 

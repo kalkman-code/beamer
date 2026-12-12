@@ -2,6 +2,7 @@
 and section 8)."""
 
 import base64
+import copy
 import hashlib
 import hmac
 import importlib.util
@@ -39,8 +40,9 @@ OWN_ID = b64(bytes([9]) * 16)
 # What a migrated entry is, for the fixture: every field of section 1's table.
 MIGRATED_PEER = {
     "id": "", "name": "MacBook Pro", "platform": "macos", "host": "192.0.2.10", "port": 24820,
-    "hw": "aa:bb:cc:dd:ee:ff", "send": True, "allow_drive": True, "in_use": True, "side": "left", "side_set_at": 1790000000,
+    "hw": "00:00:5e:00:53:01", "send": True, "allow_drive": True, "in_use": True, "side": "left", "side_set_at": 1790000000,
     "paired_with": [], "paired_at": 0, "linked": False, "from_1_4": True,
+    "desktop_context": dict.fromkeys(("enabled", "window_titles", "media", "presentation", "notes"), False),
 }
 
 MOVED_OR_DROPPED = (
@@ -82,6 +84,20 @@ class Folder(unittest.TestCase):
 
 
 class MigrationTests(Folder):
+    def test_drag_protection_defaults_on_for_a_fresh_install(self):
+        self.legacy_path.unlink()
+        self.assertIs(app_config.load_config(self.path, unpaired_ok=True).block_while_dragging, True)
+
+    def test_drag_protection_migration_preserves_an_explicit_off_choice(self):
+        for saved in ({}, {"block_while_dragging": False}):
+            with self.subTest(saved=saved):
+                self.path.unlink(missing_ok=True)
+                raw = {key: value for key, value in LEGACY.items() if key != "block_while_dragging"}
+                self.write_legacy({**raw, **saved})
+                expected = saved.get("block_while_dragging", True)
+                self.assertIs(app_config.load_config(self.path).block_while_dragging, expected)
+                self.assertIs(app_config.load_config(self.path).block_while_dragging, expected)
+
     def test_the_paths_are_settings_json_and_the_old_file_beside_it(self):
         self.assertEqual(app_config.default_config_path().name, "settings.json")
         self.assertEqual(app_config.legacy_config_path(self.path), self.legacy_path)
@@ -374,8 +390,8 @@ class ReadingAnOddFileTests(Folder):
 
     def test_the_machine_name_is_saved(self):
         app_config.load_settings(self.path)
-        app_config.save_config(self.path, replace(app_config.load_config(self.path), name="Rig"))
-        self.assertEqual(app_config.load_config(self.path).name, "Rig")
+        app_config.save_config(self.path, replace(app_config.load_config(self.path), name="Desk"))
+        self.assertEqual(app_config.load_config(self.path).name, "Desk")
 
 
 class OverlapTests(Folder):
@@ -396,7 +412,7 @@ class OverlapTests(Folder):
             with self.subTest(part_off=off):
                 self.path.unlink(missing_ok=True)
                 saved = self.recompile([{"kind": "edge"}, {"kind": "part", "parts": ["middle"], "off": off}])
-                self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "edge"}])
+                self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "edge", "side": "left"}])
                 self.assertEqual(saved["peers"][0]["ways"]["thirds"], list(ways.PARTS))
                 self.assertEqual(self.settings()["peers"][0]["ways"]["thirds"], list(ways.PARTS))
 
@@ -410,14 +426,14 @@ class OverlapTests(Folder):
 
     def test_incomplete_legacy_zones_still_normalise_without_a_key_error(self):
         saved = self.recompile([{}, {"kind": "edge"}])
-        self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "edge"}])
+        self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "edge", "side": "left"}])
 
     def test_overlapping_and_disjoint_legacy_parts_compile_to_their_union(self):
         for second in (["start", "end"], ["end"]):
             self.path.unlink(missing_ok=True)
             saved = self.recompile([{"kind": "part", "parts": ["start"]},
                                     {"kind": "part", "parts": second}])
-            self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "part", "parts": ["start", "end"]}])
+            self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "part", "parts": ["start", "end"], "side": "left"}])
 
     def test_zones_turned_off_cover_nothing(self):
         saved = self.recompile([{"kind": "edge", "off": True}])
@@ -426,7 +442,7 @@ class OverlapTests(Folder):
 
     def test_legacy_shared_side_compiles_only_one_allocation_and_keeps_both_intents(self):
         saved = self.recompile([{"kind": "edge"}, {"peer": OTHER_ID, "kind": "edge"}], extra=True)
-        self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "edge"}])
+        self.assertEqual(saved["zones"], [{"peer": PEER_ID, "kind": "edge", "side": "left"}])
         self.assertTrue(saved["peers"][1]["ways"]["edge"])
 
     def test_legacy_duplicate_corners_compile_once_alongside_the_edge(self):
@@ -466,7 +482,7 @@ class ZonesFromMethodsTests(Folder):
         # 1.4.x built the PC's corner push with the return edge (sender.py: CornerPush(corner, self._edge)),
         # but a corner push only arms through one of its own two edges (receiver.zone_models): one held
         # along an edge it does not touch would pin the pointer to that edge. So a corner away from the
-        # side crosses by its own horizontal edge, as the Mac's does (core.ways.corner_edge, 10-10-2026).
+        # side crosses by its own horizontal edge, as the Mac's does in core.ways.corner_edge.
         for corner, side, edge in (("top_left", "left", "left"), ("top_left", "top", "top"),
                                    ("bottom_right", "bottom", "bottom"), ("top_right", "left", "right"),
                                    ("bottom_left", "right", "left"), ("top_left", "bottom", "left"),
@@ -532,9 +548,10 @@ class SavingTests(Folder):
     def test_a_save_round_trips_every_field_the_app_keeps(self):
         changed = replace(self.config, glow_style="glow", glow_colour="mono",
                           crossing_methods=["part", "shortcut"], crossing_edge_parts=["middle"],
-                          crossing_corner="bottom_left", crossing_resistance_px=40, mac_return_edge="right",
+                          crossing_corner="bottom_left", crossing_resistance_px=40, own_screens_resistance_px=40,
+                          mac_return_edge="right",
                           send_to_mac=False, allow_mac_to_drive=False, paired_with="Studio", mac_host="192.0.2.11",
-                          mac_hardware_address="11:22:33:44:55:66", modifier_style="semantic", hide_addresses=True)
+                          mac_hardware_address="00:00:5e:00:53:06", modifier_style="semantic", hide_addresses=True)
         app_config.save_config(self.path, changed)
         again = app_config.load_config(self.path)
         # The ways across are each peer's, written by set_ways, never by a save of the flat view.
@@ -607,12 +624,16 @@ class SavingTests(Folder):
         settings = self.settings()
         app_config.learn_peer_id(settings, 0, PEER_ID)
         self.put(settings)
-        app_config.save_config(self.path, replace(app_config.load_config(self.path), auth_token=OTHER, paired_with="Other",
+        config = app_config.load_config(self.path)
+        previous_zones = copy.deepcopy(self.settings()["zones"])
+        self.assertTrue(previous_zones)
+        app_config.save_config(self.path, replace(config, auth_token=OTHER, paired_with="Other",
                                                   mac_host="192.0.2.30"))
         peer = self.settings()["peers"][0]
         self.assertEqual((peer["token"], peer["name"], peer["host"], peer["id"]), (OTHER, "Other", "192.0.2.30", ""))
         self.assertEqual((peer["linked"], peer["from_1_4"], peer["paired_at"], peer["paired_with"]), (False, True, 0, []))
-        self.assertEqual(self.settings()["zones"], [])
+        self.assertEqual(self.settings()["zones"], [{**zone, "peer": ""} for zone in previous_zones])
+        self.assertFalse(any(zone["peer"] for zone in self.settings()["zones"]))
 
     def test_other_peers_and_their_zones_survive_every_save(self):
         settings = self.settings()
@@ -626,16 +647,52 @@ class SavingTests(Folder):
         app_config.save_config(self.path, replace(config, auth_token=OTHER))
         after = self.settings()
         self.assertEqual({k: after["peers"][1][k] for k in extra}, extra)
-        self.assertIn({"peer": OTHER_ID, "kind": "edge"}, after["zones"])
+        self.assertIn({"peer": OTHER_ID, "kind": "edge", "side": "right"}, after["zones"])
         self.assertEqual(len(after["peers"]), 2)
 
     def test_a_save_is_atomic_a_new_file_renamed_over_the_old(self):
         before = self.path.read_bytes()
-        with mock.patch.object(app_config.os, "replace", side_effect=OSError("disk gone")):
+        with mock.patch.object(app_config.os, "replace", side_effect=OSError("disk gone")) as rename, \
+                mock.patch.object(app_config.time, "sleep") as pause:
             with self.assertRaises(OSError):
                 app_config.save_config(self.path, replace(self.config, pointer_speed=2.0))
+        rename.assert_called_once()
+        pause.assert_not_called()
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(sorted(entry.name for entry in self.folder.iterdir()), ["config.json", "settings.json"])
+
+    def test_a_transient_windows_replace_denial_retries_the_same_atomic_save(self):
+        for code, speed in ((5, 2.0), (32, 3.0)):
+            with self.subTest(winerror=code):
+                error = PermissionError("Synthetic Windows replacement denial")
+                error.winerror = code
+                with mock.patch.object(app_config.os, "replace", side_effect=[error, mock.DEFAULT],
+                                       wraps=app_config.os.replace) as rename, \
+                        mock.patch.object(app_config.time, "sleep") as pause:
+                    app_config.save_config(self.path, replace(self.config, pointer_speed=speed))
+                self.assertEqual(rename.call_count, 2)
+                self.assertEqual(rename.call_args_list[0], rename.call_args_list[1])
+                pause.assert_called_once_with(.025)
+                self.assertEqual(app_config.load_config(self.path).pointer_speed, speed)
+                self.assertEqual(sorted(entry.name for entry in self.folder.iterdir()),
+                                 ["config.json", "settings.json"])
+
+    def test_a_persistent_windows_replace_denial_preserves_the_file_and_cleans_the_temporary(self):
+        before = self.path.read_bytes()
+        for code in (5, 32):
+            with self.subTest(winerror=code):
+                error = PermissionError("Synthetic Windows replacement denial")
+                error.winerror = code
+                with mock.patch.object(app_config.os, "replace", side_effect=error) as rename, \
+                        mock.patch.object(app_config.time, "sleep") as pause:
+                    with self.assertRaises(PermissionError) as raised:
+                        app_config.save_config(self.path, replace(self.config, pointer_speed=2.0))
+                self.assertIs(raised.exception, error)
+                self.assertEqual(rename.call_count, 5)
+                self.assertEqual(pause.call_args_list, [mock.call(.025)] * 4)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(sorted(entry.name for entry in self.folder.iterdir()),
+                                 ["config.json", "settings.json"])
 
 
 class LearningTheIdTests(Folder):
@@ -651,10 +708,14 @@ class LearningTheIdTests(Folder):
         self.assertEqual({zone["peer"] for zone in self.settings_["zones"]}, {PEER_ID})
 
     def test_zones_of_other_peers_are_not_touched(self):
+        previous_zones = copy.deepcopy(self.settings_["zones"])
+        self.assertTrue(previous_zones)
         self.settings_["peers"].append({**MIGRATED_PEER, "id": OTHER_ID, "from_1_4": False, "token": THIRD})
-        self.settings_["zones"].append({"peer": OTHER_ID, "kind": "edge"})
+        other_zone = {"peer": OTHER_ID, "kind": "edge"}
+        self.settings_["zones"].append(copy.deepcopy(other_zone))
         app_config.learn_peer_id(self.settings_, 0, PEER_ID)
-        self.assertEqual([zone["peer"] for zone in self.settings_["zones"]], [OTHER_ID])
+        self.assertEqual(self.settings_["zones"],
+                         [{**zone, "peer": PEER_ID} for zone in previous_zones] + [other_zone])
 
     def test_it_refuses_this_machines_own_id_a_duplicate_a_bad_one_and_an_entry_that_has_one(self):
         self.settings_["peers"].append({**MIGRATED_PEER, "id": OTHER_ID, "from_1_4": False, "token": THIRD})
@@ -673,6 +734,7 @@ class PairingAgainUnder1_4Tests(Folder):
 
     def test_a_changed_token_replaces_the_migrated_entry_and_updates_the_hash(self):
         settings = self.start()
+        self.assertTrue(settings["zones"])
         app_config.learn_peer_id(settings, 0, PEER_ID)
         settings["peers"][0].update(linked=True, paired_with=[OWN_ID], paired_at=5)
         self.put(settings)
@@ -681,7 +743,7 @@ class PairingAgainUnder1_4Tests(Folder):
         peer = again["peers"][0]
         self.assertEqual((peer["token"], peer["name"], peer["host"]), (OTHER, "Studio", "192.0.2.40"))
         self.assertEqual((peer["id"], peer["linked"], peer["paired_with"], peer["from_1_4"]), ("", False, [], True))
-        self.assertEqual(again["zones"], [])
+        self.assertEqual(again["zones"], [{**zone, "peer": ""} for zone in settings["zones"]])
         self.assertEqual(again["migrated_token_sha256"], hashlib.sha256(OTHER.encode()).hexdigest())
         self.assertEqual(again["machine_id"], settings["machine_id"])
         self.assertEqual(self.settings(), again)
@@ -703,7 +765,7 @@ class PairingAgainUnder1_4Tests(Folder):
         again = self.start()
         self.assertEqual([peer["token"] for peer in again["peers"]], [OTHER, THIRD])
         self.assertEqual({k: again["peers"][1][k] for k in extra}, extra)
-        self.assertIn({"peer": OTHER_ID, "kind": "edge"}, again["zones"])
+        self.assertIn({"peer": OTHER_ID, "kind": "edge", "side": "bottom"}, again["zones"])
 
     def test_a_peer_the_user_removed_stays_removed_while_the_old_file_is_unchanged(self):
         settings = self.start()
@@ -714,12 +776,14 @@ class PairingAgainUnder1_4Tests(Folder):
 
     def test_a_removed_peer_comes_back_when_the_user_pairs_again_under_1_4_x(self):
         settings = self.start()
+        previous_zones = copy.deepcopy(settings["zones"])
+        self.assertTrue(previous_zones)
         settings["peers"], settings["zones"] = [], []
         self.put(settings)
         self.write_legacy({**LEGACY, "auth_token": OTHER})
         again = self.start()
         self.assertEqual([peer["token"] for peer in again["peers"]], [OTHER])
-        self.assertEqual(again["zones"], [])
+        self.assertEqual(again["zones"], previous_zones)
 
     def test_a_token_whose_key_id_is_another_entrys_is_not_migrated_but_the_hash_moves_on(self):
         settings = self.start()

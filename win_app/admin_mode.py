@@ -40,7 +40,8 @@ def enabled() -> bool:
         return False
     try:
         import winreg
-        return _read_preference() == (1, winreg.REG_DWORD)
+        # A temporary administrator may have saved this before losing membership.
+        return _read_preference() == (1, winreg.REG_DWORD) and _administrator_account()
     except OSError:
         return False
 
@@ -88,6 +89,17 @@ def _is_elevated() -> bool:
     return bool(_token_information(win32security.TokenElevation))
 
 
+def session_only() -> bool:
+    """A standard user can request another account's token only for this launch."""
+    return sys.platform == "win32" and not _administrator_account()
+
+
+def running_as_another_administrator() -> bool:
+    """The current token can control elevated windows but cannot configure the desktop owner."""
+    return (sys.platform == "win32" and autostart_win.installed_exe() is not None
+            and _is_elevated() and not autostart_win.can_run_for_current_user())
+
+
 def unavailable_reason() -> str:
     if sys.platform != "win32":
         return tr("This setting is only available on Windows.")
@@ -96,8 +108,8 @@ def unavailable_reason() -> str:
     try:
         if not autostart_win.can_run_for_current_user():
             return tr("This setting needs Beamer to run as the signed-in account.")
-        if not _administrator_account():
-            return tr("This setting needs a Windows administrator account.")
+        if session_only():
+            return ""
         import win32security
         if _token_information(win32security.TokenElevationType) not in (2, 3):
             return tr("Enable Windows User Account Control to use this setting.")
@@ -107,15 +119,19 @@ def unavailable_reason() -> str:
 
 
 def _run_elevated_helper(value: bool, config_path=None, *, startup_only=False, hidden=True) -> None:
-    import pythoncom
-    import win32api
-    import win32event
-    from win32com.shell import shell
     arguments = ["--set-admin-startup" if startup_only else "--set-admin-mode", "on" if value else "off"]
     if config_path is not None:
         arguments.extend(["--config", os.path.abspath(str(config_path))])
     if not hidden and not startup_only:
         arguments.append("--show")
+    _request_elevation(arguments)
+
+
+def _request_elevation(arguments: list[str]) -> None:
+    import pythoncom
+    import win32api
+    import win32event
+    from win32com.shell import shell
     pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
     try:
         result = shell.ShellExecuteEx(
@@ -147,11 +163,14 @@ def change(value: bool, config_path=None) -> bool:
     if bool(value) == enabled():
         return False
     try:
-        # The switch lives on the visible Settings page, so the replacement reopens it.
-        _run_elevated_helper(bool(value), config_path, hidden=False)
+        if session_only():
+            # Never pass a standard user's writable settings to another account.
+            _request_elevation(["--set-admin-mode", "once"])
+        else:
+            _run_elevated_helper(bool(value), config_path, hidden=False)
     except Exception as exc:
         if getattr(exc, "winerror", None) == 1223 or getattr(exc, "errno", None) == 1223:
-            raise OSError(tr("Administrator permission was cancelled. Your previous setting has been kept.")) from exc
+            return False
         if isinstance(exc, OSError):
             raise
         raise OSError(tr("The administrator setting could not be changed. Your previous setting has been kept.")) from exc
@@ -162,6 +181,8 @@ def change_startup(value: bool) -> None:
     reason = unavailable_reason()
     if reason:
         raise OSError(reason)
+    if session_only():
+        raise OSError(tr("This setting needs a Windows administrator account."))
     try:
         _run_elevated_helper(value, startup_only=True)
     except Exception as exc:
@@ -231,6 +252,13 @@ def _transition(value: bool, exe: str, user: str, run=autostart_win._run, *, con
         updated = copy.deepcopy(previous)
     level = _checked_task(updated, exe, user)
     level.text = "HighestAvailable" if value else "LeastPrivilege"
+    # A task from an earlier version runs Beamer as a background job; this rewrite costs no extra prompt.
+    settings = updated.find(NS + "Settings")
+    if settings is not None:
+        priority = settings.find(NS + "Priority")
+        if priority is None:
+            priority = ET.SubElement(settings, NS + "Priority")
+        priority.text = str(autostart_win.TASK_PRIORITY)
     _register_task(name, updated, run)
     try:
         _write_preference(value)
@@ -312,6 +340,18 @@ def _launch_replacement(exe: str, value: bool, config_path=None, *, hidden=True)
 
 
 def run_helper(argv: list[str]) -> int:
+    if argv == ["--set-admin-mode", "once"]:
+        # Credential elevation changes HKCU and the identity behind the sign-in
+        # task. Only launch the installed app with the approving user's profile.
+        try:
+            exe = autostart_win.installed_exe()
+            if not exe or not _is_elevated():
+                return 1
+            _launch_replacement(exe, True, hidden=False)
+            return 0
+        except Exception:
+            LOGGER.exception("Could not launch Beamer as administrator")
+            return 1
     hidden = not (argv and argv[-1] == "--show")
     if not hidden:
         argv = argv[:-1]

@@ -30,12 +30,15 @@ class WindowResizeTests(unittest.TestCase):
     def test_expanded_earlier_ways_gives_spare_width_to_caption_without_ambiguity(self):
         from core import crossing_state
 
-        control = offscreen_control_window()
+        control = offscreen_control_window(cleanup=self.addCleanup)
         control._select_page("crossing")
         store = control.settings_store
         store._cache = crossing_state.set_same_ways(
             store.current(), True, platform="mac", now=1792067000)["settings"]
         control._show_profiles()
+        # Earlier ways live in Settings sharing under the Crossing map.
+        control.settings_filter.open_destination('crossing', 'map/profiles')
+        settle(control.window)
         control._toggle_earlier()
         self.assertFalse(control.earlier_host.isHidden())
         self.assertFalse(control.own_ways_module.view.isHidden())
@@ -57,7 +60,7 @@ class WindowResizeTests(unittest.TestCase):
                     self.assertGreater(pair.first.frame().size.width, 0)
 
     def test_page_breakpoint_jitter_keeps_the_current_typography(self):
-        control = offscreen_control_window()
+        control = offscreen_control_window(cleanup=self.addCleanup)
         control._apply_width(700)
         flips = 0
         for width in [599, 601] * 10:
@@ -72,7 +75,7 @@ class WindowResizeTests(unittest.TestCase):
         self.assertTrue(control.wide)
 
     def test_resize_notification_at_unchanged_width_does_not_relayout_pages(self):
-        control = offscreen_control_window()
+        control = offscreen_control_window(cleanup=self.addCleanup)
         settle(control.window)
         with mock.patch.object(control, "_apply_width", wraps=control._apply_width) as apply_width:
             for _ in range(20):
@@ -100,7 +103,7 @@ class WindowResizeTests(unittest.TestCase):
 
     def test_resize_and_move_sweep_settles_without_layout_feedback(self):
         with mock.patch.object(widgets, "stack", measured_stack):
-            control = offscreen_control_window()
+            control = offscreen_control_window(cleanup=self.addCleanup)
         control._select_page("crossing")
         window = control.window
         previous = tuple(pair.orientation() for pair in control.side_by_side)
@@ -115,7 +118,7 @@ class WindowResizeTests(unittest.TestCase):
             flips += orientation != previous
             previous = orientation
             self.assertAlmostEqual(window.frame().size.width, width, delta=1)
-            views = (control.pages["crossing"].documentView().subviews()[0],
+            views = (control.pages["features"].documentView().subviews()[0],
                      *(view for pair in control.side_by_side for view in (pair.view, pair.first, pair.second)))
             ambiguous += sum(view.hasAmbiguousLayout() for view in views)
         resize_passes = MeasuredStack.passes

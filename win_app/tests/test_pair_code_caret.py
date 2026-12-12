@@ -9,11 +9,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 import machines_win
+import platform_parts
 import theme
 
 
@@ -34,9 +36,15 @@ class PairCodeCaretTests(unittest.TestCase):
 
     def setUp(self):
         self.sheet = machines_win.PairingSheet(lambda: None, lambda: None, lambda *_: None, lambda *_: None)
+        self.sheet.select_step("code")
         self.sheet.resize(432, 900)
         self.sheet.show()
         self.app.processEvents()
+        if platform_parts.WAYLAND:
+            # Wayland activates a new window after a compositor round trip; the caret paints only with
+            # focus. Flush earlier deferred deletes first so they do not outlast the wait.
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QTest.qWaitForWindowActive(self.sheet)
         self.sheet.code.setFocus()
         self.app.processEvents()
         self.addCleanup(self.sheet.deleteLater)
@@ -139,7 +147,6 @@ class PairCodeCaretTests(unittest.TestCase):
                                 self.assertLessEqual(trailing_distance,
                                                      cells[length - 1].width() / 2 + machines_win.CODE_CELL_GAP,
                                                      (actual, max(ink_x) / dpr))
-                            expected_x = round(painted.x() * dpr)
                             signal_columns = self._signal_columns(image, painted)
                             focus_cell = cells[min(5, position)]
                             border_columns = (focus_cell.left() * dpr, focus_cell.right() * dpr)
@@ -151,20 +158,23 @@ class PairCodeCaretTests(unittest.TestCase):
                             self.assertEqual(signal_columns, matching,
                                              f"stray signal-coloured caret ink at {signal_columns}, expected {painted}")
 
-                            native_cursor = code.cursorRect()
-                            native_x = min(image.width() - 1, max(0, round(native_cursor.x() * dpr)))
                             code.clearFocus()
                             self.app.processEvents()
                             unfocused = code.grab().toImage().convertToFormat(QImage.Format.Format_ARGB32)
-                            native_changes = [
-                                (native_x, y) for y in range(max(0, round(painted.top() * dpr)),
-                                                             min(image.height(), round(painted.bottom() * dpr) + 1))
-                                if image.pixelColor(native_x, y) != unfocused.pixelColor(native_x, y)
-                            ]
-                            self.assertEqual(native_changes, [],
-                                             f"focus paints ink at Qt's native caret x {native_cursor.x()}")
                             code.setFocus()
                             self.app.processEvents()
+                            # The native caret may share a column with the intentional focus border
+                            # from the custom cell painter (93dbd0981). Check all other columns.
+                            top = max(0, math.ceil((painted.top() + 1) * dpr))
+                            bottom = min(image.height(), math.floor((painted.bottom() - 1) * dpr) + 1)
+                            stray_changes = [
+                                x for x in range(image.width())
+                                if abs(x / dpr - painted.x()) > 1
+                                and all(abs(x - border) > border_tolerance for border in border_columns)
+                                and any(image.pixelColor(x, y) != unfocused.pixelColor(x, y)
+                                        for y in range(top, bottom))
+                            ]
+                            self.assertEqual(stray_changes, [], "focus paints outside the custom caret and border")
 
                             anchor_position = position
                             if code.hasSelectedText():
@@ -193,14 +203,16 @@ class PairCodeCaretTests(unittest.TestCase):
         finally:
             code.setFont(original_font)
 
-    def test_pasting_digits_with_separators_keeps_digits_and_places_caret_at_next_digit(self):
+    def test_paste_keeps_valid_digits_and_rejects_oversized_codes(self):
         code = self.sheet.code
         for raw, expected_text, expected_caret in (
             ("123-456", "123456", 6),
             ("123–456", "123456", 6),
             ("123 456", "123456", 6),
             ("12-3", "123", 3),
-            ("123-456-789", "123456", 6),
+            ("1234567", "", 0),
+            ("12 34 567", "", 0),
+            ("123-456-789", "", 0),
         ):
             with self.subTest(raw=raw):
                 code.clear()

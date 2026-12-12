@@ -216,6 +216,14 @@ class Shell:
             self.carry_out(outcome)
             return True
 
+    def draw(self, other, drawing):
+        """The draw-the-crossing overlay's second click (or Clear, with None)."""
+        with self.lock:
+            outcome = crossing_state.draw(self.current(), other.id, drawing, capable=self.capable(),
+                                          **self._args())
+            self.carry_out(outcome)
+            return True
+
     def pick_third(self, other, third):
         return self.click_third(other, third)
 

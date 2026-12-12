@@ -1,0 +1,14 @@
+{
+  "format": "beamer-design",
+  "version": 1,
+  "name": "Sea glass, quiet",
+  "author": "Example creator",
+  "licence": "CC0-1.0",
+  "design": {
+    "style": "glow",
+    "colours": {"stops": ["#246C73", "#87CFBD"], "angle": 30},
+    "pace": 0.75,
+    "size_fraction": 0.035,
+    "arrival": "locator"
+  }
+}

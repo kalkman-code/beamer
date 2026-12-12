@@ -6,6 +6,7 @@ stalled thread)."""
 
 import os
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -29,6 +30,61 @@ class CapturePortalNamesTests(unittest.TestCase):
         self.assertEqual((capture_portal.VK_TO_NAME[122], capture_portal.VK_TO_NAME[123]), ("hangul", "hanja"))
         self.assertEqual((capture_portal.VK_TITLES[122], capture_portal.VK_TITLES[123]), ("Han/Yeong", "Hanja"))
         self.assertTrue({122, 123} <= capture_portal.NOT_TRIGGER_VKS)
+
+    def test_linux_crossing_trace_is_opt_in_and_contains_only_stage_durations(self):
+        with mock.patch.dict(os.environ, {"BEAMER_LINUX_CROSSING_TRACE": "1"}), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_START_NS", 0), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_COUNT", 0):
+            with self.assertLogs(capture_portal.LOGGER, level="INFO") as logged:
+                capture_portal._trace_elapsed("outbound", "activation_to_motion", 1_000_000, 3_500_000)
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(),
+                         "Linux crossing trace direction=outbound stage=activation_to_motion elapsed_ms=2.500")
+        self.assertNotIn("peer", logged.records[0].getMessage().lower())
+        self.assertNotIn("payload", logged.records[0].getMessage().lower())
+
+    def test_linux_crossing_trace_is_disabled_by_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_START_NS", 0), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_COUNT", 0):
+            with self.assertNoLogs(capture_portal.LOGGER, level="INFO"):
+                capture_portal._trace_elapsed("inbound", "home_to_release", 1_000_000, 2_000_000)
+
+    def test_linux_crossing_trace_reports_both_directions_and_caps_records(self):
+        with mock.patch.dict(os.environ, {"BEAMER_LINUX_CROSSING_TRACE": "1"}), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_START_NS", 0), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_COUNT", 0), \
+             mock.patch.object(capture_portal, "TRACE_WINDOW_LIMIT", 2):
+            with self.assertLogs(capture_portal.LOGGER, level="INFO") as logged:
+                capture_portal._trace_elapsed("outbound", "activation_to_first_motion", 1_000_000, 2_000_000)
+                capture_portal._trace_elapsed("inbound", "home_observed_to_release", 1_000_000, 3_000_000)
+                capture_portal._trace_elapsed("outbound", "extra", 1_000_000, 4_000_000)
+        self.assertEqual(len(logged.records), 2)
+        self.assertIn("direction=outbound", logged.output[0])
+        self.assertIn("direction=inbound", logged.output[1])
+
+    def test_portal_stage_timing_uses_the_same_opt_in_trace(self):
+        with mock.patch.dict(os.environ, {"BEAMER_LINUX_CROSSING_TRACE": "1"}), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_START_NS", 0), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_COUNT", 0):
+            with self.assertLogs(capture_portal.LOGGER, level="INFO") as logged:
+                capture_portal._Session._timed_portal("portal_disable", lambda: None)
+        self.assertIn("direction=portal stage=portal_disable", logged.output[0])
+
+    def test_barrier_reconfiguration_times_disable_set_barriers_and_enable(self):
+        session = capture_portal._Session.__new__(capture_portal._Session)
+        session.enabled = True
+        session.handle = SESSION
+        session.zone_set = 7
+        session.portal = mock.Mock()
+        session.portal.request.return_value = {"failed_barriers": []}
+        with mock.patch.dict(os.environ, {"BEAMER_LINUX_CROSSING_TRACE": "1"}), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_START_NS", 0), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_COUNT", 0):
+            with self.assertLogs(capture_portal.LOGGER, level="INFO") as logged:
+                session.set_barriers([(0, 0, 0, 100)])
+        self.assertEqual([record.getMessage().split("stage=")[1].split()[0] for record in logged.records],
+                         ["portal_disable", "portal_set_pointer_barriers", "portal_enable"])
 
 
 class BarrierTest(unittest.TestCase):
@@ -388,6 +444,171 @@ class Harness:
         return [(body[1]["activation_id"][1], body[1]["cursor_position"][1]) for body in self.bus.made("Release")]
 
 
+class NumericPortalTests(unittest.TestCase):
+    def setUp(self):
+        for name, value in (("_position", (1919, 500)), ("_zones", ONE),
+                            ("_regions", []), ("_captured", False)):
+            patch = mock.patch.object(desktop_portal, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.sent = []
+        self.read_errors = []
+        self.pointer, self.keyboard = object(), object()
+        self.hooks = capture_portal.Hooks(
+            lambda *args: self.sent.append(("key", *args)),
+            lambda *args: self.sent.append(("mouse", *args)),
+            lambda *args: self.sent.append(("motion", *args)))
+        self.hooks._zones = ONE
+        self.hooks._placed = [("right", (1920, 0, 1920, 1079))]
+        self.hooks._walls = {1: "right"}
+        self.hooks._whole_edges = False
+        self.hooks._activation = 3
+        self.hooks.grab_while(lambda: True)
+
+    def frame(self, *events):
+        for event in events:
+            self.hooks._ei_event(event)
+        try:
+            self.hooks._ei_event(("frame", self.pointer, 0))
+        except (ValueError, OverflowError) as exc:
+            # The capture loop carries on after an event error; subsequent input must recover too.
+            self.read_errors.append(type(exc).__name__)
+
+    def test_nonfinite_motion_does_not_poison_fractional_motion(self):
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            for delta in ((bad, 9.0), (9.0, bad)):
+                with self.subTest(delta=delta):
+                    self.sent.clear()
+                    self.hooks._carry = [0.0, 0.0]
+                    self.frame(("motion", self.pointer, 0.75, -0.75))
+                    self.frame(("motion", self.pointer, *delta))
+                    self.frame(("motion", self.pointer, 0.5, -0.5))
+                    self.assertEqual(self.sent, [("motion", 1, -1)])
+                    self.assertEqual(self.hooks._carry, [0.25, -0.25])
+                    self.assertEqual(self.read_errors, [])
+
+    def test_nonfinite_scroll_does_not_poison_later_scroll(self):
+        for kind in ("scroll", "scroll_discrete"):
+            for bad in (float("nan"), float("inf"), -float("inf")):
+                for delta in ((bad, 120.0), (120.0, bad)):
+                    with self.subTest(kind=kind, delta=delta):
+                        self.sent.clear()
+                        self.hooks._scroll_carry = [0.0, 0.0]
+                        self.frame((kind, self.pointer, *delta))
+                        self.frame(("scroll_discrete", self.pointer, 120.0, -120.0))
+                        self.assertEqual(self.sent, [
+                            ("mouse", capture_portal.WM_MOUSEWHEEL, 0, 0, 7864320),
+                            ("mouse", capture_portal.WM_MOUSEHWHEEL, 0, 0, 7864320)])
+                        self.assertEqual(self.read_errors, [])
+
+    def test_contaminated_carries_recover_without_losing_the_other_fraction(self):
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            for axis in (0, 1):
+                with self.subTest(bad=bad, axis=axis):
+                    self.sent.clear()
+                    self.hooks._carry = [0.75, -0.75]
+                    self.hooks._carry[axis] = bad
+                    self.frame(("motion", self.pointer, 1.5, -1.5))
+                    self.assertEqual(self.sent, [("motion", 1, -2) if axis == 0 else ("motion", 2, -1)])
+                    self.assertEqual(self.read_errors, [])
+
+    def test_contaminated_scroll_carry_recovers_without_losing_the_other_fraction(self):
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            for axis in (0, 1):
+                with self.subTest(bad=bad, axis=axis):
+                    self.sent.clear()
+                    self.hooks._scroll_carry = [0.75, -0.75]
+                    self.hooks._scroll_carry[axis] = bad
+                    self.hooks._wheel(1.5, 1.5)
+                    self.assertEqual(self.sent, [
+                        ("mouse", capture_portal.WM_MOUSEWHEEL, 0, 0, 4294836224 if axis == 0 else 4294901760),
+                        ("mouse", capture_portal.WM_MOUSEHWHEEL, 0, 0, 65536 if axis == 0 else 131072)])
+
+    def test_nonfinite_activation_uses_last_position_and_accepts_later_motion(self):
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            for point in ((bad, 500.0), (1920.0, bad)):
+                for barrier in (0, 1):
+                    with self.subTest(point=point, barrier=barrier):
+                        self.sent.clear()
+                        self.hooks._activated({"activation_id": 3, "cursor_position": point, "barrier_id": barrier})
+                        self.assertEqual(desktop_portal.cursor_position(), (1919, 500))
+                        self.assertEqual(self.hooks._press.point, (1919, 500))
+                        self.frame(("motion", self.pointer, 2.0, 0.0))
+                        self.assertEqual(self.sent, [("motion", 2, 0)])
+
+    def test_early_nonfinite_motion_cannot_poison_the_barrier_press(self):
+        self.hooks._activation = None
+        self.hooks.grab_while(lambda: False)
+        self.hooks._ei_event(("start", self.pointer, 3))
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            self.hooks._ei_event(("motion", self.pointer, bad, 1.0))
+        self.hooks._ei_event(("motion", self.pointer, 2.0, 1.0))
+        self.hooks._activated({"activation_id": 3, "cursor_position": (1920.0, 500.0), "barrier_id": 1})
+        self.assertEqual(self.sent, [("motion", 2, 1)])
+        self.assertEqual(self.hooks._press.point, (1919, 501))
+        self.assertEqual(self.hooks._early, [])
+
+    def test_invalid_discrete_scroll_does_not_hide_continuous_scroll_or_reorder_input(self):
+        self.frame(("motion", self.pointer, 2.0, 0.0),
+                   ("scroll_discrete", self.pointer, float("nan"), 120.0),
+                   ("scroll", self.pointer, 0.0, -10.0),
+                   ("key", self.keyboard, 1, True),
+                   ("motion", self.pointer, 3.0, 0.0))
+        self.assertEqual(self.sent, [
+            ("motion", 2, 0), ("mouse", capture_portal.WM_MOUSEWHEEL, 0, 0, 7864320),
+            ("key", "esc", True, 1, None), ("motion", 3, 0)])
+
+    def test_valid_discrete_scroll_still_takes_precedence(self):
+        self.frame(("scroll", self.pointer, 0.0, -20.0),
+                   ("scroll_discrete", self.pointer, 0.0, -120.0))
+        self.assertEqual(self.sent, [("mouse", capture_portal.WM_MOUSEWHEEL, 0, 0, 7864320)])
+
+    def test_fractional_continuous_scroll_still_accumulates(self):
+        self.frame(("scroll", self.pointer, 0.03125, -0.03125))
+        self.assertEqual(self.sent, [])
+        self.frame(("scroll", self.pointer, 0.0625, -0.0625))
+        self.assertEqual(self.sent, [
+            ("mouse", capture_portal.WM_MOUSEWHEEL, 0, 0, 65536),
+            ("mouse", capture_portal.WM_MOUSEHWHEEL, 0, 0, 65536)])
+        self.assertEqual(self.hooks._scroll_carry, [0.125, 0.125])
+
+    def test_early_replay_preserves_disconnect_failure(self):
+        self.hooks._early = [(("disconnect", self.pointer), 3)]
+        with self.assertRaises(capture_portal.CaptureUnavailable):
+            self.hooks._activated({"activation_id": 3, "cursor_position": (1920.0, 500.0), "barrier_id": 1})
+
+    def test_early_replay_logs_callback_errors_and_keeps_later_events(self):
+        calls = []
+        def broken_callback(dx, dy):
+            calls.append((dx, dy))
+            if len(calls) == 1:
+                raise ValueError("callback failure")
+        self.hooks._on_motion = broken_callback
+        self.hooks.grab_while(lambda: False)
+        self.hooks._early = [(("motion", self.pointer, 2.0, 0.0), 3),
+                             (("motion", self.pointer, 3.0, 0.0), 3)]
+        with self.assertLogs(capture_portal.LOGGER, level="ERROR") as logged:
+            self.hooks._activated({"activation_id": 3, "cursor_position": (1920.0, 500.0), "barrier_id": 1})
+        self.assertEqual(calls, [(2, 0), (3, 0)])
+        self.assertEqual(self.hooks._early, [])
+        self.assertIn("callback failure", logged.output[0])
+
+    def test_invalid_ending_position_keeps_known_position_and_returns_home(self):
+        for member in ("Deactivated", "Disabled"):
+            for point in ((float("nan"), 500), (1919, float("inf")), None,
+                          7, (1919,), (1919, 500, 1), ("bad", 500)):
+                with self.subTest(member=member, point=point):
+                    self.hooks._away = True
+                    self.hooks._activation = 3
+                    self.hooks._session = mock.Mock(enabled=True)
+                    self.hooks.on_home = mock.Mock()
+                    self.hooks._signal(member, {"cursor_position": point})
+                    self.assertEqual(desktop_portal.cursor_position(), (1919, 500))
+                    self.assertIsNone(self.hooks._activation)
+                    self.assertFalse(self.hooks._away)
+                    self.hooks.on_home.assert_called_once_with()
+
+
 @unittest.skipIf(sys.platform == "win32", "the Wayland back ends select on pipes, which Windows cannot; they run only on Linux")
 class HooksTest(unittest.TestCase):
     def setUp(self):
@@ -633,12 +854,19 @@ class HooksTest(unittest.TestCase):
         self.assertFalse(h.hooks.holding)
 
     def test_a_let_go_waits_a_moment_for_the_landing_the_sender_reports_after_input_comes_home(self):
-        h = self.make()
+        clock = Clock()
+        h = self.make(clock=clock)
         h.start()
         h.cross()
         h.away = False
-        time.sleep(capture_portal.LANDING_SECONDS / 3)
+        wait_for(lambda: h.hooks._home_since is not None, what="the capture to see input come home")
+        self.assertEqual(h.releases(), [])
+        clock.now += capture_portal.LANDING_SECONDS / 3
+        h.hooks._tick()
+        self.assertTrue(h.hooks.holding)
+        self.assertEqual(h.releases(), [])
         desktop_portal.set_cursor_position(0, 777)
+        clock.now += capture_portal.LANDING_SECONDS
         wait_for(lambda: h.releases(), what="the let-go")
         self.assertEqual(h.releases(), [(3, (0.0, 777.0))])
 
@@ -670,9 +898,52 @@ class HooksTest(unittest.TestCase):
         h = self.make()
         h.start()
         h.activate()
-        h.ei.feed(("key", h.keyboard, 30, True), ("frame", h.keyboard, 0))
+        h.ei.feed(("key", h.keyboard, 30, True), ("key", h.keyboard, 30, False), ("frame", h.keyboard, 0))
         wait_for(lambda: h.releases(), what="the let-go")
         self.assertEqual(h.keys, [])
+
+    def test_edge_cancel_consumes_the_release_before_returning_input_to_the_compositor(self):
+        for kind, code, device_name in (("key", 30, "keyboard"), ("button", 0x110, "pointer")):
+            with self.subTest(kind=kind):
+                h = self.make()
+                h.start()
+                h.activate()
+                device = getattr(h, device_name)
+                h.hooks._pressing((kind, device, code, True))
+                self.assertEqual(h.releases(), [], "Release would send the later key-up to the local app")
+                self.assertTrue(h.hooks.holding)
+                h.hooks._press._last_push -= capture_portal.IDLE_SECONDS + 1
+                h.hooks._tick()
+                self.assertTrue(h.hooks.holding, "An idle tick must not cut a cancelling press in half")
+                h.hooks._pressing(("motion", h.pointer, 100.0, 0.0))
+                self.assertFalse(h.away)
+                h.hooks._pressing((kind, device, code, False))
+                self.assertEqual(h.releases(), [(3, (1919.0, 500.0))])
+                self.assertEqual(h.keys, [])
+
+    def test_edge_cancel_lets_go_when_the_release_never_arrives(self):
+        h = self.make()
+        h.start()
+        h.activate()
+        h.hooks._pressing(("key", h.keyboard, 30, True))
+        h.hooks._press.held_since -= capture_portal.HELD_SECONDS / 2
+        h.hooks._tick()
+        self.assertTrue(h.hooks.holding, "Half the hold limit is still waiting for the key-up")
+        h.hooks._press.held_since -= capture_portal.HELD_SECONDS
+        h.hooks._tick()
+        self.assertFalse(h.hooks.holding, "A lost key-up must never keep the pointer at the edge")
+        self.assertEqual(h.releases(), [(3, (1919.0, 500.0))])
+
+    def test_edge_cancel_does_not_wait_for_a_removed_or_paused_keyboard(self):
+        for event in ("device_removed", "device_paused"):
+            with self.subTest(event=event):
+                h = self.make()
+                h.start()
+                h.activate()
+                h.hooks._pressing(("key", h.keyboard, 30, True))
+                h.hooks._ei_event((event, h.keyboard))
+                self.assertFalse(h.hooks.holding)
+                self.assertEqual(h.releases(), [(3, (1919.0, 500.0))])
 
     def test_a_pause_in_the_push_lets_go_where_it_rests(self):
         h = self.make(push_to_cross=99)
@@ -705,6 +976,41 @@ class HooksTest(unittest.TestCase):
         h.activate(activation=4)
         time.sleep(0.15)
         self.assertEqual(h.motions, [])
+
+    def test_a_nan_move_while_away_is_dropped_and_later_moves_still_arrive(self):
+        # On Fedora to macOS, one NaN stuck in the carry failed every move after it.
+        h = self.make()
+        h.start()
+        h.cross()
+        with self.assertLogs(capture_portal.LOGGER, level="WARNING"):
+            h.ei.feed(("motion", h.pointer, 1.0, float("nan")), ("frame", h.pointer, 0),
+                      ("scroll", h.pointer, float("nan"), 0.0), ("frame", h.pointer, 0),
+                      ("motion", h.pointer, 3.0, 2.0), ("frame", h.pointer, 0))
+            wait_for(lambda: len(h.motions) >= 3, what="the move after the NaN")
+        self.assertEqual(h.motions[2:], [(3, 2)])
+        self.assertEqual(h.mice, [])
+
+    def test_a_nan_move_ahead_of_the_activation_does_not_stop_the_capture(self):
+        h = self.make()
+        h.start()
+        h.ei.feed(("start", h.pointer, 5), ("motion", h.pointer, 10.0, float("nan")), ("motion", h.pointer, 10.0, 0.0))
+        time.sleep(0.15)
+        h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
+                   (SESSION, vardict({"activation_id": 5, "cursor_position": (1920.0, 9.0), "barrier_id": 1})))
+        wait_for(lambda: h.motions, what="the early push")
+        self.assertEqual(h.motions, [(10, 0)])
+        self.assertEqual(h.failures, [])
+
+    def test_a_nan_cursor_position_falls_back_to_the_known_position(self):
+        h = self.make()
+        h.start()
+        desktop_portal.note_position(1919, 300)
+        h.ei.feed(("start", h.pointer, 3))
+        h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
+                   (SESSION, vardict({"activation_id": 3, "cursor_position": (float("nan"), float("nan")), "barrier_id": 1})))
+        wait_for(lambda: h.hooks.holding, what="the capture to begin")
+        self.assertEqual(h.failures, [])
+        self.assertEqual(h.hooks._press.point, (1919, 300))
 
     def test_a_barrier_it_does_not_know_is_let_go_at_once(self):
         h = self.make()
@@ -806,6 +1112,84 @@ class HooksTest(unittest.TestCase):
             self.assertLessEqual(len(h.bus.made("Enable")), 4)
             self.assertEqual(h.failures, [])
 
+    def test_a_late_input_capture_prompt_grant_starts_capture_without_a_restart(self):
+        h = self.make()
+        waiting = threading.Event()
+        answer = threading.Event()
+
+        def answer_later(body):
+            options = next(item for item in body if isinstance(item, dict))
+            token = options["handle_token"][1]
+            path = f"/org/freedesktop/portal/desktop/request/1_42/{token}"
+            response = (0, vardict({"session_handle": SESSION, "capabilities": 3}))
+            waiting.set()
+            answer.wait()
+            h.bus.emit(path, portal.REQUEST, "Response", response)
+            return None
+
+        h.bus.answers["CreateSession"] = answer_later
+        try:
+            h.hooks.start()
+            thread = h.hooks._thread
+            wait_for(waiting.is_set, what="the pending v1 portal request")
+            self.assertIsNone(h.hooks._session.handle)
+            self.assertEqual(h.bus.made("SetPointerBarriers"), [])
+            self.assertEqual(h.bus.made("ConnectToEIS"), [])
+            self.assertEqual(h.bus.made("GetZones"), [])
+        finally:
+            answer.set()
+        wait_for(lambda: h.bus.made("SetPointerBarriers"), what="the late portal grant to start capture")
+        self.assertEqual(len(h.bus.made("CreateSession")), 1)
+        self.assertEqual(h.bus.made("CreateSession2"), [])
+        self.assertEqual(h.bus.made("Start"), [])
+        self.assertEqual(len(h.bus.made("ConnectToEIS")), 1)
+        self.assertEqual(len(h.bus.made("Enable")), 1)
+        self.assertEqual(h.hooks._session.handle, SESSION)
+        self.assertIs(h.hooks._session.ei, h.ei)
+        self.assertIs(h.hooks._thread, thread)
+        self.assertTrue(thread.is_alive())
+        self.assertEqual(h.failures, [])
+
+    def test_a_late_input_capture_start_grant_resumes_without_a_restart(self):
+        h = self.make(version=2)
+        waiting = threading.Event()
+        answer = threading.Event()
+
+        def answer_later(body):
+            options = next(item for item in body if isinstance(item, dict))
+            token = options["handle_token"][1]
+            path = f"/org/freedesktop/portal/desktop/request/1_42/{token}"
+            response = (0, vardict({"capabilities": 3, "restore_token": "new"}))
+            waiting.set()
+            answer.wait()
+            h.bus.emit(path, portal.REQUEST, "Response", response)
+            return None
+
+        h.bus.answers["Start"] = answer_later
+        try:
+            h.hooks.start()
+            thread = h.hooks._thread
+            wait_for(waiting.is_set, what="the pending v2 portal request")
+            self.assertEqual(h.hooks._session.handle, SESSION)
+            self.assertIsNone(h.hooks._session.ei)
+            self.assertEqual(h.bus.made("SetPointerBarriers"), [])
+            self.assertEqual(h.bus.made("Enable"), [])
+            self.assertEqual(h.bus.made("ConnectToEIS"), [])
+            self.assertEqual(h.bus.made("GetZones"), [])
+        finally:
+            answer.set()
+        wait_for(lambda: h.bus.made("SetPointerBarriers"), what="the late portal grant to start capture")
+        self.assertEqual(h.bus.made("CreateSession"), [])
+        self.assertEqual(len(h.bus.made("CreateSession2")), 1)
+        self.assertEqual(len(h.bus.made("Start")), 1)
+        self.assertEqual(len(h.bus.made("Enable")), 1)
+        self.assertEqual(len(h.bus.made("ConnectToEIS")), 1)
+        self.assertIs(h.hooks._session.ei, h.ei)
+        self.assertEqual(h.tokens.token, "new")
+        self.assertIs(h.hooks._thread, thread)
+        self.assertTrue(thread.is_alive())
+        self.assertEqual(h.failures, [])
+
     def devices(self, h):
         h.ei.feed(("device_added", h.pointer), ("device_added", h.keyboard))
         time.sleep(0.15)
@@ -828,6 +1212,44 @@ class HooksTest(unittest.TestCase):
             self.assertEqual(len(h.bus.made("Enable")), 2)
             self.assertTrue(h.bus.enabled)
             self.assertEqual((h.bus.refused, h.bus.wasted), ([], []))
+
+    def test_a_disabled_signal_after_a_cancel_resets_the_state_and_places_the_barriers_again(self):
+        with mock.patch.object(capture_portal, "DISABLED_SECONDS", 0.1):
+            h = self.make(gnome=True)
+            h.start()
+            self.devices(h)
+            h.activate(x=1600.0, y=450.0)
+            self.cancel(h)
+            h.bus.disabled_signal()
+            wait_for(lambda: not h.hooks.holding, what="the capture state to reset")
+            wait_for(lambda: len(h.bus.made("SetPointerBarriers")) == 2 and len(h.bus.made("Enable")) == 2,
+                     what="the barriers placed and the session enabled again")
+            time.sleep(0.4)
+            self.assertEqual(len(h.bus.made("SetPointerBarriers")), 2)
+            self.assertEqual(len(h.bus.made("Enable")), 2)
+            self.assertTrue(h.bus.enabled and h.hooks._session.enabled)
+            self.assertIsNone(h.hooks._activation)
+            self.assertEqual((h.bus.refused, h.bus.wasted), ([], []))
+            self.assertEqual(h.failures, [])
+
+    def test_readded_devices_cancel_the_pending_empty_seat_recovery(self):
+        with mock.patch.object(capture_portal, "DISABLED_SECONDS", 0.1):
+            clock = Clock()
+            h = self.make(gnome=True, clock=clock)
+            h.start()
+            self.devices(h)
+            h.ei.feed(("device_removed", h.pointer), ("device_removed", h.keyboard))
+            wait_for(lambda: h.hooks._removed_at is not None, what="the empty seat to start its recovery timer")
+            clock.now += 0.04
+            h.ei.feed(("device_added", h.pointer), ("device_added", h.keyboard))
+            wait_for(lambda: h.hooks._removed_at is None and len(h.hooks._devices) == 2,
+                     what="the replacement devices to restore the seat")
+            clock.now += 0.3
+            h.hooks._tick()
+            self.assertEqual(len(h.bus.made("Enable")), 1)
+            self.assertEqual(h.bus.made("Disable"), [])
+            self.assertTrue(h.bus.enabled)
+            self.assertEqual(h.failures, [])
 
     def test_the_cancel_shortcut_while_input_is_captured_ends_it_and_the_edges_come_back(self):
         with mock.patch.object(capture_portal, "DISABLED_SECONDS", 0.1):
@@ -885,10 +1307,15 @@ class HooksTest(unittest.TestCase):
         h = self.make()
         h.start()
         h.cross()
-        h.ei.feed(("disconnect",))
-        wait_for(lambda: h.failures, what="the failure")
+        with self.assertLogs(capture_portal.LOGGER, level="ERROR") as logged:
+            h.ei.feed(("disconnect",))
+            wait_for(lambda: h.failures, what="the failure")
+            wait_for(lambda: h.bus.closed, what="the connection closed")
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(), "Keyboard and mouse capture stopped")
+        self.assertIs(logged.records[0].exc_info[1], h.failures[0])
+        self.assertIsInstance(h.failures[0], capture_portal.CaptureUnavailable)
         self.assertIn("stopped letting Beamer capture", h.failures[0].sentence)
-        wait_for(lambda: h.bus.closed, what="the connection closed")
         self.assertEqual(len(h.releases()), 1)
 
     def test_a_stalled_thread_holding_input_has_its_connection_ended(self):
@@ -913,8 +1340,13 @@ class HooksTest(unittest.TestCase):
     def test_a_refusal_is_said_in_the_apps_words_after_start_returns(self):
         h = self.make()
         h.bus.answers["CreateSession"] = (1, {})
-        h.hooks.start()
-        wait_for(lambda: h.failures, what="the refusal")
+        with self.assertLogs(capture_portal.LOGGER, level="ERROR") as logged:
+            h.hooks.start()
+            wait_for(lambda: h.failures, what="the refusal")
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(), "Keyboard and mouse capture stopped")
+        self.assertIs(logged.records[0].exc_info[1], h.failures[0])
+        self.assertIsInstance(h.failures[0], capture_portal.CaptureUnavailable)
         self.assertEqual(h.failures[0].sentence, capture_portal.REFUSED)
 
     def test_an_input_capture_portal_reporting_zero_uses_v1_session_creation(self):
@@ -935,7 +1367,7 @@ class HooksTest(unittest.TestCase):
         self.assertIn("CreateSession: UnknownMethod", h.failures[0].sentence)
         self.assertIn("CreateSession: UnknownMethod", "\n".join(logs.output))
 
-    # Review fixes (Codex Sol and a cold Opus pass, 01-10-2026)
+# Review fixes
 
     def test_a_release_that_fails_ends_the_session_rather_than_leaving_input_captured(self):
         h = self.make()
@@ -946,9 +1378,14 @@ class HooksTest(unittest.TestCase):
             raise portal.PortalError("Release failed")
 
         h.bus.returns["Release"] = broken
-        h.ei.feed(("motion", h.pointer, -5.0, 0.0))
-        wait_for(lambda: h.failures, what="the failure")
-        wait_for(lambda: h.bus.closed, what="the connection closed")
+        with self.assertLogs(capture_portal.LOGGER, level="ERROR") as logged:
+            h.ei.feed(("motion", h.pointer, -5.0, 0.0))
+            wait_for(lambda: h.failures, what="the failure")
+            wait_for(lambda: h.bus.closed, what="the connection closed")
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(), "Keyboard and mouse capture stopped")
+        self.assertIs(logged.records[0].exc_info[1], h.failures[0])
+        self.assertIsInstance(h.failures[0], capture_portal.CaptureUnavailable)
 
     def test_input_sent_away_with_nothing_captured_is_brought_home(self):
         h = self.make()
@@ -981,10 +1418,17 @@ class HooksTest(unittest.TestCase):
         try:
             h = self.make()
             h.bus.answers["SetPointerBarriers"] = None
-            h.hooks.start()
-            wait_for(lambda: h.failures, what="the failure")
+            with self.assertLogs(capture_portal.LOGGER, level="ERROR") as logged:
+                h.hooks.start()
+                wait_for(lambda: h.failures, what="the failure")
+                wait_for(lambda: h.bus.closed, what="the connection closed")
         finally:
             capture_portal.REQUEST_SECONDS = saved
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(), "Keyboard and mouse capture stopped")
+        self.assertIs(logged.records[0].exc_info[1], h.failures[0])
+        self.assertIsInstance(h.failures[0], portal.PortalError)
+        self.assertEqual(str(h.failures[0]), "SetPointerBarriers had no answer")
 
     def test_an_activation_with_no_id_is_still_let_go(self):
         h = self.make(push_to_cross=99)
@@ -1034,7 +1478,7 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(moved, [(0, 640)])
         desktop_portal.set_mover(None)
 
-    # Second review (Opus, 01-10-2026)
+# Follow-up review
 
     def test_a_corner_push_reported_off_the_barrier_line_finds_its_wall(self):
         for corner, point, push in (("bottom_right", (1919.0, 1079.0), (4.0, 4.0)), ("top_right", (1950.0, 3.0), (4.0, -4.0))):
@@ -1095,8 +1539,14 @@ class HooksTest(unittest.TestCase):
     def test_a_refusal_under_version_two_forgets_the_token(self):
         h = self.make(version=2, tokens=MemoryTokens("old"))
         h.bus.answers["Start"] = (1, {})
-        h.hooks.start()
-        wait_for(lambda: h.failures, what="the refusal")
+        with self.assertLogs(capture_portal.LOGGER, level="ERROR") as logged:
+            h.hooks.start()
+            wait_for(lambda: h.failures, what="the refusal")
+            wait_for(lambda: h.bus.closed, what="the connection closed")
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(), "Keyboard and mouse capture stopped")
+        self.assertIs(logged.records[0].exc_info[1], h.failures[0])
+        self.assertIsInstance(h.failures[0], capture_portal.CaptureUnavailable)
         self.assertEqual(h.tokens.token, "")
 
 

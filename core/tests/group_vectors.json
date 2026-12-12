@@ -1,0 +1,150 @@
+{
+  "answer_signature": "aQ04eV1WLz0BqbfWbk80bCeDB3hhmOX/Y6qDRUvnJAAR2YXitYERiLK2O6H5a8HT5YqN9exc0Ma8HJrWI/K7Cg==",
+  "confirm_signature": "zhgtvVexLHtvJZ3caJROrQSpD548NrHxi9KIcIeJKatx0Gou7jUjBOBRKKZB5XuEWNPdDbsvgMEHdIdz4Q1DCQ==",
+  "encoding": {
+    "body": {
+      "a": true,
+      "b": 256,
+      "c": [
+        "x",
+        false
+      ]
+    },
+    "hex": "6d00000030730000000161620000000101730000000162750000000201007300000001636c0000000c730000000178620000000100"
+  },
+  "grant": {
+    "expires": 1060,
+    "forward": true,
+    "generation": 1,
+    "group": "20202020202020202020202020202020",
+    "id": "30303030303030303030303030303030",
+    "issued": 1000,
+    "issuer": {
+      "id": "AQEBAQEBAQEBAQEBAQEBAQ",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+      "name": "Device 1",
+      "platform": "macos",
+      "port": 24820
+    },
+    "member": {
+      "id": "AwMDAwMDAwMDAwMDAwMDAw",
+      "key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+      "name": "Device 3",
+      "platform": "ios",
+      "port": 0
+    },
+    "member_host": "",
+    "reverse": false,
+    "target": {
+      "id": "AgICAgICAgICAgICAgICAg",
+      "key": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q=",
+      "name": "Device 2",
+      "platform": "windows",
+      "port": 24820
+    },
+    "target_host": "192.168.7.2",
+    "v": 1
+  },
+  "grant_signature": "Teoz0uWH/ZpjqGyMIGWbTOqeslM1TKXqeaYATVN/9OSQxfJukhA9egzFG8QAspZrnP9siP/jPZp2femr9BhIDg==",
+  "identity": {
+    "challenge": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=",
+    "from": {
+      "id": "AwMDAwMDAwMDAwMDAwMDAw",
+      "key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+      "name": "Device 3",
+      "platform": "ios",
+      "port": 0
+    },
+    "nonce": "CgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo=",
+    "to": "AQEBAQEBAQEBAQEBAQEBAQ"
+  },
+  "identity_signature": "d9AP15OK1Z7W25GQxQCm3e4XBUu35cpIftg+yrvfc5DUUXGthVjoNEm6VHrbN/hoiLmFKWQHCOTwRePW7DSEDQ==",
+  "initiator_key": "1umKYhMe81AitGvZPFX4aNZVDap7I4ssQ18ZOvSPcyo=",
+  "initiator_tag": "JG+oYg/lArKO9gyGmk6VDTwJl49Sv4BO0QySSqsP9BE=",
+  "member_ephemeral": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+  "notice": "Public deterministic test inputs; these are never device credentials.",
+  "responder_key": "mF4EvqaNTnBhfcKGYF/9PV0XtfUtZHmcwOWPppgjIVg=",
+  "responder_tag": "Ry6DHPGqf3t0UrwdAOpv3JVKlSdJzIxS3XhcGmw1mno=",
+  "seeds": {
+    "member": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+    "owner": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+    "target": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+  },
+  "setup": {
+    "expires": 1060,
+    "group": "20202020202020202020202020202020",
+    "id": "10101010101010101010101010101010",
+    "issued": 1000,
+    "member": {
+      "id": "AwMDAwMDAwMDAwMDAwMDAw",
+      "key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+      "name": "Device 3",
+      "platform": "ios",
+      "port": 0
+    },
+    "name": "Desk",
+    "owner": {
+      "id": "AQEBAQEBAQEBAQEBAQEBAQ",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+      "name": "Device 1",
+      "platform": "macos",
+      "port": 24820
+    }
+  },
+  "setup_accepted_signature": "4DcdPsY8jfxgecTwQPYpHAtjZBhx/bNmnH4J6+6aZDdgI970lUKcoNhdoS6msC0MQZVROCtmGjy4MhkV8A9lDg==",
+  "setup_signature": "/T1VKBwgfh//+eNkE3+bWCCFACoM5bh1VcJi6C7iT3dORdkrcAh13zBgRZnjbnxRhyxDCSgTfiZ+mu6lxm2QCA==",
+  "start": {
+    "grant": "96caf8495e0b79b9ebee3507de9cceb9f79680fc367fec95243bf45570ae1dba",
+    "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+    "share": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV0="
+  },
+  "start_signature": "uOEgUxiXE/xqkLV9DNSUBzmjRXySXWtRpaxCDM99rKcADni4F9stiY8XjOfrMGEIuQWgp+ECaIL9id0b08qYCg==",
+  "stored_signature": "v7L1uzhghBvLggahVjGEq4IXvuZAlhs9BO6R0z9uM8svZZiM3IDpcct2wfryyVa8aXAAhI3WUCjRvktEM1V7Ag==",
+  "target_ephemeral": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+  "token": "5D_wgRf3pOY79frx9HXEZ579t8K-HjfmDxI_ceJC4L8",
+  "transcript": {
+    "answer": {
+      "nonce": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+      "share": "9bLW5g+Ud+MQwpgtqqbJE2wQihd3xZR+RI+jfWgXRVc="
+    },
+    "grant": {
+      "expires": 1060,
+      "forward": true,
+      "generation": 1,
+      "group": "20202020202020202020202020202020",
+      "id": "30303030303030303030303030303030",
+      "issued": 1000,
+      "issuer": {
+        "id": "AQEBAQEBAQEBAQEBAQEBAQ",
+        "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+        "name": "Device 1",
+        "platform": "macos",
+        "port": 24820
+      },
+      "member": {
+        "id": "AwMDAwMDAwMDAwMDAwMDAw",
+        "key": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY/k2NsFGFKyHN9E=",
+        "name": "Device 3",
+        "platform": "ios",
+        "port": 0
+      },
+      "member_host": "",
+      "reverse": false,
+      "target": {
+        "id": "AgICAgICAgICAgICAgICAg",
+        "key": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q=",
+        "name": "Device 2",
+        "platform": "windows",
+        "port": 24820
+      },
+      "target_host": "192.168.7.2",
+      "v": 1
+    },
+    "start": {
+      "grant": "96caf8495e0b79b9ebee3507de9cceb9f79680fc367fec95243bf45570ae1dba",
+      "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+      "share": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV0="
+    }
+  },
+  "transcript_digest": "352868d7c44cf8becc1aa1a5f1850d2c65cdff1de130872cc92faedb10a4ed4f"
+}

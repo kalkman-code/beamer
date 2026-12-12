@@ -1,10 +1,10 @@
 {
   "app-id": "uk.co.kalkman.beamer",
   "runtime": "org.kde.Platform",
-  "runtime-version": "6.11",
+  "runtime-version": "6.10",
   "sdk": "org.kde.Sdk",
   "base": "io.qt.PySide.BaseApp",
-  "base-version": "6.11",
+  "base-version": "6.10",
   "command": "beamer",
   "separate-locales": false,
   "finish-args": [
@@ -18,6 +18,9 @@
     "--no-talk-name=org.kde.KGlobalSettings",
     "--no-talk-name=org.kde.kconfig.notify",
     "--talk-name=org.kde.StatusNotifierWatcher",
+    "--talk-name=org.freedesktop.secrets",
+    "--filesystem=xdg-run/pipewire-0",
+    "--env=AUD1_OPUS_LIBRARY=/app/lib/libopus.so.0",
     "--env=PYTHONPATH=/app/share/beamer/win_app:/app/share/beamer",
     "--env=PYTHONNOUSERSITE=1"
   ],
@@ -51,51 +54,83 @@
       }]
     },
     {
+      "name": "libopus",
+      "buildsystem": "cmake-ninja",
+      "config-opts": [
+        "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DOPUS_BUILD_SHARED_LIBRARY=ON",
+        "-DOPUS_BUILD_TESTING=OFF",
+        "-DOPUS_BUILD_PROGRAMS=OFF"
+      ],
+      "sources": [{
+        "type": "archive",
+        "url": "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+        "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+      }]
+    },
+    {
       "name": "python3-pycparser",
       "buildsystem": "simple",
-      "build-commands": ["pip3 install --verbose --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app pycparser==2.23"],
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app pycparser==2.23"],
       "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/a0/e3/59cd50310fc9b59512193629e1984c1f95e5c8ae6e5d8c69532ccc65a7fe/pycparser-2.23-py3-none-any.whl", "sha256": "e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934"}],
       "build-options": {"env": {"PIP_FIND_LINKS": "."}}
     },
     {
       "name": "python3-cffi",
       "buildsystem": "simple",
-      "build-commands": ["pip3 install --verbose --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app cffi==2.0.0"],
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app cffi==2.0.0"],
       "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/eb/56/b1ba7935a17738ae8453301356628e8147c79dbb825bcbc73dc7401f9846/cffi-2.0.0.tar.gz", "sha256": "44d1b5909021139fe36001ae048dbdde8214afa20200eda0f64c068cac5d5529"}],
       "build-options": {"env": {"PIP_FIND_LINKS": "."}}
     },
     {
       "name": "python3-pynacl",
       "buildsystem": "simple",
-      "build-commands": ["pip3 install --verbose --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app PyNaCl==1.6.2"],
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app PyNaCl==1.6.2"],
       "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/d9/9a/4019b524b03a13438637b11538c82781a5eda427394380381af8f04f467a/pynacl-1.6.2.tar.gz", "sha256": "018494d6d696ae03c7e656e5e74cdfd8ea1326962cc401bcf018f1ed8436811c"}],
       "build-options": {"env": {"PIP_FIND_LINKS": "."}}
     },
     {
       "name": "python3-jeepney",
       "buildsystem": "simple",
-      "build-commands": ["pip3 install --verbose --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app jeepney==0.9.0"],
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app jeepney==0.9.0"],
       "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/b2/a3/e137168c9c44d18eff0376253da9f1e9234d0239e0ee230d2fee6cea8e55/jeepney-0.9.0-py3-none-any.whl", "sha256": "97e5714520c16fc0a45695e5365a2e11b81ea79bba796e26f9f1d178cb182683"}],
+      "build-options": {"env": {"PIP_FIND_LINKS": "."}}
+    },
+    {
+      "name": "python3-cryptography",
+      "buildsystem": "simple",
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app cryptography==50.0.2"],
+      "sources": [
+        {"type": "file", "url": "https://files.pythonhosted.org/packages/d3/69/2c833a049475e0a3444e94c7d0aca0aa51d166374a449b09e92ac98138de/cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl", "sha256": "9dab55f57c74c3cad24c323bacbbd04be4705ba6eb0d92e920b1fc4837ed5079", "only-arches": ["x86_64"]},
+        {"type": "file", "url": "https://files.pythonhosted.org/packages/71/37/6202e488cc1eb625ea110c292c6bda92823176e023f427d8d5660ce8d632/cryptography-50.0.2-cp311-abi3-manylinux_2_34_aarch64.whl", "sha256": "87e9ce85beb6b328ba370cc6e6aea483c92617b4c95b1d33a49297eb662bfb04", "only-arches": ["aarch64"]}
+      ],
+      "build-options": {"env": {"PIP_FIND_LINKS": "."}}
+    },
+    {
+      "name": "python3-secretstorage",
+      "buildsystem": "simple",
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app SecretStorage==3.5.0"],
+      "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/b7/46/f5af3402b579fd5e11573ce652019a67074317e18c1935cc0b4ba9b35552/secretstorage-3.5.0-py3-none-any.whl", "sha256": "0ce65888c0725fcb2c5bc0fdb8e5438eece02c523557ea40ce0703c266248137"}],
       "build-options": {"env": {"PIP_FIND_LINKS": "."}}
     },
     {
       "name": "python3-six",
       "buildsystem": "simple",
-      "build-commands": ["pip3 install --verbose --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app six==1.17.0"],
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app six==1.17.0"],
       "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl", "sha256": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"}],
       "build-options": {"env": {"PIP_FIND_LINKS": "."}}
     },
     {
       "name": "python3-segno",
       "buildsystem": "simple",
-      "build-commands": ["pip3 install --verbose --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app segno==1.6.6"],
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app segno==1.6.6"],
       "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/d6/02/12c73fd423eb9577b97fc1924966b929eff7074ae6b2e15dd3d30cb9e4ae/segno-1.6.6-py3-none-any.whl", "sha256": "28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7"}],
       "build-options": {"env": {"PIP_FIND_LINKS": "."}}
     },
     {
       "name": "python3-xlib",
       "buildsystem": "simple",
-      "build-commands": ["pip3 install --verbose --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app python-xlib==0.33"],
+      "build-commands": ["pip3 install --verbose --ignore-installed --exists-action=i --no-index --no-deps --no-build-isolation --prefix=/app python-xlib==0.33"],
       "sources": [{"type": "file", "url": "https://files.pythonhosted.org/packages/fc/b8/ff33610932e0ee81ae7f1269c890f697d56ff74b9f5b2ee5d9b7fa2c5355/python_xlib-0.33-py2.py3-none-any.whl", "sha256": "c3534038d42e0df2f1392a1b30a15a4ff5fdc2b86cfa94f072bf11b10a164398"}],
       "build-options": {"env": {"PIP_FIND_LINKS": "."}}
     },
@@ -105,24 +140,42 @@
       "build-commands": [
         "install -d /app/share/beamer",
         "cp -r core win_app locales VERSION /app/share/beamer/",
+        "install -Dm644 SOURCE_SHA.json /app/share/beamer/SOURCE_SHA.json",
+        "cmake -S native/headless_viewer_linux -B .flatpak-build/headless-viewer-linux -DCMAKE_BUILD_TYPE=Release",
+        "cmake --build .flatpak-build/headless-viewer-linux --parallel 2",
+        "install -Dm755 .flatpak-build/headless-viewer-linux/libheadless-viewer.so /app/share/beamer/win_app/libheadless-viewer.so",
+        "install -Dm755 .flatpak-build/headless-viewer-linux/phone-video-gst.so /app/share/beamer/win_app/phone-video-gst.so",
         "install -Dm755 flatpak/beamer /app/bin/beamer",
         "install -Dm644 tools/flatpak_import_probe.py /app/share/beamer/tools/flatpak_import_probe.py",
+        "install -Dm644 tools/dependency_licences.py /app/share/beamer/tools/dependency_licences.py",
+        "install -Dm644 flatpak/requirements.txt /app/share/beamer/flatpak/requirements.txt",
+        "install -Dm644 flatpak/check_qt.py /app/share/beamer/flatpak/check_qt.py",
         "install -Dm644 tools/wayland_proof.py /app/share/beamer/tools/wayland_proof.py",
         "install -Dm644 flatpak/uk.co.kalkman.beamer.desktop /app/share/applications/uk.co.kalkman.beamer.desktop",
-        "sed -e \"s/@VERSION@/$(cat VERSION)/\" -e \"s/@TIMESTAMP@/$(date +%s)/\" flatpak/uk.co.kalkman.beamer.metainfo.xml > metainfo.xml",
+        "python3 tools/flatpak_metadata.py flatpak/uk.co.kalkman.beamer.metainfo.xml VERSION metainfo.xml",
         "install -Dm644 metainfo.xml /app/share/metainfo/uk.co.kalkman.beamer.metainfo.xml",
         "install -Dm644 Beamer.svg /app/share/icons/hicolor/scalable/apps/uk.co.kalkman.beamer.svg",
         "install -Dm644 LICENSE /app/share/licenses/uk.co.kalkman.beamer/LICENSE",
         "/app/cleanup-BaseApp.sh",
+        "LD_BIND_NOW=1 python3 /app/share/beamer/flatpak/check_qt.py",
+        "pip3 install --ignore-installed --no-index --no-deps --no-build-isolation --prefix=/app packaging-25.0-py3-none-any.whl",
+        "python3 tools/dependency_licences.py --platform linux --requirements flatpak/requirements.txt > /app/share/licenses/uk.co.kalkman.beamer/python-dependency-inventory.txt",
         "python3 -m compileall -q /app/share/beamer/core /app/share/beamer/win_app"
       ],
       "sources": [
+        {"type": "file", "url": "https://files.pythonhosted.org/packages/20/12/38679034af332785aac8774540895e234f4d07f7545804097de4b666afd8/packaging-25.0-py3-none-any.whl", "sha256": "29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484"},
         {"type": "dir", "path": "core", "dest": "core", "skip": ["tests", "__pycache__"]},
-        {"type": "dir", "path": "win_app", "dest": "win_app", "skip": ["tests", "__pycache__", ".venv", "build", "dist", "Output"]},
+        {"type": "dir", "path": "native/headless_viewer_linux", "dest": "native/headless_viewer_linux"},
+        {"type": "dir", "path": "native/video_source_gst", "dest": "native/video_source_gst"},
+        {"type": "dir", "path": "native/video_codec", "dest": "native/video_codec"},
+        {"type": "dir", "path": "win_app", "dest": "win_app", "skip": ["tests", "__pycache__", ".venv", "build", "dist", "Output", "drop_helper_ipc.py", "drop_helper_main.py", "shell_send_windows.py", "secure_desktop_win.py", "secure_service_host.py", "secure_store_acl.py", "secure_worker.py", "file_drag_win.py"]},
         {"type": "dir", "path": "locales", "dest": "locales", "skip": ["beamer.pot"]},
         {"type": "dir", "path": "flatpak", "dest": "flatpak"},
         {"type": "file", "path": "tools/flatpak_import_probe.py", "dest": "tools"},
+        {"type": "file", "path": "tools/flatpak_metadata.py", "dest": "tools"},
+        {"type": "file", "path": "tools/dependency_licences.py", "dest": "tools"},
         {"type": "file", "path": "tools/wayland_proof.py", "dest": "tools"},
+        {"type": "file", "path": "SOURCE_SHA.json"},
         {"type": "file", "path": "VERSION"},
         {"type": "file", "path": "LICENSE"},
         {"type": "file", "path": "Beamer.svg"}

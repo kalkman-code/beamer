@@ -1,12 +1,15 @@
 """Administrator enrolment and encrypted trust storage use synthetic keys only."""
 
 import copy
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from core.tests.responder_harness import B, HERE, entry
-from core import protocol
+from core import protocol, feature_flags
 if sys.platform == "win32":
     import secure_worker as worker
 else:
@@ -16,6 +19,7 @@ else:
 @unittest.skipUnless(sys.platform == "win32", "Windows secure desktop worker tests")
 class EnrolmentTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(feature_flags, "SECURE_DESKTOP_SERVICE_ENABLED", True))
         self.source = {"machine_id": protocol.id_text(HERE), "name": "Test PC", "peers": [entry(B, "Peer")]}
         self.peer = protocol.id_text(B)
 
@@ -52,6 +56,34 @@ class EnrolmentTests(unittest.TestCase):
     def test_worker_refuses_to_run_from_user_writable_source_checkout(self):
         with self.assertRaises(PermissionError):
             worker.require_installed_binary()
+
+    def test_individual_changes_persist_with_native_dpapi_and_preserve_other_pins(self):
+        from core.tests.responder_harness import C
+        import secure_store_acl
+        other = entry(C, "Second Mac")
+        with tempfile.TemporaryDirectory(prefix="q17-native-dpapi-") as directory:
+            folder = Path(directory)
+            source = folder / "settings.json"
+            self.source["peers"].append(other)
+            source.write_text(json.dumps(self.source))
+            with patch.object(worker, "require_installed_binary"), \
+                    patch.object(worker, "state_directory", return_value=folder), \
+                    patch.object(worker.shell32, "IsUserAnAdmin", return_value=True), \
+                    patch.object(secure_store_acl, "require_protected_acl"):
+                self.assertEqual(worker.change_grants(source, [self.peer], approve=True), [self.peer])
+                encrypted = (folder / "grants.dat").read_bytes()
+                self.assertNotIn(self.source["peers"][0]["token"].encode(), encrypted)
+                original_pin = worker.read_grant()["peers"][0]
+                self.source["peers"][0]["token"] = protocol.id_text(bytes(range(70, 102)))
+                source.write_text(json.dumps(self.source))
+                pairing_before = source.read_bytes()
+                worker.change_grants(source, [other["id"]], approve=True)
+                self.assertEqual(worker.read_grant()["peers"][0], original_pin)
+                self.assertEqual([p["id"] for p in worker.load_policy().peers()], [other["id"]])
+                self.assertEqual(worker.change_grants(None, [self.peer], approve=False), [other["id"]])
+                self.assertEqual(worker.change_grants(None, [other["id"]], approve=False), [])
+                self.assertFalse((folder / "grants.dat").exists())
+                self.assertEqual(source.read_bytes(), pairing_before)
 
 
 if __name__ == "__main__":

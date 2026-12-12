@@ -9,22 +9,22 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 import config
 import wake
-from bridge_fakes import PAIRED_TOKEN, FakeQuartz, quiet_logger
+from bridge_fakes import PAIRED_TOKEN, FakeQuartz, quiet_logger, stop_controller
 from core import protocol
 from fake_link import FakeLink, bring_up
 from wake import REFUSED_KINDS, WakingController, not_woken_status, waking_status, mac_from_arp_output, magic_packet, parse_mac
 
 
 WINDOWS_ARP = """
-Interface: 192.168.1.5 --- 0x10
+Interface: 192.0.2.5 --- 0x10
   Internet Address      Physical Address      Type
-  192.168.1.1           02-00-00-00-00-01     dynamic
-  192.168.1.3           02-1a-2b-3c-0d-4e     dynamic
-  192.168.1.30          00-11-22-33-44-55     dynamic
+  192.0.2.1              02-00-00-00-00-01     dynamic
+  192.0.2.3              00-00-5e-00-53-07     dynamic
+  192.0.2.30             00-00-5e-00-53-0a     dynamic
   224.0.0.22            01-00-5e-00-00-16     static
 """
 
-MAC_ARP = "? (192.168.1.3) at 2:1a:2b:3c:d:4e on en0 ifscope [ethernet]\n"
+MAC_ARP = "? (192.0.2.3) at 0:0:5e:0:53:7 on en0 ifscope [ethernet]\n"
 
 
 class FakeClock:
@@ -38,7 +38,7 @@ class FakeClock:
 PEER = "192.0.2.10"
 
 
-def make_config(mac="02:1A:2B:3C:0D:4E"):
+def make_config(mac="00:00:5E:00:53:07"):
     return config.Config(
         host="192.0.2.10",
         port=51820,
@@ -50,29 +50,29 @@ def make_config(mac="02:1A:2B:3C:0D:4E"):
 
 class ParsingTests(unittest.TestCase):
     def test_parse_mac_normalises_both_platforms(self):
-        self.assertEqual(parse_mac("02-1a-2b-3c-0d-4e"), "02:1A:2B:3C:0D:4E")
-        self.assertEqual(parse_mac("2:1a:2b:3c:d:4e"), "02:1A:2B:3C:0D:4E")
-        self.assertEqual(parse_mac(" 02:1A:2B:3C:0D:4E "), "02:1A:2B:3C:0D:4E")
-        self.assertIsNone(parse_mac("02:1a:2b:3c:0d"))
+        self.assertEqual(parse_mac("00-00-5e-00-53-07"), "00:00:5E:00:53:07")
+        self.assertEqual(parse_mac("0:0:5e:0:53:7"), "00:00:5E:00:53:07")
+        self.assertEqual(parse_mac(" 00:00:5E:00:53:07 "), "00:00:5E:00:53:07")
+        self.assertIsNone(parse_mac("00:00:5e:00:53"))
         self.assertIsNone(parse_mac("not a mac"))
         self.assertIsNone(parse_mac(""))
         self.assertIsNone(parse_mac(None))
 
     def test_windows_arp_line_yields_the_right_host(self):
-        self.assertEqual(mac_from_arp_output(WINDOWS_ARP, "192.168.1.3"), "02:1A:2B:3C:0D:4E")
-        # 192.168.1.3 is a prefix of 192.168.1.30; the match must be the whole address.
-        self.assertEqual(mac_from_arp_output(WINDOWS_ARP, "192.168.1.30"), "00:11:22:33:44:55")
-        self.assertIsNone(mac_from_arp_output(WINDOWS_ARP, "192.168.1.9"))
+        self.assertEqual(mac_from_arp_output(WINDOWS_ARP, "192.0.2.3"), "00:00:5E:00:53:07")
+        # 192.0.2.3 is a prefix of 192.0.2.30; the match must be the whole address.
+        self.assertEqual(mac_from_arp_output(WINDOWS_ARP, "192.0.2.30"), "00:00:5E:00:53:0A")
+        self.assertIsNone(mac_from_arp_output(WINDOWS_ARP, "192.0.2.9"))
 
     def test_macos_arp_line_is_padded(self):
-        self.assertEqual(mac_from_arp_output(MAC_ARP, "192.168.1.3"), "02:1A:2B:3C:0D:4E")
-        self.assertIsNone(mac_from_arp_output("? (192.168.1.3) at (incomplete) on en0 ifscope [ethernet]\n", "192.168.1.3"))
+        self.assertEqual(mac_from_arp_output(MAC_ARP, "192.0.2.3"), "00:00:5E:00:53:07")
+        self.assertIsNone(mac_from_arp_output("? (192.0.2.3) at (incomplete) on en0 ifscope [ethernet]\n", "192.0.2.3"))
 
 
 class MagicPacketTests(unittest.TestCase):
     def test_layout_is_six_ff_then_the_address_sixteen_times(self):
-        packet = magic_packet("02-1a-2b-3c-0d-4e")
-        address = bytes.fromhex("021a2b3c0d4e")
+        packet = magic_packet("00-00-5e-00-53-07")
+        address = bytes.fromhex("00005e005307")
         self.assertEqual(len(packet), 102)
         self.assertEqual(packet[:6], b"\xff" * 6)
         self.assertEqual(packet[6:], address * 16)
@@ -93,12 +93,13 @@ class WakingControllerTests(unittest.TestCase):
         self.controller = WakingController(
             make_config(),
             wake_sender=lambda mac, host: self.sent.append((mac, host)),
-            mac_lookup=lambda host: "AA:BB:CC:DD:EE:FF",
+            mac_lookup=lambda host: "00:00:5E:00:53:01",
             logger=quiet_logger(),
             quartz=FakeQuartz,
             clock=self.clock,
             link_factory=FakeLink,
         )
+        self.addCleanup(stop_controller, self.controller)
         self.link = self.controller._primary_link
         self.controller.WAKE_POLL_SECONDS = 0.01
         self.alerts = []
@@ -116,7 +117,8 @@ class WakingControllerTests(unittest.TestCase):
             self.controller.set_redirecting(True, edge="right", offset=0.5, peer=PEER, reason="edge",
                                              display="0", side="right")
         base.assert_called_once_with(
-            True, "right", 0.5, came_home=True, peer=PEER, reason="edge", display="0", side="right"
+            True, "right", 0.5, came_home=True, peer=PEER, reason="edge", display="0", side="right",
+            display_peer=None, notch_return=None
         )
 
     def test_a_pc_that_answered_and_refused_is_not_woken(self):
@@ -143,31 +145,31 @@ class WakingControllerTests(unittest.TestCase):
         self.controller.stop_event.set()
         self.assertFalse(self.controller.set_redirecting(True))
         self._wait_for_wake_thread()
-        self.assertEqual(self.sent, [("02:1A:2B:3C:0D:4E", "192.0.2.10")])
+        self.assertEqual(self.sent, [("00:00:5E:00:53:07", "192.0.2.10")])
         self.assertFalse(self.controller.redirecting)
         self.assertTrue(self.controller.outbound.empty())
-        self.assertIn(waking_status(PEER), self.alerts)
+        self.assertIn(waking_status("an unknown computer"), self.alerts)
 
     def test_gives_up_after_the_window_with_nothing_queued(self):
         self.assertTrue(self.controller.wake())
         self.assertTrue(self.controller.waking)
-        self.assertEqual(self.controller.connection_status, waking_status(PEER))
+        self.assertEqual(self.controller.connection_status, waking_status("an unknown computer"))
         self.assertFalse(self.controller.wake(), "a second wake while one is in flight is refused")
         self.clock.value += wake.WAKE_WINDOW_SECONDS
         self._wait_for_wake_thread()
         self.assertFalse(self.controller.waking)
-        self.assertEqual(self.controller.connection_status, not_woken_status(PEER))
-        self.assertEqual(self.alerts[-1], not_woken_status(PEER))
+        self.assertEqual(self.controller.connection_status, not_woken_status("an unknown computer"))
+        self.assertEqual(self.alerts[-1], not_woken_status("an unknown computer"))
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(self.controller.outbound.empty())
 
     def test_status_written_underneath_a_wake_shows_through_afterwards(self):
         self.controller.wake()
         self.controller.connection_status = "Windows is unreachable from this Mac"
-        self.assertEqual(self.controller.connection_status, waking_status(PEER))
+        self.assertEqual(self.controller.connection_status, waking_status("an unknown computer"))
         self.clock.value += wake.WAKE_WINDOW_SECONDS
         self._wait_for_wake_thread()
-        self.assertEqual(self.controller.connection_status, not_woken_status(PEER))
+        self.assertEqual(self.controller.connection_status, not_woken_status("an unknown computer"))
 
     def test_without_a_hardware_address_the_switch_fails_as_before(self):
         controller = WakingController(
@@ -178,6 +180,7 @@ class WakingControllerTests(unittest.TestCase):
             clock=self.clock,
             link_factory=FakeLink,
         )
+        self.addCleanup(stop_controller, controller)
         controller.on_user_alert = lambda title, message: self.alerts.append(message)
         self.assertFalse(controller.set_redirecting(True))
         self.assertEqual(self.sent, [])
@@ -227,8 +230,8 @@ class WakingControllerTests(unittest.TestCase):
     def test_successful_connection_learns_and_reports_a_new_address(self):
         bring_up(self.controller)
         self._wait_for_learning()
-        self.assertEqual(self.learned, ["AA:BB:CC:DD:EE:FF"])
-        self.assertEqual(self.controller.cfg.mac_address, "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(self.learned, ["00:00:5E:00:53:01"])
+        self.assertEqual(self.controller.cfg.mac_address, "00:00:5E:00:53:01")
         self.assertTrue(self.controller.connected)
         self.assertFalse(self.controller.can_wake)
 
@@ -242,7 +245,7 @@ class WakingControllerTests(unittest.TestCase):
         self.assertEqual(asked, ["192.0.2.99"])
 
     def test_an_address_the_table_already_agrees_with_is_not_reported(self):
-        self.controller.mac_lookup = lambda host: "02:1A:2B:3C:0D:4E"
+        self.controller.mac_lookup = lambda host: "00:00:5E:00:53:07"
         bring_up(self.controller)
         self._wait_for_learning()
         self.assertEqual(self.learned, [])
@@ -254,6 +257,7 @@ class ComingHomeThroughTheAppsControllerTests(unittest.TestCase):
     def make(self):
         controller = WakingController(make_config(), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
                                       link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, controller)
         link = bring_up(controller)
         self.assertTrue(controller.set_redirecting(True))
         return controller, link
@@ -281,10 +285,11 @@ class ComingHomeThroughTheAppsControllerTests(unittest.TestCase):
 class FollowingAMovedPcThroughTheAppsControllerTests(unittest.TestCase):
     def test_the_app_controller_offers_the_beacons_and_takes_the_new_address(self):
         cfg = make_config()
-        cfg.pc_name = "STUDIO-PC"
+        cfg.pc_name = "example-pc"
         controller = WakingController(cfg, logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
                                       link_factory=FakeLink, mac_lookup=lambda host: None)
-        beacons = [{"name": "STUDIO-PC", "address": "192.0.2.77", "port": cfg.port, "reply_port": 24821, "pair_id": None}]
+        self.addCleanup(stop_controller, controller)
+        beacons = [{"name": "example-pc", "address": "192.0.2.77", "port": cfg.port, "reply_port": 24821, "pair_id": None}]
         controller.discovery = types.SimpleNamespace(pcs=lambda: beacons)
         learned = []
         controller.on_host_learned = learned.append

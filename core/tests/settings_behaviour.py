@@ -14,15 +14,18 @@ from types import SimpleNamespace
 from typing import Optional
 from unittest import TestCase
 
-from core import protocol, settings_sync, ways, peerlist
+from core import crossing_state, profiles, protocol, settings_sync, ways, peerlist, node_mode, node_storage
 from core.i18n import tr
 from core.tests.app_methods import load_methods
 
 ROOT = Path(__file__).resolve().parents[2]
 IDS = [protocol.id_text(bytes([value]) * 16) for value in (1, 2, 3)]
 SETTINGS_ROOT = tempfile.TemporaryDirectory()
-VALUES = dict(glow_style="beam", glow_colour="ocean", effect_length="long",
-              effect_size="large", frame_rate="half", shortcut_arrival=False, shortcut_arrival_style="locator")
+VALUES = dict(glow_style="beam", glow_colour="ocean", shortcut_colour="sunset", effect_length="long",
+              effect_size="large", frame_rate="half", shortcut_arrival=False, shortcut_arrival_style="locator",
+              surprise_style=True, surprise_style_pool="selected", surprise_styles=["beam", "glow"],
+              surprise_colour=True, surprise_size=True, surprise_length=True, crossing_designs={},
+              style_favourites={"crossing": ["beam"], "switch": ["locator"]})
 
 
 def mac_adapter():
@@ -30,27 +33,28 @@ def mac_adapter():
     config = importlib.import_module("config")
     tree = ast.parse((ROOT / "mac_app/settings_store.py").read_text())
     node = next(item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == "config_to_raw")
-    namespace = {"config_module": config}
+    namespace = {"config_module": config, "copy": copy}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "settings_store.py", "exec"), namespace)
     return config, namespace["config_to_raw"]
 
 
 def fixture(platform, ident):
     namespace = dict(settings_sync=settings_sync, protocol=protocol, peerlist=peerlist, time=time, copy=copy,
+                     node_mode=node_mode, node_storage=node_storage,
                      Optional=Optional, replace=replace, LOGGER=logging.getLogger("settings-behaviour"),
                      core_ways=ways, ways=ways)
     if platform == "mac":
         config, to_raw = mac_adapter()
         namespace.update(config_to_raw=to_raw, KEY_NAME_TO_CODE={"cmd_r", "f13"}, SettingsError=ValueError,
-                         desktop_mac=SimpleNamespace(display_map=lambda: {}))
+                         desktop_mac=SimpleNamespace(display_map=lambda: {}),
+                         pages=importlib.import_module("pages"))
         names = ("same_state", "_apply_followed_design", "_receive_design", "apply_same", "_set_design_follow", "_set_same",
-                 "_show_trigger_conflict", "_trigger_chosen")
+                 "_show_trigger_conflict", "_trigger_chosen", "_shown", "_mac_values", "_apply_mac", "_crossing_args")
         cls = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", names, namespace)
         app = cls()
         cfg = config.parse_config(dict(host="", port=24800, auth_token="", design_set_at=1000, design_by=ident))
         app.controller = SimpleNamespace(cfg=cfg)
         app.controller.apply_settings = lambda value: setattr(app.controller, "cfg", value)
-        app.settings_store = SimpleNamespace(save=lambda raw, **kwargs: config.parse_config(copy.deepcopy(raw)))
         app._receive_layout = lambda data, peer: False
         app.own_id = lambda: ident
         app.previews = None
@@ -63,8 +67,11 @@ def fixture(platform, ident):
         app.state = app.same_state
         app.style_hint = Label()
         app.conflict_note = app.style_hint
+        # Pages are built on demand since 399ebd0d0; the clash note lives on the built Crossing page.
+        app.pages = {"crossing": SimpleNamespace()}
         app._changed = lambda: None
         app.key_recorder = SimpleNamespace(value=cfg.trigger_key)
+        app.input_mode_select = SimpleNamespace(value=cfg.input_mode)
         app.key_recorder.set_value = lambda value: setattr(app.key_recorder, "value", value)
         def record(key):
             app.key_recorder.value = key
@@ -73,10 +80,11 @@ def fixture(platform, ident):
     else:
         sys.path.insert(0, str(ROOT / "win_app"))
         config = importlib.import_module("app_config")
-        namespace.update(app_config=config, ConfigError=config.ConfigError, TRIGGER_KEYS={"cmd_r", "f13"})
+        namespace.update(app_config=config, ConfigError=config.ConfigError, TRIGGER_KEYS={"cmd_r", "f13"},
+                         pages_win=importlib.import_module("pages_win"))
         namespace["platform"] = system_platform
         names = ("_same_state", "_apply_followed_design", "_on_settings", "_design_follow_chosen", "_set_same",
-                 "_show_trigger_conflict", "_record_trigger")
+                 "_show_trigger_conflict", "_record_trigger", "_shown", "_hide_addresses")
         namespace.update(TRIGGER_KEYS=config.TRIGGER_KEYS, TRIGGER_VKS=config.TRIGGER_VKS,
                          UNRECORDABLE_TRIGGER_VKS=config.UNRECORDABLE_TRIGGER_VKS)
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", names, namespace)
@@ -89,6 +97,10 @@ def fixture(platform, ident):
         app._configure_trigger = lambda cfg: None
         app._same_fields = lambda: ()
         app._design_fields = lambda: ()
+        app._crossing_event_args = lambda: {"platform": "pc", "now": time.time(),
+                                           "live": app._live, "gone": lambda _peer: False}
+        app._carry_crossing = lambda outcome, **options: (config.write_settings(app.config_path, outcome["settings"])
+            if options.get("phase") != "notify" else None)
         app.design_follow_choice = SimpleNamespace(currentData=lambda role: app.chosen)
         namespace["Qt"] = SimpleNamespace(ItemDataRole=SimpleNamespace(UserRole=0))
         app.values = lambda: settings_sync.pc_values(app._config)
@@ -105,15 +117,56 @@ def fixture(platform, ident):
         app.record = lambda key: app._record_trigger("key", config.TRIGGER_VKS[key])
     app.logger = logging.getLogger("settings-behaviour")
     app.peers = [{"id": peer, "port": 24820} for peer in IDS if peer != ident]
+    app._live = lambda peer: any(entry["id"] == peer for entry in app.peers)
     if platform == "mac":
-        app.settings_store.current = lambda: {"peers": app.peers}
+        initial = {**to_raw(cfg), "schema": 6, "machine_id": ident, "peers": copy.deepcopy(app.peers),
+                   "zones": [], "layout": {ident: dict(x=0, y=0, w=160, h=100)},
+                   "layout_set_at": 0, "layout_by": ident}
+        prepared, _notes = profiles.before_load(initial, now=1000)
+        stored = crossing_state.migrate(prepared, "mac")["settings"]
+        stored, _notes = profiles.after_load(stored, platform="mac", now=1000)
+        app.peers[:] = copy.deepcopy(stored["peers"])
+
+        def current():
+            return {**copy.deepcopy(stored), **to_raw(app.controller.cfg), "peers": copy.deepcopy(app.peers)}
+
+        def save(raw, *, settings_changes=None, remove_settings=()):
+            stored.update(copy.deepcopy(settings_changes or {}))
+            for name in remove_settings:
+                stored.pop(name, None)
+            return config.parse_config(copy.deepcopy(raw))
+
+        def save_settings(settings):
+            stored.clear()
+            stored.update(copy.deepcopy(settings))
+            app.peers[:] = copy.deepcopy(stored["peers"])
+            return copy.deepcopy(stored)
+
+        def crossing_event(handler, *args, **kwargs):
+            outcome = handler(current(), *args, **kwargs)
+            if outcome["changed"]:
+                saved = save_settings(outcome["settings"])
+                app.controller.apply_settings(config.parse_config(saved))
+            return outcome
+
+        app.settings_store = SimpleNamespace(current=current, save=save, save_settings=save_settings,
+                                             _config=lambda settings: config.parse_config(copy.deepcopy(settings)))
         app.controller.book = SimpleNamespace(peers=lambda: app.peers)
+        app.controller.crossing_capable = lambda: {ident, *(entry["id"] for entry in app.peers)}
+        app.controller.crossing_event = crossing_event
+        app._gone = lambda _peer: False
     else:
         app.book = SimpleNamespace(peers=lambda: app.peers)
+        app._live = lambda peer: any(entry["id"] == peer for entry in app.peers)
         app._peer_caps = lambda: {}
         app.config_path = Path(tempfile.mkdtemp(dir=SETTINGS_ROOT.name)) / "settings.json"
         config.write_settings(app.config_path, {"schema": config.SCHEMA, "machine_id": ident,
                                                 "peers": copy.deepcopy(app.peers), "zones": []})
+    from core import settings_sync as same
+
+    app.same_undo = app._same_undo = same.UndoSlot()
+    app._same_undo_generation = 0
+    app.same_undo_timer = SimpleNamespace(start=lambda: None, stop=lambda: None)
     app._design_states = {}
     app._followed_version = None
     app._design_path = [ident]
@@ -153,7 +206,10 @@ def reflect_shortcut_visibility(app, platform):
     if platform == "mac":
         pages = importlib.import_module("pages")
         namespace = dict(pages=SimpleNamespace(crossing_rows=pages.crossing_rows, part_names=stop), motion=motion)
-        cls = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", ["_reflect"], namespace)
+        # Each loaded page reflects through its own method since f48652bb6; only Crossing is built here.
+        cls = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", ["_reflect", "_reflect_crossing"], namespace)
+        app._reflect_crossing = lambda methods: cls._reflect_crossing(app, methods)
+        app.pages, app.page, app.page_sections = {"crossing": SimpleNamespace()}, "crossing", {}
         app.method_boxes = {name: SimpleNamespace(value=name in app.cfg().crossing["methods"])
                             for name in ("shortcut", "edge", "corner", "part", "notch")}
         app.edge_row = app.parts_row = app.corner_row = SimpleNamespace()
@@ -176,10 +232,12 @@ def reflect_shortcut_visibility(app, platform):
         namespace["tr"] = importlib.import_module("core.i18n").tr
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_reflect_ways"], namespace)
         app._crossing_settings = lambda: {"machine_id": app._config.machine_id, "peers": [], "zones": []}
+        app._hide_addresses = lambda: app._config.hide_addresses
         # Crossing profiles (1.5.5): Same ways off, so the page shows this machine's own settings.
         app._profile_settings = app._crossing_settings
         app._crossing_view_settings = app._crossing_settings
         app._reflect_profiles = lambda _settings: None
+        app._refresh_display_sizes = lambda: None
         app._profile_remote = lambda: False
         app._profile_machine_name = lambda _settings, peer: peer
         app._profile_live = lambda _peer: False
@@ -232,7 +290,7 @@ def reflect_shortcut_visibility(app, platform):
         app.atlas_note = UI()
         app.atlas_canvas = SimpleNamespace(set_tiles=lambda *args, **kwargs: None,
                                            set_left_out=lambda *args: None,
-                                           shelf_ids=[], cycle={})
+                                           selected=None, shelf_ids=[], cycle={})
         app.left_out_layout = SimpleNamespace(count=lambda: 0, takeAt=lambda _index: None)
         app.left_out_shelf = app.left_out_heading = app.left_out_note = UI()
         app.selected_machine_name = app.dormant_note = app.selected_machine_status = UI()
@@ -242,6 +300,7 @@ def reflect_shortcut_visibility(app, platform):
         app.shortcut_target_choice = app.shortcut_target_note = UI()
         app.resistance_strip = UI()
         app._reflect_jump_key = stop
+        app._refresh_display_sizes = stop
         for name in ("machine_choice", "edge_choice", "edge_heading", "edge_note", "edge_unlearned", "corner_choice", "parts_note"):
             setattr(app, name, ui)
         app.machine_row = app.resistance_module = SimpleNamespace()
@@ -278,6 +337,7 @@ def status_fixture(platform, caps, cached=False, following=False, offline=()):
             def __init__(self, choices, **kwargs):
                 self.choices = choices
                 self.items = []
+                self.value = None
                 for value, title in choices:
                     cell = SimpleNamespace(enabled=True, tooltip="", setAlphaValue_=lambda alpha: None)
                     cell.title = lambda title=title: title
@@ -288,6 +348,7 @@ def status_fixture(platform, caps, cached=False, following=False, offline=()):
         namespace["widgets"] = SimpleNamespace(MenuChoice=MenuChoice, add=lambda *args, **kwargs: None)
         app.follow_host = SimpleNamespace(arrangedSubviews=lambda: [])
         app.follow_note = Label()
+        app._follow_menu_key = None
         app._set_design_follow = lambda peer: None
         method = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", ["_refresh_design_follow"], namespace)
         method._refresh_design_follow(app)
@@ -318,6 +379,7 @@ def status_fixture(platform, caps, cached=False, following=False, offline=()):
         app._hide_addresses = lambda: False
         app._design_follow_signature = object()
         choice = SimpleNamespace(blockSignals=lambda on: None, findData=lambda *args: 0,
+                                 setEnabled=lambda enabled: None,
                                  setCurrentIndex=lambda index: None)
         choice.setModel = lambda model: setattr(choice, "model", model)
         app.design_follow_choice = choice
@@ -349,9 +411,19 @@ class SettingsBehaviourTests(TestCase):
 
     def assert_design(self, app, values=VALUES):
         expected = settings_sync._with_continuous(values)
-        self.assertEqual({key: app.values()[key] for key in settings_sync.DESIGN_KEYS}, expected)
+        actual = app.values()
+        keys = settings_sync.DESIGN_KEYS
+        self.assertEqual({key: actual[key] for key in keys}, expected)
 
-    def test_selecting_older_leader_adopts_all_six_values_and_announces_local_version(self):
+    def test_legacy_leader_update_keeps_independent_shortcut_colour_and_favourites(self):
+        self.cache_and_select()
+        legacy = dict(VALUES, effect_length="short")
+        legacy.pop("shortcut_colour")
+        legacy.pop("style_favourites")
+        self.app.receive(IDS[0], leader_message(IDS[0], 101, legacy))
+        self.assert_design(self.app, dict(VALUES, effect_length="short"))
+
+    def test_selecting_older_leader_adopts_supported_design_values_and_announces_local_version(self):
         self.cache_and_select()
         self.assert_design(self.app)
         state = self.app.state()["design_sync"]
@@ -360,29 +432,29 @@ class SettingsBehaviourTests(TestCase):
         self.assertEqual(state["path"], [IDS[0], IDS[1]])
 
     def test_compatible_design_not_yet_received_is_not_labelled_old(self):
-        waiting = "Design not available yet: connect to this machine with Beamer 1.5.0 beta.6 or later."
+        waiting = "Design unavailable. Connect this computer and update Beamer on it."
         app = status_fixture(self.platform, {IDS[0]: {"settings", "design_sync"}})
-        self.assertNotIn("Needs beta.6 or later", app.status_titles[1])
+        self.assertNotIn("Update Beamer", app.status_titles[1])
         self.assertEqual(app.status_titles[1], "Leader")
         self.assertEqual(app.status_tooltip, waiting)
         self.assertEqual(app.status_note, waiting)
 
     def test_connected_machine_with_design_is_offered_whatever_offline_peers_say(self):
-        # 05-10-2026, 1.5.0-rc.4: the PC was linked and its Design had arrived, but the Mac's other
+        # The PC was linked and its Design had arrived, but the Mac's other
         # paired machines were offline and their missing Design set the note to "not available".
         app = status_fixture(self.platform, {IDS[0]: {"settings", "design_sync"}}, cached=True, offline=(IDS[2],))
-        self.assertEqual(app.status_titles, ["None", "Leader"])
+        self.assertEqual(app.status_titles, ["None (use this computer’s design)", "Leader"])
         self.assertEqual(app.status_tooltip, "Leader" if self.platform == "mac" else "")
         self.assertTrue(app.status_note.startswith("None: this "), app.status_note)
 
     def test_no_connected_machine_lists_none_with_one_quiet_line(self):
         app = status_fixture(self.platform, {}, offline=(IDS[2],))
-        self.assertEqual(app.status_titles, ["None"])
+        self.assertEqual(app.status_titles, ["None (use this computer’s design)"])
         self.assertEqual(app.status_note, settings_sync.NO_MACHINE_CONNECTED)
 
     def test_observed_missing_design_capability_is_labelled_old(self):
         app = status_fixture(self.platform, {IDS[0]: {"settings"}})
-        self.assertIn("Needs beta.6 or later", app.status_titles[1])
+        self.assertIn("Update Beamer", app.status_titles[1])
 
     def test_following_offline_machine_keeps_last_design_and_says_so(self):
         app = status_fixture(self.platform, {}, cached=True, following=True)

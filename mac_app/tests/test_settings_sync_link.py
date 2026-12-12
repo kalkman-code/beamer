@@ -13,6 +13,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -20,7 +21,11 @@ _WIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.absp
 if _WIN not in sys.path:
     sys.path.append(_WIN)
 
-import app_config  # noqa: E402
+from win_app import beam_capture as win_beam_capture  # noqa: E402
+
+with mock.patch.dict(sys.modules, {"beam_capture": win_beam_capture}):
+    import app_config  # noqa: E402
+
 from bridge import KVMController  # noqa: E402
 from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeQuartz, quiet_logger  # noqa: E402
 from core import protocol, settings_sync  # noqa: E402

@@ -84,3 +84,20 @@ class ThreeDeskGroupsTests(unittest.TestCase):
         self.assertTrue(self.send(0, 1, data))
         self.assertEqual(self.states[1]["groups"], ["crossing"])
         self.assertEqual(self.states[1]["values"], {"resistance_px": 60, "glow_colour": "ocean"})
+
+    def test_forwarded_group_source_keeps_the_original_machine(self):
+        author = protocol.id_text(self.ids[0])
+        values = {"resistance_px": 90, "block_while_dragging": False}
+        data = settings_sync.message_data(
+            True, 100, values, by=author, groups=["crossing"],
+            stamps={"resistance_px": [100, author], "block_while_dragging": [100, author]},
+        )
+        self.states[0].update(on=True, groups=["crossing"], set_at=100, by=author)
+        self.assertTrue(self.send(0, 1, data))
+        forwarded = self.machines[1].settings_seen[-1][1]
+        self.assertEqual(settings_sync.group_source(forwarded["stamps"], 100, author, "crossing"),
+                         (author, 100))
+        self.assertTrue(self.send(1, 2, forwarded))
+        arrived = self.machines[2].settings_seen[-1][1]
+        self.assertEqual(settings_sync.group_source(arrived["stamps"], 100, author, "crossing"),
+                         (author, 100))

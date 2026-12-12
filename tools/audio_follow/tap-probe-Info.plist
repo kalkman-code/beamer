@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>uk.co.kalkmancode.beamer.aud2-tap-probe</string>
+<key>CFBundleName</key><string>Beamer audio probe</string>
+<key>CFBundleExecutable</key><string>mac-audio</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+<key>NSAudioCaptureUsageDescription</key><string>Beamer's audio probe captures only its own synthetic test tone to measure forwarding latency.</string>
+</dict></plist>

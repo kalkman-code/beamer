@@ -57,23 +57,45 @@ class Acks(Case):
         self.assertLess(ack["held_us"], receiver.ACK_COALESCE_SECONDS * 1_000_000)
 
     def test_a_burst_is_one_ack_at_the_end_of_15_ms(self):
-        link = self.owner()
-        link.expect(protocol.MSG_ACK, timeout=1.0)
-        time.sleep(0.05)
-        first = link.key("keydown", "a")
-        self.assertIsNotNone(link.acked(first))
-        acked_at = time.monotonic()
-        for name in "bcd":
-            last = link.key("keydown", name)
-        last_sent = time.monotonic()
-        ack = link.acked(last)
-        arrived = time.monotonic()
-        self.assertGreater(arrived - acked_at, 0.010)
-        # Held for its highest seq, never longer than it was in flight (Windows' timer oversleeps 15 ms).
-        self.assertLess(ack["held_us"], (arrived - last_sent) * 1_000_000 + 2000)
-        self.assertGreater(ack["held_us"], 5000)
-        between = [m["data"]["seq"] for m in link.seen if m["type"] == protocol.MSG_ACK and first < m["data"]["seq"] < last]
-        self.assertEqual(between, [])
+        # Socket sends can be scheduled more than 15 ms apart. Drive the real writer's clock
+        # and condition wake-ups so these inputs are guaranteed to form one burst.
+        now = 0.0
+        sent = []
+        sock, session = mock.Mock(), mock.Mock()
+
+        def seal(message):
+            sent.append(message)
+            return b"frame"
+
+        def send(frame):
+            nonlocal now
+            if len(sent) == 1:
+                for seq, now in ((2, 0.025), (3, 0.027), (4, 0.030)):
+                    link.dealt_with(seq)
+            else:
+                link.closed.set()
+            return len(frame)
+
+        def wake(timeout):
+            nonlocal now
+            self.assertEqual(len(sent), 1)
+            self.assertAlmostEqual(timeout, 0.035 - now)
+            now = next(wake_times)
+
+        session.seal.side_effect = seal
+        sock.send.side_effect = send
+        wake_times = iter((0.034, 0.035))
+        with mock.patch.object(receiver, "time") as clock:
+            clock.monotonic.side_effect = lambda: now
+            link = receiver._Link(sock, session, B, None, "loopback", "Bee", [], None, [], True)
+            now = 0.020
+            link.dealt_with(1)
+            with mock.patch.object(link.cond, "wait", side_effect=wake) as wait:
+                self.machine.responder._writer(link)
+            self.assertEqual(wait.call_count, 2)
+        self.assertEqual(sent, [protocol.ack_v6(1, 0), protocol.ack_v6(4, 5000)])
+        self.assertEqual(link.acked, 4)
+        self.assertIsNone(link.pending_since)
 
     def test_the_ack_timing_rule(self):
         # Timed from the last ack: at once when 15 ms have passed, else 15 ms after it; a heartbeat 0.4 s after.
@@ -114,6 +136,96 @@ class Liveness(Case):
 
 
 class Text(Case):
+    def test_text_temporarily_releases_modifiers_but_keeps_other_held_input(self):
+        link = self.owner()
+        modifiers = ("ctrl", "ctrl_r", "alt", "alt_r", "cmd", "cmd_r", "shift", "shift_r")
+        for name in modifiers:
+            link.key("keydown", name)
+        link.key("keydown", "a")
+        link.input({"type": "mousedown", "data": {"button": "left"}})
+        seq = link.input(protocol.text_msg("e\u0301\U0001f469\u200d\U0001f4bb\n\t日本語"))
+        self.assertIsNotNone(link.acked(seq))
+        expected = [("key", name, True) for name in modifiers] + [
+            ("key", "a", True), ("button", "left", True),
+        ] + [("key", name, False) for name in reversed(modifiers)] + [
+            ("text", "e\u0301\U0001f469\u200d\U0001f4bb"),
+            ("key", "enter", True), ("key", "enter", False),
+            ("key", "tab", True), ("key", "tab", False), ("text", "日本語"),
+        ] + [("key", name, True) for name in modifiers]
+        self.assertEqual(self.machine.injected(), expected)
+        link.close()
+        released = [("button", "left", False), ("key", "a", False)] + [
+            ("key", name, False) for name in reversed(modifiers)
+        ]
+        self.assertTrue(wait_for(lambda: self.machine.injected() == expected + released), self.machine.injected())
+
+    def test_failed_text_restores_modifiers_and_is_acknowledged(self):
+        link = self.owner()
+        self.assertIsNotNone(link.acked(link.key("keydown", "ctrl")))
+        with mock.patch.object(self.machine.injector, "inject_text", side_effect=RuntimeError("injection failed")):
+            with self.assertLogs(receiver.LOGGER, level="ERROR"):
+                self.assertIsNotNone(link.acked(link.input(protocol.text_msg("日本語"))))
+        self.assertEqual(self.machine.injected(), [
+            ("key", "ctrl", True), ("key", "ctrl", False), ("key", "ctrl", True),
+        ])
+        self.assertIsNotNone(link.acked(link.key("keyup", "ctrl")))
+        self.assertEqual(self.machine.injected()[-1], ("key", "ctrl", False))
+
+    def test_empty_or_control_only_text_does_not_toggle_modifiers(self):
+        link = self.owner()
+        link.key("keydown", "alt")
+        for text in ("", "\r\0\x1f\x7f\x85"):
+            self.assertIsNotNone(link.acked(link.input(protocol.text_msg(text))))
+        self.assertEqual(self.machine.injected(), [("key", "alt", True)])
+
+    def test_failed_modifier_release_restores_only_the_successfully_released_keys(self):
+        link = self.owner()
+        link.key("keydown", "ctrl")
+        self.assertIsNotNone(link.acked(link.key("keydown", "shift")))
+        inject = self.machine.injector.inject_key
+
+        def fail_ctrl_release(name, down, us=None):
+            if name == "ctrl" and not down:
+                raise RuntimeError("release failed")
+            inject(name, down, us)
+
+        with mock.patch.object(self.machine.injector, "inject_key", side_effect=fail_ctrl_release):
+            with self.assertLogs(receiver.LOGGER, level="ERROR"):
+                self.assertIsNotNone(link.acked(link.input(protocol.text_msg("日本語"))))
+        self.assertEqual(self.machine.injected(), [
+            ("key", "ctrl", True), ("key", "shift", True),
+            ("key", "shift", False), ("key", "shift", True),
+        ])
+
+    def test_one_failed_modifier_restore_does_not_skip_the_rest(self):
+        link = self.owner()
+        link.key("keydown", "ctrl")
+        self.assertIsNotNone(link.acked(link.key("keydown", "shift")))
+        inject = self.machine.injector.inject_key
+
+        def fail_ctrl_restore(name, down, us=None):
+            if name == "ctrl" and down:
+                raise RuntimeError("restore failed")
+            inject(name, down, us)
+
+        with mock.patch.object(self.machine.injector, "inject_key", side_effect=fail_ctrl_restore):
+            with self.assertLogs(receiver.LOGGER, level="ERROR"):
+                self.assertIsNotNone(link.acked(link.input(protocol.text_msg("日本語"))))
+        self.assertEqual(self.machine.injected(), [
+            ("key", "ctrl", True), ("key", "shift", True),
+            ("key", "shift", False), ("key", "ctrl", False), ("text", "日本語"),
+            ("key", "shift", True),
+        ])
+
+    def test_committed_unicode_at_the_byte_limit_is_preserved_and_oversize_dropped(self):
+        link = self.owner()
+        text = "\U0001f469\u200d\U0001f4bb" * 372 + "e\u0301x"
+        self.assertEqual(len(text.encode("utf-8")), 4096)
+        self.assertIsNotNone(link.acked(link.input(protocol.text_msg(text))))
+        self.assertEqual(self.machine.injected(), [("text", text)])
+        self.assertIsNotNone(link.acked(link.input(protocol.text_msg(text + "x"))))
+        self.assertEqual(self.machine.injected(), [("text", text)])
+
     def test_text_is_typed_as_characters_with_return_and_tab(self):
         link = self.owner()
         link.input(protocol.text_msg("é😀\na\tb\x01c\x85d\x7f"))
@@ -206,38 +318,46 @@ class Injecting(Case):
 
 class LockScreen(Case):
     class Unlock:
-        def __init__(self, locked=True, unlocks=True, takes=0.6):
-            self.locked, self.unlocks, self.takes = locked, unlocks, takes
+        def __init__(self, locked=True, unlocks=True, gate=None):
+            self.locked, self.unlocks, self.gate = locked, unlocks, gate
+            self.started = threading.Event()
 
         def is_locked(self):
             return self.locked
 
         def ensure_unlocked(self):
-            time.sleep(self.takes)
+            self.started.set()
+            if self.gate is not None:
+                self.gate.wait()
             if self.unlocks:
                 self.locked = False
             return self.unlocks
 
     def test_a_locked_machine_answers_at_once_and_drops_input_while_it_unlocks(self):
-        self.machine.responder._unlock = self.Unlock()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        unlock = self.Unlock(gate=gate)
+        self.machine.responder._unlock = unlock
         link = Initiator(self.machine, B)
         self.addCleanup(link.close)
         link.handshake()
-        started = time.monotonic()
         route = link.take()
         self.assertEqual(link.answer(route)[0], protocol.MSG_ACCEPT)
-        self.assertLess(time.monotonic() - started, 0.3)
+        self.assertTrue(unlock.started.wait(3))
+        self.assertTrue(unlock.is_locked())
         seq = link.key("keydown", "a")
         ack = link.acked(seq)
         self.assertEqual(ack.get("locked"), True)
         self.assertEqual(self.machine.injected(), [])
-        time.sleep(0.7)
+        gate.set()
+        self.assertTrue(wait_for(lambda: not self.machine.responder._unlocking.is_set()))
+        self.assertFalse(unlock.is_locked())
         seq = link.key("keydown", "b")
         self.assertIsNotNone(link.acked(seq))
         self.assertTrue(wait_for(lambda: self.machine.injected() == [("key", "b", True)]))
 
     def test_a_machine_that_stays_locked_sends_its_owner_home(self):
-        self.machine.responder._unlock = self.Unlock(unlocks=False, takes=0.0)
+        self.machine.responder._unlock = self.Unlock(unlocks=False)
         link = self.owner()
         switch = link.expect(protocol.MSG_SWITCH, timeout=3.0)
         self.assertEqual(switch["next"], protocol.id_text(B))

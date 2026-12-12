@@ -22,6 +22,8 @@ import motion  # noqa: E402
 import settings_store  # noqa: E402
 import theme  # noqa: E402
 import tokens  # noqa: E402
+from bridge_fakes import FakeClipboard, FakeQuartz, stop_controller  # noqa: E402
+from fake_link import FakeLink  # noqa: E402
 from wake import WakingController  # noqa: E402
 
 
@@ -58,17 +60,25 @@ class WindowAppearanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.directory.cleanup)
         path = Path(cls.directory.name) / "config.json"
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
         raw.update(host="192.0.2.20", auth_token="synthetic", appearance="dark")
         path.write_text(json.dumps(raw))
         store = settings_store.SettingsStore(path)
         logger = logging.getLogger("test-appearance")
+        controller = WakingController(store.load(), logger=logger, quartz=FakeQuartz,
+                                      clipboard=FakeClipboard(), link_factory=FakeLink,
+                                      desktop_bounds=lambda: (0, 0, 1920, 1080))
+        cls.addClassCleanup(stop_controller, controller)
+        controller.start_input_capture = mock.Mock()
         with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
                 mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
             cls.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                WakingController(store.load(), logger=logger), store, logger
+                controller, store, logger
             )
+            from test_window_geometry import preload_pages
+            preload_pages(cls.window)
 
     @classmethod
     def tearDownClass(cls):
@@ -106,6 +116,20 @@ class WindowAppearanceTests(unittest.TestCase):
             self.window.appearance_watch.callback()
         self.assertTrue(theme.is_dark())
 
+    def test_hidden_page_takes_the_new_native_appearance_when_selected(self):
+        control = self.window
+        control._select_page("design")
+        design_page = control.pages["design"]
+        control._select_page("app")
+        self.assertEqual(design_page.window(), control.window)
+        self.assertTrue(design_page.isHidden())
+        control._apply_appearance("light")
+        self.assertEqual(design_page.effectiveAppearance().name(), AppKit.NSAppearanceNameDarkAqua)
+        control.sidebar.rows["design"][1].accessibilityPerformPress()
+        self.assertIs(control.pages["design"], design_page)
+        self.assertFalse(design_page.isHidden())
+        self.assertEqual(design_page.effectiveAppearance().name(), AppKit.NSAppearanceNameAqua)
+
     def test_a_switch_on_screen_cross_fades(self):
         with mock.patch.object(motion, "live", return_value=True):
             self.window._apply_appearance("light")
@@ -117,9 +141,16 @@ class WindowAppearanceTests(unittest.TestCase):
         self.window._apply_settings()
         self.assertEqual(self.window.settings_store.load().appearance, "light")
 
-    def test_turning_animations_off_hides_the_style_modules_without_a_visible_window(self):
+    def test_turning_animations_off_keeps_style_choices_and_landing_value_without_a_visible_window(self):
         window = self.window
+        window._select_page("features")
         window._select_page("design")
+        # The grouped Design page (3d35429a6) builds these sections by key, without the ledger's identifiers.
+        sections = [section for section in window.design_sections
+                    if section.key in ("playback", "styles", "colours", "on-screen")]
+        self.assertEqual(len(sections), 4)
+        for section in sections:
+            section.set_open(True)
         scroll = window.pages["design"]
         clip = scroll.contentView()
         window.glow_box.value = True
@@ -127,14 +158,39 @@ class WindowAppearanceTests(unittest.TestCase):
         window.window.contentView().layoutSubtreeIfNeeded()
         clip.scrollToPoint_((0, scroll.documentView().frame().size.height))
         scroll.reflectScrolledClipView_(clip)
-        with mock.patch.object(motion, "live", return_value=False):
-            window.glow_box.value = False
+        saved_landing = window.landing_box.value
+        saved_mode = window.style_for_select.value
+        library = window.glow_style_select
+        saved_effect = library.value
+        try:
+            window.landing_box.value = True
+            window.style_for_select.value = "crossing"
+            with mock.patch.object(motion, "live", return_value=False):
+                window.glow_box.value = False
+                window._reflect()
+            self.assertFalse(window.length_select.view.isHiddenOrHasHiddenAncestor())
+            self.assertFalse(window.design_preview.isHiddenOrHasHiddenAncestor())
+            self.assertFalse(window.glow_colour_select.view.isHiddenOrHasHiddenAncestor())
+            self.assertFalse(window.landing_row.isHidden())
+            self.assertFalse(window.landing_box.enabled)
+            self.assertTrue(window.landing_box.value)
+            self.assertTrue(library.enabled)
+            self.assertTrue(window.glow_colour_select.enabled)
+            library.choose("beam")
+            self.assertEqual(window.design_preview.effect_id(), "beam")
+            self.assertEqual(library.value, "beam")
+            self.assertEqual(scroll.documentView().floor.constant(), 0.0)
+            self.assertFalse(window.window.isVisible())
+        finally:
+            for section in sections:
+                section.collapse()
+            library.cancel()
+            library.value = saved_effect
+            window.tile_hover.stop()
+            window.landing_box.value = saved_landing
+            window.style_for_select.value = saved_mode
+            window.glow_box.value = True
             window._reflect()
-        self.assertTrue(window.style_module.view.isHidden())
-        self.assertTrue(window.colour_module.view.isHidden())
-        self.assertEqual(scroll.documentView().floor.constant(), 0.0)
-        window.glow_box.value = True
-        window._reflect()
 
 
 if __name__ == "__main__":

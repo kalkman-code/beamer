@@ -10,6 +10,7 @@ from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QWidget
 
 import desktop_win
+import theme
 
 
 LOGGER = logging.getLogger(__name__)
@@ -95,6 +96,9 @@ class CursorOverlay(QWidget):
             self._moved = False
             self.hide()
             return
+        if "dissolve" in desktop_win._pointer_hidden_for:
+            self.hide()
+            return
         self._moved = self._moved or self._remote_move.is_set()
         if not self._moved:
             self.hide()
@@ -155,10 +159,12 @@ class CursorOverlay(QWidget):
                 if bitmap:
                     gdi32.DeleteObject(bitmap)
 
+    @theme.qt_override
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.drawImage(0, 0, self._image)
 
+    @theme.qt_override
     def closeEvent(self, event):
         self.set_active(False)
         super().closeEvent(event)

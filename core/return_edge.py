@@ -27,11 +27,31 @@ CORNER_PX = 8
 CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")
 # An arrival lands at least this far from either end of its edge: at the very end it sat in another
 # machine's corner box or on the edge beside it, and the hand still moving sent input on to that
-# machine (rc14, 10-10-2026: a corner crossing landed the Mac on its left edge and went to the PC there).
+# machine. A corner crossing can land on the Mac's left edge and carry on to the PC.
 LANDING_CLEAR_PX = CORNER_PX + 2
 # The thirds of an edge "Part of the edge" may use, top to bottom or left to right. Both machines'
 # engines read them through in_parts, so a third means the same stretch on each.
 PARTS = ("start", "middle", "end")
+CURSOR_CENTERING_MODES = ("off", "shortcut", "always")
+CURSOR_CENTERING_DEFAULT = "off"
+
+
+def valid_cursor_centering(mode) -> bool:
+    return isinstance(mode, str) and mode in CURSOR_CENTERING_MODES
+
+
+def normalise_cursor_centering(mode) -> str:
+    return mode if valid_cursor_centering(mode) else CURSOR_CENTERING_DEFAULT
+
+
+def should_centre_arrival(mode, *, via_edge: bool) -> bool:
+    """Whether an arrival should land at the destination monitor's centre."""
+    selected = normalise_cursor_centering(mode)
+    if selected == "always":
+        return True
+    if selected == "shortcut":
+        return not via_edge
+    return False
 
 
 def part_of(fraction: float) -> str:
@@ -138,12 +158,60 @@ def landing_monitor(monitors: List[Rect], edge: str, along: float) -> Rect:
     return min(monitors, key=lambda r: (distance(r), outer(r)))
 
 
+def primary_monitor(monitors: List[Rect]) -> Rect:
+    """The monitor containing the origin (0, 0), else the first enumerated monitor."""
+    for monitor in monitors:
+        if _contains(monitor, (0, 0)):
+            return monitor
+    return monitors[0]
+
+
+def monitor_centre(monitor: Rect) -> Tuple[int, int]:
+    """Integer centre pixel of `monitor`, inside the monitor and clear of edges/corners."""
+    cx = _clear(monitor.x + monitor.width // 2, monitor.x, monitor.right)
+    cy = _clear(monitor.y + monitor.height // 2, monitor.y, monitor.bottom)
+    return int(cx), int(cy)
+
+
+def arrival_monitor(
+    monitors: List[Rect],
+    edge: Optional[str] = None,
+    offset: float = 0.5,
+    display=None,
+    side=None,
+    display_map=None,
+    current: Optional[Tuple[int, int]] = None,
+) -> Rect:
+    """The destination monitor for an edge or shortcut arrival."""
+    if isinstance(display, str) and isinstance(display_map, dict):
+        target = display_map.get(display)
+        if isinstance(target, Rect) and (edge is None or side in EDGES):
+            return target
+    if edge in EDGES:
+        bounds = union(monitors)
+        clamped = _clamp(float(offset), 0.0, 1.0)
+        if edge in ("left", "right"):
+            along = int(round(bounds.y + clamped * bounds.height))
+        else:
+            along = int(round(bounds.x + clamped * bounds.width))
+        return landing_monitor(monitors, edge, along)
+    if current is not None:
+        home = next((monitor for monitor in monitors if _contains(monitor, current)), None)
+        if home is not None:
+            return home
+    return primary_monitor(monitors)
+
+
 def arrival_position(monitors: List[Rect], edge: str, offset: float, display=None, side=None,
-                     display_map=None) -> Tuple[int, int]:
+                     display_map=None, *, centering: str = CURSOR_CENTERING_DEFAULT) -> Tuple[int, int]:
     """Where a pointer arriving at `edge`, `offset` of the way along it, lands. The fraction is
     applied against the whole bounding box, then placed on the monitor `landing_monitor` picks, so
     no arrangement lands it in a gap or on the wrong one of two monitors sharing the edge. A valid
-    `display` and `side` pair selects that display's edge, including a seam."""
+    `display` and `side` pair selects that display's edge, including a seam. When `centering` is
+    'always', lands at the destination monitor's centre while remaining clear of return edges."""
+    if should_centre_arrival(centering, via_edge=True):
+        target = arrival_monitor(monitors, edge, offset, display, side, display_map)
+        return monitor_centre(target)
     if isinstance(display, str) and side in EDGES and isinstance(display_map, dict):
         target = display_map.get(display)
         if isinstance(target, Rect):
@@ -175,6 +243,39 @@ def arrival_position(monitors: List[Rect], edge: str, offset: float, display=Non
         if _covered((x, y + (-1 if edge == "top" else 1)), monitors):
             x = _clamp(along, owner.x, owner.right)
     return x, y
+
+
+def shortcut_arrival_position(
+    monitors: List[Rect],
+    current: Optional[Tuple[int, int]] = None,
+    *,
+    centering: str = CURSOR_CENTERING_DEFAULT,
+    display=None,
+    display_map=None,
+) -> Optional[Tuple[int, int]]:
+    """Where a pointer arriving by shortcut lands: `current` (unchanged) when centering is 'off',
+    or the destination monitor's centre when centering is 'shortcut' or 'always'."""
+    if not should_centre_arrival(centering, via_edge=False) or not monitors:
+        return current
+    target = arrival_monitor(monitors, edge=None, display=display, display_map=display_map, current=current)
+    return monitor_centre(target)
+
+
+def landing_position(
+    monitors: List[Rect],
+    *,
+    edge: Optional[str] = None,
+    offset: float = 0.5,
+    display=None,
+    side=None,
+    display_map=None,
+    current: Optional[Tuple[int, int]] = None,
+    centering: str = CURSOR_CENTERING_DEFAULT,
+) -> Optional[Tuple[int, int]]:
+    """Unified arrival landing point for edge and shortcut crossings under `centering`."""
+    if edge is not None:
+        return arrival_position(monitors, edge, offset, display, side, display_map, centering=centering)
+    return shortcut_arrival_position(monitors, current, centering=centering, display=display, display_map=display_map)
 
 
 def _covered(point, monitors) -> bool:
@@ -280,14 +381,17 @@ class ReturnEdge:
         pushing down on a monitor whose bottom stops above its neighbour's
         could never reach the edge."""
         x, y = pointer
-        target = display_map.get(self.display) if self.display and isinstance(display_map, dict) else None
-        if isinstance(target, Rect):
+        target = display_map.get(self.display) if self.display is not None and isinstance(display_map, dict) else None
+        if self.display is not None:
+            # A removed display must not turn its saved wall into a different screen's edge.
+            if not isinstance(target, Rect):
+                return False
             along = target.y <= y <= target.bottom if self.edge in ("left", "right") else target.x <= x <= target.right
             near = {
-                "left": x <= target.x + 1.5,
-                "right": x >= target.right - 1.5,
-                "top": y <= target.y + 1.5,
-                "bottom": y >= target.bottom - 1.5,
+                "left": abs(x - target.x) <= 1.5,
+                "right": abs(x - target.right) <= 1.5,
+                "top": abs(y - target.y) <= 1.5,
+                "bottom": abs(y - target.bottom) <= 1.5,
             }[self.edge]
             at_edge = along and near
         else:
@@ -301,16 +405,19 @@ class ReturnEdge:
 
     def feed(self, monitors: List[Rect], pointer: Tuple[int, int], dx: float, dy: float, display_map=None) -> Outcome:
         bounds = union(monitors)
-        edge_bounds = display_map.get(self.display, bounds) if self.display and isinstance(display_map, dict) else bounds
+        edge_bounds = display_map.get(self.display, bounds) if self.display is not None and isinstance(display_map, dict) else bounds
         if not isinstance(edge_bounds, Rect):
             edge_bounds = bounds
+        # Legacy offsets still span the desktop, but resistance holds on the touched screen.
+        hold_bounds = (edge_bounds if self.display is not None else
+                       next((monitor for monitor in monitors if _contains(monitor, pointer)), bounds))
 
         def held_position():
             x, y = pointer
             if self.edge in ("left", "right"):
-                return (edge_bounds.x if self.edge == "left" else edge_bounds.right, _clamp(int(y + dy), edge_bounds.y, edge_bounds.bottom))
-            return (_clamp(int(x + dx), edge_bounds.x, edge_bounds.right),
-                    edge_bounds.y if self.edge == "top" else edge_bounds.bottom)
+                return (hold_bounds.x if self.edge == "left" else hold_bounds.right, _clamp(int(y + dy), hold_bounds.y, hold_bounds.bottom))
+            return (_clamp(int(x + dx), hold_bounds.x, hold_bounds.right),
+                    hold_bounds.y if self.edge == "top" else hold_bounds.bottom)
 
         now = self._clock()
         elapsed = max(0.0, now - self._last_at)

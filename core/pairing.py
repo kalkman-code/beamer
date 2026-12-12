@@ -42,7 +42,7 @@ What this protects against, and what it does not:
   the request whatever that computation took.
 
 Pairing version 3 (1.5.0, WIRE.md section 6) sits beside version 2 until the apps' windows move to
-it (milestone 2, steps 6a and 6b), when PairingHost's and PairingClient's version 2 path,
+it, when PairingHost's and PairingClient's version 2 path,
 Announcer and Discovery's own pair() go. In version 3 each side's identity is its 16-byte machine
 id, platform and port are bound in beside the name, a machine already paired is refused as
 `known`, the host writes the peer entry before pair_done so Td proves it saved the token, and a
@@ -74,7 +74,7 @@ import time
 from nacl.bindings import crypto_scalarmult
 from nacl.exceptions import CryptoError
 
-from . import protocol
+from . import feature_flags, protocol
 
 # One home for the port, in the module both apps share byte-for-byte.
 PAIRING_PORT = protocol.PAIRING_PORT
@@ -140,6 +140,30 @@ ERROR_BAD_QR = "bad_qr"
 PAIRING_V3 = 3
 CHANNEL_V3 = b"beamer-pair-v3"
 TOKEN_INFO_V3 = b"beamer-pair-token-v3"
+PAIRING_SERVER = 4
+
+
+def _server_key(value):
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        key = _unb64(value)
+        if len(key) != 65 or key[0] != 4 or _b64(key) != value:
+            raise ValueError('invalid authority key')
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), key)
+        return key
+    except (ValueError, TypeError, PairingError) as exc:
+        raise PairingError(ERROR_REFUSED) from exc
+
+
+def _profile(version, channel):
+    return channel + b'/server-v4' if version == PAIRING_SERVER else channel
+
+
+def _server_parties(version, requester, host, key):
+    if version == PAIRING_SERVER:
+        return (requester + _lv_cat(b'beamer-server-v4', key),
+                host + _lv_cat(b'beamer-server-v4'))
+    return requester, host
 ID_BYTES = 16
 QR_SECRET_BYTES = 16
 MAX_PEERS = 32
@@ -154,8 +178,14 @@ TCP_EXCHANGE_SECONDS = 10.0
 TCP_CONNECT_SECONDS = 3.0
 TCP_MAX_CONNECTIONS = 4
 QR_PREFIX = "beamer://pair?"
+POCKET_URLS = {platform: f"https://beamerapp.co.uk/pocket/{platform}" for platform in ("ios", "android")}
+MAX_QR_CHARS = 2048
 _QR_KEYS = ("host", "port", "code", "k")
-_PRIVATE_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+_PRIVATE_NETWORKS = (
+    ipaddress.ip_network((0x0A000000, 8)),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
 
 # What the exchange binds besides the code. The two roles are fixed by who shows the code; the
 # identities are parameters, empty until machines have ids of their own (wire v6), so a later
@@ -188,6 +218,10 @@ class AlreadyPaired(PairingError):
 
 def new_code() -> str:
     return "".join(secrets.choice("0123456789") for _ in range(CODE_DIGITS))
+
+
+def _code_ok(code) -> bool:
+    return isinstance(code, str) and len(code) == CODE_DIGITS and code.isascii() and code.isdigit()
 
 
 def _b64(data: bytes) -> str:
@@ -300,13 +334,7 @@ def _port_ok(port) -> bool:
 
 
 def _name_ok(name) -> bool:
-    if not isinstance(name, str) or not 0 < len(name) <= MAX_NAME_CHARS:
-        return False
-    try:
-        name.encode("utf-8")
-    except UnicodeError:
-        return False
-    return True
+    return protocol.valid_name(name)
 
 
 def _machine_id_ok(identity: bytes) -> bool:
@@ -444,6 +472,14 @@ def qr_text(host: str, port: int, code: str, secret: bytes) -> str:
     return f"{QR_PREFIX}host={host}&port={port}&code={code}&k={_b64(secret)}"
 
 
+def pocket_qr_text(inner: str, platform: str) -> str:
+    """Wrap one live legacy offer for a camera's platform signup page."""
+    if platform not in POCKET_URLS or not isinstance(inner, str) or not inner.startswith(QR_PREFIX):
+        raise PairingError(ERROR_BAD_QR)
+    read_qr(inner)
+    return f"{POCKET_URLS[platform]}#pair={_b64(inner.encode('utf-8'))}"
+
+
 def _decimal(text: str) -> bool:
     # str.isdigit() also takes full-width and superscript digits; the QR takes ASCII only, and
     # no leading zero, so a number has one spelling.
@@ -453,7 +489,17 @@ def _decimal(text: str) -> bool:
 def read_qr(text) -> dict:
     """The host, port, code and secret a pairing QR carries, or PairingError(ERROR_BAD_QR) for
     any other text: the four keys in order, lower case, each once, and nothing else."""
-    if not isinstance(text, str) or not text.startswith(QR_PREFIX):
+    if not isinstance(text, str) or not text.isascii() or len(text) > MAX_QR_CHARS:
+        raise PairingError(ERROR_BAD_QR)
+    for url in POCKET_URLS.values():
+        prefix = url + "#pair="
+        if text.startswith(prefix):
+            try:
+                text = _unb64(text[len(prefix):]).decode("utf-8", errors="strict")
+            except (PairingError, UnicodeError):
+                raise PairingError(ERROR_BAD_QR) from None
+            break
+    if not text.startswith(QR_PREFIX):
         raise PairingError(ERROR_BAD_QR)
     fields = [field.split("=", 1) for field in text[len(QR_PREFIX):].split("&")]
     if [field[0] for field in fields] != list(_QR_KEYS) or any(len(field) != 2 for field in fields):
@@ -464,7 +510,7 @@ def read_qr(text) -> dict:
         raise PairingError(ERROR_BAD_QR)
     if not _decimal(port) or not 0 < int(port) <= 65535:
         raise PairingError(ERROR_BAD_QR)
-    if len(code) != CODE_DIGITS or not (code.isascii() and code.isdigit()):
+    if not _code_ok(code):
         raise PairingError(ERROR_BAD_QR)
     try:
         secret = _unb64(k)
@@ -485,7 +531,7 @@ def _private(address: str) -> bool:
 def pairing_address():
     """The address the pairing sheet shows and the QR carries: this machine's address in a
     private range, preferring the default route's interface, else the default route's own
-    address. None when the machine has no IPv4 address at all."""
+    address or a local address (including direct Ethernet's link-local). None without IPv4."""
     try:
         # A TEST-NET address: nothing is sent, and only the default route reaches it.
         default = local_address_towards("192.0.2.1")
@@ -493,7 +539,25 @@ def pairing_address():
         default = None
     if default and _private(default):
         return default
-    return next((address for address in _local_ipv4_addresses() if _private(address)), default)
+    addresses = _local_ipv4_addresses()
+    return next((address for address in addresses if _private(address)), default or next(iter(addresses), None))
+
+
+def pairing_addresses() -> list:
+    """All usable IPv4 addresses for manual pairing, preferred address first.
+
+    The default route may be Wi-Fi while a direct Ethernet cable has only a link-local address.
+    Showing both lets the other machine choose the network it can actually reach.
+    """
+    found = []
+    for address in [pairing_address(), *_local_ipv4_addresses()]:
+        try:
+            ip = ipaddress.IPv4Address(address)
+        except (ValueError, TypeError):
+            continue
+        if not (ip.is_loopback or ip.is_unspecified or ip.is_multicast) and address not in found:
+            found.append(address)
+    return found
 
 
 class PairingHost:
@@ -508,7 +572,7 @@ class PairingHost:
 
     def __init__(self, clock=time.monotonic, name: str = "", identity: bytes = b"", entropy=secrets.token_bytes,
                  *, version: int = PAIRING_VERSION, platform: str = "", port: int = 0, peers=None, store=None, wall=time.time):
-        if version == PAIRING_V3:
+        if version in (PAIRING_V3, PAIRING_SERVER):
             _check_own(identity, platform, port)
         self.clock = clock
         self.name = name[:MAX_NAME_CHARS]
@@ -558,7 +622,7 @@ class PairingHost:
 
     @property
     def v3(self) -> bool:
-        return self.version == PAIRING_V3
+        return self.version in (PAIRING_V3, PAIRING_SERVER)
 
     def begin(self) -> str:
         peers = self._peers()
@@ -586,7 +650,7 @@ class PairingHost:
     def beacon(self, port: int) -> dict:
         """Version 3's beacon. The pairing id and this machine's id travel only while a code is
         up, so a machine does not broadcast a stable id on every network it joins."""
-        message = {"type": MSG_BEACON, "name": self.name, "port": int(port), "pairing": PAIRING_V3, "platform": self.platform}
+        message = {"type": MSG_BEACON, "name": self.name, "port": int(port), "pairing": self.version, "platform": self.platform}
         if self.active:
             message["pair"] = self.pair_id
             message["id"] = _b64(self.identity)
@@ -614,7 +678,9 @@ class PairingHost:
         return None
 
     def _start(self, message: dict, pair_id: str, address: str, via=None) -> dict:
-        fields = ("pair", "v", "nonce", "share", "name", "id") + (("platform", "port", "qr") if self.v3 else ())
+        fields = (("pair", "v", "nonce", "share", "name", "id")
+                  + (("platform", "port", "qr") if self.v3 else ())
+                  + (("server_key",) if self.version == PAIRING_SERVER else ()))
         # "qr" absent and "qr": null are different messages; the sentinel keeps them apart.
         sent = [message.get(field, KeyError) for field in fields]
         if self._last is not None and self._last[0] == sent:
@@ -661,6 +727,12 @@ class PairingHost:
                     secret = self.qr_secret
                 requester = _party(ROLE_REQUESTER, identity, name, platform, port)
                 host = _party(ROLE_HOST, self.identity, self.name, self.platform, self.port)
+                authority = None
+                if self.version == PAIRING_SERVER:
+                    if platform not in ('ios', 'android') or port != 0:
+                        raise PairingError(ERROR_REFUSED)
+                    authority = _server_key(message.get('server_key'))
+                requester, host = _server_parties(self.version, requester, host, authority)
             else:
                 requester = _party(ROLE_REQUESTER, identity, name)
                 host = _party(ROLE_HOST, self.identity, self.name)
@@ -672,10 +744,11 @@ class PairingHost:
         except (PairingError, UnicodeError):
             return self._end(MSG_PAIR_ANSWER, sent, pair_id, ERROR_REFUSED, "refused")
         try:
-            own = _share(self.code, sid, scalar, CHANNEL_V3 if self.v3 else CHANNEL, secret)
+            own = _share(self.code, sid, scalar, _profile(self.version, CHANNEL_V3) if self.v3 else CHANNEL, secret)
         except PairingError:
             return self._end(MSG_PAIR_ANSWER, sent, pair_id, ERROR_REFUSED, "refused")
-        token, requester_tag, host_tag, done_tag = _keys(sid, shared, share, requester, own, host, TOKEN_INFO_V3 if self.v3 else TOKEN_INFO)
+        token, requester_tag, host_tag, done_tag = _keys(sid, shared, share, requester, own, host,
+            _profile(self.version, TOKEN_INFO_V3) if self.v3 else TOKEN_INFO)
         self.fresh_answer = True
         answer = {
             "type": MSG_PAIR_ANSWER,
@@ -689,6 +762,8 @@ class PairingHost:
         if self.v3:
             answer["platform"] = self.platform
             answer["port"] = self.port
+        if self.version == PAIRING_SERVER:
+            answer['v'] = PAIRING_SERVER
         self._bound = {
             "sent": sent,
             "answer": answer,
@@ -701,6 +776,7 @@ class PairingHost:
             "port": port,
             "address": address,
             "via": via,
+            "server_key": message.get('server_key') if self.version == PAIRING_SERVER else None,
         }
         return answer
 
@@ -747,10 +823,12 @@ class PairingHost:
             return self._end(MSG_PAIR_DONE, sent, pair_id, ERROR_REFUSED, "full")
         requester_port = bound["port"]
         entry = peer_entry(bound["identity"], bound["name"], bound["platform"], requester_port, bound["token"], bound["address"], self.wall())
+        if self.version == PAIRING_SERVER:
+            entry.update(server_key=bound['server_key'], allow_drive=False, send=False)
         try:
             self.store(entry, replaced)
-        except Exception as exc:
-            logging.getLogger("Beamer").warning("the new peer entry could not be saved: %s", exc)
+        except Exception:
+            logging.getLogger("Beamer").warning("the new peer entry could not be saved")
             return self._end(MSG_PAIR_DONE, sent, pair_id, ERROR_REFUSED, "not_saved")
         self.paired = entry
         return self._done(sent, pair_id, bound)
@@ -788,8 +866,16 @@ class PairingClient:
     is checked once the host identity is known, so a repair can replace a saved entry."""
 
     def __init__(self, pair_id: str, code: str, name: str, identity: bytes = b"", entropy=secrets.token_bytes,
-                 *, version: int = PAIRING_VERSION, platform: str = "", port: int = 0, qr_secret: bytes = None, peers=None, wall=time.time):
+                 *, version: int = PAIRING_VERSION, platform: str = "", port: int = 0, qr_secret: bytes = None, peers=None, wall=time.time,
+                 server_key=None):
+        if not _code_ok(code):
+            raise PairingError(ERROR_REFUSED)
         self.version = version
+        self.server_key = server_key
+        if version == PAIRING_SERVER:
+            if platform not in ('ios', 'android') or port != 0 or not isinstance(server_key, bytes):
+                raise PairingError(ERROR_REFUSED)
+            _server_key(_b64(server_key))
         self._peers = peers or list
         self.wall = wall
         if self.v3:
@@ -808,7 +894,8 @@ class PairingClient:
         self._nonce = entropy(NONCE_BYTES)
         self._sid = _session_id(pair_id, self._nonce)
         self._scalar = entropy(SHARE_BYTES)
-        self._share = _share(code, self._sid, self._scalar, CHANNEL_V3 if self.v3 else CHANNEL, qr_secret or b"")
+        self._share = _share(code, self._sid, self._scalar,
+            _profile(self.version, CHANNEL_V3) if self.v3 else CHANNEL, qr_secret or b"")
         self._answered = False
         self._known = False
         self._token = None
@@ -823,7 +910,7 @@ class PairingClient:
 
     @property
     def v3(self) -> bool:
-        return self.version == PAIRING_V3
+        return self.version in (PAIRING_V3, PAIRING_SERVER)
 
     def start(self) -> dict:
         message = {
@@ -840,6 +927,8 @@ class PairingClient:
             message["port"] = self.port
             if self.qr_secret is not None:
                 message["qr"] = 1
+        if self.version == PAIRING_SERVER:
+            message['server_key'] = _b64(self.server_key)
         return message
 
     def accept(self, answer: dict) -> dict:
@@ -868,11 +957,15 @@ class PairingClient:
                     raise PairingError(ERROR_REFUSED)
                 requester = _party(ROLE_REQUESTER, self.identity, self.name, self.platform, self.port)
                 host = _party(ROLE_HOST, identity, name, platform, port)
+                if self.version == PAIRING_SERVER and (answer.get('v') != PAIRING_SERVER or platform != 'linux'):
+                    raise PairingError(ERROR_REFUSED)
+                requester, host = _server_parties(self.version, requester, host, self.server_key)
             else:
                 requester = _party(ROLE_REQUESTER, self.identity, self.name)
                 host = _party(ROLE_HOST, identity, name)
             shared = _x25519(self._scalar, share)
-            token, requester_tag, host_tag, done_tag = _keys(self._sid, shared, self._share, requester, share, host, TOKEN_INFO_V3 if self.v3 else TOKEN_INFO)
+            token, requester_tag, host_tag, done_tag = _keys(self._sid, shared, self._share, requester, share, host,
+                _profile(self.version, TOKEN_INFO_V3) if self.v3 else TOKEN_INFO)
         except (PairingError, UnicodeError) as exc:
             raise PairingError(ERROR_REFUSED) from exc
         if not hmac.compare_digest(tag, host_tag):
@@ -1059,6 +1152,17 @@ _Ifaddrs._fields_ = [
     ("ifa_data", ctypes.c_void_p),
 ]
 _IFF_UP, _IFF_BROADCAST, _IFF_LOOPBACK, _IFF_POINTOPOINT = 0x1, 0x2, 0x8, 0x10
+_posix_libc = None
+
+
+def _get_posix_libc():
+    global _posix_libc
+    if _posix_libc is None:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        libc.getifaddrs.argtypes = [ctypes.POINTER(ctypes.POINTER(_Ifaddrs))]
+        libc.freeifaddrs.argtypes = [ctypes.POINTER(_Ifaddrs)]
+        _posix_libc = libc
+    return _posix_libc
 
 
 def _sockaddr_ipv4(pointer):
@@ -1075,9 +1179,7 @@ def _sockaddr_ipv4(pointer):
 
 
 def _posix_interfaces() -> list:
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-    libc.getifaddrs.argtypes = [ctypes.POINTER(ctypes.POINTER(_Ifaddrs))]
-    libc.freeifaddrs.argtypes = [ctypes.POINTER(_Ifaddrs)]
+    libc = _get_posix_libc()
     head = ctypes.POINTER(_Ifaddrs)()
     if libc.getifaddrs(ctypes.byref(head)) != 0:
         raise OSError(ctypes.get_errno(), "getifaddrs failed")
@@ -1135,8 +1237,8 @@ def _windows_interfaces() -> list:
 def _answer_source(host: str, interfaces=None, towards=None):
     """The address to answer `host` from when the routing table would pick a different one: this
     machine's address on the network `host` is on. None when `host` is on none of them, or the
-    routing table agrees. Seen on 01-10-2026: a VPN's route for the home network sent the laptop's
-    answer out from the VPN's address, and the requester never knew it for an answer."""
+    routing table agrees. A VPN route can send the answer from its own address instead of the
+    local one the requester addresses."""
     try:
         requester = ipaddress.IPv4Address(host)
     except ValueError:
@@ -1180,6 +1282,7 @@ def _receive_on(sock, timeout: float):
 
 
 def machine_name() -> str:
+    # Sent to peers as this computer's name; left as it was so the wire data does not change.
     return socket.gethostname().split(".", 1)[0] or "This machine"
 
 
@@ -1427,6 +1530,13 @@ class Discovery:
 
     def stop(self) -> None:
         self._stop.set()
+        sock = self._sock
+        if sock is not None:
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as wake:
+                    wake.sendto(b"", ("127.0.0.1", self.bind_port))
+            except OSError:
+                pass
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
@@ -1469,6 +1579,11 @@ class Discovery:
 
     @contextlib.contextmanager
     def _attempt(self, code: str):
+        if not _code_ok(code):
+            raise PairingError(ERROR_REFUSED)
+        nearby = getattr(self, "_nearby", None)
+        if nearby is not None and nearby.active:
+            raise PairingError(ERROR_REFUSED)
         if not self._pairing.acquire(blocking=False):
             # One attempt at a time: a second would take the first one's replies, and could
             # slip past the record of failed codes below.
@@ -1513,7 +1628,7 @@ class Discovery:
         source = _answer_source(target[0])
         if source is not None:
             # The routing table would send to `target` from another of this machine's addresses (a
-            # VPN's route for the home network, the laptop on 01-10), which the host may have no
+            # VPN's route for the local network), which the host may have no
             # way back to. The attempt goes from the address on the target's network instead, on
             # a socket of its own that hears the replies itself.
             own = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1547,7 +1662,7 @@ class Discovery:
         one. A reply from any other address is held (the first ok one and the first refusal), and
         decides only if a window ends with nothing from `target`, even among replies already
         waiting, an ok one before a refusal: a host whose answer a VPN's route sent out from its
-        own address (01-10) is still heard, while a stranger who read the pairing id from a beacon
+        own address is still heard, while a stranger who read the pairing id from a beacon
         loses to a host's answer from the address asked. `proves`, for a receipt, says whether an
         ok one carries the host's proof: from another address one that does decides at once and
         one that does not is ignored, since checking it tests no guess."""
@@ -1673,10 +1788,9 @@ class Discovery:
             return None
         if isinstance(pair_port, bool) or not isinstance(pair_port, int) or not 1 <= pair_port <= 65535:
             return None
-        try:
-            name.encode("utf-8")
-        except UnicodeError:
-            # Half a surrogate pair is JSON a parser accepts and text no window can show.
+        # Half a surrogate pair is JSON a parser accepts and text no window can show; a newline or
+        # a bidi override is text the machines list would show as something else.
+        if not protocol.showable(name):
             return None
         return {
             "name": name[:64] or address[0],
@@ -1847,20 +1961,22 @@ class PairingService(Discovery):
 
     def __init__(self, name, identity: bytes, platform: str, port_getter, peers, store, on_paired=None, logger=None,
                  bind_port=PAIRING_PORT, tcp_port=PAIRING_PORT, announce_to=("255.255.255.255", PAIRING_PORT),
-                 clock=time.monotonic, wall=time.time):
+                 clock=time.monotonic, wall=time.time, group_recovery=None,
+                 pairing_version=PAIRING_V3, tcp_bind=''):
         super().__init__(logger=logger, bind_port=bind_port, clock=clock)
         self.name = (name or machine_name())[:MAX_NAME_CHARS]
         self.identity = identity
         self.platform = platform
         self.port_getter = port_getter
-        self._peer_entries = peers
+        self._peer_entries = lambda: feature_flags.runtime_peers(peers())
         self.store = store
         self.on_paired = on_paired or (lambda entry: None)
         self.tcp_port = tcp_port
+        self.tcp_bind = tcp_bind
         self.announce_to = announce_to
         self.wall = wall
-        self.host = PairingHost(clock, self.name, identity, version=PAIRING_V3, platform=platform, port=port_getter(),
-                                peers=peers, store=store, wall=wall)
+        self.host = PairingHost(clock, self.name, identity, version=pairing_version, platform=platform, port=port_getter(),
+                                peers=self._peer_entries, store=store, wall=wall)
         self._host_lock = threading.Lock()
         self._listener = None
         self._listener_lock = threading.Lock()
@@ -1869,11 +1985,18 @@ class PairingService(Discovery):
         # Why the TCP listener is not up while a code is, or None.
         self.tcp_error = None
         self._nearby = None
-        self._nearby_choice = False
         self._nearby_next = 0.0
         self.active_discovery = False
+        self.group_recovery = group_recovery
+        self._recovery_next = 0.0
+
+    def start(self) -> None:
+        if feature_flags.phone_peer_allowed({"platform": self.platform}):
+            super().start()
 
     def begin_nearby(self) -> None:
+        if not feature_flags.phone_peer_allowed({"platform": self.platform}):
+            return
         from .easy_pair import EasyPairWindow
         with self._host_lock:
             self.host.cancel()
@@ -1881,7 +2004,6 @@ class PairingService(Discovery):
             if self._nearby is not None:
                 self._nearby.cancel()
             self._nearby = EasyPairWindow(self.name, self.identity, self.platform, self.port_getter(), clock=self.clock)
-            self._nearby_choice = False
             self._nearby_next = 0.0
 
     def cancel_nearby(self) -> None:
@@ -1892,23 +2014,30 @@ class PairingService(Discovery):
     def _nearby_candidates(self):
         from .easy_pair import eligible
         paired_ids = {entry.get("id") for entry in self._peer_entries()}
-        # A beacon repeating this machine's own window is a copy: select() refuses it, and as the
-        # sole candidate it would be auto-selected on every tick.
+        # A beacon repeating this machine's own window is a copy, not another candidate.
         own_window = self._nearby.window if self._nearby is not None else None
         return [item for item in self.machines() if eligible(item) and item["id"] != _b64(self.identity)
                 and item["id"] not in paired_ids and item.get("nearby") != own_window]
+
+    def _nearby_outdated(self):
+        from .easy_pair import eligible
+        paired_ids = {entry.get("id") for entry in self._peer_entries()}
+        return [item["name"] for item in self.machines()
+                if item.get("nearby_older") and not eligible(item) and item.get("id") != _b64(self.identity)
+                and item.get("id") not in paired_ids and _id_text_ok(item.get("id")) and _name_ok(item.get("name"))]
 
     @property
     def nearby_status(self) -> dict:
         with self._host_lock:
             window = self._nearby
             if window is None:
-                return {"state": "inactive", "seconds_left": 0, "peers": [], "peer": None, "sas": None, "attempt": None}
-            peers = self._nearby_candidates() if window.state == "searching" else []
-            if len(peers) > 1:
-                self._nearby_choice = True
-            state = "choosing" if window.state == "searching" and self._nearby_choice else window.state
+                return {"state": "inactive", "seconds_left": 0, "peers": [], "outdated": [], "peer": None,
+                        "sas": None, "attempt": None}
+            searching = window.state == "searching"
+            peers = self._nearby_candidates() if searching else []
+            state = "choosing" if peers else window.state
             return {"state": state, "seconds_left": window.seconds_left, "peers": peers,
+                    "outdated": self._nearby_outdated() if searching else [],
                     "peer": dict(window.peer) if window.peer else None, "sas": window.sas, "attempt": window.attempt}
 
     def choose_nearby(self, machine: dict) -> None:
@@ -1935,6 +2064,9 @@ class PairingService(Discovery):
         if window is None or not window.ready:
             return None
         remote = window.remote_reveal
+        if not feature_flags.phone_peer_allowed(remote):
+            window.cancel("refused")
+            return None
         peers = self._peer_entries()
         identity = _unb64(remote["id"])
         known, replaced = _find_known(peers, self.identity, identity, remote["name"], remote["platform"], self.wall())
@@ -1959,12 +2091,6 @@ class PairingService(Discovery):
             window = self._nearby
             if window is None:
                 return
-            if window.state == "searching":
-                candidates = self._nearby_candidates()
-                if len(candidates) > 1:
-                    self._nearby_choice = True
-                if len(candidates) == 1 and not self._nearby_choice:
-                    window.select(candidates[0])
             entry = self._save_nearby()
             packets = window.messages() if sock is not None and self.clock() >= self._nearby_next else []
             self._nearby_next = self.clock() + .5 if packets else self._nearby_next
@@ -1991,6 +2117,9 @@ class PairingService(Discovery):
 
     def begin_pairing(self) -> str:
         """Shows a new code; capacity is checked when the requester identity is known."""
+        if (not feature_flags.phone_peer_allowed({"platform": self.platform})
+                or self.host.version == PAIRING_SERVER and not feature_flags.PHONE_FEATURES):
+            raise PairingError(ERROR_REFUSED)
         with self._host_lock:
             if self._nearby is not None:
                 self._nearby.cancel()
@@ -2037,7 +2166,21 @@ class PairingService(Discovery):
                 # nothing, so the sheet shows the code alone.
                 return None
         address = address or pairing_address()
+        if self.host.version == PAIRING_SERVER:
+            return (f'beamer://server?v=4&host={address}&port={self.tcp_port}&code={code}&k={_b64(secret)}'
+                    if address else None)
         return qr_text(address, self.tcp_port, code, secret) if address else None
+
+    def pocket_qr_texts(self, address: str = None) -> dict:
+        """Both camera destinations for one offer, or signup-only links without a live listener.
+
+        Reading these never starts or renews the explicit 60-second session.
+        """
+        if not feature_flags.PHONE_FEATURES:
+            return {}
+        inner = self.qr_text(address)
+        return {platform: pocket_qr_text(inner, platform) if inner else url
+                for platform, url in POCKET_URLS.items()}
 
     def machines(self) -> list:
         """Every machine heard from recently: pcs()'s fields, with `platform` and, while its code
@@ -2063,7 +2206,7 @@ class PairingService(Discovery):
                     # To bind again while a closed connection waits out TIME_WAIT. Windows'
                     # SO_REUSEADDR would let another program bind the port too, so not there.
                     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                listener.bind(("", self.tcp_port))
+                listener.bind((self.tcp_bind, self.tcp_port))
                 listener.listen(TCP_MAX_CONNECTIONS * 2)
                 listener.settimeout(0.25)
             except OSError as exc:
@@ -2158,6 +2301,8 @@ class PairingService(Discovery):
         """The host's reply. `pin` holds the connection whose pair_start just bound the code, under
         the host's lock, before its answer waits out PAIR_ANSWER_SECONDS: only a fresh answer pins,
         never one repeated from the cache to a replay on another connection."""
+        if not feature_flags.phone_peer_allowed(message):
+            return None, None, False
         with self._host_lock:
             reply = self.host.handle(message, address, via)
             paired, self.host.paired = self.host.paired, None
@@ -2214,6 +2359,52 @@ class PairingService(Discovery):
         if not delivered:
             self.logger.warning("beacon reached no interface")
 
+    def _tick_group_recovery(self, sock):
+        if self.group_recovery is None or self.clock() < self._recovery_next:
+            return
+        from .group_recovery import wire
+        self._recovery_next = self.clock() + 1.0
+        for message, route in self.group_recovery.recovery_messages():
+            targets = [route] if route else (broadcast_targets(self.announce_to[1])
+                if self.announce_to[0] == "255.255.255.255" else [self.announce_to])
+            for target in targets:
+                try:
+                    sock.sendto(wire(message), target)
+                except (OSError, ValueError):
+                    continue
+
+    def _receive_timeout(self, now: float, next_beacon: float) -> float:
+        deadlines = [next_beacon]
+        with self._lock:
+            finding = self._finding
+            next_find = self._next_find
+        if finding is not None:
+            deadlines.append(next_find)
+
+        recovery_active = False
+        if self.group_recovery is not None:
+            try:
+                recovery_active = bool(self.group_recovery.recovery_messages())
+            except Exception:
+                recovery_active = True
+        active = bool(finding or self.active_discovery or recovery_active)
+        if recovery_active:
+            deadlines.append(self._recovery_next)
+
+        with self._host_lock:
+            if self.host.active:
+                active = True
+                deadlines.append(self.host.expires_at)
+            window = self._nearby
+            if window is not None and window.active:
+                active = True
+                deadlines.append(window.deadline)
+                if self._nearby_next > now:
+                    deadlines.append(self._nearby_next)
+
+        deadlines.append(now + (0.5 if active else BEACON_INTERVAL_SECONDS))
+        return max(0.01, min(deadlines) - now)
+
     def _run(self) -> None:
         try:
             sock = _udp_socket(self.bind_port)
@@ -2236,6 +2427,7 @@ class PairingService(Discovery):
                     self._announce(sock)
                 self._send_find(sock)
                 try:
+                    self._tick_group_recovery(sock)
                     self._tick_nearby(sock)
                 except Exception:
                     # A nearby attempt that fails must not take beacons and code pairing with it,
@@ -2244,7 +2436,10 @@ class PairingService(Discovery):
                     with self._host_lock:
                         if self._nearby is not None:
                             self._nearby.cancel("refused")
+                if self._stop.is_set():
+                    break
                 try:
+                    sock.settimeout(self._receive_timeout(time.monotonic(), next_beacon))
                     data, address = sock.recvfrom(MAX_DATAGRAM_BYTES + 1)
                 except socket.timeout:
                     continue
@@ -2277,7 +2472,10 @@ class PairingService(Discovery):
     def _dispatch(self, sock, message: dict, address, arrived: float, answered: dict, refused: dict) -> None:
         from .easy_pair import EASY_TYPES
         kind = message.get("type")
-        if isinstance(kind, str) and kind in EASY_TYPES:
+        if kind == 'group_recover_v1':
+            if self.group_recovery is not None:
+                self.group_recovery.recovery_receive(message, address)
+        elif isinstance(kind, str) and kind in EASY_TYPES:
             self._receive_nearby(message, address)
         elif kind == MSG_BEACON:
             # This machine hears its own broadcasts, from its own port at one of its own addresses.
@@ -2330,6 +2528,8 @@ class PairingService(Discovery):
         sock.sendto(data, address)
 
     def _beacon_entry(self, message: dict, address):
+        if not feature_flags.phone_peer_allowed(message):
+            return None
         entry = super()._beacon_entry(message, address)
         if entry is not None:
             platform = message.get("platform")
@@ -2338,6 +2538,9 @@ class PairingService(Discovery):
             from .easy_pair import PAIR_MODES, window_ok
             entry["pair_modes"] = PAIR_MODES.copy() if message.get("pair_modes") == PAIR_MODES else []
             entry["nearby"] = message.get("nearby") if window_ok(message.get("nearby")) else None
+            # A machine in its own window on another pairing version: shown, never selectable.
+            entry["nearby_older"] = (entry["nearby"] is not None and isinstance(message.get("pair_modes"), list)
+                                     and message.get("pair_modes") != PAIR_MODES)
         return entry
 
     # The requester's side.
@@ -2346,6 +2549,8 @@ class PairingService(Discovery):
         """Pairs over UDP with `machine`, an entry from machines(), and returns the entry stored
         for it. Blocks for up to PAIR_ATTEMPTS replies' worth, twice; call it off the main
         thread. Raises AlreadyPaired, or PairingError naming why."""
+        if not feature_flags.phone_peer_allowed(machine):
+            raise PairingError(ERROR_REFUSED)
         sock = self._sock
         if sock is None:
             raise PairingError("discovery is not running")
@@ -2377,6 +2582,11 @@ class PairingService(Discovery):
     def _client(self, pair_id: str, code: str, secret: bytes = None) -> PairingClient:
         return PairingClient(pair_id, code, self.name, self.identity, version=PAIRING_V3, platform=self.platform,
                              port=self.port_getter(), qr_secret=secret, peers=self._peer_entries, wall=self.wall)
+
+    def _judge(self, client, answer: dict, code: str, send_abort) -> dict:
+        if not feature_flags.phone_peer_allowed(answer):
+            raise PairingError(ERROR_REFUSED)
+        return super()._judge(client, answer, code, send_abort)
 
     def _pair_tcp(self, address: str, port: int, code: str, secret, *, pin_address=False) -> dict:
         with self._attempt(code):
@@ -2433,6 +2643,8 @@ class PairingService(Discovery):
         failed write leaves the host an entry that never links, which pairing again within ten
         minutes replaces."""
         entry = client.entry(address)
+        if not feature_flags.phone_peer_allowed(entry):
+            raise PairingError(ERROR_REFUSED)
         if pin_address and entry["host"]:
             entry["host_pinned"] = True
         with self._host_lock:
@@ -2447,9 +2659,9 @@ class PairingService(Discovery):
                 raise PairingError(ERROR_FULL)
             try:
                 self.store(entry, replaced)
-            except Exception as exc:
-                self.logger.warning("the new peer entry could not be saved: %s", exc)
-                raise PairingError("not_saved") from exc
+            except Exception:
+                self.logger.warning("the new peer entry could not be saved")
+                raise PairingError("not_saved") from None
             if self._nearby is not None:
                 self._nearby.cancel()
         return entry

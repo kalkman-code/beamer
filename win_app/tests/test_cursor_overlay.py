@@ -57,6 +57,20 @@ class CursorLifecycleTests(unittest.TestCase):
         state.assert_not_called()
         self.assertFalse(self.overlay.isVisible())
 
+    def test_dissolve_temporarily_owns_the_mouseless_pointer_image(self):
+        self.overlay.set_active(True)
+        self.moved.set()
+        with mock.patch.object(cursor_overlay.desktop_win, "_pointer_hidden_for", {"dissolve"}), \
+                mock.patch.object(self.overlay, "_state") as state:
+            self.overlay._tick()
+        state.assert_not_called()
+        self.assertTrue(self.moved.is_set())
+        self.assertFalse(self.overlay.isVisible())
+        with mock.patch.object(cursor_overlay.desktop_win, "_pointer_hidden_for", set()), \
+                mock.patch.object(self.overlay, "_state", return_value=(1, False, wintypes.POINT())) as state:
+            self.overlay._tick()
+        state.assert_called_once_with()
+
     def test_driver_leaves_stops_polling_and_clears_old_movement(self):
         self.overlay.set_active(True)
         self.moved.set()
@@ -110,7 +124,7 @@ class CursorLifecycleTests(unittest.TestCase):
         second = QImage(16, 16, QImage.Format_ARGB32)
         second.fill(0xff040506)
         with mock.patch.object(cursor_overlay, "user32") as api, \
-                mock.patch.object(QImage, "fromHICON", side_effect=[first, second]):
+                mock.patch.object(QImage, "fromHICON", side_effect=[first, second], create=True):
             api.LoadCursorW.return_value = 1
             api.GetIconInfo.return_value = True
             api.CreateIconIndirect.return_value = 2

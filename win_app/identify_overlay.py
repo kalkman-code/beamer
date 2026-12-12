@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import weakref
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
@@ -84,6 +85,7 @@ class ScreenNumber(QWidget):
             self.setWindowFlags((self.windowFlags() & ~Qt.WindowType.WindowType_Mask)
                                 | Qt.WindowType.ToolTip | Qt.WindowType.X11BypassWindowManagerHint)
 
+    @theme.qt_override
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -144,10 +146,7 @@ class IdentifyScreens(QObject):
         if getattr(sys, "frozen", False):
             environment.insert("LD_LIBRARY_PATH", os.environ.get("LD_LIBRARY_PATH_ORIG", ""))
         process.setProcessEnvironment(environment)
-        process.readyReadStandardOutput.connect(lambda: self._helper_output(process))
-        process.readyReadStandardError.connect(lambda: self._read_helper_stderr(process))
-        process.errorOccurred.connect(lambda _error: self._helper_finished(process))
-        process.finished.connect(lambda *_args: self._helper_finished(process))
+        self._connect_helper(process)
         payload = [{"geometry": [s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height()],
                     "number": number} for s, number in assignments]
         self._startup.start(5000)
@@ -163,15 +162,28 @@ class IdentifyScreens(QObject):
         environment.insert("QT_QPA_PLATFORM", "xcb")
         environment.remove("XDG_ACTIVATION_TOKEN")
         process.setProcessEnvironment(environment)
-        process.readyReadStandardOutput.connect(lambda: self._helper_output(process))
-        process.readyReadStandardError.connect(lambda: self._read_helper_stderr(process))
-        process.errorOccurred.connect(lambda _error: self._helper_finished(process))
-        process.finished.connect(lambda *_args: self._helper_finished(process))
+        self._connect_helper(process)
         payload = [{"geometry": [s.geometry().x(), s.geometry().y(), s.geometry().width(), s.geometry().height()],
                     "name": s.name(), "number": number} for s, number in self._pending]
         entry = [] if getattr(sys, "frozen", False) else [str(Path(__file__))]
         self._startup.start(5000)
         process.start(sys.executable, entry + ["--identify-x11", json.dumps(payload)])
+
+    def _connect_helper(self, process):
+        # The slots hold this controller weakly. Held strongly, they could be the last reference to a
+        # parentless controller, freeing it inside the process's own deferred delete; its destructor
+        # would then delete that same child a second time and crash the process.
+        owner = weakref.ref(self)
+
+        def call(name, *args):
+            controller = owner()
+            if controller is not None:
+                getattr(controller, name)(process, *args)
+
+        process.readyReadStandardOutput.connect(lambda: call("_helper_output"))
+        process.readyReadStandardError.connect(lambda: call("_read_helper_stderr"))
+        process.errorOccurred.connect(lambda _error: call("_helper_finished"))
+        process.finished.connect(lambda *_args: call("_helper_finished"))
 
     def _helper_output(self, process):
         while process is self._process and process.canReadLine():

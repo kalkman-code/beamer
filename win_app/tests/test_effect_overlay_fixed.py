@@ -33,15 +33,32 @@ class FakeTimer:
 
 
 class Frames:
+    depart = None
+    arrival = None
+
     def __init__(self, frames, busy=True):
         self.values = iter(frames)
         self.busy_values = iter(busy) if isinstance(busy, (list, tuple)) else None
         self.busy = busy[0] if self.busy_values is not None else busy
 
-    def frames(self, *_args):
+    def frames(self, *_args, **_kwargs):
         if self.busy_values is not None:
             self.busy = next(self.busy_values, self.busy)
         return next(self.values, [])
+
+
+class FakeScreen:
+    def __init__(self, geometry):
+        self._geometry = QRect(geometry)
+
+    def geometry(self):
+        return QRect(self._geometry)
+
+    def devicePixelRatio(self):
+        return 1.0
+
+    def refreshRate(self):
+        return 60.0
 
 
 class FixedGeometryTests(unittest.TestCase):
@@ -170,7 +187,10 @@ class FixedGeometryTests(unittest.TestCase):
              mock.patch.object(effect_overlay, "desktop_box", return_value=QRect(desk)), \
              mock.patch.object(effect_overlay, "system_reduced_motion", return_value=False), \
              mock.patch.object(effect_overlay, "system_dark", return_value=True), \
-             mock.patch.object(effect_overlay.QCursor, "pos", return_value=QPoint(160, 100)):
+             mock.patch.object(effect_overlay.QCursor, "pos", return_value=QPoint(160, 100)), \
+             mock.patch.object(effect_overlay.QGuiApplication, "screens", return_value=[FakeScreen(desk)]):
+            # One display the size of the desk, so the real session's screens (1920 x 1080 under a
+            # Wayland compositor, 800 x 600 offscreen) cannot move the centre the effect avoids.
             for style in ("flint", "filings", "discharge"):
                 for edge, location in edge_points.items():
                     for phase in ("departure", "arrival"):

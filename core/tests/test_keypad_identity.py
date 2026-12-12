@@ -59,6 +59,8 @@ def mac_translator():
     translator = cls()
     translator.quartz = SimpleNamespace(kCGKeyboardEventKeycode=9, kCGKeyboardEventAutorepeat=8,
         kCGEventFlagsChanged=12, kCGEventKeyDown=10, kCGEventKeyUp=11,
+        kCGEventFlagMaskCommand=1 << 20, kCGEventFlagMaskControl=1 << 18,
+        kCGEventFlagMaskAlternate=1 << 19,
         CGEventGetIntegerValueField=lambda event, field: event.get(field, 0), CGEventGetFlags=lambda event: 0)
     translator.printable_down = {}
     translator.modifier_down = set()
@@ -95,7 +97,9 @@ class KeypadTests(unittest.TestCase):
                 lambda ch: self.fail("keypad became text"), lambda value: scan)
             injector.inject_key(key, down)
             linux_events += inject_x11.plan_key(key, down, None, state, None, 0, 0)
-        self.assertEqual(win_events, [(vk, scan, extended), (vk, scan, extended | 2)])
+        # Digits and decimal must reach Windows as physical scans so its Num Lock owns the result.
+        win_flags = extended | (8 if 0x60 <= vk <= 0x69 or vk == 0x6e else 0)
+        self.assertEqual(win_events, [(vk, scan, win_flags), (vk, scan, win_flags | 2)])
         self.assertEqual([event["code"] for event in quartz.events], [mac, mac])
         self.assertTrue(all(event["flags"] & (1 << 21) for event in quartz.events))
         self.assertEqual(linux_events, [(inject_x11.PRESS, evdev + 8), (inject_x11.RELEASE, evdev + 8)])

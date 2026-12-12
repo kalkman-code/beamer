@@ -83,7 +83,7 @@ class InternalSeamTests(unittest.TestCase):
 
         self.assertEqual(result, 1)
         user32.SetCursorPos.assert_called_once_with(99, 50)
-        on_mouse.assert_not_called()
+        on_mouse.assert_called_once_with(capture_win.WM_MOUSEMOVE, 105, 50, 0)
 
     def test_a_set_cursor_failure_fails_open(self):
         on_mouse = Mock(return_value=False)

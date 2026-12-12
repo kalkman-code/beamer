@@ -6,11 +6,14 @@ names are already Mac-shaped -- "cmd" is Command here and the Windows key
 there -- so the Windows capture does the semantic mapping before sending and
 nothing is translated on arrival.
 
-Every event posted from here carries INJECTED_MARK in its source user data,
-which is how bridge.py's event tap tells Beamer's own injection apart from
-a real hand on the Mac's own keyboard or trackpad: without that the tap
-would read a pointer the PC is driving as a push against the Mac's crossing
-edge and switch input straight back.
+Every non-scroll event posted from here carries INJECTED_MARK in its source
+user data, which is how bridge.py's event tap tells Beamer's own injection
+apart from a real hand on the Mac's own keyboard or trackpad: without that the
+tap would read a pointer the PC is driving as a push against the Mac's crossing
+edge and switch input straight back. Scroll events leave source user data at 0
+so smooth-scrolling tools such as Mos can write their own marker across
+CGEventCreateCopy; bridge.py recognises Beamer's own scroll events from
+kCGEventSourceUnixProcessID instead.
 
 Quartz is imported at module level and guarded the same way clipboard_mac
 guards AppKit, so this module stays importable, and its behaviour fakeable,
@@ -61,6 +64,10 @@ MODIFIER_FLAG_NAMES = {
 # The modifiers that make a keystroke a shortcut rather than text. Shift is
 # not one of them: a shifted character arrives as the character it produced.
 CHORD_MODIFIERS = {"cmd", "cmd_r", "alt", "alt_r", "ctrl", "ctrl_r"}
+US_SHIFTED = {
+    "`": "~", "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+    "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": '"', ",": "<", ".": ">", "/": "?",
+}
 
 BUTTONS = ("left", "right", "middle", "back", "forward")
 # How close together, in seconds and pixels, two clicks must be for the
@@ -129,12 +136,14 @@ _mods_down: Set[str] = set()
 _held_codes: Dict[str, int] = {}
 _keys_down: Set[str] = set()
 _buttons_down: Set[str] = set()
+_home_event_number = 50000
 _last_click: Dict[str, Tuple[float, int, int, int]] = {}
 _warned_names: Set[str] = set()
 # The fraction of a wheel step not yet posted, per unit and axis (vertical, horizontal): a wheel
 # event carries whole numbers only, so a scroll speed under one, or a trackpad's small deltas,
 # would otherwise round to nothing every time.
 _scroll_remainders: Dict[str, List[float]] = {"line": [0.0, 0.0], "pixel": [0.0, 0.0]}
+_scroll_gesture = (False, False)
 # One lock over the held-key bookkeeping and the post it describes: a session
 # thread injecting while a reconnect's release_all snapshots and clears would
 # otherwise press a key that nothing then remembers to release.
@@ -237,18 +246,37 @@ def _by_place(name: str, us: Optional[str], mods_down: Set[str]) -> Optional[int
     if mods_down & CHORD_MODIFIERS:
         return code
     here = keyboard_layout.char_for(code)
-    if name.isalpha() and here and here.isalpha() and _script(name) != _script(here):
+    us_character = US_SHIFTED.get(us) if mods_down & {"shift", "shift_r"} else us
+    if name.isalpha() and here and (
+            here.isalpha() and _script(name) != _script(here)
+            or not here.isalpha() and _script(name) != "LATIN"):
+        return code
+    if here and name == us_character:
+        # A US keyboard's own character, on a layout of another script, types what this Mac's
+        # keyboard types there: ; from an English PC is ж on a Russian Mac (GitHub #44, #67).
+        letter = here if here.isalpha() else keyboard_layout.char_for(US_KEY_CODES["a"])
+        if letter and letter.isalpha() and _script(letter) != "LATIN":
+            return code
+    if (us in US_SHIFTED and not name.isalpha() and here
+            and name != us_character):
         return code
     return None
 
 
-def plan_key_event(name: str, down: bool, mods_down: Set[str], held: Optional[Dict[str, int]] = None, us: Optional[str] = None) -> Optional[Tuple[int, Optional[str]]]:
+# In `held`, in place of a key code: the press was typed as text and so is everything after it.
+_TYPED_AS_TEXT = -1
+
+
+def plan_key_event(name: str, down: bool, mods_down: Set[str], held: Optional[Dict[str, int]] = None, us: Optional[str] = None,
+                   cased: bool = False) -> Optional[Tuple[int, Optional[str]]]:
     """Pure planning: (key code, unicode string or None) for one key, or None
     when there is nothing to send. Mutates `mods_down` exactly as inject_key
     does, so a test can inspect the bookkeeping. `held` keeps the key each
     character went down on, so its release lets go of that key even if the
     layout changed in between. `us` is where the key sits on a US keyboard,
-    sent by a physical keyboard and absent from a phone's."""
+    sent by a physical keyboard and absent from a phone's. `cased` is set for
+    a key from a peer whose letters carry their case (the `caps_case`
+    capability)."""
     lowered = name.lower()
     if lowered in MODIFIER_FLAG_NAMES:
         # Recorded before the event is built, so the modifier's own event
@@ -275,8 +303,20 @@ def plan_key_event(name: str, down: bool, mods_down: Set[str], held: Optional[Di
     if held is not None and name in held:
         # A repeat stays on the key the press went down on, even if the layout changed since, so
         # its release lets go of the key that is actually down.
-        return (held[name] if down else held.pop(name)), None
-    key_code = keyboard_layout.code_for(name.lower())
+        key_code = held[name] if down else held.pop(name)
+        return (0, name) if key_code == _TYPED_AS_TEXT else (key_code, None)
+    if cased and name.isalpha() and name.islower() and mods_down & {"shift", "shift_r"} and not mods_down & CHORD_MODIFIERS:
+        # A small letter with Shift held, as a keyboard with Caps Lock on sends one: the key with
+        # Shift's flag would type its capital. Remembered, so that its repeats and its release go
+        # the same way even after Shift is let go.
+        if held is not None and down:
+            held[name] = _TYPED_AS_TEXT
+        return 0, name
+    key_code = (_by_place(name, us, mods_down)
+                if not name.isalpha() and not (mods_down & CHORD_MODIFIERS)
+                else None)
+    if key_code is None:
+        key_code = keyboard_layout.code_for(name.lower())
     if key_code is None:
         key_code = _by_place(name, us, mods_down)
         if key_code is not None and name.isupper() and not mods_down:
@@ -350,7 +390,7 @@ def _inject_shortcut(modifier: str, key: str) -> None:
 
 
 @_locked
-def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
+def inject_key(name: str, down: bool, us: Optional[str] = None, cased: bool = False) -> None:
     quartz = _require()
     lowered = name.lower()
     if lowered in MEDIA_NX_KEYS:
@@ -367,7 +407,8 @@ def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
         return
     if lowered == "dictation":
         name = lowered = "f5"
-    plan = plan_key_event(name, down, _mods_down, _held_codes, us)
+    mods, held = set(_mods_down), dict(_held_codes)
+    plan = plan_key_event(name, down, mods, held, us, cased)
     if plan is None:
         return
     key_code, text = plan
@@ -378,18 +419,38 @@ def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
     quartz.CGEventSetIntegerValueField(event, quartz.kCGKeyboardEventAutorepeat,
                                      int(down and name in _keys_down))
     if text is None:
-        quartz.CGEventSetFlags(event, current_flags(_mods_down) | key_flags(key_code))
+        quartz.CGEventSetFlags(event, current_flags(mods) | key_flags(key_code))
     else:
-        quartz.CGEventKeyboardSetUnicodeString(event, len(text), text)
+        quartz.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)
         # Flags are deliberately cleared: the string says what to type, and
         # leaving shift set would have some apps type it twice over.
         quartz.CGEventSetFlags(event, 0)
     _post(event)
+    _mods_down.clear()
+    _mods_down.update(mods)
+    _held_codes.clear()
+    _held_codes.update(held)
     if lowered not in MODIFIER_FLAG_NAMES:
         if down:
             _keys_down.add(name)
         else:
             _keys_down.discard(name)
+
+
+def inject_cased_key(name: str, down: bool, us: Optional[str] = None) -> None:
+    """A key from a peer with the `caps_case` capability (WIRE.md section 2): each letter is typed
+    in the case it arrived in. The receiver calls this in place of inject_key for such a peer."""
+    inject_key(name, down, us, cased=True)
+
+
+def sync_keyboard_language(language: str) -> bool:
+    """Receiver-facing entry point for switching the active macOS input source."""
+    return keyboard_layout.sync_keyboard_language(language)
+
+
+def current_keyboard_language() -> Optional[str]:
+    """Cached active input language for receiver-side layout sync."""
+    return keyboard_layout.current_language()
 
 
 def clamp_to_displays(x: int, y: int, rects) -> Tuple[int, int]:
@@ -490,12 +551,13 @@ def _held_button() -> Optional[str]:
     return None
 
 
-def _post(event) -> None:
+def _post(event, *, mark_user_data: bool = True) -> None:
     quartz = _require()
     # Only an event bound for the system's HID tap is user activity; a swapped-in fake must not keep a real display awake.
     if quartz is _HID_QUARTZ:
         _wake_display_for_remote_input()
-    quartz.CGEventSetIntegerValueField(event, quartz.kCGEventSourceUserData, INJECTED_MARK)
+    if mark_user_data:
+        quartz.CGEventSetIntegerValueField(event, quartz.kCGEventSourceUserData, INJECTED_MARK)
     quartz.CGEventPost(quartz.kCGHIDEventTap, event)
 
 
@@ -529,6 +591,44 @@ def inject_mouse_move(dx: int, dy: int) -> None:
     quartz.CGEventSetIntegerValueField(event, quartz.kCGMouseEventDeltaX, int(dx))
     quartz.CGEventSetIntegerValueField(event, quartz.kCGMouseEventDeltaY, int(dy))
     _post(event)
+    desktop_mac.note_posted((x, y))
+
+
+def place_pointer(x: int, y: int) -> None:
+    """Move the pointer to a point behind any posted move still in flight (desktop_mac)."""
+    import desktop_mac
+
+    quartz = _require()
+    held = _held_button()
+    event = _mouse_event(MOVE_EVENTS[held], x, y, None if held is None else BUTTON_EVENTS[held][2])
+    _post(event)
+    desktop_mac.note_posted((x, y))
+
+
+@_locked
+def inject_home_press(x, y) -> None:
+    global _home_event_number
+    quartz = _require()
+    source = quartz.CGEventSourceCreate(quartz.kCGEventSourceStatePrivate)
+    if source is None:
+        raise RuntimeError("CGEventSourceCreate failed for home press")
+    quartz.CGEventSourceSetLocalEventsSuppressionInterval(source, 0)
+    _home_event_number += 1
+    for down in (False, True):
+        event = quartz.CGEventCreateMouseEvent(
+            source, quartz.kCGEventLeftMouseDown if down else quartz.kCGEventLeftMouseUp,
+            quartz.CGPointMake(float(x), float(y)), quartz.kCGMouseButtonLeft)
+        if event is None:
+            raise RuntimeError("CGEventCreateMouseEvent failed for home press")
+        quartz.CGEventSetFlags(event, current_flags(_mods_down))
+        quartz.CGEventSetIntegerValueField(event, quartz.kCGMouseEventNumber, _home_event_number)
+        quartz.CGEventSetIntegerValueField(event, quartz.kCGMouseEventClickState, 1)
+        if down:
+            _buttons_down.add("left")
+            _last_click["left"] = (time.monotonic(), x, y, 1)
+        else:
+            _buttons_down.discard("left")
+        _post(event)
 
 
 @_locked
@@ -574,16 +674,23 @@ def plan_scroll_units(
     return unit, whole_y, whole_x
 
 
-def _inject_scroll(dy, dx, mode, lines_per_notch) -> None:
+def _inject_scroll(dy, dx, mode, lines_per_notch, phase=0, momentum=0) -> None:
+    global _scroll_gesture
     quartz = _require()
     unit, wheel_y, wheel_x = plan_scroll_units(dy, dx, mode, _scroll_remainders, lines_per_notch)
-    if not wheel_y and not wheel_x:
+    if not wheel_y and not wheel_x and not phase and not momentum:
         return
     event = quartz.CGEventCreateScrollWheelEvent(None, unit, 2, wheel_y, wheel_x)
     if event is None:
         raise RuntimeError("CGEventCreateScrollWheelEvent failed")
     quartz.CGEventSetFlags(event, current_flags(_mods_down))
-    _post(event)
+    if phase or momentum:
+        quartz.CGEventSetIntegerValueField(event, quartz.kCGScrollWheelEventIsContinuous, 1)
+        quartz.CGEventSetIntegerValueField(event, quartz.kCGScrollWheelEventScrollPhase, phase)
+        quartz.CGEventSetIntegerValueField(event, quartz.kCGScrollWheelEventMomentumPhase, momentum)
+    _post(event, mark_user_data=False)
+    if phase or momentum:
+        _scroll_gesture = (phase in (1, 2, 128), momentum in (1, 2))
 
 
 @_locked
@@ -595,6 +702,11 @@ def inject_scroll(dy, dx=0.0, mode: str = "line") -> None:
 def inject_scroll_from_peer(dy, dx=0.0, mode: str = "line", peer_platform="") -> None:
     lines_per_notch = PC_LINES_PER_NOTCH if peer_platform in ("windows", "linux") else LINES_PER_NOTCH
     _inject_scroll(dy, dx, mode, lines_per_notch)
+
+
+@_locked
+def inject_scroll_phased(dy, dx, phase, momentum) -> None:
+    _inject_scroll(dy, dx, "pixel", LINES_PER_NOTCH, phase, momentum)
 
 
 def reset_scroll_remainders() -> None:
@@ -623,9 +735,16 @@ def inject_gesture(name: str) -> None:
 
 @_locked
 def release_all() -> None:
-    """Let go of every key and button this module is holding. Called when the
-    link drops mid-chord, so a Command key held at the moment the PC went
-    away does not stay down on the Mac."""
+    """Release held keys, buttons and scroll gestures when input ownership ends."""
+    global _scroll_gesture
+    phase, momentum = _scroll_gesture
+    if phase or momentum:
+        try:
+            _inject_scroll(0, 0, "pixel", LINES_PER_NOTCH, 8 if phase else 0, 3 if momentum else 0)
+        except Exception:
+            LOGGER.exception("Could not end the remote scroll gesture")
+        finally:
+            _scroll_gesture = (False, False)
     for name in sorted(_mods_down) + sorted(_keys_down | _held_codes.keys()):
         try:
             inject_key(name, down=False)

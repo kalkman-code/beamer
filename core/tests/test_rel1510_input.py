@@ -12,6 +12,32 @@ capture_win = windows.capture_win
 
 
 class BackendPolicyTests(unittest.TestCase):
+    def test_effective_input_mode_overrides_stale_legacy_flag_at_runtime(self):
+        for mode in ("both", "keyboard", "mouse", None):
+            for supported in (False, True):
+                with self.subTest(mode=mode, supported=supported):
+                    values = dict(mouse_only=True)
+                    if mode is not None:
+                        values["input_mode"] = mode
+                    config = SimpleNamespace(**values)
+                    link = accents.sender.LinkSender(None, lambda: {},
+                                                    mouse_only_supported=supported,
+                                                    links=lambda _: SimpleNamespace(live=lambda peer: True))
+                    link.refresh = lambda: None
+                    link._owner = accents.owner.Owner(bytes(range(16)), lambda: 0)
+                    link.update_config(config)
+                    effective = (mode or "mouse") if supported else "both"
+                    self.assertEqual(link._owner.input_mode, effective)
+                    self.assertEqual(link._ignore_gate.mouse_only, effective == "mouse")
+                    link._owner.on = bytes(range(16, 32))
+                    remote = effective != "mouse"
+                    self.assertEqual(link.on_key("enter", True, 28), remote)
+                    self.assertEqual(link.on_key("enter", False, 28), remote)
+                    messages = accents.AccentTests.messages(link)
+                    self.assertEqual([(m["type"], m.get("key")) for m in messages],
+                                     [("keydown", "enter"), ("keyup", "enter")] if remote else [])
+                    self.assertTrue(config.mouse_only, "Runtime policy must not alter the saved legacy choice")
+
     def test_saved_mouse_only_applies_only_to_a_supported_backend(self):
         for supported in (False, True):
             with self.subTest(supported=supported):

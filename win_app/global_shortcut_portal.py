@@ -65,7 +65,7 @@ class GlobalShortcut:
                 bound = self._portal.request(INTERFACE, "BindShortcuts", "oa(sa{sv})sa{sv}", lambda token: (
                     self.session_handle,
                     [(SHORTCUT_ID, {
-                        "description": ("s", tr("Send input to another machine")),
+                        "description": ("s", tr('Send input to another computer')),
                         "preferred_trigger": ("s", PREFERRED_TRIGGER),
                     })],
                     "",

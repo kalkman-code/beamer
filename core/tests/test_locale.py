@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import sys
 import unittest
@@ -7,7 +8,22 @@ from core import locale, settings_sync
 
 
 class LocaleTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "darwin", "NSLocale is available on macOS")
+    def test_unchanged_english_labels_do_not_query_the_native_region(self):
+        with mock.patch("core.i18n.is_source", return_value=True), \
+                mock.patch.object(locale, "is_us_region") as region:
+            for text in ("On", "Off", "Ready", "Switch", "Input route: idle"):
+                self.assertEqual(locale.americanise(text), text)
+            region.assert_not_called()
+
+    def test_convertible_text_still_observes_region_changes(self):
+        with mock.patch("core.i18n.is_source", return_value=True), \
+                mock.patch.object(locale, "is_us_region", side_effect=(False, True)) as region:
+            self.assertEqual(locale.americanise("Colour at the centre"), "Colour at the centre")
+            self.assertEqual(locale.americanise("Colour at the centre"), "Color at the center")
+            self.assertEqual(region.call_count, 2)
+
+    @unittest.skipUnless(sys.platform == "darwin" and importlib.util.find_spec("Foundation"),
+                         "NSLocale needs macOS with PyObjC")
     def test_mac_region_matches_nslocale_country_code(self):
         from Foundation import NSLocale, NSLocaleCountryCode
 

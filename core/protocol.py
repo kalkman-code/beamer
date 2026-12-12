@@ -20,6 +20,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -27,6 +28,7 @@ import socket
 import struct
 import threading
 import time
+import unicodedata
 import zlib
 
 from nacl.bindings import (
@@ -37,6 +39,7 @@ from nacl.bindings import (
     crypto_scalarmult_base,
 )
 from nacl.exceptions import CryptoError
+from core.response_time import MAX_RESPONSE_MS
 
 HEADER_SIZE = 4
 COUNTER_SIZE = 4
@@ -98,6 +101,8 @@ MSG_WELCOME = "welcome"
 MSG_PING = "ping"
 MSG_KEYDOWN = "keydown"
 MSG_KEYUP = "keyup"
+MSG_GAMEPAD = "gamepad_state"
+GAMEPAD_CAPABILITY = "gamepad_v1"
 MSG_MOUSEMOVE = "mousemove"
 MSG_MOUSEDOWN = "mousedown"
 MSG_MOUSEUP = "mouseup"
@@ -109,7 +114,31 @@ MSG_GESTURE = "gesture"
 MSG_SWITCH = "switch"
 MSG_ARRANGEMENT = "arrangement"
 MSG_SETTINGS = "settings"
+MSG_DESKTOP_ACTION = "desktop_action"
+DESKTOP_ACTION_CAPABILITY = "desktop_actions_v1"
+# A driven Windows PC says why it sent its driver home (core/input_blocked.py).
+INPUT_BLOCKED_CAPABILITY = "input_blocked_v1"
+DISPLAY_PEER_CAPABILITY = "display_peer_v1"
+HEADLESS_DISPLAY_CAPABILITY = "headless_display_v1"
+MSG_FILE = "file"
+FILE_CAPABILITY = "files_v1"
+FILE_V2_CAPABILITY = "files_v2"
+MSG_FILE_DRAG = "file_drag"
+FILE_DRAG_CAPABILITY = "file_drag_v1"
+# Every drag gate shares this: files_v2 is a transport speed the budget may drop.
+FILE_DRAG_REQUIRED = (FILE_CAPABILITY, FILE_DRAG_CAPABILITY)
+FILE_FRAME_BYTES = 48 * 1024
+FILE_CHUNK_BYTES = 16 * 1024
+FILE_V2_FRAME_BYTES = 256 * 1024
+FILE_V2_CHUNK_BYTES = 64 * 1024
+FILE_V2_WINDOW_BYTES = 256 * 1024
+FILE_KINDS = frozenset({"offer", "manifest", "manifest_ack", "ready", "chunk", "ack",
+                        "finish", "complete", "resume", "reject", "error", "cancel"})
+FILE_DRAG_KINDS = frozenset({"begin", "ready", "drop", "cancel"})
+FILE_DRAG_FRAME_BYTES = 512
+
 MSG_IDENTIFY_SCREENS = "identify_screens"
+MSG_POINTER_STYLE = "pointer_style"
 
 # System trackpad gestures. The Mac classifies one at the end of the movement and sends a
 # single message; the name is the finger motion, not its meaning, so the receiver decides
@@ -163,6 +192,14 @@ def hkdf_sha256(key_material: bytes, salt: bytes, info: bytes) -> bytes:
     return hmac.new(extracted, info + b"\x01", hashlib.sha256).digest()
 
 
+def local_socket_address(sock):
+    """Local address of a connected socket, or empty when unavailable."""
+    try:
+        return str(sock.getsockname()[0])
+    except (AttributeError, OSError, IndexError, TypeError):
+        return ''
+
+
 def send_msg(sock: socket.socket, session, msg: dict) -> None:
     with session.send_lock:
         sock.sendall(session.seal(msg))
@@ -175,7 +212,7 @@ def legacy_frame(msg: dict) -> bytes:
     return struct.pack(">I", len(body)) + body
 
 
-def _recv_exact(sock: socket.socket, n: int, deadline: float = None, idle: float = None) -> bytes:
+def _recv_exact(sock: socket.socket, n: int, deadline: float = None, idle: float = None, trace=None) -> bytes:
     """`deadline` is a time.monotonic() moment the whole read must finish by.
     A socket timeout alone bounds each recv, not the read: a peer sending one
     byte every few seconds would hold a handshake open for as long as it
@@ -189,7 +226,7 @@ def _recv_exact(sock: socket.socket, n: int, deadline: float = None, idle: float
             if left <= 0:
                 raise socket.timeout("deadline passed while reading")
             sock.settimeout(left if idle is None else min(left, idle))
-        chunk = sock.recv(remaining)
+        chunk = sock.recv(remaining) if trace is None else trace.recv(sock, remaining)
         if not chunk:
             raise ConnectionClosed("socket closed while reading")
         chunks.append(chunk)
@@ -206,26 +243,26 @@ def recv_msg(sock: socket.socket, session, limit: int = MAX_FRAME_BYTES, deadlin
     return session.open(recv_frame(sock, limit, deadline))
 
 
-def recv_frame(sock: socket.socket, limit: int = MAX_FRAME_BYTES, deadline: float = None) -> bytes:
+def recv_frame(sock: socket.socket, limit: int = MAX_FRAME_BYTES, deadline: float = None, trace=None) -> bytes:
     """One frame as it came, after its length (held to `limit`) and before it is opened. Without a
     `deadline` the wait for the frame's first byte is the socket's own timeout (the link's
     liveness), and the frame then has FRAME_COMPLETE_SECONDS from that byte to arrive whole
     (WIRE.md section 2, frames), each read still bounded by that timeout."""
     if deadline is not None:
-        header = _recv_exact(sock, HEADER_SIZE, deadline)
+        header = _recv_exact(sock, HEADER_SIZE, deadline, trace=trace)
         (length,) = struct.unpack(">I", header)
         if length < 1 or length > limit:
             raise ProtocolError(f"invalid message length: {length}")
-        return _recv_exact(sock, length, deadline)
+        return _recv_exact(sock, length, deadline, trace=trace)
     idle = sock.gettimeout()
-    first = _recv_exact(sock, 1)
+    first = _recv_exact(sock, 1, trace=trace)
     deadline = time.monotonic() + FRAME_COMPLETE_SECONDS
     try:
-        header = first + _recv_exact(sock, HEADER_SIZE - 1, deadline, idle)
+        header = first + _recv_exact(sock, HEADER_SIZE - 1, deadline, idle, trace=trace)
         (length,) = struct.unpack(">I", header)
         if length < 1 or length > limit:
             raise ProtocolError(f"invalid message length: {length}")
-        return _recv_exact(sock, length, deadline, idle)
+        return _recv_exact(sock, length, deadline, idle, trace=trace)
     finally:
         try:
             sock.settimeout(idle)
@@ -233,7 +270,7 @@ def recv_frame(sock: socket.socket, limit: int = MAX_FRAME_BYTES, deadline: floa
             pass  # closed meanwhile by another thread: what the read raised is the news
 
 
-def ping_msg(probe=None, echo=None) -> dict:
+def ping_msg(probe=None, echo=None, disk_usage=None, disk_usage_age_ms=None, rtt_ms=None) -> dict:
     """Sent by the sender while idle so a dead connection is detected quickly.
     Carries no `seq` and must never be recorded as a processed input event. Probe fields are
     optional so older peers retain the original empty ping."""
@@ -242,6 +279,12 @@ def ping_msg(probe=None, echo=None) -> dict:
         data["probe"] = probe
     if echo is not None:
         data["echo"] = echo
+    if rtt_ms is not None:
+        data["rtt_ms"] = rtt_ms
+    if disk_usage is not None:
+        data["disk_usage"] = dict(disk_usage)
+    if disk_usage_age_ms is not None:
+        data["disk_usage_age_ms"] = disk_usage_age_ms
     return {"type": MSG_PING, "data": data}
 
 
@@ -260,15 +303,33 @@ def read_ping(message):
             if not _int(value, 1, 2**31 - 1):
                 return None
             result[field] = value
+    if "rtt_ms" in data:
+        value = data["rtt_ms"]
+        if not _int(value, 0, MAX_RESPONSE_MS):
+            return None
+        result["rtt_ms"] = value
+    if "disk_usage" in data:
+        from core.disk_usage import validate
+        usage = validate(data["disk_usage"])
+        if usage is None:
+            return None
+        result["disk_usage"] = usage
+    if 'disk_usage_age_ms' in data:
+        if 'disk_usage' not in result or not _int(data['disk_usage_age_ms'], 0, 90000):
+            return None
+        result['disk_usage_age_ms'] = data['disk_usage_age_ms']
     return result
 
 
-def scroll_msg(dy, dx=0.0, mode: str = "line") -> dict:
+def scroll_msg(dy, dx=0.0, mode: str = "line", seq: int = None, *, phase=0, momentum=0) -> dict:
     """Scroll event. `mode` is "pixel" for continuous trackpad deltas (float
     px) or "line" for discrete wheel clicks. `dx` and `mode` are optional on
     receive for backward tolerance: a missing `dx` means 0, a missing `mode`
     means "line"."""
-    return {"type": MSG_SCROLL, "data": {"dy": dy, "dx": dx, "mode": mode}}
+    data = {"dy": dy, "dx": dx, "mode": mode}
+    if phase or momentum:
+        data.update(phase=phase, momentum=momentum)
+    return _with_seq(MSG_SCROLL, data, seq)
 
 
 def clipboard_msg(text: str = None, image: bytes = None) -> dict:
@@ -302,14 +363,15 @@ def clipboard_image(data) -> bytes:
     return image if png_fits(image) else None
 
 
-def png_fits(image) -> bool:
+def png_fits(image, max_bytes=CLIPBOARD_IMAGE_MAX_BYTES) -> bool:
     """Whether a clipboard image may be sent, or set where something will decode it (WIRE.md
-    section 3), judged from its bytes alone: at most CLIPBOARD_IMAGE_MAX_BYTES; the PNG signature,
+    section 3), judged from its bytes alone: at most `max_bytes` (the legacy message's
+    CLIPBOARD_IMAGE_MAX_BYTES; clipboard_v2 passes its own larger cap); the PNG signature,
     then IHDR, whole, with each side 1 to PNG_MAX_SIDE pixels and PNG_MAX_PIXELS in all; every
     chunk inside the file, up to IEND; and the metadata a decoder inflates (iCCP, zTXt, a
     compressed iTXt) at most PNG_METADATA_MAX_BYTES in all. Nothing here touches the pixels: a PNG of a few
     megabytes can decode to gigabytes, and these bounds are what keeps that from happening."""
-    if not isinstance(image, (bytes, bytearray)) or len(image) > CLIPBOARD_IMAGE_MAX_BYTES or not image.startswith(PNG_SIGNATURE):
+    if not isinstance(image, (bytes, bytearray)) or len(image) > max_bytes or not image.startswith(PNG_SIGNATURE):
         return False
     at, budget = len(PNG_SIGNATURE), PNG_METADATA_MAX_BYTES
     while at + 12 <= len(image):
@@ -379,6 +441,87 @@ def settings_msg(data: dict) -> dict:
     return {"type": MSG_SETTINGS, "data": dict(data)}
 
 
+def file_msg(kind: str, **data) -> dict:
+    """A bounded files_v1/files_v2 control or chunk frame; authenticated transport is still required."""
+    message = {"type": MSG_FILE, "data": dict(data, kind=kind)}
+    if read_file(message, max_frame_bytes=FILE_V2_FRAME_BYTES) is None:
+        raise ValueError("invalid file message")
+    return message
+
+
+def json_nesting_fits(value):
+    """Bound container nesting independently of the interpreter's JSON recursion policy."""
+    stack = [iter((value,))]
+    while stack:
+        try:
+            child = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
+        if isinstance(child, (dict, list, tuple)):
+            if len(stack) > 64:
+                return False
+            stack.append(iter(child.values() if isinstance(child, dict) else child))
+    return True
+
+
+def read_file(message, max_frame_bytes: int = FILE_FRAME_BYTES):
+    """The bounded file body, or None. Transfer-state validation lives in file_transfer."""
+    if (not isinstance(message, dict) or getattr(message, "malformed", False)
+            or message.get("type") != MSG_FILE):
+        return None
+    data = message.get("data")
+    if (not isinstance(data, dict) or not isinstance(data.get("kind"), str)
+            or data["kind"] not in FILE_KINDS or not isinstance(data.get("id"), str)
+            or re.fullmatch(r"[0-9a-f]{32}", data["id"]) is None
+            or not json_nesting_fits(message)):
+        return None
+    try:
+        # Include the AEAD tag, counter and length prefix in the frame budget.
+        if (data["kind"] == "chunk" and set(message) == {"type", "data"}
+                and set(data) == {"kind", "id", "offset", "bytes"}
+                and type(data.get("offset")) is int and data["offset"] >= 0
+                and isinstance(data.get("bytes"), str) and data["bytes"].isascii()
+                and '"' not in data["bytes"] and "\\" not in data["bytes"]):
+            b64 = data["bytes"]
+            pad = 2 if b64.endswith("==") else 1 if b64.endswith("=") else 0
+            if (len(b64) // 4) * 3 - pad > 128 * 1024:
+                return None
+            wire_len = 109 + len(str(data["offset"])) + len(b64) + 24
+        else:
+            wire_len = len(json.dumps(message).encode("utf-8")) + 24
+        if wire_len > max_frame_bytes:
+            return None
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+    return dict(data)
+
+
+def file_drag_msg(kind: str, ident: str) -> dict:
+    message = {"type": MSG_FILE_DRAG, "data": {"kind": kind, "id": ident}}
+    if read_file_drag(message) is None:
+        raise ValueError("invalid file drag message")
+    return message
+
+
+def read_file_drag(message):
+    """Read the small, stateful file-drag signal; payload and transfer state live elsewhere."""
+    if (not isinstance(message, dict) or set(message) != {"type", "data"}
+            or message.get("type") != MSG_FILE_DRAG):
+        return None
+    data = message.get("data")
+    if (not isinstance(data, dict) or set(data) != {"kind", "id"}
+            or not isinstance(data.get("kind"), str) or data["kind"] not in FILE_DRAG_KINDS
+            or not isinstance(data.get("id"), str)
+            or re.fullmatch(r"[0-9a-f]{32}", data["id"]) is None):
+        return None
+    try:
+        if len(json.dumps(message, ensure_ascii=True).encode("ascii")) + 24 > FILE_DRAG_FRAME_BYTES:
+            return None
+    except (ValueError, TypeError, UnicodeError):
+        return None
+    return dict(data)
+
 def identify_screens_msg(displays: dict) -> dict:
     """One machine's map labels; optional on wire 6, sent only to capable peers."""
     return {"type": MSG_IDENTIFY_SCREENS, "data": {"displays": dict(displays)}}
@@ -424,9 +567,24 @@ _DIRECTION = {ROLE_INITIATOR: 1, ROLE_RESPONDER: 2}
 MSG_ACCEPT = "accept"
 MSG_REFUSE = "refuse"
 MSG_ACCEPTS = "accepts"
+CROSSING_HOLD_CAPABILITY = "crossing_hold_v1"
+MSG_CROSSING_HOLD = "crossing_hold"
+MSG_CROSSING_HOLD_RESULT = "crossing_hold_result"
+SHARED_POINTER_CAPABILITY = "shared_pointer_v1"
+CAPS_CASE_CAPABILITY = "caps_case"
+INPUT_LANGUAGE_CAPABILITY = "input_language"
+CLIPBOARD_FILE_PASTE_CAPABILITY = "clipboard_file_paste"
+# A peer that says this reads `resistance_px` up to MAX_RESISTANCE_PX; any other peer (Beamer 1.5.21
+# and older) refuses a focus above LEGACY_MAX_RESISTANCE_PX as malformed, so it is sent at most that.
+WIDE_RESISTANCE_CAPABILITY = "resistance_2000_v1"
+MSG_SHARED_FOCUS = "shared_focus"
+MSG_INPUT_LANGUAGE = "input_language"
 MSG_PAIRED = "paired"
 MSG_TEXT = "text"
-INPUT_TYPES = frozenset({MSG_KEYDOWN, MSG_KEYUP, MSG_MOUSEMOVE, MSG_MOUSEDOWN, MSG_MOUSEUP, MSG_SCROLL, MSG_GESTURE, MSG_TEXT})
+INPUT_TYPES = frozenset({
+    MSG_KEYDOWN, MSG_KEYUP, MSG_MOUSEMOVE, MSG_MOUSEDOWN, MSG_MOUSEUP,
+    MSG_SCROLL, MSG_GESTURE, MSG_TEXT, MSG_GAMEPAD, MSG_INPUT_LANGUAGE,
+})
 
 ERROR_INVALID_HELLO = "invalid_hello"
 ERROR_WRONG_ID = "wrong_id"
@@ -437,6 +595,7 @@ PLATFORMS = ("macos", "windows", "linux", "ios", "android")
 EDGES = ("left", "right", "top", "bottom")
 BUTTONS = ("left", "right", "middle", "back", "forward")
 SCROLL_MODES = ("pixel", "line")
+SCROLL_PHASES_CAPABILITY = "scroll_phases_v1"
 
 MAX_SAFE_INTEGER = 2**53 - 1
 HELD_US_MAX = 2**31 - 1
@@ -444,13 +603,42 @@ SET_AT_MAX = 2**53 - 2
 SET_AT_AHEAD = 86400
 MAX_PEERS = 32
 MAX_CAPS = 16
+MAX_EXTENDED_CAPS = 64
+AUDIO_APPROVAL_CAPABILITY = "audio_approval_v1"
+AUDIO_APPROVAL_SCOPE = "sound_and_mic_both_roles"
+AUDIO_APPROVAL_TYPES = frozenset(
+    "audio_approval_" + kind for kind in (
+        "request", "accept", "decline", "cancel", "ack", "revoke", "sync", "disabled", "check", "missing"
+    )
+)
+AUDIO_STATUS_TYPES = frozenset(('audio_follows_status', 'audio_follows_highlight'))
+AUDIO_ROWS = ('sound', 'mic')
+# First actionable blocker, in priority order. Wire values are fixed codes, never native errors.
+AUDIO_BLOCKERS = (
+    'unsupported', 'approval_required', 'muted', 'paused', 'output_missing', 'mic_missing',
+    'virtual_mic_missing', 'unsafe_sound_capture', 'pipewire_access', 'backend_unavailable',
+    'sound_permission_required', 'sound_permission_denied', 'sound_permission_unavailable',
+    'mic_permission_required', 'mic_permission_denied', 'mic_permission_unavailable',
+    'mic_entitlement', 'playback_permission_denied', 'worker_failed',
+)
+_EXTENSION_ONLY_CAPABILITIES = frozenset((
+    'screen_stills_v2',
+    'audio_refusal_v1',
+    AUDIO_APPROVAL_CAPABILITY,
+    SHARED_POINTER_CAPABILITY,
+    CAPS_CASE_CAPABILITY,
+    INPUT_LANGUAGE_CAPABILITY,
+    CLIPBOARD_FILE_PASTE_CAPABILITY,
+    WIDE_RESISTANCE_CAPABILITY,
+))
 MAX_NAME_CHARS = 48
 MAX_ASCII_FIELD = 32
 MAX_KEY_CHARS = 32
 MOVE_MAX = 65535
 MOTION_SAMPLES_MAX = 64
 DEFAULT_RESISTANCE_PX = 120
-MAX_RESISTANCE_PX = 1000
+MAX_RESISTANCE_PX = 2000
+LEGACY_MAX_RESISTANCE_PX = 1000
 TEXT_MAX_BYTES = 4096
 
 _PLATFORM_SHAPE = re.compile(r"[a-z0-9_]{1,16}")
@@ -637,9 +825,12 @@ def parse_message(plain: bytes) -> Message:
     """A frame's plaintext as a Message. Raises NotAnObject when it is not a JSON object at all,
     which ends the link (and, for the first frame, is answered `invalid_hello`)."""
     flags = []
-    while plain.startswith(b"\xef\xbb\xbf"):
+    bom_end = 0
+    while plain.startswith(b"\xef\xbb\xbf", bom_end):
+        bom_end += 3
+    if bom_end:
         flags.append("byte order mark")
-        plain = plain[3:]
+        plain = plain[bom_end:]
     try:
         text = plain.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -658,7 +849,10 @@ def parse_message(plain: bytes) -> Message:
 
     def integer(text_):
         # Python refuses to parse an integer of thousands of digits; nothing here allows more than 16.
-        return int(text_) if len(text_) <= 32 else MALFORMED
+        if len(text_) > 32:
+            flags.append("oversized integer")
+            return MALFORMED
+        return int(text_)
 
     def pairs(items):
         result = {}
@@ -721,6 +915,17 @@ class LinkSession:
             raise ValueError("an ephemeral secret is 32 bytes")
         self.share = crypto_scalarmult_base(self._secret)
         self.peer_share = None
+        self._media_lock = threading.RLock()
+        self._media_peer = None
+        self._media_revoked = False
+        self._media_channels = {}
+        self._media_offers = {}
+        self._automatic_audio_ids = {}
+        self._automatic_audio_sent = 0
+        self._automatic_audio_received = 0
+        self._video = None
+        self._headless_media = None
+        self._media_renewals = {}
 
     def preamble(self) -> bytes:
         if self.role == ROLE_RESPONDER and self.peer_prefix is None:
@@ -757,6 +962,253 @@ class LinkSession:
 
     def seal(self, msg: dict) -> bytes:
         return self.seal_raw(dumps_message(msg))
+
+    def bind_media_peer(self, own_id: bytes, peer_id: bytes) -> None:
+        """Called only after PeerBook.admit accepts the authenticated hello/welcome."""
+        if any(not isinstance(ident, bytes) or len(ident) != 16 or ident == bytes(16)
+               for ident in (own_id, peer_id)) or own_id == peer_id:
+            raise ValueError('media requires two distinct machine ids')
+        with self._media_lock:
+            if self._media_revoked or self._recv_counter == 0:
+                raise ProtocolError('media requires an authenticated live link')
+            if self._media_peer is not None and self._media_peer != (own_id, peer_id):
+                raise ProtocolError('media peer cannot change on one link')
+            self._media_peer = own_id, peer_id
+
+    def audio_channel(self, stream: bytes, *, sending: bool, endpoint, clock=time.monotonic, control_route=None):
+        """Export a revocable audio handle, never raw keys. Control must authorise the endpoint.
+
+        Directional link keys already bind the full ephemeral handshake transcript.
+        HKDF adds a separate domain, ordered peer ids and stream id. Remember used ids
+        even after revocation: recreating a handle would reset its nonce/replay state.
+        """
+        from core.audio_wire import AudioChannel
+        if not isinstance(stream, bytes) or len(stream) != 16 or stream == bytes(16) or type(sending) is not bool:
+            raise ValueError('invalid audio stream or direction')
+        with self._media_lock:
+            if self._media_revoked or self._media_peer is None:
+                raise ProtocolError('media requires an admitted live peer')
+            own, peer = self._media_peer
+            ident = stream, sending
+            if control_route is None:
+                if ident in self._media_channels or self._legacy_audio_count() - int(
+                        sending and stream in self._media_offers) >= 8:
+                    raise ProtocolError('audio stream reused or link channel budget exhausted')
+            else:
+                serial = _automatic_audio_serial(stream)
+                if (ident in self._media_channels or len(self._automatic_audio_ids) >= 8
+                        or (sending and self._automatic_audio_ids.get(ident) != control_route)
+                        or (not sending and (serial <= self._automatic_audio_received
+                                             or serial % 2 != int(peer > own)))):
+                    raise ProtocolError('automatic audio stream reused or channel budget exhausted')
+                if not sending:
+                    self._automatic_audio_received = serial
+                    self._automatic_audio_ids[ident] = control_route
+            source, destination = (own, peer) if sending else (peer, own)
+            base = self._send_key if sending else self._recv_key
+            domain = (b'beamer-audio-v1\0' if control_route is None else
+                      b'beamer-automatic-audio-v1\0' + control_route.to_bytes(8, 'big'))
+            key = hkdf_sha256(base, LINK_SALT, domain + source + destination + stream)
+            channel = AudioChannel(key, stream, source, destination, sending, endpoint, self._media_lock, clock)
+            self._media_channels[ident] = channel
+            return channel
+
+    def revoke_media(self) -> None:
+        with self._media_lock:
+            self._media_revoked = True
+            self._media_offers.clear()
+            self._media_renewals.clear()
+            cleanup_error = None
+            for channel in (*self._media_channels.values(), self._video, self._headless_media):
+                if channel is not None:
+                    try:
+                        channel.revoke()
+                    except Exception as error:
+                        cleanup_error = cleanup_error or error
+            if cleanup_error is not None:
+                raise cleanup_error
+
+    def video_session(self, own_caps, peer_caps, *, clock=time.monotonic):
+        """Trusted controller API; neither requests nor hellos start screen sharing."""
+        from core.video_contract import supported
+        from core.video_wire import _VideoSession
+        with self._media_lock:
+            if (self._media_revoked or self._media_peer is None
+                    or not supported(own_caps) or not supported(peer_caps)):
+                raise ValueError('video requires admitted peers and mutual capability')
+            if self._video is None:
+                self._video = _VideoSession(self, clock)
+            return self._video
+
+    def headless_media_session(self, own_caps, peer_caps, *, clock=time.monotonic):
+        """Trusted controller API for headless display media; capability is never auto-added."""
+        from core.headless_media import HeadlessMediaSession, supported
+        with self._media_lock:
+            required = (HEADLESS_DISPLAY_CAPABILITY, DISPLAY_PEER_CAPABILITY, 'displays')
+            if (self._media_revoked or self._media_peer is None
+                    or any(not supported(caps) if capability == HEADLESS_DISPLAY_CAPABILITY
+                           else not isinstance(caps, (list, tuple)) or capability not in caps
+                           for caps in (own_caps, peer_caps) for capability in required)):
+                raise ValueError('headless media requires admitted peers and mutual display capabilities')
+            if self._headless_media is None:
+                self._headless_media = HeadlessMediaSession(self, clock)
+            return self._headless_media
+
+    def read_headless_media_control(self, message, kind):
+        """Validate one already-decrypted headless control message on its admitted link."""
+        from core.headless_media import validate
+        with self._media_lock:
+            if self._media_revoked or self._media_peer is None or self._headless_media is None:
+                raise ProtocolError('headless media control has no live admitted session')
+            value = validate(message)
+            if value['type'] != kind:
+                raise ProtocolError('unexpected headless media control type')
+            return value
+
+    def _make_video_channel(self, offer, sending, address, clock):
+        from core.video_wire import _VideoChannel
+        with self._media_lock:
+            if self._media_revoked or self._media_peer is None:
+                raise ValueError('video link revoked')
+            # The complete negotiated configuration is bound as well as the direction.
+            binding = {k: offer[k] for k in sorted(offer) if k not in ('type', 'port')}
+            context = json.dumps(binding, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+            base = self._send_key if sending else self._recv_key
+            key = hkdf_sha256(base, LINK_SALT, b'beamer-video-v1\0' + context)
+            return _VideoChannel(key, offer, sending, address, self._media_lock, clock)
+
+    def _make_headless_media_channel(self, offer, sending, address, clock):
+        from core import headless_media as hm
+        from core.video_wire import _VideoChannel
+        with self._media_lock:
+            if self._media_revoked or self._media_peer is None:
+                raise ValueError('headless media link revoked')
+            binding = {key: offer[key] for key in sorted(offer) if key not in ('type', 'port')}
+            context = json.dumps(binding, sort_keys=True, separators=(',', ':'),
+                                 ensure_ascii=True).encode('ascii')
+            base = self._send_key if sending else self._recv_key
+            key = hkdf_sha256(base, LINK_SALT, b'beamer-headless-media-v1\0' + context)
+            return _VideoChannel(key, offer, sending, address, self._media_lock, clock,
+                                 policy=dict(hm.TRANSPORT_POLICY, contract=hm))
+
+    def _legacy_audio_count(self):
+        # Automatic streams can be retired without forgetting their consumed serials.
+        return (len(self._media_offers) + len(self._media_channels)
+                - len(self._automatic_audio_ids))
+
+    def retire_automatic_audio(self, ident):
+        stream = read_id(ident)
+        with self._media_lock:
+            self._media_renewals.pop(stream, None)
+            for sending in (True, False):
+                key = stream, sending
+                if self._automatic_audio_ids.pop(key, None) is not None:
+                    if sending:
+                        self._media_offers.pop(stream, None)
+                    channel = self._media_channels.pop(key, None)
+                    if channel is not None:
+                        channel.revoke()
+
+    def audio_offer(self, stream: bytes, port: int, *, control_route=None) -> dict:
+        """Private extension; send over this session's encrypted control link only."""
+        with self._media_lock:
+            if self._media_revoked or self._media_peer is None:
+                raise ProtocolError('audio offer requires an admitted live peer')
+            own, peer = self._media_peer
+            if control_route is not None:
+                from core.audio_wire import STREAM_KIND_MIC, stream_kind
+                self._automatic_audio_sent += 1
+                tag = b'BMIC' if stream_kind(stream) == STREAM_KIND_MIC else b'BAUD'
+                serial = 2 * self._automatic_audio_sent + int(own > peer)
+                stream = tag + b'AUTO' + serial.to_bytes(8, 'big')
+            offer = dict(type='audio_offer', version=1, stream=id_text(stream),
+                         source=id_text(own), destination=id_text(peer), port=port)
+            if control_route is not None:
+                offer['control_route'] = control_route
+            _read_audio_control(offer, 'audio_offer')
+            used = self._legacy_audio_count() if control_route is None else len(self._automatic_audio_ids)
+            if (stream in self._media_offers or (stream, True) in self._media_channels or used >= 8):
+                raise ProtocolError('audio offer reused or link budget exhausted')
+            if control_route is not None:
+                self._automatic_audio_ids[(stream, True)] = control_route
+            self._media_offers[stream] = offer.copy()
+            return offer
+
+    def accept_audio_offer(self, offer: dict, *, peer_host: str, port: int, clock=time.monotonic):
+        """peer_host is the control socket's peer, never a host supplied by the offer."""
+        stream, source, destination, peer_port = _read_audio_control(offer, 'audio_offer')
+        with self._media_lock:
+            if self._media_peer != (destination, source):
+                raise ProtocolError('audio offer names another peer')
+            accepted = dict(offer, type='audio_accept', port=port)
+            _read_audio_control(accepted, 'audio_accept')
+            channel = self.audio_channel(stream, sending=False, endpoint=(peer_host, peer_port),
+                                         clock=clock, control_route=offer.get('control_route'))
+            return channel, accepted
+
+    def finish_audio_offer(self, offer: dict, accepted: dict, *, peer_host: str, clock=time.monotonic):
+        stream, source, destination, _ = _read_audio_control(offer, 'audio_offer')
+        other_stream, other_source, other_destination, port = _read_audio_control(accepted, 'audio_accept')
+        with self._media_lock:
+            if (self._media_offers.get(stream) != offer or self._media_peer != (source, destination)
+                    or (other_stream, other_source, other_destination) != (stream, source, destination)
+                    or offer.get('control_route') != accepted.get('control_route')):
+                raise ProtocolError('audio acceptance does not match pending offer')
+            channel = self.audio_channel(stream, sending=True, endpoint=(peer_host, port),
+                                         clock=clock, control_route=offer.get('control_route'))
+            del self._media_offers[stream]
+            return channel
+
+    def _audio_renew_channel(self, message, kind, sending):
+        stream, source, destination, epoch = read_audio_renew(message, kind)
+        if self._media_revoked or self._media_peer is None:
+            raise ProtocolError('audio renewal requires an admitted live peer')
+        own, peer = self._media_peer
+        if (source, destination) != ((own, peer) if sending else (peer, own)):
+            raise ProtocolError('audio renewal names another peer')
+        channel = self._media_channels.get((stream, sending))
+        if channel is None or epoch != channel.epoch + 1:
+            raise ProtocolError('audio renewal has no matching live epoch')
+        channel.live()
+        return stream, channel, source, destination, epoch
+
+    def audio_renew(self, stream):
+        """Renew an existing authorised route; this API cannot create a stream."""
+        from core import audio_wire
+        with self._media_lock:
+            channel = self._media_channels.get((stream, True))
+            if channel is None or self._media_revoked or stream in self._media_renewals:
+                raise ProtocolError('audio renewal unavailable or already pending')
+            now = channel.live()
+            source, destination = self._media_peer
+            message = dict(type='audio_renew', version=1, stream=id_text(stream),
+                           source=id_text(source), destination=id_text(destination), epoch=channel.epoch + 1)
+            read_audio_renew(message, 'audio_renew')
+            self._media_renewals[stream] = message.copy(), now + audio_wire.RENEW_REPLY_SECONDS
+            return message
+
+    def _install_audio_epoch(self, channel, stream, source, destination, epoch, sending):
+        base = self._send_key if sending else self._recv_key
+        binding = source + destination + stream + epoch.to_bytes(8, 'big')
+        key = hkdf_sha256(base, LINK_SALT, b'beamer-audio-epoch-v1\0' + binding)
+        wire_stream = hkdf_sha256(base, LINK_SALT, b'beamer-audio-stream-v1\0' + binding)[:16]
+        channel.renew(key, wire_stream, epoch)
+
+    def accept_audio_renew(self, message):
+        with self._media_lock:
+            stream, channel, source, destination, epoch = self._audio_renew_channel(message, 'audio_renew', False)
+            self._install_audio_epoch(channel, stream, source, destination, epoch, False)
+            return dict(message, type='audio_renew_accept')
+
+    def finish_audio_renew(self, message):
+        with self._media_lock:
+            stream, channel, source, destination, epoch = self._audio_renew_channel(message, 'audio_renew_accept', True)
+            pending = self._media_renewals.get(stream)
+            if (pending is None or dict(message, type='audio_renew') != pending[0]
+                    or channel.live() >= pending[1]):
+                raise ProtocolError('audio renewal acceptance is unsolicited or late')
+            self._install_audio_epoch(channel, stream, source, destination, epoch, True)
+            del self._media_renewals[stream]
 
     def seal_raw(self, body: bytes) -> bytes:
         with self.send_lock:
@@ -795,6 +1247,104 @@ class LinkSession:
             raise AuthenticationError() from None
         self._recv_counter = counter
         return plain
+
+
+def read_audio_renew(message, kind):
+    if (not isinstance(message, dict) or getattr(message, 'malformed', False)
+            or set(message) != {'type', 'version', 'stream', 'source', 'destination', 'epoch'}
+            or message.get('type') != kind or type(message.get('version')) is not int or message['version'] != 1
+            or type(message.get('epoch')) is not int or not 2 <= message['epoch'] < 2**64):
+        raise ProtocolError('invalid audio renewal')
+    ids = tuple(read_id(message[name]) for name in ('stream', 'source', 'destination'))
+    if any(ident is None or ident == bytes(16) for ident in ids) or ids[1] == ids[2]:
+        raise ProtocolError('invalid audio renewal identity')
+    return *ids, message['epoch']
+
+
+_AUDIO_REFUSAL_REASONS = frozenset((
+    'routing_off', 'source_denied', 'muted', 'paused', 'output_not_selected',
+    'output_unavailable', 'platform_unavailable', 'permission_denied',
+    'device_unavailable', 'busy',
+))
+
+
+def read_audio_stop(message):
+    """Validate an audio stop and its optional, capability-negotiated refusal code."""
+    required = {'type', 'version', 'stream', 'sequence'}
+    if (not isinstance(message, dict) or message.get('type') != 'audio_stop'
+            or type(message.get('version')) is not int or message['version'] != 1
+            or read_id(message.get('stream')) is None
+            or type(message.get('sequence')) is not int or not 1 <= message['sequence'] <= 2**32
+            or set(message) not in (required, required | {'reason'})):
+        raise ProtocolError('invalid audio stop')
+    reason = message.get('reason')
+    if 'reason' in message and (not isinstance(reason, str) or reason not in _AUDIO_REFUSAL_REASONS):
+        raise ProtocolError('invalid audio refusal reason')
+    return reason
+
+
+def read_audio_status(message):
+    """Decode one row's visit-scoped status or an explicit request to highlight its fix."""
+    if not isinstance(message, dict) or getattr(message, 'malformed', False):
+        return False
+    fields = {'type', 'version', 'control_route', 'sequence', 'row'}
+    kind = message.get('type')
+    if (type(message.get('version')) is not int or message['version'] != 1
+            or not _int(message.get('control_route'), 1, MAX_SAFE_INTEGER)
+            or not _int(message.get('sequence'), 1, 2**32)
+            or message.get('row') not in AUDIO_ROWS):
+        return False
+    if kind == 'audio_follows_highlight':
+        return set(message) == fields | {'reason'} and message.get('reason') in AUDIO_BLOCKERS
+    if kind != 'audio_follows_status':
+        return False
+    state = message.get('state')
+    fields.add('state')
+    if state == 'starting':
+        return set(message) == fields
+    if state == 'blocked':
+        return set(message) == fields | {'reason'} and message.get('reason') in AUDIO_BLOCKERS
+    if state == 'started' and set(message) == fields | {'stream'}:
+        stream = read_id(message['stream'])
+        marker = b'BAUDAUTO' if message['row'] == 'sound' else b'BMICAUTO'
+        return stream is not None and stream[:8] == marker and _automatic_audio_serial(stream) > 0
+    return False
+
+
+def read_audio_approval(message):
+    """Read a v1 approval transaction and its explicit pair and scope."""
+    fields = ("source", "destination", "request")
+    if (not isinstance(message, dict) or getattr(message, "malformed", False)
+            or set(message) != {"type", "version", "scope", *fields}
+            or not isinstance(message["type"], str) or message["type"] not in AUDIO_APPROVAL_TYPES
+            or type(message["version"]) is not int or message["version"] != 1
+            or message["scope"] != AUDIO_APPROVAL_SCOPE
+            or any(read_id(message[field]) is None for field in fields)
+            or message["source"] == message["destination"]):
+        return None
+    return message["type"].removeprefix("audio_approval_"), *(message[field] for field in fields)
+
+
+def _automatic_audio_serial(stream):
+    if stream[:8] not in (b'BMICAUTO', b'BAUDAUTO'):
+        return 0
+    return int.from_bytes(stream[8:], 'big')
+
+
+def _read_audio_control(message, kind):
+    fields = {'type', 'version', 'stream', 'source', 'destination', 'port'}
+    if (not isinstance(message, dict)
+            or set(message) - {'control_route'} != fields
+            or message.get('type') != kind or type(message.get('version')) is not int or message['version'] != 1
+            or type(message.get('port')) is not int or not 1 <= message['port'] <= 65535):
+        raise ProtocolError('invalid audio control message')
+    stream, source, destination = (read_id(message.get(field)) for field in ('stream', 'source', 'destination'))
+    if stream is None or source is None or destination is None or source == destination:
+        raise ProtocolError('invalid audio control identities')
+    if 'control_route' in message and (not _int(message['control_route'], 1, MAX_SAFE_INTEGER)
+                                       or not _automatic_audio_serial(stream)):
+        raise ProtocolError('invalid automatic audio route or stream identity')
+    return stream, source, destination, message['port']
 
 
 def recv_first_msg(sock: socket.socket, session: LinkSession, deadline: float = None) -> Message:
@@ -842,15 +1392,38 @@ def _ascii_field(value) -> bool:
     return _text(value, 1, MAX_ASCII_FIELD) and _PRINTABLE_ASCII.fullmatch(value) is not None
 
 
-def valid_name(value) -> bool:
-    """1 to 48 code points of valid Unicode (PAIRING.md's rule)."""
-    if not _text(value, 1, MAX_NAME_CHARS):
+_BIDI_CONTROLS = frozenset("‪‫‬‭‮⁦⁧⁨⁩")
+
+
+def showable(value) -> bool:
+    """Text a window can show as it is: valid UTF-8 with no control character, lone surrogate or
+    bidi embedding, override or isolate. A peer's name reaches the status line, the machines
+    list, the settings file and the log unescaped, so this is what a name from a hello or a
+    beacon must be."""
+    if not isinstance(value, str):
         return False
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
         return False
-    return True
+    return not any(unicodedata.category(char) in ("Cc", "Cs") or char in _BIDI_CONTROLS for char in value)
+
+
+def _showable_name(value):
+    """`value` with control characters, lone surrogates and bidi controls removed, or None when it is
+    not valid UTF-8 or nothing is left."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    cleaned = "".join(char for char in value
+                      if unicodedata.category(char) not in ("Cc", "Cs") and char not in _BIDI_CONTROLS).strip()
+    return cleaned or None
+
+
+def valid_name(value) -> bool:
+    """1 to 48 code points of valid Unicode (PAIRING.md's rule) that a window can show."""
+    return _text(value, 1, MAX_NAME_CHARS) and showable(value)
 
 
 def valid_platform(value) -> bool:
@@ -882,32 +1455,189 @@ def read_message(message):
     return kind, data
 
 
+def caps_for_peer(caps, platform, *, extended=False):
+    """Keep the legacy offer first; extended handshakes retain every relevant capability."""
+    irrelevant = DESKTOP_ACTION_CAPABILITY if platform in ("ios", "android") else "desktop_context_v1"
+    omitted = {irrelevant}
+    if platform in ('macos', 'windows', 'linux'):
+        omitted.add('screen-ink-v1')
+    if not extended or platform not in ('macos', 'windows', 'linux'):
+        omitted.add(CROSSING_HOLD_CAPABILITY)
+        omitted.add('physical_display_v1')
+        omitted.add(INPUT_BLOCKED_CAPABILITY)
+        omitted.add(SHARED_POINTER_CAPABILITY)
+        omitted.add(CAPS_CASE_CAPABILITY)
+        omitted.add(INPUT_LANGUAGE_CAPABILITY)
+        omitted.add(CLIPBOARD_FILE_PASTE_CAPABILITY)
+        omitted.add(WIDE_RESISTANCE_CAPABILITY)
+    if platform not in ('macos', 'windows', 'linux'):
+        omitted.add('desk_power_v1')
+        omitted.update(('portal_peek_v1', 'portal_peek_v2'))
+        omitted.add(DISPLAY_PEER_CAPABILITY)
+        omitted.add(HEADLESS_DISPLAY_CAPABILITY)
+        omitted.add('identify_screens')
+    if not extended:
+        omitted.add('audio_refusal_v1')
+    if not extended or platform not in ('macos', 'windows', 'linux'):
+        omitted.add(AUDIO_APPROVAL_CAPABILITY)
+    if 'group_intro_v1' in caps and platform in ('ios', 'android'):
+        omitted.update(('settings', 'design_sync', 'layout', 'profiles', 'displays'))
+    result = [cap for cap in caps if cap not in omitted]
+    if 'screen-view-v1' in result and 'video-v1' not in result:
+        result.remove('screen-view-v1')
+    if 'screen-view-v1' not in result and 'screen-ink-v1' in result:
+        result.remove('screen-ink-v1')
+    if extended:
+        # Old readers ignore caps_extra. Keep their established offer as the wire prefix.
+        legacy = caps_for_peer(caps, platform)
+        return legacy + [cap for cap in result if cap not in legacy]
+    if len(result) > MAX_CAPS and 'screen-ink-v1' in result:
+        result.remove('screen-ink-v1')
+    if platform in ('macos', 'windows', 'linux') and len(result) > MAX_CAPS:
+        result = [cap for cap in result if cap not in ('phone_layout_v1', 'phone_layout_macros_v1', 'pointer_style')]
+    if platform in ('ios', 'android') and len(result) > MAX_CAPS:
+        for expendable in ('desk_zone_registers_v1', 'motion_path', FILE_DRAG_CAPABILITY):
+            if len(result) <= MAX_CAPS:
+                break
+            if expendable in result:
+                result.remove(expendable)
+    if HEADLESS_DISPLAY_CAPABILITY in result:
+        if not {'displays', DISPLAY_PEER_CAPABILITY}.issubset(result):
+            result.remove(HEADLESS_DISPLAY_CAPABILITY)
+        if len(result) > MAX_CAPS and 'ping_rtt' in result:
+            result.remove('ping_rtt')
+        if len(result) > MAX_CAPS:
+            result.remove(HEADLESS_DISPLAY_CAPABILITY)
+    if len(result) > MAX_CAPS and 'ping_rtt' in result:
+        result.remove('ping_rtt')
+    if 'group_intro_v1' in result and len(result) > MAX_CAPS:
+        result.remove('group_intro_v1')
+    if len(result) > MAX_CAPS and 'clipboard_v2' in result and 'clipboard_image' in result:
+        # Keep the legacy image capability for 1.5.x peers; native drag has made screen
+        # identification the expendable slot on the desktop capability budget.
+        if FILE_DRAG_CAPABILITY in result and 'identify_screens' in result:
+            result.remove('identify_screens')
+        else:
+            result.remove('clipboard_image')
+    if 'files_v2' in result and len(result) > MAX_CAPS:
+        # motion_path (1.5.10) took a slot; two preview peers still transfer files over files_v1.
+        result.remove('files_v2')
+    if 'identify_screens' in result and len(result) > MAX_CAPS:
+        result.remove('identify_screens')
+    if 'desk_zone_registers_v1' in result and len(result) > MAX_CAPS:
+        for expendable in ('phone_layout_v1', 'identify_screens', 'ping_rtt'):
+            if len(result) <= MAX_CAPS:
+                break
+            if expendable in result:
+                result.remove(expendable)
+    if len(result) > MAX_CAPS:
+        # Optional services must not prevent legacy input, clipboard, and file capabilities from linking.
+        if 'screen-view-v1' in result:
+            result.remove('screen-view-v1')
+            if 'video-v1' in result:
+                result.remove('video-v1')
+            if 'screen-ink-v1' in result:
+                result.remove('screen-ink-v1')
+        for expendable in ('portal_peek_v2', 'portal_peek_v1', 'beam_flows_v1', 'beam_v1', 'audio_follow_v1',
+                           'headless_display_v1', 'group_intro_v1', 'desk_zone_registers_v1', 'motion_path',
+                           DISPLAY_PEER_CAPABILITY, SCROLL_PHASES_CAPABILITY):
+            if len(result) <= MAX_CAPS:
+                break
+            if expendable in result:
+                result.remove(expendable)
+    if len(result) > MAX_CAPS:
+        raise ValueError('invalid capability budget')
+    return result
+
+
+def offer_capability(base, capability):
+    result = list(base)
+    if capability not in result:
+        result.append(capability)
+    if len(result) > MAX_EXTENDED_CAPS:
+        raise ValueError('invalid capability budget')
+    return result
+
+
+def caps_seen_by_peer(caps, peer):
+    """An old reader sees only the legacy prefix, so neither side may use its overflow."""
+    result = [cap for cap in caps if peer.get('caps_extended', False)
+              or cap not in _EXTENSION_ONLY_CAPABILITIES]
+    if not peer.get('caps_extended', False) and len(result) > MAX_CAPS:
+        logging.getLogger(__name__).info(
+            'Peer has no capability extension; unavailable in the legacy offer: %s',
+            ', '.join(result[MAX_CAPS:]))
+        result = result[:MAX_CAPS]
+    return result
+
+
+def desktop_action_msg(action, desktop=None):
+    data = {"action": action}
+    if desktop is not None:
+        data["desktop"] = desktop
+    message = {"type": MSG_DESKTOP_ACTION, "data": data}
+    if read_desktop_action(message) is None:
+        raise ValueError("invalid desktop action")
+    return message
+
+
+def read_desktop_action(message):
+    parsed = read_message(message)
+    if parsed is None or parsed[0] != MSG_DESKTOP_ACTION:
+        return None
+    data = parsed[1]
+    action = data.get("action")
+    if action == "desktop":
+        if set(data) != {"action", "desktop"} or not _int(data.get("desktop"), 1, 16):
+            return None
+    elif action not in ("next", "previous") or set(data) != {"action"}:
+        return None
+    return dict(data)
+
+
 def _identity_fields(data, error):
     """The fields `hello` and `welcome` share, checked; raises `error` on any that is not valid."""
     ident = read_id(data.get("id"))
     caps = data.get("caps")
+    extra = data.get("caps_extra", [])
     hw = data.get("hw")
     if (
         not _int(data.get("version"), LINK_VERSION, LINK_VERSION)
         or ident is None
-        or not valid_name(data.get("name"))
+        or not _text(data.get("name"), 1, MAX_NAME_CHARS)
         or not valid_platform(data.get("platform"))
         or not _ascii_field(data.get("app"))
         or not isinstance(caps, list)
         or len(caps) > MAX_CAPS
         or not all(_ascii_field(cap) for cap in caps)
+        or not isinstance(extra, list)
+        or len(extra) > MAX_EXTENDED_CAPS - MAX_CAPS
+        or not all(_ascii_field(cap) for cap in extra)
+        or ("ping_rtt" in data and type(data["ping_rtt"]) is not bool)
         or ("hw" in data and not (isinstance(hw, str) and _HW_SHAPE.fullmatch(hw)))
     ):
         raise error("malformed first frame")
-    return {
+    # A 1.5.21 peer sends its hostname unfiltered: clean it for display rather than refuse the link.
+    name = _showable_name(data["name"])
+    if name is None:
+        raise error("malformed first frame")
+    fields = {
         "version": LINK_VERSION,
         "id": ident,
-        "name": data["name"],
+        "name": name,
         "platform": data["platform"],
         "app": data["app"],
-        "caps": list(caps),
+        "caps": list(dict.fromkeys(caps + extra)),
+        "caps_extended": 'caps_extra' in data,
         "hw": hw if "hw" in data else None,
     }
+    if "ping_rtt" in data:
+        fields["ping_rtt"] = data["ping_rtt"]
+    if data.get("disk_usage_v1") is True:
+        fields["disk_usage_v1"] = True
+    if data.get("idle_quiet_v1") is True:
+        fields["idle_quiet_v1"] = True
+    return fields
 
 
 def read_hello(message) -> dict:
@@ -942,26 +1672,47 @@ def read_welcome(message) -> dict:
     return fields
 
 
-def _identity(machine_id, name, platform, app, caps, hw):
+def _identity(machine_id, name, platform, app, caps, hw, ping_rtt=False):
     # The sender cuts its name, as PAIRING.md says: a hostname can be 63 characters.
     name = name[:MAX_NAME_CHARS]
     if not name:
         raise ValueError("a machine's name is never empty")
-    data = {"version": LINK_VERSION, "id": id_text(machine_id), "name": name, "platform": platform, "app": app, "caps": list(caps)}
+    caps = list(caps)
+    if len(caps) > MAX_EXTENDED_CAPS or not all(_ascii_field(cap) for cap in caps):
+        raise ValueError('invalid capability budget')
+    extension_only = [cap for cap in caps if cap in _EXTENSION_ONLY_CAPABILITIES]
+    regular = [cap for cap in caps if cap not in _EXTENSION_ONLY_CAPABILITIES]
+    data = {"version": LINK_VERSION, "id": id_text(machine_id), "name": name, "platform": platform, "app": app, "caps": regular[:MAX_CAPS]}
+    # Empty also signals support when this role's offer fits in the legacy field.
+    data['caps_extra'] = regular[MAX_CAPS:] + extension_only
+    if len(data['caps_extra']) > MAX_EXTENDED_CAPS - MAX_CAPS:
+        raise ValueError('invalid capability budget')
     if hw:
         data["hw"] = hw
+    if type(ping_rtt) is not bool:
+        raise ValueError("ping_rtt must be a boolean")
+    if ping_rtt:
+        data["ping_rtt"] = True
     return data
 
 
-def hello_v6(machine_id: bytes, name: str, platform: str, app: str, caps, port: int, hw: str = None) -> dict:
-    data = _identity(machine_id, name, platform, app, caps, hw)
+def hello_v6(machine_id: bytes, name: str, platform: str, app: str, caps, port: int, hw: str = None, *, ping_rtt=False, disk_usage_v1=False, idle_quiet_v1=False) -> dict:
+    data = _identity(machine_id, name, platform, app, caps, hw, ping_rtt)
     data["port"] = port
+    if disk_usage_v1 is True:
+        data["disk_usage_v1"] = True
+    if idle_quiet_v1 is True:
+        data["idle_quiet_v1"] = True
     return {"type": MSG_HELLO, "data": data}
 
 
-def welcome_v6(machine_id: bytes, name: str, platform: str, app: str, caps, accepts: bool, hw: str = None) -> dict:
-    data = _identity(machine_id, name, platform, app, caps, hw)
+def welcome_v6(machine_id: bytes, name: str, platform: str, app: str, caps, accepts: bool, hw: str = None, *, ping_rtt=False, disk_usage_v1=False, idle_quiet_v1=False) -> dict:
+    data = _identity(machine_id, name, platform, app, caps, hw, ping_rtt)
     data["accepts"] = bool(accepts)
+    if disk_usage_v1 is True:
+        data["disk_usage_v1"] = True
+    if idle_quiet_v1 is True:
+        data["idle_quiet_v1"] = True
     return {"type": MSG_WELCOME, "data": data}
 
 
@@ -974,7 +1725,9 @@ def wrong_id_v6() -> dict:
 
 
 def focus_v6(route: int, target: bytes, edge: str = None, offset: float = None, resistance_px: int = None,
-             reach=None, stay: bool = False, display: str = None, side: str = None) -> dict:
+             reach=None, stay: bool = False, display: str = None, side: str = None, display_peer=None,
+             headless_binding=None, notch_return=None, source_display=None, resume: bool = False,
+             shared_pointer: bool = False, origin: bytes = None, input_language: str = None) -> dict:
     """A `focus`. Leave everything but `route` and `target` out to let go; pass `reach` (and
     `resistance_px`) to take, with `edge` and `offset` for a zone, or with `stay` to re-arm."""
     data = {"route": route, "target": id_text(target)}
@@ -994,7 +1747,109 @@ def focus_v6(route: int, target: bytes, edge: str = None, offset: float = None, 
         data["reach"] = [id_text(ident) for ident in reach]
     if stay:
         data["stay"] = True
+    if display_peer is not None:
+        data['display_peer'] = display_peer
+    if headless_binding is not None:
+        data['headless_binding'] = headless_binding
+    if notch_return is not None:
+        data['notch_return'] = notch_return
+    if source_display is not None:
+        data['source_display'] = source_display
+    if resume:
+        data['resume'] = True
+    if shared_pointer:
+        data['shared_pointer'] = True
+    if origin is not None:
+        data['origin'] = id_text(origin) if isinstance(origin, (bytes, bytearray)) else origin
+    if input_language is not None:
+        data['input_language'] = input_language
     return {"type": MSG_FOCUS, "data": data}
+
+
+def _valid_language_code(value) -> bool:
+    return (isinstance(value, str) and 2 <= len(value) <= 3
+            and value.isascii() and value.isalpha() and value.islower())
+
+
+def input_language_msg(language: str, seq: int = None) -> dict:
+    """Explicit OS keyboard input-source switch (`input_language`)."""
+    if not _valid_language_code(language):
+        raise ValueError(f"invalid input language: {language!r}")
+    return _with_seq(MSG_INPUT_LANGUAGE, {"language": language}, seq)
+
+
+def shared_focus_msg(target: bytes, origin: bytes, seq: int) -> dict:
+    """Desk-wide shared-pointer target broadcast (`shared_pointer_v1`)."""
+    message = {
+        "type": MSG_SHARED_FOCUS,
+        "data": {
+            "target": id_text(target) if isinstance(target, (bytes, bytearray)) else target,
+            "origin": id_text(origin) if isinstance(origin, (bytes, bytearray)) else origin,
+            "seq": seq,
+        },
+    }
+    if read_shared_focus(message) is None:
+        raise ValueError("invalid shared_focus message")
+    return message
+
+
+def read_shared_focus(message):
+    parsed = read_message(message)
+    if parsed is None or parsed[0] != MSG_SHARED_FOCUS:
+        return None
+    data = parsed[1]
+    if set(data) != {"target", "origin", "seq"}:
+        return None
+    target = read_id(data.get("target"))
+    origin = read_id(data.get("origin"))
+    seq = data.get("seq")
+    if target is None or origin is None or not _int(seq, 1, MAX_SAFE_INTEGER):
+        return None
+    return {"target": target, "origin": origin, "seq": seq}
+
+
+def read_display_peer(value, display, side, offset):
+    """A single bounded reciprocal edge, bound to this take's guest landing."""
+    keys = {'peer', 'kind', 'display', 'side', 'target_display', 'target_side',
+            'contact_span', 'target_span'}
+    if not isinstance(value, dict) or set(value) != keys:
+        return None
+    if read_id(value.get('peer')) is None or value.get('kind') != 'edge':
+        return None
+    for key in ('display', 'target_display'):
+        text = value.get(key)
+        if not isinstance(text, str) or not text.isascii() or not _DISPLAY_KEY.fullmatch(text):
+            return None
+    opposites = {'left': 'right', 'right': 'left', 'top': 'bottom', 'bottom': 'top'}
+    if value['display'] != display or value['side'] != side or side not in opposites:
+        return None
+    if value['target_side'] != opposites[side]:
+        return None
+    for key in ('contact_span', 'target_span'):
+        span = value.get(key)
+        if (not isinstance(span, list) or len(span) != 2
+                or not all(_number(number, 0, 1) for number in span) or span[0] >= span[1]):
+            return None
+    if not _number(offset, 0, 1) or not value['contact_span'][0] <= offset <= value['contact_span'][1]:
+        return None
+    return {key: list(val) if isinstance(val, list) else val for key, val in value.items()}
+
+
+def read_headless_binding(value, display):
+    from core.headless_media import identity, validate_mode
+
+    if (not isinstance(value, dict) or set(value) != {
+            'visit_id', 'output_id', 'display_id', 'mode', 'generation'}
+            or not identity(value.get('visit_id')) or not identity(value.get('output_id'))
+            or value.get('display_id') != display
+            or not isinstance(display, str) or not _DISPLAY_KEY.fullmatch(display)
+            or not _int(value.get('generation'), 1, 2**64 - 1)):
+        return None
+    try:
+        mode = validate_mode(value.get('mode'))
+    except (TypeError, ValueError):
+        return None
+    return dict(value, mode=mode)
 
 
 def read_focus(message, own_id: bytes):
@@ -1018,6 +1873,17 @@ def read_focus(message, own_id: bytes):
     if not here:
         return None if getattr(message, "malformed", False) else focus
     malformed = getattr(message, "malformed", False)
+    if "inputs" in data:
+        if data["inputs"] in ("keyboard", "mouse"):
+            focus["inputs"] = data["inputs"]
+        else:
+            malformed = True
+    if "source_display" in data:
+        source = data["source_display"]
+        if isinstance(source, str) and source.isascii() and _DISPLAY_KEY.fullmatch(source):
+            focus["source_display"] = source
+        else:
+            malformed = True
     if "stay" in data:
         focus["stay"] = data["stay"] is True
         malformed = malformed or not focus["stay"]
@@ -1043,12 +1909,87 @@ def read_focus(message, own_id: bytes):
             malformed = True
         else:
             focus["reach"] = reach
+    if 'display_peer' in data:
+        value = read_display_peer(data['display_peer'], focus['display'], focus['side'], focus['offset'])
+        if value is None or focus['stay'] or focus.get('inputs', 'both') != 'both':
+            malformed = True
+        else:
+            focus['display_peer'] = value
+    if 'headless_binding' in data:
+        value = read_headless_binding(data['headless_binding'], focus['display'])
+        if value is None or 'display_peer' not in focus or focus['stay']:
+            malformed = True
+        else:
+            focus['headless_binding'] = value
+    if "notch_return" in data:
+        span = data["notch_return"]
+        if (not isinstance(span, (list, tuple)) or len(span) != 2
+                or not all(_number(value, 0, 1) for value in span)
+                or not span[0] < span[1] or focus["edge"] != "bottom" or focus["stay"]
+                or (focus["display"] is not None and focus["side"] != "bottom")
+                or "display_peer" in focus or focus.get("inputs") == "keyboard"):
+            malformed = True
+        else:
+            focus["notch_return"] = list(span)
+    if "resume" in data:
+        if data["resume"] is True and not focus["stay"] and focus["edge"] is None:
+            focus["resume"] = True
+        else:
+            malformed = True
+    if "shared_pointer" in data:
+        if (data["shared_pointer"] is True and "display_peer" not in focus
+                and "headless_binding" not in focus):
+            focus["shared_pointer"] = True
+        else:
+            malformed = True
+    if "origin" in data:
+        origin = read_id(data["origin"])
+        if origin is None:
+            malformed = True
+        else:
+            focus["origin"] = origin
+    if "input_language" in data:
+        if _valid_language_code(data["input_language"]):
+            focus["input_language"] = data["input_language"]
+        else:
+            malformed = True
     focus["malformed"] = malformed
     return focus
 
 
 def accept_msg(route: int) -> dict:
     return {"type": MSG_ACCEPT, "data": {"route": route}}
+
+
+def read_crossing_hold(message, *, result=False):
+    parsed = read_message(message)
+    kind = MSG_CROSSING_HOLD_RESULT if result else MSG_CROSSING_HOLD
+    if parsed is None or parsed[0] != kind:
+        return None
+    data = parsed[1]
+    fields = {"request_id", "route", "visit_route", "held"}
+    if result:
+        fields.update(("accepted", "local_held"))
+    if set(data) != fields:
+        return None
+    if any(not _int(data[key], 1, MAX_SAFE_INTEGER) for key in ("request_id", "route", "visit_route")):
+        return None
+    if data["visit_route"] > data["route"]:
+        return None
+    if any(type(data[key]) is not bool for key in fields - {"request_id", "route", "visit_route"}):
+        return None
+    return dict(data)
+
+
+def crossing_hold_msg(request_id, route, visit_route, held, *, accepted=None, local_held=False):
+    result = accepted is not None
+    message = {"type": MSG_CROSSING_HOLD_RESULT if result else MSG_CROSSING_HOLD,
+               "data": {"request_id": request_id, "route": route, "visit_route": visit_route, "held": held}}
+    if result:
+        message["data"].update(accepted=accepted, local_held=local_held)
+    if read_crossing_hold(message, result=result) is None:
+        raise ValueError("invalid crossing hold")
+    return message
 
 
 def refuse_msg(route: int, why: str, other=None) -> dict:
@@ -1070,7 +2011,20 @@ def read_accept(message):
     parsed = read_message(message)
     if parsed is None or parsed[0] != MSG_ACCEPT or not _int(parsed[1].get("route"), 1, MAX_SAFE_INTEGER):
         return None
-    return {"route": parsed[1]["route"]}
+    result = {"route": parsed[1]["route"]}
+    if "crossing_local_held" in parsed[1]:
+        if type(parsed[1]["crossing_local_held"]) is not bool:
+            return None
+        result["crossing_local_held"] = parsed[1]["crossing_local_held"]
+    if 'display_peer' in parsed[1]:
+        if parsed[1]['display_peer'] is not True:
+            return None
+        result['display_peer'] = True
+    if "inputs" in parsed[1]:
+        if parsed[1]["inputs"] not in ("keyboard", "mouse"):
+            return None
+        result["inputs"] = parsed[1]["inputs"]
+    return result
 
 
 def read_refuse(message):
@@ -1097,7 +2051,7 @@ def read_accepts(message):
 
 
 def switch_v6(route: int, next_id: bytes, edge: str = None, offset: float = None,
-              display: str = None, side: str = None) -> dict:
+              display: str = None, side: str = None, notch_return=False) -> dict:
     data = {"route": route, "next": id_text(next_id)}
     if (edge is None) != (offset is None):
         raise ValueError("edge and offset go together")
@@ -1109,6 +2063,8 @@ def switch_v6(route: int, next_id: bytes, edge: str = None, offset: float = None
     if display is not None:
         data["display"] = display
         data["side"] = side
+    if notch_return:
+        data["notch_return"] = True
     return {"type": MSG_SWITCH, "data": data}
 
 
@@ -1133,6 +2089,10 @@ def read_switch(message):
             return None
     result = {"route": route, "next": next_id, "edge": edge, "offset": offset,
               "display": display, "side": side}
+    if "notch_return" in data:
+        if data["notch_return"] is not True or edge != "top":
+            return None
+        result["notch_return"] = True
     taken_over_by = read_id(data.get("taken_over_by"))
     if taken_over_by is not None:
         result["taken_over_by"] = taken_over_by
@@ -1211,8 +2171,44 @@ def coalesce_mousemove(previous: dict, current: dict, *, preserve_path=True):
     return merged
 
 
+def coalesce_scroll(previous: dict, current: dict):
+    """Sum two consecutive scroll frames that share a mode while staying within the wire limit."""
+    if previous.get("type") != MSG_SCROLL or current.get("type") != MSG_SCROLL:
+        return None
+    before, after = previous.get("data") or {}, current.get("data") or {}
+    if ("seq" in before) != ("seq" in after):
+        return None
+    if before.get("seq") is not None and after.get("seq", 0) <= before["seq"]:
+        return None
+    mode = before.get("mode", "line")
+    if mode != after.get("mode", "line") or not _one_of(mode, SCROLL_MODES):
+        return None
+    phases = before.get("phase", 0), before.get("momentum", 0)
+    if phases != (after.get("phase", 0), after.get("momentum", 0)):
+        return None
+    # Begin/end/cancel are boundaries, even when they carry no movement.
+    if phases not in ((0, 0), (2, 0), (0, 2)):
+        return None
+    before_dy, before_dx = before.get("dy"), before.get("dx", 0)
+    after_dy, after_dx = after.get("dy"), after.get("dx", 0)
+    if (not _number(before_dy, -MOVE_MAX, MOVE_MAX) or not _number(before_dx, -MOVE_MAX, MOVE_MAX)
+            or not _number(after_dy, -MOVE_MAX, MOVE_MAX) or not _number(after_dx, -MOVE_MAX, MOVE_MAX)):
+        return None
+    dy, dx = before_dy + after_dy, before_dx + after_dx
+    if not _number(dy, -MOVE_MAX, MOVE_MAX) or not _number(dx, -MOVE_MAX, MOVE_MAX):
+        return None
+    return scroll_msg(dy, dx, mode, after.get("seq"), phase=phases[0], momentum=phases[1])
+
+
 def text_msg(text: str, seq: int = None) -> dict:
     return _with_seq(MSG_TEXT, {"text": text}, seq)
+
+
+def gamepad_msg(report, seq: int = None) -> dict:
+    from core.gamepad import Report, read_report
+    if not isinstance(report, Report) or read_report(report.as_dict()) is None:
+        raise ValueError('Invalid gamepad report')
+    return _with_seq(MSG_GAMEPAD, report.as_dict(), seq)
 
 
 def read_input(message):
@@ -1226,11 +2222,36 @@ def read_input(message):
     if not _int(seq, 1, MAX_SAFE_INTEGER):
         return None
     read = {"type": kind, "seq": seq}
+    if "origin" in data:
+        origin = read_id(data["origin"])
+        if origin is None:
+            return None
+        read["origin"] = origin
+    if "input_language" in data:
+        if not _valid_language_code(data["input_language"]):
+            return None
+        read["input_language"] = data["input_language"]
     if kind in (MSG_KEYDOWN, MSG_KEYUP):
         us = data.get("us")
         if not _text(data.get("key"), 1, MAX_KEY_CHARS) or ("us" in data and not _text(us, 1, 1)):
             return None
         read.update(key=data["key"], us=us if "us" in data else None)
+        if "pointer_gesture" in data:
+            if data["pointer_gesture"] is not True:
+                return None
+            read["pointer_gesture"] = True
+    elif kind == MSG_INPUT_LANGUAGE:
+        lang = data.get("language")
+        if not _valid_language_code(lang):
+            return None
+        read["language"] = lang
+        read["input_language"] = lang
+    elif kind == MSG_GAMEPAD:
+        from core.gamepad import read_report
+        report = read_report(data)
+        if report is None:
+            return None
+        read['report'] = report
     elif kind == MSG_MOUSEMOVE:
         if not _int(data.get("dx"), -MOVE_MAX, MOVE_MAX) or not _int(data.get("dy"), -MOVE_MAX, MOVE_MAX):
             return None
@@ -1253,6 +2274,13 @@ def read_input(message):
         if not _number(data.get("dy"), -MOVE_MAX, MOVE_MAX) or not _number(dx, -MOVE_MAX, MOVE_MAX) or not _one_of(mode, SCROLL_MODES):
             return None
         read.update(dy=data["dy"], dx=dx, mode=mode)
+        if "phase" in data or "momentum" in data:
+            phase, momentum = data.get("phase", 0), data.get("momentum", 0)
+            if (not _int(phase, 0, 128) or phase not in (0, 1, 2, 4, 8, 128)
+                    or not _int(momentum, 0, 3) or phase and momentum
+                    or (phase or momentum) and mode != "pixel"):
+                return None
+            read.update(phase=phase, momentum=momentum)
     elif kind == MSG_GESTURE:
         if not _one_of(data.get("name"), GESTURE_NAMES):
             return None

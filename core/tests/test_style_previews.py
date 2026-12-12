@@ -88,9 +88,9 @@ class StylePreviewTests(unittest.TestCase):
                     with self.subTest(style=style, place=place, pace=pace):
                         fx = effects.preview_effect(style)
                         at = effects.still_time(fx, place, pace=pace)
-                        self.assertEqual(at, effects._P_CROSS + effects.STILL_AT[style] * pace
-                                         if effects.STILL_AT[style] >= 0
-                                         else effects._P_CROSS + effects.STILL_AT[style])
+                        chosen = effects.STILL_AT.get(style, 0.1)
+                        self.assertEqual(at, effects._P_CROSS + chosen * pace
+                                         if chosen >= 0 else effects._P_CROSS + chosen)
                         scene = effects.preview_still_scene(fx, at, place, PALETTE, pace=pace)
                         self.assertIsNotNone(scene["pointer"])
                         self.assertEqual(len(scene["screens"]), 2)
@@ -125,3 +125,26 @@ class StylePreviewTests(unittest.TestCase):
                 self.assertLess(arrival["pointer"][1] + 20, top)
                 # A real notch's points, drawn at the scale the scene's screens stand for.
                 self.assertEqual(contact["notch"][2:4], tuple(value / effects.PREVIEW_REAL for value in notch))
+
+    def test_still_halves_table_is_what_the_measurement_finds(self):
+        for place in PLACES:
+            for style in STYLES:
+                with self.subTest(style=style, place=place):
+                    self.assertEqual(effects.STILL_HALVES[place][style], effects.measured_still_halves(style, place))
+
+    def test_a_tile_still_shows_each_half_at_its_own_moment(self):
+        for place in PLACES:
+            for style in ("discharge", "two_portals", "rangefinder"):
+                with self.subTest(style=style, place=place):
+                    fx = effects.preview_effect(style)
+                    mac_t, pc_t = effects.still_halves(fx, place)
+                    still = effects.preview_still_scene(fx, 0.0, place, PALETTE, halves=True)
+                    frames = [effects.preview_still_scene(fx, at, place, PALETTE, live=True) for at in (mac_t, pc_t)]
+                    want = ([pen for pen in frames[0]["pens"] if not pen.on_pc]
+                            + [pen for pen in frames[1]["pens"] if pen.on_pc])
+                    self.assertEqual(marks(still), marks({"pens": want}))
+                    self.assertTrue(still["pens"])
+                    # Not one frame: the halves come from different moments of the crossing.
+                    self.assertNotEqual(mac_t, pc_t)
+                    paced = effects.preview_still_scene(fx, 0.0, place, PALETTE, pace=2.0, halves=True)
+                    self.assertEqual(marks(paced), marks(still))

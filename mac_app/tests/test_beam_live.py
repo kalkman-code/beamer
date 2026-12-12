@@ -33,8 +33,8 @@ class LiveBeamFalloffTest(unittest.TestCase):
                 if a <= at <= b:
                     expected = av + (bv - av) * (at - a) / (b - a)
                     break
-            # The comet is at the edge midpoint, so only the shared inward falloff varies here.
-            self.assertAlmostEqual(alpha / values[0], expected, delta=.04)
+            # The along-edge comet is at its midpoint; mask sampling can round by one alpha unit.
+            self.assertAlmostEqual(alpha / values[0], expected / (1 - .15 * .5 / (.08 * depth)), delta=.025)
 
     def test_both_corner_walls_fade_inward(self):
         for corner in ("top_left", "top_right", "bottom_left", "bottom_right"):

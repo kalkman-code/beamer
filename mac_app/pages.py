@@ -6,74 +6,168 @@ for the same reason.
 
 from __future__ import annotations
 
-import re
+import socket
 
-from core import effects
+from core import desk_zones, effects, feature_flags, profiles
+from core import overview as core_overview
 from core.i18n import N_, joined, tr
+from core import display_identity
 from core import peerlist
+from core.settings_catalogue import PAGE_TITLES
+from core import ways as core_ways
 from core.ways import DIAGRAM_GAP, DIAGRAM_THIS, diagram_layout, part_names, parts_phrase, toggle_part
 
-# (key, name, SF Symbol, what the page is for), in sidebar order, which is the order a new Mac is
-# set up in after the Overview; Cmd+1 is the first.
+# (key, name, SF Symbol, what the page is for), in sidebar and keyboard-shortcut order.
 PAGES = (
-    ("overview", N_("Overview"), "gauge.with.needle",
-     N_("Where input is, whether each link is up, and the controls you reach for every day. Pair your "
-     "machines here first.")),
-    ("permissions", N_("Permissions"), "lock.shield",
-     N_("macOS must allow Beamer to read this Mac's input and to move its pointer and type when another machine drives it.")),
-    ("crossing", N_("Crossing"), "cursorarrow.motionlines",
-     N_("Drag a machine on the map to where it sits. The ledger says how each one is reached; click a row to pick it on the map.")),
-    ("keyboard", N_("Keyboard"), "keyboard",
-     N_("How this Mac's modifier keys arrive on other machines, which keys and buttons stay on this Mac, "
-     "and how fast another machine's pointer moves here. The switch key is on the Crossing page.")),
-    ("design", N_("Design"), "paintpalette",
-     N_("How crossing looks and feels on this Mac: the edge, the corner, the notch and the trackpad.")),
-    ("connection", N_("Connection"), "network",
-     N_("Local connection details for the first machine you paired. Pair again to change another machine's entry.")),
+    ("overview", PAGE_TITLES["overview"], "rectangle.grid.1x2", core_overview.PURPOSE),
+    ("crossing", PAGE_TITLES["crossing"], "arrow.left.arrow.right",
+     N_("Arrange computers and choose how input moves between them.")),
+    ("features", PAGE_TITLES["features"], "keyboard",
+     N_("Choose keyboard and mouse settings for this computer.")),
+    ("design", PAGE_TITLES["design"], "sparkles",
+     N_("Choose animations for crossings, shortcuts and shaking. Adjust their colour and timing.")),
+    ("mobile", PAGE_TITLES["mobile"], "iphone",
+     N_("Pair a phone or tablet, check its connection and choose where its phone zone sits.")),
+    ("transfers", PAGE_TITLES["transfers"], "folder",
+     N_("Send and receive files. Choose what the clipboard shares between computers.")),
+    ("audio", PAGE_TITLES["audio"], "headphones", ''),
+    ("computers", N_("Computers"), "desktopcomputer",
+     N_("Pair computers, manage connections, groups and shared settings.")),
+    ("readiness", PAGE_TITLES["readiness"], "checkmark.shield",
+     N_("Check permissions, setup and recovery.")),
+    ("app", PAGE_TITLES["app"], "slider.horizontal.3",
+     N_("Choose how Beamer starts up.")),
 )
+if feature_flags.APP_BEAM_ENABLED:
+    PAGES = PAGES[:7] + (("app-beam", N_("App Beam"), "macwindow.on.rectangle",
+        N_("Share one app window with a paired computer. Each session needs approval.")),) + PAGES[7:]
+if not feature_flags.PHONE_FEATURES:
+    PAGES = tuple(page for page in PAGES if page[0] != "mobile")
 KEYS = tuple(page[0] for page in PAGES)
+
+
+def page_for_destination(key):
+    """Keep older control destinations attached to their current sidebar page."""
+    if key == "mobile" and not feature_flags.PHONE_FEATURES:
+        return "overview"
+    return {"keyboard": "features", "files": "transfers",
+            "permissions": "readiness", "settings": "app", "beam": "features",
+            "advanced": "computers", "connection": "computers", "diagnostics": "computers",
+            "animation": "design", "frame-rate": "design"}.get(key, key)
+
+
 # Under the purpose on the pages whose settings are this Mac's alone, so nobody looks for the other
 # machine's on the Mac: each app sets only its own machine, and the other's are in Beamer there.
 SCOPE = {
-    "crossing": N_("Ways below lead to the selected machine. Its side is shared with that machine. Resistance, drag protection and Shortcut apply to this Mac's input for every destination."),
-    "design": N_("Used on this screen. Shared animation settings may follow another machine; Animate, window appearance, notch and trackpad controls stay on this Mac."),
-    "keyboard": N_("Modifier keys and Stays here belong to this Mac's input. Pointer speed and scrolling belong to this screen when another machine drives it. Every machine keeps its own."),
+    "features": N_("Each feature says whose input, screen or settings it changes."),
+    "transfers": N_("Receiving settings, size limit and destination apply to this Mac only. Originals stay in place."),
+    "audio": N_("Audio permissions apply to this computer and the sources you allow."),
+    "app-beam": N_("View only. Permissions end when the stream stops or disconnects."),
+    "readiness": N_("Access applies to this Mac. No permission is granted until macOS confirms it."),
+    "advanced": N_("Addresses, Wake-on-LAN and frame rate belong to this Mac only."),
+    "crossing": N_("These ways lead to the selected computer. Its side is shared with it. Resistance, drag protection and Shortcut apply to every destination from this Mac."),
+    "design": N_("Crossing styles may follow another computer. Notch style and window appearance stay on this Mac."),
+    "keyboard": N_("Modifier keys and Stays here apply to this Mac's input. Pointer speed and scrolling apply when another computer controls this screen."),
+    "files": N_("Receiving settings, size limit and destination apply to this Mac only. Originals stay in place."),
 }
 # With Same on all machines on, under each row of the shared pages that stays this Mac's own.
 OWN_ROW = N_("This Mac only.")
-OWN_NOTCH = N_("The notch is this Mac only.")
+OWN_NOTCH = N_("Notch settings apply to this Mac only.")
 # The window's footer, and the pages where its first sentence would be untrue.
 FOOTER_APPLIES = N_("Changes apply as you make them.")
-FOOTER_RUNNING = N_("Closing this window keeps Beamer running in the menu bar.")
-EXPLICIT_PAGES = ("connection",)
+FOOTER_RUNNING = N_("Closing this window keeps Beamer running.")
+EXPLICIT_PAGES = ("overview", "mobile", "computers", "readiness", "advanced")
 
 
-def footer(page):
-    return tr(FOOTER_RUNNING) if page in EXPLICIT_PAGES else tr("Changes apply as you make them. Closing this window keeps Beamer running in the menu bar.")
+def footer(page, menu_bar=True):
+    """The commit bar's line for a page. The shorter menu bar sentence is only true while the
+    menu bar item is shown; with only the Dock icon left, closing is described plainly."""
+    if page == "overview":
+        return ""
+    close = tr(FOOTER_RUNNING)
+    if page in EXPLICIT_PAGES:
+        return close
+    stays = tr('Beamer stays in the menu bar.') if menu_bar else close
+    return f"{tr(FOOTER_APPLIES)} {stays}"
 
 
-def opening_page(last, accessibility, input_monitoring):
-    """The last page viewed in this run; on the first open, Permissions while either is still
-    required, otherwise Overview."""
-    if last in KEYS:
-        return last
-    return "overview" if accessibility and input_monitoring else "permissions"
+def setup_needed(accessibility, input_monitoring, paired):
+    """Whether access or pairing still needs attention on its own page."""
+    return not (accessibility and input_monitoring and paired)
 
 
-def dots(accessibility, input_monitoring, link_key, dormant=False):
-    """Page key to dot tone; a dormant peer marks Overview and Crossing amber."""
-    marks = {}
+def opening_page(last, accessibility, input_monitoring, paired=True):
+    """Open missing access first, then Computers for pairing, else the last page or Overview."""
     if not (accessibility and input_monitoring):
-        marks["permissions"] = "amber"
+        return "readiness"
+    if not paired:
+        return "computers"
+    if page_for_destination(last) in KEYS:
+        return page_for_destination(last)
+    return "overview"
+
+
+def dots(accessibility, input_monitoring, link_key, dormant=False, needs_relaunch=False):
+    """Pairing faults belong to Computers; missing Mac access belongs to Readiness."""
+    marks = {}
+    if not (accessibility and input_monitoring) or needs_relaunch:
+        marks["readiness"] = "amber"
     if link_key == "token":
-        marks["overview"] = "fault"
+        marks["computers"] = "fault"
     if dormant:
-        marks.update({"overview": "amber", "crossing": "amber"})
+        marks.update({"computers": "amber", "features": "amber"})
     return marks
+
+
+def shortcut_only(settings):
+    """Whether this shared desk profile explicitly selects shortcut-only mode."""
+    desktops = [entry for entry in peerlist.desktops(settings.get("peers", []))
+                if entry.get("in_use", True) is True and entry.get("left_out") is not True]
+    return (len(desktops) > 0 and profiles.same_ways_on(settings)
+            and profiles.crossing_mode(settings) == "shortcut")
+
+
+def crossing_mode_visible(settings):
+    """The mode belongs to a shared desk; local ways keep their individual controls."""
+    return profiles.same_ways_on(settings) and bool(peerlist.desktops(settings.get("peers", [])))
+
+
+local_wrap_document = desk_zones.local_wrap_document
+
+# Saved zone jobs the desktop actions run. While they are off (feature_flags.BEAM_ENABLED) a screen
+# shows such a job as Blocked; the saved zone itself is left untouched.
+ACTION_JOB_KINDS = ("wrap", "next", "previous", "desktop", "shell")
+
+
+def visible_job(job):
+    """The job a screen may show: a saved action job reads as None (Blocked) while actions are off."""
+    if (isinstance(job, dict) and job.get("kind") in ACTION_JOB_KINDS
+            and not feature_flags.action_runs(job["kind"])):
+        return None
+    return job
+
+
+def paint_zone_document(document, computer, display, path, job, *, zone_id,
+                        notch_span=None, display_width_px=None):
+    """Paint one shared desk zone while keeping the Mac notch outside the stroke."""
+    return desk_zones.paint(document, computer, display, path, job, zone_id=zone_id,
+                            notch_span=notch_span, display_width_px=display_width_px)
+
+
+def notch_zone_document(document, computer, display, job):
+    """Set a display's separate notch job without changing painted edge zones."""
+    return desk_zones.set_notch(document, computer, display, job)
+
+
+def local_zone_job_kinds(document, computer):
+    """Return the local jobs shown while crossing edges are disabled."""
+    return {(zone.get("job") or {}).get("kind") for zone in document.get("zones", [])
+            if isinstance(zone, dict) and zone.get("computer") == computer}
 
 
 def step(current, direction):
     """The page an arrow key moves to, stopping at either end of the list."""
+    current = page_for_destination(current)
     index = KEYS.index(current) if current in KEYS else 0
     return KEYS[min(max(index + direction, 0), len(KEYS) - 1)]
 
@@ -85,7 +179,7 @@ TODAY = N_("Light")
 TODAY_STYLES = (
     ("glow", N_("Glow"), N_("A band of light that deepens the harder you push.")),
     ("beam", N_("Beam"), N_("A thin line with a comet of light running along it.")),
-    ("aperture", N_("Aperture"), N_("A fine lens of light opens under pressure and closes softly behind the arriving pointer.")),
+    ("aperture", N_("Aperture"), N_("A ring of light opens as you push and closes behind the arriving pointer.")),
 )
 INTENSITIES = {"quiet": N_("Quiet"), "medium": N_("Medium"), "showpiece": N_("Showpiece"), "classic": N_("Classic")}
 
@@ -124,11 +218,64 @@ def switch_style_groups(with_effects=True):
     """[(group, [(value, name, detail)])] for the style tiles in Switch mode: what a switch plays,
     effects.SWITCH_STYLES, with the effects grouped as the crossing's are."""
     simple = [("match", tr(N_("Same as crossing")), tr(N_("Plays Glow"))),
-              ("locator", tr(N_("Ring")), tr(N_("Closes onto the pointer")))]
+              ("locator", tr(N_("Ring")), tr(N_("Closes onto the pointer"))),
+              ("random", tr(N_("Randomise")), tr(N_("Chooses an animation for each arrival")))]
     with_effects = with_effects and effects_load_error() is None
     aperture = [(tr(TODAY), [("aperture", tr(effects.CLASSIC["aperture"].name),
                               tr(INTENSITIES[effects.CLASSIC["aperture"].intensity]))])] if with_effects else []
-    return [(tr(SIMPLE), simple)] + aperture + style_groups(with_effects)[1:]
+    returns = [(tr(name), [(effect_id, tr(effects.effect(effect_id).name),
+                             tr(INTENSITIES[effects.effect(effect_id).intensity]))
+                            for effect_id in effect_ids])
+                for _module, name, effect_ids, _packs in effects.SWITCH_DIRECTIONS] if with_effects else []
+    return [(tr(SIMPLE), simple)] + aperture + style_groups(with_effects)[1:] + returns
+
+
+FAMILY_CATEGORIES = (
+    N_("All"), N_("Favourites"), N_("Light & Optics"), N_("Portals & Energy"),
+    N_("Physical & Craft"), N_("Comic & Arcade"),
+)
+_FAMILY_CATEGORY = {
+    "Light": "Light & Optics", "Two portals": "Portals & Energy", "Sparks": "Portals & Energy",
+    "Knock-out burst": "Comic & Arcade", "Bubble": "Comic & Arcade",
+    "Pipe pop": "Comic & Arcade", "Swirl gate": "Portals & Energy",
+    "Ink splat": "Physical & Craft", "Lightning hop": "Portals & Energy",
+    "Slingshot": "Portals & Energy", "Cartoon exits": "Comic & Arcade",
+    "Charge": "Portals & Energy", "Pointer handoff": "Portals & Energy",
+    "Membrane": "Physical & Craft",
+    "Instrument": "Physical & Craft", "Folio": "Physical & Craft",
+    "Selvedge": "Physical & Craft", "Rocket": "Portals & Energy",
+}
+
+
+def family_cards(with_effects=True):
+    """Family records for the Design picker, in catalogue order."""
+    return tuple((name, family_category(name), tuple(styles))
+                 for name, styles in style_groups(with_effects))
+
+
+def family_category(name):
+    for source, category in _FAMILY_CATEGORY.items():
+        if name in (source, tr(source)):
+            return category
+    return "Physical & Craft"
+
+
+def filter_family_cards(cards, category="All", query="", favourites=()):
+    """Apply the picker category, search and favourites filters without AppKit."""
+    needle = str(query).strip().casefold()
+    favourites = set(favourites)
+    result = []
+    for name, group, styles in cards:
+        if category not in ("All", "Favourites") and group != category:
+            continue
+        matching = tuple(item for item in styles if needle in
+                         " ".join((name, group, *item)).casefold())
+        if not matching:
+            continue
+        if category == "Favourites" and name not in favourites:
+            continue
+        result.append((name, group, matching))
+    return tuple(result)
 
 
 COLOUR_NAMES = {"signal": N_("Signal"), "colourful": N_("Colourful"), "ocean": N_("Ocean"), "sunset": N_("Sunset"),
@@ -229,8 +376,6 @@ def diagram_marks(this, machines):
 _WHERE = {"left": N_("to the left of"), "right": N_("to the right of"), "top": N_("above"), "bottom": N_("below")}
 
 
-def _joined(names):
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def not_placed(machines):
@@ -252,7 +397,7 @@ def send_items(peers, on, hide, live=lambda entry: True):
     machine whose link is down (`live`) is listed dimmed as unavailable: Beamer is not running there,
     or the machine is off or away. [] with one or none, where the one Send input item stands as it
     always has."""
-    labels = peerlist.labels(peers)
+    labels = peerlist.labels(peers, hide=hide)
     targets = [entry for entry in peers if entry.get("id") and entry.get("in_use", True) is True
                and entry.get("send") is True and entry.get("port") != 0]
     if len(targets) < 2:
@@ -262,19 +407,17 @@ def send_items(peers, on, hide, live=lambda entry: True):
         if entry["id"] == on:
             items.append((entry["id"], tr("Bring input back"), True))
         elif live(entry):
-            items.append((entry["id"], redact(tr("Send input to {name}").format(name=labels[entry['token']]), hide), True))
+            items.append((entry["id"], tr("Send input to {name}").format(name=labels[entry['token']]), True))
         else:
-            items.append((entry["id"], redact(tr("{name} is unavailable").format(name=labels[entry['token']]), hide), False))
+            items.append((entry["id"], tr("{name} is unavailable").format(name=labels[entry['token']]), False))
     return items
 
 
 def where_caption(label):
     """The caption of the side control: today's words with one machine, the chosen one's name with several."""
-    return tr("Where {name} is").format(name=label) if label else tr("Where the other machine is")
+    return tr("Where {name} is").format(name=label) if label else tr("Where the other computer is")
 
 
-def corner_note():
-    return tr("This corner crosses its left or right edge.")
 
 
 def shown_side(side, machines):
@@ -322,15 +465,15 @@ def crossing_state_sentence(paired, sending, connected, armed, paused, full_scre
     """The Crossing page's line under Pause: why nothing can cross, first match wins, and only then
     whether crossing is on, held or paused."""
     if not paired:
-        return tr("Not paired yet, so no edge or shortcut moves input until you pair a machine on Overview.")
+        return tr("Pair a computer on Computers to use edges and the switching shortcut.")
     if not sending:
-        return tr("No machine is driven by this Mac, so edges and the shortcut do nothing.")
+        return tr("No computer is driven by this Mac, so edges and the shortcut do nothing.")
     if not connected:
-        return tr("Not connected to any machine, so edges and the shortcut do nothing yet.")
+        return tr("Not connected to any computer, so edges and the shortcut do nothing yet.")
     if not armed:
         return tr("Only the shortcut is switched on; there is nothing to pause.")
     if paused:
-        return tr("Pauses pointer crossing through this screen, including another machine's pointer. Shortcuts and jump keys still work. Resets when Beamer restarts.")
+        return tr("Pauses pointer crossing through this screen, including another computer's pointer. Shortcuts and jump keys still work. Resets when Beamer restarts.")
     if full_screen_app is not None:
         return tr("Held: an app is full screen.")
     return tr("On. Pause it to lean on an edge without switching.")
@@ -367,13 +510,52 @@ def place_note(style, place, methods, has_notch):
     else:
         place_name = ""
     if place != "notch":
-        return tr("{place} is not one of your ways in, so this only shows how it would look. Turn it on under Crossing.").format(place=place_name) if off else ""
+        return tr("{place} is off. This is a preview. Turn it on in Crossing.").format(place=place_name) if off else ""
     if notch_style_applies(style):
-        return (tr("{place} is not one of your ways in, so this only shows how it would look. Turn it on under Crossing. At the notch, Glow and Beam do not draw: the notch style you choose here plays instead, and their tiles show it.").format(place=place_name)
-                if off else tr("At the notch, Glow and Beam do not draw: the notch style you choose here plays instead, and their tiles show it."))
+        return tr("{place} is off. Turn it on in Crossing.").format(place=place_name) if off else ""
     name = effects.effect(style).name if effects.effect(style) is not None else "The effect"
-    return (tr("{place} is not one of your ways in, so this only shows how it would look. Turn it on under Crossing. {name} draws its own form round the notch.").format(place=place_name, name=name)
+    return (tr("{place} is off. Turn it on in Crossing. {name} uses its own notch animation.").format(place=place_name, name=name)
             if off else tr("{name} draws its own form round the notch.").format(name=name))
+
+
+def design_target_choices(settings, *, hide=False):
+    """The Design page's crossing targets from `settings`: `([(key, title)], {key: (peer id, way)})`,
+    the default first, then one entry for each way the Crossing page has set."""
+    peers = settings.get("peers", [])
+    choices = [("default", tr("All crossings without a custom design"))]
+    targets = {"default": (None, None)}
+    for peer in peerlist.desktops(peers):
+        peer_id = peer.get("id")
+        if not peer_id:
+            continue
+        name = peerlist.label_for(peers, peer_id=peer_id, hide=hide) or tr("an unknown computer")
+        configured = core_ways.ways(settings, peer_id)
+        side = configured.get("side")
+        methods = configured.get("methods", ())
+        crossings = []
+        if "edge" in methods and side:
+            crossings.append(("edge:" + side, tr("{side} edge → {name}").format(
+                side=tr(core_ways.EDGE_NAMES.get(side, side)), name=name)))
+        if "part" in methods and side:
+            for part in configured.get("parts", ()):
+                crossings.append((f"part:{side}:{part}", tr("{side} edge · {part} → {name}").format(
+                    side=tr(core_ways.EDGE_NAMES.get(side, side)), part=tr(part), name=name)))
+        if "corner" in methods:
+            for corner in configured.get("corners") or ([configured["corner"]] if configured.get("corner") else ()):
+                crossings.append(("corner:" + corner, tr("{corner} → {name}").format(
+                    corner=tr(core_ways.CORNER_NAMES.get(corner, corner)), name=name)))
+        if "notch" in methods:
+            crossings.append(("notch", tr("Top notch → {name}").format(name=name)))
+        for way, title in crossings:
+            key = f"crossing:{peer_id}:{way}"
+            targets[key] = (peer_id, way)
+            choices.append((key, title))
+    return choices, targets
+
+
+def design_target_for_mode(mode, target):
+    """Only crossing designs can edit a directed target."""
+    return (None, None) if mode in ("shortcut", "switch", "shake") else target
 
 
 def notch_or_corner_only(methods):
@@ -388,7 +570,7 @@ def notch_or_corner_note(label):
     chosen machine's with several paired, None with one."""
     if label:
         return tr("With only the notch or a corner on, input arrives by the notch's or corner's own side, so this choice does nothing on this Mac; {name}'s own push still follows it.").format(name=label)
-    return tr("With only the notch or a corner on, input arrives by the notch's or corner's own side, so this choice does nothing on this Mac; the other machine's own push still follows it.")
+    return tr("With only the notch or a corner on, input arrives by the notch's or corner's own side, so this choice does nothing on this Mac; the other computer's own push still follows it.")
 
 
 def crossing_rows(methods):
@@ -407,11 +589,9 @@ def crossing_rows(methods):
     }
 
 
-# An IPv4 address or a hardware address, anywhere in a line of text.
-_ADDRESS = re.compile(r"\b(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})\b")
-HIDDEN = "•••"
-
-
 def redact(text, hide):
-    """`text` with every address in it replaced when `hide` is on."""
-    return _ADDRESS.sub(HIDDEN, text) if hide and text else text
+    """Mask addresses and this Mac's host name when address hiding is on."""
+    if not hide or not text:
+        return text
+    hostname = socket.gethostname()
+    return display_identity.redact(text, hide, (hostname, hostname.partition(".")[0]))

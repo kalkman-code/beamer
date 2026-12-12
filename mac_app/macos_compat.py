@@ -1,0 +1,129 @@
+"""Optional macOS APIs, resolved at use rather than when the app imports."""
+import ctypes
+from functools import cache
+
+
+@cache
+def _ax_copy_functions():
+    library = ctypes.CDLL(None)
+    copy = library.AXUIElementCopyAttributeValue
+    copy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    copy.restype = ctypes.c_int32
+    create = library.CFStringCreateWithCString
+    create.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    create.restype = ctypes.c_void_p
+    release = library.CFRelease
+    release.argtypes = [ctypes.c_void_p]
+    release.restype = None
+    return copy, create, release
+
+
+def ax_copy_attribute_value(element, name):
+    import ApplicationServices  # Load the native AX symbols before resolving them.
+    import objc
+
+    copy, create, release = _ax_copy_functions()
+    attribute = create(None, name.encode("utf-8"), 0x08000100)
+    if not attribute:
+        raise MemoryError("Cannot create accessibility attribute name")
+    value = ctypes.c_void_p()
+    try:
+        error = copy(objc.pyobjc_id(element) if element is not None else None,
+                     attribute, ctypes.byref(value))
+        if error or not value.value:
+            return int(error), None
+        # PyObjC 12.2.2 omits Copy-result cleanup for its unicode proxy. Conversion
+        # retains the native value; release only our raw Copy-owned reference below.
+        return int(error), objc.objc_object(c_void_p=value.value)
+    finally:
+        if value.value:
+            release(value)
+        release(attribute)
+
+
+def data_bytes(data):
+    # PyObjC 12.2.2's NSData.__bytes__ retains its buffer exporter on each copy (#689).
+    return memoryview(data).tobytes()
+
+
+def native_dictionary(values):
+    # PyObjC 12.2.2's OC_PythonDictionary leaks a value on every native lookup (#688).
+    # Parallel arrays build a native dictionary without routing lookups through that proxy.
+    from Foundation import NSDictionary
+    return NSDictionary.dictionaryWithObjects_forKeys_(tuple(values.values()), tuple(values))
+
+
+def system_symbol(appkit, name, description=None):
+    create = getattr(appkit.NSImage, "imageWithSystemSymbolName_accessibilityDescription_", None)
+    return create(name, description) if create is not None else None
+
+
+def configure_symbol(appkit, view, size):
+    configuration = getattr(appkit, "NSImageSymbolConfiguration", None)
+    create = getattr(configuration, "configurationWithPointSize_weight_", None)
+    apply = getattr(view, "setSymbolConfiguration_", None)
+    if create is not None and apply is not None:
+        apply(create(size, appkit.NSFontWeightRegular))
+
+
+def input_monitoring(quartz, request=False):
+    name = "CGRequestListenEventAccess" if request else "CGPreflightListenEventAccess"
+    helper = getattr(quartz, name, None)
+    if helper is not None:
+        return bool(helper())
+    try:
+        library = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        helper = getattr(library, "IOHIDRequestAccess" if request else "IOHIDCheckAccess")
+        # IOHIDLib.h: ListenEvent is 1; Granted is 0. The request returns C bool.
+        helper.argtypes = [ctypes.c_uint32]
+        helper.restype = ctypes.c_bool if request else ctypes.c_uint32
+        result = helper(1)
+        return bool(result) if request else result == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def post_event_access(quartz, application_services):
+    check = getattr(quartz, "CGPreflightPostEventAccess", None)
+    return bool((check is None or check()) and application_services.AXIsProcessTrusted())
+
+
+@cache
+def _flipped_runtime():
+    library = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    for name, restype, argtypes in (
+            ("objc_getClass", ctypes.c_void_p, [ctypes.c_char_p]),
+            ("sel_registerName", ctypes.c_void_p, [ctypes.c_char_p]),
+            ("class_getInstanceMethod", ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p]),
+            ("method_getImplementation", ctypes.c_void_p, [ctypes.c_void_p]),
+            ("method_getTypeEncoding", ctypes.c_char_p, [ctypes.c_void_p]),
+            ("class_replaceMethod", ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                                      ctypes.c_char_p])):
+        function = getattr(library, name)
+        function.restype, function.argtypes = restype, argtypes
+    selector = library.sel_registerName(b"isFlipped")
+    # NSTextView's isFlipped is AppKit's own constant YES; it reads nothing from the receiver.
+    method = library.class_getInstanceMethod(library.objc_getClass(b"NSTextView"), selector)
+    if not method:
+        return None
+    return library, selector, library.method_getImplementation(method), library.method_getTypeEncoding(method)
+
+
+def native_flipped(cls):
+    """Answer isFlipped for an NSView subclass natively instead of through a Python callback.
+
+    AppKit asks every ancestor whether it is flipped on each coordinate conversion, so a Python
+    isFlipped on a page container ran about 80,000 times in one first visit to Crossing. The
+    class keeps its Python isFlipped for Python callers; Objective-C callers get AppKit's
+    constant YES. Without the runtime it leaves the Python method in place."""
+    import objc
+
+    try:
+        runtime = _flipped_runtime()
+    except (OSError, AttributeError):
+        runtime = None
+    name = cls.__name__.encode()
+    if runtime is not None and objc.lookUpClass(cls.__name__) is cls:
+        library, selector, implementation, encoding = runtime
+        library.class_replaceMethod(library.objc_getClass(name), selector, implementation, encoding)
+    return cls

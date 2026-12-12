@@ -209,7 +209,7 @@ class StopAfter:
         return self.stopped
 
 
-@unittest.skipUnless(sys.platform == "win32", "Requires Windows SCM callbacks and ctypes ABI; covered on the rig")
+@unittest.skipUnless(sys.platform == "win32", "Requires Windows SCM callbacks and ctypes ABI; covered on the PC")
 class SupervisionTests(unittest.TestCase):
     def test_console_change_closes_old_job_before_replacement(self):
         service = host._ServiceHost(EXE)
@@ -287,7 +287,7 @@ class SupervisionTests(unittest.TestCase):
         launch.assert_called_once()
 
 
-@unittest.skipUnless(sys.platform == "win32", "Requires Windows SCM callbacks and ctypes ABI; covered on the rig")
+@unittest.skipUnless(sys.platform == "win32", "Requires Windows SCM callbacks and ctypes ABI; covered on the PC")
 class ServiceTests(unittest.TestCase):
     def test_stop_during_registration_never_reports_running(self):
         service = host._ServiceHost(EXE)

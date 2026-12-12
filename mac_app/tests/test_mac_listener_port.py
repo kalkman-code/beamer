@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 import bridge
 import settings_store
-from bridge_fakes import PAIRED_TOKEN
+from bridge_fakes import PAIRED_TOKEN, stop_controller
 from fake_link import FakeLink
 from wake import WakingController
 from windows_input import WindowsInput
@@ -31,6 +31,7 @@ class OwnPortTests(unittest.TestCase):
         self.cfg = self.store.load()
         book, identity = bridge.links_from_store(self.store, "1.5.0")
         self.controller = WakingController(self.cfg, logger=logging.getLogger("t"), book=book, identity=identity, link_factory=FakeLink)
+        self.addCleanup(stop_controller, self.controller)
 
     def test_the_port_is_the_settings_own_not_the_first_machines(self):
         # Migrated from 1.4.x, both are 9100; they part when the machines change.
@@ -65,6 +66,7 @@ class OwnPortTests(unittest.TestCase):
 
     def test_a_controller_built_from_a_config_alone_still_listens_where_it_dials(self):
         controller = WakingController(self.cfg, logger=logging.getLogger("t"), link_factory=FakeLink)
+        self.addCleanup(stop_controller, controller)
         self.assertEqual(controller.own_port, self.cfg.port)
 
 

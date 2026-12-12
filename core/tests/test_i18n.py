@@ -6,8 +6,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(1, str(Path(__file__).resolve().parents[2] / "mac_app"))
 
 from core import i18n, locale
+from mac_app import config as mac_config
 
 
 RUSSIAN = r'''msgid ""
@@ -46,6 +48,12 @@ msgstr ""
 
 
 class I18nTests(unittest.TestCase):
+    def test_mac_config_preserves_each_supported_language(self):
+        for code in i18n.LANGUAGES:
+            with self.subTest(language=code):
+                raw = {"host": "", "port": 0, "auth_token": "", "language": code}
+                self.assertEqual(mac_config.parse_config(raw).language, code)
+
     def tearDown(self):
         i18n.install("en")
 
@@ -76,6 +84,33 @@ class I18nTests(unittest.TestCase):
         self.assertEqual(i18n.tr("Not yet"), "Not yet")
         self.assertEqual(i18n.tr("Never seen"), "Never seen")
 
+    def test_empty_text_never_reads_the_catalogue_header(self):
+        for code in ("it", "ru", "tr"):
+            i18n.install(code)
+            self.assertEqual(i18n.tr(""), "")
+        i18n.install("en")
+
+    def test_phone_summary_plural_follows_total_not_connected_count(self):
+        singular = "{connected} of {count} phone connected · context shared with {shared}"
+        plural = "{connected} of {count} phones connected · context shared with {shared}"
+        expected = {
+            "fr": {
+                1: "1 téléphone au total · connexions : {connected} · contexte partagé avec 0",
+                2: "2 téléphones au total · connexions : {connected} · contexte partagé avec 0",
+            },
+            "it": {
+                1: "1 telefono in totale · connessioni: {connected} · contesto condiviso con 0",
+                2: "2 telefoni in totale · connessioni: {connected} · contesto condiviso con 0",
+            },
+        }
+        for code, totals in expected.items():
+            catalogue = i18n.load(code)
+            for count, connected in ((1, 0), (1, 1), (2, 0), (2, 1)):
+                with self.subTest(language=code, paired=count, connected=connected):
+                    actual = catalogue.ngettext(singular, plural, count).format(
+                        count=count, connected=connected, shared=0)
+                    self.assertEqual(actual, totals[count].format(connected=connected))
+
     def test_a_broken_catalogue_leaves_beamer_in_english(self):
         self.catalogue('msgid "Open"\nnonsense\n')
         self.assertEqual(i18n.install("ru"), "en")
@@ -84,13 +119,36 @@ class I18nTests(unittest.TestCase):
     def test_automatic_takes_the_first_preferred_language_beamer_has(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("BEAMER_LANGUAGE", None)
-            self.assertEqual(i18n.resolve("auto", ["fr-FR", "it-IT", "en-GB"]), "it")
+            self.assertEqual(i18n.resolve("auto", ["fr-FR", "it-IT", "en-GB"]), "fr")
             self.assertEqual(i18n.resolve("auto", ["en-US", "it"]), "en")
             self.assertEqual(i18n.resolve("auto", ["it_IT.UTF-8"]), "it")
-            self.assertEqual(i18n.resolve("auto", ["de"]), "en")
+            self.assertEqual(i18n.resolve("auto", ["de"]), "de")
+            self.assertEqual(i18n.resolve("auto", ["es-ES", "en-GB"]), "es")
+            self.assertEqual(i18n.resolve("auto", ["zh-Hans-CN", "en-GB"]), "zh_Hans")
+            self.assertEqual(i18n.resolve("auto", ["zh_CN.UTF-8"]), "zh_Hans")
+            self.assertEqual(i18n.resolve("auto", ["zh-Hant-TW", "en-GB"]), "en")
+            self.assertEqual(i18n.resolve("auto", ["zh-Hant-CN", "en-GB"]), "en")
+            self.assertEqual(i18n.resolve("auto", ["pt-BR", "en-GB"]), "pt_BR")
+            self.assertEqual(i18n.resolve("auto", ["pt_PT", "en-GB"]), "en")
+            self.assertEqual(i18n.resolve("auto", ["tr-TR", "en-GB"]), "tr")
+            self.assertEqual(i18n.resolve("auto", ["tr_TR.UTF-8"]), "tr")
             self.assertEqual(i18n.resolve("en", ["it"]), "en")
             self.assertEqual(i18n.resolve("it", ["en"]), "it")
+            self.assertEqual(i18n.resolve("tr", ["en"]), "tr")
             self.assertEqual(i18n.resolve("xx", ["it"]), "it")
+
+    def test_turkish_catalogue_loads_with_two_plural_forms(self):
+        self.assertEqual(i18n.LANGUAGES.get("tr"), "Türkçe")
+        self.assertEqual(i18n.install("tr"), "tr")
+        self.assertEqual(i18n.tr("Crossing"), "Geçiş")
+        self.assertNotEqual(i18n.tr("Open"), "Open")
+        catalogue = i18n.load("tr")
+        header = i18n.parse_po((i18n.locales_dir() / "tr.po").read_text(encoding="utf-8"))[0]["msgstr"][0]
+        self.assertIn("Plural-Forms: nplurals=2; plural=(n > 1);", header)
+        for n in (0, 1, 2, 5):
+            rendered = catalogue.ngettext("{count} paired phone", "{count} paired phones", n).format(count=n)
+            self.assertIn(str(n), rendered)
+            self.assertNotIn("phone", rendered)
 
     def test_the_environment_forces_a_language(self):
         with mock.patch.dict(os.environ, {"BEAMER_LANGUAGE": "it"}):
@@ -109,6 +167,29 @@ class I18nTests(unittest.TestCase):
         text = i18n.tr("Beam to {name}")
         self.assertTrue(text.startswith("⟦") and text.endswith("⟧"))
         self.assertEqual(text.format(name="Mac").count("Mac"), 1)
+
+    def test_upper_follows_the_language_for_dotted_and_dotless_i(self):
+        i18n.install("tr")
+        self.assertEqual(i18n.upper("Linux izinleri"), "LİNUX İZİNLERİ")
+        self.assertEqual(i18n.upper("ılık"), "ILIK")
+        i18n.install("en")
+        self.assertEqual(i18n.upper("Linux izinleri"), "LINUX IZINLERI")
+
+    def test_design_trigger_sentences_are_translated(self):
+        from mac_app.design_page_model import TRIGGERS
+        i18n.install("de")
+        for _key, _title, sentence, _symbol in TRIGGERS:
+            with self.subTest(sentence=sentence):
+                self.assertNotEqual(i18n.tr(sentence), sentence)
+
+    def test_mobile_page_name_is_translated_where_it_is_linked(self):
+        for code in ("ru", "es"):
+            i18n.install(code)
+            page = i18n.tr("Mobile")
+            for message in ("Pair a phone in Mobile", "Open Mobile", "Phone zone in Mobile"):
+                with self.subTest(language=code, message=message):
+                    self.assertNotIn("Mobile", i18n.tr(message))
+                    self.assertIn(page[:4], i18n.tr(message))
 
     def test_joined_lists_names(self):
         self.assertEqual(i18n.joined([]), "")

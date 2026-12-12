@@ -1,0 +1,854 @@
+{
+ "capability": "desktop_shortcuts_v1",
+ "message": "desktop_shortcuts_sync",
+ "version": 1,
+ "symbols": [
+  "app",
+  "browser",
+  "copy",
+  "paste",
+  "cut",
+  "undo",
+  "redo",
+  "keyboard",
+  "text",
+  "folder",
+  "media",
+  "window",
+  "arrow",
+  "star",
+  "code",
+  "terminal"
+ ],
+ "modifiers": [
+  "primary",
+  "cmd",
+  "ctrl",
+  "alt",
+  "shift"
+ ],
+ "named_keys": [
+  "enter",
+  "esc",
+  "tab",
+  "space",
+  "backspace",
+  "delete",
+  "insert",
+  "home",
+  "end",
+  "page_up",
+  "page_down",
+  "left",
+  "right",
+  "up",
+  "down",
+  "f1",
+  "f2",
+  "f3",
+  "f4",
+  "f5",
+  "f6",
+  "f7",
+  "f8",
+  "f9",
+  "f10",
+  "f11",
+  "f12",
+  "f13",
+  "f14",
+  "f15",
+  "f16",
+  "f17",
+  "f18",
+  "f19",
+  "f20",
+  "f21",
+  "f22",
+  "f23",
+  "f24"
+ ],
+ "vectors": [
+  {
+   "name": "two-shortcuts",
+   "valid": true,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "empty-list-is-valid",
+   "valid": true,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 13,
+     "shortcuts": []
+    }
+   }
+  },
+  {
+   "name": "revision-zero-empty",
+   "valid": true,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 0,
+     "shortcuts": []
+    }
+   }
+  },
+  {
+   "name": "unknown-version",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 2,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "bool-revision",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": true,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "negative-revision",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": -1,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "unknown-symbol",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "rocket",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "empty-name",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "name-over-48",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "unknown-modifier",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "meta"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "duplicate-modifier",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "alt",
+         "alt"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "unpressable-key",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "launch_app1",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "duplicate-id",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "extra-field",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       },
+       "colour": "red"
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "33-shortcuts",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "AQIDBAUGBwgJCgsMDQ4PEA",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "1fac1cdb-649b-43ba-9a5e-d5906880580b",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "94fa2c8c-bcb1-4b65-8e29-bc2202c663b9",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "73bea9ed-0945-45be-bb1c-6c1cc04dc95d",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "4b9e9406-9566-42dc-9559-0f516da711e9",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "dbd1587a-bbc1-4d1b-86f6-b99eb8fe1acd",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "afea1886-ee59-4dc2-8ac6-05dc6a90547b",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "71db3c67-727b-4acf-98a3-3be527d9e9dc",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "123e4607-2b34-44b1-91a5-fa9e042af01c",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "62ee8564-8836-4595-a1bf-bcc255e596a4",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "11bb7748-7fee-4989-a5be-2f6408ba6494",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "7962293b-8de9-4cf1-8156-524cb0f51d43",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "c92271ff-f25f-44a7-bb8e-40c005440f81",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "8783fd01-aa2c-43c1-afa5-af238e9434a2",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "b9e82488-17ab-4033-a490-ccd8c8380533",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "39c5a883-ea15-4b8b-b193-37f61ff357cf",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "d56f14f4-8a0b-4aa0-949b-5aa8676839cf",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "f897c0e2-5807-46da-98f8-df4c4008290b",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "9ee8bd03-1a60-498a-9078-d3739e460f9f",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "fad807a0-7c97-46c9-b69a-ea967de70243",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "1a630fa5-b899-453a-8f0a-9c29deccf777",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "8548afdb-93f8-482f-a7d6-4fa87cdb15cd",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "1ac97e2e-52e7-405a-91ed-6788c5a25bb0",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "32bdc89f-dd9c-46fc-8c49-580765f6b541",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "4cc75dc2-2c9f-4f27-b491-fdeece42346a",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "b1553cb5-940d-403a-90db-bb81d245b656",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "0005e5b6-f24e-4351-90ac-30cd5f9e268b",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "13d931bf-4b8a-49f8-9747-7cbe3230d4d5",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "105c3ee6-904e-469c-9c8d-48eb35bc7da7",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "ceef7fd3-2bcd-43d0-b03a-ef1c1bfe013c",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "1530ab4c-44ea-445d-926f-fbc1a51d3e78",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "736e96ca-4305-4a2f-99ff-694b873df4a5",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "dc53c03f-6eed-4a42-b71e-e6da88f6672e",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      },
+      {
+       "id": "84ccc30c-ea58-4656-b73a-c76ee04cbda2",
+       "name": "S",
+       "icon": "star",
+       "chord": {
+        "key": "a",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "peer-id-not-a-machine-id",
+   "valid": false,
+   "message": {
+    "type": "desktop_shortcuts_sync",
+    "data": {
+     "version": 1,
+     "peer_id": "nope",
+     "revision": 12,
+     "shortcuts": [
+      {
+       "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+       "name": "Build",
+       "icon": "terminal",
+       "chord": {
+        "key": "b",
+        "modifiers": [
+         "primary"
+        ]
+       }
+      },
+      {
+       "id": "0b1f2a3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+       "name": "Café 第二",
+       "icon": "star",
+       "chord": {
+        "key": "f5",
+        "modifiers": []
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

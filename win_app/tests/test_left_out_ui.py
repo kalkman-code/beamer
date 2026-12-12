@@ -7,7 +7,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 import machines_win
 import theme
@@ -37,15 +37,16 @@ class LeftOutRowTests(unittest.TestCase):
         state = SimpleNamespace(tone="amber", word="Linked", detail="Connected to Studio.")
         row.refresh(entry, "Studio", state, "Mac · 192.0.2.10 · port 24820", cycle_mode="last")
 
-        self.assertEqual(row.left_out.text(), "Put back")
-        self.assertFalse(row.left_out_note.isHidden())
-        self.assertEqual(row.left_out_note.text(), "Left out of the layout. The shortcut and the menu still reach it.")
+        # The Left out toggle row handles both actions. Its help explains the shortcut.
+        self.assertTrue(row.left_out.isChecked())
+        self.assertEqual(row.left_out.accessibleName(), "Studio: Exclude from pointer crossings")
+        self.assertTrue(any(note.text() == "When on, this computer stays paired and linked but is excluded from pointer crossings. The shortcut, menu and clipboard still reach it."
+                            for note in row._toggles.findChildren(QLabel)))
         row.left_out.click()
         self.assertEqual(calls, [("token", False)])
 
         row.refresh({**entry, "left_out": False}, "Studio", state, "Mac · 192.0.2.10 · port 24820", cycle_mode="last")
-        self.assertEqual(row.left_out.text(), "Leave out")
-        self.assertTrue(row.left_out_note.isHidden())
+        self.assertFalse(row.left_out.isChecked())
 
 
 if __name__ == "__main__":

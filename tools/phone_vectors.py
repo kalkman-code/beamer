@@ -398,8 +398,8 @@ def build_frames() -> dict:
         "an acknowledgement, the responder sending the owner on, and the owner letting go.",
         token_for("v6-main"), INITIATOR_ID, RESPONDER_ID,
     )
-    main.send(I_TO_R, protocol.hello_v6(INITIATOR_ID, INITIATOR_NAME, "macos", "1.5.0", CAPS, 24820, hw="02:00:5e:10:00:01"))
-    main.send(R_TO_I, protocol.welcome_v6(RESPONDER_ID, "VECTOR-PC", "windows", "1.5.0", CAPS, True, hw="02:00:5e:10:00:02"))
+    main.send(I_TO_R, protocol.hello_v6(INITIATOR_ID, INITIATOR_NAME, "macos", "1.5.0", CAPS, 24820, hw="00:00:5e:00:53:0d"))
+    main.send(R_TO_I, protocol.welcome_v6(RESPONDER_ID, "VECTOR-PC", "windows", "1.5.0", CAPS, True, hw="00:00:5e:00:53:0e"))
     main.send(I_TO_R, protocol.paired_msg([THIRD_ID]))
     main.send(R_TO_I, protocol.paired_msg([THIRD_ID]))
     main.send(R_TO_I, protocol.arrangement_v6("left", WALL - 600, RESPONDER_ID))
@@ -551,7 +551,7 @@ def unused_bits_set(last: str) -> str:
 def hello_fields(**change) -> dict:
     data = {
         "version": 6, "id": protocol.id_text(INITIATOR_ID), "name": "Vector Mac", "platform": "macos", "app": "1.5.0",
-        "caps": ["clipboard", "text"], "port": 24820, "hw": "02:00:5e:10:00:01",
+        "caps": ["clipboard", "text"], "port": 24820, "hw": "00:00:5e:00:53:0d",
     }
     data.update(change)
     return data
@@ -622,8 +622,8 @@ def build_malformed() -> dict:
         ("no type", b'{"data":{}}', "message", "ignore", False),
         ("a type that is not a string", b'{"type":5,"data":{}}', "message", "ignore", False),
         ("data that is not an object", b'{"type":"ping","data":[]}', "message", "ignore", False),
-        ("hello: hw in upper case", hello(hw="02:00:5E:10:00:01"), "hello", "answer_invalid_hello", False),
-        ("hello: hw too short", hello(hw="02:00:5e"), "hello", "answer_invalid_hello", False),
+        ("hello: hw in upper case", hello(hw="00:00:5E:00:53:0D"), "hello", "answer_invalid_hello", False),
+        ("hello: hw too short", hello(hw="00:00:5e"), "hello", "answer_invalid_hello", False),
         ("hello: app empty", hello(app=""), "hello", "answer_invalid_hello", False),
         ("hello: app over 32 characters", hello(app="x" * 33), "hello", "answer_invalid_hello", False),
         ("hello: app outside printable ASCII", hello(app="1.5.0é"), "hello", "answer_invalid_hello", False),

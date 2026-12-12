@@ -459,19 +459,14 @@ EFFECTS = [
     ),
     effect(
         "filings", N_("Filings"), "medium",
-        N_("Scattered sparks swing round to point at the pointer and creep in like iron filings to a "
-        "magnet, the edge warming beside it; at breakthrough they are sucked through the point, and "
-        "on the other screen the same sparks are thrown back out and fall."),
+        N_("Sparks gather round the pointer as you push, then scatter where it lands."),
         dict(N=24, R=72, align=True, len0=2.5, len1=8, crawl=0, arcs=False, flash=70, core=18,
              implode=0.2, departSeconds=0.55, still=9, stillR=(12, 26)),
         dict(M=26, V=500, drag=6.5, G=320, life=0.62, branch=0, pop=20, arriveSeconds=0.65),
     ),
     effect(
         "discharge", N_("Discharge"), "showpiece",
-        N_("The boundary charges up: sparks crawl along it and forty filings wheel in, with a crackle "
-        "arcing to the pointer at every tick. At breakthrough the whole charge implodes through the "
-        "point with a last arc; where it lands it goes off like a sparkler, stars splitting as they "
-        "fall."),
+        N_("Sparks gather along the edge, flash through the crossing, then burst and fall where the pointer lands."),
         dict(N=40, R=104, align=True, len0=3, len1=11, crawl=8, arcs=True, flash=120, core=26,
              implode=0.24, departSeconds=0.75, still=13, stillR=(14, 34)),
         dict(M=30, V=600, drag=6, G=260, life=0.72, branch=9, pop=30, arriveSeconds=0.78),

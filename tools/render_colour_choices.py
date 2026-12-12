@@ -76,7 +76,16 @@ class MacRenderer:
         else:
             view = self.previews.effect_still(style, lambda: colour, logging.getLogger("colour-render"), height=84)
         view.setFrame_(((0, 0), (180, 84)))
-        return self.capture(view)
+        try:
+            return self.capture(view)
+        finally:
+            from core import design_policy
+            # A one-shot canvas has no retained backing; its painter closes over the view.
+            view.painter = None
+            lease = getattr(view, "surface_lease", None)
+            if lease is not None:
+                design_policy.SURFACES.release(lease)
+                view.surface_lease = None
 
     def changed_pixels(self, image, baseline):
         data, before, channels = bytes(image.bitmapData()), bytes(baseline.bitmapData()), image.samplesPerPixel()
@@ -253,6 +262,7 @@ class QtRenderer:
         widget.setFixedHeight(84)
         widget.resize(180, 84)
         image = self.image(180, 84)
+        image.fill(self.QColor(self.theme.colour("ground")))
         painter = self.QPainter(image)
         widget._paint_still(painter, widget._still_time(), still=True)
         painter.end()

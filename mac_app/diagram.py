@@ -14,10 +14,14 @@ import objc
 import motion
 import pages
 import theme
-from core.resistance_strip import MAX_RESISTANCE, resistance_x
+from macos_compat import native_dictionary
+from core.resistance_strip import MAX_RESISTANCE, resistance_x, slider_fraction, slider_value
+from core import crossing_resistance
 from core import ways as core_ways
 from core import identify_screens
-from core.i18n import N_, tr
+from core import i18n
+from core import desk_zones, drawn
+from core.i18n import N_, tr, trc
 
 POSITION_WORDS = {"right of": N_("right of"), "left of": N_("left of"),
                   "below": N_("below"), "above": N_("above")}
@@ -29,13 +33,13 @@ def _rect(frame):
     return ((x, y), (w, h))
 
 
-def _beside_display_numbers(frame, badges):
+def _beside_tile_overlays(frame, overlays):
     x, y, width, height = frame
     spans = [(x, x + width)]
-    for badge in badges:
-        if badge.isHidden():
+    for overlay in overlays:
+        if overlay.isHidden():
             continue
-        box = badge.frame()
+        box = overlay.frame()
         if y + height <= box.origin.y or y >= box.origin.y + box.size.height:
             continue
         left, right = box.origin.x - 4, box.origin.x + box.size.width + 4
@@ -57,8 +61,16 @@ def _set_layer_frame_if_changed(layer, frame):
 
 def _text_width(text, font):
     return AppKit.NSAttributedString.alloc().initWithString_attributes_(
-        text, {AppKit.NSFontAttributeName: font}
+        text, native_dictionary({AppKit.NSFontAttributeName: font})
     ).size().width
+
+
+def fitted_screen_label(label, number, width):
+    """Text and size for a screen tile label that fits whole: smaller type, then the number alone."""
+    for size in (theme.TYPE["note"], theme.TYPE["small"], 10.0):
+        if _text_width(label, theme.font(size, 600)) <= width:
+            return label, size
+    return str(number), theme.TYPE["note"]
 
 
 def _text_layer(size, ink, align=Quartz.kCAAlignmentCenter):
@@ -74,7 +86,7 @@ def _text_layer(size, ink, align=Quartz.kCAAlignmentCenter):
 
 def _text_height(text, font, width):
     return AppKit.NSAttributedString.alloc().initWithString_attributes_(
-        text, {AppKit.NSFontAttributeName: font}
+        text, native_dictionary({AppKit.NSFontAttributeName: font})
     ).boundingRectWithSize_options_((max(1, width), 10000), AppKit.NSStringDrawingUsesLineFragmentOrigin).size.height
 
 
@@ -342,7 +354,7 @@ def outcome_for_tile(state, crosses, is_own=False):
     if state == "overlap":
         return tr("Overlaps")
     if state in ("gap", "between", "set-elsewhere", "set_elsewhere"):
-        return tr("Drag to connect")
+        return tr("Drag to touch")
     if not crosses:
         return tr("Edge off")
     return tr("Crosses")
@@ -361,9 +373,9 @@ class AtlasAccessibleElement(AppKit.NSObject):
 
     def accessibilityLabel(self):
         if self.kind == "recentre":
-            name = self.canvas.labels.get(self.canvas.selected, tr("machine"))
+            name = self.canvas.labels.get(self.canvas.selected, tr("computer"))
             return tr("Recentre {name}").format(name=name)
-        name = self.canvas.labels.get(self.key, tr("Machine · {id}").format(id=self.key[-6:]))
+        name = self.canvas.labels.get(self.key, tr("an unknown computer"))
         if self.kind == "cycle":
             return tr("{name}, In the shortcut's cycle").format(name=name)
         word = self.canvas.tile_words.get(self.key)
@@ -413,6 +425,8 @@ class AtlasCanvas(AppKit.NSView):
 
     HEIGHT = 260.0
     INSET = 14.0
+    # (machine, display or None) -> whether the Map's padlock holds that screen, or any of the machine's.
+    locked_at = None
 
     @staticmethod
     def snap_radius_for_scale(scale):
@@ -432,9 +446,13 @@ class AtlasCanvas(AppKit.NSView):
         self.tiles = {}
         self.states = {}
         self.labels = {}
+        self.display_labels = {}
         self.tile_words = {}
         self.machine_picker = False
         self.read_only = False
+        self.arranging = True
+        self.easy_mode = True
+        self.identifying = False
         self.fixed_machine_id = ""
         self.older = set()
         self.selected = None
@@ -443,10 +461,28 @@ class AtlasCanvas(AppKit.NSView):
         self.cycle_enabled = False
         self.keyboard_focus = False
         self.hovered = None
+        self.hover_edge = None
+        self.active_edge = None
+        self.easy_press = None
+        self.easy_press_point = None
+        self.on_easy_click = None
+        self._context_menu_targets = []
+        self.outcome_pill_layers = {}
+        self.lock_glyph_layers = {}
+        self.perimeter_tick_layers = []
+        self.perimeter_highlight_layer = Quartz.CAShapeLayer.layer()
+        self.perimeter_highlight_layer.setFillColor_(AppKit.NSColor.clearColor().CGColor())
+        self.perimeter_highlight_layer.setLineCap_(Quartz.kCALineCapRound)
+        self.perimeter_highlight_layer.setLineWidth_(5)
+        self.perimeter_highlight_layer.setZPosition_(26)
+        self.perimeter_highlight_layer.setHidden_(True)
+        self.layer().addSublayer_(self.perimeter_highlight_layer)
+        self.perimeter_corner_layers = []
         self.focus_layer = _box(None, "ink_2", 4)
         self.focus_layer.setBorderWidth_(2)
         self.focus_layer.setHidden_(True)
         self.layer().addSublayer_(self.focus_layer)
+        self.focus_layers = [self.focus_layer]
         self.layer_for_tile = {}
         self.display_layers = {}
         self.display_number_layers = {}
@@ -460,6 +496,8 @@ class AtlasCanvas(AppKit.NSView):
         self.contact_layers = {}
         self.seam_segments = []
         self.mark_layers = {}
+        self.desk_zone_layers = {}
+        self.desk_zone_document = desk_zones.empty()
         self.corner_halo_layers = {}
         self.wrap_layers = {}
         self.recentre_layer = _box("panel", None, 4)
@@ -497,6 +535,15 @@ class AtlasCanvas(AppKit.NSView):
         self.on_rename = None
         self.on_cycle_change = None
         self.on_leave_out = None
+        self.on_screen_lock = None
+        self.padlocks = {}
+        self.padlock_targets = {}
+        self.padlock_states = {}
+        self.on_tool_reset = None
+        self.clear_mode = False
+        self.on_clear_drawing = None
+        self.reset_mode = False
+        self.on_reset_zones = None
         self.reduced_motion = False
         self.last_announcement = ""
         self.setAccessibilityElement_(True)
@@ -522,23 +569,28 @@ class AtlasCanvas(AppKit.NSView):
     @objc.python_method
     def show_layout(self, tiles, states, labels, own_id, selected, cycle=None, cycle_enabled=False,
                     older=(), animate=False, tile_words=None, machine_picker=False, read_only=False,
-                    fixed_machine_id=None):
+                    fixed_machine_id=None, display_labels=None):
         """`own_id` anchors the viewed machine's seams; picker mode includes it in selection."""
         cycle = dict(cycle or {})
         older = set(older)
         tile_words = dict(tile_words or {})
         fixed_machine_id = own_id if fixed_machine_id is None else fixed_machine_id
+        display_labels = display_labels or {}
         if (tiles == self.tiles and states == self.states and labels == self.labels
                 and own_id == self.own_id and selected == self.selected
                 and cycle == self.cycle and bool(cycle_enabled) == self.cycle_enabled
                 and older == self.older and tile_words == self.tile_words
                 and bool(machine_picker) == self.machine_picker and bool(read_only) == self.read_only
                 and fixed_machine_id == self.fixed_machine_id):
-            return
+            if display_labels == self.display_labels:
+                return
         self.tiles = copy.deepcopy(tiles)
         self.states = copy.deepcopy(states)
         self.labels = dict(labels)
+        self.display_labels = copy.deepcopy(display_labels)
         self.own_id = own_id
+        if selected != self.selected:
+            self.last_announcement = ""
         self.selected = selected
         self.cycle = cycle
         self.cycle_enabled = bool(cycle_enabled)
@@ -560,18 +612,29 @@ class AtlasCanvas(AppKit.NSView):
                               self.dot_for_tile.pop(key), self.cycle_for_tile.pop(key),
                               self.resize_layers.pop(key)):
                     layer.removeFromSuperlayer()
+                pill = self.outcome_pill_layers.pop(key, None)
+                if pill is not None:
+                    pill.removeFromSuperlayer()
+                for lock_key in [lk for lk in self.lock_glyph_layers if lk[0] == key]:
+                    self.lock_glyph_layers.pop(lock_key).removeFromSuperlayer()
         self.setAccessibilityLabel_(self.last_announcement or self._description())
         self.setNeedsLayout_(True)
         self.setNeedsDisplay_(True)
-        if self.superview() is not None:
-            self.layoutSubtreeIfNeeded()
         self._draw(animate and not self.reduced_motion)
+
+    @objc.python_method
+    def set_desk_zones(self, document):
+        document = desk_zones.normalise(document)
+        if document == self.desk_zone_document:
+            return
+        self.desk_zone_document = document
+        self._draw(False)
 
     @objc.python_method
     def _description(self):
         parts = []
         for key, tile in self.tiles.items():
-            label = self.labels.get(key, tr("Machine · {id}").format(id=key[-6:]))
+            label = self.labels.get(key, tr("an unknown computer"))
             state = self.states.get(key, {}).get("state")
             sentence = self.states.get(key, {}).get("sentence", "")
             if sentence:
@@ -597,7 +660,7 @@ class AtlasCanvas(AppKit.NSView):
                 sentence = (tr("{name} is in the shortcut's cycle.") if self.cycle.get(key, True) else
                             tr("{name} is out of the shortcut's cycle."))
                 parts.append(sentence.format(name=label))
-        return " ".join(parts) or tr("No machines paired.")
+        return " ".join(parts) or tr("No computers paired.")
 
     def accessibilityChildren(self):
         children = []
@@ -610,13 +673,24 @@ class AtlasCanvas(AppKit.NSView):
         if self._show_recentre():
             children.append(self.accessible_elements.setdefault(
                 "recentre", AtlasAccessibleElement.alloc().initWithCanvas_key_kind_(self, self.selected, "recentre")))
+        if self.arranging:
+            children.extend(button for button in self.padlocks.values() if not button.isHidden())
         return children
+
+    @objc.python_method
+    def _focus_tile(self, key):
+        self.selected = key
+        # A click can change the resolution editor without reloading the map.
+        # Replace the previous screen's announcement on the native view too.
+        self.last_announcement = ""
+        name = self.labels.get(key, tr("an unknown computer"))
+        self.setAccessibilityLabel_(tr("Selected computer: {name}").format(name=name))
 
     @objc.python_method
     def select_tile(self, key):
         if key not in self.tiles or (key == self.own_id and not self.machine_picker):
             return
-        self.selected = key
+        self._focus_tile(key)
         if self.on_select:
             self.on_select(key)
         self._draw(False)
@@ -635,6 +709,14 @@ class AtlasCanvas(AppKit.NSView):
         return [item[3] for row in rows for item in sorted(row, key=lambda entry: entry[1])]
 
     @objc.python_method
+    def _locked(self, machine, display):
+        """A locked screen neither moves nor takes zone edits here; say why instead."""
+        if machine is None or not callable(self.locked_at) or not self.locked_at(machine, display):
+            return False
+        self.announce(tr("This screen is locked. Unlock it with its padlock on the Map."))
+        return True
+
+    @objc.python_method
     def announce(self, sentence):
         self.last_announcement = sentence
         self.setAccessibilityLabel_(sentence)
@@ -645,7 +727,7 @@ class AtlasCanvas(AppKit.NSView):
 
     @objc.python_method
     def announce_move(self, peer, tile, state):
-        name = self.labels.get(peer, f"Machine · {peer[-6:]}")
+        name = self.labels.get(peer, tr("an unknown computer"))
         own = self.tiles.get(self.own_id, {})
         side = "right of" if tile["x"] >= own.get("x", 0) + own.get("w", 0) else \
             "left of" if tile["x"] + tile["w"] <= own.get("x", 0) else \
@@ -668,7 +750,7 @@ class AtlasCanvas(AppKit.NSView):
 
     @objc.python_method
     def announce_resize(self, key):
-        name = self.labels.get(key, tr("Machine · {id}").format(id=key[-6:]))
+        name = self.labels.get(key, tr("an unknown computer"))
         self.announce(tr("{name} resized.").format(name=name))
 
     @objc.python_method
@@ -741,27 +823,60 @@ class AtlasCanvas(AppKit.NSView):
         return self.cycle_enabled and key != self.own_id
 
     @objc.python_method
+    def _label_frame(self, key, frame):
+        """The part of a tile its words may use: a tile with several displays puts them over the
+        first, so the name and state never run across the divider into the next display."""
+        screens = self._screen_frames(key)
+        return min(screens, key=lambda screen: (screen[0], screen[1])) if screens else frame
+
+    @objc.python_method
+    def _screen_frames(self, key):
+        # Hidden layers survive display removal and must not remain interactive.
+        layers = [layer for layer in self.display_layers.get(key) or () if not layer.isHidden()]
+        if len(layers) < 2:
+            return []
+        return [(layer.frame().origin.x, layer.frame().origin.y,
+                 layer.frame().size.width, layer.frame().size.height) for layer in layers]
+
+    @objc.python_method
+    def _tile_overlays(self, key):
+        return (*self.display_number_layers.get(key, ()),
+                *(button for (computer, _display), button in self.padlocks.items() if computer == key))
+
+    @objc.python_method
     def _title_rect(self, key, frame):
-        return _beside_display_numbers(self._title_without_numbers(key, frame),
-                                       self.display_number_layers.get(key, ()))
+        frame = self._label_frame(key, frame)
+        return _beside_tile_overlays(self._title_without_numbers(key, frame), self._tile_overlays(key))
+
+    @objc.python_method
+    def _is_screen_locked(self, computer, display):
+        return bool(computer and callable(self.locked_at) and self.locked_at(computer, display))
 
     @objc.python_method
     def _title_without_numbers(self, key, frame):
-        """The name's text rect. Beside the shortcut-cycle tick the name stays centred on the tile while
-        it fits the room left symmetric by the tick, else takes the room left of the tick; a tile 44 to
-        56pt tall puts the name on its own row above the tick."""
+        """The name's text rect, reserving right gutter for lock glyph/padlock or shortcut-cycle tick."""
         x, y, width, height = frame
+        displays = self.tiles.get(key, {}).get("displays") or {"0": {}}
+        first_disp = str(next(iter(displays), "0"))
+        lock_gutter = 0.0
+        if self.arranging and not self.easy_mode and width >= 20 and height >= 20:
+            lock_gutter = 34.0
+        elif self._is_screen_locked(key, first_disp):
+            lock_gutter = 22.0
+        pad = 12.0 if width >= 76 else 6.0
+        right_pad = max(pad, lock_gutter)
         if height < 32:
-            return x + 5, self._title_top(frame), max(1, width - 10), max(1, height - 12)
+            return x + 5, self._title_top(frame), max(1, width - 5 - max(5.0, lock_gutter)), max(1, height - 12)
         if not self._shows_cycle(key):
-            return x + 8, self._title_top(frame), max(1, width - 16), 20
+            return x + pad, self._title_top(frame), max(1, width - pad - right_pad), 20
         if 44 <= height < 56:
-            return x + 8, y + 4, max(1, width - 16), 20
-        room = 8 + CYCLE_BOX + 6
-        label = self.labels.get(key, f"Machine · {key[-6:]}")
+            return x + pad, y + 4, max(1, width - pad - right_pad), 20
+        room = max(8 + CYCLE_BOX + 6, right_pad)
+        label = self.labels.get(key, tr("an unknown computer"))
         if height >= 56 and _text_width(label, theme.font(theme.TYPE["body"], 600)) <= width - 2 * room:
             return x + room, self._title_top(frame), width - 2 * room, 20
-        return x + 8, self._title_top(frame), max(1, self._cycle_box(frame)[0] - 6 - x - 8), 20
+        right_edge = min(self._cycle_box(frame)[0] - 6, x + width - lock_gutter)
+        return x + pad, self._title_top(frame), max(1, right_edge - x - pad), 20
 
     @staticmethod
     def _cycle_box(frame):
@@ -783,10 +898,15 @@ class AtlasCanvas(AppKit.NSView):
     def _can_resize(self, key):
         tile = self.tiles.get(key)
         state = self.states.get(key, {})
-        return (tile is not None and not self.read_only
+        return (tile is not None and not self.read_only and not self.machine_picker
                 and not any(tile.get(flag) or state.get(flag) for flag in ("left_out", "shelved", "dormant"))
                 and tile.get("in_use") is not False and state.get("in_use") is not False
                 and (key == self.fixed_machine_id or not tile.get("display_offsets")))
+
+    @objc.python_method
+    def _resize_frame(self, key, frame):
+        screens = self._screen_frames(key)
+        return max(screens, key=lambda screen: (screen[0] + screen[2], screen[1] + screen[3]), default=frame)
 
     @staticmethod
     def _resize_rect(frame):
@@ -800,10 +920,13 @@ class AtlasCanvas(AppKit.NSView):
         if self._third_hit(point):
             return None
         frames, _scale = self._map()
+        display_owner, _display = self.display_at(point)
         for key, frame in reversed(list(frames.items())):
-            if not self._can_resize(key):
+            # Only the tile whose grip is drawn (selected or hovered) answers, as on the PC map.
+            if (not self._can_resize(key) or key not in (self.selected, self.hovered)
+                    or (display_owner is not None and display_owner != key)):
                 continue
-            x, y, width, height = self._resize_rect(frame)
+            x, y, width, height = self._resize_rect(self._resize_frame(key, frame))
             # A tile drawn smaller than the grip has its whole grip inside the band of the side it
             # shares; the hit area keeps the full grip size, reaching out past the corner.
             if x <= point.x <= x + max(width, RESIZE_GRIP) and y <= point.y <= y + max(height, RESIZE_GRIP):
@@ -836,8 +959,11 @@ class AtlasCanvas(AppKit.NSView):
         top = min(edge for pair in vertical for edge in pair)
         bottom = max(edge for pair in vertical for edge in pair)
         cx, cy = (left+right)/2, (top+bottom)/2
+        _button_x, button_y, _button_w, button_h = self._recentre_frame()
+        # Reserve space for cluster headers above tiles and status pills below tiles.
+        vertical_inset = max(button_y + button_h + self.INSET, 28.0)
         scale = min((width-2*self.INSET) / max(1, right-left),
-                    (height-2*self.INSET) / max(1, bottom-top), 1.15)
+                    max(1, height-2*vertical_inset) / max(1, bottom-top), 2.5)
         offset_x = width / 2 - cx * scale
         offset_y = height / 2 - cy * scale
         frames = {key: (tile["x"] * scale + offset_x, tile["y"] * scale + offset_y,
@@ -845,16 +971,201 @@ class AtlasCanvas(AppKit.NSView):
                   for key, tile in self.tiles.items()}
         return frames, scale
 
+    @objc.python_method
+    def set_clear_mode(self, enabled):
+        self.clear_mode = bool(enabled) and not self.read_only
+        if self.clear_mode:
+            self.reset_mode = False
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def set_reset_mode(self, enabled):
+        self.reset_mode = bool(enabled) and not self.read_only
+        if self.reset_mode:
+            self.set_clear_mode(False)
+        self.setNeedsDisplay_(True)
+
     def layout(self):
         objc.super(AtlasCanvas, self).layout()
         if self.tiles:
             self._draw(False)
 
     @objc.python_method
+    def set_arranging(self, arranging):
+        self.arranging = bool(arranging)
+        self.place_padlocks()
+
+    @objc.python_method
+    def set_easy_mode(self, enabled):
+        self.easy_mode = bool(enabled)
+        if not self.easy_mode:
+            self.hover_edge = None
+            self.active_edge = None
+        self.place_padlocks()
+        self._draw(False)
+
+    @objc.python_method
+    def set_identifying(self, active):
+        active = bool(active)
+        if active != self.identifying:
+            self.identifying = active
+            self._draw(False)
+
+    @objc.python_method
+    def set_active_edge(self, active):
+        if active != self.active_edge:
+            self.active_edge = active
+            self._draw(False)
+
+    @objc.python_method
+    def _own_screen_entries(self, frames=None):
+        if frames is None:
+            frames, _scale = self._map()
+        if self.own_id not in frames or self.own_id not in self.tiles:
+            return []
+        tile = self.tiles[self.own_id]
+        frame = frames[self.own_id]
+        screens = core_ways._display_frames(tile) if tile.get("displays") else []
+        if len(screens) > 1:
+            scale_x = frame[2] / tile["w"]
+            scale_y = frame[3] / tile["h"]
+            out = []
+            for screen in screens:
+                sx = screen["x"] * scale_x + frame[0] - tile["x"] * scale_x + 2
+                sy = screen["y"] * scale_y + frame[1] - tile["y"] * scale_y + 2
+                sw = max(1, screen["w"] * scale_x - 4)
+                sh = max(1, screen["h"] * scale_y - 4)
+                out.append((str(screen["display"]), (sx, sy, sw, sh)))
+            return out
+        key = str(next(iter(tile.get("displays") or {"0": {}}), "0"))
+        return [(key, frame)]
+
+    @objc.python_method
+    def _easy_edge_at(self, point):
+        if (not self.easy_mode or self.read_only
+                or self.clear_mode or self.reset_mode):
+            return None
+        frames, _scale = self._map()
+        entries = self._own_screen_entries(frames)
+        notch = self.states.get(self.own_id, {}).get("notch_span")
+        notch_hit = None
+        corner_hit = None
+        edge_hit = None
+        for display, (rx, ry, rw, rh) in entries:
+            if notch and str(notch[0]) == str(display):
+                n_low, n_high = rx + notch[1] * rw, rx + notch[2] * rw
+                if n_low - 6 <= point.x <= n_high + 6 and abs(point.y - ry) <= 10:
+                    notch_hit = (abs(point.y - ry), (display, "notch", "notch", None))
+                    continue
+            for cname, (vx, vy) in (
+                ("top_left", (rx, ry)),
+                ("top_right", (rx + rw, ry)),
+                ("bottom_left", (rx, ry + rh)),
+                ("bottom_right", (rx + rw, ry + rh)),
+            ):
+                dist = abs(point.x - vx) + abs(point.y - vy)
+                if dist <= 10.0 and (corner_hit is None or dist < corner_hit[0]):
+                    corner_hit = (dist, (display, "corner", cname, None))
+            if corner_hit is not None:
+                continue
+            if not (rx - 3.5 <= point.x <= rx + rw + 3.5 and ry - 3.5 <= point.y <= ry + rh + 3.5):
+                continue
+            for side, dist, signed_in in (
+                ("left", abs(point.x - rx), point.x - rx),
+                ("right", abs(point.x - (rx + rw)), (rx + rw) - point.x),
+                ("top", abs(point.y - ry), point.y - ry),
+                ("bottom", abs(point.y - (ry + rh)), (ry + rh) - point.y),
+            ):
+                if signed_in < -3.5 or signed_in > 9.0:
+                    continue
+                frac = (point.y - ry) / max(1.0, rh) if side in ("left", "right") else (point.x - rx) / max(1.0, rw)
+                if -0.02 <= frac <= 1.02:
+                    clamped = max(0.0, min(1.0, frac))
+                    part = "start" if clamped < 1 / 3 else "middle" if clamped < 2 / 3 else "end"
+                    if edge_hit is None or dist < edge_hit[0]:
+                        edge_hit = (dist, (display, "edge", side, part))
+        if notch_hit is not None:
+            return notch_hit[1]
+        if corner_hit is not None:
+            return corner_hit[1]
+        return edge_hit[1] if edge_hit is not None else None
+
+    @objc.python_method
+    def place_padlocks(self):
+        from edge_tools import place_tile_padlocks
+
+        rows = self._padlock_frames() if (self.arranging and not self.easy_mode) else ()
+        place_tile_padlocks(self, rows, self.locked_at or (lambda *_args: False))
+
+    @objc.python_method
+    def _padlock_frames(self):
+        frames, scale = self._map()
+        for computer, tile in self.tiles.items():
+            if computer not in frames:
+                continue
+            frame = frames[computer]
+            map_x = frame[0] - tile["x"] * scale
+            map_y = frame[1] - tile["y"] * scale
+            numbers = identify_screens.display_numbers(tile)
+            for screen in core_ways._display_frames(tile):
+                display = screen.get("display") or "0"
+                rect = (screen["x"] * scale + map_x, screen["y"] * scale + map_y,
+                        screen["w"] * scale, screen["h"] * scale)
+                yield (computer, display, self.labels.get(computer, tr("Computer")),
+                       tr("Screen {number}").format(number=numbers.get(display, 1)), rect)
+
+    @objc.python_method
+    def padlock_pressed(self, computer, display):
+        if not self.arranging or self.read_only:
+            return
+        if callable(self.on_screen_lock):
+            self.on_screen_lock(computer, display)
+        self.place_padlocks()
+        self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def resistance_segments(self):
+        frames, scale = self._map()
+        if self.own_id not in frames:
+            return []
+        x, y, _width, _height = frames[self.own_id]
+        own = self.tiles[self.own_id]
+
+        def project(point):
+            return (x + (point[0] - own["x"]) * scale, y + (point[1] - own["y"]) * scale)
+
+        excluded = {key for key, state in self.states.items()
+                    if state.get("in_use") is False or state.get("shelved") or state.get("left_out")}
+        return [(key, project(start), project(end))
+                for key, start, end in crossing_resistance.segments(self.tiles, self.own_id, excluded)]
+
+    @objc.python_method
+    def _draw_resistance(self):
+        for layer in getattr(self, "resistance_layers", ()):
+            layer.removeFromSuperlayer()
+        self.resistance_layers = []
+        editor = getattr(self, "resistance_editor", None)
+        if editor is None or not editor.editing:
+            return
+        for key, (x1, y1), (x2, y2) in self.resistance_segments():
+            line = Quartz.CALayer.layer()
+            line.setFrame_(((x1 - 1, y1 - 1), (max(2, x2 - x1), max(2, y2 - y1))))
+            theme.tint(line, background="signal" if key in editor.selection else "ink_2")
+            label = _text_layer(theme.TYPE["small"], "ink")
+            label.setString_(f"{editor.value(key)} px")
+            label.setFrame_(((x1 + (x2 - x1) * 0.68 - 23, y1 + (y2 - y1) * 0.68 - 9), (46, 18)))
+            theme.tint(label, foreground="ink", background="panel")
+            for layer in (line, label):
+                layer.setZPosition_(1000)
+                self.layer().addSublayer_(layer)
+                self.resistance_layers.append(layer)
+
+    @objc.python_method
     def _draw(self, animate):
         frames, _scale = self._map()
         if not frames:
             return
+        self.place_padlocks()
         motion.transaction(animate and motion.live(self))
         for key, frame in frames.items():
             tile, title, state_layer, outcome_layer, dot, cycle_layer = self._layer(key)
@@ -867,21 +1178,30 @@ class AtlasCanvas(AppKit.NSView):
             gap = not elsewhere and state in ("gap", "set-elsewhere", "set_elsewhere", "between", "overlap")
             hover = key == self.hovered and not self.keyboard_focus
             _set_layer_frame_if_changed(tile, _rect(frame))
-            tile.setBorderWidth_(2 if selected and self.machine_picker else 1 if is_own else 2 if selected or gap else 1)
-            theme.tint(tile, background="well" if is_own else "panel",
-                       border="ink_2" if selected and self.machine_picker else "edge" if is_own else "ink_2" if selected else
-                       "ink_3" if hover else "amber" if gap else "edge")
+            border_width = 2 if selected and self.machine_picker else 1 if is_own else 2 if selected or gap else 1
+            border = ("ink_2" if selected and self.machine_picker else "edge" if is_own else "ink_2" if selected else
+                      "ink_3" if hover else "amber" if gap else "edge")
+            fill = "well" if is_own else "panel"
+            tile.setBorderWidth_(border_width)
+            theme.tint(tile, background=fill, border=border)
             tile.setOpacity_(0.42 if inactive else 1.0)
             screens = core_ways._display_frames(self.tiles[key]) if self.tiles[key].get("displays") else []
+            # Several screens are several tiles, each with its machine's name and its number. A
+            # single box made them look like one computer with panes.
+            separate = len(screens) > 1
+            tile.setHidden_(separate)
+            tile.setZPosition_(0)
             layers = self.display_layers.setdefault(key, [])
             while len(layers) < len(screens):
                 screen_layer = Quartz.CALayer.layer()
                 screen_layer.setBorderWidth_(1)
                 screen_layer.setCornerRadius_(2)
+                screen_layer.addSublayer_(_text_layer(theme.TYPE["small"], "ink_2", Quartz.kCAAlignmentLeft))
                 # Directly above the tile, under its labels: a snapshot (cacheDisplayInRect) draws
                 # sublayers in array order and ignores zPosition, so appended they hid the name.
                 self.layer().insertSublayer_above_(screen_layer, layers[-1] if layers else tile)
                 layers.append(screen_layer)
+            screen_frames = []
             for index, layer in enumerate(layers):
                 if index >= len(screens):
                     layer.setHidden_(True)
@@ -889,70 +1209,163 @@ class AtlasCanvas(AppKit.NSView):
                 screen = screens[index]
                 scale_x = frame[2] / self.tiles[key]["w"]
                 scale_y = frame[3] / self.tiles[key]["h"]
-                _set_layer_frame_if_changed(
-                    layer, ((screen["x"] * scale_x + frame[0] - self.tiles[key]["x"] * scale_x,
-                             screen["y"] * scale_y + frame[1] - self.tiles[key]["y"] * scale_y),
-                            (screen["w"] * scale_x, screen["h"] * scale_y)))
+                screen_frame = (screen["x"] * scale_x + frame[0] - self.tiles[key]["x"] * scale_x,
+                                screen["y"] * scale_y + frame[1] - self.tiles[key]["y"] * scale_y,
+                                screen["w"] * scale_x, screen["h"] * scale_y)
+                if separate:
+                    # A 4 pt gap between neighbouring screens keeps each one its own tile.
+                    screen_frame = (screen_frame[0] + 2, screen_frame[1] + 2,
+                                    max(1, screen_frame[2] - 4), max(1, screen_frame[3] - 4))
+                screen_frames.append(screen_frame)
+                _set_layer_frame_if_changed(layer, _rect(screen_frame))
                 layer.setHidden_(False)
-                theme.tint(layer, background="well", border="edge")
+                layer.setZPosition_(1)
+                layer.setCornerRadius_(4 if separate else 2)
+                layer.setBorderWidth_(border_width if separate else 1)
+                layer.setOpacity_(0.42 if inactive and separate else 1.0)
+                theme.tint(layer, background=fill if separate else "well", border=border if separate else "edge")
             numbered_frames = core_ways._display_frames(self.tiles[key])
-            numbers = identify_screens.display_numbers(self.tiles[key])
+            numbers = identify_screens.badge_numbers(self.tiles[key], identifying=self.identifying)
+            all_numbers = identify_screens.display_numbers(self.tiles[key])
+            shown_frames = [s for s in numbered_frames if (s.get("display") or "0") in numbers]
             badges = self.display_number_layers.setdefault(key, [])
-            while len(badges) < len(numbered_frames):
+            while len(badges) < len(shown_frames):
                 badge = _text_layer(theme.TYPE["note"], "ink_2")
                 badge.setCornerRadius_(theme.RADIUS["field"])
                 theme.tint(badge, background="panel", foreground="ink_2")
                 self.layer().insertSublayer_below_(badge, title)
                 badges.append(badge)
             for index, badge in enumerate(badges):
-                badge.setHidden_(index >= len(numbered_frames))
-                if index >= len(numbered_frames):
+                badge.setHidden_(index >= len(shown_frames))
+                if index >= len(shown_frames):
                     continue
-                screen = numbered_frames[index]
+                screen = shown_frames[index]
                 display = screen.get("display") or "0"
                 badge.setString_(str(numbers[display]))
-                scale_x = frame[2] / self.tiles[key]["w"]
-                scale_y = frame[3] / self.tiles[key]["h"]
-                left = frame[0] + (screen["x"] - self.tiles[key]["x"]) * scale_x
-                top = frame[1] + (screen["y"] - self.tiles[key]["y"]) * scale_y
-                bottom = frame[1] + (screen["y"] + screen["h"] - self.tiles[key]["y"]) * scale_y
-                if frame[3] < 32:
+                # A separate screen takes the machine's fill; the badge keeps its own box against it.
+                theme.tint(badge, background="well" if separate and fill == "panel" else "panel",
+                           foreground="ink_2")
+                if separate and index < len(screen_frames):
+                    sx, sy, _sw, sh = screen_frames[index]
+                    left, top, bottom = sx, sy, sy + sh
+                else:
+                    left, top, bottom = frame[0], frame[1], frame[1] + frame[3]
+                if bottom - top < 32:
                     badge.setFontSize_(7)
                     badge_frame = ((left + 5, top + 1), (12, 8))
-                elif frame[3] < 44:
+                elif bottom - top < 44:
                     badge.setFontSize_(8)
                     badge_frame = ((left + 5, top + 1), (14, 10))
-                elif frame[3] < 56:
+                elif bottom - top < 56:
                     badge.setFontSize_(10)
                     badge_frame = ((left + 5, bottom - 15), (16, 14))
                 else:
                     badge.setFontSize_(theme.TYPE["note"])
                     badge_frame = ((left + 5, bottom - 23), (20, 18))
                 _set_layer_frame_if_changed(badge, badge_frame)
-            title.setString_(self.labels.get(key, tr("Machine · {id}").format(id=key[-6:])))
-            title_size = 10 if frame[3] < 32 else theme.TYPE["body"]
-            if title.fontSize() != title_size:
-                title.setFont_(theme.font(title_size, 600))
-                title.setFontSize_(title_size)
-            title.setWrapped_(False)
-            title.setTruncationMode_(Quartz.kCATruncationEnd)
-            _set_layer_frame_if_changed(title, _rect(self._title_rect(key, frame)))
+            # Lock glyphs: show a crisp small lock glyph ONLY when a screen is actually locked.
+            lock_targets = []
+            if separate:
+                for idx, screen in enumerate(screens):
+                    if idx < len(screen_frames):
+                        lock_targets.append((str(screen["display"]), screen_frames[idx]))
+            else:
+                first_disp = str(next(iter(self.tiles[key].get("displays") or {"0": {}}), "0"))
+                lock_targets.append((first_disp, frame))
+            active_lock_keys = set()
+            for disp_key, lrect in lock_targets:
+                lk = (key, disp_key)
+                if self.easy_mode and self._is_screen_locked(key, disp_key):
+                    active_lock_keys.add(lk)
+                    glayer = self.lock_glyph_layers.get(lk)
+                    if glayer is None:
+                        glayer = Quartz.CAShapeLayer.layer()
+                        glayer.setLineCap_(Quartz.kCALineCapRound)
+                        glayer.setLineJoin_(Quartz.kCALineJoinRound)
+                        glayer.setZPosition_(22)
+                        self.layer().addSublayer_(glayer)
+                        self.lock_glyph_layers[lk] = glayer
+                    gx, gy = lrect[0] + lrect[2] - 18.0, lrect[1] + 5.0
+                    lpath = Quartz.CGPathCreateMutable()
+                    Quartz.CGPathAddArc(lpath, None, gx + 6.0, gy + 4.5, 3.0, math.pi, 0.0, False)
+                    Quartz.CGPathAddRoundedRect(lpath, None, Quartz.CGRectMake(gx + 2.0, gy + 5.2, 8.0, 6.0), 1.5, 1.5)
+                    glayer.setPath_(lpath)
+                    glayer.setStrokeColor_(theme.cg("ink_2"))
+                    glayer.setFillColor_(theme.cg("ink_2"))
+                    glayer.setLineWidth_(1.3)
+                    glayer.setHidden_(False)
+            for lk in [k for k in self.lock_glyph_layers if k[0] == key and k not in active_lock_keys]:
+                self.lock_glyph_layers[lk].setHidden_(True)
+
+            # Cluster bounding rect (for cluster header above and status pill below).
+            if separate and screen_frames:
+                cx0 = min(r[0] for r in screen_frames)
+                cy0 = min(r[1] for r in screen_frames)
+                cx1 = max(r[0] + r[2] for r in screen_frames)
+                cy1 = max(r[1] + r[3] for r in screen_frames)
+                cluster = (cx0, cy0, cx1 - cx0, cy1 - cy0)
+            else:
+                cluster = frame
+
             status_info = self.states.get(key, {})
-            status = (tr("{name} · macOS").format(name=status_info.get('machine_name') or platform.node().split('.')[0] or tr("This Mac"))
-                      if is_own else
-                      tr("{platform} · {status}").format(platform=status_info.get('platform', tr("Computer")),
-                                                          status=tr("Linked") if status_info.get('linked') else tr("Offline")))
-            if key in self.older:
-                status = tr("Beamer {version} · only sees which side").format(version=status_info.get('version') or '1.5.2')
-            if inactive:
-                status = tr("Not in use")
-            status = self.tile_words.get(key) or status
-            state_layer.setString_(status)
-            state_layer.setAlignmentMode_(Quartz.kCAAlignmentLeft)
-            _set_layer_frame_if_changed(state_layer, _rect(_beside_display_numbers(
-                (frame[0] + 24, frame[1] + 35, max(1, frame[2] - 32), 16), badges)))
-            state_layer.setHidden_(frame[3] < 72)
-            theme.tint(state_layer, foreground="amber" if gap else "ink_3")
+            word = self.tile_words.get(key)
+            dot_colour = (("signal" if word in (tr("Desk"), tr("Own")) else "ink_3") if word else
+                          "ink_3" if key in self.older else "signal" if status_info.get("linked") else "ink_3")
+
+            if separate:
+                title.setHidden_(True)
+                state_layer.setHidden_(True)
+                dot.setHidden_(True)
+                cname = self.labels.get(key, tr("an unknown computer"))
+                for index, layer in enumerate(layers):
+                    name = layer.sublayers()[0]
+                    if index >= len(screen_frames):
+                        name.setHidden_(True)
+                        continue
+                    sx, sy, sw, sh = screen_frames[index]
+                    disp_id = screens[index].get("display") or "0"
+                    snum = all_numbers.get(disp_id, index + 1)
+                    pad_x = 12.0 if sw >= 68 else 6.0
+                    right_pad = max(pad_x, 22.0 if (self.easy_mode and self._is_screen_locked(key, str(disp_id))) else pad_x)
+                    name.setHidden_(False)
+                    label, size = fitted_screen_label(tr("Screen {number}").format(number=snum), snum,
+                                                      sw - pad_x - right_pad)
+                    name.setString_(f"{cname}\n{label}")
+                    name.setWrapped_(True)
+                    name.setFont_(theme.font(size, 600))
+                    name.setFontSize_(size)
+                    name.setAlignmentMode_(Quartz.kCAAlignmentCenter)
+                    name.setTruncationMode_(Quartz.kCATruncationEnd)
+                    theme.tint(name, foreground="ink_2")
+                    badge_space = 22.0 if sh >= 44 else 0.0
+                    _set_layer_frame_if_changed(name, ((pad_x, max(2.0, (sh - badge_space - 32.0) / 2.0)),
+                                                       (max(1.0, sw - pad_x - right_pad), 32.0)))
+            else:
+                for layer in layers:
+                    layer.sublayers()[0].setHidden_(True)
+                title.setHidden_(False)
+                title.setString_(self.labels.get(key, tr("an unknown computer")))
+                title_size = 10 if self._label_frame(key, frame)[3] < 32 else theme.TYPE["body"]
+                if title.fontSize() != title_size:
+                    title.setFont_(theme.font(title_size, 600))
+                    title.setFontSize_(title_size)
+                title.setWrapped_(False)
+                title.setTruncationMode_(Quartz.kCATruncationEnd)
+                title_rect = self._title_rect(key, frame)
+                _set_layer_frame_if_changed(title, _rect(title_rect))
+                state_layer.setString_(tr("Screen {number}").format(number=1))
+                state_layer.setAlignmentMode_(Quartz.kCAAlignmentLeft)
+                words = self._label_frame(key, frame)
+                _set_layer_frame_if_changed(state_layer, _rect(_beside_tile_overlays(
+                    (words[0] + 24, words[1] + 35, max(1, words[2] - 36), 16), self._tile_overlays(key))))
+                state_layer.setHidden_(words[3] < 52 or words[2] < 56)
+                theme.tint(state_layer, foreground="amber" if gap else "ink_3")
+                _set_layer_frame_if_changed(dot, ((words[0] + 12, words[1] + 40), (6, 6)))
+                dot.setCornerRadius_(3)
+                dot.setHidden_(words[3] < 72 or words[2] < 100 or any(
+                    AppKit.NSIntersectsRect(dot.frame(), badge.frame()) for badge in badges if not badge.isHidden()))
+                theme.tint(dot, background=dot_colour)
+
             crosses = status_info.get("crosses", is_own)
             outcome_kind = ("offline" if not is_own and not status_info.get("linked") else
                             "crosses" if crosses and (status_info.get("corner_ways") or status_info.get("wrap_sides")
@@ -961,22 +1374,38 @@ class AtlasCanvas(AppKit.NSView):
                             "tile")
             outcome = {"offline": tr("Offline"), "crosses": tr("Crosses"), "edge_off": tr("Edge off")}.get(
                 outcome_kind, outcome_for_tile(state, crosses, is_own))
-            if is_own:
+            if is_own or state == "overlap":
                 outcome = ""
-            outcome_layer.setString_(tr("Set elsewhere") if elsewhere and not is_own else outcome)
-            _set_layer_frame_if_changed(
-                outcome_layer, _rect(_beside_display_numbers(
-                    (frame[0] + 8, frame[1] + frame[3] - 22, max(1, frame[2] - 16), 14), badges)))
-            outcome_layer.setHidden_(frame[3] < 56)
-            theme.tint(outcome_layer, foreground="ink_3" if elsewhere else "signal" if outcome_kind == "crosses" else
-                       "amber" if state in ("gap", "between", "set-elsewhere", "set_elsewhere", "overlap") else "ink_3")
-            _set_layer_frame_if_changed(dot, ((frame[0] + 12, frame[1] + 40), (6, 6)))
-            dot.setCornerRadius_(3)
-            dot.setHidden_(frame[3] < 72 or any(
-                AppKit.NSIntersectsRect(dot.frame(), badge.frame()) for badge in badges if not badge.isHidden()))
-            word = self.tile_words.get(key)
-            theme.tint(dot, background=("signal" if word in (tr("Desk"), tr("Own")) else "ink_3") if word else
-                       "ink_3" if key in self.older else "signal" if status_info.get("linked") else "ink_3")
+            outcome_text = tr("Set elsewhere") if elsewhere and not is_own else outcome
+            outcome_layer.setString_(outcome_text)
+            pill = self.outcome_pill_layers.get(key)
+            if pill is None:
+                pill = _box("panel", "rule", 8)
+                pill.setBorderWidth_(1)
+                pill.setZPosition_(21)
+                self.layer().insertSublayer_below_(pill, outcome_layer)
+                self.outcome_pill_layers[key] = pill
+            show_pill = bool(outcome_text) and not is_own and cluster[3] >= 32
+            pill.setHidden_(not show_pill)
+            outcome_layer.setHidden_(not show_pill)
+            if show_pill:
+                # Status pill sits cleanly BELOW the screen box, outside perimeter and seam lines.
+                pill_font = theme.font(theme.TYPE["small"], 600)
+                outcome_layer.setFont_(pill_font)
+                outcome_layer.setFontSize_(theme.TYPE["small"])
+                pill_w = min(max(64.0, cluster[2] + 24.0),
+                             _text_width(outcome_text, pill_font) + 18.0)
+                pill_h = 17.0
+                pill_x = cluster[0] + (cluster[2] - pill_w) / 2.0
+                pill_y = min(self.bounds().size.height - pill_h - 3.0, cluster[1] + cluster[3] + 5.0)
+                _set_layer_frame_if_changed(pill, ((pill_x, pill_y), (pill_w, pill_h)))
+                _set_layer_frame_if_changed(outcome_layer, ((pill_x + 4.0, pill_y + 1.5), (max(1.0, pill_w - 8.0), 14.0)))
+                outcome_layer.setZPosition_(22)
+                is_cross = outcome_kind == "crosses" or outcome_text == tr("Crosses")
+                is_warn = state in ("gap", "between", "set-elsewhere", "set_elsewhere", "overlap")
+                fg = "ink_3" if elsewhere else "signal" if is_cross else "amber" if is_warn else "ink_3"
+                theme.tint(pill, background="panel", border="rule")
+                theme.tint(outcome_layer, foreground=fg)
             cycle_layer.setHidden_(not self._shows_cycle(key))
             _set_layer_frame_if_changed(cycle_layer, _rect(self._cycle_box(frame)))
             ticked = self.cycle.get(key, True) is True
@@ -988,11 +1417,11 @@ class AtlasCanvas(AppKit.NSView):
             check.setAffineTransform_(Quartz.CGAffineTransformMakeScale(tick_scale, tick_scale))
             if self.display_layers.get(key):
                 z_position = max(layer.zPosition() for layer in self.display_layers[key]) + 1.0
-                for layer in (title, state_layer, outcome_layer, dot, cycle_layer):
+                for layer in (title, state_layer, dot, cycle_layer):
                     layer.setZPosition_(z_position)
             grip = self.resize_layers[key]
             grip.setHidden_(not (self._can_resize(key) and (selected or key == self.hovered)))
-            gx, gy, gw, gh = self._resize_rect(frame)
+            gx, gy, gw, gh = self._resize_rect(self._resize_frame(key, frame))
             path = Quartz.CGPathCreateMutable()
             for inset in (4, 8):
                 Quartz.CGPathMoveToPoint(path, None, gx + gw - inset, gy + gh - 3)
@@ -1000,14 +1429,23 @@ class AtlasCanvas(AppKit.NSView):
             grip.setPath_(path)
             theme.tint(grip, stroke="ink_2" if selected else "ink_3")
         focus = frames.get(self.selected) if self.keyboard_focus else None
-        self.focus_layer.setHidden_(focus is None)
-        if focus is not None:
-            _set_layer_frame_if_changed(
-                self.focus_layer, _rect((focus[0] - 3, focus[1] - 3, focus[2] + 6, focus[3] + 6)))
+        rings = (self._screen_frames(self.selected) or [focus]) if focus is not None else []
+        while len(self.focus_layers) < len(rings):
+            ring = _box(None, "ink_2", 4)
+            ring.setBorderWidth_(2)
+            self.layer().addSublayer_(ring)
+            self.focus_layers.append(ring)
+        for index, ring in enumerate(self.focus_layers):
+            ring.setHidden_(index >= len(rings))
+            if index < len(rings):
+                x, y, width, height = rings[index]
+                _set_layer_frame_if_changed(ring, _rect((x - 3, y - 3, width + 6, height + 6)))
         self._draw_guides(frames.get(self.own_id))
         self._draw_contacts(frames)
         self._draw_marks(frames)
+        self._draw_perimeter_ticks(frames)
         self._draw_snap_preview(frames, _scale)
+        self._draw_resistance()
         show_recentre = self._show_recentre()
         self.recentre_layer.setHidden_(not show_recentre)
         if show_recentre:
@@ -1030,7 +1468,7 @@ class AtlasCanvas(AppKit.NSView):
             self.addToolTipRect_owner_userData_(rect, self, 1)
         for key, frame in frames.items():
             title_rect = self._title_rect(key, frame)
-            name = self.labels.get(key, tr("Machine · {id}").format(id=key[-6:]))
+            name = self.labels.get(key, tr("an unknown computer"))
             if _text_width(name, self.label_for_tile[key].font()) > title_rect[2]:
                 self.addToolTipRect_owner_userData_(AppKit.NSMakeRect(*title_rect), self, 2)
             if self._shows_cycle(key):
@@ -1086,9 +1524,9 @@ class AtlasCanvas(AppKit.NSView):
             layer.setOpacity_(0.55 if kind == "signal" and not self.states.get(two, {}).get("linked", True) else 1.0)
             for screen, (side, start, end), breaks in stretches:
                 if side == "corner":
-                    corner = start
-                    x = a[0] if corner.endswith("left") else a[0] + a[2]
-                    y = a[1] if corner.startswith("top") else a[1] + a[3]
+                    tile = self.tiles[one]
+                    x, y = core_ways.corner_vertex(tile, start, screen.get("display") if screen else None)
+                    x, y = a[0] + (x - tile["x"]) * a[2] / tile["w"], a[1] + (y - tile["y"]) * a[3] / tile["h"]
                     Quartz.CGPathMoveToPoint(path, None, x - 2, y - 2)
                     Quartz.CGPathAddLineToPoint(path, None, x + 2, y + 2)
                 elif kind == "signal":
@@ -1118,6 +1556,117 @@ class AtlasCanvas(AppKit.NSView):
             layer.setPath_(path)
         self._draw_thirds(frames)
         self._draw_wraps(frames)
+        self._draw_desk_zones(frames)
+
+    @objc.python_method
+    def _draw_desk_zones(self, frames):
+        wanted = set()
+        for index, zone in enumerate(self.desk_zone_document.get("zones", [])):
+            machine, display = zone.get("computer"), zone.get("display")
+            if machine not in frames or machine not in self.tiles:
+                continue
+            tile = self.tiles[machine]
+            screen = next((item for item in core_ways._display_frames(tile)
+                           if item.get("display") == display), None)
+            if screen is None:
+                continue
+            frame = frames[machine]
+            screens_list = core_ways._display_frames(tile) if tile.get("displays") else []
+            if len(screens_list) > 1:
+                scale = frame[2] / tile["w"]
+                map_x = frame[0] - tile["x"] * scale
+                map_y = frame[1] - tile["y"] * scale
+                rect = (screen["x"] * scale + map_x + 2, screen["y"] * scale + map_y + 2,
+                        max(1, screen["w"] * scale - 4), max(1, screen["h"] * scale - 4))
+            else:
+                rect = frame
+            job = pages.visible_job(zone.get("job")) or {}
+            colour = ("signal" if job.get("kind") == "cross" else
+                      "amber" if job.get("kind") in ("wrap", "next", "previous", "desktop", "shell") else "ink_3")
+            key = ("zone", zone.get("id", index))
+            path_layer = self.desk_zone_layers.get(key)
+            if path_layer is None:
+                path_layer = Quartz.CAShapeLayer.layer()
+                path_layer.setFillColor_(AppKit.NSColor.clearColor().CGColor())
+                path_layer.setLineCap_(Quartz.kCALineCapRound)
+                path_layer.setLineJoin_(Quartz.kCALineJoinRound)
+                path_layer.setZPosition_(24)
+                self.layer().addSublayer_(path_layer)
+                self.desk_zone_layers[key] = path_layer
+            path = Quartz.CGPathCreateMutable()
+            for piece in zone.get("path", []):
+                low, high = piece["span"]
+                side = piece["side"]
+                if side in ("left", "right"):
+                    x = rect[0] if side == "left" else rect[0] + rect[2]
+                    start, end = rect[1] + low * rect[3], rect[1] + high * rect[3]
+                    Quartz.CGPathMoveToPoint(path, None, x, start)
+                    Quartz.CGPathAddLineToPoint(path, None, x, end)
+                else:
+                    y = rect[1] if side == "top" else rect[1] + rect[3]
+                    start, end = rect[0] + low * rect[2], rect[0] + high * rect[2]
+                    Quartz.CGPathMoveToPoint(path, None, start, y)
+                    Quartz.CGPathAddLineToPoint(path, None, end, y)
+            if zone.get("shape") == "corner":
+                corner = zone["corner"]
+                cx = rect[0] if corner.endswith("left") else rect[0] + rect[2]
+                cy = rect[1] if corner.startswith("top") else rect[1] + rect[3]
+                Quartz.CGPathMoveToPoint(path, None, cx - 3, cy - 3)
+                Quartz.CGPathAddLineToPoint(path, None, cx + 3, cy + 3)
+            path_layer.setPath_(path)
+            path_layer.setStrokeColor_(theme.cg(colour))
+            path_layer.setLineWidth_(5 if machine == self.selected else 3)
+            path_layer.setOpacity_(0.95 if machine == self.selected else 0.72)
+            wanted.add(key)
+        notches = list(self.desk_zone_document.get("notches", []))
+        notch_keys = {(row.get("computer"), row.get("display")) for row in notches}
+        for machine, tile in self.tiles.items():
+            state = self.states.get(machine, {})
+            actual = state.get("notch_span") if machine == self.own_id else None
+            if not actual:
+                continue
+            display = actual[0] if actual else next(iter(tile.get("displays", {})), None)
+            if display is not None and (machine, display) not in notch_keys:
+                notches.append({"computer": machine, "display": display, "job": None})
+        for index, notch in enumerate(notches):
+            machine, display = notch.get("computer"), notch.get("display")
+            if machine not in frames or machine not in self.tiles:
+                continue
+            tile = self.tiles[machine]
+            screen = next((item for item in core_ways._display_frames(tile)
+                           if item.get("display") == display), None)
+            if screen is None:
+                continue
+            frame = frames[machine]
+            scale = frame[2] / tile["w"]
+            map_x, map_y = frame[0] - tile["x"] * scale, frame[1] - tile["y"] * scale
+            rect = (screen["x"] * scale + map_x, screen["y"] * scale + map_y,
+                    screen["w"] * scale, screen["h"] * scale)
+            actual = self.states.get(machine, {}).get("notch_span") if machine == self.own_id else None
+            low, high = ((actual[1], actual[2]) if actual and actual[0] == display
+                         else (0.45, 0.55))
+            job = notch.get("job") or {}
+            colour = "fault" if job.get("kind") == "blocked" else "signal" if job.get("kind") == "cross" else "ink_3"
+            key = ("notch", machine, display)
+            layer = self.desk_zone_layers.get(key)
+            if layer is None:
+                layer = Quartz.CAShapeLayer.layer()
+                layer.setFillColor_(AppKit.NSColor.clearColor().CGColor())
+                layer.setLineCap_(Quartz.kCALineCapRound)
+                layer.setZPosition_(25)
+                self.layer().addSublayer_(layer)
+                self.desk_zone_layers[key] = layer
+            path = Quartz.CGPathCreateMutable()
+            y = rect[1]
+            Quartz.CGPathMoveToPoint(path, None, rect[0] + low * rect[2], y)
+            Quartz.CGPathAddLineToPoint(path, None, rect[0] + high * rect[2], y)
+            layer.setPath_(path)
+            layer.setStrokeColor_(theme.cg(colour))
+            layer.setLineWidth_(6)
+            layer.setLineDashPattern_([2, 2] if job.get("kind") == "blocked" else None)
+            wanted.add(key)
+        for key in set(self.desk_zone_layers) - wanted:
+            self.desk_zone_layers.pop(key).removeFromSuperlayer()
 
     @objc.python_method
     def _draw_wraps(self, frames):
@@ -1172,7 +1721,7 @@ class AtlasCanvas(AppKit.NSView):
             theme.tint(seam, stroke="signal")
             seam.setOpacity_(0.35 if kept else opacity)
             ink = "ink_3" if kept else "signal"
-            label = "wrap kept, Edge off" if kept else f"wraps to {self.labels.get(peer, 'another machine')}"
+            label = "wrap kept, Edge off" if kept else f"wraps to {self.labels.get(peer, 'another computer')}"
             text.setString_(label)
             theme.tint(text, foreground=ink)
             text.setOpacity_(0.8 if kept else opacity)
@@ -1297,15 +1846,22 @@ class AtlasCanvas(AppKit.NSView):
 
     @objc.python_method
     def _stop_at_corner_halos(self, frames, side, start, end):
-        x, y, width, height = frames[self.own_id]
-        corners = self._pad_corners(frames)
-        if side in ("left", "right"):
-            low = y + (11 if f"top_{side}" in corners else 0)
-            high = y + height - (11 if f"bottom_{side}" in corners else 0)
-            return (start[0], max(start[1], low)), (end[0], min(end[1], high))
-        low = x + (11 if f"{side}_left" in corners else 0)
-        high = x + width - (11 if f"{side}_right" in corners else 0)
-        return (max(start[0], low), start[1]), (min(end[0], high), end[1])
+        along = 1 if side in ("left", "right") else 0
+        fixed = 1 - along
+        first, last = start[along], end[along]
+        for peer, state in self.states.items():
+            if peer == self.own_id or peer not in frames or state.get("in_use") is False:
+                continue
+            for corner in state.get("corner_ways", []):
+                vertex = self._corner_point(frames, peer, corner)
+                if abs(vertex[fixed] - start[fixed]) > .5:
+                    continue
+                if abs(vertex[along] - start[along]) < 11:
+                    first = max(first, vertex[along] + 11)
+                if abs(vertex[along] - end[along]) < 11:
+                    last = min(last, vertex[along] - 11)
+        return (((start[0], first), (end[0], last)) if along else
+                ((first, start[1]), (last, end[1])))
 
     @objc.python_method
     def _third_segments(self, frames, peer=None):
@@ -1386,8 +1942,37 @@ class AtlasCanvas(AppKit.NSView):
     def _third_hit(self, point):
         if self.read_only:
             return None
+        corner = self._corner_hit(point)
+        if corner is not None:
+            return corner
         hit = self._third_hit_segment(point)
         return hit[:2] if hit else None
+
+    @objc.python_method
+    def _corner_hit(self, point):
+        frames, _scale = self._map()
+        own = frames.get(self.own_id)
+        if own is None:
+            return None
+        candidates = []
+        for peer, state in self.states.items():
+            if peer == self.own_id or peer not in frames or state.get("in_use") is False:
+                continue
+            for corner in state.get("corner_options", state.get("corner_ways", [])):
+                if corner not in core_ways.CORNERS:
+                    continue
+                vertex = self._corner_point(frames, peer, corner)
+                if abs(point.x - vertex[0]) + abs(point.y - vertex[1]) <= 14:
+                    candidates.append((peer, corner))
+        selected = next((candidate for candidate in candidates if candidate[0] == self.selected), None)
+        return selected or (candidates[0] if len(candidates) == 1 else None)
+
+    @objc.python_method
+    def _corner_point(self, frames, peer, corner):
+        own, frame = self.tiles[self.own_id], frames[self.own_id]
+        x, y = core_ways.corner_vertex(own, corner, self.states.get(peer, {}).get("corner_displays", {}).get(corner))
+        return (frame[0] + (x - own["x"]) * frame[2] / own["w"],
+                frame[1] + (y - own["y"]) * frame[3] / own["h"])
 
     @objc.python_method
     def _third_tooltip(self, peer, third, side=None):
@@ -1407,9 +1992,10 @@ class AtlasCanvas(AppKit.NSView):
             for peer, state in self.states.items():
                 if peer == self.own_id or peer not in frames or state.get("in_use") is False:
                     continue
-                for corner in state.get("corner_ways", []):
-                    px = x if corner.endswith("left") else x + width
-                    py = y if corner.startswith("top") else y + height
+                for corner in state.get("corner_options", state.get("corner_ways", [])):
+                    if corner not in core_ways.CORNERS:
+                        continue
+                    px, py = self._corner_point(frames, peer, corner)
                     path = Quartz.CGPathCreateMutable()
                     Quartz.CGPathAddRoundedRect(path, None, Quartz.CGRectMake(px - 8, py - 8, 16, 16), 4, 4)
                     marks[(peer, "corner", corner)] = (path, (px, py))
@@ -1462,7 +2048,8 @@ class AtlasCanvas(AppKit.NSView):
                 Quartz.CGPathAddLineToPoint(chevron_path, None, px + 3.5 * dx, py - 3.5 * dy)
                 chevron.setPath_(chevron_path)
             selected = self.machine_picker or key[0] == self.selected
-            layer.setOpacity_(1.0 if selected else 0.55)
+            corner_off = len(key) > 2 and key[1] == "corner" and key[2] not in self.states.get(key[0], {}).get("corner_ways", [])
+            layer.setOpacity_(0.22 if corner_off else 1.0 if selected else 0.55)
             layer.setZPosition_(21 if selected else 20)
             if vertex is not None:
                 halo.setZPosition_(19.5)
@@ -1551,22 +2138,9 @@ class AtlasCanvas(AppKit.NSView):
 
     @objc.python_method
     def _draw_guides(self, frame):
-        own_frame = frame
-        while len(self.grid_layers) < 4:
-            grid = _box(("edge", 0.24), None)
-            self.layer().insertSublayer_atIndex_(grid, 0)
-            self.grid_layers.append(grid)
+        # Permanent interior 3x3 grid lines are removed; keep any legacy grid layers hidden.
         for layer in self.grid_layers:
-            layer.setHidden_(own_frame is None)
-        if own_frame is not None:
-            x, y, width, height = own_frame
-            for index, layer in enumerate(self.grid_layers):
-                if index < 2:
-                    gx = x + width * (index + 1) / 3
-                    layer.setFrame_(_rect((gx, 0, 1, self.bounds().size.height)))
-                else:
-                    gy = y + height * (index - 1) / 3
-                    layer.setFrame_(_rect((0, gy, self.bounds().size.width, 1)))
+            layer.setHidden_(True)
         visible = self.dragging is not None and frame is not None
         while len(self.guide_layers) < 16:
             guide = _box(("ink_3", 0.36), None)
@@ -1584,6 +2158,79 @@ class AtlasCanvas(AppKit.NSView):
                           (x - 7, cy - 0.8, 6, 1.6), (x + width + 1, cy - 0.8, 6, 1.6)))
         for layer, rect in zip(self.guide_layers, marks):
             layer.setFrame_(_rect(rect))
+
+    @objc.python_method
+    def _draw_perimeter_ticks(self, frames):
+        """Show 5 pt perimeter ticks on the outer border only while hovering or editing an edge."""
+        focus = self.active_edge or self.hover_edge
+        if not self.easy_mode or focus is None:
+            for layer in self.perimeter_tick_layers:
+                layer.setHidden_(True)
+            for layer in self.perimeter_corner_layers:
+                layer.setHidden_(True)
+            self.perimeter_highlight_layer.setHidden_(True)
+            return
+        display, kind, target_id, part = focus
+        entries = dict(self._own_screen_entries(frames))
+        rect = entries.get(str(display))
+        if rect is None:
+            return
+        rx, ry, rw, rh = rect
+        while len(self.perimeter_tick_layers) < 2:
+            tick = _box("ink_2", None)
+            tick.setZPosition_(26)
+            self.layer().addSublayer_(tick)
+            self.perimeter_tick_layers.append(tick)
+        if kind == "edge":
+            tick_rects = []
+            for frac in (1 / 3, 2 / 3):
+                if target_id == "left":
+                    tick_rects.append((rx - 5, ry + rh * frac - 0.75, 5, 1.5))
+                elif target_id == "right":
+                    tick_rects.append((rx + rw, ry + rh * frac - 0.75, 5, 1.5))
+                elif target_id == "top":
+                    tick_rects.append((rx + rw * frac - 0.75, ry - 5, 1.5, 5))
+                else:
+                    tick_rects.append((rx + rw * frac - 0.75, ry + rh, 1.5, 5))
+            for layer, trect in zip(self.perimeter_tick_layers, tick_rects):
+                theme.tint(layer, background="ink_2")
+                _set_layer_frame_if_changed(layer, _rect(trect))
+                layer.setHidden_(False)
+            span = (0.0, 1.0) if part == "whole" else (
+                (0.0, 1 / 3) if part == "start" else (1 / 3, 2 / 3) if part == "middle" else (2 / 3, 1.0))
+            path = Quartz.CGPathCreateMutable()
+            if target_id in ("left", "right"):
+                x = rx if target_id == "left" else rx + rw
+                Quartz.CGPathMoveToPoint(path, None, x, ry + span[0] * rh)
+                Quartz.CGPathAddLineToPoint(path, None, x, ry + span[1] * rh)
+            else:
+                y = ry if target_id == "top" else ry + rh
+                Quartz.CGPathMoveToPoint(path, None, rx + span[0] * rw, y)
+                Quartz.CGPathAddLineToPoint(path, None, rx + span[1] * rw, y)
+            self.perimeter_highlight_layer.setPath_(path)
+            self.perimeter_highlight_layer.setStrokeColor_(theme.cg("signal"))
+            self.perimeter_highlight_layer.setOpacity_(0.9 if self.active_edge else 0.55)
+            self.perimeter_highlight_layer.setHidden_(False)
+        else:
+            for layer in self.perimeter_tick_layers:
+                layer.setHidden_(True)
+            self.perimeter_highlight_layer.setHidden_(True)
+        while len(self.perimeter_corner_layers) < 4:
+            box = _box("panel", "edge", 2)
+            box.setBorderWidth_(1.2)
+            box.setZPosition_(27)
+            self.layer().addSublayer_(box)
+            self.perimeter_corner_layers.append(box)
+        for layer, (cname, (vx, vy)) in zip(self.perimeter_corner_layers, (
+            ("top_left", (rx, ry)), ("top_right", (rx + rw, ry)),
+            ("bottom_left", (rx, ry + rh)), ("bottom_right", (rx + rw, ry + rh)),
+        )):
+            active_c = kind == "corner" and target_id == cname
+            r = 4.0 if active_c else 2.5
+            theme.tint(layer, background="signal" if active_c else "panel",
+                       border="signal" if active_c else "edge")
+            _set_layer_frame_if_changed(layer, ((vx - r, vy - r), (2 * r, 2 * r)))
+            layer.setHidden_(False)
 
     @objc.python_method
     def _recentre_frame(self):
@@ -1635,7 +2282,8 @@ class AtlasCanvas(AppKit.NSView):
 
     @objc.python_method
     def recentre_selected(self):
-        if self.read_only or self.selected == self.fixed_machine_id or self.dragging is not None:
+        if (self.read_only or self.selected == self.fixed_machine_id or self.dragging is not None
+                or self._locked(self.selected, None)):
             return False
         peer = self.selected
         side = self._recentre_side(peer) if peer not in (None, self.own_id) else None
@@ -1657,15 +2305,21 @@ class AtlasCanvas(AppKit.NSView):
     @objc.python_method
     def tile_at(self, point):
         frames, _scale = self._map()
-        return next((key for key, frame in reversed(list(frames.items()))
-                     if frame[0] <= point.x <= frame[0] + frame[2]
-                     and frame[1] <= point.y <= frame[1] + frame[3]), None)
+        def hit(key, frame):
+            rects = [(x - 2, y - 2, width + 4, height + 4)
+                     for x, y, width, height in self._screen_frames(key)]
+            return any(x <= point.x <= x + width and y <= point.y <= y + height
+                       for x, y, width, height in rects or [frame])
+        return next((key for key, frame in reversed(list(frames.items())) if hit(key, frame)), None)
 
     @objc.python_method
     def display_at(self, point):
         frames, scale = self._map()
         for key in reversed(list(self.tiles)):
-            if not self.tiles[key].get("displays"):
+            tile, state = self.tiles[key], self.states.get(key, {})
+            if (not tile.get("displays")
+                    or any(tile.get(flag) or state.get(flag) for flag in ("left_out", "shelved", "dormant"))
+                    or tile.get("in_use") is False or state.get("in_use") is False):
                 continue
             frame = frames[key]
             map_x, map_y = frame[0] - self.tiles[key]["x"] * scale, frame[1] - self.tiles[key]["y"] * scale
@@ -1688,7 +2342,7 @@ class AtlasCanvas(AppKit.NSView):
         layers = [self.layer_for_tile.get(key), self.label_for_tile.get(key),
                   self.state_for_tile.get(key), self.outcome_for_tile.get(key),
                   self.dot_for_tile.get(key), self.cycle_for_tile.get(key),
-                  self.resize_layers.get(key), self.focus_layer]
+                  self.resize_layers.get(key), *self.focus_layers]
         layers.extend(self.display_layers.get(key, ()))
         layers.extend(self.display_number_layers.get(key, ()))
         for layer in layers:
@@ -1720,39 +2374,83 @@ class AtlasCanvas(AppKit.NSView):
     def mouseMoved_(self, event):
         point = self.convertPoint_fromView_(event.locationInWindow(), None)
         recentre_hovered = self._recentre_hit(point)
-        hovered = self.tile_at(point)
-        if self._resize_hit(point) is not None:
+        easy_edge = self._easy_edge_at(point)
+        hovered, display = self.display_at(point)
+        if hovered is None:
+            hovered = self.tile_at(point)
+        # Hover first: the resize hit answers only for the hovered or selected tile.
+        changed = (hovered != self.hovered or recentre_hovered != self.recentre_hovered
+                   or easy_edge != self.hover_edge)
+        self.hovered = hovered
+        self.recentre_hovered = recentre_hovered
+        self.hover_edge = easy_edge
+        if easy_edge is not None:
+            AppKit.NSCursor.pointingHandCursor().set()
+        elif self._resize_hit(point) is not None:
             self._resize_cursor().set()
         elif self._third_hit(point):
             AppKit.NSCursor.pointingHandCursor().set()
+        elif display is not None and hovered in self.tiles and len(self.tiles[hovered].get("displays") or {}) > 1 and not self.read_only:
+            AppKit.NSCursor.openHandCursor().set()
         elif hovered is not None and self.machine_picker:
             AppKit.NSCursor.pointingHandCursor().set()
         elif hovered is not None and hovered != self.fixed_machine_id and not self.read_only:
             AppKit.NSCursor.openHandCursor().set()
         else:
             AppKit.NSCursor.arrowCursor().set()
-        if hovered != self.hovered or recentre_hovered != self.recentre_hovered:
-            self.hovered = hovered
-            self.recentre_hovered = recentre_hovered
+        if changed:
             self._draw(False)
 
     def mouseExited_(self, _event):
         self.hovered = None
         self.recentre_hovered = False
+        self.hover_edge = None
         if self.dragging is None:
             AppKit.NSCursor.arrowCursor().set()
         self._draw(False)
 
+    def rightMouseDown_(self, event):
+        if self.read_only or not callable(self.on_screen_lock):
+            return
+        point = self.convertPoint_fromView_(event.locationInWindow(), None)
+        peer, display = self.display_at(point)
+        if peer is None:
+            peer = self.tile_at(point)
+        if peer is None or peer not in self.tiles:
+            return
+        tile = self.tiles[peer]
+        separate = len(tile.get("displays") or {}) > 1
+        if not separate or display is None:
+            display = str(next(iter(tile.get("displays") or {"0": {}}), "0"))
+        numbers = identify_screens.display_numbers(tile)
+        screen_label = tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else ""
+        locked = self._is_screen_locked(peer, display)
+        import easy_edge_popover
+        easy_edge_popover.show_tile_context_menu(
+            self, point,
+            machine_label=self.labels.get(peer, tr("Computer")),
+            screen_label=screen_label,
+            locked=locked,
+            multi_screen=separate,
+            can_toggle_lock=not self.read_only,
+            on_toggle_lock=lambda m=peer, d=display: self.on_screen_lock(m, d),
+        )
+
     def view_stringForToolTip_point_userData_(self, _view, _tag, point, _data):
         if _data == 2:
-            key = self.tile_at(point)
-            return self.labels.get(key, tr("Machine · {id}").format(id=(key or "")[-6:]))
+            key, _display = self.display_at(point)
+            if key is None:
+                key = self.tile_at(point)
+            return self.labels.get(key, tr("an unknown computer"))
         hit = self._third_hit_segment(point)
         if hit:
             return self._third_tooltip(*hit)
         return tr("In the shortcut's cycle")
 
     def accessibilityPerformPress(self):
+        if self.clear_mode and self.selected in self.tiles and self.on_clear_drawing:
+            self.on_clear_drawing(self.selected)
+            return True
         if self.machine_picker and self.selected in self.tiles:
             self.select_tile(self.selected)
             return True
@@ -1764,15 +2462,44 @@ class AtlasCanvas(AppKit.NSView):
     def mouseDown_(self, event):
         self.window().makeFirstResponder_(self)
         point = self.convertPoint_fromView_(event.locationInWindow(), None)
+        if self.reset_mode and not self.read_only:
+            machine, display = self.display_at(point)
+            if (machine is not None and display is not None and self.on_reset_zones
+                    and not self._locked(machine, display)):
+                self.on_reset_zones(machine, display)
+            return
+        if self.clear_mode and not self.read_only:
+            machine, display = self.display_at(point)
+            machine = machine or self.tile_at(point)
+            if machine is not None and self.on_clear_drawing and not self._locked(machine, display):
+                self.on_clear_drawing(machine)
+            return
+        editor = getattr(self, "resistance_editor", None)
+        if editor is not None and editor.editing and not self.read_only:
+            key = crossing_resistance.hit(self.resistance_segments(), (point.x, point.y))
+            if key is not None:
+                editor.select(key, bool(event.modifierFlags() & AppKit.NSEventModifierFlagShift))
+                return
+        if getattr(self, "easy_mode", False) and callable(getattr(self, "on_easy_click", None)):
+            easy_hit = self._easy_edge_at(point)
+            if easy_hit is not None:
+                self.easy_press = easy_hit
+                self.easy_press_point = (point.x, point.y)
+                return
+        corner = self._corner_hit(point)
+        if corner is not None:
+            self.third_pressed = corner
+            return
         resize_key = self._resize_hit(point)
+        if resize_key is not None and not self.read_only and self._locked(resize_key, None):
+            return
         if resize_key is not None:
             frames, scale = self._map()
             original = copy.deepcopy(self.tiles[resize_key])
             frame = frames[resize_key]
             self._stop_tile_animations(resize_key)
             self.keyboard_focus = False
-            self.selected = resize_key
-            self.last_announcement = ""
+            self._focus_tile(resize_key)
             self.third_pressed = None
             self.dragging = {"key": resize_key, "resize": True, "original": original,
                              "pointer_x": point.x, "pointer_y": point.y, "scale": scale,
@@ -1785,7 +2512,17 @@ class AtlasCanvas(AppKit.NSView):
             self._resize_cursor().set()
             self._draw(False)
             return
-        hit_key = self.tile_at(point)
+        screen_editor = getattr(self, "screen_editor", None)
+        if screen_editor is not None:
+            machine, display = self.display_at(point)
+            if machine is None:
+                hit = self.tile_at(point)
+                if hit is not None and not self.tiles[hit].get("displays"):
+                    machine = hit
+            screen_editor.select(machine, display)
+        hit_key, display = self.display_at(point)
+        if hit_key is None:
+            hit_key = self.tile_at(point)
         picking = self.machine_picker and hit_key is not None and hit_key != self.own_id
         self.third_pressed = None if self.read_only or picking else self._third_hit(point)
         if self.third_pressed:
@@ -1793,43 +2530,55 @@ class AtlasCanvas(AppKit.NSView):
         if self._recentre_hit(point):
             self.recentre_selected()
             return
-        key, display = self.display_at(point)
-        if key is None:
-            key = self.tile_at(point)
+        key = hit_key
         if key is None:
             return
+        if event.clickCount() > 1 and self.machine_picker and screen_editor is not None:
+            self.select_tile(key)
+            return
         if event.clickCount() > 1 and not self.machine_picker and not self.read_only and key != self.own_id and self.on_rename:
-            self.selected = key
+            self._focus_tile(key)
             self.on_rename(key)
             return
         if event.clickCount() > 1 and not self.machine_picker and key == self.own_id:
-            self.announce(tr("Rename this Mac on Overview."))
+            self.announce(tr("Rename this Mac on Computers."))
             return
         if self._cycle_hit(key, point):
             self.toggle_cycle(key)
             return
-        if key == self.fixed_machine_id:
+        if key == self.fixed_machine_id and display is None:
             if self.machine_picker:
                 self.select_tile(key)
+            elif screen_editor is not None:
+                self.last_announcement = ""
+                self.setAccessibilityLabel_(self._description())
             return
         self._stop_tile_animations(key)
         self.keyboard_focus = False
-        self.selected = key
-        self.last_announcement = ""
+        self._focus_tile(key)
         frames, scale = self._map()
         origin_id = self.own_id if self.own_id in frames else key
         origin = self.tiles[origin_id]
         map_x = frames[origin_id][0] - origin["x"] * scale
         map_y = frames[origin_id][1] - origin["y"] * scale
-        if self.on_select:
+        tile, state = self.tiles[key], self.states.get(key, {})
+        inactive = (any(tile.get(flag) or state.get(flag) for flag in ("left_out", "shelved", "dormant"))
+                    or tile.get("in_use") is False or state.get("in_use") is False)
+        if self.on_select and (self.read_only or inactive or not self.machine_picker):
             self.on_select(key)
-        if self.read_only:
+        if self.read_only or inactive or self._locked(key, display):
+            self._draw(False)
+            return
+        single_screen = len(self.tiles[key].get("displays") or {}) == 1
+        # A lone display moves as a whole tile. The fixed Mac cannot commit
+        # that move on release, so keep its saved seam throughout the drag.
+        if single_screen and key == self.fixed_machine_id:
             self._draw(False)
             return
         offsets = self.tiles[key].get("display_offsets", {})
-        split = display is not None and display in offsets
+        split = not single_screen and display is not None and display in offsets
         option = bool(event.modifierFlags() & AppKit.NSEventModifierFlagOption)
-        if display is not None and (split or option):
+        if not single_screen and display is not None:
             self.dragging = {"key": key, "display": display, "display_offset": dict(offsets.get(display, {"x": 0, "y": 0})),
                              "pointer_x": point.x, "pointer_y": point.y,
                              "scale": scale,
@@ -1881,6 +2630,18 @@ class AtlasCanvas(AppKit.NSView):
         self._draw(False)
 
     def mouseUp_(self, event):
+        if getattr(self, "easy_press", None) is not None:
+            pressed, start_pt = self.easy_press, getattr(self, "easy_press_point", None)
+            self.easy_press = None
+            self.easy_press_point = None
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            if (start_pt is not None
+                    and abs(point.x - start_pt[0]) + abs(point.y - start_pt[1]) <= 8
+                    and callable(getattr(self, "on_easy_click", None))):
+                display, kind, target_id, part = pressed
+                anchor = AppKit.NSMakeRect(point.x - 4, point.y - 4, 8, 8)
+                self.on_easy_click(display, kind, target_id, part, anchor)
+            return
         if self.third_pressed:
             pressed, self.third_pressed = self.third_pressed, None
             point = self.convertPoint_fromView_(event.locationInWindow(), None)
@@ -1901,13 +2662,24 @@ class AtlasCanvas(AppKit.NSView):
         split_toggle = self.dragging.get("split_toggle", False)
         group_toggle = self.dragging.get("group_toggle", False)
         preview = self.snap_preview() if moved and display is None else None
+        if moved and display is not None:
+            active = {peer: tile for peer, tile in self.tiles.items()
+                      if not any(tile.get(flag) or self.states.get(peer, {}).get(flag)
+                                 for flag in ("left_out", "shelved", "dormant"))
+                      and tile.get("in_use") is not False
+                      and self.states.get(peer, {}).get("in_use") is not False}
+            self.tiles[key] = core_ways.snap_display(
+                active, key, display, radius=self.snap_radius_for_scale(self.dragging["scale"]))
         if preview is not None:
             self.tiles[key] = preview
         self.dragging = None
-        if preview is not None:
+        if preview is not None or (moved and display is not None):
             self._draw(True)
         AppKit.NSCursor.arrowCursor().set()
-        if key != self.fixed_machine_id and self.on_layout_change and (moved or (display is not None and (split_toggle or group_toggle))):
+        if (not moved and not split_toggle and not group_toggle and self.machine_picker
+                and (self.read_only or getattr(self, "screen_editor", None) is None)):
+            self.select_tile(key)
+        if (key != self.fixed_machine_id or display is not None) and self.on_layout_change and (moved or (display is not None and (split_toggle or group_toggle))):
             point = self.convertPoint_fromView_(event.locationInWindow(), None)
             if display is not None and not moved and (split_toggle or group_toggle):
                 tile = dict(self.tiles[key])
@@ -1931,6 +2703,10 @@ class AtlasCanvas(AppKit.NSView):
 
     def keyDown_(self, event):
         self.keyboard_focus = True
+        if (self.clear_mode and self.selected in self.tiles and self.on_clear_drawing
+                and event.keyCode() in (36, 49)):
+            self.on_clear_drawing(self.selected)
+            return
         if self.machine_picker and event.keyCode() in (36, 49):
             self.select_tile(self.selected)
             return
@@ -1952,7 +2728,7 @@ class AtlasCanvas(AppKit.NSView):
             next_index = ordered.index(self.selected) + (-1 if backwards else 1) if self.selected in ordered else 0
             if 0 <= next_index < len(ordered):
                 if self.machine_picker:
-                    self.selected = ordered[next_index]
+                    self._focus_tile(ordered[next_index])
                     self._draw(False)
                 else:
                     self.select_tile(ordered[next_index])
@@ -1962,6 +2738,8 @@ class AtlasCanvas(AppKit.NSView):
         if vector is not None and self.selected not in self.tiles:
             return
         if self.read_only and vector is not None:
+            return
+        if vector is not None and not self.machine_picker and self._locked(self.selected, None):
             return
         if vector is not None and event.modifierFlags() & AppKit.NSEventModifierFlagOption:
             if not self._can_resize(self.selected):
@@ -1981,7 +2759,7 @@ class AtlasCanvas(AppKit.NSView):
         tile["x"] += round(tile["w"] / 3) * vector[0]
         tile["y"] += round(tile["h"] / 3) * vector[1]
         self.tiles[self.selected] = tile
-        sentence = f"{self.labels.get(self.selected, 'Machine')} moved one third."
+        sentence = f"{self.labels.get(self.selected, 'Computer')} moved one third."
         self._draw(True)
         if self.on_layout_change:
             self.on_layout_change(self.tiles, self.selected, snap=False)
@@ -1990,13 +2768,13 @@ class AtlasCanvas(AppKit.NSView):
 
 
 class PushStrip(AppKit.NSView):
-    """A single accessible resistance slider with live pressure on the same 0–500 track."""
+    """A single accessible resistance slider with live pressure on the same track."""
 
-    HEIGHT = 72.0
+    HEIGHT = 44.0
     MAXIMUM = MAX_RESISTANCE
     INSET = 18.0
-    TRACK_TOP = 20.0
-    TRACK_HEIGHT = 12.0
+    TRACK_TOP = 11.0
+    TRACK_HEIGHT = 5.0
     drawn_focus = False
 
     def isFlipped(self):
@@ -2008,18 +2786,13 @@ class PushStrip(AppKit.NSView):
         self.minimum_height = self.heightAnchor().constraintEqualToConstant_(self.HEIGHT)
         self.minimum_height.setActive_(True)
         self.setWantsLayer_(True)
-        root = self.layer()
-        root.setCornerRadius_(3)
-        root.setMasksToBounds_(True)
-        theme.tint(root, background="ground", border="rule")
-        root.setBorderWidth_(1)
         self._value = 120
         self._pressure = 0.0
         self._active_edge = "right"
         self._crossing = False
         self._flash_timer = None
         self.on_change = None
-        self.other_name = tr("Other machine")
+        self.other_name = tr("Other computer")
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(AppKit.NSAccessibilitySliderRole)
         self.setAccessibilityLabel_(tr("Resistance"))
@@ -2059,7 +2832,7 @@ class PushStrip(AppKit.NSView):
 
     @objc.python_method
     def set_other_name(self, name):
-        name = name or tr("Other machine")
+        name = name or tr("Other computer")
         if name != self.other_name:
             self.other_name = name
             self.setNeedsDisplay_(True)
@@ -2068,19 +2841,19 @@ class PushStrip(AppKit.NSView):
     def peer_label_text(self, width=None):
         width = self.bounds().size.width if width is None else width
         font = theme.font(theme.TYPE["eyebrow"], 600)
-        attributes = {AppKit.NSFontAttributeName: font,
+        attributes = native_dictionary({AppKit.NSFontAttributeName: font,
                       AppKit.NSForegroundColorAttributeName: theme.colour("ink_3"),
-                      AppKit.NSKernAttributeName: 1.45}
-        text = AppKit.NSString.stringWithString_(self.other_name.upper())
+                      AppKit.NSKernAttributeName: 1.45})
+        text = AppKit.NSString.stringWithString_(i18n.upper(self.other_name))
         available = max(1.0, width / 2 - 16)
-        value = self.other_name.upper()
+        value = i18n.upper(self.other_name)
         while value and AppKit.NSString.stringWithString_(value + "…").sizeWithAttributes_(attributes).width > available:
             value = value[:-1]
-        return value + "…" if value != self.other_name.upper() else self.other_name.upper()
+        return value + "…" if value != i18n.upper(self.other_name) else i18n.upper(self.other_name)
 
     @objc.python_method
     def show(self, fraction, other_name=None):
-        other_name = other_name or tr("Other machine")
+        other_name = other_name or tr("Other computer")
         self.set_value(float(fraction) * self.MAXIMUM)
         self.set_other_name(other_name)
 
@@ -2134,7 +2907,7 @@ class PushStrip(AppKit.NSView):
 
     @objc.python_method
     def move_to(self, fraction):
-        self.set_value(max(0, min(1, float(fraction))) * self.MAXIMUM, notify=True)
+        self.set_value(slider_value(float(fraction)), notify=True)
 
     @objc.python_method
     def nudge(self, direction, fine=False):
@@ -2190,6 +2963,7 @@ class PushStrip(AppKit.NSView):
                           AppKit.NSForegroundColorAttributeName: theme.colour(role)}
             if kern is not None:
                 attributes[AppKit.NSKernAttributeName] = kern
+            attributes = native_dictionary(attributes)
             drawing = NSString.stringWithString_(value)
             if align in ("left", "right") and drawing.sizeWithAttributes_(attributes).width > w:
                 while value and NSString.stringWithString_(value + "…").sizeWithAttributes_(attributes).width > w:
@@ -2213,7 +2987,7 @@ class PushStrip(AppKit.NSView):
         track.setLineWidth_(1.0)
         track.stroke()
 
-        head = resistance_x(width, self._pressure)
+        head = resistance_x(width, slider_fraction(self._pressure), maximum=1)
         if self._pressure > 0:
             fill = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
                 NSMakeRect(left, self.TRACK_TOP + 0.5, max(0.0, head - left), self.TRACK_HEIGHT - 1), 2.5, 2.5
@@ -2221,42 +2995,22 @@ class PushStrip(AppKit.NSView):
             color("signal")
             fill.fill()
 
-        thumb_x = resistance_x(width, self._value)
-        path = AppKit.NSBezierPath.bezierPath()
-        path.moveToPoint_((thumb_x, 17.5))
-        path.lineToPoint_((thumb_x, 38.0))
+        thumb_x = resistance_x(width, slider_fraction(self._value), maximum=1)
         from widgets import keyboard_focus_visible
-        focused = keyboard_focus_visible(self)
-        self.drawn_focus = focused
-        color("signal" if focused else "ink")
-        path.setLineWidth_(2.0)
-        path.stroke()
+        self.drawn_focus = keyboard_focus_visible(self)
+        if self.drawn_focus:
+            focus = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                NSMakeRect(left - 7, self.TRACK_TOP - 5, span + 14, self.TRACK_HEIGHT + 10), 6, 6)
+            color("signal")
+            focus.stroke()
+        thumb = AppKit.NSBezierPath.bezierPathWithOvalInRect_(
+            NSMakeRect(thumb_x - 5.5, self.TRACK_TOP + self.TRACK_HEIGHT / 2 - 5.5, 11, 11))
+        color("resistance_flash" if self._crossing else "ink")
+        thumb.fill()
 
-        path = AppKit.NSBezierPath.bezierPath()
-        path.moveToPoint_((left, 17.0))
-        path.lineToPoint_((left, 41.0))
-        color("resistance_flash" if self._crossing else "signal" if self._pressure > 0 else "edge")
-        path.setLineWidth_(3.0 if self._crossing else 2.0)
-        path.stroke()
-
-        top_font = theme.font(theme.TYPE["eyebrow"], 600)
-        local_label = tr("This Mac").upper()
-        peer_label = self.peer_label_text(width)
-        text(local_label, 8, 2, width / 2 - 8, 15, top_font, "ink_3", align="left", kern=1.45)
-        text(peer_label, width / 2, 2, width / 2 - 8, 15, top_font, "ink_3", align="right", kern=1.45)
-
-        scale_font = theme.mono_font(theme.TYPE["eyebrow"])
-        for value in range(0, self.MAXIMUM + 1, 25):
-            x = resistance_x(width, value)
-            major = value % 100 == 0
-            tick = AppKit.NSBezierPath.bezierPath()
-            tick.moveToPoint_((x, self.TRACK_TOP + self.TRACK_HEIGHT))
-            tick.lineToPoint_((x, self.TRACK_TOP + self.TRACK_HEIGHT + (12 if major else 4)))
-            color("ink_3" if major else "edge")
-            tick.setLineWidth_(1.0)
-            tick.stroke()
-            if major:
-                text(value, x - 22, 52, 44, 17, scale_font, "ink_2")
+        font = theme.font(theme.TYPE["note"])
+        for word, alignment in ((trc("push distance", "Light"), "left"), (trc("push distance", "Normal"), "center"), (trc("push distance", "Firm"), "right")):
+            text(word, left, 23, span, 17, font, "ink_2", align=alignment)
 
     @property
     def fraction(self):

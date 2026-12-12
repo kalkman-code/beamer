@@ -1,4 +1,4 @@
-"""Vernier theming for the Windows receiver, built from tokens.py, light and dark.
+"""Vernier light/dark theming, with Windows contrast colours taking precedence.
 
 Widgets opt into a component with a `vernier` property set before the stylesheet is applied, or
 re-polished with `repolish(widget)` after it changes. QSS cannot express letter spacing, so the
@@ -8,21 +8,78 @@ QWidget rule: a stylesheet font-size beats every QFont set on a widget beneath i
 
 from __future__ import annotations
 
+import functools
+import logging
 import os
+import re
 import sys
+import weakref
 
 import titlebar
 import tokens
+from core import ui_font
+
+_OVERRIDE_LOG = logging.getLogger("beamer.qt_override")
+# What a guarded override answers when even the base class cannot, so Qt still receives a value
+# of the type it expects.
+_OVERRIDE_FALLBACK = {
+    "event": False, "eventFilter": False, "nativeEventFilter": (False, 0), "hasHeightForWidth": False,
+    "heightForWidth": -1, "minimumHeightForWidth": -1, "count": 0, "childCount": 0,
+    "indexOfChild": -1, "text": "", "actionNames": [], "focusNextPrevChild": False, "hitButton": False,
+}
+_OVERRIDE_SIZES = frozenset(("sizeHint", "minimumSizeHint", "minimumSize", "maximumSize"))
+
+
+def qt_override(method):
+    """Keeps every exception inside a Python override of a Qt virtual method.
+
+    Under PySide 6.12 an exception that escapes an override stays pending in C++, and Shiboken
+    then drops one reference to the next Python override it looks up. Each override function is
+    held only by its class, so one loss frees it and a later call, such as a palette change,
+    crashes the process. The guard logs the exception with its traceback and answers with the
+    base class's result instead.
+    """
+    name = method.__name__
+
+    @functools.wraps(method)
+    def guarded(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        # BaseException too: a KeyboardInterrupt or SystemExit left pending does the same damage.
+        except BaseException:
+            _OVERRIDE_LOG.exception("%s.%s raised inside Qt", type(self).__qualname__, name)
+        owner = next((klass for klass in type(self).__mro__ if vars(klass).get(name) is guarded), None)
+        try:
+            return getattr(super(owner, self), name)(*args, **kwargs)
+        except BaseException:
+            _OVERRIDE_LOG.exception("Base %s for %s also failed", name, type(self).__qualname__)
+        if name in _OVERRIDE_SIZES:
+            from PySide6.QtCore import QSize
+
+            return QSize()
+        return _OVERRIDE_FALLBACK.get(name)
+
+    guarded.qt_override = True
+    return guarded
 
 # Swapped in place by set_dark(), never reassigned, so a widget that took a reference to P (the
 # stylesheet template's `values = dict(P)` included) sees the new palette without being rebuilt.
 P = dict(tokens.PALETTE)
 _dark = True
+_high_contrast = None
 TYPE = tokens.TYPE
 RADIUS = tokens.RADIUS
+UI_FONTS = tokens.UI_FONTS
+_appearance_event_filter = None
+_appearance_main_window = None
 
 _sans = "Segoe UI"
 _mono = "Consolas"
+_font_choice = ui_font.DEFAULT
+_registered_font_paths: dict[str, set[str]] = {}
+_bundled_loaded: set[str] = set()
+_seen_sans_families: set[str] = {"Segoe UI", tokens.UI_FAMILY}
+_seen_mono_families: set[str] = {"Consolas", tokens.MONO_FAMILY}
 
 # The heading size inside a module (the Windows status word, 22px, between body and status_word_narrow).
 HEADING = 22.0
@@ -32,7 +89,7 @@ SIDEBAR_WIDTH = 176
 # The pairing code sits beside the countdown and the Pair button, in a page narrowed by the
 # sidebar -- tokens.TYPE["code"] (92px, shared with the Mac's own pairing card) does not fit
 # that row at 640 wide, so this page uses its own smaller size.
-PAIRING_CODE = 48.0
+PAIRING_CODE = 34.0
 PAIRING_ENTRY = 20.0
 
 # One tone per receiver state, shared by the LED, the tray dot and the heading.
@@ -51,20 +108,78 @@ def assets_dir() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 
 
-def init_fonts() -> None:
-    """Loads the bundled faces. A face that will not load leaves Segoe UI or Consolas in its
-    place rather than stopping the window opening."""
-    global _sans, _mono
+def _system_qt_families() -> tuple[str | None, str | None]:
+    """Read Qt's native system UI and monospace families when QGuiApplication is active."""
+    try:
+        from PySide6.QtGui import QFontDatabase, QGuiApplication
+    except ImportError:
+        return None, None
+    if QGuiApplication.instance() is None:
+        return None, None
+    general = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family().strip()
+    fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family().strip()
+    return general or None, fixed or None
+
+
+def _available_qt_families() -> set[str] | None:
+    """All font families currently available to Qt (installed + bundled assets)."""
+    available = set(_bundled_loaded)
+    try:
+        from PySide6.QtGui import QFontDatabase, QGuiApplication
+    except ImportError:
+        return available or None
+    if QGuiApplication.instance() is not None:
+        available.update(QFontDatabase.families())
+    return available or None
+
+
+def init_fonts(choice: str | None = None) -> None:
+    """Loads the bundled faces and resolves the active UI font choice. A bundled face that
+    fails to load falls back cleanly to the platform's system UI font."""
+    global _bundled_loaded
     from PySide6.QtGui import QFontDatabase
 
     loaded: set[str] = set()
+    directory = assets_dir()
     for name in tokens.FONT_FILES:
-        path = os.path.join(assets_dir(), name)
-        handle = QFontDatabase.addApplicationFont(path) if os.path.exists(path) else -1
-        if handle != -1:
-            loaded.update(QFontDatabase.applicationFontFamilies(handle))
-    _sans = tokens.UI_FAMILY if tokens.UI_FAMILY in loaded else "Segoe UI"
-    _mono = tokens.MONO_FAMILY if tokens.MONO_FAMILY in loaded else "Consolas"
+        path = os.path.join(directory, name)
+        if not os.path.exists(path):
+            continue
+        cached = _registered_font_paths.get(path)
+        if cached is None:
+            handle = QFontDatabase.addApplicationFont(path)
+            cached = set(QFontDatabase.applicationFontFamilies(handle)) if handle != -1 else set()
+            if handle != -1:
+                _registered_font_paths[path] = cached
+        loaded.update(cached)
+    _bundled_loaded = loaded
+    set_ui_font(_font_choice if choice is None else choice)
+
+
+def ui_font_choice() -> str:
+    return _font_choice
+
+
+def set_ui_font(choice: str | None = None, *, platform: str | None = None, available=None) -> bool:
+    """Select the active UI font choice ('default', 'system', or 'readable') and resolve faces."""
+    global _font_choice, _sans, _mono
+    mode = ui_font.normalise(_font_choice if choice is None else choice)
+    sys_sans, sys_mono = _system_qt_families()
+    families = _available_qt_families() if available is None else available
+    new_sans, new_mono = ui_font.resolve(
+        mode,
+        platform=platform,
+        available=families,
+        system_sans=sys_sans,
+        system_mono=sys_mono,
+    )
+    changed = (_font_choice != mode or _sans != new_sans or _mono != new_mono)
+    _font_choice = mode
+    _sans = new_sans
+    _mono = new_mono
+    _seen_sans_families.add(_sans)
+    _seen_mono_families.add(_mono)
+    return changed
 
 
 def sans() -> str:
@@ -79,12 +194,53 @@ def colour(name: str) -> str:
     return P[name]
 
 
-def set_dark(dark: bool) -> None:
-    """Swaps every colour `colour()`/`P` hands out to the dark or light palette, in place."""
-    global _dark
+def selected_ink() -> str:
+    return _high_contrast["highlight_text"] if _high_contrast else P["ground"]
+
+
+def set_dark(dark: bool) -> bool:
+    """Updates colours in place; Windows contrast themes override the app's appearance choice."""
+    global _dark, _high_contrast
+    contrast = system_high_contrast()
+    palette = dict(tokens.PALETTE if dark else tokens.PALETTE_LIGHT)
+    if contrast:
+        from PySide6.QtGui import QColor
+
+        palette = {key: contrast["text"] for key in palette}
+        palette.update({key: contrast["window"] for key in ("ground", "panel", "well", "signal_dim")})
+        dark = QColor(contrast["window"]).lightnessF() < QColor(contrast["text"]).lightnessF()
+    changed = _dark != dark or P != palette or _high_contrast != contrast
     _dark = dark
+    _high_contrast = contrast
     P.clear()
-    P.update(tokens.PALETTE if dark else tokens.PALETTE_LIGHT)
+    P.update(palette)
+    return changed
+
+
+def system_high_contrast() -> dict[str, str] | None:
+    """Reads the user's contrast colours without changing any Windows setting."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class HIGHCONTRAST(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD),
+                        ("lpszDefaultScheme", wintypes.LPWSTR)]
+
+        value = HIGHCONTRAST()
+        value.cbSize = ctypes.sizeof(value)
+        user32 = ctypes.windll.user32
+        if not user32.SystemParametersInfoW(0x0042, value.cbSize, ctypes.byref(value), 0) or not value.dwFlags & 1:
+            return None
+        colours = {}
+        for name, role in (("window", 5), ("text", 8), ("highlight", 13), ("highlight_text", 14), ("disabled", 17)):
+            colour = user32.GetSysColor(role)
+            colours[name] = f"#{colour & 255:02x}{(colour >> 8) & 255:02x}{(colour >> 16) & 255:02x}"
+        return colours
+    except (AttributeError, OSError):
+        return None
 
 
 def is_dark() -> bool:
@@ -125,10 +281,7 @@ def system_dark() -> bool:
 
 
 def watch_system(callback) -> None:
-    """Calls `callback()` whenever Windows' own light/dark choice changes, for "system" to follow
-    it live. A no-op with no QGuiApplication yet, or on a PySide6 old enough to predate
-    colorSchemeChanged (6.5) -- the guard costs nothing and the pin in requirements-win.txt may
-    move under us."""
+    """Refreshes light/dark and Windows contrast colours when the system theme changes."""
     from PySide6.QtGui import QGuiApplication
 
     app = QGuiApplication.instance()
@@ -137,6 +290,25 @@ def watch_system(callback) -> None:
     hints = app.styleHints()
     if hasattr(hints, "colorSchemeChanged"):
         hints.colorSchemeChanged.connect(lambda _scheme: callback())
+    if sys.platform == "win32":
+        from ctypes import wintypes
+        from PySide6.QtCore import QAbstractNativeEventFilter, QTimer
+
+        class ContrastWatcher(QAbstractNativeEventFilter):
+            @qt_override
+            def nativeEventFilter(self, event_type, message):
+                if event_type in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+                    native = wintypes.MSG.from_address(int(message))
+                    if native.message in (0x0015, 0x001A, 0x031A):
+                        QTimer.singleShot(0, callback)
+                return False, 0
+
+        watcher = ContrastWatcher()
+        app.installNativeEventFilter(watcher)
+        # Qt does not own native event filters; keep each window's watcher alive with the app.
+        watchers = getattr(app, "_beamer_theme_watchers", [])
+        watchers.append(watcher)
+        app._beamer_theme_watchers = watchers
 
 
 def state_tone(state: str) -> str:
@@ -147,30 +319,178 @@ def state_colour(state: str) -> str:
     return P[state_tone(state)]
 
 
+def _is_variable_family(family: str) -> bool:
+    folded = family.strip().casefold()
+    return any(folded == name.casefold() for name in tokens.VARIABLE_FAMILIES)
+
+
+def _apply_font_rendering(face, family: str, weight: int, *, monospace: bool = False):
+    from PySide6.QtGui import QFont
+
+    mapped = ui_font.cleartype_weight(weight)
+    if monospace:
+        face.setStyleHint(QFont.StyleHint.Monospace)
+    face.setWeight(QFont.Weight(mapped))
+    if _is_variable_family(family):
+        # HankenGrotesk-Variable.ttf has no TrueType hinting tables (no fpgm/cvt) even though
+        # its gasp table advertises gridfit. Disabling hinting keeps stems crisp and even on
+        # 100%/125% Windows displays under DirectWrite/ClearType.
+        face.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        face.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    else:
+        face.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
+        face.setStyleStrategy(QFont.StyleStrategy.PreferDefault)
+    return face
+
+
 def font(size: float, weight: int = 400):
     from PySide6.QtGui import QFont
 
     face = QFont(_sans)
-    face.setPixelSize(round(size))
-    face.setWeight(QFont.Weight(weight))
-    return face
+    face.setPixelSize(max(1, round(size)))
+    return _apply_font_rendering(face, _sans, weight, monospace=False)
 
 
 def mono_font(size: float, weight: int = 400):
     from PySide6.QtGui import QFont
 
     face = QFont(_mono)
-    face.setStyleHint(QFont.StyleHint.Monospace)
-    face.setPixelSize(round(size))
-    face.setWeight(QFont.Weight(weight))
-    return face
+    face.setPixelSize(max(1, round(size)))
+    return _apply_font_rendering(face, _mono, weight, monospace=True)
+
+
+def _retarget_qfont(current, *, monospace: bool):
+    from PySide6.QtGui import QFont
+
+    family = _mono if monospace else _sans
+    updated = QFont(current)
+    updated.setFamily(family)
+    return _apply_font_rendering(updated, family, int(current.weight()), monospace=monospace)
+
+
+def keep_width_floor(widget, measure, *, fixed: bool = False) -> None:
+    """Give `widget` the width `measure()` returns, as its minimum (or fixed) width, now and again
+    after each live font switch. A floor measured once from text kept the old face's width until
+    a fresh start, wider or narrower than the text it holds (windows-82)."""
+    widget.__dict__["_font_width_floor"] = (measure, fixed)
+    _apply_width_floor(widget)
+
+
+def _apply_width_floor(widget) -> None:
+    # Read through __dict__: a miss through getattr takes PySide's slow path on every widget.
+    entry = widget.__dict__.get("_font_width_floor")
+    if entry is None:
+        return
+    measure, fixed = entry
+    width = measure()
+    if fixed:
+        if widget.minimumWidth() != width or widget.maximumWidth() != width:
+            widget.setFixedWidth(width)
+    elif widget.minimumWidth() != width:
+        widget.setMinimumWidth(width)
+
+
+def refresh_fonts(root) -> None:
+    """Live-update explicit widget fonts inside `root` after `set_ui_font()` changes faces."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QWidget
+
+    for widget in (root, *root.findChildren(QWidget)):
+        if widget.testAttribute(Qt.WidgetAttribute.WA_SetFont):
+            current = widget.font()
+            family = current.family()
+            is_mono = (
+                current.styleHint() == QFont.StyleHint.Monospace
+                or current.fixedPitch()
+                or ui_font.is_mono_family(family)
+                or family in _seen_mono_families
+            )
+            is_managed = (
+                is_mono
+                or ui_font.is_sans_family(family)
+                or family in _seen_sans_families
+            )
+            if is_managed:
+                widget.setFont(_retarget_qfont(current, monospace=is_mono))
+        widget.updateGeometry()
+        widget.update()
+    run_font_hooks(root)
+
+
+def run_font_hooks(root) -> None:
+    """Re-measure what was measured from text: width floors and `refresh_fonts` hooks under `root`.
+
+    Hooks run after every face is retargeted: a parent's hook re-measures its children's text
+    (#82, #48). Children run first (findChildren lists a parent before its children), so a
+    parent reads hints its children already re-measured: an option row decides whether to
+    stack from its segmented control's new width, not the old face's (windows-82). A fresh start
+    runs them too, once the window's style sheet has given every widget its final face, so both
+    measure the same text in the same face.
+    """
+    from PySide6.QtWidgets import QWidget
+
+    for widget in reversed((root, *root.findChildren(QWidget))):
+        _apply_width_floor(widget)
+        refresh = getattr(widget, "refresh_fonts", None)
+        if callable(refresh):
+            refresh()
+
+
+def adopt_ui_font(root) -> int:
+    """Give every text control under `root` that still shows an old face the active one, explicitly.
+
+    A fresh start reads the saved font choice after main() set the application font in the default
+    face. Controls whose face the stylesheet resolved at polish time (Switch, plain QPushButton,
+    WayTile) kept Hanken Grotesk although the app font was reset; a live switch repolishes them, a
+    fresh start does not. Set explicitly, like ActionButton, refresh_fonts retargets them later.
+    Only the family changes: size and weight stay as resolved. Returns how many were retargeted.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QAbstractButton, QComboBox, QLabel, QWidget
+
+    text_controls = (QAbstractButton, QComboBox, QLabel)
+    changed = 0
+    for widget in (root, *root.findChildren(QWidget)):
+        if not isinstance(widget, text_controls) or widget.testAttribute(Qt.WidgetAttribute.WA_SetFont):
+            continue
+        family = widget.font().family()
+        if family in (_sans, _mono):
+            continue
+        is_mono = ui_font.is_mono_family(family) or family in _seen_mono_families
+        if not (is_mono or ui_font.is_sans_family(family) or family in _seen_sans_families):
+            continue
+        widget.setFont(_retarget_qfont(widget.font(), monospace=is_mono))
+        changed += 1
+    return changed
+
+
+def apply_ui_font(choice: str | None, *, app=None, windows=None) -> bool:
+    """Switch the active UI font and live-refresh the application and open windows."""
+    from PySide6.QtWidgets import QApplication
+
+    changed = set_ui_font(choice)
+    target_app = QApplication.instance() if app is None else app
+    if target_app is not None:
+        target_app.setFont(font(TYPE["body"]))
+        if target_app.styleSheet():
+            apply_stylesheet(target_app)
+        targets = target_app.topLevelWidgets() if windows is None else windows
+        for window in targets:
+            refresh_fonts(window)
+            if getattr(window, "_beamer_appearance", None) is not None:
+                apply_window_appearance(window)
+    return changed
 
 
 def eyebrow_font(key: str = "eyebrow"):
     from PySide6.QtGui import QFont
 
     face = font(TYPE[key], 700)
-    face.setCapitalization(QFont.Capitalization.AllUppercase)
+    from core import i18n
+    # Qt's capitals ignore the language: Turkish "i" must become "İ", so Eyebrow upper-cases it itself.
+    if not i18n.turkic():
+        face.setCapitalization(QFont.Capitalization.AllUppercase)
     face.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, TYPE[key] * tokens.TRACKING[key])
     return face
 
@@ -183,26 +503,129 @@ def repolish(widget) -> None:
 
 
 def stylesheet() -> str:
-    values = dict(P)
-    ink = tuple(int(P["ink"][index:index + 2], 16) for index in (1, 3, 5))
+    return _stylesheet(P, _dark, _high_contrast)
+
+
+def _mix(colour: str, towards: str, amount: float) -> str:
+    start = [int(colour[index:index + 2], 16) for index in (1, 3, 5)]
+    end = [int(towards[index:index + 2], 16) for index in (1, 3, 5)]
+    return "#" + "".join(f"{round(a + (b - a) * amount):02x}" for a, b in zip(start, end))
+
+
+def hover_fill(palette=None) -> str:
+    palette = palette or P
+    return _mix(palette["well"], palette["ink"], 0.08)
+
+
+def pressed_fill(palette=None) -> str:
+    palette = palette or P
+    return _mix(palette["well"], palette["ink"], 0.18)
+
+
+def paint_row_state(painter, option, *, focused):
+    """Paint a delegate's background before its text, keeping the keyboard ring on a selected row."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QPen
+    from PySide6.QtWidgets import QStyle
+
+    flags = QStyle.StateFlag
+    selected = bool(option.state & flags.State_Selected)
+    high_contrast_selection = selected and _high_contrast is not None
+    background = (
+        _high_contrast["highlight"] if high_contrast_selection else
+        pressed_fill() if option.state & flags.State_Sunken else
+        hover_fill() if option.state & flags.State_MouseOver else
+        colour("signal_dim") if selected else
+        colour("panel")
+    )
+    painter.fillRect(option.rect, QColor(colour("panel")))
+    frame = QRectF(option.rect).adjusted(1, 1, -1, -1)
+    painter.fillRect(frame, QColor(background))
+    if focused:
+        painter.save()
+        painter.setPen(QPen(QColor(colour("signal")), 2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(frame, RADIUS["field"], RADIUS["field"])
+        painter.restore()
+    if high_contrast_selection:
+        ink = selected_ink()
+        return ink, ink, ink
+    return colour("ink"), colour("ink_2"), colour("ink_2" if selected else "ink_3")
+
+
+def _stylesheet(palette, dark, contrast) -> str:
+    values = dict(palette)
+    state_horizontal, state_vertical = tokens.STATE_PADDING
+    selected_bg = contrast["highlight"] if contrast else palette["ink"]
+    selected_ink = contrast["highlight_text"] if contrast else palette["ground"]
+    ink = tuple(int(palette["ink"][index:index + 2], 16) for index in (1, 3, 5))
+    checkbox_check = "checkbox-check-dark.svg" if dark else "checkbox-check-light.svg"
+    checkbox_check = os.path.join(assets_dir(), checkbox_check).replace("\\", "/")
+    choice_arrow = os.path.join(assets_dir(), "choice-arrow-dark.svg" if dark else "choice-arrow-light.svg").replace("\\", "/")
     values.update(
+        # Interaction states, one set for every button: hover and pressed step the well towards
+        # the ink, and a pressed link fill steps its hover fill towards the signal, so pressed
+        # never reads as hover. Measured: ink on each of them stays above 4.5:1 in both palettes.
+        state_hover=hover_fill(palette),
+        state_pressed=pressed_fill(palette),
+        state_fill_pressed=_mix(palette["signal_dim"], palette["signal"], 0.3),
+        state_selected_hover=_mix(selected_bg, selected_ink, 0.08),
+        state_selected_pressed=_mix(selected_bg, selected_ink, 0.18),
+        state_horizontal=state_horizontal, state_vertical=state_vertical,
+        choice_vertical=state_vertical + 1,
+        field_vertical=state_vertical + 3,
+        field_focus_vertical=state_vertical + 2,
+        field_focus_horizontal=state_horizontal - 1,
+        status_amber=_mix(palette["panel"], palette["amber"], 0.22),
+        status_fault=_mix(palette["panel"], palette["fault"], 0.22),
         tile_hover_border=f"rgba({ink[0]}, {ink[1]}, {ink[2]}, 46)",
-        tile_hover_background=P["well"] if _dark else P["panel"],
+        tile_hover_background=palette["well"] if dark else palette["panel"],
         sans=_sans,
         mono=_mono,
+        checkbox_check=checkbox_check,
+        choice_arrow=choice_arrow,
         body=round(TYPE["body"]),
+        section=TYPE["section"], option=TYPE["option"], child=TYPE["child"],
+        grouped_description=TYPE["note"], grouped_scope=TYPE["small"],
+        grouped_page_title=TYPE["page_title"],
         note=round(TYPE["note"]),
         small=round(TYPE["small"]),
+        compact_small=TYPE["small"] - 1,
         field_mono=round(TYPE["field_mono"]),
         pairing_entry=round(PAIRING_ENTRY),
         button=round(TYPE["button"]),
         r_field=round(RADIUS["field"]),
         r_button=round(RADIUS["button"]),
         r_keycap=round(RADIUS["keycap"]),
-        selected_bg=P["ink"],
-        selected_ink=P["ground"],
+        selected_bg=selected_bg,
+        selected_ink=selected_ink,
+        selection_bg=palette["signal_dim"],
+        selection_ink=palette["ink"],
+        menu_selected_bg=palette["well"],
+        menu_selected_ink=palette["ink"],
+        checkbox_rules=_CHECKBOX_TEMPLATE.format(**palette, checkbox_check=checkbox_check),
+        choice_rules='QComboBox::drop-down {{ border: 0; width: 20px; }}\n'
+                     'QComboBox::down-arrow {{ image: url("{choice_arrow}"); width: 8px; height: 5px; }}'.format(choice_arrow=choice_arrow),
     )
-    return _TEMPLATE.format(**values)
+    if contrast:
+        values.update(
+            selection_bg=contrast["highlight"], selection_ink=contrast["highlight_text"],
+            menu_selected_bg=contrast["highlight"], menu_selected_ink=contrast["highlight_text"],
+            checkbox_rules="", choice_rules="",
+        )
+    current = _TEMPLATE.format(**values)
+    if contrast:
+        current += '\nQWidget[vernier="rack"] {{ background: {window}; }}\n'.format(**contrast)
+        current += 'QPushButton:disabled, QCheckBox:disabled, QLineEdit:disabled, QComboBox:disabled {{ color: {disabled}; }}\n'.format(**contrast)
+        current += 'QPushButton[keyboard_ring="true"]:focus {{ outline: 2px solid {text}; outline-offset: 2px; }}\n'.format(**contrast)
+    return current
+
+
+_CHECKBOX_TEMPLATE = """
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {edge}; border-radius: 3px; background: {well}; }}
+QCheckBox::indicator:hover {{ border-color: {ink_3}; }}
+QCheckBox::indicator:checked {{ background: {signal}; border-color: {signal}; image: url("{checkbox_check}"); }}
+"""
 
 
 _TEMPLATE = """
@@ -212,14 +635,21 @@ QWidget {{
 }}
 QWidget[vernier="rack"] {{ background: {rule}; }}
 QFrame[vernier="module"] {{ background: {panel}; border: 0; }}
+QFrame#mobile_download_stage {{ background: {panel}; border: 1px solid {edge}; border-radius: {r_button}px; }}
+QFrame[vernier="well"] {{ background: {well}; border: 1px solid {rule}; border-radius: {r_button}px; }}
+QFrame[vernier="inspector"] {{ background: {well}; border: 1px solid {inspector_edge}; border-radius: {r_button}px; }}
+QFrame[design_family="true"] {{ background: {panel}; border-color: {rule}; }}
+QFrame[design_family="true"]:hover {{ border-color: {ink_3}; }}
 QFrame[vernier="banner"] {{ background: {well}; border: 1px solid {rule}; border-radius: {r_button}px; }}
 QFrame[vernier="commit"] {{ background: {ground}; border: 0; border-top: 1px solid {rule}; }}
 QWidget[vernier="plain"] {{ background: transparent; }}
 QWidget[vernier="rule"] {{ background: {rule}; }}
 QWidget[vernier="sidebar"] {{ background: {panel}; }}
+QWidget[vernier="sidebar-viewport"], QScrollArea[vernier="sidebar-list"] {{ background: {panel}; }}
 
 QLabel {{ background: transparent; color: {ink_2}; }}
 QLabel[vernier="eyebrow"] {{ color: {ink_3}; }}
+QWidget[vernier="rack"] QLabel[vernier="eyebrow"] {{ color: {ink_2}; }}
 QLabel[vernier="heading"] {{ color: {ink}; }}
 QLabel[vernier="heading-amber"] {{ color: {amber}; }}
 QLabel[vernier="heading-fault"] {{ color: {fault}; }}
@@ -246,11 +676,38 @@ QPushButton {{
     color: {ink};
     font-size: {button}px;
     font-weight: 600;
-    padding: 7px 12px;
+    padding: 5px 12px;
+    outline: none;
 }}
-QPushButton:hover {{ border-color: {ink_3}; }}
-QPushButton[keyboard_ring="true"]:focus {{ border: 2px solid {signal}; padding: 6px 11px; }}
+QPushButton:hover {{ background: {state_hover}; border-color: {ink_3}; }}
+QPushButton:pressed {{ background: {state_pressed}; border-color: {ink_2}; }}
+QPushButton[state_fill="true"] {{ padding: 0; font-size: {body}px; font-weight: 400; background: transparent; border: 1px solid transparent; border-radius: {r_button}px; }}
+QPushButton[state_fill="true"][hovered="true"] {{ background: {signal_dim}; border-color: transparent; }}
+QPushButton[state_fill="true"]:pressed {{ background: {state_fill_pressed}; border-color: transparent; }}
+QPushButton[state_fill="true"][keyboard_ring="true"]:focus {{ border-color: {signal}; padding: 0; }}
+QPushButton[overview_attention="true"] {{ background: {panel}; border-color: {fault}; border-radius: 4px; }}
+QPushButton[profile_chip="true"] {{ padding: 2px 14px; font-size: 13px; font-weight: 600; }}
+QPushButton[profile_chip="true"]:checked {{ background: {signal}; color: {ground}; }}
+QLabel[overview_now="true"] {{ color: {signal}; }}
+QPushButton[overview_attention="true"][hovered="true"], QPushButton[overview_attention="true"]:pressed {{ border-color: {fault}; }}
+QLabel[overview_caption="true"] {{ color: {ink}; }}
+QLabel[vernier="overview-chevron"] {{ color: {signal}; font-weight: 700; background: transparent; }}
+QPushButton[settings_link="true"] {{ background: transparent; border: 1px solid transparent; font-size: {body}px; font-weight: 400; padding: {state_vertical}px {state_horizontal}px; color: {ink_2}; }}
+QPushButton[settings_link="true"]:hover {{ background: {state_hover}; }}
+QPushButton[settings_link="true"]:pressed {{ background: {state_pressed}; }}
+QPushButton[settings_link="true"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: {state_vertical}px {state_horizontal}px; }}
+/* A cross-page jump drawn in the link colour follows the theme; a colour fixed when the page was
+   built stayed pale dark-mode cyan on the light surface. */
+QPushButton[settings_link="true"][link_tone="signal"] {{ color: {signal}; }}
+QPushButton[settings_link="true"][vernier="small-link"] {{ color: {signal}; }}
+QPushButton[settings_link="true"]:hover:enabled, QPushButton[settings_link="true"]:pressed:enabled {{ color: {ink}; }}
+QPushButton[map_segment="select"] {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
+QPushButton[map_segment="paint"] {{ border-radius: 0; }}
+QPushButton[map_segment="erase"] {{ border-top-left-radius: 0; border-bottom-left-radius: 0; }}
+QPushButton[vernier="map_action"]:checked {{ background: {selected_bg}; border-color: {selected_bg}; color: {selected_ink}; }}
+QPushButton[keyboard_ring="true"]:focus {{ border: 2px solid {signal}; padding: 4px 11px; }}
 QPushButton:disabled {{ color: {ink_3}; border-color: {rule}; background: {panel}; }}
+QPushButton#audio_allow_capture:disabled {{ color: {ink_3}; border-color: {rule}; background: {panel}; }}
 QPushButton[vernier="primary"] {{ background: {ink}; border-color: {ink}; color: {ground}; }}
 QPushButton[vernier="primary"]:hover {{ background: {ink_2}; border-color: {ink_2}; }}
 QPushButton[vernier="primary"][keyboard_ring="true"]:focus {{ border: 2px solid {signal}; }}
@@ -260,40 +717,68 @@ QPushButton[vernier="live"][keyboard_ring="true"]:focus {{ border: 2px solid {in
 QPushButton[vernier="small"] {{ font-size: {small}px; padding: 4px 10px; }}
 QPushButton[vernier="small"][keyboard_ring="true"]:focus {{ padding: 3px 9px; }}
 QPushButton[flat="true"][vernier="small"] {{ background: transparent; border: 0; padding: 4px 2px; min-width: 0; color: {ink_2}; font-weight: 400; }}
+QPushButton[flat="true"][vernier="small-link"] {{ background: transparent; border: 0; padding: 4px 2px; min-width: 0; color: {signal}; font-weight: 500; }}
+QPushButton[flat="true"][vernier="small-link"]:hover {{ color: {ink}; }}
 QPushButton[flat="true"][vernier="small"]:disabled {{ color: {ink_3}; }}
 QPushButton[flat="true"][vernier="small"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: 3px 1px; }}
-QPushButton[vernier="choice"] {{ color: {ink_2}; font-size: {small}px; font-weight: 400; padding: 4px 8px; }}
+/* The Mac's destructive button: the fault colour for words and outline, on the card's own ground. */
+QPushButton[destructive="true"] {{ background: {panel}; border-color: {fault}; color: {fault}; }}
+QPushButton[destructive="true"]:disabled {{ border-color: {rule}; color: {ink_3}; }}
+QPushButton[vernier="choice"] {{ background: {panel}; border-color: {edge}; color: {ink_2}; font-size: {small}px; font-weight: 400; padding: {choice_vertical}px {state_horizontal}px; }}
+QPushButton[vernier="scope-label"] {{ background: transparent; border: 0; color: {ink_2}; font-size: {small}px; font-weight: 400; padding: 4px 8px; }}
+QPushButton[vernier="choice"][segment="first"] {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
+QPushButton[vernier="choice"][segment="middle"] {{ border-radius: 0; border-left: 0; }}
+QPushButton[vernier="choice"][segment="last"] {{ border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; }}
+QPushButton[vernier="choice"]:enabled:hover {{ background: {state_hover}; }}
+QPushButton[vernier="choice"]:enabled:pressed {{ background: {state_pressed}; }}
 QPushButton[vernier="choice"]:checked {{ background: {selected_bg}; border-color: {selected_bg}; color: {selected_ink}; font-weight: 600; }}
-QPushButton[vernier="choice"][keyboard_ring="true"]:focus {{ padding: 3px 7px; }}
+QPushButton[vernier="choice"]:checked:enabled:hover, QPushButton[vernier="map_action"]:checked:enabled:hover {{ background: {state_selected_hover}; }}
+QPushButton[vernier="choice"]:checked:enabled:pressed, QPushButton[vernier="map_action"]:checked:enabled:pressed {{ background: {state_selected_pressed}; }}
+/* Ancestor pseudo-states do not constrain descendant labels in Qt. */
+QPushButton[vernier="choice"][checked="true"] QLabel[vernier="small"] {{ color: {selected_ink}; }}
+QPushButton[vernier="choice"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: {choice_vertical}px {state_horizontal}px; }}
+QPushButton[vernier="choice"][keyboard_ring="true"][segment="middle"]:focus,
+QPushButton[vernier="choice"][keyboard_ring="true"][segment="last"]:focus {{ border-left: 0; }}
+QPushButton[vernier="map_action"][keyboard_ring="true"]:focus {{ border-color: {signal}; }}
 QPushButton[vernier="choice"]:disabled {{ color: {ink_3}; border-color: {rule}; background: {panel}; }}
 QPushButton[vernier="choice"]:checked:disabled {{ background: {well}; border-color: {rule}; color: {ink_2}; }}
+QPushButton[vernier="choice"][checked="true"] QLabel[vernier="small"]:disabled {{ color: {ink_2}; }}
 
 QPushButton[vernier="page"] {{
     background: transparent;
     border: 0;
     border-radius: {r_button}px;
     color: {ink_2};
-    font-size: {body}px;
+    font-size: {small}px;
     font-weight: 500;
     padding: 8px 12px 8px 38px;
     text-align: left;
 }}
-QPushButton[vernier="page"]:hover {{ background: {well}; color: {ink}; }}
 QPushButton[vernier="page"]:checked {{ background: {well}; color: {ink}; font-weight: 700; }}
+QPushButton[vernier="page"]:hover {{ background: {state_hover}; color: {ink}; }}
+QPushButton[vernier="page"]:pressed {{ background: {state_pressed}; color: {ink}; }}
+QPushButton[vernier="page"][compact="true"] {{ font-size: {compact_small}px; }}
+QPushButton[vernier="page"][compact="true"]:checked {{ font-weight: 500; }}
 QPushButton[vernier="page"][keyboard_ring="true"]:focus {{ border: 0; padding: 8px 12px 8px 38px; }}
 
 QPushButton[vernier="foot"] {{
     background: transparent;
     border: 0;
-    color: {ink_3};
+    color: {signal};
     font-size: 11px;
     font-weight: 400;
-    padding: 12px 4px 14px 16px;
+    padding: 7px 4px 7px 16px;
     text-align: left;
+    text-decoration: underline;
 }}
 QPushButton[vernier="foot"]:hover {{ color: {ink_2}; }}
-QPushButton[vernier="foot"][rail="true"] {{ padding: 0; text-align: center; }}
-QPushButton[vernier="foot"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: 11px 3px 13px 15px; }}
+QPushButton#beamer_website_link {{ color: {signal}; text-decoration: underline; }}
+QPushButton#beamer_website_link:hover {{ color: {signal}; }}
+QPushButton[vernier="foot"][rail="true"] {{ border: 1px solid transparent; border-top-color: {rule}; padding: 0; text-align: center; }}
+QPushButton[vernier="foot"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: 6px 3px 6px 15px; }}
+QPushButton[vernier="foot"][rail="true"]:hover {{ background: {state_hover}; }}
+QPushButton[vernier="foot"][rail="true"]:pressed {{ background: {state_pressed}; }}
+QPushButton[vernier="foot"][rail="true"][keyboard_ring="true"]:focus {{ border-color: {signal}; padding: 0; }}
 QPushButton[vernier="keycap"] {{
     background: {ground};
     border: 1px solid {edge};
@@ -316,6 +801,7 @@ QLabel[vernier="keycap"] {{ color: {ink}; }}
 QLabel[vernier="keycap-live"] {{ color: {signal}; }}
 QLabel[vernier="small"] {{ color: {ink_3}; font-size: {small}px; }}
 QLabel[vernier="tile-name"] {{ color: {ink}; font-size: {body}px; font-weight: 600; }}
+QLabel[vernier="tile-name"][compact="true"] {{ font-size: 12.5px; }}
 QPushButton[vernier="tile"], QPushButton[vernier="tile-on"] {{ background: {ground}; border: 1px solid {rule}; border-radius: {r_button}px; padding: 0; }}
 QPushButton[vernier="tile"]:hover {{ background: {tile_hover_background}; border: 1px solid {tile_hover_border}; }}
 QPushButton[vernier="tile"][keyboard_ring="true"]:focus, QPushButton[vernier="tile-on"][keyboard_ring="true"]:focus {{ border: 1px solid {rule}; padding: 0; }}
@@ -333,9 +819,7 @@ QPushButton[vernier="remove"] {{
 QPushButton[vernier="remove"]:hover {{ color: {fault}; }}
 QPushButton[vernier="remove"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: 1px 5px; }}
 QCheckBox {{ background: transparent; color: {ink}; font-size: {body}px; spacing: 8px; }}
-QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {edge}; border-radius: 3px; background: {well}; }}
-QCheckBox::indicator:hover {{ border-color: {ink_3}; }}
-QCheckBox::indicator:checked {{ background: {signal}; border-color: {signal}; }}
+{checkbox_rules}
 
 QSlider::groove:horizontal {{ height: 4px; background: {well}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {signal}; border-radius: 2px; }}
@@ -350,15 +834,66 @@ QLineEdit {{
     border: 1px solid {edge};
     border-radius: {r_field}px;
     color: {ink};
-    font-family: "{mono}";
-    font-size: {field_mono}px;
-    padding: 6px 8px;
-    selection-background-color: {signal_dim};
-    selection-color: {ink};
+    font-family: "{sans}";
+    font-size: {body}px;
+    padding: {field_vertical}px {state_horizontal}px;
+    selection-background-color: {selection_bg};
+    selection-color: {selection_ink};
     lineedit-password-character: 8226;
 }}
-QLineEdit:focus {{ border: 2px solid {signal}; padding: 5px 7px; }}
-QLineEdit[vernier="pair-code"] {{ background: transparent; border: 0; border-radius: 0; color: transparent; font-family: "{mono}"; font-size: {pairing_entry}px; padding: 0; selection-background-color: {signal_dim}; }}
+QLineEdit:focus {{ border: 2px solid {signal}; padding: {field_focus_vertical}px {field_focus_horizontal}px; }}
+QLineEdit[vernier="code"], QLineEdit[vernier="mono"] {{ font-family: "{mono}"; font-size: {field_mono}px; }}
+QLineEdit[vernier="path-note"], QLineEdit[vernier="path-note"]:focus {{
+    background: transparent;
+    color: {ink_2};
+    font-size: {note}px;
+    border: 2px solid transparent;
+    border-radius: {r_field}px;
+    padding: 2px 7px;
+}}
+/* QLineEdit paints focused text 2 px inside its contents; the idle path is painted at the contents edge. */
+QLineEdit[vernier="path-note"]:focus {{ border-color: {signal}; padding: 2px 7px 2px 5px; }}
+QTreeWidget#effect_library {{ background: {panel}; color: {ink}; border: 1px solid {edge}; border-radius: {r_field}px; outline: 0; }}
+QTreeWidget#effect_library:focus {{ border-color: {signal}; }}
+QTreeWidget#effect_library::item {{ padding: 7px 4px; border-bottom: 1px solid {rule}; }}
+QTreeWidget#effect_library::item:hover {{ background: {well}; }}
+QTreeWidget#effect_library::item:selected {{ background: {selection_bg}; color: {selection_ink}; }}
+QTreeWidget, QComboBox QAbstractItemView {{ selection-background-color: {selection_bg}; selection-color: {selection_ink}; }}
+QListWidget#settings_results {{ background: {ground}; color: {ink}; border: 0; outline: 0; }}
+QListWidget#settings_results::item {{ padding: 12px; border-bottom: 1px solid {rule}; }}
+QListWidget#settings_results::item:hover {{ background: {well}; }}
+QListWidget#settings_results::item:selected {{ background: {selection_bg}; color: {selection_ink}; }}
+QListWidget#settings_results:focus {{ border: 1px solid {signal}; }}
+/* Menu-style popups use the whole work area instead of the default ten rows or one side of the control. */
+QComboBox {{ combobox-popup: 1; }}
+/* The text ends its right padding before the 20 px arrow box, and the arrow sits 6 px inside that box:
+   8 px here leaves 14 px between a full-width choice and its arrow. More clips long translated choices
+   in the grouped rows' 246 px ceiling. */
+QComboBox {{ background: {well}; color: {ink}; border: 1px solid {edge}; border-radius: {r_field}px; padding: 4px 8px 4px 12px; min-height: 18px; }}
+/* Menus use the buttons' shared hover and pressed fills. */
+QComboBox:hover {{ background: {state_hover}; border-color: {ink_3}; }}
+QComboBox:on {{ background: {state_pressed}; border-color: {signal}; }}
+QComboBox:focus {{ border-color: {signal}; }}
+/* The keyboard ring is 2 px; the padding gives back the extra pixel so the text does not move. */
+QComboBox[keyboard_ring="true"]:focus {{ border: 2px solid {signal}; padding: 3px 7px 3px 11px; }}
+/* The open list is its own surface. Without a fill and an edge it read as text laid over the page,
+   and the controls under it looked cut off. Rows keep 12 px of text inset inside their highlight,
+   and the highlight keeps 4 px from the popup edge. */
+QComboBox QAbstractItemView {{ background: {panel}; color: {ink}; border: 1px solid {edge}; border-radius: {r_field}px; outline: 0; padding: 4px {state_horizontal}px; }}
+QComboBox QAbstractItemView::item {{ padding: 6px 12px; border-radius: {r_field}px; color: {ink}; }}
+QComboBox QAbstractItemView::item:hover {{ background: {state_hover}; color: {ink}; }}
+QComboBox QAbstractItemView::item:selected {{ background: {selection_bg}; color: {selection_ink}; }}
+QComboBox QAbstractItemView::item:disabled {{ color: {ink_3}; }}
+/* A disabled menu must not read as live: without this it kept the enabled ink and border. */
+QComboBox:disabled {{ color: {ink_3}; border-color: {rule}; background: {panel}; }}
+{choice_rules}
+QComboBox[grouped_choice="true"] {{ padding: 4px 8px 4px 12px; }}
+QComboBox[grouped_choice="true"]::drop-down {{ border: 0; width: 20px; }}
+QComboBox[grouped_choice="true"]::down-arrow {{ width: 8px; height: 5px; }}
+QComboBox#effect_palette {{ background: {well}; color: {ink}; border: 1px solid {edge}; border-radius: {r_field}px; padding: 6px 8px; }}
+QComboBox#effect_palette:focus {{ border-color: {signal}; }}
+QComboBox#effect_palette QAbstractItemView {{ background: {panel}; color: {ink}; selection-background-color: {selection_bg}; selection-color: {selection_ink}; }}
+QLineEdit[vernier="pair-code"] {{ background: transparent; border: 0; border-radius: 0; color: transparent; font-family: "{mono}"; font-size: {pairing_entry}px; padding: 0; selection-background-color: {selection_bg}; }}
 QLineEdit[vernier="pair-code"]:focus {{ border: 0; padding: 0; }}
 
 QScrollArea {{ background: {ground}; border: 0; }}
@@ -369,15 +904,45 @@ QScrollBar:horizontal {{ height: 0; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
+QLabel[vernier="grouped-page-title"] {{ color: {ink}; font-size: {grouped_page_title}px; font-weight: 600; }}
+QLabel[vernier="grouped-section"] {{ color: {ink}; font-size: {section}px; font-weight: 600; }}
+QLabel[vernier="grouped-disclosure"] {{ color: {ink_2}; font-size: {option}px; font-weight: 600; }}
+QLabel[vernier="grouped-option"] {{ color: {ink}; font-size: {option}px; font-weight: 600; }}
+QLabel[vernier="grouped-child"] {{ color: {ink}; font-size: {child}px; font-weight: 500; }}
+QLabel[vernier="grouped-child-muted"] {{ color: {ink_3}; font-size: {child}px; font-weight: 500; }}
+QLabel[vernier="grouped-description"] {{ color: {ink_2}; font-size: {grouped_description}px; }}
+QLabel[vernier="grouped-fine"] {{ color: {ink_3}; font-size: {grouped_scope}px; }}
+QLabel[vernier="grouped-scope"] {{ color: {ink_3}; font-size: {grouped_scope}px; }}
+QFrame[grouped="card"] {{ background: {panel}; border: 1px solid {rule}; border-radius: 4px; }}
+QWidget[grouped="audio-section"] {{ background: {panel}; border: 1px solid {rule}; border-radius: 4px; }}
+QFrame[grouped="audio-row"] {{ background: transparent; border: 0; border-bottom: 1px solid {rule}; border-radius: 0; }}
+QFrame[grouped="audio-row-last"] {{ background: transparent; border: 0; }}
+QFrame#audioApproval[pending="true"] {{ border-left: 1px solid {signal}; }}
+QLabel[vernier="audio-approval-title"] {{ color: {ink}; font-size: {option}px; font-weight: 600; }}
+QFrame#audioApproval[pending="true"] QLabel[vernier="audio-approval-title"] {{ color: {signal}; }}
+QFrame[grouped="well"] {{ background: {well}; border: none; border-top: 1px solid {rule}; }}
+QFrame[grouped="nested-well"] {{ background: {panel}; border: none; border-top: 1px solid {rule}; }}
+QFrame[grouped="peer-well"] {{ background: {well}; border: 1px solid {rule}; border-radius: 8px; }}
+QFrame[grouped="status"] {{ background: {signal_dim}; border: none; border-radius: 5px; }}
+QFrame[grouped="status"][status_variant="required"] {{ background: {panel}; border: 1px solid {signal}; }}
+QFrame[search_highlight="true"] {{ background: transparent; border: 2px solid {signal}; }}
+QFrame[grouped="status"] QLabel {{ color: {ink}; }}
+QFrame[grouped="status"][tone="off"] {{ background: {well}; }}
+QFrame[grouped="status"][tone="off"] QLabel {{ color: {ink_2}; }}
+QFrame[grouped="status"][tone="amber"] {{ background: {status_amber}; }}
+QFrame[grouped="status"][tone="fault"] {{ background: {status_fault}; }}
+QFrame[grouped="scope"] {{ background: {well}; border: 1px solid {rule}; border-radius: 4px; }}
+QToolButton[grouped="disclosure"] {{ color: {ink_2}; background: transparent; border: none; min-width: 24px; min-height: 24px; }}
 QToolTip {{
     background: {well};
     border: 1px solid {edge};
     color: {ink};
     padding: 5px 8px;
 }}
-QMenu {{ background: {panel}; border: 1px solid {edge}; color: {ink}; padding: 4px; }}
+/* Scroll long menus instead of placing unreachable columns beyond a small screen. */
+QMenu {{ menu-scrollable: 1; background: {panel}; border: 1px solid {edge}; color: {ink}; padding: 4px; }}
 QMenu::item {{ padding: 6px 22px 6px 12px; border-radius: {r_field}px; }}
-QMenu::item:selected {{ background: {well}; color: {ink}; }}
+QMenu::item:selected {{ background: {menu_selected_bg}; color: {menu_selected_ink}; }}
 QMenu::item:disabled {{ color: {ink_3}; }}
 QMenu::separator {{ height: 1px; background: {rule}; margin: 4px 6px; }}
 """
@@ -387,8 +952,299 @@ def apply_stylesheet(app) -> bool:
     current = stylesheet()
     if app.styleSheet() == current:
         return False
+    app.setPalette(_palette(app))
     app.setStyleSheet(current)
     return True
+
+
+def _palette(app):
+    from PySide6.QtGui import QColor, QPalette
+
+    palette = app.palette()
+    for role, colour in (
+        (QPalette.ColorRole.Window, "ground"),
+        (QPalette.ColorRole.WindowText, "ink"),
+        (QPalette.ColorRole.Base, "ground"),
+        (QPalette.ColorRole.AlternateBase, "well"),
+        (QPalette.ColorRole.Text, "ink"),
+        (QPalette.ColorRole.Button, "well"),
+        (QPalette.ColorRole.ButtonText, "ink"),
+        (QPalette.ColorRole.Highlight, "signal_dim"),
+        (QPalette.ColorRole.HighlightedText, "ink"),
+        (QPalette.ColorRole.PlaceholderText, "ink_3"),
+        (QPalette.ColorRole.Link, "signal"),
+        (QPalette.ColorRole.LinkVisited, "signal"),
+    ):
+        palette.setColor(role, QColor(P[colour]))
+    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(P["ink_3"]))
+    if _high_contrast:
+        palette.setColor(QPalette.ColorRole.Highlight, QColor(_high_contrast["highlight"]))
+        palette.setColor(QPalette.ColorRole.HighlightedText, QColor(_high_contrast["highlight_text"]))
+        for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+            palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(_high_contrast["disabled"]))
+    return palette
+
+
+def apply_window_appearance(window) -> None:
+    """Keep colour changes out of Qt's recursive stylesheet/layout reset."""
+    from shiboken6 import isValid
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSpinBox,
+                                  QApplication, QComboBox, QLabel, QLineEdit,
+                                  QPlainTextEdit, QTextEdit, QWidget)
+
+    class Appearance:
+        def __init__(self):
+            self.generation = 0
+            self.token = object()
+            self.key = None
+            self.contrast = None
+            self.fonts = None
+            self.sheet = None
+            self.local_sheet = window.styleSheet()
+            self.applied_sheet = None
+            self.applying_stylesheet = False
+            self.native_palettes = False
+
+        def refresh(self, widget):
+            stamp = (self.token, self.generation)
+            if getattr(widget, "_beamer_colour_generation", None) == stamp:
+                return
+            widget._beamer_colour_generation = stamp
+            style = QWidget.style(widget)
+            if self.native_text(widget):
+                # Only native text needs a new saved palette. Unpolishing every container
+                # resets geometry and schedules unrelated inspector fitting.
+                style.unpolish(widget)
+                palette = QWidget.palette(widget)
+                for role, name in ((QPalette.ColorRole.Link, "signal"),
+                                   (QPalette.ColorRole.LinkVisited, "signal"),
+                                   (QPalette.ColorRole.PlaceholderText, "ink_3")):
+                    palette.setColor(role, QColor(P[name]))
+                widget.setPalette(palette)
+            style.polish(widget)
+            refresh = getattr(widget, "refresh_colours", None)
+            if callable(refresh):
+                refresh()
+            widget.update()
+
+        @staticmethod
+        def native_text(widget):
+            return (isinstance(widget, (QLineEdit, QPlainTextEdit))
+                    or isinstance(widget, QLabel) and widget.textFormat() != Qt.TextFormat.PlainText)
+
+        @staticmethod
+        def native_input(widget):
+            return isinstance(widget, (QAbstractButton, QAbstractItemView, QAbstractSpinBox,
+                                       QComboBox, QLineEdit, QPlainTextEdit, QTextEdit))
+
+        def native_palette(self, widget, *, restore=False):
+            if widget.isWindow():
+                widget.setPalette(_palette(widget))
+            elif self.native_input(widget) and (_high_contrast or restore
+                    or getattr(widget, "_beamer_native_palette", False)):
+                themed = _palette(widget)
+                palette = QWidget.palette(widget)
+                for role in (QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
+                    palette.setColor(role, themed.color(role))
+                for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText,
+                             QPalette.ColorRole.ButtonText):
+                    palette.setColor(QPalette.ColorGroup.Disabled, role,
+                                     themed.color(QPalette.ColorGroup.Disabled, role))
+                widget.setPalette(palette)
+                # Retain ownership after contrast ends: a later Show can restore Qt's saved palette.
+                widget._beamer_native_palette = True
+                self.native_palettes = True
+
+        def defer_refresh(self, widget):
+            # Ordinary controls keep their prewarmed appearance when shown. Native palettes
+            # still need restoring after a show in high contrast.
+            if (getattr(widget, "_beamer_colour_generation", None) == (self.token, self.generation)
+                    and not self.contrast and not widget.isWindow()
+                    and not getattr(widget, "_beamer_native_palette", False)):
+                return
+            if getattr(widget, "_beamer_appearance_pending", False):
+                return
+            widget._beamer_appearance_pending = True
+            reference = weakref.ref(widget)
+
+            def apply():
+                target = reference()
+                if target is None or not isValid(target):
+                    return
+                target._beamer_appearance_pending = False
+                self.refresh(target)
+                # A Show polish can restore Qt's saved palette without changing our generation.
+                if target.isWindow() or self.native_input(target):
+                    self.native_palette(target)
+
+            QTimer.singleShot(0, widget, apply)
+
+        def apply(self):
+            fonts = (_sans, _mono)
+            key = (_dark, tuple(P.items()), _high_contrast, fonts)
+            changed = self.key != key
+            fonts_changed = self.fonts is not None and self.fonts != fonts
+            had_contrast = bool(self.contrast)
+            if changed:
+                self.key = key
+                self.generation += 1
+                window.setProperty("beamer_appearance", "dark" if _dark else "light")
+            if self.sheet is None or self.contrast != _high_contrast or self.fonts != fonts:
+                self.contrast = _high_contrast
+                self.fonts = fonts
+                sheets = []
+                for name, palette in (("dark", tokens.PALETTE), ("light", tokens.PALETTE_LIGHT)):
+                    if _high_contrast:
+                        palette = P
+                    sheet = _stylesheet(palette, name == "dark", _high_contrast)
+                    sheet = re.sub(r"/\*.*?\*/", "", sheet, flags=re.S)
+                    scope = f'QWidget[beamer_appearance="{name}"]'
+                    def selectors(match):
+                        result = []
+                        for selector in match[1].strip().split(","):
+                            selector = selector.strip()
+                            result.append(f"{scope} {selector}")
+                            if selector == "QWidget":
+                                result.append(scope)
+                        return ", ".join(result) + " {"
+                    sheets.append(re.sub(r"([^{}]+)\{", selectors, sheet))
+                self.sheet = "\n".join(sheets)
+            current_sheet = window.styleSheet()
+            if self.applied_sheet is None or current_sheet != self.applied_sheet:
+                self.local_sheet = current_sheet
+            local_sheet = _scope_window_stylesheet(self.local_sheet)
+            combined_sheet = self.sheet + ("\n" + local_sheet if local_sheet else "")
+            sheet_changed = current_sheet != combined_sheet
+            if sheet_changed:
+                self.applying_stylesheet = True
+                try:
+                    window.setStyleSheet(combined_sheet)
+                finally:
+                    self.applying_stylesheet = False
+            self.applied_sheet = combined_sheet
+            if fonts_changed:
+                refresh_fonts(window)
+            if changed:
+                for widget in (window, *window.findChildren(QWidget)):
+                    if widget.isWindow() or widget.isVisibleTo(widget.window()) or self.native_text(widget):
+                        self.refresh(widget)
+            if changed or sheet_changed:
+                # Qt stylesheet polish restores saved palettes; apply native colours afterwards.
+                window.setPalette(_palette(window))
+            if _high_contrast or had_contrast or self.native_palettes:
+                for widget in window.findChildren(QWidget):
+                    self.native_palette(widget, restore=had_contrast)
+
+    appearance = getattr(window, "_beamer_appearance", None)
+    if appearance is None:
+        appearance = window._beamer_appearance = Appearance()
+    appearance.apply()
+
+
+def watch_parentless_windows(main_window) -> None:
+    """Theme independent top-level windows on show without adding one app filter per window."""
+    global _appearance_event_filter
+    global _appearance_main_window
+    from shiboken6 import isValid
+    from PySide6.QtCore import QEvent, QObject, QTimer
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    _appearance_main_window = weakref.ref(main_window)
+    if _appearance_event_filter is None:
+        class AppearanceEventFilter(QObject):
+            _EVENTS = frozenset((QEvent.Type.Show, QEvent.Type.StyleChange))
+
+            def defer_window(self, widget):
+                if getattr(widget, "_beamer_appearance_pending", False):
+                    return
+                widget._beamer_appearance_pending = True
+                reference = weakref.ref(widget)
+
+                def apply():
+                    target = reference()
+                    if target is None or not isValid(target):
+                        return
+                    target._beamer_appearance_pending = False
+                    if target.parentWidget() is not None:
+                        return
+                    apply_parentless_window_appearance(target)
+
+                QTimer.singleShot(0, widget, apply)
+
+            @qt_override
+            def eventFilter(self, widget, event):
+                kind = event.type()
+                if kind not in self._EVENTS or not isinstance(widget, QWidget):
+                    return False
+                is_window = widget.isWindow()
+                if is_window and widget.parentWidget() is None:
+                    if _appearance_main_window is not None and widget is _appearance_main_window():
+                        return False
+                    if not widget.property("beamer_theme_window"):
+                        return False
+                    appearance = getattr(widget, "_beamer_appearance", None)
+                    if kind == QEvent.Type.Show:
+                        self.defer_window(widget)
+                    elif (appearance is not None and not appearance.applying_stylesheet
+                          and not getattr(widget, "_beamer_refreshing_theme", False)):
+                        apply_window_appearance(widget)
+                elif kind == QEvent.Type.Show:
+                    root = widget.window()
+                    root_appearance = getattr(root, "_beamer_appearance", None)
+                    while root_appearance is None and root.parentWidget() is not None:
+                        root = root.parentWidget()
+                        root_appearance = getattr(root, "_beamer_appearance", None)
+                    if root_appearance is not None:
+                        if (not is_window and not root_appearance.contrast
+                                and not getattr(widget, "_beamer_native_palette", False)
+                                and getattr(widget, "_beamer_colour_generation", None) == (
+                                    root_appearance.token, root_appearance.generation)):
+                            return False
+                        if (is_window or root_appearance.native_input(widget)
+                                or root_appearance.native_text(widget)):
+                            root_appearance.defer_refresh(widget)
+                        else:
+                            root_appearance.refresh(widget)
+                return False
+
+        _appearance_event_filter = AppearanceEventFilter(QApplication.instance())
+        QApplication.instance().installEventFilter(_appearance_event_filter)
+
+
+def apply_parentless_window_appearance(window) -> None:
+    refresh_theme = getattr(window, "refresh_theme", None)
+    if callable(refresh_theme):
+        window._beamer_refreshing_theme = True
+        try:
+            refresh_theme()
+        finally:
+            window._beamer_refreshing_theme = False
+    apply_window_appearance(window)
+
+
+def _scope_window_stylesheet(sheet: str) -> str:
+    if not sheet:
+        return ""
+    sheet = re.sub(r"/\*.*?\*/", "", sheet, flags=re.S)
+
+    def selectors(match):
+        scoped = []
+        for selector in match[1].strip().split(","):
+            selector = selector.strip()
+            for name in ("dark", "light"):
+                scope = f'QWidget[beamer_appearance="{name}"]'
+                scoped.append(f"{scope} {selector}")
+                root = re.match(r"^([^\s>+~]+)(.*)$", selector)
+                if root:
+                    widget_type, suffix = re.match(r"^([A-Za-z_*][\w-]*|)(.*)$", root.group(1)).groups()
+                    widget_type = widget_type or "QWidget"
+                    scoped.append(f'{widget_type}[beamer_appearance="{name}"]{suffix}{root.group(2)}')
+        return ", ".join(dict.fromkeys(scoped)) + " {"
+
+    return re.sub(r"([^{}]+)\{", selectors, sheet)
 
 
 def apply_titlebar(hwnd: int) -> None:

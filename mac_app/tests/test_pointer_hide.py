@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from bridge import KVMController
 from pointer_hide import PointerHider
-from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger
+from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger, stop_controller
 from fake_link import FakeLink, bring_up
 
 
@@ -86,6 +86,7 @@ class ControllerPointerTests(unittest.TestCase):
         CountingQuartz.reset_cursor_spies()
         self.controller = KVMController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=CountingQuartz, clock=FakeClock(),
                                         clipboard=FakeClipboard(""), link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, self.controller)
         self.controller.pointer = PointerHider(CountingQuartz, background=lambda: None, logger=quiet_logger())
         self.link = bring_up(self.controller)
 
@@ -175,6 +176,7 @@ class DrivenPointerTests(unittest.TestCase):
         CountingQuartz.cursor_pin_location = (300.0, 400.0)
         self.controller = KVMController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=CountingQuartz, clock=FakeClock(),
                                         clipboard=FakeClipboard(""), link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, self.controller)
         self.idle = self.controller.idle_pointer
         self.idle._poll, self.idle._settle = 0.01, 0.02
 

@@ -1,0 +1,160 @@
+{
+  "format": 1,
+  "description": "Frozen REL16 synthetic pairing vectors. Both platform paths are accepted by either Pocket scanner. Bare platform URLs are signup-only, not pairing offers. Parsers raise bad_qr without fetching a URL. All wrapper strings are exact ASCII; maximum 2048 characters.",
+  "valid": [
+    {
+      "id": "legacy",
+      "text": "beamer://pair?host=192.0.2.10&port=24821&code=048213&k=AAECAwQFBgcICQoLDA0ODw",
+      "host": "192.0.2.10",
+      "port": 24821,
+      "code": "048213",
+      "secret_hex": "000102030405060708090a0b0c0d0e0f"
+    },
+    {
+      "id": "ios",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc",
+      "host": "192.0.2.10",
+      "port": 24821,
+      "code": "048213",
+      "secret_hex": "000102030405060708090a0b0c0d0e0f"
+    },
+    {
+      "id": "android",
+      "text": "https://beamerapp.co.uk/pocket/android#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc",
+      "host": "192.0.2.10",
+      "port": 24821,
+      "code": "048213",
+      "secret_hex": "000102030405060708090a0b0c0d0e0f"
+    }
+  ],
+  "invalid": [
+    {
+      "id": "http",
+      "text": "http://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "wrong-host",
+      "text": "https://beamerapp.co.uk.evil.example/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "userinfo",
+      "text": "https://person@beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "explicit-port",
+      "text": "https://beamerapp.co.uk:443/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "wrong-path",
+      "text": "https://beamerapp.co.uk/pocket/other#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "trailing-slash",
+      "text": "https://beamerapp.co.uk/pocket/ios/#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "query",
+      "text": "https://beamerapp.co.uk/pocket/ios?x=1#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "empty-query",
+      "text": "https://beamerapp.co.uk/pocket/ios?#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "missing-pair",
+      "text": "https://beamerapp.co.uk/pocket/ios"
+    },
+    {
+      "id": "empty-pair",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair="
+    },
+    {
+      "id": "duplicate-pair",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc&pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "extra-fragment-field",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc&x=1"
+    },
+    {
+      "id": "extra-fragment",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc#x"
+    },
+    {
+      "id": "padded-base64",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc="
+    },
+    {
+      "id": "percent-base64",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=%YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "standard-base64",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=+///"
+    },
+    {
+      "id": "noncanonical-pad-bits",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHd"
+    },
+    {
+      "id": "invalid-utf8",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=_w"
+    },
+    {
+      "id": "nested-wrapper",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=aHR0cHM6Ly9iZWFtZXJhcHAuY28udWsvcG9ja2V0L2lvcyNwYWlyPVltVmhiV1Z5T2k4dmNHRnBjajlvYjNOMFBURTVNaTR3TGpJdU1UQW1jRzl5ZEQweU5EZ3lNU1pqYjJSbFBUQTBPREl4TXlaclBVRkJSVU5CZDFGR1FtZGpTVU5SYjB4RVFUQlBSSGM"
+    },
+    {
+      "id": "inner-trailing-junk",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHcmeD0x"
+    },
+    {
+      "id": "short-secret",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRA"
+    },
+    {
+      "id": "long-secret",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHdB"
+    },
+    {
+      "id": "duplicate-inner",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmaG9zdD0xOTIuMC4yLjEwJnBvcnQ9MjQ4MjEmY29kZT0wNDgyMTMmaz1BQUVDQXdRRkJnY0lDUW9MREEwT0R3"
+    },
+    {
+      "id": "bad-code",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTQ4MjEzJms9QUFFQ0F3UUZCZ2NJQ1FvTERBME9Edw"
+    },
+    {
+      "id": "leading-zero-ip",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMDEwJnBvcnQ9MjQ4MjEmY29kZT0wNDgyMTMmaz1BQUVDQXdRRkJnY0lDUW9MREEwT0R3"
+    },
+    {
+      "id": "invalid-port",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD02NTUzNiZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "trailing-newline",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc\n"
+    },
+    {
+      "id": "leading-space",
+      "text": " https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "non-ascii",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHcé"
+    },
+    {
+      "id": "oversized",
+      "text": "https://beamerapp.co.uk/pocket/ios#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "id": "uppercase-scheme",
+      "text": "HTTPS://beamerapp.co.uk/pocket/ios#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    },
+    {
+      "id": "encoded-path",
+      "text": "https://beamerapp.co.uk/pocket/%69os#pair=YmVhbWVyOi8vcGFpcj9ob3N0PTE5Mi4wLjIuMTAmcG9ydD0yNDgyMSZjb2RlPTA0ODIxMyZrPUFBRUNBd1FGQmdjSUNRb0xEQTBPRHc"
+    }
+  ]
+}

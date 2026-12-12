@@ -1,0 +1,61 @@
+{
+  "valid": [
+    {
+      "name": "red medium dot held on",
+      "raw": "{\"type\":\"pointer_style\",\"data\":{\"style\":\"dot\",\"size\":\"medium\",\"colour\":\"red\",\"visibility\":\"held\",\"fade_seconds\":0.0,\"on\":true}}",
+      "expected": {
+        "style": "dot",
+        "size": "medium",
+        "colour": "red",
+        "visibility": "held",
+        "fade_seconds": 0.0,
+        "on": true
+      },
+      "visible": true
+    },
+    {
+      "name": "amber large ring always off",
+      "raw": "{\"type\":\"pointer_style\",\"data\":{\"style\":\"ring\",\"size\":\"large\",\"colour\":\"amber\",\"visibility\":\"always\",\"fade_seconds\":0.0,\"on\":false}}",
+      "expected": {
+        "style": "ring",
+        "size": "large",
+        "colour": "amber",
+        "visibility": "always",
+        "fade_seconds": 0.0,
+        "on": false
+      },
+      "visible": true
+    },
+    {
+      "name": "mint small crosshair fade clamp",
+      "raw": "{\"type\":\"pointer_style\",\"data\":{\"style\":\"crosshair\",\"size\":\"small\",\"colour\":\"mint\",\"visibility\":\"fade\",\"fade_seconds\":99,\"on\":false}}",
+      "expected": {
+        "style": "crosshair",
+        "size": "small",
+        "colour": "mint",
+        "visibility": "fade",
+        "fade_seconds": 10.0,
+        "on": false
+      },
+      "visible": false
+    }
+  ],
+  "invalid": [
+    {
+      "name": "wrong type",
+      "raw": "{\"type\":\"move\",\"data\":{\"dx\":1,\"dy\":1}}"
+    },
+    {
+      "name": "unknown style",
+      "raw": "{\"type\":\"pointer_style\",\"data\":{\"style\":\"star\",\"size\":\"medium\",\"colour\":\"red\",\"visibility\":\"held\",\"fade_seconds\":0,\"on\":true}}"
+    },
+    {
+      "name": "unknown colour",
+      "raw": "{\"type\":\"pointer_style\",\"data\":{\"style\":\"dot\",\"size\":\"medium\",\"colour\":\"blue\",\"visibility\":\"held\",\"fade_seconds\":0,\"on\":true}}"
+    },
+    {
+      "name": "non boolean on",
+      "raw": "{\"type\":\"pointer_style\",\"data\":{\"style\":\"dot\",\"size\":\"medium\",\"colour\":\"red\",\"visibility\":\"held\",\"fade_seconds\":0,\"on\":1}}"
+    }
+  ]
+}

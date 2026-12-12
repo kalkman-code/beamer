@@ -18,7 +18,7 @@ def double_click(window, point):
 
 class TitlebarEventTests(unittest.TestCase):
     def test_titlebar_routing_excludes_traffic_lights_and_page_controls(self):
-        control = offscreen_control_window()
+        control = offscreen_control_window(cleanup=self.addCleanup)
         window = control.window
         settle(window)
         for kind in (AppKit.NSWindowCloseButton, AppKit.NSWindowMiniaturizeButton, AppKit.NSWindowZoomButton):
@@ -29,7 +29,7 @@ class TitlebarEventTests(unittest.TestCase):
         self.assertFalse(window.titlebar_background(AppKit.NSMakePoint(450, 200)))
 
     def test_explicit_do_nothing_keeps_the_frame_on_all_backgrounds(self):
-        control = offscreen_control_window()
+        control = offscreen_control_window(cleanup=self.addCleanup)
         window = control.window
         window.setFrame_display_(((100000, 100000), (900, 700)), False)
         settle(window)
@@ -43,7 +43,7 @@ class TitlebarEventTests(unittest.TestCase):
     def test_real_zoom_fills_then_restores_the_previous_frame(self):
         for state in ("initial", "resized"):
             with self.subTest(state=state):
-                control = offscreen_control_window()
+                control = offscreen_control_window(cleanup=self.addCleanup)
                 window = control.window
                 if state == "resized":
                     window.setFrame_display_(((100000, 100000), (900, 700)), False)
@@ -60,7 +60,7 @@ class TitlebarEventTests(unittest.TestCase):
                 self.assertFalse(window.isVisible())
 
     def test_titlebar_and_strip_and_sidebar_top_deliver_fill_and_restore(self):
-        control = offscreen_control_window()
+        control = offscreen_control_window(cleanup=self.addCleanup)
         window = control.window
         for region in ("native", "strip", "sidebar"):
             window.setFrame_display_(((100000, 100000), (900, 700)), False)

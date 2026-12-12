@@ -105,6 +105,13 @@ class UpgradeAutostartTests(unittest.TestCase):
             valid.replace(EXE, r'C:\Missing\Beamer.exe'),
             valid.replace('<LogonTrigger>\n      <Enabled>true</Enabled>', '<LogonTrigger>\n      <Enabled>false</Enabled>'),
             valid.replace('<LogonTrigger>', '<TimeTrigger>').replace('</LogonTrigger>', '</TimeTrigger>'),
+            valid.replace('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>', '<ExecutionTimeLimit>PT72H</ExecutionTimeLimit>'),
+            valid.replace('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>', ''),
+            valid.replace('<WorkingDirectory>', '<MissingWorkingDirectory>').replace('</WorkingDirectory>', '</MissingWorkingDirectory>'),
+            valid.replace('<WorkingDirectory>', '<WorkingDirectory>C:\\Wrong'),
+            valid.replace('<UserId>' + USER + '</UserId>', '<UserId>SYNTHETIC\\other</UserId>', 1),
+            valid.replace('<Principal id="Author">\n      <UserId>' + USER + '</UserId>',
+                          '<Principal id="Author">\n      <UserId>SYNTHETIC\\other</UserId>'),
         ):
             with self.subTest(xml=broken):
                 tasks = UpgradeTasks()
@@ -114,6 +121,23 @@ class UpgradeAutostartTests(unittest.TestCase):
                 self.assertIn('/create', tasks.calls)
                 self.assertLess(tasks.calls.index('/create'), tasks.calls.index('/delete'))
                 self.assertEqual(tasks.tasks, {autostart_win.task_name(USER)})
+
+    def test_replacement_owner_and_trigger_accept_the_same_account_as_name_or_sid(self):
+        sid = 'S-1-5-21-123-456-789-1001'
+        valid = autostart_win.task_xml(EXE, USER)
+        for replacement in (
+            valid.replace('<UserId>' + USER + '</UserId>', '<UserId>' + sid + '</UserId>'),
+            valid.replace('<UserId>' + USER + '</UserId>', '<UserId>' + sid + '</UserId>', 1),
+            valid.replace('<Principal id="Author">\n      <UserId>' + USER + '</UserId>',
+                          '<Principal id="Author">\n      <UserId>' + sid + '</UserId>'),
+        ):
+            with self.subTest(xml=replacement), patch.object(autostart_win, '_user_sid', return_value=sid):
+                tasks = UpgradeTasks()
+                tasks.tasks.add(autostart_win.task_name(USER))
+                tasks.replacement_xml = replacement
+                self.assertTrue(autostart_win.is_enabled(tasks, USER))
+                self.assertNotIn('/create', tasks.calls)
+                self.assertNotIn('Beamer', tasks.tasks)
 
     def test_failed_replacement_repair_keeps_legacy_starter(self):
         tasks = UpgradeTasks(fail='Access is denied')

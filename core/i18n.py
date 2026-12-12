@@ -34,6 +34,13 @@ from core.locale import americanise
 LANGUAGES = {
     "en": "English",
     "it": "Italiano",
+    "es": "Español",
+    "de": "Deutsch",
+    "fr": "Français",
+    "pt_BR": "Português (Brasil)",
+    "zh_Hans": "简体中文",
+    "ru": "Русский",
+    "tr": "Türkçe",
 }
 # Not a language: every string bracketed and a third longer, so a test can find text that never
 # went through tr() and see where longer languages run out of room. Only BEAMER_LANGUAGE sets it.
@@ -51,6 +58,10 @@ def N_(message: str) -> str:
 
 
 def tr(message: str) -> str:
+    # gettext answers the empty id with the catalogue header, which showed "Project-Id-Version: …"
+    # in a blank Qt clipboard note in every shipped language but English.
+    if not message:
+        return message
     return americanise(_translations.gettext(message))
 
 
@@ -82,6 +93,17 @@ def joined(items) -> str:
     return trc("list", "{first} and {last}").format(first=head, last=items[-1])
 
 
+def turkic() -> bool:
+    return _language.split("_")[0].split("-")[0] in ("tr", "az")
+
+
+def upper(text: str) -> str:
+    """Capitals for `text` in the installed language: Turkish and Azeri pair i with İ and ı with I."""
+    if turkic():
+        text = text.replace("i", "İ").replace("ı", "I")
+    return text.upper()
+
+
 def language() -> str:
     """The installed language's code."""
     return _language
@@ -95,7 +117,7 @@ def locales_dir() -> Path:
             return Path(root) / "locales"
     # __spec__.origin, not __file__: py2app's detect_dunder_file recipe copies the whole package of
     # any module naming __file__ into the bundle as loose source, core's tests with it, and those
-    # import mac_app, which then copies the build folder into itself (14-10-2026).
+    # import mac_app, which then copies the build folder into itself.
     return Path(__spec__.origin).resolve().parent.parent / "locales"
 
 
@@ -254,7 +276,19 @@ def system_languages() -> list[str]:
 
 
 def _base(code: str) -> str:
-    return code.replace("-", "_").split("_")[0].split(".")[0].split("@")[0].lower()
+    parts = re.split(r"[-_.@]", code)
+    language = parts[0].lower()
+    if language == "zh":
+        scripts = [part.lower() for part in parts[1:] if len(part) == 4 and part.isalpha()]
+        if scripts:
+            return "zh_Hans" if scripts[0] == "hans" else language
+        if len(parts) == 1 or any(part.lower() in {"cn", "sg"} for part in parts[1:]):
+            return "zh_Hans"
+        return language
+    if language == "pt":
+        if len(parts) == 1 or any(part.lower() == "br" for part in parts[1:]):
+            return "pt_BR"
+    return language
 
 
 def resolve(choice: str | None, preferred: list[str] | None = None) -> str:

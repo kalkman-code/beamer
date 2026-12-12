@@ -54,9 +54,8 @@ def stroke_insets(image, left, top, right, bottom, reference):
 
 
 def paint(canvas):
-    image = QImage(canvas.size(), QImage.Format.Format_ARGB32)
-    image.fill(Qt.GlobalColor.transparent)
-    canvas.render(image)
+    image = canvas.grab().toImage().scaled(canvas.size())
+    image.setDevicePixelRatio(1)
     return image
 
 
@@ -92,6 +91,10 @@ class CrossingLedgerTests(unittest.TestCase):
         for surface in ("ledger", "map"):
             with self.subTest(surface=surface):
                 window = self.window
+                window._select_feature_capability("crossing-overview" if surface == "map" else "crossing-ways")
+                if surface == "map":
+                    window.atlas_canvas.set_easy_mode(False)
+                parity.settle(window)
                 if not picked(window, peer):
                     contact_chip(window, peer).click()
                 def click(third):
@@ -138,7 +141,11 @@ class CrossingLedgerTests(unittest.TestCase):
                     self.assertEqual(button.size().toTuple(), (28, 28))
                     image = button.grab().toImage()
                     w, h = image.width(), image.height()
-                    insets = stroke_insets(image, 3, 3, w - 4, h - 4, (w // 2, h // 2))
+                    # Keep the dashed free-state outline outside the bracket's measurement box.
+                    centre = (w // 2, h // 2)
+                    radius = round(10 * image.devicePixelRatio())
+                    insets = stroke_insets(image, centre[0] - radius, centre[1] - radius,
+                                           centre[0] + radius, centre[1] + radius, centre)
                     self.assertLessEqual(max(insets) - min(insets), 1, insets)
                     self.assertGreaterEqual(min(insets), 3, insets)
 
@@ -189,7 +196,7 @@ class CrossingLedgerTests(unittest.TestCase):
                          "a corner that no longer crosses draws no pad")
         apart = rows[second].corner_grid.buttons["top_right"]
         self.assertFalse(apart.isEnabled())
-        self.assertEqual(apart.toolTip(), "Place Desktop PC beside this PC first")
+        self.assertEqual(apart.toolTip(), "Place Desktop PC beside this computer first")
         before = app_config.load_settings(self.path)
         self.window._ledger_corner(second, "top_right")
         self.assertEqual(app_config.load_settings(self.path), before)
@@ -299,21 +306,39 @@ class CrossingLedgerTests(unittest.TestCase):
 
     def test_shortcut_cycle_and_jump_chord_round_trip(self):
         peer = self.peers[0]["id"]
+        self.window._select_page("crossing")
+        self.window.crossing_page.select("crossing-ways")
+        parity.settle(self.window)
         row = self.window.crossing_ledger.rows[peer]
-        row.cycle.click()
+        self.window.settings_filter.navigate('computers', 'paired', peer=peer)
+        parity.settle(self.window)
+        computer = next(item for item in self.window.machines.rows.values() if item._entry['id'] == peer)
+        computer.shortcut_cycle.click()
+        self.window.settings_filter.back()
         row.jump.click()
-        QTest.keyClick(row.jump, Qt.Key.Key_F18, Qt.KeyboardModifier.AltModifier)
+        parity.settle(self.window)
+        recorder = self.window.switching_shortcuts.rows['peer:' + peer]['recorder']
+        recorder.click()
+        QTest.keyClick(recorder, Qt.Key.Key_F18, Qt.KeyboardModifier.AltModifier)
         saved = next(entry for entry in app_config.load_settings(self.path)["peers"] if entry["id"] == peer)
         self.assertFalse(saved["shortcut_cycle"])
         self.assertEqual(saved["jump_key"], "alt+f18")
         self._close_window()
         self._open_window()
+        self.window._select_page("crossing")
+        self.window.crossing_page.select("crossing-ways")
+        parity.settle(self.window)
         row = self.window.crossing_ledger.rows[peer]
         self.assertFalse(row.cycle.isChecked())
-        self.assertEqual(row.jump.key.text(), "Alt F18")
-        self.assertTrue(row.clear.isVisible())
-        row.clear.click()
-        self.assertEqual(row.jump.key.text(), "Set a key")
+        self.assertEqual(row.jump.key.text(), "Alt F18 ›")
+        self.assertTrue(row.clear.isHidden())
+        row.jump.click()
+        parity.settle(self.window)
+        menu = self.window.switching_shortcuts.menu_for('peer:' + peer)
+        next(action for action in menu.actions() if action.text() == 'Disable').trigger()
+        self.window.settings_filter.back()
+        parity.settle(self.window)
+        self.assertEqual(row.jump.key.text(), "Change jump shortcut ›")
 
     def test_offline_and_left_out_rows_keep_intent_and_put_back_controls(self):
         peer = self.peers[0]["id"]
@@ -339,6 +364,8 @@ class CrossingLedgerTests(unittest.TestCase):
         self.assertEqual(chip_kinds(self.window, peer)["top"], "on")
 
     def test_narrow_has_no_horizontal_scroll_and_all_controls_fit(self):
+        self.window._select_page("crossing")
+        self.window.crossing_page.select("crossing-ways")
         for peer in [entry["id"] for entry in self.peers]:
             self.window._ledger_side(peer, "top")
             self.window._ledger_side(peer, "bottom")
@@ -347,7 +374,7 @@ class CrossingLedgerTests(unittest.TestCase):
         ledger = self.window.crossing_ledger
         self.assertTrue(ledger.narrow)
         self.assertTrue(ledger.header.isHidden())
-        scroll = self.window.stack.currentWidget()
+        scroll = self.window.crossing_deck_scroll
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
         for row in ledger.rows.values():
             self.assertGreater(row.edge.width(), row.machine.width() * .9)
@@ -357,6 +384,8 @@ class CrossingLedgerTests(unittest.TestCase):
             self.assertEqual(len(shown), 4)
             for control in (*row.cells, row.rename, row.leave, row.cycle, row.jump, *shown,
                             *row.corner_grid.buttons.values()):
+                if control.isHidden():
+                    continue
                 rect = control.mapTo(ledger, QPoint())
                 self.assertGreaterEqual(rect.x(), 0)
                 self.assertLessEqual(rect.x() + control.width(), ledger.width())
@@ -366,6 +395,21 @@ class CrossingLedgerTests(unittest.TestCase):
                 self.assertGreaterEqual(chip.mapTo(row.edge, QPoint()).y() + chip.height(), 1)
                 self.assertLessEqual(chip.mapTo(row, QPoint()).y() + chip.height(), row.height())
 
+    def test_narrow_900_keeps_computer_links_unelided(self):
+        self.window._select_page("crossing")
+        self.window.crossing_page.show_advanced_edges(True)
+        if hasattr(self.window.crossing_page, "other_disclosure"):
+            self.window.crossing_page.other_disclosure.set_open(True)
+        self.window.resize(900, 640)
+        parity.settle(self.window)
+        ledger = self.window.crossing_ledger
+        self.assertTrue(ledger.narrow)
+        for row in ledger.rows.values():
+            self.assertEqual(row.design_link.text(), row.design_link.full_text)
+            self.assertEqual(row.rename.text(), row.rename.full_text)
+            self.assertLessEqual(row.design_link.width(), row.machine.width())
+            self.assertLessEqual(row.rename.width(), row.machine.width())
+
     def test_accessibility_table_headers_and_named_stateful_controls(self):
         ledger = self.window.crossing_ledger
         self.assertEqual(QAccessible.queryAccessibleInterface(ledger).role(), QAccessible.Role.Table)
@@ -373,7 +417,7 @@ class CrossingLedgerTests(unittest.TestCase):
         self.assertEqual(QAccessible.queryAccessibleInterface(row).role(), QAccessible.Role.Row)
         self.assertEqual(QAccessible.queryAccessibleInterface(row.machine).role(), QAccessible.Role.RowHeader)
         headers = ledger.header.findChildren(QWidget)
-        self.assertEqual([w.accessibleName() for w in headers if w.property("ledger_role") == "columnheader"], ["Machine", "Edges", "Corners", "Keys"])
+        self.assertEqual([w.accessibleName() for w in headers if w.property("ledger_role") == "columnheader"], ['Computer', "Edges", "Corners", "Keys"])
         names = {side: chip.accessibleName() for side, chip in row.edge_chips.chips.items() if not chip.isHidden()}
         self.assertEqual(names, {"left": "Left edge, held by Desktop PC", "right": "Right edge, touches MacBook Pro, off",
                                  "top": "Top edge, wraps round, off", "bottom": "Bottom edge, wraps round, off"})

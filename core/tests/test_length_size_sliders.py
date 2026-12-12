@@ -17,7 +17,23 @@ class LengthSizeSliderTests(unittest.TestCase):
     def test_fractional_size_scales_against_short_edge_and_keeps_minimum(self):
         self.assertEqual(effects.edge_depth(1920, 1080, size_fraction=0.03), 32.4)
         self.assertEqual(effects.edge_depth(640, 480, size_fraction=0.02), 24)
-        self.assertEqual(effects.edge_depth(3840, 2160, size_fraction=0.08), 172.8)
+        self.assertAlmostEqual(effects.edge_depth(3840, 2160, size_fraction=0.08), 172.8)
+
+    def test_large_depth_reaches_a_quarter_of_the_short_side_instead_of_old_pixel_ceiling(self):
+        self.assertTrue(effects.valid_effect_size_fraction(0.25))
+        self.assertFalse(effects.valid_effect_size_fraction(0.2501))
+        self.assertEqual(effects.edge_depth(1280, 800, size_fraction=0.25), 200)
+        self.assertAlmostEqual(effects.edge_depth(3840, 2160, size_fraction=0.25), 540)
+        self.assertEqual(effects.edge_depth(1280, 800), 36)
+        values = {"effect_size": "large", "effect_size_fraction": 0.25}
+        message = settings_sync.message_data(True, 50, values)
+        self.assertEqual(message["design"]["effect_size_fraction"], 0.25)
+        _on, _stamp, received = settings_sync.read(message, set(), now=50)
+        self.assertEqual(received["effect_size_fraction"], 0.25)
+        self.assertEqual(settings_sync.apply_mac({"crossing": {}}, received)["crossing"]["effect_size_fraction"], 0.25)
+        pc = SimpleNamespace(effect_size="medium", effect_size_fraction=0.045, crossing_methods=[])
+        settings_sync.apply_pc(pc, received)
+        self.assertEqual(pc.effect_size_fraction, 0.25)
 
     def test_each_style_play_time_uses_shared_effect_timing_and_pace(self):
         self.assertEqual(effects.play_through_seconds("beam", 2.0), 1.2)

@@ -181,6 +181,22 @@ class CharacterTest(unittest.TestCase):
         # A Russian Mac types "у" on its E key; on this English layout that is the E key too.
         self.assertEqual(plan("у", us="e"), [(PRESS, E)])
 
+    def test_punctuation_from_a_russian_pc_follows_this_layouts_key(self):
+        # GitHub #67: a Russian PC's / key types . and its Shift+/ a comma; an English receiver
+        # types its own / and ? there, not the . and , keys the Russian characters live on.
+        keymap = FakeKeymap()
+        period, slash = 60, 61
+        keymap.rows[period] = [[ord("."), ord(">")]]
+        keymap.rows[slash] = [[ord("/"), ord("?")]]
+        layout = Layout(keymap)
+        state = KeyState()
+        self.assertEqual(plan(".", us="/", state=state, layout=layout), [(PRESS, slash)])
+        self.assertEqual(plan(".", down=False, us="/", state=state, layout=layout), [(RELEASE, slash)])
+        plan("shift", state=state, layout=layout)
+        self.assertEqual(plan(",", us="/", state=state, layout=layout), [(PRESS, slash)])
+        # The same character from an English keyboard keeps its own key.
+        self.assertEqual(plan(".", us=".", layout=layout), [(PRESS, period)])
+
     def test_a_character_on_no_key_gets_a_spare_that_stays_mapped(self):
         state = KeyState()
         layout = Layout(FakeKeymap())
@@ -204,6 +220,81 @@ class CharacterTest(unittest.TestCase):
         self.assertEqual(plan("ß", state=state, layout=layout), [(MAP, 201, 0xDF, True), (PRESS, 201)])
         with self.assertLogs(inject_x11.LOGGER, "WARNING"):
             self.assertEqual(plan("ñ", state=state, layout=layout), [])  # both spares held
+
+
+CAPS_LOCK_KEY = 58 + capture_x11.KEYCODE_OFFSET
+
+
+def cased(name, down=True, us=None, state=None, layout=None, group=0, locks=0):
+    state = state if state is not None else KeyState()
+    return inject_x11.plan_key(name, down, us, state, layout or Layout(FakeKeymap()), group, locks, cased=True)
+
+
+def typed(steps, locks, group=0, held_shift=False):
+    """What the fake server types for `steps` with the locks as they are: each key press read
+    with the Shift then down, by keysym, as an X client reads it."""
+    keymap, shift, out = FakeKeymap(), held_shift, []
+    for step in steps:
+        if step[1] == SHIFT_L:
+            shift = step[0] == PRESS
+        elif step[0] == PRESS:
+            out.append(keymap.text(keymap.keysym(step[1], locks | (capture_x11.SHIFT_MASK if shift else 0), group)))
+    return "".join(out)
+
+
+class CasedKeyTest(unittest.TestCase):
+    """GitHub #64 on a Linux receiver: from a `caps_case` peer each letter comes out in the case it
+    arrived in, whatever this machine's Caps Lock, and the lock is never pressed for it."""
+
+    def test_letters_keep_the_senders_case_with_this_lock_on_or_off(self):
+        for locks in (0, CAPS):
+            for letter in ("a", "A"):
+                with self.subTest(locks=locks, letter=letter):
+                    steps = cased(letter, us="a", locks=locks)
+                    self.assertEqual(typed(steps, locks), letter)
+                    self.assertNotIn(CAPS_LOCK_KEY, [step[1] for step in steps])
+
+    def test_explicit_shift_by_keysym(self):
+        self.assertEqual(cased("A", us="a", locks=CAPS), [(PRESS, A)])
+        self.assertEqual(cased("a", us="a", locks=CAPS), [(NO_REPEAT, A), (PRESS, SHIFT_L), (PRESS, A), (RELEASE, SHIFT_L)])
+        self.assertEqual(cased("A", us="a"), [(NO_REPEAT, A), (PRESS, SHIFT_L), (PRESS, A), (RELEASE, SHIFT_L)])
+        self.assertEqual(cased("a", us="a"), [(PRESS, A)])
+
+    def test_a_caps_locked_senders_shifted_small_letter_lets_the_peers_shift_go(self):
+        # A sender with Caps Lock on sends Shift then "a" for Shift+A.
+        state = KeyState()
+        cased("shift", state=state)
+        steps = cased("a", us="a", state=state)
+        self.assertEqual(steps, [(NO_REPEAT, A), (RELEASE, SHIFT_L), (PRESS, A), (PRESS, SHIFT_L)])
+        self.assertEqual(typed(steps, 0, held_shift=True), "a")
+        self.assertEqual(cased("a", down=False, state=state), [(RELEASE, A), (REPEAT, A)])
+
+    def test_a_letter_typed_at_its_us_place_follows_the_senders_case_not_this_lock(self):
+        # Latin from the sender on this machine's Russian group: the key at its place, in its case.
+        for locks in (0, CAPS):
+            for letter, want in (("a", "ф"), ("A", "Ф")):
+                with self.subTest(locks=locks, letter=letter):
+                    state = KeyState()
+                    steps = cased(letter, us="a", state=state, group=1, locks=locks)
+                    self.assertEqual(typed(steps, locks, group=1), want)
+                    self.assertNotIn(CAPS_LOCK_KEY, [step[1] for step in steps])
+                    release = cased(letter, down=False, us="a", state=state, group=1, locks=locks)
+                    self.assertEqual(release[0], (RELEASE, A))
+                    self.assertEqual(state.chars_down, {})
+        # The legacy path keeps this machine's own lock on that key, as before the capability.
+        self.assertEqual(typed(plan("a", us="a", group=1, locks=CAPS), CAPS, group=1), "Ф")
+
+    def test_chords_and_named_keys_are_as_inject_key_types_them(self):
+        for locks in (0, CAPS):
+            state, legacy = KeyState(), KeyState()
+            cased("ctrl", state=state)
+            plan("ctrl", state=legacy)
+            with self.subTest(locks=locks):
+                self.assertEqual(cased("A", us="a", state=state, locks=locks), plan("A", us="a", state=legacy, locks=locks))
+                self.assertEqual(cased("c", us="c", state=state, group=1, locks=locks),
+                                 plan("c", us="c", state=legacy, group=1, locks=locks))
+        # The sender's own Caps Lock press is still that key, as on Windows and the Mac.
+        self.assertEqual(cased("caps_lock"), plan("caps_lock"))
 
 
 class TextTest(unittest.TestCase):
@@ -347,6 +438,22 @@ class ModuleTest(unittest.TestCase):
         self.connection.fail = None
         inject_x11.inject_key("enter", True)
         self.assertEqual(self.made, 2)
+
+    def test_inject_cased_key_types_the_senders_case_under_this_machines_caps_lock(self):
+        self.connection.locks = CAPS
+        for name in ("a", "A"):
+            inject_x11.inject_cased_key(name, True, us="a")
+            inject_x11.inject_cased_key(name, False, us="a")
+        self.assertEqual(typed(self.connection.sent, CAPS), "aA")
+        self.assertNotIn(CAPS_LOCK_KEY, [step[1] for step in self.connection.sent])
+
+    def test_the_receiver_takes_the_cased_path_for_a_caps_case_pair_only(self):
+        from core import protocol, receiver
+        both = frozenset({protocol.CAPS_CASE_CAPABILITY})
+        link = mock.Mock(caps=both, own_caps=both)
+        self.assertEqual(receiver._key_injector(link, inject_x11), inject_x11.inject_cased_key)
+        link.caps = frozenset()
+        self.assertEqual(receiver._key_injector(link, inject_x11), inject_x11.inject_key)
 
     def test_a_gesture_is_dropped_with_one_line(self):
         with self.assertLogs(inject_x11.LOGGER, "WARNING") as logs:

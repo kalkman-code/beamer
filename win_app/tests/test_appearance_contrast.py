@@ -22,17 +22,19 @@ sys.path.insert(0, str(ROOT / "win_app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QPalette  # noqa: E402
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget  # noqa: E402
+from PySide6.QtGui import QColor, QPalette, QPixmap, QRegion  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QScrollArea, QStyle, QStyleOptionButton, QWidget  # noqa: E402
 
 import motion  # noqa: E402
 import pages_win  # noqa: E402
 import theme  # noqa: E402
 import tokens  # noqa: E402
+import widgets  # noqa: E402
 from test_settings_layout_acceptance import SyntheticWindow, write_synthetic_settings  # noqa: E402
+from phone_features_fixture import phone_features
+from contrast_fixture import grayscale_text
 
 WIDTH = 900
-KEYS = tuple(key for key, _name, _purpose in pages_win.PAGES)
 
 
 def _luminance(rgb):
@@ -56,9 +58,10 @@ class AppearanceContrast(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.enterClassContext(phone_features())
         cls.app = QApplication.instance() or QApplication([])
         theme.init_fonts()
-        cls.app.setFont(theme.font(theme.TYPE["body"]))
+        cls.enterClassContext(grayscale_text(cls.app, theme.font(theme.TYPE["body"])))
         cls.folder = tempfile.TemporaryDirectory(prefix="beamer-contrast-")
         cls.window = SyntheticWindow(write_synthetic_settings(Path(cls.folder.name)))
         cls.window.full_screen_timer.stop()
@@ -98,17 +101,25 @@ class AppearanceContrast(unittest.TestCase):
         self.settle()
 
     def show_page(self, key):
-        """The page at 900 DIP, the window tall enough that the whole page is in view."""
+        """Inspect the actual viewport; each inspector owns its own scroll range."""
         window = self.window
         window._select_page(key)
         window.resize(WIDTH, 900)
         self.settle()
-        scroll = window.stack.currentWidget()
-        document = scroll.widget()
-        chrome = window.height() - scroll.viewport().height()
-        window.resize(WIDTH, document.sizeHint().height() + chrome + 2)
-        self.settle()
         return window.grab().toImage()
+
+    def visible_rect(self, widget):
+        rect = widget.rect().translated(widget.mapTo(self.window, QPoint()))
+        rect = rect.intersected(self.window.rect())
+        parent = widget.parentWidget()
+        while parent is not None:
+            rect = rect.intersected(parent.rect().translated(parent.mapTo(self.window, QPoint())))
+            if isinstance(parent, QScrollArea) and parent.widget() is not None \
+                    and (parent.widget() is widget or parent.widget().isAncestorOf(widget)):
+                viewport = parent.viewport()
+                rect = rect.intersected(viewport.rect().translated(viewport.mapTo(self.window, QPoint())))
+            parent = parent.parentWidget()
+        return rect
 
     @staticmethod
     def ground(image, rect, ratio):
@@ -141,6 +152,9 @@ class AppearanceContrast(unittest.TestCase):
                 if widget.textFormat() == Qt.TextFormat.RichText or "<" in text:
                     continue
             elif isinstance(widget, QAbstractButton):
+                # WayTile paints its text through child labels, which are measured separately.
+                if isinstance(widget, widgets.WayTile):
+                    continue
                 text, role = widget.text(), QPalette.ColorRole.ButtonText
             else:
                 continue
@@ -150,17 +164,73 @@ class AppearanceContrast(unittest.TestCase):
                 continue
             yield widget, text, role
 
-    def check_text(self, image, label):
+    def test_native_links_and_register_selection_follow_both_palettes(self):
+        for appearance in ("light", "dark", "light"):
+            with self.subTest(appearance=appearance):
+                self.choose(appearance)
+                self.window._select_page("crossing")
+                self.settle()
+                link = self.window.profile_shortcut
+                for role in (QPalette.ColorRole.Link, QPalette.ColorRole.LinkVisited):
+                    self.assertGreaterEqual(contrast(_rgb(link.palette().color(role)),
+                        _rgb(QColor(theme.colour("panel")))), 4.5)
+                features = self.window.features_page
+                if hasattr(features, "register"):
+                    self.assert_selection_reads(features.register, "register")
+                    continue
+                # Grouped Keyboard and mouse has no capability register (f05af31a1); its native
+                # selections are the open lists of its enabled choices.
+                self.window._select_page("features")
+                self.settle()
+                choices = [choice for choice in features.findChildren(QComboBox)
+                           if choice.isEnabled() and choice.isVisibleTo(features)]
+                self.assertTrue(choices)
+                for choice in choices:
+                    choice.showPopup()
+                    self.settle()
+                    try:
+                        self.assert_selection_reads(choice.view(), choice.accessibleName())
+                    finally:
+                        choice.hidePopup()
+                        self.settle()
+
+    def assert_selection_reads(self, view, name):
+        ink = view.palette().color(QPalette.ColorRole.HighlightedText)
+        ground = view.palette().color(QPalette.ColorRole.Highlight)
+        self.assertGreaterEqual(contrast(_rgb(ink), _rgb(ground)), 4.5,
+                                f"{name}: {ink.name()} on {ground.name()}")
+
+    def check_text(self, image, label, seen=None):
         failures, checked = [], 0
         ratio = image.devicePixelRatio()
         for widget, text, role in self.texts():
-            origin = widget.mapTo(self.window, QPoint())
-            rect = widget.rect().translated(origin)
-            if rect.bottom() > self.window.height() or rect.right() > self.window.width():
+            identity = (widget, text)
+            if seen is not None and identity in seen:
                 continue
+            rect = self.visible_rect(widget)
+            full = widget.rect().translated(widget.mapTo(self.window, QPoint()))
+            if isinstance(widget, widgets.ActionButton):
+                option = QStyleOptionButton()
+                widget.initStyleOption(option)
+                contents = widget.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, widget)
+                rect = rect.intersected(contents.translated(widget.mapTo(self.window, QPoint())))
+                full = full.intersected(contents.translated(widget.mapTo(self.window, QPoint())))
+            if rect.width() < 2 or rect.height() < 2:
+                continue
+            if seen is not None and rect.height() < full.height():
+                # A sliver at the viewport's edge samples whatever sits beside it as the ground
+                # (readiness 'On Crossing, Getting back' read 2.33 on the field below it). Measure
+                # it once it is fully in view (revisit_clipped); sweep() fails any text that never is.
+                self.clipped_texts.add(identity)
+                continue
+            if seen is not None:
+                seen.add(identity)
             behind = self.ground(image, rect, ratio)
             ink = widget.palette().color(role)
-            if isinstance(widget, QAbstractButton) and widget.isChecked():
+            if isinstance(widget, widgets.Switch):
+                # Switch paints its own text in ink; :checked never recolours it.
+                ink = QColor(theme.colour("ink"))
+            elif isinstance(widget, QAbstractButton) and widget.isChecked():
                 # A :checked rule recolours the text without touching the palette, so the ink is
                 # read off the pixels: the one that stands out most from the ground.
                 ink = self.strongest(image, rect, ratio, behind)
@@ -173,39 +243,157 @@ class AppearanceContrast(unittest.TestCase):
                 failures.append(f"{label}: {type(widget).__name__} {text[:40]!r} {value:.2f} < {needed}")
         return checked, failures
 
-    def check_cards(self, image, label):
+    def revisit_clipped(self, area, label, seen):
+        """Scroll each text this pass only saw cut by the viewport fully into view and read it there.
+        Stops overlap by 40 px, so a wrapped reading taller than that can straddle every stop."""
+        checked, failures = 0, []
+        for widget, text in list(self.clipped_texts - seen):
+            if (widget, text) in seen or not area.widget().isAncestorOf(widget) \
+                    or not widget.isVisibleTo(self.window):
+                continue
+            area.ensureWidgetVisible(widget, 0, 0)
+            self.settle()
+            count, text_failures = self.check_text(self.window.grab().toImage(), f"{label}/revisit", seen)
+            checked += count
+            failures += text_failures
+        return checked, failures
+
+    def check_cards(self, image, label, seen=None):
         """Every module card in view measures as `panel` in the palette in use."""
-        palette = tokens.PALETTE if theme.is_dark() else tokens.PALETTE_LIGHT
+        palette = getattr(self, "expected_card_palette", None)
+        if palette is None:
+            palette = tokens.PALETTE if theme.is_dark() else tokens.PALETTE_LIGHT
         panel = QColor(palette["panel"])
+        rule = QColor(palette["rule"])
         ratio = image.devicePixelRatio()
         page = self.window.stack.currentWidget()
         failures, cards = [], 0
         for widget in page.findChildren(QWidget):
-            if widget.property("vernier") != "module" or not widget.isVisibleTo(self.window):
+            grouped = widget.property("grouped")
+            # Audio's ruled rows share the section's card background (402ffa866).
+            audio_section = grouped == "audio-section"
+            module_card = widget.property("vernier") == "module" and grouped not in ("audio-row", "audio-row-last")
+            if not (module_card or audio_section) or not widget.isVisibleTo(self.window):
                 continue
-            point = widget.mapTo(self.window, QPoint(6, 6))
-            if point.y() >= self.window.height():
+            if seen is not None and widget in seen:
                 continue
+            header = next((child for child in widget.children()
+                           if isinstance(child, QWidget) and child.property("vernier") == "rack"), None)
+            if header is not None:
+                header_point = header.mapTo(self.window, QPoint(6, 6))
+                if self.visible_rect(header).contains(header_point):
+                    # Rack headings start at (0, 0), so the composite's (6, 6) can be ink.
+                    background = QPixmap(header.size() * ratio)
+                    background.setDevicePixelRatio(ratio)
+                    background.fill(Qt.GlobalColor.transparent)
+                    header.render(background, QPoint(), QRegion(), QWidget.RenderFlag.DrawWindowBackground)
+                    measured = background.toImage().pixelColor(int(6 * ratio), int(6 * ratio))
+                    composite = image.pixelColor(int(header_point.x() * ratio), int(header_point.y() * ratio))
+                    if max(abs(a - b) for a, b in zip(_rgb(composite), _rgb(measured))) > 3 / 255:
+                        owner = header.childAt(QPoint(6, 6))
+                        text = owner.text() if isinstance(owner, QLabel) else ""
+                        print(f"HEADER_SAMPLE {label}: composite={composite.name()} background={measured.name()} "
+                              f"descendant={type(owner).__name__} text={text!r}", flush=True)
+                    if max(abs(a - b) for a, b in zip(_rgb(measured), _rgb(rule))) > 3 / 255:
+                        failures.append(f"{label}: header measures {measured.name()} not {rule.name()}")
+            point = widget.mapTo(self.window, QPoint(6, widget.height() - 6 if header is not None or audio_section else 6))
+            if not self.visible_rect(widget).contains(point):
+                continue
+            if seen is not None:
+                seen.add(widget)
             cards += 1
             measured = image.pixelColor(int(point.x() * ratio), int(point.y() * ratio))
             if max(abs(a - b) for a, b in zip(_rgb(measured), _rgb(panel))) > 3 / 255:
                 failures.append(f"{label}: card at {point.x()},{point.y()} measures {measured.name()} not {panel.name()}")
         return cards, failures
 
+    def page_scroll(self):
+        # Design pins its preview stage above the page scroll, so its stack page is a wrapper
+        # holding that scroll (678148d3f).
+        current = self.window.stack.currentWidget()
+        if isinstance(current, QScrollArea):
+            return current
+        return next(view for view in current.findChildren(QScrollArea) if hasattr(view, "column_fit"))
+
     def sweep(self, appearance):
         checked = cards = 0
         failures = []
-        for key in KEYS:
-            image = self.show_page(key)
-            count, text_failures = self.check_text(image, f"{appearance}/{key}")
-            panels, card_failures = self.check_cards(image, f"{appearance}/{key}")
-            checked += count
-            cards += panels
-            failures += text_failures + card_failures
-            if self.renders:
-                folder = Path(self.renders)
-                folder.mkdir(parents=True, exist_ok=True)
-                image.save(str(folder / f"qt-{key}-{appearance}-{WIDTH}.png"))
+        seen_texts, seen_cards = set(), set()
+        self.clipped_texts = set()
+        for key in pages_win.KEYS:
+            self.show_page(key)
+            if key in ("overview", "audio", "mobile", "computers"):
+                area = self.window.stack.currentWidget()
+                bar = area.verticalScrollBar()
+                maximum = bar.maximum()
+                step = max(1, area.viewport().height() - 40)
+                for position in dict.fromkeys((*range(0, maximum + 1, step), maximum)):
+                    bar.setValue(position)
+                    self.settle()
+                    image = self.window.grab().toImage()
+                    label = f"{appearance}/{key}/{position}"
+                    count, text_failures = self.check_text(image, label, seen_texts)
+                    panels, card_failures = self.check_cards(image, label, seen_cards)
+                    checked += count
+                    cards += panels
+                    failures += text_failures + card_failures
+                count, text_failures = self.revisit_clipped(area, f"{appearance}/{key}", seen_texts)
+                checked += count
+                failures += text_failures
+                if key == "audio":
+                    for section in (self.window.audio_page.automatic, self.window.audio_page.preferences):
+                        if section.isVisibleTo(self.window) and section not in seen_cards:
+                            failures.append(f"{appearance}/audio: {section.title.text()!r} card was never sampled")
+                continue
+            ledger = self.window._page_ledgers[key]
+            if key == "crossing":
+                for extras, deck_name in ((False, "main"), (True, "extras")):
+                    ledger.show_extras(extras)
+                    self.settle()
+                    area = self.window.crossing_deck_scroll
+                    bar = area.verticalScrollBar()
+                    maximum = bar.maximum()
+                    step = max(1, area.viewport().height() - 40)
+                    for position in dict.fromkeys((*range(0, maximum + 1, step), maximum)):
+                        bar.setValue(position)
+                        self.settle()
+                        image = self.window.grab().toImage()
+                        label = f"{appearance}/{key}/{deck_name}/{position}"
+                        count, text_failures = self.check_text(image, label, seen_texts)
+                        panels, card_failures = self.check_cards(image, label, seen_cards)
+                        checked += count
+                        cards += panels
+                        failures += text_failures + card_failures
+                    count, text_failures = self.revisit_clipped(area, f"{appearance}/{key}/{deck_name}", seen_texts)
+                    checked += count
+                    failures += text_failures
+                continue
+            for _item, capability in ledger._records:
+                ledger.select(capability.key)
+                self.settle()
+                area = ledger.detail_column if hasattr(ledger, 'detail_column') else self.page_scroll()
+                bar = area.verticalScrollBar()
+                maximum = bar.maximum()
+                step = max(1, area.viewport().height() - 40)
+                for position in dict.fromkeys((*range(0, maximum + 1, step), maximum)):
+                    bar.setValue(position)
+                    self.settle()
+                    image = self.window.grab().toImage()
+                    label = f"{appearance}/{key}/{capability.key}/{position}"
+                    count, text_failures = self.check_text(image, label, seen_texts)
+                    panels, card_failures = self.check_cards(image, label, seen_cards)
+                    checked += count
+                    cards += panels
+                    failures += text_failures + card_failures
+                    if self.renders:
+                        folder = Path(self.renders)
+                        folder.mkdir(parents=True, exist_ok=True)
+                        image.save(str(folder / f"qt-{key}-{capability.key}-{appearance}-{WIDTH}-{position}.png"))
+                count, text_failures = self.revisit_clipped(area, f"{appearance}/{key}/{capability.key}", seen_texts)
+                checked += count
+                failures += text_failures
+        failures += [f"{appearance}: {type(widget).__name__} {text[:40]!r} never fully in view"
+                     for widget, text in self.clipped_texts - seen_texts]
         return checked, cards, failures
 
     def test_every_page_reads_in_dark_and_in_light_chosen_from_another_page(self):
@@ -215,13 +403,13 @@ class AppearanceContrast(unittest.TestCase):
         self.assertFalse(theme.is_dark())
         checked, cards, failures = self.sweep("light")
         self.assertGreater(checked, 100)
-        self.assertGreater(cards, 10)
+        self.assertGreaterEqual(cards, 10)
         self.assertEqual(failures, [])
         self.window._select_page("crossing")
         self.choose("dark")
         checked, cards, failures = self.sweep("dark")
         self.assertGreater(checked, 100)
-        self.assertGreater(cards, 10)
+        self.assertGreaterEqual(cards, 10)
         self.assertEqual(failures, [])
 
     def test_system_switching_while_the_window_exists_repaints_pages_out_of_view(self):

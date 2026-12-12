@@ -1,0 +1,42 @@
+pkgname=beamer
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Share one keyboard and mouse between paired computers'
+arch=('x86_64' 'aarch64')
+url='https://kalkmancode.co.uk/beamer'
+license=('GPL-3.0-only')
+depends=(
+  'dbus' 'glibc' 'libei' 'libx11' 'libxcb' 'xcb-util-cursor'
+  'libxkbcommon' 'libxkbcommon-x11' 'libxrandr'
+  'pyside6' 'python' 'python-cryptography' 'python-jeepney' 'python-pynacl'
+  'python-secretstorage' 'python-six' 'python-xlib'
+  'qt6-base' 'qt6-svg' 'qt6-wayland'
+  'gstreamer' 'gst-plugins-base-libs' 'gst-plugins-good' 'gst-plugins-bad'
+  'systemd' 'opus'
+)
+optdepends=(
+  'pipewire: audio sharing via PipeWire'
+  'wl-clipboard: clipboard fallback on Wayland compositors without the Clipboard portal'
+)
+makedepends=('cmake' 'gcc' 'make' 'pkgconf' 'qt6-base')
+source=("beamer-${pkgver}.tar.gz")
+sha256sums=('@SHA256@')
+
+build() {
+  cd "${srcdir}/beamer-${pkgver}"
+  cmake -S native/headless_viewer_linux -B build/linux-native \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build/linux-native --parallel 2
+}
+
+package() {
+  cd "${srcdir}/beamer-${pkgver}"
+  local qualification=()
+  if [[ ${BEAMER_LINUX_PRIVATE_TEST:-0} == 1 ]]; then
+    qualification=(--private-test)
+  fi
+  python packaging/linux/install_source.py \
+    --prefix /usr --destdir "${pkgdir}" \
+    --native-dir "${srcdir}/beamer-${pkgver}/build/linux-native" \
+    --python /usr/bin/python "${qualification[@]}"
+}

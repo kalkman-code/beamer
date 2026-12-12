@@ -20,9 +20,11 @@ readers only ever look up.
 import ctypes
 import ctypes.util
 import logging
-from typing import Dict, Optional
+import threading
+from typing import Collection, Dict, Optional, Tuple
 
 from key_codes import PRINTABLE_KEY_FALLBACKS
+from core import keyboard_sync
 from core.capture_types import DeadKey
 
 LOGGER = logging.getLogger("Beamer")
@@ -35,11 +37,13 @@ INPUT_SOURCE_CHANGED = "com.apple.Carbon.TISNotifySelectedKeyboardInputSourceCha
 
 _K_UC_KEY_ACTION_DOWN = 0
 _K_UC_KEY_TRANSLATE_NO_DEAD_KEYS = 1
+_K_CF_STRING_ENCODING_UTF8 = 0x08000100
 
 _chars: Dict[int, Optional[str]] = dict(PRINTABLE_KEY_FALLBACKS)
 _codes: Dict[str, int] = {}
 _translations = {}
 _generation = 0
+_language: Optional[str] = None
 for _code, _char in sorted(PRINTABLE_KEY_FALLBACKS.items()):
     _codes.setdefault(_char, _code)
 
@@ -54,10 +58,13 @@ def code_for(character) -> Optional[int]:
     return _codes.get(character)
 
 
+def carbon_modifiers(flags):
+    # Carbon's modifier byte uses Shift=2, Caps=4 and Option=8, unlike CGEvent's flags.
+    return ((flags >> 14) & 4) | ((flags >> 16) & 0x0a)
+
+
 def translation_for(keycode, flags):
-    # Carbon's modifier byte uses Caps=1, Shift=2 and Option=8, unlike CGEvent's flags.
-    modifiers = (flags >> 16) & 0x0b
-    return _translations.get((keycode, modifiers))
+    return _translations.get((keycode, carbon_modifiers(flags)))
 
 
 def generation():
@@ -91,6 +98,11 @@ class _Carbon:
         self.carbon = carbon
         self.core = core
         carbon.TISCopyCurrentKeyboardLayoutInputSource.restype = ctypes.c_void_p
+        carbon.TISCopyCurrentKeyboardInputSource.restype = ctypes.c_void_p
+        carbon.TISCreateInputSourceList.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+        carbon.TISCreateInputSourceList.restype = ctypes.c_void_p
+        carbon.TISSelectInputSource.argtypes = [ctypes.c_void_p]
+        carbon.TISSelectInputSource.restype = ctypes.c_int32
         carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
         carbon.TISGetInputSourceProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         carbon.LMGetKbdType.restype = ctypes.c_uint8
@@ -102,8 +114,20 @@ class _Carbon:
         ]
         core.CFDataGetBytePtr.restype = ctypes.c_void_p
         core.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+        core.CFArrayGetCount.restype = ctypes.c_long
+        core.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+        core.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+        core.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+        core.CFStringGetCString.restype = ctypes.c_bool
+        core.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        core.CFBooleanGetValue.restype = ctypes.c_bool
+        core.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
         core.CFRelease.argtypes = [ctypes.c_void_p]
         self.layout_data_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData").value
+        self.languages_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyInputSourceLanguages").value
+        self.source_id_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyInputSourceID").value
+        self.enabled_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyInputSourceIsEnabled").value
+        self.select_capable_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyInputSourceIsSelectCapable").value
 
     def translate(self, layout, keycode, kbd_type, options, modifiers=0, dead_state=0):
         dead = ctypes.c_uint32(dead_state)
@@ -152,24 +176,26 @@ class _Carbon:
         layout = self.core.CFDataGetBytePtr(data)
         kbd_type = self.carbon.LMGetKbdType()
         translations = {}
-        dead_keys = []
-        for modifiers in (0, 1, 2, 3, 8, 9, 10, 11):
+        dead_keys = {}
+        for modifiers in (0, 2, 4, 6, 8, 10, 12, 14):
             for code in (*LAYOUT_KEY_CODES, 0x31):
                 text, dead = self.translate(layout, code, kbd_type, 0, modifiers)
                 if dead:
                     spacing, _ = self.translate(layout, code, kbd_type, _K_UC_KEY_TRANSLATE_NO_DEAD_KEYS, modifiers)
                     if spacing and len(spacing) == 1:
-                        dead_keys.append((code, modifiers, spacing, dead))
+                        dead_keys[code, modifiers] = (spacing, dead)
                 elif text and len(text) == 1 and text.isprintable():
                     translations[code, modifiers] = text
-        ordinary = list(translations.items())
-        for code, modifiers, spacing, dead in dead_keys:
-            compositions = {}
-            for (base_code, base_modifiers), base in ordinary:
-                composed, _ = self.translate(layout, base_code, kbd_type, 0, base_modifiers, dead)
-                if composed:
-                    compositions.setdefault(base, composed)
-            translations[code, modifiers] = DeadKey(spacing, compositions)
+        compositions = {}
+        for dead_state in {state for _spacing, state in dead_keys.values()}:
+            results = {}
+            for code, modifiers in translations:
+                composed, _ = self.translate(layout, code, kbd_type, 0, modifiers, dead_state)
+                if composed and composed.isprintable():
+                    results[code, modifiers] = composed
+            compositions[dead_state] = results
+        for key, (spacing, dead_state) in dead_keys.items():
+            translations[key] = DeadKey(spacing, compositions=compositions[dead_state])
         return translations
 
     def current_translations(self):
@@ -181,27 +207,230 @@ class _Carbon:
         finally:
             self.core.CFRelease(source)
 
+    def _cf_string(self, ref) -> Optional[str]:
+        if not ref:
+            return None
+        for size in (256, 1024):
+            buf = ctypes.create_string_buffer(size)
+            if self.core.CFStringGetCString(ref, buf, size, _K_CF_STRING_ENCODING_UTF8):
+                return buf.value.decode("utf-8", "ignore")
+        return None
+
+    def _cf_bool(self, ref) -> bool:
+        return bool(ref and self.core.CFBooleanGetValue(ref))
+
+    def source_languages(self, source) -> Tuple[str, ...]:
+        array = self.carbon.TISGetInputSourceProperty(source, self.languages_key)
+        if not array:
+            return ()
+        count = int(self.core.CFArrayGetCount(array))
+        result = []
+        for index in range(max(0, count)):
+            item = self.core.CFArrayGetValueAtIndex(array, index)
+            text = self._cf_string(item)
+            if text:
+                result.append(text)
+        return tuple(result)
+
+    def source_id(self, source) -> Optional[str]:
+        ref = self.carbon.TISGetInputSourceProperty(source, self.source_id_key)
+        return self._cf_string(ref)
+
+    def source_is_selectable(self, source) -> bool:
+        enabled = self.carbon.TISGetInputSourceProperty(source, self.enabled_key)
+        capable = self.carbon.TISGetInputSourceProperty(source, self.select_capable_key)
+        return self._cf_bool(enabled) and self._cf_bool(capable)
+
+    def source_language(
+        self,
+        source,
+        *,
+        allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES,
+    ) -> Optional[str]:
+        return keyboard_sync.language_from_tis(
+            self.source_languages(source),
+            self.source_id(source),
+            allowed=allowed,
+        )
+
+    def current_language(
+        self,
+        *,
+        allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES,
+    ) -> Optional[str]:
+        source = self.carbon.TISCopyCurrentKeyboardInputSource()
+        if not source:
+            return None
+        try:
+            return self.source_language(source, allowed=allowed)
+        finally:
+            self.core.CFRelease(source)
+
+    def enabled_languages(
+        self,
+        *,
+        allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES,
+    ) -> Tuple[str, ...]:
+        sources = self.carbon.TISCreateInputSourceList(None, False)
+        if not sources:
+            return ()
+        found = []
+        try:
+            count = int(self.core.CFArrayGetCount(sources))
+            for index in range(max(0, count)):
+                source = self.core.CFArrayGetValueAtIndex(sources, index)
+                if not source or not self.source_is_selectable(source):
+                    continue
+                lang = self.source_language(source, allowed=allowed)
+                if lang is not None and lang not in found:
+                    found.append(lang)
+        finally:
+            self.core.CFRelease(sources)
+        return tuple(found)
+
+    def select_language(
+        self,
+        language: str,
+        *,
+        allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES,
+    ) -> bool:
+        sources = self.carbon.TISCreateInputSourceList(None, False)
+        if not sources:
+            return False
+        try:
+            count = int(self.core.CFArrayGetCount(sources))
+            for index in range(max(0, count)):
+                source = self.core.CFArrayGetValueAtIndex(sources, index)
+                if not source or not self.source_is_selectable(source):
+                    continue
+                if self.source_language(source, allowed=allowed) == language:
+                    if self.carbon.TISSelectInputSource(source) == 0:
+                        return True
+        finally:
+            self.core.CFRelease(sources)
+        return False
+
 
 _carbon = None
+
+
+def _read_language(*, allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES) -> Optional[str]:
+    if _carbon is None or not hasattr(_carbon, "current_language"):
+        return None
+    return _carbon.current_language(allowed=allowed)
 
 
 def refresh() -> bool:
     """Main thread only. Re-reads the current layout into the table; on any failure the table
     keeps what it had, and the US answers stay underneath."""
-    global _carbon
+    global _carbon, _language
     try:
         if _carbon is None:
             _carbon = _Carbon()
+        if hasattr(_carbon, "current_language"):
+            _language = _read_language()
         chars = _carbon.current_chars()
+        if not chars:
+            LOGGER.info("the keyboard layout has no key table; keys follow US positions")
+            return False
         translations = _carbon.current_translations()
     except Exception:
         LOGGER.exception("could not read the keyboard layout; keys follow US positions")
         return False
-    if not chars:
-        LOGGER.info("the keyboard layout has no key table; keys follow US positions")
-        return False
     install(chars, translations)
     return True
+
+
+def current_language() -> Optional[str]:
+    """Cached by the main-thread observer; safe on the event-tap and link threads."""
+    return _language
+
+
+def installed_languages(*, allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES) -> Tuple[str, ...]:
+    """Main thread only. Return unique normalised languages of enabled selectable input sources."""
+    global _carbon
+    if _carbon is None:
+        refresh()
+    if _carbon is None or not hasattr(_carbon, "enabled_languages"):
+        return ()
+    return _carbon.enabled_languages(allowed=allowed)
+
+
+def _select_language(
+    language: str,
+    *,
+    allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES,
+) -> bool:
+    global _carbon, _language
+    target = keyboard_sync.normalise_language(language, allowed=allowed)
+    if target is None:
+        return False
+    if _carbon is None:
+        refresh()
+    if _carbon is None or not hasattr(_carbon, "select_language"):
+        return False
+    if _read_language(allowed=allowed) == target:
+        if allowed is keyboard_sync.LANGUAGES or target in keyboard_sync.LANGUAGES:
+            _language = target
+        return True
+    if _carbon.select_language(target, allowed=allowed):
+        refresh()
+        confirmed = _read_language(allowed=allowed) == target
+        if confirmed and (allowed is keyboard_sync.LANGUAGES or target in keyboard_sync.LANGUAGES):
+            _language = target
+        return confirmed
+    LOGGER.warning("No enabled keyboard input source for %s; leaving the active source unchanged", target)
+    return False
+
+
+def _dispatch_on_main(callback) -> None:
+    from PyObjCTools import AppHelper
+    AppHelper.callAfter(callback)
+
+
+def select_language(
+    language: str,
+    *,
+    timeout: float = 0.5,
+    allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES,
+) -> bool:
+    """TIS APIs run on the main thread; a timed-out queued change is cancelled."""
+    target = keyboard_sync.normalise_language(language, allowed=allowed)
+    if target is None:
+        return False
+    if threading.current_thread() is threading.main_thread():
+        return _select_language(target, allowed=allowed)
+    if current_language() == target:
+        return True
+    done = threading.Event()
+    cancelled = threading.Event()
+    result = []
+
+    def apply():
+        if cancelled.is_set():
+            return
+        try:
+            result.append(_select_language(target, allowed=allowed))
+        except Exception:
+            LOGGER.exception("Could not select the keyboard input source")
+        finally:
+            done.set()
+
+    try:
+        _dispatch_on_main(apply)
+    except Exception:
+        LOGGER.exception("Could not queue keyboard input-source change on the main thread")
+        return False
+    if not done.wait(max(0.0, float(timeout))):
+        cancelled.set()
+        LOGGER.warning("Timed out waiting for the keyboard input-source change")
+        return False
+    return bool(result and result[0])
+
+
+def sync_keyboard_language(language: str) -> bool:
+    """Receiver-facing entry point for switching the active macOS input source."""
+    return select_language(language)
 
 
 try:

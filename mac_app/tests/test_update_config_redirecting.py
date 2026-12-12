@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from bridge import KVMController
-from bridge_fakes import PAIRED_TOKEN, FakeClock, FakeQuartz, crossing_config, quiet_logger
+from bridge_fakes import PAIRED_TOKEN, FakeClock, FakeQuartz, crossing_config, quiet_logger, stop_controller
 from fake_link import FakeLink, bring_up
 
 
@@ -25,6 +25,7 @@ class UpdateConfigWhileRedirectingTests(unittest.TestCase):
             link_factory=FakeLink,
             desktop_bounds=lambda: (0.0, 0.0, 1728.0, 1117.0),
         )
+        self.addCleanup(stop_controller, self.controller)
         self.link = bring_up(self.controller)
 
     def test_update_config_while_redirecting_restores_cursor_association(self):

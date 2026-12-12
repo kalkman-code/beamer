@@ -2,12 +2,14 @@
 
 import copy
 import importlib
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,6 +21,15 @@ sys.path.insert(0, str(ROOT / "win_app"))
 
 class GuiImportBlocked(ImportError):
     pass
+
+
+def _mac_leg_may_skip(stdout):
+    """A frozen Mac load/save leg may skip off the Mac, when BEAMER_TEST_NO_APPKIT blocks PyObjC,
+    or when this interpreter has no PyObjC at all (the Qt venv on a Mac). With PyObjC installed,
+    a skip is a failure: the Mac store did not import."""
+    if sys.platform != "darwin" or "blocked before import: objc" in stdout:
+        return True
+    return "No module named 'objc'" in stdout and importlib.util.find_spec("objc") is None
 
 
 class BlockGuiImports:
@@ -39,6 +50,7 @@ sys.meta_path.insert(0, _BLOCKER)
 try:
     from core import profiles
     from core import crossing_state
+    from core import profile_preferences
     from core.tests.test_profiles import raw as profiles_raw
 finally:
     sys.meta_path.remove(_BLOCKER)
@@ -48,6 +60,7 @@ def _profileless(settings):
     result = copy.deepcopy(settings)
     result.pop("crossing_own", None)
     result.pop("crossing_desk", None)
+    result.pop(profile_preferences.KEY, None)
     return result
 
 
@@ -80,6 +93,12 @@ class MigrationBackupTests(unittest.TestCase):
                 sys.meta_path.remove(_BLOCKER)
                 sys.path[:] = old_path
         settings_store = MigrationBackupTests._mac_module
+        # The store imports its mac_app siblings lazily, as it can in the app where mac_app is on
+        # sys.path. Appended, so it cannot shadow win_app modules for the rest of a shared suite.
+        mac_folder = str(ROOT / "mac_app")
+        if mac_folder not in sys.path:
+            sys.path.append(mac_folder)
+            self.addCleanup(sys.path.remove, mac_folder)
         store = settings_store.SettingsStore(self.folder / "settings.json")
         normalised = store.load_settings()
         raw = _profileless(normalised)
@@ -88,7 +107,11 @@ class MigrationBackupTests(unittest.TestCase):
         return store, original, settings_store
 
     def _windows_file(self):
-        import app_config
+        from win_app import beam_capture as windows_capture
+
+        # The earlier Mac legs retain their real Objective-C module; only this import needs Windows.
+        with mock.patch.dict(sys.modules, {"beam_capture": windows_capture}):
+            import app_config
         path = self.folder / "settings.json"
         settings = app_config.load_settings(path)
         raw = _profileless(settings)
@@ -112,10 +135,69 @@ class MigrationBackupTests(unittest.TestCase):
         settings = app_config.load_settings(path)
         self._assert_backup_before_write(path, original, lambda: app_config.write_settings(path, settings))
 
+    def test_windows_import_preserves_previously_loaded_beam_capture(self):
+        foreign_capture = types.ModuleType("beam_capture")
+        with mock.patch.dict(sys.modules, {"beam_capture": foreign_capture}):
+            sys.modules.pop("app_config", None)
+            sys.modules.pop("platform_parts", None)
+            app_config, _path, _original = self._windows_file()
+            self.assertEqual(Path(app_config.__file__), ROOT / "win_app" / "app_config.py")
+            self.assertIs(sys.modules["beam_capture"], foreign_capture)
+
     def test_mac_upgrade_backup_is_made_once_before_first_save(self):
         store, original, _module = self._mac_store_and_153_file()
         settings = store.load_settings()
         self._assert_backup_before_write(store.path, original, lambda: store.save_settings(settings))
+
+    def _write_crossing_only_file(self, path, settings, platform):
+        settings.update(hide_addresses=True, files_max_mib=431)
+        current = crossing_state.new_profile(settings, "Second desk", platform=platform)["settings"]
+        current.pop(profile_preferences.KEY)
+        original = json.dumps(current, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\r\n  "
+        path.write_bytes(original)
+        return original
+
+    def _assert_global_profile_upgrade(self, path, original, load, write, platform):
+        backup = path.with_name(path.name + profile_preferences.BACKUP_SUFFIX)
+        with mock.patch.object(profile_preferences, "backup", side_effect=OSError("backup denied")):
+            with self.assertRaises(OSError):
+                load()
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(backup.exists())
+
+        upgraded = load()
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(upgraded["crossing_desk"], json.loads(original)["crossing_desk"])
+        self.assertEqual(upgraded["files_max_mib"], 431)
+        self.assertTrue(upgraded["hide_addresses"])
+        ident = next(item["id"] for item in profiles.profile_list(upgraded) if item["name"] == "Second desk")
+        switch = crossing_state.switch_profile(upgraded, ident, platform=platform)
+        self.assertTrue(switch["accepted"])
+        write(switch["settings"])
+        selected = load()
+        self.assertEqual(profiles.active_id(selected), ident)
+        self.assertEqual(selected["files_max_mib"], 431)
+        selected["files_max_mib"] = 292
+        write(selected)
+        selected = load()
+        self.assertEqual(selected[profile_preferences.KEY][ident]["files_max_mib"], 292)
+        outcome = crossing_state.switch_profile(selected, profiles.DESK_ID, platform=platform)
+        self.assertTrue(outcome["accepted"])
+        self.assertEqual(outcome["settings"]["files_max_mib"], 431)
+        self.assertEqual(backup.read_bytes(), original)
+
+    def test_qt_global_profile_upgrade_keeps_exact_schema_six_backup(self):
+        app_config, path, _ = self._windows_file()
+        load = lambda: app_config.load_settings(path)
+        original = self._write_crossing_only_file(path, load(), app_config.CROSSING_PLATFORM)
+        self._assert_global_profile_upgrade(path, original, load, lambda value: app_config.write_settings(path, value),
+                                            app_config.CROSSING_PLATFORM)
+
+    def test_mac_global_profile_upgrade_keeps_exact_schema_six_backup(self):
+        store, _, module = self._mac_store_and_153_file()
+        original = self._write_crossing_only_file(store.path, store.load_settings(), "mac")
+        self._assert_global_profile_upgrade(store.path, original, lambda: module.SettingsStore(store.path).load_settings(),
+                                            store.save_settings, "mac")
 
     def test_windows_backup_failure_leaves_original_settings_untouched(self):
         app_config, path, original = self._windows_file()
@@ -285,12 +367,12 @@ else:
 '''
             result = subprocess.run(
                 [sys.executable, "-c", script, str(frozen), str(work)], cwd=ROOT,
+                env={**os.environ, "XDG_SESSION_TYPE": "wayland"},
                 text=True, capture_output=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             if "Mac load/save skipped" in result.stdout:
-                self.assertTrue("blocked before import: objc" in result.stdout or sys.platform != "darwin",
-                                    result.stdout)
+                self.assertTrue(_mac_leg_may_skip(result.stdout), result.stdout)
             else:
                 self.assertIn("kept profile objects", result.stdout)
 
@@ -338,13 +420,13 @@ print("frozen 1.5.3 core and Windows round trip complete")
                     path.write_text(json.dumps(initial), encoding="utf-8")
                     result = subprocess.run(
                         [sys.executable, "-c", script, str(frozen), str(path), mode, peer],
-                        cwd=ROOT, text=True, capture_output=True,
+                        cwd=ROOT, env={**os.environ, "XDG_SESSION_TYPE": "wayland"},
+                        text=True, capture_output=True,
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("round trip complete", result.stdout)
                     if "Mac 1.5.3 load/save skipped" in result.stdout:
-                        self.assertTrue("blocked before import: objc" in result.stdout or sys.platform != "darwin",
-                                    result.stdout)
+                        self.assertTrue(_mac_leg_may_skip(result.stdout), result.stdout)
                     old_roundtrip = json.loads(path.read_text(encoding="utf-8"))
                     if mode == "normalise":
                         self.assertNotIn("future_in_ways", old_roundtrip["peers"][0]["ways"])
@@ -353,9 +435,10 @@ print("frozen 1.5.3 core and Windows round trip complete")
                     self.assertEqual(migrated["crossing_own"]["applied"], profiles.live_row(migrated))
                     if mode == "edit":
                         self.assertIn("older_version", notes)
-                        self.assertTrue(migrated["crossing_own"]["use_own"])
-                        self.assertEqual(migrated["crossing_own"]["saved"][-1]["why"], "older_version")
+                        self.assertFalse(migrated["crossing_own"]["use_own"])
+                        self.assertEqual(migrated["crossing_own"]["saved"][-1]["why"], "replaced_by")
                         self.assertTrue(migrated["crossing_own"]["row"][peer]["ways"]["edge"])
+                        self.assertEqual(profiles.in_force(migrated)[0][peer]["ways"]["edge"], True)
                     else:
                         self.assertNotIn("older_version", notes)
                         self.assertFalse(migrated["crossing_own"]["use_own"])

@@ -6,12 +6,12 @@ import AppKit
 import objc
 import Quartz
 
+import highlight_style
 import theme
 import widgets
-from core import peerlist, ways
+from core import alpha as core_alpha, peerlist, ways
 from core.i18n import N_, tr, trc
 
-# The columns' narrowest widths sum to this plus the gaps; under it the table stacks.
 CHIP_HEIGHT = 26
 CHIP_GAP = 6
 CORNER_SIZE = 28
@@ -19,6 +19,7 @@ CORNER_GAP = 4
 CORNERS_COLUMN = 70
 # Wide enough for the "Notch" checkbox in the body face.
 NOTCH_COLUMN = 64
+KEYS_COLUMN = 128
 
 
 class _ActionButton(AppKit.NSButton):
@@ -28,6 +29,23 @@ class _ActionButton(AppKit.NSButton):
     def resetCursorRects(self):
         self.addCursorRect_cursor_(self.bounds(), AppKit.NSCursor.pointingHandCursor()
                                   if self.isEnabled() else AppKit.NSCursor.arrowCursor())
+
+
+class _ShortcutLink(widgets.JumpKeyRecorder):
+    """The map shows the chord; Switching shortcuts owns its recorder."""
+    title_suffix = ' ›'
+    compact_empty_title = N_('Change jump shortcut')
+
+    def _clicked(self):
+        self.open_destination()
+
+    def _title(self):
+        return super()._title() if self.value else tr('Change jump shortcut')
+
+    def set_value(self, value):
+        super().set_value(value)
+        title = tr('Change jump shortcut')
+        self.view.setAccessibilityLabel_(f'{title} · {self._title()}' if value else title)
 
 
 class _CellView(AppKit.NSView):
@@ -44,6 +62,7 @@ def quiet_button(title, callback):
     view.setAccessibilityElement_(True)
     view.setAccessibilityRole_(AppKit.NSAccessibilityButtonRole)
     view.setBordered_(False)
+    view.setAlignment_(AppKit.NSTextAlignmentLeft)
     view.cell().setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
     view.cell().setUsesSingleLineMode_(True)
     view.cell().setWraps_(False)
@@ -84,7 +103,7 @@ def _icon(kind, name, x, y):
     _stroke(path, name)
 
 
-class _Control(widgets.Pressable):
+class _Control(widgets._LayoutPressable):
     """A drawn button of the ledger: the pointing hand, a hover and a pressed look, Space and Return,
     and the signal focus ring Pressable already draws. A control that is not `enabled` takes none."""
 
@@ -126,15 +145,6 @@ class _Control(widgets.Pressable):
         objc.super(_Control, self).mouseUp_(event)
 
     @objc.python_method
-    def paint_box(self, fill, border, border_alpha, dashed, radius, bounds):
-        path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
-            AppKit.NSInsetRect(bounds, .5, .5), radius, radius)
-        for name, alpha in fill or ():
-            theme.colour(name).colorWithAlphaComponent_(alpha).setFill()
-            path.fill()
-        _stroke(path, border, border_alpha, 1, [3, 3] if dashed else None)
-
-    @objc.python_method
     def refresh_cursor(self):
         if self.window() is not None:
             self.window().invalidateCursorRectsForView_(self)
@@ -161,7 +171,7 @@ class Chip(_Control):
     @objc.python_method
     def natural_width(self):
         label = widgets.attributed(self.label, 12).size().width
-        return math.ceil(label) + 40 + (28 if self.bar is not None else 0)
+        return math.ceil(label) + 20 + (28 if self.bar is not None else 0)
 
     @objc.python_method
     def apply(self, kind, label, bar, enabled):
@@ -206,25 +216,31 @@ class Chip(_Control):
             dashed = True
         else:
             border, text, icon = "rule", "ink_3", "ink_3"
-        if hover:
-            fill, border, alpha, dashed, text = [("well", 1)], "ink_2", 1.0, False, "ink"
-        if pressed:
-            fill, border, alpha, dashed, text = [("well", 1), ("signal", .35)], "signal", 1.0, False, "ink"
+        state = "pressed" if pressed else "hover" if hover else (
+            "selected" if self.kind in ("contact_on", "on") else None)
+        hover_fill = [("well", 1)]
+        pressed_fill = [("well", 1), ("signal", .35)]
+        if state in ("hover", "pressed"):
+            border, alpha, dashed, text = (("signal", 1.0, False, "ink") if state == "pressed"
+                                           else ("ink_2", 1.0, False, "ink"))
         if not self.enabled:
             fill, border, alpha, dashed, text, icon = None, "rule", 1.0, False, "ink_3", "ink_3"
-        self.paint_box(fill, border, alpha, dashed, 5, bounds)
-        _icon({"free": "plus", "on": "wrap", "kept": "wrap"}.get(self.kind, "touch"), icon, 9, 6)
+            state = None
+        highlight_style.paint_box(bounds, fills=fill or (), state=state, hover=hover_fill,
+                                  pressed=pressed_fill, selected=fill or (), border=border,
+                                  border_alpha=alpha, dashed=dashed, radius=5, line_width=1)
         bar_room = 28 if self.bar is not None else 0
         title = widgets.attributed(self.label, 12, ink=text)
         height = title.size().height
-        title.drawInRect_(((29, (CHIP_HEIGHT - height) / 2), (max(1, width - 29 - 11 - bar_room), height)))
+        title.drawInRect_(((9, (CHIP_HEIGHT - height) / 2), (max(1, width - 19 - bar_room), height)))
         if self.bar is not None:
+            active_ink = "ink" if state == "pressed" else "signal"
             for index, part in enumerate(ways.PARTS):
                 on = part in self.bar
                 path = AppKit.NSBezierPath.bezierPath()
                 path.moveToPoint_((self.bar_x() + 1 + index * 7.3, 13))
                 path.lineToPoint_((self.bar_x() + 6 + index * 7.3, 13))
-                _stroke(path, "ink_3" if not self.enabled else "signal" if on else "edge", 1, 3 if on else 1.5)
+                _stroke(path, "ink_3" if not self.enabled else active_ink if on else "edge", 1, 3 if on else 1.5)
         context.restoreGraphicsState()
 
 
@@ -261,13 +277,20 @@ class CornerButton(_Control):
             fill, border, dashed, bracket = [("signal", 1)], "signal", False, "ground"
         elif self.kind == "held":
             border, alpha, dashed, bracket, bracket_alpha = "signal", .35, False, "signal", .5
-        if hover:
-            fill, border, alpha, dashed = ([("well", 1)] if self.kind != "on" else fill), "ink_2", 1.0, False
-        if pressed:
-            fill, border, alpha, dashed = [("well", 1), ("signal", .35)], "signal", 1.0, False
+        state = "pressed" if pressed else "hover" if hover else "selected" if self.kind == "on" else None
+        hover_fill = fill if self.kind == "on" else [("well", 1)]
+        pressed_fill = [("well", 1), ("signal", .35)]
+        if state in ("hover", "pressed"):
+            border, alpha, dashed = (("signal", 1.0, False) if state == "pressed"
+                                     else ("ink_2", 1.0, False))
+        if state == "pressed" and self.kind == "on":
+            bracket = "ink"
         if not self.enabled:
             fill, border, alpha, dashed, bracket, bracket_alpha = None, "rule", 1.0, False, "ink_3", 1.0
-        self.paint_box(fill, border, alpha, dashed, 5, bounds)
+            state = None
+        highlight_style.paint_box(bounds, fills=fill or (), state=state, hover=hover_fill,
+                                  pressed=pressed_fill, selected=fill or (), border=border,
+                                  border_alpha=alpha, dashed=dashed, radius=5, line_width=1)
         vertical, horizontal = self.corner.split("_")
         # The 7 pt bracket sits centred in the square, its corner towards the square's corner.
         inset_x, inset_y = (bounds.size.width - 7) / 2, (bounds.size.height - 7) / 2
@@ -289,21 +312,24 @@ class Row(AppKit.NSView):
     @objc.python_method
     def setup(self, ledger, peer):
         self.ledger, self.control, self.peer = ledger, ledger.control, peer
+        self.setAutoresizesSubviews_(False)
         self.renaming = False
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(AppKit.NSAccessibilityRowRole)
         self.cells = {}
         for key in ("machine", "edge", "corner", "notch", "keys"):
             cell = _CellView.alloc().init()
+            cell.setAutoresizesSubviews_(False)
             if hasattr(cell, "setClipsToBounds_"):
                 cell.setClipsToBounds_(False)
             self.addSubview_(cell)
             self.cells[key] = cell
         self.name = widgets.Label("", theme.TYPE["body"], 600)
         self.status = widgets.Label("", theme.TYPE["small"], ink="ink_3")
-        self.rename = quiet_button(tr("Rename"), self.begin_rename)
-        self.leave = quiet_button(tr("Leave out"), lambda: self.control._set_atlas_left_out(
-            self.peer, not (self.entry.get("left_out") is True or self.entry.get("in_use", True) is False)))
+        self.rename = quiet_button(tr("Rename in Computers"), lambda: self.control.settings_filter.open_destination(
+            'computers', 'paired', peer=self.peer, focus='rename'))
+        self.leave = quiet_button(tr("Change crossing exclusion in Computers"), lambda: self.control.settings_filter.open_destination(
+            'computers', 'paired', peer=self.peer, focus='left_out'))
         self.name_field = AppKit.NSTextField.alloc().init()
         self.name_field.setDelegate_(self.control)
         self.name_field.setFont_(theme.font(theme.TYPE["body"]))
@@ -320,6 +346,14 @@ class Row(AppKit.NSView):
             self._add("edge", chip)
         self.edge_note = widgets.Label(tr("Place it on the map"), theme.TYPE["small"], ink="ink_3")
         self._add("edge", self.edge_note.view)
+        self.drawn = False
+        self.draw_button = quiet_button(core_alpha.titled(tr("Draw it")), lambda: self.control._ledger_draw(self.peer))
+        self.drawn_note = widgets.Label(core_alpha.titled(tr("Drawn on screen")), theme.TYPE["small"], ink="ink_3")
+        self.redraw = quiet_button(core_alpha.titled(tr("Redraw")), lambda: self.control._ledger_draw(self.peer))
+        self.clear_drawing = quiet_button(tr("Remove drawn crossing"), lambda: self.control._ledger_clear_drawing(self.peer))
+        self.clear_drawing.setAccessibilityLabel_(tr("Remove drawn crossing"))
+        for item in (self.draw_button, self.drawn_note.view, self.redraw, self.clear_drawing):
+            self._add("edge", item)
         self.corner_buttons = {}
         for corner in ways.CORNERS:
             button = widgets.box(None, None, 5, cls=CornerButton).setup(
@@ -329,19 +363,22 @@ class Row(AppKit.NSView):
             self._add("corner", button)
         self.notch = self._check(lambda on: self.control._ledger_notch(self.peer, on))
         self.no_notch = widgets.Label(tr("No notch"), theme.TYPE["body"], ink="ink_3", wrap=True)
-        self.cycle = self._check(lambda on: self.control._set_shortcut_cycle(self.peer, on))
+        self.cycle = quiet_button(tr('Change cycle membership in Computers'), lambda: self.control.settings_filter.open_destination(
+            'computers', 'paired', peer=self.peer, focus='cycle'))
         self.notch_return = self._check(lambda on: self.control._ledger_notch_return(self.peer, on))
-        self.notch_return.setTitle_(tr("Return through the notch"))
+        self.notch_return.setTitle_(tr("Come back through the notch"))
         self._add("notch", self.notch)
         self._add("notch", self.no_notch.view)
         self._add("notch", self.notch_return)
         self._add("keys", self.cycle)
         self.jump_caption = widgets.Label(tr("Jump"), theme.TYPE["small"], ink="ink_3")
-        self.jump = widgets.JumpKeyRecorder(on_change=lambda value: self.control._save_jump_key(value, self.peer),
+        self.jump = _ShortcutLink(on_change=lambda value: self.control._save_jump_key(value, self.peer),
                                           on_arm=self._arm_jump, compact=True,
                                           hint=tr(widgets.JumpKeyRecorder.HINT),
                                           recording_title=tr("Press a key combination…"),
                                           recording_hint=tr("Click again to cancel"))
+        self.jump.open_destination = lambda: self.control.settings_filter.open_destination(
+            'crossing', 'shortcut', shortcut='peer:' + self.peer)
         self.clear = quiet_button(tr("Clear"), lambda: self.control._save_jump_key("", self.peer))
         self.leave_state = None
         for item in (self.jump_caption.view, self.jump.view, self.clear):
@@ -392,10 +429,16 @@ class Row(AppKit.NSView):
     def begin_rename(self):
         if self.ledger.remote or self.ledger.read_only:
             return
-        if self.control.page != "crossing":
-            self.control._select_page("crossing")
+        self.control._select_page("crossing")
+        page = getattr(self.control, "crossing_page", None)
+        if page is not None:
+            page.show_extras(False)
+            if not getattr(self.control, "_other_ways_open", False):
+                page.toggle_other_ways()
+        self.control.window.contentView().layoutSubtreeIfNeeded()
         self.renaming = True
-        self.name_field.setStringValue_(self.entry.get("label") or self.entry.get("name") or "")
+        self.name_field.setStringValue_("" if self.control.controller.cfg.hide_addresses
+                                        else self.entry.get("label") or self.entry.get("name") or "")
         self.ledger.reflow()
         self.control.window.makeFirstResponder_(self.name_field)
         self.name_field.selectText_(None)
@@ -403,8 +446,9 @@ class Row(AppKit.NSView):
     @objc.python_method
     def finish_rename(self, save):
         self.renaming = False
-        if save:
-            self.control._rename_peer(self.entry["token"], self.name_field.stringValue())
+        text = self.name_field.stringValue()
+        if save and (text.strip() or not self.control.controller.cfg.hide_addresses):
+            self.control._rename_peer(self.entry["token"], text)
         self.ledger.refresh(self.control.settings_store.current(), self.control.chosen_peer)
         self.control.window.makeFirstResponder_(self.control.atlas_canvas)
 
@@ -421,30 +465,31 @@ class Row(AppKit.NSView):
         tiles, own = ways.derive_layout(settings, gap=0), settings.get("machine_id")
         contact = ways._rect_contact(tiles[own], tiles[self.peer]) if own in tiles and self.peer in tiles else None
         self.side = contact[0] if contact and contact[0] != "corner" else ""
-        name = self.control._shown(peerlist.label_for(settings["peers"], peer_id=self.peer) or peerlist.UNNAMED)
+        name = self.control._peer_label(settings["peers"], self.peer) or peerlist.UNNAMED
         linked = self.control._live(self.peer)
         out = entry.get("left_out") is True or entry.get("in_use", True) is False
         inert = out or self.ledger.read_only
         self.dimmed = out or not linked
-        platform = tr({"macos": N_("macOS"), "windows": N_("Windows"), "linux": N_("Linux")}.get(entry.get("platform"), N_("Machine")))
+        platform = tr({"macos": N_("macOS"), "windows": N_("Windows"), "linux": N_("Linux")}.get(entry.get("platform"), N_("Computer")))
         caps = self.control._design_peer_caps()
         status = tr("Left out") if out else tr("Linked") if linked else tr("Offline, ways kept")
         self.status_text = tr("{platform} · {status}").format(platform=platform, status=status)
         self.old_peer = self.peer in caps and "layout" not in caps[self.peer]
         if self.old_peer:
-            self.status_text = tr("Beamer {version} · only sees which side").format(version=entry.get("app") or "1.5.2")
+            self.status_text = tr("Beamer {version} · side only").format(version=entry.get("app") or "1.5.2")
         self.name.set(name, ink="ink_2" if self.dimmed else "ink")
         self.name.view.setToolTip_(name)
         self.name.view.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         self.status.set(self.status_text)
-        leave_title = tr("Put back") if out else tr("Leave out")
+        leave_title = tr("Change crossing exclusion in Computers")
         if self.leave_state != out:
             self.leave.setAttributedTitle_(widgets.attributed(leave_title, 12.5, 500, "ink_2"))
             self.leave_state = out
         self.leave.setAccessibilityLabel_(leave_title)
-        self.leave.setToolTip_(tr("Left out machines stay paired and linked. The shortcut, menu and clipboard still reach them.") if out else tr("Leave this machine out of pointer crossings"))
+        self.leave.setToolTip_(tr("Left out computers stay paired and linked. The shortcut, menu and clipboard still reach them.") if out else tr("Leave this computer out of pointer crossings"))
         self.reach = self._reach(settings, out)
         self._refresh_chips(name, out)
+        self._refresh_drawing(name, out)
         self._refresh_corners(name, out)
         has_notch = self.ledger.has_notch
         self.notch.setTitle_(tr("Notch") if has_notch else "")
@@ -454,21 +499,22 @@ class Row(AppKit.NSView):
         self.notch.setState_(int("notch" in self.held["methods"]))
         self.notch.setEnabled_(has_notch and not inert)
         self.notch.setToolTip_(tr("Push into the notch to reach {name}").format(name=name))
-        notch_return = entry.get("notch_return") is True
+        notch_return = entry.get("notch_return") is not False
         self.notch_return.setHidden_(not has_notch or "notch" not in self.held["methods"])
         self.notch_return.setState_(int(notch_return))
         self.notch_return.setEnabled_(not inert)
-        self.notch_return.setAccessibilityLabel_(tr("Return through the notch, on") if notch_return else tr("Return through the notch, off"))
-        self.notch_return.setToolTip_(tr("Coming back from {name}, arrive just below the notch").format(name=name))
-        self.cycle.setTitle_(widgets.key_title(self.control.key_recorder.value))
-        self.cycle.setState_(int(entry.get("shortcut_cycle") is not False))
-        self.cycle.setToolTip_(tr("In the shortcut's cycle"))
+        self.notch_return.setAccessibilityLabel_(tr("Come back through the notch, on") if notch_return else tr("Come back through the notch, off"))
+        self.notch_return.setToolTip_(tr("After crossing through the notch, push back through the matching part of the other computer's edge. The layout edge also works."))
+        self.cycle.setTitle_(tr('Change cycle membership in Computers'))
+        self.cycle.setToolTip_(tr("Change cycle membership in Computers"))
         if self.jump.monitor is None:
             self.jump.set_value(entry.get("jump_key", ""))
         self.jump.hint.view.setHidden_(self.jump.monitor is None)
         # Translators: {key} is the recorded key combination; {name} is the machine name.
-        self.jump.view.setToolTip_(tr("Press {key} to send input to {name}; press again to bring it home.").format(key=self.jump._title(), name=name))
-        self.clear.setHidden_(not bool(self.jump.value))
+        destination = tr('Opens Switching shortcuts for {name}.').format(name=name)
+        self.jump.view.setToolTip_(destination)
+        self.jump.view.setAccessibilityHelp_(destination)
+        self.clear.setHidden_(True)
         self.rename.setAccessibilityLabel_(tr("Rename {name}").format(name=name))
         self.leave.setAccessibilityLabel_(tr("Put back {name}").format(name=name) if out else tr("Leave out {name}").format(name=name))
         self.cells["keys"].setHidden_(self.ledger.remote)
@@ -491,7 +537,7 @@ class Row(AppKit.NSView):
 
     @objc.python_method
     def _holder(self, state):
-        return self.control._shown(peerlist.label_for(self.settings["peers"], peer_id=state.get("by")) or peerlist.UNNAMED)
+        return self.control._peer_label(self.settings["peers"], state.get("by")) or peerlist.UNNAMED
 
     @objc.python_method
     def _refresh_chips(self, name, out):
@@ -554,6 +600,29 @@ class Row(AppKit.NSView):
         self.edge_note.view.setHidden_(any(not chip.isHidden() for chip in self.chips.values()))
 
     @objc.python_method
+    def _refresh_drawing(self, name, out):
+        """A drawn crossing replaces the sides and thirds, so the chips give way to its note; only
+        this Mac's own row can draw, and not while the machine is left out or the page is read-only."""
+        # Shown by the zones it made, so a drawing kept but not in use (Edge off, its display gone)
+        # gives the row its ordinary controls back.
+        self.drawn = not self.ledger.remote and any(zone.get("drawn") and zone.get("peer") == self.peer
+                                                    for zone in self.settings.get("zones", []))
+        can_draw = not (self.ledger.remote or out or self.ledger.read_only
+                        or getattr(self.control, "_selected_screen_locked", lambda: False)())
+        if self.drawn:
+            for chip in self.chips.values():
+                chip.setHidden_(True)
+            self.edge_note.view.setHidden_(True)
+        self.drawn_note.view.setHidden_(not self.drawn)
+        self.redraw.setHidden_(not (self.drawn and can_draw))
+        self.draw_button.setAttributedTitle_(widgets.attributed(
+            tr("Draw a crossing to {name}").format(name=name), 12.5, 500, "ink_2"))
+        self.clear_drawing.setHidden_(not (self.drawn and can_draw))
+        self.draw_button.setHidden_(self.drawn or not can_draw)
+        self.draw_button.setToolTip_(
+            tr("Draw where the pointer crosses to {name}: along the screen's edge, round a corner if you like").format(name=name))
+
+    @objc.python_method
     def _refresh_corners(self, name, out):
         for corner, button in self.corner_buttons.items():
             state = self.reach["corners"][corner]
@@ -603,56 +672,92 @@ class Row(AppKit.NSView):
     def arrange(self, width, narrow):
         rename_space = 74 if self.renaming else 0
         positions = self.ledger.columns(width)
+        keys_below = False
+        stack_identity = False
         if narrow:
-            inner = width - 24
+            inner = max(1, width - 24)
+            stack_identity = inner < 320
+            leave_need = math.ceil(self.leave.fittingSize().width) + 16
+            machine_width = min(max(144, leave_need), inner * .48)
             keys_x = 12 + CORNERS_COLUMN + 16 + NOTCH_COLUMN + 16
-            positions = [(0, width), (12, inner), (12, CORNERS_COLUMN), (12 + CORNERS_COLUMN + 16, NOTCH_COLUMN),
-                         (keys_x, max(128, width - 12 - keys_x))]
+            # Under 318 (the window minimum zoomed to 200%) the keys take their own line below the
+            # corners and notch; beside them they would run past the row.
+            keys_below = not self.ledger.remote and width - 12 - keys_x < KEYS_COLUMN
+            positions = [(0, machine_width), (machine_width + 12, max(1, inner - machine_width)),
+                         (12, CORNERS_COLUMN), (12 + CORNERS_COLUMN + 16, NOTCH_COLUMN),
+                         (12, inner) if keys_below else (keys_x, max(KEYS_COLUMN, width - 12 - keys_x))]
+            if stack_identity:
+                positions[:2] = [(0, width), (12, inner)]
             if self.ledger.remote and not self.ledger.has_notch:
                 positions[3] = (width, 0)
         positions[0] = (12, positions[0][1] - 12)
         for key, (x, w) in zip(self.cells, positions):
             self.cells[key].setFrame_(((x, 12), (w, 72)))
             self.cells[key].setAlphaValue_(.5 if self.dimmed else 1)
-        cell_heights = {"machine": 72 + rename_space, "notch": 28,
+        actions_width = max(54, math.ceil(self.rename.fittingSize().width)) + 2 + max(74, math.ceil(self.leave.fittingSize().width))
+        actions_fit = actions_width <= self.cells["machine"].bounds().size.width
+        cell_heights = {"machine": (72 if actions_fit else 98) + rename_space,
+                        "notch": 28 if self.ledger.has_notch else 72,
                         "corner": 2 * CORNER_SIZE + CORNER_GAP}
         if self.ledger.remote:
             cell_heights["machine"] = 48
             if not self.ledger.has_notch:
                 cell_heights["notch"] = 0
-        cell_heights["edge"] = self._flow(self.cells["edge"].bounds().size.width)
-        self.edge_note.view.setFrame_(((0, 2), (self.cells["edge"].bounds().size.width, 20)))
+        edge_width = self.cells["edge"].bounds().size.width
+        cell_heights["edge"] = self._flow(edge_width)
+        self.edge_note.view.setFrame_(((0, 2), (edge_width, 20)))
+        draw_w = min(edge_width, max(54, math.ceil(self.draw_button.fittingSize().width)))
+        if self.drawn:
+            self.drawn_note.view.setFrame_(((0, 2), (edge_width, 20)))
+            redraw_w = max(54, math.ceil(self.redraw.fittingSize().width))
+            self.redraw.setFrame_(((0, 24), (redraw_w, 24)))
+            self.clear_drawing.setFrame_(((redraw_w + 2, 24), (max(46, math.ceil(self.clear_drawing.fittingSize().width)), 24)))
+            cell_heights["edge"] = 48
+        elif not self.draw_button.isHidden():
+            self.draw_button.setFrame_(((0, cell_heights["edge"] + 4), (draw_w, 24)))
+            cell_heights["edge"] += 28
         for index, corner in enumerate(ways.CORNERS):
             self.corner_buttons[corner].setFrame_((
                 ((index % 2) * (CORNER_SIZE + CORNER_GAP), (index // 2) * (CORNER_SIZE + CORNER_GAP)),
                 (CORNER_SIZE, CORNER_SIZE)))
         w = self.cells["keys"].bounds().size.width
-        self.cycle.setFrame_(((0, 0), (w, 28)))
-        self.jump_caption.view.setFrame_(((0, 34), (35, 24)))
-        jump_w, jump_h = self.jump.arrange_compact(max(1, w-36))
-        self.jump.view.setFrame_(((36, 32), (jump_w, jump_h)))
-        clear_x, clear_y = 36 + jump_w + 4, 32
+        self.cycle.setFrame_(((0, 2), (w, 24)))
+        # The caption takes its title's width ("Springen"), and the recorder starts after it.
+        caption_w = max(35, math.ceil(self.jump_caption.view.fittingSize().width))
+        self.jump_caption.view.setFrame_(((0, 34), (caption_w, 24)))
+        jump_x = caption_w + 6
+        jump_w, jump_h = self.jump.arrange_compact(max(1, w - jump_x))
+        self.jump.view.setFrame_(((jump_x, 32), (jump_w, jump_h)))
+        clear_x, clear_y = jump_x + jump_w + 4, 32
         clear_w = 38
         if clear_x + clear_w > w:
-            clear_x, clear_y = 36, 32 + jump_h + 2
+            clear_x, clear_y = jump_x, 32 + jump_h + 2
         self.clear.setFrame_(((clear_x, clear_y), (clear_w, 24)))
-        self.clear.setHidden_(not self.jump.value or self.jump.monitor is not None)
+        self.clear.setHidden_(True)
         cell_heights["keys"] = max(60, 32 + jump_h,
                                    clear_y + 24 if not self.clear.isHidden() else 0)
         if self.ledger.remote:
             cell_heights["keys"] = 0
         # Return through the notch runs on under the notch, corners and keys, from the notch's column to
         # the row's end: no column is wide enough for it.
-        return_y = max(cell_heights["corner"], cell_heights["notch"], cell_heights["keys"]) + 8
+        return_y = max(cell_heights["corner"], cell_heights["notch"], 0 if keys_below else cell_heights["keys"]) + 8
         if not self.notch_return.isHidden():
             cell_heights["notch"] = return_y + 28
         if narrow:
-            edge_y = 12 + cell_heights["machine"] + 12
-            bottom_y = edge_y + cell_heights["edge"] + 12
-            bottom_h = max(cell_heights["corner"], cell_heights["notch"], cell_heights["keys"])
-            places = [(12, cell_heights["machine"]), (edge_y, cell_heights["edge"]), (bottom_y, bottom_h),
-                      (bottom_y, bottom_h), (bottom_y, bottom_h)]
-            height = bottom_y + bottom_h + 12
+            edge_y = 12 + cell_heights["machine"] + 12 if stack_identity else 12
+            bottom_y = (edge_y + cell_heights["edge"] + 12 if stack_identity else
+                        12 + max(cell_heights["machine"], cell_heights["edge"]) + 12)
+            if keys_below:
+                bottom_h = max(cell_heights["corner"], cell_heights["notch"])
+                keys_y = bottom_y + bottom_h + 12
+                places = [(12, cell_heights["machine"]), (edge_y, cell_heights["edge"]), (bottom_y, bottom_h),
+                          (bottom_y, bottom_h), (keys_y, cell_heights["keys"])]
+                height = keys_y + cell_heights["keys"] + 12
+            else:
+                bottom_h = max(cell_heights["corner"], cell_heights["notch"], cell_heights["keys"])
+                places = [(12, cell_heights["machine"]), (edge_y, cell_heights["edge"]), (bottom_y, bottom_h),
+                          (bottom_y, bottom_h), (bottom_y, bottom_h)]
+                height = bottom_y + bottom_h + 12
         else:
             height = max(76, max(cell_heights.values()) + 24)
             places = [(12, height-24)] * 5
@@ -665,13 +770,20 @@ class Row(AppKit.NSView):
         self.name.view.setFrame_(((0, 0), (machine, 22)))
         self.status.view.setFrame_(((12, 25), (machine-12, 19)))
         # Sized to the title, so a longer translation ("Rinomina") is not cut.
-        rename_w = max(54, math.ceil(self.rename.fittingSize().width))
+        rename_w = min(machine, max(54, math.ceil(self.rename.fittingSize().width)))
         self.rename.setFrame_(((0, 48), (rename_w, 24)))
-        self.leave.setFrame_(((rename_w + 2, 48), (min(74, machine - rename_w - 2), 24)))
+        # Sized to its title too ("Ausschließen"), within what the machine cell has left. The
+        # old fold row kept this cell off the page until opened, so the cut went unseen.
+        # A long title is cut with an ellipsis (the button truncates its tail), never run past the cell.
+        leave_w = min(machine, max(74, math.ceil(self.leave.fittingSize().width)))
+        actions_fit = rename_w + 2 + leave_w <= machine
+        self.leave.setFrame_(((rename_w + 2 if actions_fit else 0, 48 if actions_fit else 74),
+                              (leave_w, 24)))
         self.name_field.setFrame_(((0, 0), (machine, 24)))
         self.name_field.setHidden_(not self.renaming)
         self.name.view.setHidden_(self.renaming)
-        for label, y in ((self.rename_hint, 74), (self.scope, 110)):
+        for label, y in ((self.rename_hint, 104 if not actions_fit else 74),
+                         (self.scope, 140 if not actions_fit else 110)):
             label.view.setFrame_(((0, y), (machine, 32)))
             label.view.setHidden_(not self.renaming or label is self.scope and self.control.controller.cfg.same_on_both)
         w = self.cells["notch"].bounds().size.width
@@ -700,6 +812,7 @@ class Ledger(AppKit.NSView):
     @objc.python_method
     def setup(self, control):
         self.control, self.rows = control, {}
+        self.setAutoresizesSubviews_(False)
         self.remote = self.read_only = False
         self.has_notch = control.has_notch
         self.order = []
@@ -708,9 +821,9 @@ class Ledger(AppKit.NSView):
         self.height.setActive_(True)
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(AppKit.NSAccessibilityTableRole)
-        self.setAccessibilityLabel_(tr("Machines and crossing ways"))
+        self.setAccessibilityLabel_(tr("Computers and crossing ways"))
         self.headers = []
-        for title in (tr("Machine"), tr("Edges"), tr("Corners"), tr("Notch"), tr("Keys")):
+        for title in (tr("Computer"), tr("Edges"), tr("Corners & notch"), "", tr("Keys")):
             label = widgets.Label(title, theme.TYPE["eyebrow"], 700, "ink_3",
                                   tracking=theme.TRACKING["eyebrow"], upper=True)
             label.view.setTranslatesAutoresizingMaskIntoConstraints_(True)
@@ -721,10 +834,12 @@ class Ledger(AppKit.NSView):
 
     @objc.python_method
     def narrow_below(self):
-        """The narrowest table every column's least width fits: under it the rows stack."""
+        """Below this width, identity and edges share a line above corners and keys."""
         if self.remote and not self.has_notch:
-            return 132 + 220 + CORNERS_COLUMN + 2 * 16
-        return 132 + 220 + CORNERS_COLUMN + NOTCH_COLUMN + (3 * 16 if self.remote else 132 + 4 * 16)
+            return 132 + 160 + CORNERS_COLUMN + 2 * 12
+        if self.remote:
+            return 132 + 160 + CORNERS_COLUMN + NOTCH_COLUMN + 3 * 12
+        return 144 + 160 + CORNERS_COLUMN + NOTCH_COLUMN + 132 + 4 * 12
 
     @objc.python_method
     def columns(self, width):
@@ -738,9 +853,9 @@ class Ledger(AppKit.NSView):
                     (machine + edge + 32, CORNERS_COLUMN),
                     (machine + edge + CORNERS_COLUMN + 48, NOTCH_COLUMN) if self.has_notch else (width, 0),
                     (width, 0)]
-        weights = (1.3, 2, 0, 0, 1)
-        widths = [132, 220, CORNERS_COLUMN, NOTCH_COLUMN, 132]
-        remaining = max(480, width - 64 - CORNERS_COLUMN - NOTCH_COLUMN)
+        weights = (1.2, 1.8, 0, 0, 1)
+        widths = [144, 160, CORNERS_COLUMN, NOTCH_COLUMN, 132]
+        remaining = max(436, width - 48 - CORNERS_COLUMN - NOTCH_COLUMN)
         flexible = {0, 1, 4}
         while flexible:
             unit = remaining / sum(weights[index] for index in flexible)
@@ -754,13 +869,14 @@ class Ledger(AppKit.NSView):
         result, x = [], 0
         for w in widths:
             result.append((x, w))
-            x += w+16
+            x += w+12
         return result
 
     @objc.python_method
     def refresh(self, settings, selected, *, remote=False, read_only=False, has_notch=None):
         self.remote, self.read_only = bool(remote), bool(read_only)
         self.has_notch = self.control.has_notch if has_notch is None else bool(has_notch)
+        self.headers[2].set(tr("Corners & notch") if self.has_notch else tr("Corners"))
         entries = peerlist.desktops(settings["peers"])
         tiles = ways.derive_layout(settings, gap=0)
         entries.sort(key=lambda entry: (entry["id"] not in tiles,
@@ -781,33 +897,43 @@ class Ledger(AppKit.NSView):
         self.reflow()
 
     @objc.python_method
-    def reflow(self):
-        width = self.bounds().size.width
+    def reflow(self, width=None):
+        width = self.bounds().size.width if width is None else width
         narrow = width < self.narrow_below()
         y = 0 if narrow or not self.rows else 34
         for index, (label, (x, w)) in enumerate(zip(self.headers, self.columns(width))):
-            label.view.setHidden_(narrow or not self.rows or self.remote and
+            label.view.setHidden_(index == 3 or narrow or not self.rows or self.remote and
                                   (index == 4 or index == 3 and not self.has_notch))
+            if index == 2 and self.has_notch:
+                w = self.columns(width)[3][0] + self.columns(width)[3][1] - x
             label.view.setFrame_(((x, 0), (w, 24)))
         for peer in self.order:
             row = self.rows[peer]
             h = row.arrange(width, narrow)
             row.setFrame_(((0, y), (width, h)))
             y += h
-        self.height.setConstant_(y)
+        if self.height.constant() != y:
+            self.height.setConstant_(y)
+            self.invalidateIntrinsicContentSize()
         self.setNeedsDisplay_(True)
 
     def setFrameSize_(self, size):
         objc.super(Ledger, self).setFrameSize_(size)
         if hasattr(self, "rows"):
+            self.setNeedsLayout_(True)
+
+    def layout(self):
+        # A height constraint changed inside setFrameSize_ leaves AppKit applying the old height.
+        if hasattr(self, "rows"):
             self.reflow()
+        objc.super(Ledger, self).layout()
 
     def accessibilityRows(self):
         return [self.rows[peer] for peer in self.order]
 
     def accessibilityColumns(self):
-        count = (4 if self.has_notch else 3) if self.remote else 5
-        return [header.view for header in self.headers[:count]]
+        indices = (0, 1, 2) if self.remote else (0, 1, 2, 4)
+        return [self.headers[index].view for index in indices]
 
     def accessibilityColumnHeaderUIElements(self):
         return self.accessibilityColumns()

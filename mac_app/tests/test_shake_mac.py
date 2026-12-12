@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bridge import KVMController
-from bridge_fakes import FakeClock, FakeClipboard, FakeQuartz, PAIRED_TOKEN, make_config, quiet_logger, redirect_to
+from bridge_fakes import FakeClock, FakeClipboard, FakeQuartz, PAIRED_TOKEN, make_config, quiet_logger, redirect_to, stop_controller
 from fake_link import FakeLink
 from core import profiles, receiver
 from core.tests.test_profiles import B, raw
@@ -29,6 +29,7 @@ class ShakeMacTests(unittest.TestCase):
         self.held["peers"][0].update(token=PAIRED_TOKEN, name="Desk PC")
         self.controller = KVMController(make_config(), quartz=FakeQuartz, clock=self.clock,
             clipboard=FakeClipboard(), logger=quiet_logger(), link_factory=FakeLink)
+        self.addCleanup(stop_controller, self.controller)
         self.controller.book = receiver.PeerBook(lambda: self.held, self.save, threading.RLock())
         self.alerts = []
         self.controller.on_user_alert = lambda title, text: self.alerts.append(text)

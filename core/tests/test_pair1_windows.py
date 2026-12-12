@@ -1,4 +1,4 @@
-"""PAIR1: two synthetic Windows peers, using loopback and in-memory peer books only."""
+"""Two synthetic Windows peers using loopback and in-memory peer books."""
 
 import socket
 import unittest
@@ -77,7 +77,8 @@ class WindowsPairingTests(unittest.TestCase):
             with self.assertRaises(pairing.PairingError) as caught:
                 self.source.service.pair(seen, code)
         self.assertEqual(str(caught.exception), "no_answer")
-        self.assertIn("did not answer", peerlist.pairing_error_text(caught.exception, "PAIR1 Target"))
+        self.assertIn("PAIR1 Target could not be reached for pairing.",
+                      peerlist.pairing_error_text(caught.exception, "PAIR1 Target"))
         self.assertIsNotNone(self.target.service.code)
         self.assertEqual(self.target.book.entries, [])
 
@@ -102,7 +103,8 @@ class WindowsReceivingPermissionTests(unittest.TestCase):
         machine.responder.peers_changed()
         self.assertEqual(source.expect(protocol.MSG_ACCEPTS), {"accepts": True})
         route = source.take()
-        self.assertEqual(source.answer(route), (protocol.MSG_ACCEPT, {"route": route}))
+        self.assertEqual(source.answer(route), (protocol.MSG_ACCEPT,
+                                                {"route": route, "crossing_local_held": False}))
 
 
 if __name__ == "__main__":

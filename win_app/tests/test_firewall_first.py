@@ -15,8 +15,10 @@ class InstallerOwnedFirewallTests(unittest.TestCase):
             for elevated in (False, True):
                 events = []
                 owner = SimpleNamespace(
+                    _schedule_theme_prewarm=mock.Mock(),
                     update_checker=SimpleNamespace(start=lambda: events.append("updates")),
                     _listen=lambda: events.append("listen"),
+                    _sync_mobile_services=mock.Mock(),
                     _check_firewall=lambda: events.append("check"),
                     _firewall_advice=SimpleNamespace(action="repair", rule_profiles=("Private",)),
                 )
@@ -28,6 +30,7 @@ class InstallerOwnedFirewallTests(unittest.TestCase):
                     module.WindowsApplication.start(owner)
                     module.WindowsApplication._firewall_action(owner)
                 self.assertEqual(events, ["updates", "listen", "check"])
+                owner._sync_mobile_services.assert_called_once_with()
                 repair.assert_not_called()
                 trust.assert_not_called()
 

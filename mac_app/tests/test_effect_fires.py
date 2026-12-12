@@ -47,7 +47,7 @@ class _FakeTrayApp:
 
     def __init__(self, feel):
         self.logger = logging.getLogger("test-effect-fires")
-        self.controller = SimpleNamespace(cfg=SimpleNamespace(crossing=feel))
+        self.controller = SimpleNamespace(cfg=SimpleNamespace(crossing=feel), beam_feedback_paused=False)
         self.effects_overlay = mock.Mock()
         self.effects_overlay.disabled = False
         self.edge_glow = mock.Mock()
@@ -82,7 +82,15 @@ class MainThreadHopTest(unittest.TestCase):
         app = _FakeTrayApp(_feel())
         with mock.patch.object(AppHelper, "callAfter") as call_after:
             app._driven_arrival("left", 10.0, 20.0)
-        call_after.assert_called_once_with(app._driven_arrival_main, "left", 10.0, 20.0)
+        call_after.assert_called_once_with(app._driven_arrival_main, "left", 10.0, 20.0, '', None)
+
+    def test_driven_arrival_keeps_the_authenticated_peer_during_the_main_thread_hop(self):
+        app = _FakeTrayApp(_feel())
+        app.controller.driver = 'original-peer'
+        with mock.patch.object(AppHelper, "callAfter") as call_after:
+            app._driven_arrival("left", 10.0, 20.0, 'original-peer')
+            app.controller.driver = 'another-peer'
+        self.assertEqual(call_after.call_args.args[-2], 'original-peer')
 
 
 class CrossingFeedbackDepartureTest(unittest.TestCase):
@@ -188,6 +196,52 @@ class CrossingFeedbackArrivalTest(unittest.TestCase):
         app.effects_overlay.arrival.assert_not_called()
         app.edge_glow.update.assert_called_once_with("arrive", step)
 
+    def test_a_crossing_arrival_plays_the_senders_per_crossing_design(self):
+        import bridge
+        from core import protocol
+
+        me = protocol.id_text(b"M" * 16)
+        peer = protocol.id_text(b"P" * 16)
+        designs = {
+            f"{peer}->{me}:corner:top_left": {"glow_style": "rupture", "glow_colour": "sunset"},
+            f"{peer}->{me}:part:left:middle": {"glow_style": "flint", "glow_colour": "ocean"},
+        }
+        feel = _feel(glow_style="glow", crossing_designs=designs)
+        steps = []
+        fake_controller = SimpleNamespace(
+            beam_feedback_paused=False,
+            notch_range=None, notch_depth=0, logger=logging.getLogger("test"),
+            book=SimpleNamespace(zones=lambda: []),
+            identity=lambda: {"id": b"M" * 16},
+            cfg=SimpleNamespace(crossing=feel),
+            _current_desktop_bounds=lambda: (0, 0, 1728, 1117),
+            _current_displays=lambda: [(0, 0, 1728, 1117)],
+            _warp_cursor_to=lambda _pt: None,
+            _notify_crossing=lambda kind, step: steps.append((kind, step)),
+        )
+        bridge.KVMController._arrive(fake_controller, "right", 0.0, peer=peer)
+        bridge.KVMController._arrive(fake_controller, "right", 0.5, peer=peer)
+        self.assertEqual(steps[0][1].peer, peer)
+        self.assertEqual(steps[0][1].way, "corner:top_left")
+        self.assertEqual(steps[1][1].way, "part:left:middle")
+
+        app = _FakeTrayApp(feel)
+        app.controller.identity = lambda: {"id": b"M" * 16}
+        app.effects_overlay.wanted.side_effect = lambda resolved: resolved["glow_style"] != "glow"
+        for (kind, step), style, colour, point in (
+            (steps[0], "rupture", "sunset", (1725.0, 10)),
+            (steps[1], "flint", "ocean", (1725.0, 558.0)),
+        ):
+            with self.subTest(style=style, way=step.way):
+                self.assertEqual(kind, "arrive")
+                self.assertEqual(step.peer, peer)
+                app.effects_overlay.arrival.reset_mock()
+                app._crossing_feedback_main(kind, step)
+                app.effects_overlay.arrival.assert_called_once_with("edge", *point, "right", feel=mock.ANY)
+                kwargs = app.effects_overlay.arrival.call_args.kwargs
+                self.assertEqual(kwargs["feel"]["glow_style"], style)
+                self.assertEqual(kwargs["feel"]["glow_colour"], colour)
+
 
 class HomeArrivalTest(unittest.TestCase):
     """kind "home": input came back by the shortcut, the menu, or set_redirecting(False), and
@@ -210,8 +264,18 @@ class HomeArrivalTest(unittest.TestCase):
 
 
 class GestureOverlayOnReturnTest(unittest.TestCase):
-    """A report, 06-10: after the shortcut a grey box sat round the pointer and went only after the
-    landing animation. The gesture panel takes clicks, so it has to go as input comes home."""
+    """The gesture panel takes clicks, so it must close as input comes home instead of staying
+    around the pointer until the landing animation ends."""
+
+    def test_keyboard_only_sending_does_not_show_gesture_capture_panel(self):
+        from kvm_bridge_app import GestureOverlay
+        controller = SimpleNamespace(redirecting=True, pointer_redirecting=False)
+        overlay = GestureOverlay(controller, logging.getLogger("test-effect-fires"))
+        overlay._show = mock.Mock()
+        overlay._hide = mock.Mock()
+        overlay.sync()
+        overlay._show.assert_not_called()
+        overlay._hide.assert_called_once_with()
 
     def test_input_coming_home_takes_the_gesture_panel_down_at_once(self):
         for kind, step in (("home", crossing.Step(pin=(400.0, 300.0))),
@@ -240,7 +304,7 @@ class GestureOverlayOnReturnTest(unittest.TestCase):
 class DrivenReturnEdgeTest(unittest.TestCase):
     """The PC-driven return edge: LinkResponder's pressure_callback and arrival_callback, wired in
     kvm_bridge_app.py's TrayApp.__init__ as WindowsInput(pressure_callback=self._driven_pressure,
-    arrival_callback=self._driven_arrival), land here after the main-thread hop proved above."""
+    arrival_peer_callback), land here after the main-thread hop proved above."""
 
     def test_a_return_push_reaches_the_effects_overlay_when_wanted(self):
         app = _FakeTrayApp(_feel(glow_style="rupture"))
@@ -275,6 +339,32 @@ class DrivenReturnEdgeTest(unittest.TestCase):
         app._driven_arrival_main("left", 10.0, 20.0)
         app.effects_overlay.arrival.assert_called_once_with("edge", 10.0, 20.0, "left")
 
+    def test_an_authenticated_arrival_passes_its_bounded_snapshot_to_the_overlay(self):
+        app = _FakeTrayApp(_feel(glow_style="two_portals"))
+        view = (object(), 10.6)
+        app.controller.portal_feature = SimpleNamespace(clear_arrival=mock.Mock(),
+            arrival_view=mock.Mock(return_value=view))
+        app.effects_overlay.wanted.return_value = True
+        app._driven_arrival_main("left", 10, 20, 'original-peer')
+        app.controller.portal_feature.clear_arrival.assert_called_once_with()
+        app.controller.portal_feature.arrival_view.assert_called_once_with('original-peer', 'left', 10, 20, current=None)
+        app.effects_overlay.arrival.assert_called_once_with("edge", 10, 20, "left", portal_view=view)
+
+    def test_a_shortcut_clears_the_previous_arrival_snapshot(self):
+        app = _FakeTrayApp(_feel())
+        app.controller.portal_feature = SimpleNamespace(clear_arrival=mock.Mock(), arrival_view=mock.Mock())
+        app._driven_arrival_main(None, 10, 20, 'original-peer')
+        app.controller.portal_feature.clear_arrival.assert_called_once_with()
+        app.controller.portal_feature.arrival_view.assert_not_called()
+
+    def test_a_delayed_arrival_cannot_replace_a_newer_visit_without_a_snapshot(self):
+        app = _FakeTrayApp(_feel(glow_style="two_portals"))
+        app.controller.portal_feature = SimpleNamespace(clear_arrival=mock.Mock(), arrival_view=mock.Mock())
+        app._driven_arrival_main('left', 10, 20, 'old-peer', current=lambda: False)
+        app.effects_overlay.arrival.assert_not_called()
+        app.controller.portal_feature.clear_arrival.assert_not_called()
+        app.controller.portal_feature.arrival_view.assert_not_called()
+
     def test_a_driven_crossing_under_glow_only_calls_crossed_in(self):
         """Glow and Beam have no arrival; the crossing only makes a waiting switch give way."""
         app = _FakeTrayApp(_feel(glow_style="beam"))
@@ -292,6 +382,33 @@ class DrivenReturnEdgeTest(unittest.TestCase):
         app.effects_overlay.wanted_switch.return_value = True
         app._driven_arrival_main(None, 10.0, 20.0)
         app.effects_overlay.switched.assert_called_once_with(10.0, 20.0)
+
+    def test_a_return_push_resolves_the_per_crossing_design(self):
+        feel = _feel(
+            glow_style="glow",
+            crossing_designs={"pc:corner:top_left": {"glow_style": "rupture", "glow_colour": "sunset"}},
+        )
+        app = _FakeTrayApp(feel)
+        app.controller.driver = "pc"
+        app.effects_overlay.wanted.side_effect = lambda resolved: resolved["glow_style"] == "rupture"
+        app._driven_pressure_main("top", 0.5, False, (10.0, 20.0), "top_left")
+        app.effects_overlay.return_push.assert_called_once()
+        self.assertEqual(app.effects_overlay.return_push.call_args.kwargs["feel"]["glow_style"], "rupture")
+        self.assertEqual(app.effects_overlay.return_push.call_args.kwargs["feel"]["glow_colour"], "sunset")
+
+    def test_a_return_push_falls_back_to_the_pcs_seam_for_the_way_it_landed_on(self):
+        from core import crossing_designs, protocol
+        mine, theirs = bytes(range(16)), bytes(range(16, 32))
+        # The PC left through its right edge, so it landed on this Mac's left edge: the push home
+        # goes out through that left edge and finds the seam by the PC's way, edge:right.
+        key = crossing_designs.directed_key(protocol.id_text(theirs), protocol.id_text(mine), "edge:right")
+        app = _FakeTrayApp(_feel(glow_style="glow", crossing_designs={key: {"glow_style": "rupture"}}))
+        app.controller.driver = protocol.id_text(theirs)
+        app.controller.identity = lambda: {"id": mine}
+        app.effects_overlay.wanted.side_effect = lambda resolved: resolved["glow_style"] == "rupture"
+        app._driven_pressure_main("left", 0.5, False, (10.0, 20.0), None)
+        app.effects_overlay.return_push.assert_called_once()
+        self.assertEqual(app.effects_overlay.return_push.call_args.kwargs["feel"]["glow_style"], "rupture")
 
 
 if __name__ == "__main__":
@@ -313,6 +430,7 @@ class EdgeGlowDrawTest(unittest.TestCase):
                 for region in ((1727.0, 0.0, 1.0, 1117.0), (1720.0, 1109.0, 8.0, 8.0)):
                     with self.subTest(style=style, length=length, region=region):
                         controller = SimpleNamespace(
+                            beam_feedback_paused=False,
                             cfg=SimpleNamespace(crossing=dict(crossing.DEFAULT_CROSSING, glow_style=style,
                                                               effect_length=length)),
                             crossing_pressure_now=lambda: 0.6,
@@ -320,6 +438,8 @@ class EdgeGlowDrawTest(unittest.TestCase):
                         )
                         glow = EdgeGlow(controller, logging.getLogger("test"))
                         glow.timer = mock.Mock()
+                        glow._ensure_panel()
+                        glow.visible = True
                         step = crossing.Step(pressure=0.6, pin=(1727.0, 1116.0), mac_edge="right", region=region)
                         with mock.patch.object(desktop_mac, "monitors", return_value=[]):
                             glow.update("pressure", step)
@@ -330,7 +450,7 @@ class EdgeGlowDrawTest(unittest.TestCase):
 
 
 class MenuBarArmTest(unittest.TestCase):
-    """Reported 28-09-2026: the Mac's Glow corner was lopsided, the top arm a faint stripe inside the
+    """The Mac's Glow corner was lopsided, the top arm a faint stripe inside the
     menu bar beside a full side arm. Both arms measured the same 18.5pt on film, half the 37pt bar."""
 
     BOUNDS = (0.0, 0.0, 1728.0, 1117.0)
@@ -342,6 +462,7 @@ class MenuBarArmTest(unittest.TestCase):
 
         AppKit.NSApplication.sharedApplication()
         controller = SimpleNamespace(
+            beam_feedback_paused=False,
             cfg=SimpleNamespace(crossing=dict(crossing.DEFAULT_CROSSING, glow_style=style)),
             crossing_pressure_now=lambda: 1.0,
             _current_desktop_bounds=lambda: self.BOUNDS,
@@ -407,7 +528,7 @@ class ThirdEndsTest(unittest.TestCase):
     def test_a_third_of_the_edge_fades_at_its_ends_and_the_whole_edge_does_not(self):
         from kvm_bridge_app import EdgeGlow
 
-        controller = SimpleNamespace(cfg=SimpleNamespace(crossing=dict(crossing.DEFAULT_CROSSING)),
+        controller = SimpleNamespace(beam_feedback_paused=False, cfg=SimpleNamespace(crossing=dict(crossing.DEFAULT_CROSSING)),
                                      _current_desktop_bounds=lambda: (0.0, 0.0, 1728.0, 1117.0))
         glow = EdgeGlow(controller, logging.getLogger("test"))
         glow.mac_edge = "right"

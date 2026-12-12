@@ -14,7 +14,8 @@ from input_blocker import ForegroundBlocker
 
 class OrdinaryInputTests(unittest.TestCase):
     def setUp(self):
-        notified = patch.object(input_injector, "_problem_notified", set())
+        self.enterContext(patch.object(ctypes, "set_last_error", create=True))
+        notified = patch.object(input_injector, "_problem_notified", {})
         notified.start()
         self.addCleanup(notified.stop)
 
@@ -57,6 +58,7 @@ class OrdinaryInputTests(unittest.TestCase):
         notices = []
         with patch.object(desktop_win, "user32", SimpleNamespace(SetCursorPos=lambda *a: 0)), \
                 patch.object(input_injector, "foreground_blocker", return_value=ForegroundBlocker(window_class="AdminWindow", process_name="admin.exe", elevated=True)), \
+                patch.object(input_injector, "foreground_class", return_value="AdminWindow"), \
                 patch.object(input_injector, "on_problem", notices.append, create=True), \
                 patch.object(input_injector, "_problem_at", float("-inf"), create=True), \
                 patch.object(desktop_win, "_refused_under", [None]), \

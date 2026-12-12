@@ -4,10 +4,18 @@ still, a clipboard that never touches the pasteboard, and the Config a controlle
 import base64
 import logging
 import time
+from unittest import mock
 
 import config
 from core import protocol
 from core.tests import pngs
+
+
+def stop_controller(controller):
+    # Synthetic ownership must not restore the live desktop's pointer during cleanup.
+    with mock.patch.object(controller, "_return_local"):
+        controller.stop()
+
 
 class FakeQuartz:
     kCGEventKeyDown = 10
@@ -26,6 +34,7 @@ class FakeQuartz:
     kCGEventScrollWheel = 22
     kCGEventTapDisabledByTimeout = 0xFFFFFFFE
     kCGEventTapDisabledByUserInput = 0xFFFFFFFF
+    kCGEventSourceUnixProcessID = 41
     kCGEventSourceUserData = 42
     kCGEventSourceStateHIDSystemState = 1
     kCGEventSourceStateID = 45
@@ -40,6 +49,8 @@ class FakeQuartz:
     kCGScrollWheelEventIsContinuous = 13
     kCGScrollWheelEventPointDeltaAxis1 = 96
     kCGScrollWheelEventPointDeltaAxis2 = 97
+    kCGScrollWheelEventScrollPhase = 99
+    kCGScrollWheelEventMomentumPhase = 123
     kCGEventFlagMaskAlphaShift = 1 << 16
     kCGEventFlagMaskShift = 1 << 17
     kCGEventFlagMaskControl = 1 << 18
@@ -88,6 +99,10 @@ class FakeQuartz:
         return event.get("location", cls.cursor_pin_location)
 
     @staticmethod
+    def CGEventSetLocation(event, location):
+        event["location"] = location
+
+    @staticmethod
     def CGMainDisplayID():
         return 1
 
@@ -116,6 +131,10 @@ class FakeQuartz:
     @staticmethod
     def CGEventSourceSecondsSinceLastEventType(source, event_type):
         return 3600.0
+
+    @staticmethod
+    def CGEventSourceFlagsState(source):
+        return 0
 
     hid_keys = set()
     hid_buttons = set()

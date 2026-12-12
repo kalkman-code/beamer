@@ -2,6 +2,7 @@
 through the real window built offscreen, which starts no receiver, hooks or announcer."""
 
 import json
+import faulthandler
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +12,10 @@ import time
 import unittest
 from unittest import mock
 
+faulthandler.enable()
+
 try:
+    from PySide6.QtCore import QCoreApplication, QEvent, QTimer
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
     import kvm_bridge_win
@@ -101,7 +105,9 @@ class TrayWindowTest(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         self.app = QApplication.instance() or QApplication([])
         theme.init_fonts()
-        folder = Path(tempfile.mkdtemp())
+        directory = tempfile.TemporaryDirectory(prefix="beamer-tray-")
+        self.addCleanup(directory.cleanup)
+        folder = Path(directory.name)
         self.config = folder / "settings.json"
         raw = {"host": "192.0.2.20", "port": harness.free_port(), "auth_token": "synthetic", "paired_with": "MacBook Pro",
                "mac_host": "192.0.2.10", "mac_return_edge": "left"}
@@ -109,7 +115,19 @@ class TrayWindowTest(unittest.TestCase):
         patch = mock.patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True)
         patch.start()
         self.addCleanup(patch.stop)
+        # Tray state needs the real tray and window; native drag polling and desktop reads are
+        # unrelated services and must not outlive each synthetic window while events drain.
+        for patch in (mock.patch.object(kvm_bridge_win.DesktopContextFeed, "start"),
+                      mock.patch.object(theme, "watch_system")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        if sys.platform == "win32":
+            patch = mock.patch("drop_helper_ipc.DropHelper")
+            patch.start()
+            self.addCleanup(patch.stop)
         self.window = kvm_bridge_win.WindowsApplication(self.config)
+        for timer in self.window.findChildren(QTimer):
+            timer.stop()
         self.shown = [True]
         patch = mock.patch.object(self.window.tray, "setVisible", side_effect=self.shown.append)
         patch.start()
@@ -120,8 +138,59 @@ class TrayWindowTest(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def tearDown(self):
+        self.window._apply_serial += 1
+        self.window.quit()
+        for timer in self.window.findChildren(QTimer):
+            timer.stop()
+        self.window.portal_feature.close()
+        self.window.identify_screens.stop()
+        if self.window.audio_service is not None:
+            self.window.audio_service.close()
+        if self.window.file_drag is not None:
+            self.window.file_drag.close()
+        if self.window.desktop_context is not None:
+            self.window.desktop_context.stop()
+        self.window.files.close()
+        self.window.update_checker.stop()
+        if self.window.pairing is not None:
+            self.window.pairing.stop()
         self.window.server.stop()
+        self.window.sender.stop()
+        self.window.tray.hide()
         self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+    def test_fixture_keeps_unrelated_native_services_stopped(self):
+        if self.window.desktop_context is not None:
+            self.assertIsNone(self.window.desktop_context._thread)
+        self.assertFalse(any(timer.isActive() for timer in self.window.findChildren(QTimer)))
+
+    def test_daily_input_is_top_level_and_permissions_have_their_own_submenu(self):
+        window = self.window
+        actions = window.tray_menu.actions()
+        self.assertEqual(actions[:4], [window.connection_action, window.status_action,
+                                      window.audio_status_action, window.header_action])
+        self.assertFalse(window.header_action.isVisible())
+        self.assertIn(window.bring_back_action, actions)
+        self.assertIn(window.redirect_action, actions)
+        self.assertIn(window.pause_action, actions)
+        self.assertEqual(window.input_menu.actions(), [window.send_action, window.drive_action])
+        self.assertTrue(all(action.isCheckable() for action in window.input_menu.actions()))
+        self.assertEqual(actions[-1].text(), "Quit Beamer")
+
+    def test_hidden_window_owns_the_menu_actions_and_keeps_unusable_input_disabled(self):
+        window = self.window
+        self.assertFalse(window.isVisible())
+        self.assertIs(window.input_menu.parent(), window.tray_menu)
+        for action in (window.redirect_action, window.pause_action):
+            self.assertIn(action, window.tray_menu.actions())
+        for action in (window.send_action, window.drive_action):
+            self.assertIn(action, window.input_menu.actions())
+        self.assertFalse(window.redirect_action.isEnabled())
+        window._refresh_tray_directions(peers=())
+        self.assertFalse(window.send_action.isEnabled())
+        self.assertFalse(window.drive_action.isEnabled())
 
     def test_each_drive_state_sets_the_matching_icon(self):
         cases = (
@@ -204,7 +273,7 @@ class TrayWindowTest(unittest.TestCase):
         self.window.hide()
         signal = kvm_bridge_win.InstanceSignal(self.window.show_window, name=str(Path(self.config.parent) / "sig"))
         self.addCleanup(signal.close)
-        self.assertTrue(signal.listening)
+        self.assertTrue(signal.listening, signal.server.errorString())
         code = ("import sys\nfrom PySide6.QtCore import QCoreApplication\napp = QCoreApplication([])\nimport kvm_bridge_win\n"
                 "sys.exit(0 if kvm_bridge_win.send_instance_activation(sys.argv[1], None, timeout_ms=3000) else 1)\n")
         client = subprocess.Popen([sys.executable, "-c", code, str(Path(self.config.parent) / "sig")],

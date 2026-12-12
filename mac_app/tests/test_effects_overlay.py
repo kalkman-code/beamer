@@ -1,4 +1,5 @@
 import importlib
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -12,6 +13,11 @@ import crossing
 from core import effects
 import effects_overlay
 from core.return_edge import Rect
+from core.tests import dissolve_raster_probe
+
+
+class DissolveRasterTests(dissolve_raster_probe.DissolveRasterTests):
+    backend = "mac"
 
 
 class FakeCG:
@@ -645,6 +651,14 @@ class OverlayFeedTest(unittest.TestCase):
     the timer, and each lands where the pointer is."""
 
     def setUp(self):
+        # AppKit screen and appearance queries can register with WindowServer.
+        appkit = SimpleNamespace(NSScreen=SimpleNamespace(screens=lambda: []),
+                                 NSMakeRect=AppKit_rect)
+        for name, value in (("AppKit", appkit), ("reduce_motion", lambda: False),
+                            ("dark_appearance", lambda: False)):
+            patcher = mock.patch.object(effects_overlay, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.overlay = effects_overlay.EffectsOverlay(_Controller(), mock.Mock())
         self.overlay.timer = mock.Mock()
         self.overlay.timer.is_alive.return_value = False
@@ -663,6 +677,28 @@ class OverlayFeedTest(unittest.TestCase):
         self.overlay.timer.start.assert_called()
         self.assertFalse(self.overlay.disabled)
         self.assertEqual(self.overlay.player.depart["at"], (1439.0, 450.0))
+
+    def test_active_clock_retargets_when_the_next_crossing_changes_display(self):
+        slow = SimpleNamespace(frame=lambda: effects_overlay.AppKit.NSMakeRect(0, 0, 100, 100),
+                               maximumFramesPerSecond=lambda: 60)
+        fast = SimpleNamespace(frame=lambda: effects_overlay.AppKit.NSMakeRect(100, 0, 100, 100),
+                               maximumFramesPerSecond=lambda: 120)
+        self.overlay.box = (0, 0, 200, 100)
+        self.overlay.displays = [(0, 0, 100, 100), (100, 0, 100, 100)]
+        with mock.patch.object(effects_overlay.AppKit, 'NSScreen') as screens:
+            screens.screens.return_value = [slow, fast]
+            self.overlay._display((50, 50))
+            self.overlay._run()
+            self.assertIs(self.overlay.timer.screen, slow)
+            self.overlay.timer.is_alive.return_value = True
+            self.overlay._display((150, 50))
+            self.overlay._run()
+            self.assertIs(self.overlay.timer.screen, fast)
+            self.overlay._display((50, 50))
+            self.overlay._run()
+            self.assertIs(self.overlay.timer.screen, slow)
+        self.assertEqual(self.overlay.timer.stop.call_count, 2)
+        self.assertEqual(self.overlay.timer.start.call_count, 3)
 
     def test_crossing_on_the_first_event_starts_where_it_gave(self):
         step = crossing.Step(pressure=1.0, crossed=True, pin=(1339.0, 700.0), mac_edge="right",
@@ -712,7 +748,7 @@ class OverlayFeedTest(unittest.TestCase):
     def test_the_timer_stops_and_the_panels_hide_once_nothing_plays(self):
         self.overlay.arrival("edge", 10.0, 400.0, "left")
         panel = mock.Mock()
-        self.overlay.panels = {0: (panel, mock.Mock())}
+        self.overlay.panels = {(0, 0): (panel, mock.Mock())}
         self.overlay.player.arrival["started"] -= 5.0
         effects_overlay.EffectsOverlay._draw(self.overlay)
         panel.orderOut_.assert_called_once()
@@ -724,7 +760,7 @@ class OverlayFeedTest(unittest.TestCase):
         self.overlay.controller._current_desktop_bounds = lambda: (0.0, 0.0, 4288.0, 1440.0)
         self.overlay.arrival("edge", 1730.0, 700.0, "left")
         # Only the built-in display is left, in AppKit's bottom-left coordinates.
-        builtin = SimpleNamespace(frame=lambda: AppKit_rect(0.0, 0.0, 1728.0, 1117.0))
+        builtin = SimpleNamespace(frame=lambda: AppKit_rect(0.0, 0.0, 1728.0, 1117.0), backingScaleFactor=lambda: 2)
         panel = mock.Mock()
         self.overlay._panel = mock.Mock(return_value=(panel, mock.Mock()))
         appkit = SimpleNamespace(NSScreen=SimpleNamespace(screens=lambda: [builtin]))
@@ -741,6 +777,25 @@ class OverlayFeedTest(unittest.TestCase):
         arrival = self.overlay.player.arrival
         self.assertEqual((arrival["method"], arrival["at"], arrival["switch"]), ("switch", (300.0, 200.0), True))
         self.overlay.timer.start.assert_called()
+
+    def test_selected_shuffle_pool_sets_switch_arrival_style(self):
+        feel = self.overlay.controller.cfg.crossing
+        feel.update(surprise_style=True, surprise_style_pool="selected",
+                    surprise_styles=["beam", "rupture", "not-a-switch-style"],
+                    shortcut_arrival_style="ring")
+        with mock.patch.object(random, "choice", return_value="rupture") as choose:
+            self.overlay.switched(200.0, 150.0)
+        choose.assert_called_once_with(("rupture",))
+        self.assertEqual(self.overlay.player.arrival["fx"].id, "rupture")
+
+    def test_switch_arrival_keeps_fixed_style_when_selected_shuffle_is_off(self):
+        feel = self.overlay.controller.cfg.crossing
+        feel.update(surprise_style=False, surprise_style_pool="selected",
+                    surprise_styles=["rupture"], shortcut_arrival_style="ring")
+        with mock.patch.object(random, "choice") as choose:
+            self.overlay.switched(200.0, 150.0)
+        choose.assert_not_called()
+        self.assertEqual(self.overlay.player.arrival["fx"].id, effects.switch_effect("ring", feel["glow_style"]).id)
 
     def test_a_switch_with_glow_or_beam_plays_the_locator(self):
         for style in ("glow", "beam"):
@@ -767,6 +822,132 @@ class OverlayFeedTest(unittest.TestCase):
         self.assertTrue(overlay.disabled)
         self.assertFalse(overlay.wanted(_Controller().cfg.crossing))
         logger.exception.assert_called_once()
+
+
+class PanelExtentTest(unittest.TestCase):
+    """The panel is resized only when the effect outgrows it: a window resize replaces its
+    backing in the window server, and one every frame dropped frames."""
+
+    def setUp(self):
+        self.overlay = object.__new__(effects_overlay.EffectsOverlay)
+        self.overlay.box = (0.0, 0.0, 1512.0, 982.0)
+        self.overlay.panels = {}
+        self.panel, self.view = mock.Mock(), mock.Mock()
+        self.panel.isVisible.return_value = True
+        self.overlay._panel = lambda index: self.overlay.panels.setdefault(index, (self.panel, self.view))
+        self.frame = frame = SimpleNamespace(origin=SimpleNamespace(x=0, y=0),
+                                             size=SimpleNamespace(width=1512, height=982))
+        screen = SimpleNamespace(frame=lambda: self.frame, backingScaleFactor=lambda: 2)
+        appkit = SimpleNamespace(NSScreen=SimpleNamespace(screens=lambda: [screen]),
+                                 NSMakeRect=lambda *rect: rect)
+        patcher = mock.patch.object(effects_overlay, "AppKit", appkit)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(effects_overlay.design_policy.SURFACES.release, self.overlay)
+
+    def show(self, x0, y0, x1, y1):
+        self.overlay._show([SimpleNamespace(bounds=(x0, y0, x1, y1), clip=None)])
+
+    def test_a_shrinking_or_moving_effect_inside_its_panel_keeps_the_panel(self):
+        self.show(700, 0, 800, 60)
+        self.assertEqual(self.panel.setFrame_display_.call_count, 1)
+        for bounds in ((710, 0, 790, 50), (690, 0, 810, 70), (740, 0, 760, 20)):
+            self.show(*bounds)
+        self.assertEqual(self.panel.setFrame_display_.call_count, 1)
+        self.assertEqual(self.view.setNeedsDisplay_.call_count, 4)
+
+    def test_outgrowing_the_panel_grows_it_with_room_to_spare_inside_the_display(self):
+        self.show(700, 0, 800, 60)
+        self.show(600, 0, 900, 120)
+        self.assertEqual(self.panel.setFrame_display_.call_count, 2)
+        left, _bottom, width, height = self.panel.setFrame_display_.call_args[0][0]
+        grow, pad = effects_overlay.EffectsOverlay.GROW, effects_overlay.EffectsOverlay.PAD
+        self.assertEqual((left, width), (600 - pad - grow, 300 + 2 * (pad + grow)))
+        self.assertEqual(height, 120 + pad + grow)  # the display's top edge stops the growth
+
+    def test_a_display_that_changes_under_the_effect_moves_its_panel(self):
+        self.show(700, 0, 800, 60)
+        # The primary display grows taller: the same extent sits elsewhere in global points.
+        self.frame = SimpleNamespace(origin=SimpleNamespace(x=0, y=0), size=SimpleNamespace(width=1512, height=1117))
+        self.show(710, 0, 790, 50)
+        self.assertEqual(self.panel.setFrame_display_.call_count, 2)
+        self.assertEqual(self.panel.setFrame_display_.call_args[0][0][1], 1117 - (60 + 2 + 48))
+
+    def test_the_painter_clears_the_whole_panel_before_drawing(self):
+        self.show(700, 0, 800, 60)
+        self.overlay._remaining_paints = set()
+        with mock.patch.object(effects_overlay.Quartz, "CGContextClearRect") as clear, \
+                mock.patch.object(effects_overlay.Quartz, "CGContextTranslateCTM"), \
+                mock.patch.object(effects_overlay, "replay"):
+            self.view.painter("ctx", 200.0, 110.0)
+        clear.assert_called_once_with("ctx", ((0, 0), (200.0, 110.0)))
+
+    def test_each_effect_starts_from_its_own_extent(self):
+        self.show(600, 0, 900, 120)
+        self.overlay._hide = effects_overlay.EffectsOverlay._hide.__get__(self.overlay)
+        self.overlay.cursor, self.overlay.player = mock.Mock(), SimpleNamespace(cursor_snapshot=None)
+        self.overlay._hide()
+        self.show(740, 0, 760, 20)
+        self.assertEqual(self.panel.setFrame_display_.call_args[0][0][2], 20 + 2 * (2 + 48))
+
+
+class MaskedReplayTest(unittest.TestCase):
+    """Masked fills through real Core Graphics, in a float backing flipped as the overlay draws."""
+
+    def render(self, pens, size, scale, origin=(0.0, 0.0)):
+        import array
+        import Quartz as cg
+        width, height = int(size[0] * scale), int(size[1] * scale)
+        floats = array.array("f", bytes(width * height * 16))
+        ctx = cg.CGBitmapContextCreate(
+            floats, width, height, 32, width * 16, cg.CGColorSpaceCreateWithName(cg.kCGColorSpaceSRGB),
+            cg.kCGImageAlphaPremultipliedLast | cg.kCGBitmapFloatComponents | cg.kCGBitmapByteOrder32Little)
+        cg.CGContextTranslateCTM(ctx, 0, height)
+        cg.CGContextScaleCTM(ctx, scale, -scale)
+        cg.CGContextTranslateCTM(ctx, -origin[0], -origin[1])
+        effects_overlay.replay(cg, ctx, pens)
+        return [floats[index] for index in range(3, len(floats), 4)], width
+
+    def test_level_and_upright_masks_land_on_their_pixels(self):
+        for scale in (1.0, 2.0):
+            for upright in (False, True):
+                pen = effects.Pen()
+                pen.fillStyle = "#ffffff"
+                line = (0, 0, 0, 4) if upright else (0, 0, 4, 0)
+                mask = pen.createMask(*line, (0.0, 0.25, 0.5, 0.75, 1.0), (0.25, 0.5, 0.75, 1.0))
+                pen.fillRectMasked(0, 0, 4, 4, (mask,))
+                alpha, width = self.render([pen], (4, 4), scale)
+                with self.subTest(scale=scale, upright=upright):
+                    # Cell k covers user units [k, k + 1), top-left origin, y down.
+                    for index in range(int(4 * scale)):
+                        at = alpha[index * width] if upright else alpha[index]
+                        # The strip is 8-bit.
+                        self.assertAlmostEqual(at, (int(index / scale) + 1) * 0.25, delta=1 / 255)
+
+    def test_a_masked_fill_outside_its_backing_draws_nothing_and_never_raises(self):
+        # A custom-palette Glow on the live overlay replayed a masked fill whose
+        # clip missed its panel; Core Graphics reports an empty clip as the null rect, whose
+        # infinite origin raised OverflowError and turned every crossing effect off.
+        for scale in (1.0, 2.0):
+            pen = effects.Pen()
+            pen.fillStyle = "#ffffff"
+            mask = pen.createMask(100, 100, 104, 100, (0.0, 1.0), (1.0,))
+            pen.fillRectMasked(100, 100, 4, 4, (mask,))
+            with self.subTest(scale=scale):
+                alpha, _width = self.render([pen], (4, 4), scale)
+                self.assertEqual(max(alpha), 0.0)
+
+    def test_classic_walls_match_the_fills_they_stand_for(self):
+        from core.tests import mask_reference
+        scenes = mask_reference.classic_scenes()
+        # Every Glow and Beam case but the default palette's Beam and light Glow corner (plain fills).
+        self.assertEqual(len(scenes), 11)
+        for name, pens in scenes:
+            for scale in (1.0, 2.0):
+                with self.subTest(scene=name, scale=scale):
+                    masked, _w = self.render(mask_reference.lighter(pens), (800, 450), scale)
+                    plain, _w = self.render(mask_reference.lighter(mask_reference.expand(pens)), (800, 450), scale)
+                    self.assertLessEqual(max(abs(a - b) for a, b in zip(masked, plain)), 1.5 / 255)
 
 
 if __name__ == "__main__":

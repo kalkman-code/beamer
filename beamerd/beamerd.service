@@ -1,0 +1,25 @@
+[Unit]
+Description=Beamer named server peer
+After=network.target
+ConditionPathExists=/etc/beamerd/actions.toml
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=beamerd
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/beamerd
+Environment=PYTHONPATH=/usr/lib/beamer-server
+ExecStart=/usr/bin/beamerd --state /var/lib/beamerd serve --config /etc/beamerd/actions.toml --bind 0.0.0.0
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+ReadWritePaths=/var/lib/beamerd
+
+[Install]
+WantedBy=multi-user.target

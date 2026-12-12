@@ -36,6 +36,7 @@ from bridge_fakes import (
     make_config,
     quiet_logger,
     redirect_to,
+    stop_controller,
 )
 from fake_link import FakeLink
 import keyboard_layout
@@ -53,6 +54,7 @@ class CapsLockEventTapTests(unittest.TestCase):
             link_factory=FakeLink,
             system_event_converter=lambda event: event,
         )
+        self.addCleanup(stop_controller, self.controller)
 
     def tap(self, event_type, event):
         return self.controller._event_tap_callback(None, event_type, event, None)
@@ -164,10 +166,11 @@ class CapsLockEventTapTests(unittest.TestCase):
 
         def event_with_cg_event(event):
             converted.append(threading.current_thread())
-            return SimpleNamespace(subtype=lambda: 8, data1=lambda: 0x0010000A)
+            return SimpleNamespace(subtype=lambda: 8, data1=lambda: 0x00100A00)
 
         appkit = SimpleNamespace(NSEvent=SimpleNamespace(eventWithCGEvent_=event_with_cg_event))
         self.controller.system_event_converter = bridge._default_system_event_converter
+        self.controller.cfg.crossing["media_policy"] = "send"
         redirect_to(self.controller)
         event = object()
         with mock.patch.object(bridge, "AppKit", appkit):
@@ -362,6 +365,7 @@ class CapsLockLayoutSwitchTests(unittest.TestCase):
             link_factory=FakeLink,
             system_event_converter=lambda event: event,
         )
+        self.addCleanup(stop_controller, controller)
 
         caps_event = {FakeQuartz.kCGKeyboardEventKeycode: CAPS_LOCK_KEY_CODE, "flags": 0}
         self.assertIs(controller._event_tap_callback(None, FakeQuartz.kCGEventFlagsChanged, caps_event, None), caps_event)
@@ -394,6 +398,7 @@ class EventTapSafetyTests(unittest.TestCase):
             link_factory=FakeLink,
             system_event_converter=lambda event: event,
         )
+        self.addCleanup(stop_controller, controller)
         redirect_to(controller)
         self.assertTrue(controller.redirecting)
 

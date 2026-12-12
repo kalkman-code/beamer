@@ -9,7 +9,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
 )
 
 import diagram
+import pages_win
+import platform_parts
 import widgets
 
 
@@ -57,6 +59,9 @@ class ScrollWheelFocusTest(unittest.TestCase):
         self.dialog.show()
         self.dialog.activateWindow()
         self.app.processEvents()
+        if platform_parts.WAYLAND:
+            # Wayland activates a new window after a compositor round trip, not within one event pass.
+            QTest.qWaitForWindowActive(self.dialog)
         self.scroll.verticalScrollBar().setValue(600)
         self.other.setFocus()
         self.app.processEvents()
@@ -110,7 +115,9 @@ class ScrollWheelFocusTest(unittest.TestCase):
             with self.subTest(control=type(control).__name__):
                 value = self.value(control)
                 point = control.mapTo(self.dialog, control.rect().center())
-                QTest.wheelEvent(self.dialog.windowHandle(), QPointF(point), QPoint(0, -120))
+                # QTest.wheelEvent takes native pixels; at 150% a logical point misses the control.
+                ratio = self.dialog.devicePixelRatio()
+                QTest.wheelEvent(self.dialog.windowHandle(), QPointF(point) * ratio, QPoint(0, -120))
                 self.app.processEvents()
                 self.assertEqual(self.value(control), value)
                 self.assertTrue(self.other.hasFocus())
@@ -119,7 +126,7 @@ class ScrollWheelFocusTest(unittest.TestCase):
                 self.scroll.verticalScrollBar().setValue(600)
                 viewport = self.scroll.viewport()
                 point = viewport.mapTo(self.dialog, QPoint(350, 100))
-                QTest.wheelEvent(self.dialog.windowHandle(), QPointF(point), QPoint(0, -120))
+                QTest.wheelEvent(self.dialog.windowHandle(), QPointF(point) * ratio, QPoint(0, -120))
                 self.app.processEvents()
                 self.assertEqual(self.scroll.verticalScrollBar().value() - 600, distance)
             control.deleteLater()
@@ -199,18 +206,21 @@ class ScrollWheelFocusTest(unittest.TestCase):
                 window.show()
                 window.activateWindow()
                 found = set()
-                for key in ("overview", "crossing", "keyboard", "design", "connection"):
+                for key in pages_win.KEYS:
                     window._select_page(key)
                     self.app.processEvents()
-                    area = window.stack.currentWidget()
-                    controls = [control for control in area.findChildren(QWidget)
+                    controls = [control for control in window.stack.currentWidget().findChildren(QWidget)
                                 if isinstance(control, (QSlider, QComboBox, QSpinBox, QDoubleSpinBox))]
                     for control in controls:
                         with self.subTest(page=key, control=control.accessibleName()):
                             self.assertNotEqual(control.focusPolicy(), Qt.FocusPolicy.WheelFocus)
                             if not control.isVisibleTo(window) or not control.isEnabled():
                                 continue
-                            found.add(key)
+                            area = control.parentWidget()
+                            while area is not None and not isinstance(area, QScrollArea):
+                                area = area.parentWidget()
+                            if area is None:
+                                continue
                             area.ensureWidgetVisible(control)
                             control.clearFocus()
                             bar = area.verticalScrollBar()
@@ -226,11 +236,16 @@ class ScrollWheelFocusTest(unittest.TestCase):
                             self.assertEqual(self.value(control), value)
                             if bar.maximum() > 0:
                                 self.assertNotEqual(bar.value(), before)
-                self.assertEqual(found, {"crossing", "keyboard", "design"})
+                            found.add(control.accessibleName())
+                # GitHub #43 was the Crossing page's Resistance slider.
+                self.assertIn("Resistance", found)
             finally:
                 window.server.stop()
                 window.close()
                 window.deleteLater()
+                # Deleting the whole settings window takes seconds; do it here so the next test's
+                # activation wait is not spent on it.
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 self.app.processEvents()
 
 

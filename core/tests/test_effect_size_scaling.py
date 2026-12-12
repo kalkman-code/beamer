@@ -7,12 +7,13 @@ from core import effects
 
 
 def frame(style, depth, kind="depart", reduced=False, width=1920, height=1200):
-    return effects.draw(effects.preview_effect(style), kind, effects.state(
+    fx = effects.preview_effect(style)
+    return effects.draw(fx, kind, effects.state(
         width, height, "windows", "edge", ["#58c8f0", "#a673ec", "#f05e8a"],
         effect_size_fraction=depth / min(width, height), reduced=reduced,
         region=SimpleNamespace(kind="edge", edge="right", x=width - 1, y=0, w=1, h=height),
         point=effects.point(width - 1, height / 2), edge="right", along=0.5,
-        pressure=1.0, tick=None, since=None if kind == "depart" else 0.18))
+        pressure=1.0, tick=None, since=None if kind == "depart" else min(0.18, fx.arrive_seconds / 2)))
 
 
 class SizeScalingTests(unittest.TestCase):

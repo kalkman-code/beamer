@@ -61,7 +61,7 @@ AdapterAddresses._fields_ = [
 
 
 def format_mac(raw: bytes) -> str:
-    """Six bytes as `aa:bb:cc:dd:ee:ff`; anything else, and all zeros, is unknown ('')."""
+    """Six bytes as `00:00:5e:00:53:01`; anything else, and all zeros, is unknown ('')."""
     if len(raw) != 6 or not any(raw):
         return ""
     return ":".join(f"{b:02x}" for b in raw)

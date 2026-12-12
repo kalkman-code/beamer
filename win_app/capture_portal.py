@@ -36,7 +36,7 @@ import linux_desktop
 import select
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from capture_win import (  # noqa: F401  (re-exported for the bridge, which reads them from here)
     BUTTON_TITLES,
@@ -56,6 +56,7 @@ from capture_x11 import (  # noqa: F401  (the same evdev names and titles as X11
     _BUTTONS,
     CHORD_MASK,
     KEYCODE_OFFSET,
+    LOCK_MASK,
     NOT_TRIGGER_VKS,
     UNRECORDABLE_TRIGGER_VKS,
     VK_TITLES,
@@ -79,6 +80,10 @@ TICK_SECONDS = 0.05
 STALL_SECONDS = 2.0
 # A push that stops for this long is a pointer resting at the edge, which is let go.
 IDLE_SECONDS = 0.3
+# A key or button pressed at the edge holds the pointer until its release is consumed, so that
+# release never reaches a local app. If the release never arrives, let go anyway after this long:
+# a stray key-up is harmless, a pointer held at the edge is a lockout.
+HELD_SECONDS = 1.0
 # How long a let-go waits for the sender to say where the pointer lands.
 LANDING_SECONDS = 0.15
 # How long the portal has to answer a request no user sees (zones, barriers).
@@ -92,6 +97,12 @@ NO_ID = -1
 WALL_PX = 64
 # While input is away with nothing captured, the sender is asked to bring it home this often.
 HOME_AGAIN_SECONDS = 0.5
+TRACE_ENV = "BEAMER_LINUX_CROSSING_TRACE"
+TRACE_WINDOW_NS = 60_000_000_000
+TRACE_WINDOW_LIMIT = 128
+_TRACE_LOCK = threading.Lock()
+_TRACE_WINDOW_START_NS = 0
+_TRACE_WINDOW_COUNT = 0
 # ei events that arrive before the portal's Activated signal says which barrier, held until it does.
 EARLY_MAX = 64
 EARLY_SECONDS = 1.0
@@ -105,6 +116,23 @@ PIXELS_PER_NOTCH = 10.0
 # evdev's button codes, as X numbers them for capture_x11's table.
 EVDEV_BUTTONS = {0x110: 1, 0x111: 3, 0x112: 2, 0x113: 8, 0x114: 9}
 
+
+def _trace_elapsed(direction: str, stage: str, started_ns: int, ended_ns: Optional[int] = None) -> None:
+    """Write duration-only crossing diagnostics when explicitly enabled, at most 128 per minute."""
+    global _TRACE_WINDOW_START_NS, _TRACE_WINDOW_COUNT
+    if os.environ.get(TRACE_ENV) != "1":
+        return
+    ended_ns = time.monotonic_ns() if ended_ns is None else ended_ns
+    with _TRACE_LOCK:
+        if ended_ns - _TRACE_WINDOW_START_NS >= TRACE_WINDOW_NS:
+            _TRACE_WINDOW_START_NS = ended_ns
+            _TRACE_WINDOW_COUNT = 0
+        if _TRACE_WINDOW_COUNT >= TRACE_WINDOW_LIMIT:
+            return
+        _TRACE_WINDOW_COUNT += 1
+    elapsed_ms = max(0, ended_ns - started_ns) / 1_000_000
+    LOGGER.info("Linux crossing trace direction=%s stage=%s elapsed_ms=%.3f", direction, stage, elapsed_ms)
+
 # The core modifier bits a held key sets, for when the desktop does not say (libei sends a
 # receiver its modifiers only if the compositor chooses to).
 HELD_MODS = {42: 1, 54: 1, 29: 4, 97: 4, 56: 8, 125: 64, 126: 64}
@@ -113,14 +141,30 @@ HELD_MODS = {42: 1, 54: 1, 29: 4, 97: 4, 56: 8, 125: 64, 126: 64}
 _NORMAL = {"left": (-1, 0), "right": (1, 0), "top": (0, -1), "bottom": (0, 1)}
 
 # The app's own sentences for what Wayland takes away; the bridge shows them as they are.
-NO_PORTAL = ("This desktop does not let apps capture the keyboard and mouse (it has no InputCapture "
-             "portal), so this machine cannot drive another one. It can still be driven if the "
-             "desktop allows remote control.")
+NO_PORTAL = ('This desktop cannot give Beamer keyboard and mouse access, so this computer cannot control another computer. It can receive input if the desktop allows remote control.')
 REFUSED = ("The desktop did not allow Beamer to capture the keyboard and mouse. Choose Ask again and allow the "
            "requested keyboard and pointer access in the desktop prompt.")
 ENDED = "The desktop stopped letting Beamer capture the keyboard and mouse: {detail}"
 SESSION_CLOSED = ENDED.format(detail="the session was closed")
-MISSING_CAPABILITIES = "InputCapture did not grant both keyboard and pointer capabilities, so this machine cannot send input."
+MISSING_CAPABILITIES = 'The desktop did not grant both keyboard and pointer access. This computer cannot send input.'
+
+
+def _finite(*values) -> bool:
+    try:
+        return all(math.isfinite(value) for value in values)
+    except TypeError:
+        return False
+
+
+def _finite_point(point):
+    """`point` if it is a usable (x, y), else None: mutter has been seen to report NaN."""
+    if point is None:
+        return None
+    try:
+        x, y = point
+    except (TypeError, ValueError):
+        return None
+    return (x, y) if _finite(x, y) else None
 
 
 class CaptureUnavailable(RuntimeError):
@@ -240,6 +284,11 @@ def barriers(models: list, monitors: List[crossing.Rect], whole_edges=False, dis
                 thirds = _thirds(monitor, model.edge)
                 chosen = [thirds[crossing.PARTS.index(part)] for part in crossing.PARTS if part in model.parts]
                 stretches = [piece for low, high in chosen for piece in _clip(stretches, low, high)]
+            span = getattr(model, "contact_span", None)
+            if span is not None:
+                # A contact or a drawn piece covers only its stretch of the edge, as the models test it.
+                start, length = (monitor.y, monitor.height) if model.edge in ("left", "right") else (monitor.x, monitor.width)
+                stretches = _clip(stretches, start + math.floor(span[0] * length), start + math.ceil(span[1] * length))
             for a, b in stretches:
                 add(model.edge, _segment(monitor, model.edge, a, b))
     return found
@@ -248,7 +297,7 @@ def barriers(models: list, monitors: List[crossing.Rect], whole_edges=False, dis
 def model_key(models: list) -> tuple:
     """What about the models places barriers, so they are set again only when it changes."""
     return tuple((type(m).__name__, m.edge, tuple(sorted(getattr(m, "parts", ()))), getattr(m, "corner", None),
-                  getattr(m, "display", None))
+                  getattr(m, "display", None), getattr(m, "contact_span", None))
                  for m in models)
 
 
@@ -263,6 +312,13 @@ class Press:
         self._clock = clock
         self._last_push = clock()
         self._exact = [float(self.point[0]), float(self.point[1])]
+        self.held: Set[Tuple[str, int, int]] = set()
+        self.held_since = 0.0
+
+    def hold(self, token: Tuple[str, int, int]) -> None:
+        if not self.held:
+            self.held_since = self._clock()
+        self.held.add(token)
 
     def feed(self, dx: float, dy: float) -> bool:
         """True while the movement pushes outward or slides along the wall; False once it comes
@@ -288,6 +344,8 @@ class Press:
                 self._exact[axis] = float(self.point[axis])
 
     def idle(self) -> bool:
+        if self.held:
+            return self._clock() - self.held_since > HELD_SECONDS
         return self._clock() - self._last_push > IDLE_SECONDS
 
 
@@ -371,26 +429,38 @@ class _Session:
         if self.enabled:
             self.enabled = False
             try:
-                self.portal.call(INTERFACE, "Disable", "oa{sv}", (self.handle, {}))
+                self._timed_portal("portal_disable", lambda: self.portal.call(
+                    INTERFACE, "Disable", "oa{sv}", (self.handle, {})))
             except portal.PortalError as exc:
                 LOGGER.warning("Could not disable the capture session before setting its barriers (%s)", exc)
         listed = [{"barrier_id": ("u", index + 1), "position": ("(iiii)", tuple(position))}
                   for index, position in enumerate(positions)]
-        results = self.portal.request(INTERFACE, "SetPointerBarriers", "oa{sv}aa{sv}u", lambda token: (
-            self.handle, {"handle_token": ("s", token)}, listed, self.zone_set or 0), timeout=REQUEST_SECONDS)
+        results = self._timed_portal("portal_set_pointer_barriers", lambda: self.portal.request(
+            INTERFACE, "SetPointerBarriers", "oa{sv}aa{sv}u", lambda token: (
+                self.handle, {"handle_token": ("s", token)}, listed, self.zone_set or 0), timeout=REQUEST_SECONDS))
         if positions:
             self.enable()
         return list(results.get("failed_barriers", []))
 
     def enable(self) -> None:
-        self.portal.call(INTERFACE, "Enable", "oa{sv}", (self.handle, {}))
+        self._timed_portal("portal_enable", lambda: self.portal.call(INTERFACE, "Enable", "oa{sv}", (self.handle, {})))
         self.enabled = True
 
     def release(self, activation_id: int, point: Tuple[int, int]) -> None:
         options = {"cursor_position": ("(dd)", (float(point[0]), float(point[1])))}
         if activation_id != NO_ID:
             options["activation_id"] = ("u", int(activation_id))
-        self.portal.call(INTERFACE, "Release", "oa{sv}", (self.handle, options))
+        self._timed_portal("portal_release", lambda: self.portal.call(INTERFACE, "Release", "oa{sv}", (self.handle, options)))
+
+    @staticmethod
+    def _timed_portal(stage: str, call):
+        if os.environ.get(TRACE_ENV) != "1":
+            return call()
+        started_ns = time.monotonic_ns()
+        try:
+            return call()
+        finally:
+            _trace_elapsed("portal", stage, started_ns)
 
     def close(self) -> None:
         try:
@@ -427,16 +497,39 @@ class Hooks:
         self._failure: Optional[BaseException] = None
         self._predicate: Optional[Callable[[], bool]] = None
         self._models: Callable[[], list] = lambda: []
+        self._shared_pointer: Optional[Callable[[], bool]] = None
         self.on_home: Optional[Callable[[], None]] = None
         self.on_failure: Optional[Callable[[BaseException], None]] = None
         self.on_permission: Optional[Callable[[str, str, bool], None]] = None
         self._session: Optional[_Session] = None
         self._beat = clock()
+        # The lock this machine's letters are named with while its keyboard is on a peer with
+        # `caps_case` (WIRE.md section 7); None at home and towards any other peer.
+        self._sent_caps_lock: Optional[bool] = None
         self._reset()
+
+    def follow_caps_lock(self, following: bool) -> None:
+        """The sender's word that this machine's keyboard is on a peer with `caps_case`, or no
+        longer is. While it is there the letters are named with the lock the presses sent on ask
+        for, starting from the lock the desktop last reported, whether or not the desktop goes on
+        to move its own lock for a press it has captured."""
+        if not following:
+            self._sent_caps_lock = None
+        elif self._sent_caps_lock is None:
+            locked = self._keymap.core_mods(self._mods[2]) if self._keymap is not None else 0
+            self._sent_caps_lock = bool(locked & LOCK_MASK)
+
+    def caps_lock_sent(self) -> None:
+        """The sender's word that one Caps Lock press went to that peer."""
+        if self._sent_caps_lock is not None:
+            self._sent_caps_lock = not self._sent_caps_lock
 
     def _reset(self) -> None:
         self._pending_push = None
         self._activation: Optional[int] = None
+        self._trace_outbound_ns: Optional[int] = None
+        self._trace_first_motion = False
+        self._trace_home_ns: Optional[int] = None
         self._press: Optional[Press] = None
         self._away = False
         self._last_wall: Optional[str] = None
@@ -463,6 +556,8 @@ class Hooks:
         self._carry = [0.0, 0.0]
         self._scroll_carry = [0.0, 0.0]
         self._frame: List[tuple] = []
+        self._dropped_logged = False  # a non-number move is logged once per session
+        self._sent_caps_lock = None
 
     def grab_while(self, predicate: Callable[[], bool]) -> None:
         """Hold input for as long as `predicate` is true, once the desktop has captured it. Asked on
@@ -471,6 +566,26 @@ class Hooks:
 
     def barriers_from(self, models: Callable[[], list]) -> None:
         self._models = models
+
+    def shared_pointer_from(self, predicate: Callable[[], bool]) -> None:
+        """Whether desk-wide shared_pointer_v1 mode is active (retains barriers while driven)."""
+        self._shared_pointer = predicate
+
+    def _shared_pointer_active(self) -> bool:
+        predicate = self._shared_pointer
+        if predicate is not None:
+            try:
+                return bool(predicate())
+            except Exception:
+                LOGGER.exception("Could not read shared_pointer state")
+                return False
+        sender = getattr(self._on_motion, "__self__", None)
+        return bool(getattr(sender, "shared_pointer_mode", False))
+
+    def _file_drag_handing_off(self) -> bool:
+        sender = getattr(self._on_motion, "__self__", None)
+        native_files = getattr(sender, "file_drag", None)
+        return bool(native_files is not None and getattr(native_files, "handing_off", False))
 
     def push_through(self, models, on_captured, on_failed, timeout=PUSH_SECONDS) -> bool:
         """Push the local pointer through one of the target peer's placed barriers."""
@@ -664,7 +779,7 @@ class Hooks:
         if member == "Activated":
             self._activated(options)
         elif member in ("Deactivated", "Disabled"):
-            point = options.get("cursor_position")
+            point = _finite_point(options.get("cursor_position"))
             was_away = self._away
             self._activation = None
             self._press = None
@@ -698,12 +813,14 @@ class Hooks:
     def _activated(self, options: dict) -> None:
         self._reject_unannounced = False
         activation = options.get("activation_id", NO_ID)
-        point = options.get("cursor_position") or desktop_portal.cursor_position()
+        point = _finite_point(options.get("cursor_position")) or desktop_portal.cursor_position()
         barrier = options.get("barrier_id")
         # 0 is a push that met two barriers at once (a corner's two walls); the pointer says which.
         wall = self._walls.get(barrier) if barrier else self._wall_at(point)
         self._last_wall = wall
         self._activation = activation
+        self._trace_outbound_ns = time.monotonic_ns() if os.environ.get(TRACE_ENV) == "1" else None
+        self._trace_first_motion = False
         self._frame = []
         desktop_portal.set_captured(True)
         if wall is None:
@@ -735,7 +852,13 @@ class Hooks:
         early, self._early = self._early, []
         for event, sequence in early:
             if self._current(sequence):
-                self._ei_event(event)
+                # As in the main loop: one bad event must not end the capture.
+                try:
+                    self._ei_event(event)
+                except CaptureUnavailable:
+                    raise
+                except Exception:
+                    LOGGER.exception("An input event could not be read; carrying on")
 
     def _selected_at(self, wall, point) -> bool:
         vertical = wall in ("left", "right")
@@ -786,6 +909,11 @@ class Hooks:
         if self.on_home is not None:
             self.on_home()
 
+    def _trace_outbound_away(self) -> None:
+        if self._trace_outbound_ns is not None:
+            _trace_elapsed("outbound", "activation_to_input_away", self._trace_outbound_ns)
+            self._trace_outbound_ns = None
+
     def _consume_shake_home(self) -> bool:
         # The hooks are handed the sender's bound callbacks rather than the sender, so its one-shot
         # "this way home was a shake" flag is reached through on_motion's owner.
@@ -819,9 +947,12 @@ class Hooks:
         """Release at `point`. Input counts as held until the Release has gone, and a Release that
         fails ends the session, whose closing lets go of input whatever else has failed."""
         activation = self._activation
+        home_started_ns = self._trace_home_ns
+        release_started_ns = time.monotonic_ns() if home_started_ns is not None else None
         self._press = None
         self._away = False
         self._home_since = None
+        self._trace_home_ns = None
         self._frame = []
         desktop_portal.note_position(*point)
         try:
@@ -833,6 +964,8 @@ class Hooks:
             self._activation = None
             self._names_down.clear()
             desktop_portal.set_captured(False)
+            if release_started_ns is not None and home_started_ns is not None:
+                _trace_elapsed("inbound", "home_observed_to_release", home_started_ns, time.monotonic_ns())
         # The sender may have landed the pointer while the Release was on its way.
         landed = desktop_portal.position()
         if landed is not None and landed != desktop_portal.clamp_to(self._zones, *point):
@@ -873,8 +1006,9 @@ class Hooks:
                 self._disabled_at = self._clock()
         if self._activation is None:
             # Input away with nothing captured (a switch that passed input_held() just before a
-            # let-go): no key can reach the peer, so it comes home.
-            if self._away_wanted():
+            # let-go): no key can reach the peer, so it comes home — unless shared_pointer_mode
+            # joined another peer's focus remotely while keeping barriers armed here.
+            if self._away_wanted() and not self._shared_pointer_active():
                 now = self._clock()
                 if self._sent_home_at is None or now - self._sent_home_at >= HOME_AGAIN_SECONDS:
                     if self._sent_home_at is None:
@@ -888,9 +1022,13 @@ class Hooks:
                 self._place_barriers(session)
             return
         if self._press is not None:
-            if self._away_wanted():
+            if self._away_wanted() and not self._press.held:
+                self._trace_outbound_away()
                 self._press = None
                 self._away = True
+            elif self._file_drag_handing_off():
+                if self._clock() - self._press._last_push > HELD_SECONDS:
+                    self._let_go(self._press.point)
             elif self._press.idle() or not self._models():
                 self._let_go(self._press.point)
             return
@@ -903,6 +1041,7 @@ class Hooks:
         now = self._clock()
         if self._home_since is None:
             self._home_since = now
+            self._trace_home_ns = time.monotonic_ns() if os.environ.get(TRACE_ENV) == "1" else None
             return
         if now - self._home_since >= LANDING_SECONDS:
             self._let_go(desktop_portal.cursor_position())
@@ -938,7 +1077,7 @@ class Hooks:
         if failed:
             LOGGER.warning("The desktop refused %d of %d edge barriers", len(failed), len(placed))
         # Once per session: without it the log cannot tell a capture waiting on the desktop's
-        # dialog from one that is ready and simply not crossed yet (14-10-2026, Fedora).
+        # dialog from one that is ready and simply not crossed yet on Fedora.
         if session.enabled and not getattr(session, "announced", False):
             session.announced = True
             LOGGER.info("Input capture is ready: %d of %d edge barriers placed", len(placed) - len(failed), len(placed))
@@ -964,6 +1103,8 @@ class Hooks:
         if kind == "disconnect":
             raise CaptureUnavailable(ENDED.format(detail="its input connection closed"))
         if kind == "device_removed":
+            if self._press is not None and any(at == id(event[1]) for _kind, at, _code in self._press.held):
+                self._let_go(self._press.point)
             self._devices.discard(id(event[1]))
             if id(event[1]) in self._leaving:
                 self._leaving.discard(id(event[1]))
@@ -974,6 +1115,8 @@ class Hooks:
             return
         if kind == "device_paused":
             device = event[1]
+            if self._press is not None and any(at == id(device) for _kind, at, _code in self._press.held):
+                self._let_go(self._press.point)
             for device_id, code in tuple(self._names_down):
                 if device_id == id(device):
                     self._key_event(code, False, device)
@@ -996,6 +1139,15 @@ class Hooks:
             return
         if kind not in ("motion", "button", "key", "scroll", "scroll_discrete", "frame"):
             return
+        # Reject before buffering or Press.feed: neither fractional state nor a barrier push
+        # may remember a malformed sample. Invalid discrete scroll must not mask valid scroll.
+        if kind in ("motion", "scroll", "scroll_discrete") and not _finite(*event[2:4]):
+            # Mutter can send NaN while input changes hands from Fedora to macOS. Kept,
+            # it would stay in the motion carry for good and fail every move after it.
+            if not self._dropped_logged:
+                self._dropped_logged = True
+                LOGGER.warning("The desktop sent a %s that is not a number (%r, %r); dropping it", kind, *event[2:4])
+            return
         sequence = self._sequences.get(event[1]) if len(event) > 1 else None
         if sequence in self._rejected:
             return
@@ -1013,8 +1165,9 @@ class Hooks:
                     self._early_at = self._clock()
                 self._early.append((event, sequence))
             return  # else an earlier capture's
-        if self._press is not None and self._away_wanted():
+        if self._press is not None and not self._press.held and self._away_wanted():
             # Sent away from another thread since the last look (the tray, a driven machine).
+            self._trace_outbound_away()
             self._press = None
             self._away = True
         if self._press is not None:
@@ -1040,11 +1193,22 @@ class Hooks:
     def _pressing(self, event: tuple) -> None:
         kind = event[0]
         if kind in ("key", "button"):
+            press = self._press
+            if self._file_drag_handing_off():
+                if kind == "button" and EVDEV_BUTTONS.get(event[2]) == 1 and not event[3]:
+                    self._button(event[2], False)
+                    self._let_go(press.point)
+                return
+            token = (kind, id(event[1]), event[2])
             if event[3]:
-                LOGGER.info("A key or button at the edge lets go of the pointer; it does not reach an app")
-                self._let_go(self._press.point)
+                LOGGER.info("A key or button at the edge cancels the push; consuming its release before letting go")
+                press.hold(token)
+            elif token in press.held:
+                press.held.discard(token)
+                if not press.held:
+                    self._let_go(press.point)
             return
-        if kind != "motion":
+        if kind != "motion" or self._press.held:
             return
         press = self._press
         if not press.feed(event[2], event[3]):
@@ -1053,6 +1217,7 @@ class Hooks:
         desktop_portal.note_position(*press.point)
         self._motion(event[2], event[3])
         if self._away_wanted():
+            self._trace_outbound_away()
             self._press = None
             self._away = True
 
@@ -1074,20 +1239,33 @@ class Hooks:
 
     def _motion(self, dx: float, dy: float) -> None:
         carry = self._carry
-        carry[0] += dx
-        carry[1] += dy
-        whole_x, whole_y = int(carry[0]), int(carry[1])
-        carry[0] -= whole_x
-        carry[1] -= whole_y
+        x = (carry[0] if math.isfinite(carry[0]) else 0.0) + dx
+        y = (carry[1] if math.isfinite(carry[1]) else 0.0) + dy
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return
+        whole_x, whole_y = int(x), int(y)
+        carry[0], carry[1] = x - whole_x, y - whole_y
         if whole_x or whole_y:
-            self._on_motion(whole_x, whole_y)
+            if self._trace_outbound_ns is not None and not self._trace_first_motion:
+                _trace_elapsed("outbound", "activation_to_first_motion", self._trace_outbound_ns)
+                self._trace_first_motion = True
+                callback_started_ns = time.monotonic_ns()
+                try:
+                    self._on_motion(whole_x, whole_y)
+                finally:
+                    _trace_elapsed("outbound", "first_motion_callback", callback_started_ns)
+            else:
+                self._on_motion(whole_x, whole_y)
 
     def _wheel(self, units_x: float, units_y: float) -> None:
         """libei scrolls positive down and right; Windows' wheel is positive up, its horizontal
         wheel positive right."""
         carry = self._scroll_carry
-        carry[0] += units_x
-        carry[1] -= units_y
+        x = (carry[0] if math.isfinite(carry[0]) else 0.0) + units_x
+        y = (carry[1] if math.isfinite(carry[1]) else 0.0) - units_y
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return
+        carry[0], carry[1] = x, y
         for index, message in ((1, WM_MOUSEWHEEL), (0, WM_MOUSEHWHEEL)):
             whole = int(carry[index])
             carry[index] -= whole
@@ -1110,6 +1288,8 @@ class Hooks:
         if name is None and self._keymap is not None:
             depressed, latched, locked, group = self._mods
             mods = self._keymap.core_mods(depressed | latched | locked)
+            if self._sent_caps_lock is not None:
+                mods = mods | LOCK_MASK if self._sent_caps_lock else mods & ~LOCK_MASK
             for held in self._names_down:
                 held_code = held[1] if isinstance(held, tuple) else held
                 mods |= HELD_MODS.get(held_code, 0)

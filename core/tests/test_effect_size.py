@@ -17,7 +17,7 @@ class EdgeDepthTests(unittest.TestCase):
                 self.assertAlmostEqual(effects.edge_depth(1512, 982, size), laptop)
                 self.assertAlmostEqual(effects.edge_depth(3840, 2160, size), television)
 
-    def test_small_displays_keep_a_usable_floor_and_large_displays_keep_the_fraction(self):
+    def test_small_displays_keep_a_usable_floor_and_large_displays_scale(self):
         self.assertEqual(effects.edge_depth(320, 240, "small"), 24.0)
         self.assertEqual(effects.edge_depth(16000, 9000, "large"), 540.0)
 
@@ -36,6 +36,16 @@ class EdgeDepthTests(unittest.TestCase):
 
     def test_length_uses_the_new_paces(self):
         self.assertEqual([effects.pace(value) for value in ("short", "normal", "long")], [0.5, 1.0, 2.0])
+
+    def test_maximum_depth_reaches_recorded_artwork_beyond_the_old_ceiling(self):
+        region = SimpleNamespace(kind="edge", edge="right", x=3839.0, y=0.0, w=1.0, h=2160.0)
+        state = effects.state(3840, 2160, "mac", "edge", ["#ffffff"],
+                              effect_size="large", effect_size_fraction=0.16,
+                              region=region, point=effects.point(3839, 1080), along=0.5,
+                              pressure=1.0, tick=None, since=None)
+        pen = effects.draw(effects.CLASSIC["glow"], "depart", state)
+        depth = max(abs(op[1][1][1] - op[1][0][1]) for op in pen.ops)
+        self.assertAlmostEqual(depth, 345.6, places=5)
 
     def test_live_player_passes_the_selected_size_to_edge_and_arrival_effects(self):
         player = effects.Player()

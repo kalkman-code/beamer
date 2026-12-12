@@ -1,6 +1,7 @@
 """The crossing effects' replay into QPainter, against a fake painter that records what it was asked
 to draw and in what state, and the overlay window's attributes."""
 
+import json
 import math
 import os
 import subprocess
@@ -8,8 +9,10 @@ import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 import sys
+from unittest import mock
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import effects
 from core.return_edge import Rect
@@ -85,12 +88,24 @@ class ReplayTests(unittest.TestCase):
     def test_replay_sets_serial_rasterisation_before_the_first_paint(self):
         env = dict(os.environ)
         env.pop("QT_NO_GUI_THREADPOOL", None)
+        frozen_command = env.get('BUILDB1_FROZEN_IMPORT_COMMAND')
+        command = json.loads(frozen_command) if frozen_command else [
+            sys.executable, "-c", "import sys; sys.path.insert(0, 'win_app'); import effect_overlay, os; print(os.environ.get('QT_NO_GUI_THREADPOOL'))"]
         result = subprocess.run(
-            [sys.executable, "-c", "import sys; sys.path.insert(0, 'win_app'); import effect_overlay, os; print(os.environ.get('QT_NO_GUI_THREADPOOL'))"],
+            command,
             cwd=os.path.dirname(os.path.dirname(effect_overlay.__file__)), env=env,
             capture_output=True, text=True, check=True,
         )
         self.assertEqual(result.stdout.strip(), "1")
+        if frozen_command:
+            proof = json.loads(next(line[18:] for line in result.stderr.splitlines()
+                                    if line.startswith('FROZEN_PRODUCTION ')))
+            self.assertEqual(proof['probe'], 'effect-overlay-import')
+            self.assertEqual(proof['module'], 'effect_overlay')
+            self.assertIn('effect_overlay', proof['loaded'])
+            self.assertEqual(proof['escaped'], [])
+            self.assertEqual(proof['source_reads'], [])
+            globals()['ARCHIVED_CHILD_PROOFS'] = [proof]
 
     def test_every_op_restores_opacity_and_composition(self):
         linear = gradient("linear", (0, 0, 10, 0))
@@ -189,6 +204,80 @@ class ReplayTests(unittest.TestCase):
 
 
 @unittest.skipIf(effect_overlay is None, "needs PySide6")
+class MaskedReplayTests(unittest.TestCase):
+    """Masked fills through a real QPainter into a float image, scaled as the overlay draws."""
+
+    def setUp(self):
+        from PySide6.QtWidgets import QApplication
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        self.app = QApplication.instance() or QApplication([])
+
+    def render(self, pens, size, scale):
+        import array
+        from PySide6.QtGui import QImage
+
+        width, height = math.ceil(size[0] * scale), math.ceil(size[1] * scale)
+        image = QImage(width, height, QImage.Format.Format_RGBA32FPx4_Premultiplied)
+        image.fill(0)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(scale, scale)
+        effect_overlay.replay(painter, pens)
+        painter.end()
+        floats = array.array("f", bytes(image.constBits())[: image.bytesPerLine() * height])
+        stride = image.bytesPerLine() // 4
+        return [floats[row * stride + column * 4 + 3] for row in range(height) for column in range(width)], width
+
+    def test_level_and_upright_masks_land_on_their_pixels(self):
+        for scale in (1.0, 2.0):
+            for upright in (False, True):
+                pen = effects.Pen()
+                pen.fillStyle = "#ffffff"
+                line = (0, 0, 0, 4) if upright else (0, 0, 4, 0)
+                mask = pen.createMask(*line, (0.0, 0.25, 0.5, 0.75, 1.0), (0.25, 0.5, 0.75, 1.0))
+                pen.fillRectMasked(0, 0, 4, 4, (mask,))
+                alpha, width = self.render([pen], (4, 4), scale)
+                with self.subTest(scale=scale, upright=upright):
+                    for index in range(int(4 * scale)):
+                        at = alpha[index * width] if upright else alpha[index]
+                        # The strip is 8-bit.
+                        self.assertAlmostEqual(at, (int(index / scale) + 1) * 0.25, delta=1 / 255)
+
+    def test_each_classic_masked_op_matches_the_fills_it_stands_for(self):
+        # One op at a time: Qt rounds each plain fill's opacity to 1/256, so stacks of the
+        # reference's cell fills drift by more than the masked replay does.
+        import copy
+        from core.tests import mask_reference
+        scenes = mask_reference.classic_scenes()
+        self.assertEqual(len(scenes), 11)
+        for name, pens in scenes:
+            for index, op in enumerate(op for pen in pens for op in pen.ops if op[0] == "masked"):
+                one = copy.copy(pens[0])
+                one.ops = [op]
+                for scale in (1.0, 1.5, 2.0):
+                    with self.subTest(scene=name, op=index, scale=scale):
+                        masked, _w = self.render(mask_reference.lighter([one]), (800, 450), scale)
+                        plain, _w = self.render(mask_reference.lighter(mask_reference.expand([one])), (800, 450), scale)
+                        self.assertLessEqual(max(abs(a - b) for a, b in zip(masked, plain)), 2 / 255)
+
+    def test_stacked_masked_ops_add_under_lighter_and_cover_under_source_over(self):
+        for composite, want in (("lighter", 0.7), ("source-over", 1 - 0.6 * 0.7)):
+            pen = effects.Pen()
+            pen.fillStyle = "#58c8f0"
+            pen.globalCompositeOperation = composite
+            for alpha in (0.4, 0.3):
+                pen.globalAlpha = alpha
+                mask = pen.createMask(0, 0, 4, 0, (0.0, 0.5, 1.0), (1.0, 0.5))
+                pen.fillRectMasked(0, 0, 4, 4, (mask,))
+            alpha, _width = self.render([pen], (4, 4), 1.0)
+            with self.subTest(composite=composite):
+                self.assertAlmostEqual(alpha[0], want, delta=2 / 255)
+                half = 0.35 if composite == "lighter" else 1 - 0.8 * 0.85
+                self.assertAlmostEqual(alpha[3], half, delta=2 / 255)
+
+
+@unittest.skipIf(effect_overlay is None, "needs PySide6")
 class GeometryTests(unittest.TestCase):
     def test_union_of_bounds(self):
         a, b = effects.Pen(), effects.Pen()
@@ -236,6 +325,38 @@ class OverlayTests(unittest.TestCase):
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         self.app = QApplication.instance() or QApplication([])
+
+    def test_stop_clears_a_live_shake_animation(self):
+        overlay = effect_overlay.EffectOverlay()
+        overlay._shake = ("cloud-dust", 10.0, (12.0, 20.0))
+        overlay.stop()
+        self.assertIsNone(overlay._shake)
+
+    def test_dissolve_on_a_desktop_without_cursor_hooks_plays_without_a_snapshot(self):
+        # The Wayland portal backend has no capture_pointer, so every Dissolve
+        # crossing logged an AttributeError traceback.
+        import platform_parts
+        overlay = effect_overlay.EffectOverlay()
+        with mock.patch.object(platform_parts, "desktop", SimpleNamespace()), \
+                self.assertNoLogs(effect_overlay.LOGGER, level="ERROR"):
+            lifetime = overlay._cursor_lifetime()
+            self.assertIsNone(lifetime.begin())
+            self.assertFalse(lifetime.active)
+        overlay.close()
+
+    def test_kde_reduced_motion_precedes_gsettings_when_both_are_installed(self):
+        calls = []
+
+        def run(command, **_kwargs):
+            calls.append(command[0])
+            return SimpleNamespace(returncode=0, stdout="0\n" if command[0].startswith("kreadconfig") else "true\n")
+
+        with mock.patch.object(effect_overlay.sys, "platform", "linux"), \
+             mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_DESKTOP": "plasma"}), \
+             mock.patch.object(effect_overlay.shutil, "which", return_value="/usr/bin/tool"), \
+             mock.patch.object(effect_overlay.subprocess, "run", side_effect=run):
+            self.assertTrue(effect_overlay.system_reduced_motion())
+        self.assertEqual(calls, ["kreadconfig6"])
 
     def test_the_window_never_takes_input_focus_or_a_taskbar_button(self):
         overlay = effect_overlay.EffectOverlay()

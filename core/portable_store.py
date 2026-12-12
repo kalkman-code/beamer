@@ -17,9 +17,12 @@ _MAGIC = b"BEAMER-PORTABLE\x00\x01"
 KDF_OPSLIMIT = argon2id.OPSLIMIT_INTERACTIVE
 KDF_MEMLIMIT = argon2id.MEMLIMIT_INTERACTIVE
 MAX_STATE_BYTES = 1024 * 1024
+MAX_GROUP_BYTES = 8 * 1024 * 1024
+MAX_VAULT_BYTES = MAX_STATE_BYTES + 2 * MAX_GROUP_BYTES + 4096
 MAX_ENVELOPE_BYTES = (len(_MAGIC) + argon2id.SALTBYTES + SecretBox.NONCE_SIZE
-                      + SecretBox.MACBYTES + MAX_STATE_BYTES)
+                      + SecretBox.MACBYTES + MAX_VAULT_BYTES)
 _MAX_DEPTH = 32
+_GROUP_STATE = '_beamer_group_state_v1'
 
 
 class PortableStoreError(ValueError):
@@ -49,13 +52,13 @@ def _validate(value, depth=0):
         raise ValueError("Portable settings must contain JSON values")
 
 
-def _encode(value):
+def _encode(value, limit=MAX_STATE_BYTES):
     if not isinstance(value, dict):
         raise ValueError("Portable settings must be an object")
     _validate(value)
     encoded = json.dumps(value, ensure_ascii=False, allow_nan=False,
                          separators=(",", ":")).encode("utf-8")
-    if len(encoded) > MAX_STATE_BYTES:
+    if len(encoded) > limit:
         raise ValueError("Portable settings exceed the size limit")
     return encoded
 
@@ -73,12 +76,28 @@ def _invalid_constant(value):
     raise ValueError("Invalid JSON number")
 
 
-def _decode(encoded):
-    if len(encoded) > MAX_STATE_BYTES:
+def _decode(encoded, limit=MAX_STATE_BYTES):
+    if len(encoded) > limit:
         raise ValueError("Portable settings exceed the size limit")
     value = json.loads(encoded, object_pairs_hook=_unique_object,
                        parse_constant=_invalid_constant)
-    _encode(value)
+    _encode(value, limit)
+    return value
+
+
+def _encode_vault(value):
+    _encode({key: item for key, item in value.items() if key != _GROUP_STATE})
+    groups = value.get(_GROUP_STATE, {})
+    if not isinstance(groups, dict) or set(groups) - {'journal', 'permissions', 'identity'}:
+        raise ValueError('Portable group state is invalid')
+    for name, item in groups.items():
+        _encode(item, 1024 if name == 'identity' else MAX_GROUP_BYTES)
+    return _encode(value, MAX_VAULT_BYTES)
+
+
+def _decode_vault(encoded):
+    value = _decode(encoded, MAX_VAULT_BYTES)
+    _encode_vault(value)
     return value
 
 
@@ -116,7 +135,7 @@ class PortableStore:
                 key = self._derive(password, salt)
                 try:
                     encrypted = envelope[len(_MAGIC) + argon2id.SALTBYTES:]
-                    data = _decode(SecretBox(bytes(key)).decrypt(encrypted))
+                    data = _decode_vault(SecretBox(bytes(key)).decrypt(encrypted))
                 except (CryptoError, ValueError, UnicodeError, RecursionError) as exc:
                     key[:] = b"\x00" * len(key)
                     raise PortableStoreUnlockError(
@@ -160,14 +179,39 @@ class PortableStore:
     def read(self):
         with self._mutex:
             self._require_unlocked()
-            return _decode(_encode(self._data))
+            return _decode(_encode({key: value for key, value in self._data.items() if key != _GROUP_STATE}))
 
     def write(self, value):
         with self._mutex:
             self._require_unlocked()
-            encoded = _encode(value)
+            value = _decode(_encode(value))
+            if _GROUP_STATE in value:
+                raise ValueError('Group state is not a settings field')
+            if _GROUP_STATE in self._data:
+                value[_GROUP_STATE] = self._data[_GROUP_STATE]
+            encoded = _encode_vault(value)
             self._save(encoded, self._key, self._salt)
-            self._data = _decode(encoded)
+            self._data = _decode_vault(encoded)
+
+    def read_group_state(self, name):
+        with self._mutex:
+            self._require_unlocked()
+            groups = self._data.get(_GROUP_STATE, {})
+            if not isinstance(groups, dict):
+                raise ValueError('Portable group state is invalid')
+            value = groups.get(name)
+            return None if value is None else _decode(_encode(value, MAX_GROUP_BYTES), MAX_GROUP_BYTES)
+
+    def write_group_state(self, name, value):
+        with self._mutex:
+            self._require_unlocked()
+            if name not in ('journal', 'permissions', 'identity', 'audio-approvals'):
+                raise ValueError('Unknown portable group store')
+            updated = _decode_vault(_encode_vault(self._data))
+            updated.setdefault(_GROUP_STATE, {})[name] = _decode(_encode(value, MAX_GROUP_BYTES), MAX_GROUP_BYTES)
+            encoded = _encode_vault(updated)
+            self._save(encoded, self._key, self._salt)
+            self._data = _decode_vault(encoded)
 
     def _save(self, encoded, key, salt, create=False):
         envelope = _MAGIC + salt + bytes(SecretBox(bytes(key)).encrypt(encoded))
@@ -186,6 +230,12 @@ class PortableStore:
                     os.link(temporary, self.path)
             else:
                 os.replace(temporary, self.path)
+            if os.name != 'nt':
+                directory = os.open(self.path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)

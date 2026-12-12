@@ -71,8 +71,9 @@ def catalogue():
     from tokens import PALETTES
     yield "light", tuple(effects.CLASSIC), ("signal", "Signal", PALETTES["signal"])
     for _module, name, ids, packs in effects.DIRECTIONS:
-        pack_name, palette = effects.pack(packs[0])
-        yield name.lower(), ids, (packs[0], pack_name, palette)
+        pack_id = packs[0] if packs else "signal"
+        pack_name, palette = effects.pack(pack_id) if packs else ("Signal", PALETTES[pack_id])
+        yield name.lower(), ids, (pack_id, pack_name, palette)
 
 
 def preview(fx, t, palette, dark, method="edge", scale=0.6):

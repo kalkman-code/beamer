@@ -7,13 +7,14 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "win_app"))
 
 import app_config
-from core import protocol
+from core import protocol, feature_flags
 
 
 def peer(number, phone=False, **fields):
@@ -23,7 +24,7 @@ def peer(number, phone=False, **fields):
         "host": "" if phone else "192.0.2.20", "port": 0 if phone else 24820, "hw": "",
         "send": not phone, "allow_drive": True, "in_use": True, "side": "", "side_set_at": 0,
         "side_by": "", "jump_key": "", "paired_with": [], "paired_at": 1, "linked": True,
-        "from_1_4": False, **fields,
+        "from_1_4": False, "desktop_context": app_config.context_permissions(None), **fields,
     }
 
 
@@ -82,8 +83,9 @@ class PhoneSettingsTests(unittest.TestCase):
                 self.assertEqual(next(p for p in settings["peers"] if p["port"] == 0), next(p for p in peers if p["port"] == 0))
                 self.assertTrue(any(p["token"] == "legacy re-pair" and p["port"] != 0 for p in settings["peers"]))
 
+    @mock.patch.object(feature_flags, "PHONE_FEATURES", True)
     def test_load_and_write_clear_phone_targets_and_keep_permissions(self):
-        forbidden = {"host": "192.0.2.40", "send": True, "hw": "aa:bb:cc:dd:ee:ff",
+        forbidden = {"host": "192.0.2.40", "send": True, "hw": "00:00:5e:00:53:01",
                      "side": "right", "side_set_at": 50, "side_by": self.desktop["id"], "jump_key": "ctrl+f2"}
         for writing in (False, True):
             with self.subTest(writing=writing):
@@ -98,7 +100,7 @@ class PhoneSettingsTests(unittest.TestCase):
 
     def test_phone_cannot_gain_a_hardware_address(self):
         self.put([self.phone])
-        self.assertFalse(app_config.set_peer_hardware_address(self.path, self.phone["id"], "aa:bb:cc:dd:ee:ff"))
+        self.assertFalse(app_config.set_peer_hardware_address(self.path, self.phone["id"], "00:00:5e:00:53:01"))
         self.assertEqual(app_config.load_settings(self.path)["peers"], [self.phone])
 
 

@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from core import protocol, receiver
+from core import protocol, receiver, screen_ink
 from core.tests.responder_harness import B, Initiator, Machine, entry, wait_for
 
 
@@ -33,6 +33,55 @@ class ReceiverBacklogTests(unittest.TestCase):
         # GH15c: a real hand bends on almost every 1000 Hz sample; 1.5.10 replayed each bend natively
         # and fell seconds behind.
         self.load(drag=True, path=((2, 0), (1, 2), (-2, 1), (-1, -2), (2, -1)))
+
+    def test_high_rate_scroll_stays_current_with_a_slow_injector(self):
+        machine, link = self.owner()
+        first_seq = link.seq + 1
+        last_seq = link.seq + 240
+        original = machine.injector.inject_scroll
+        completed, sent = [], {}
+        dispatch = machine.responder._dispatch
+        peak_pending = 0
+
+        def slow(dy, dx=0.0, mode="line"):
+            time.sleep(0.006)
+            original(dy, dx, mode)
+
+        def measured(inbound, message):
+            dispatch(inbound, message)
+            read = protocol.read_input(message)
+            if read is not None and read["type"] == protocol.MSG_SCROLL:
+                completed.append((read["seq"], time.monotonic()))
+
+        machine.injector.inject_scroll = slow
+        machine.responder._dispatch = measured
+        started = time.monotonic()
+        for index in range(240):
+            deadline = started + index / 240
+            time.sleep(max(0, deadline - time.monotonic()))
+            sent[index + first_seq] = time.monotonic()
+            link.input(protocol.scroll_msg(-3.5, 1.25, "pixel"))
+            highest = completed[-1][0] if completed else first_seq - 1
+            peak_pending = max(peak_pending, index + first_seq - highest)
+        self.assertIsNotNone(link.acked(last_seq, timeout=8))
+        self.assertTrue(wait_for(lambda: completed and completed[-1][0] == last_seq))
+        delays = sorted(done - sent[seq] for seq, done in completed)
+        scrolls = [call for call in machine.injected() if call[0] == "scroll"]
+        metrics = {
+            "scroll_hz": 240,
+            "events": 240,
+            "injector_delay_ms": 6,
+            "native_calls": len(scrolls),
+            "peak_pending_scroll_samples": peak_pending,
+            "latency_p95_ms": round(delays[int((len(delays) - 1) * 0.95)] * 1000, 2),
+            "final_latency_ms": round((completed[-1][1] - sent[last_seq]) * 1000, 2),
+        }
+        self.assertAlmostEqual(sum(call[1] for call in scrolls), -3.5 * 240)
+        self.assertAlmostEqual(sum(call[2] for call in scrolls), 1.25 * 240)
+        self.assertTrue(all(call[3] == "pixel" for call in scrolls))
+        self.assertLess(metrics["final_latency_ms"], 100, metrics)
+        self.assertLess(metrics["latency_p95_ms"], 100, metrics)
+        self.assertLess(len(scrolls), 200, metrics)
 
     def load(self, drag, path=((1, 0),)):
         machine, link = self.owner()
@@ -239,8 +288,96 @@ class InboxTests(unittest.TestCase):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
         self.addCleanup(right.close)
-        self.link = receiver._Link(left, None, B, None, "127.0.0.1", "Driver", [], None, [], True)
+        session = mock.Mock(spec=["revoke_media"])
+        self.link = receiver._Link(left, session, B, None, "127.0.0.1", "Driver", [], None, [], True)
         self.addCleanup(self.link.close)
+
+    def test_closed_socket_during_quiet_selector_registration_finishes_the_reader(self):
+        self.link.quiet.enabled = True
+        responder = mock.Mock(_max_frame_bytes=protocol.MAX_FRAME_BYTES)
+        poller = receiver.selectors.DefaultSelector()
+        self.addCleanup(poller.close)
+        register = poller.register
+
+        def close_before_registration(sock, events):
+            self.link.close()
+            sock.close()
+            return register(sock, events)
+
+        with mock.patch.object(receiver.selectors, 'DefaultSelector', return_value=poller), \
+                mock.patch.object(poller, 'register', side_effect=close_before_registration), \
+                mock.patch.object(poller, 'close', wraps=poller.close) as close:
+            receiver.LinkResponder._read_ahead(responder, self.link)
+        close.assert_called_once_with()
+        self.assertTrue(self.link.read_done)
+
+    def test_live_selector_registration_value_error_is_not_suppressed(self):
+        self.link.quiet.enabled = True
+        responder = mock.Mock(_max_frame_bytes=protocol.MAX_FRAME_BYTES)
+        poller = receiver.selectors.DefaultSelector()
+        self.addCleanup(poller.close)
+        with mock.patch.object(receiver.selectors, 'DefaultSelector', return_value=poller), \
+                mock.patch.object(poller, 'register', side_effect=ValueError('synthetic live registration')), \
+                self.assertRaisesRegex(ValueError, 'synthetic live registration'):
+            receiver.LinkResponder._read_ahead(responder, self.link)
+        self.assertFalse(self.link.closed.is_set())
+        self.assertTrue(self.link.read_done)
+
+    def test_timeout_after_link_closes_does_not_warn_in_a_later_visit(self):
+        responder = mock.Mock(_max_frame_bytes=protocol.MAX_FRAME_BYTES)
+
+        def timed_out(*_args, **_kwargs):
+            self.link.close()
+            raise socket.timeout()
+
+        with mock.patch.object(protocol, "recv_frame", side_effect=timed_out), \
+                self.assertNoLogs("core.receiver", level="WARNING"):
+            receiver.LinkResponder._read_ahead(responder, self.link)
+        self.assertTrue(self.link.read_done)
+
+    def test_timeout_on_a_live_link_still_warns(self):
+        responder = mock.Mock(_max_frame_bytes=protocol.MAX_FRAME_BYTES)
+        with mock.patch.object(protocol, "recv_frame", side_effect=socket.timeout()), \
+                self.assertLogs("core.receiver", level="WARNING") as logs:
+            receiver.LinkResponder._read_ahead(responder, self.link)
+        self.assertEqual(len(logs.records), 1)
+        self.assertTrue(self.link.read_done)
+
+    def _read_large_mobile_frame(self, kind):
+        self.link.platform = "android"
+        self.link.caps = frozenset(("video-v1", "screen-view-v1", "screen-ink-v1"))
+        self.link.own_caps = self.link.caps
+        prefix = b'{"type":"' + kind.encode("ascii") + b'","data":{}}'
+        plain = prefix + b" " * (screen_ink.MAX_MESSAGE_BYTES - len(prefix))
+        self.link.session = mock.Mock(spec=["revoke_media", "open_raw"])
+        self.link.session.open_raw.return_value = plain
+        message = {"type": kind, "data": {}}
+        received = []
+
+        def receive(parsed, size):
+            received.append((parsed, size))
+            self.link.closed.set()
+            return True
+
+        self.link.receive = receive
+        responder = mock.Mock(_max_frame_bytes=protocol.MAX_FRAME_BYTES, _owner=None)
+        responder._screen_stream_allowed.return_value = True
+        responder._screen_allowed.return_value = False
+        responder._file_v2_frame_allowed.return_value = False
+        with mock.patch.object(protocol, "recv_frame", side_effect=[b"frame", socket.timeout()]), \
+                mock.patch.object(protocol, "parse_message", return_value=message):
+            receiver.LinkResponder._read_ahead(responder, self.link)
+        return received, len(plain)
+
+    def test_128_kib_mobile_screen_ink_frame_is_admitted(self):
+        received, size = self._read_large_mobile_frame("screen_ink")
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0][0]["type"], "screen_ink")
+        self.assertEqual(received[0][1], size)
+
+    def test_large_screen_view_control_keeps_the_small_message_limit(self):
+        received, _size = self._read_large_mobile_frame("screen_view_request")
+        self.assertEqual(received, [])
 
     def moves(self, values):
         for dx, dy, seq in values:

@@ -17,7 +17,7 @@ MAC_FORM = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
 class FormatMacTest(unittest.TestCase):
     def test_six_bytes_become_lower_case_colon_groups(self):
-        self.assertEqual(hardware_win.format_mac(b"\xaa\xbb\xcc\x0d\xee\xff"), "aa:bb:cc:0d:ee:ff")
+        self.assertEqual(hardware_win.format_mac(b"\x00\x00\x5e\x00\x53\x08"), "00:00:5e:00:53:08")
 
     def test_wrong_length_is_unknown(self):
         self.assertEqual(hardware_win.format_mac(b"\xaa\xbb\xcc\xdd\xee"), "")
@@ -32,7 +32,7 @@ class HardwareAddressTowardsTest(unittest.TestCase):
     def test_off_windows_is_unknown_without_touching_the_network(self):
         with mock.patch.object(hardware_win.sys, "platform", "darwin"), \
                 mock.patch.object(pairing, "local_address_towards") as route:
-            self.assertEqual(hardware_win.hardware_address_towards("192.168.77.5"), "")
+            self.assertEqual(hardware_win.hardware_address_towards("192.0.2.5"), "")
         route.assert_not_called()
 
     def test_garbage_host_is_unknown(self):
@@ -42,33 +42,33 @@ class HardwareAddressTowardsTest(unittest.TestCase):
     def test_a_failing_lookup_never_raises(self):
         with mock.patch.object(hardware_win.sys, "platform", "win32"), \
                 mock.patch.object(pairing, "local_address_towards", side_effect=OSError("no route")):
-            self.assertEqual(hardware_win.hardware_address_towards("192.168.77.5"), "")
+            self.assertEqual(hardware_win.hardware_address_towards("192.0.2.5"), "")
 
     def test_a_failing_adapter_walk_never_raises(self):
         with mock.patch.object(hardware_win.sys, "platform", "win32"), \
-                mock.patch.object(pairing, "local_address_towards", return_value="192.168.77.3"), \
+                mock.patch.object(pairing, "local_address_towards", return_value="192.0.2.3"), \
                 mock.patch.object(hardware_win, "_adapter_table", side_effect=OSError("boom")):
-            self.assertEqual(hardware_win.hardware_address_towards("192.168.77.5"), "")
+            self.assertEqual(hardware_win.hardware_address_towards("192.0.2.5"), "")
 
     def test_the_adapter_that_owns_the_routed_address_wins(self):
-        table = [("10.1.0.9", b"\x02\x00\x00\x00\x00\x01"), ("192.168.77.3", b"\xaa\xbb\xcc\xdd\xee\xff")]
+        table = [("198.51.100.9", b"\x02\x00\x00\x00\x00\x01"), ("192.0.2.3", b"\x00\x00\x5e\x00\x53\x01")]
         with mock.patch.object(hardware_win.sys, "platform", "win32"), \
-                mock.patch.object(pairing, "local_address_towards", return_value="192.168.77.3"), \
+                mock.patch.object(pairing, "local_address_towards", return_value="192.0.2.3"), \
                 mock.patch.object(hardware_win, "_adapter_table", return_value=table):
-            self.assertEqual(hardware_win.hardware_address_towards("192.168.77.5"), "aa:bb:cc:dd:ee:ff")
+            self.assertEqual(hardware_win.hardware_address_towards("192.0.2.5"), "00:00:5e:00:53:01")
 
     def test_an_all_zero_adapter_is_skipped(self):
-        table = [("192.168.77.3", bytes(6))]
+        table = [("192.0.2.3", bytes(6))]
         with mock.patch.object(hardware_win.sys, "platform", "win32"), \
-                mock.patch.object(pairing, "local_address_towards", return_value="192.168.77.3"), \
+                mock.patch.object(pairing, "local_address_towards", return_value="192.0.2.3"), \
                 mock.patch.object(hardware_win, "_adapter_table", return_value=table):
-            self.assertEqual(hardware_win.hardware_address_towards("192.168.77.5"), "")
+            self.assertEqual(hardware_win.hardware_address_towards("192.0.2.5"), "")
 
 
 @unittest.skipUnless(sys.platform == "win32", "GetAdaptersAddresses exists only on Windows")
 class RealAdapterTest(unittest.TestCase):
     def test_result_is_unknown_or_well_formed(self):
-        for host in ("192.0.2.1", "192.168.77.5"):
+        for host in ("192.0.2.1", "198.51.100.5"):
             got = hardware_win.hardware_address_towards(host)
             self.assertTrue(got == "" or MAC_FORM.match(got), got)
 

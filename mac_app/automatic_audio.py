@@ -1,0 +1,316 @@
+"""AppKit controls for sound and microphone while input crosses computers."""
+
+import threading
+from functools import partial
+
+import AppKit
+from Foundation import NSURL
+from PyObjCTools import AppHelper
+
+from core import display_identity
+from core.audio_page_model import UPDATE_PAGE, HEAR, MIC, approval_row, approval_row_content, audio_page_model, sound_location
+from core.i18n import N_, tr
+from grouped_settings import OptionRow, SectionPanel
+import macos_compat
+import theme
+import widgets
+
+
+class TaskRow(OptionRow):
+    def __init__(self, *, actions=1, inline=False, caption=None):
+        self.buttons, self.callbacks = [], [None] * actions
+        self.action_bar = widgets.stack(False, spacing=8) if actions else None
+        for index in range(actions):
+            button = widgets.action_button('', partial(self.press, index), single_line=actions == 2)
+            self.action_bar.addArrangedSubview_(widgets.hug(button.view))
+            self.buttons.append(button)
+        super().__init__(description=' ', control=self.action_bar if inline else None, caption=caption)
+        if actions and not inline:
+            self.add(self.action_bar)
+        self.render()
+
+    def press(self, index):
+        if self.callbacks[index] is not None:
+            self.callbacks[index]()
+
+    def render(self, message='', *actions, detail=''):
+        self.description.set('\n'.join(filter(None, (message, detail))))
+        self.view.setHidden_(not (message or detail))
+        if self.action_bar is not None:
+            self.action_bar.setHidden_(not actions)
+        for index, button in enumerate(self.buttons):
+            shown = index < len(actions)
+            if shown:
+                title, self.callbacks[index] = actions[index]
+                button.set_title(title)
+                button.view.setAccessibilityLabel_(title)
+                button.view.setAccessibilityHelp_(message)
+            else:
+                self.callbacks[index] = None
+            button.view.setHidden_(not shown)
+
+    def reveal_action(self):
+        button = self.buttons[0].view
+        if button.window() is not None and button.window().isKeyWindow():
+            button.scrollRectToVisible_(button.bounds())
+            button.window().makeFirstResponder_(button)
+            return True
+        return False
+
+
+def switch(panel, title, on_change):
+    control = widgets.Switch(tr(title), on_change)
+    control.words.view.setHidden_(True)
+    panel.add(OptionRow(tr(title), control.view, wrap_title=True))
+    return control
+
+
+class HearPrompt:
+    """Present the crossing offer without making Beamer the active app."""
+
+    def __init__(self):
+        self.decision = self.open_audio = None
+        self.panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((0, 0), (520, 68)),
+            AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskNonactivatingPanel,
+            AppKit.NSBackingStoreBuffered, False)
+        self.panel.setTitle_(tr('Audio'))
+        self.panel.setReleasedWhenClosed_(False)
+        self.panel.setHidesOnDeactivate_(False)
+        self.panel.setBecomesKeyOnlyIfNeeded_(True)
+        self.panel.setFloatingPanel_(True)
+        self.panel.setCollectionBehavior_(AppKit.NSWindowCollectionBehaviorMoveToActiveSpace)
+        self.content = content = widgets.stack(False, spacing=8)
+        content.setAlignment_(AppKit.NSLayoutAttributeCenterY)
+        self.question = widgets.Label('', wrap=True)
+        widgets.add(content, widgets.squeeze(self.question.view))
+        self.question_link = widgets.action_button(
+            '', self.open, style='link', cap=326, text_alignment=AppKit.NSTextAlignmentLeft)
+        widgets.add(content, widgets.squeeze(self.question_link.view))
+        self.buttons = [widgets.action_button('', partial(self.respond, allow), single_line=True)
+                        for allow in (True, False)]
+        for button in self.buttons:
+            widgets.add(content, widgets.hug(button.view))
+        view = self.panel.contentView()
+        view.addSubview_(content)
+        widgets.pin(content, view, (12, 16, 12, 16))
+
+    def show(self, message, labels, decision, *, open_audio=None):
+        self.decision, self.open_audio = decision, open_audio
+        self.question.view.setHidden_(open_audio is not None)
+        self.question_link.view.setHidden_(open_audio is None)
+        if open_audio is None:
+            self.question.set(message)
+        else:
+            self.question_link.set_title(message)
+            self.question_link.view.setAccessibilityLabel_(message)
+        for button, label in zip(self.buttons, labels):
+            button.set_title(label)
+            button.view.setAccessibilityLabel_(label)
+        self.panel.contentView().layoutSubtreeIfNeeded()
+        self.panel.setContentSize_((520, max(68, self.content.fittingSize().height + 24)))
+        screen = AppKit.NSScreen.mainScreen()
+        if screen is not None:
+            frame = screen.visibleFrame()
+            self.panel.setFrameTopLeftPoint_((AppKit.NSMaxX(frame) - 536, AppKit.NSMaxY(frame) - 16))
+        self.panel.orderFrontRegardless()
+
+    def hide(self):
+        self.decision = self.open_audio = None
+        self.panel.orderOut_(None)
+
+    def open(self):
+        if self.open_audio is not None and self.open_audio():
+            self.hide()
+
+    def respond(self, allow):
+        if self.decision is not None and self.decision(allow=allow):
+            self.hide()
+
+
+class AutomaticAudio(SectionPanel):
+    def __init__(self, page, service, open_computers, open_url):
+        super().__init__('')
+        self.heading.setHidden_(True)
+        self.page, self.service, self.open_computers = page, service, open_computers
+        self.open_url = open_url or (lambda url: AppKit.NSWorkspace.sharedWorkspace().openURL_(
+            NSURL.URLWithString_(url)))
+        self.highlight = self.permission_request = None
+        self.approval_peer = None
+        self._announced_approval = None
+        self.approval_title = widgets.Label('', weight=600, wrap=True)
+        self.approval_clock = AppKit.NSImageView.alloc().init()
+        self.approval_clock.setImage_(macos_compat.system_symbol(AppKit, 'clock'))
+        macos_compat.configure_symbol(AppKit, self.approval_clock, 13)
+        self.approval_clock.setAccessibilityElement_(False)
+        heading = widgets.stack(False, spacing=6)
+        heading.setAlignment_(AppKit.NSLayoutAttributeCenterY)
+        # Side by side: a full-width fill on either one collapses the row to the clock's width.
+        widgets.add(heading, widgets.hug(self.approval_clock), full_width=False)
+        widgets.add(heading, self.approval_title.view, full_width=False)
+        self.incoming = self.add(TaskRow(actions=2, caption=heading))
+        self.toggle = switch(self, HEAR, page.set_hearing)
+        self.mic = switch(self, MIC, lambda enabled: page._change(mic_enabled=enabled))
+        self.prompt = self.add(TaskRow(actions=2, inline=True))
+        self.routes = {key: self.add(TaskRow()) for key in ('sound', 'mic')}
+        self.help = self.add(TaskRow(actions=0))
+        self.feedback = self.add(TaskRow(actions=0))
+        self.location = self.add(TaskRow(actions=0))
+        self.sound_setup = self.add(TaskRow())
+        self._sound_setup_pending = False
+
+    def save_action(self, action, *args, **kwargs):
+        self.help.render()
+        self.page.set_error('' if action(*args, **kwargs) else tr('The audio setting could not be saved. Try again.'))
+        self.page.refresh()
+
+    def perform(self, key, peer, status):
+        service = self.service
+        if status.action == 'computers':
+            self.open_computers()
+        elif status.action == 'update':
+            self.open_url(UPDATE_PAGE)
+        elif status.action == 'cancel':
+            self.save_action(service.approvals.cancel, peer, service.approvals.snapshot(peer).request)
+        elif status.action == 'ask':
+            if service.automatic_status()['peer'] == peer:
+                self.save_action(service.ensure_hear_approval, peer)
+        elif status.action == 'resume':
+            if service.automatic_status()['peer'] == peer:
+                self.page._resume()
+        elif status.action in ('fix', 'choose'):
+            self.fix(key, peer, status)
+
+    def fix(self, key, peer, status):
+        model = self.service.automatic_status()
+        task = model['rows'].get(key, {})
+        if (model['peer'], task.get('reason'), task.get('owner')) != (
+                peer, status.reason, status.owner) or task.get('state') not in ('blocked', 'paused'):
+            self.page.refresh()
+            return
+        if status.action == 'choose':
+            self.page.open_more()
+            return
+        if status.owner == 'remote':
+            self.save_action(self.service.show_remote_audio_fix, key)
+            return
+        fix = self.service.local_automatic_fix(key)
+        action = fix['action'] if fix else 'retry'
+        if action == 'open_url':
+            self.open_url(fix['url'])
+        elif action == 'show_info':
+            self.help.render(fix['details'])
+        elif action == 'request_permission':
+            if self.permission_request is None:
+                self.permission_request = (key, peer, status.reason)
+                self.page.refresh()
+                threading.Thread(target=self._request_permission,
+                                 args=self.permission_request, name='audio-permission', daemon=True).start()
+        else:
+            self.save_action(self.service.retry_automatic, key)
+
+    def _request_permission(self, key, peer, reason):
+        try:
+            self.service.request_automatic_permission(key, peer, reason, confirmed=True)
+        finally:
+            AppHelper.callAfter(self._permission_finished)
+
+    def _permission_finished(self):
+        self.permission_request = None
+        self.page.refresh()
+
+    def _prepare_sound_capture(self):
+        if self._sound_setup_pending:
+            return
+        self._sound_setup_pending = True
+        self.page.refresh()
+
+        def request():
+            try:
+                self.service.request_sound_capture_setup(confirmed=True)
+            finally:
+                AppHelper.callAfter(self._sound_setup_finished)
+
+        threading.Thread(target=request, name='audio-permission', daemon=True).start()
+
+    def _sound_setup_finished(self):
+        self._sound_setup_pending = False
+        self.page.refresh()
+
+    def _refresh_sound_setup(self, sound, incoming):
+        # The active route already offers its own repair on the same page.
+        if self._sound_setup_pending:
+            self.sound_setup.render(tr('Waiting for macOS permission…'))
+            return
+        if self.service is None or incoming or (sound.owner == 'local' and sound.reason.startswith('sound_permission_')):
+            self.sound_setup.render()
+            return
+        fix = self.service.sound_capture_setup()
+        if not fix:
+            self.sound_setup.render()
+            return
+        action = partial(self.open_url, fix['url']) if fix['action'] == 'open_url' else self._prepare_sound_capture
+        self.sound_setup.render(fix['message'], (fix['label'], action))
+
+    def _announce_approval(self, entry, title, message):
+        peer, _name, state = entry
+        key = peer, state.request, state.state
+        window = self.incoming.view.window()
+        if window is not None and window.isKeyWindow() and key != self._announced_approval:
+            self._announced_approval = key
+            AppKit.NSAccessibilityPostNotificationWithUserInfo(
+                window, AppKit.NSAccessibilityAnnouncementRequestedNotification,
+                {AppKit.NSAccessibilityAnnouncementKey: f'{title}. {message}',
+                 AppKit.NSAccessibilityPriorityKey: AppKit.NSAccessibilityPriorityMedium})
+
+    def refresh(self, settings):
+        raw, peer, sound, mic, prompt, incoming = audio_page_model(settings, self.service)
+        self.toggle.value = raw['hear_controlled']
+        self.mic.value = raw['mic_enabled']
+        self.toggle.set_enabled(self.service is not None)
+        self.mic.set_enabled(self.service is not None)
+        self.toggle.view.setAccessibilityHelp_(sound.message)
+        self.mic.view.setAccessibilityHelp_(mic.message)
+        if self.service is not None:
+            self.highlight = self.service.take_audio_fix_highlight() or self.highlight
+        for key, status in (('sound', sound), ('mic', mic)):
+            row = self.routes[key]
+            if key == 'sound' and (prompt or incoming):
+                row.render()
+                continue
+            if self.permission_request == (key, peer, status.reason) and status.owner == 'local':
+                row.render(tr('Waiting for macOS permission…'))
+                continue
+            actions = [(status.label, partial(self.perform, key, peer, status))] if status.action else []
+            row.render(status.message, *actions,
+                       detail=display_identity.redact(status.detail, settings.get('hide_addresses', False)))
+            if self.highlight == (peer, key, status.reason) and actions and row.reveal_action():
+                self.highlight = None
+        if prompt:
+            offer, message = prompt
+            self.prompt.render(message, *((tr(title), partial(self.save_action,
+                self.service.respond_to_hear_prompt, offer, allow=allow))
+                for title, allow in ((N_('Turn on'), True), (N_('Not now'), False))))
+        else:
+            self.prompt.render()
+        entry = approval_row(settings, self.service, self.approval_peer)
+        if entry is None:
+            self.approval_peer = self._announced_approval = None
+            self.incoming.render()
+        else:
+            title, message, countdown, actions = approval_row_content(entry, self.service)
+            pending = entry[2].state == 'incoming'
+            self.approval_title.set(title, ink='signal' if pending else 'ink')
+            self.approval_clock.setHidden_(not pending)
+            if pending:
+                self.approval_clock.setContentTintColor_(theme.colour('signal'))
+            widgets.paint(self.incoming.view, stroke='signal' if pending else None, radius=4)
+            self.incoming.render(message, *((label, partial(self.save_action, action))
+                                            for label, action in actions), detail=countdown)
+            for button in self.incoming.buttons:
+                button.view.setAccessibilityHelp_(f'{title}. {message}')
+            self._announce_approval(entry, title, message)
+        self.feedback.render(self.page.error)
+        self.location.render(sound_location(settings, peer))
+        self._refresh_sound_setup(sound, incoming)
+        super().refresh()

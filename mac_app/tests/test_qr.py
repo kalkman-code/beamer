@@ -11,7 +11,7 @@ import Quartz
 
 import qr
 
-TEXT = "beamer://pair?host=192.168.1.20&port=24821&code=123456&k=" + "Ab_-" * 5 + "Ab"
+TEXT = "beamer://pair?host=192.0.2.20&port=24821&code=123456&k=" + "Ab_-" * 5 + "Ab"
 
 
 def decoded(image):

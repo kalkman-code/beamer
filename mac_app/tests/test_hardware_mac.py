@@ -13,12 +13,12 @@ import hardware_mac
 from core import pairing
 
 MAC_FORM = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
-TABLE = ({"192.168.1.5": "en0", "10.9.0.2": "utun3"}, {"en0": b"\xaa\xbb\xcc\x0d\xee\xff", "utun3": b""})
+TABLE = ({"192.0.2.5": "en0", "192.0.2.2": "utun3"}, {"en0": b"\x00\x00\x5e\x00\x53\x08", "utun3": b""})
 
 
 class FormatMacTest(unittest.TestCase):
     def test_six_bytes_become_lower_case_colon_groups(self):
-        self.assertEqual(hardware_mac.format_mac(b"\xaa\xbb\xcc\x0d\xee\xff"), "aa:bb:cc:0d:ee:ff")
+        self.assertEqual(hardware_mac.format_mac(b"\x00\x00\x5e\x00\x53\x08"), "00:00:5e:00:53:08")
 
     def test_wrong_length_and_all_zero_are_unknown(self):
         self.assertEqual(hardware_mac.format_mac(b"\xaa\xbb\xcc\xdd\xee"), "")
@@ -33,19 +33,19 @@ class HardwareAddressTowardsTest(unittest.TestCase):
             return hardware_mac.hardware_address_towards(host)
 
     def test_the_adapter_that_carries_the_route_names_the_address(self):
-        self.assertEqual(self.towards("192.168.1.9", "192.168.1.5"), "aa:bb:cc:0d:ee:ff")
+        self.assertEqual(self.towards("192.0.2.9", "192.0.2.5"), "00:00:5e:00:53:08")
 
     def test_an_interface_with_no_link_layer_address_is_unknown(self):
-        self.assertEqual(self.towards("10.9.0.1", "10.9.0.2"), "")
+        self.assertEqual(self.towards("192.0.2.1", "192.0.2.2"), "")
 
     def test_an_address_on_no_interface_is_unknown(self):
-        self.assertEqual(self.towards("172.16.0.1", "172.16.0.2"), "")
+        self.assertEqual(self.towards("198.51.100.1", "198.51.100.2"), "")
 
     def test_failures_are_unknown_not_raised(self):
         with mock.patch.object(hardware_mac, "_interface_table", side_effect=OSError("getifaddrs")):
-            self.assertEqual(hardware_mac.hardware_address_towards("192.168.1.9"), "")
+            self.assertEqual(hardware_mac.hardware_address_towards("192.0.2.9"), "")
         with mock.patch.object(pairing, "local_address_towards", side_effect=OSError("unreachable")):
-            self.assertEqual(hardware_mac.hardware_address_towards("192.168.1.9"), "")
+            self.assertEqual(hardware_mac.hardware_address_towards("192.0.2.9"), "")
 
     def test_no_host_is_unknown_without_touching_the_network(self):
         with mock.patch.object(pairing, "local_address_towards") as route:
@@ -55,7 +55,7 @@ class HardwareAddressTowardsTest(unittest.TestCase):
     def test_off_macos_is_unknown_without_touching_the_network(self):
         with mock.patch.object(hardware_mac.sys, "platform", "win32"), \
                 mock.patch.object(pairing, "local_address_towards") as route:
-            self.assertEqual(hardware_mac.hardware_address_towards("192.168.1.9"), "")
+            self.assertEqual(hardware_mac.hardware_address_towards("192.0.2.9"), "")
         route.assert_not_called()
 
 

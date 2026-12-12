@@ -14,8 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import kvm_bridge_app  # noqa: E402
+import dock_visibility  # noqa: E402
+import pages  # noqa: E402
 import settings_store  # noqa: E402
-from bridge_fakes import PAIRED_TOKEN  # noqa: E402
+from bridge_fakes import FakeClipboard, FakeQuartz, PAIRED_TOKEN, stop_controller  # noqa: E402
 from fake_link import FakeLink  # noqa: E402
 from test_same_on_both import PEER, pc_message  # noqa: E402
 from wake import WakingController  # noqa: E402
@@ -25,16 +27,15 @@ REGULAR, ACCESSORY = AppKit.NSApplicationActivationPolicyRegular, AppKit.NSAppli
 
 
 class DockWindowTests(unittest.TestCase):
-    def test_menu_bar_toggle_changes_the_saved_dock_choice_and_reflects_the_tick(self):
+    def test_window_switch_keeps_the_dock_choice_reachable_without_a_menu_duplicate(self):
         self.tray.control_window = self.window
-        self.tray.dock_item = types.SimpleNamespace(state=True)
         self.tray.apply_activation_policy(window_open=False)
-        kvm_bridge_app.TrayApp.toggle_dock(self.tray, None)
+        self.window.dock_switch._toggle()
         self.assertFalse(self.store.current()["show_in_dock"])
-        self.assertFalse(self.tray.dock_item.state)
-        kvm_bridge_app.TrayApp.toggle_dock(self.tray, None)
+        self.assertFalse(self.window.dock_switch.value)
+        self.window.dock_switch._toggle()
         self.assertTrue(self.store.current()["show_in_dock"])
-        self.assertTrue(self.tray.dock_item.state)
+        self.assertTrue(self.window.dock_switch.value)
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -46,11 +47,18 @@ class DockWindowTests(unittest.TestCase):
         path.write_text(json.dumps(raw))
         self.store = settings_store.SettingsStore(path)
         logger = logging.getLogger("test-dock-window")
+        controller = WakingController(self.store.load(), logger=logger, link_factory=FakeLink,
+                                     book=self.store.book(), quartz=FakeQuartz,
+                                     clipboard=FakeClipboard(), desktop_bounds=lambda: (0, 0, 1920, 1080))
+        self.addCleanup(stop_controller, controller)
+        controller.start_input_capture = mock.Mock()
+        controller._set_cursor_follows_mouse = mock.Mock()
         with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
                 mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
             self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                WakingController(self.store.load(), logger=logger, link_factory=FakeLink, book=self.store.book()),
-                self.store, logger)
+                controller, self.store, logger)
+            from test_window_geometry import preload_pages
+            preload_pages(self.window)
         self.addCleanup(self.window.appearance_watch.stop)
         self.sent = []
         self.window.controller.send_settings = lambda data, source=None: self.sent.append(data) or True
@@ -89,6 +97,42 @@ class DockWindowTests(unittest.TestCase):
         self.assertTrue(self.window.dock_switch.value)
         self.tray.apply_activation_policy(window_open=False)
         self.assertEqual(self.policies, [REGULAR])
+
+    def test_footer_describes_close_with_menu_bar_or_dock_visibility(self):
+        for dock, menu_bar in ((True, True), (True, False), (False, True)):
+            with self.subTest(dock=dock, menu_bar=menu_bar):
+                self.window._set_show_in_tray(True)
+                self.window._set_show_in_dock(dock)
+                self.window._set_show_in_tray(menu_bar)
+                shown = dock_visibility.menu_bar_visible(dock, menu_bar)
+                for key in (*pages.KEYS, 'parity'):
+                    self.window._select_page(key)
+                    message = self.window._footer_message
+                    if key == "overview":
+                        # Overview has no commit bar, so there is no footer to be untrue.
+                        self.assertEqual(message, "")
+                        self.assertTrue(self.window.commit_bar.isHidden())
+                    elif shown:
+                        self.assertTrue(message.endswith((pages.FOOTER_RUNNING, "Beamer stays in the menu bar.")), message)
+                    else:
+                        # With the menu bar item hidden the footer must not send people to it.
+                        self.assertTrue(message.endswith(pages.FOOTER_RUNNING), message)
+                        self.assertNotIn("menu bar", message)
+                self.show()
+                self.close()
+                self.assertEqual(self.policies[-1], REGULAR if dock else ACCESSORY)
+                AppKit.NSApp.terminate_.assert_not_called()
+
+    def test_footer_follows_the_menu_bar_switch_on_the_open_page(self):
+        self.window._set_show_in_dock(True)
+        self.window._set_show_in_tray(True)
+        self.window._select_page("design")
+        self.assertTrue(self.window._footer_message.endswith("Beamer stays in the menu bar."))
+        self.window._set_show_in_tray(False)
+        self.assertTrue(self.window._footer_message.endswith(pages.FOOTER_RUNNING))
+        self.assertNotIn("menu bar", self.window._footer_message)
+        self.window._set_show_in_tray(True)
+        self.assertTrue(self.window._footer_message.endswith("Beamer stays in the menu bar."))
 
     def test_turned_off_it_stays_while_the_window_is_open_and_goes_when_it_closes(self):
         self.show()
@@ -132,6 +176,23 @@ class DockWindowTests(unittest.TestCase):
 
     def saved(self):
         return type(self.store)(self.store.path).current()
+
+    def test_reload_settings_applies_a_hand_edited_dock_menu_bar_and_response_time_choice(self):
+        outside = type(self.store)(self.store.path)
+        edited = dict(outside.current(), show_in_dock=False, show_in_tray=True, tray_response_time=True)
+        outside.save_settings(edited)
+        self.tray.control_window = self.window
+        self.tray.controller = self.window.controller
+        self.tray.logger = logging.getLogger("test-dock-window")
+        self.tray.notify_user = mock.Mock()
+        self.tray.request_status_refresh = mock.Mock()
+        kvm_bridge_app.TrayApp.reload_config(self.tray, None)
+        self.assertFalse(self.window.dock_switch.value)
+        self.assertTrue(self.window.tray_switch.value)
+        self.assertTrue(self.window.tray_response_switch.value)
+        self.assertEqual(self.policies[-1], ACCESSORY)
+        self.status_item.setVisible_.assert_called_with(True)
+        self.tray.request_status_refresh.assert_called_once_with()
 
     def test_an_existing_settings_file_shows_beamer_in_the_menu_bar(self):
         self.assertTrue(self.saved()["show_in_tray"])

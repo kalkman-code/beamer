@@ -6,11 +6,12 @@ import unittest
 import sys
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core import protocol
+from core import protocol, feature_flags
 from settings_store import SettingsStore, SettingsError, PEER_DEFAULTS, config_to_raw
 
 
@@ -55,9 +56,10 @@ class PhoneSettingsTests(unittest.TestCase):
         self.store.save({**config_to_raw(self.store.load()), "auth_token": ""})
         self.assertEqual(self.store.current()["peers"], [phone])
 
+    @mock.patch.object(feature_flags, "PHONE_FEATURES", True)
     def test_phone_target_fields_are_cleared_but_permissions_are_preserved(self):
         phone = peer(1, 0)
-        phone.update(send=True, host="192.0.2.40", hw="aa:bb:cc:dd:ee:ff", side="left",
+        phone.update(send=True, host="192.0.2.40", hw="00:00:5e:00:53:01", side="left",
                      side_set_at=1, side_by=phone["id"], jump_key="ctrl+shift+2", allow_drive=False, in_use=False)
         self.store.save_settings({**self.store.current(), "peers": [phone],
                                   "zones": [{"peer": phone["id"], "kind": "edge"}],

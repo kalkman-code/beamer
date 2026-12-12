@@ -1,4 +1,4 @@
-"""GH19: exercise the real pipe reader without changing accounts or sign-in tasks."""
+"""Exercise the real pipe reader without changing accounts or sign-in tasks."""
 
 import json
 import logging
@@ -17,13 +17,13 @@ import firewall_win
 class WindowsToolEncodingTests(unittest.TestCase):
     def test_oem_task_xml_preserves_accented_owner_and_profile(self):
         exe = r"C:\Users\Élodie\AppData\Local\Beamer\Beamer.exe"
-        xml = autostart_win.task_xml(exe, r"STUDIO-PC\Élodie")
+        xml = autostart_win.task_xml(exe, r"EXAMPLE-PC\Élodie")
         data = xml.encode("oem")
         command = [sys.executable, "-c", f"import os; os.write(1, {data!r})"]
         result = autostart_win._run(command)
         self.assertEqual(result.stdout, xml)
         with patch.object(autostart_win, "installed_exe", return_value=None):
-            self.assertTrue(autostart_win.is_enabled(lambda args: result, r"STUDIO-PC\Élodie"))
+            self.assertTrue(autostart_win.is_enabled(lambda args: result, r"EXAMPLE-PC\Élodie"))
 
     def test_oem_stderr_preserves_the_refusal_and_exit_code(self):
         message = "Échec : accès refusé."
@@ -35,7 +35,7 @@ class WindowsToolEncodingTests(unittest.TestCase):
         self.assertEqual(result.stderr, message)
 
     def test_bom_marked_utf16_task_xml_is_read_as_unicode(self):
-        xml = autostart_win.task_xml(r"C:\Users\José\Beamer.exe", r"STUDIO-PC\José")
+        xml = autostart_win.task_xml(r"C:\Users\José\Beamer.exe", r"EXAMPLE-PC\José")
         data = xml.encode("utf-16")
         result = autostart_win._run([
             sys.executable, "-c", f"import os; os.write(1, {data!r})",

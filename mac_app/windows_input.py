@@ -22,8 +22,11 @@ import hardware_mac
 import input_injector_mac
 import no_unlock
 from core import protocol
+from core import media_key_policy
+from core import feature_flags
 from core import peerlist
 from core import receiver
+from core.receive_awake import ReceiveAwake
 from core import settings_sync
 from core.receiver import LinkResponder, ServerState
 
@@ -35,8 +38,10 @@ class WindowsInput:
     tick, so a port, a pairing or a switch changed in the window takes effect without anyone
     restarting Beamer."""
 
-    def __init__(self, controller, logger=None, arrangement_callback=None, pressure_callback=None, arrival_callback=None):
+    def __init__(self, controller, logger=None, arrangement_callback=None, pressure_callback=None, arrival_callback=None,
+                 arrival_peer_callback=None, response_time_callback=None):
         self._controller = controller
+        self._receive_awake = ReceiveAwake()
         self._logger = logger or LOGGER
         # A peer can change the arrangement too, and it reaches this Mac over whichever of the two
         # links is up: this one, or the Mac's own, which bridge.py handles. Both end at the same
@@ -49,14 +54,38 @@ class WindowsInput:
         self.state = ServerState.STOPPED
         self.detail = "Not listening"
         self.settings_callback = None
+        self.speeds_callback = None
+        self.phone_layout_callback = None
+        self.pointer_style_callback = None
         self.paired_callback = None
         self.server = LinkResponder(
             controller.book,
             controller.identity,
+            reverse_enabled=feature_flags.ANDROID_REVERSE_ENABLED,
+            reverse_changed=controller.reverse_changed,
+            reverse_message=controller.reverse_message,
+            audio_service=getattr(controller, "audio_service", None),
+            headless_service=getattr(controller, "headless_service", None),
+            portal_peek_service=getattr(controller, 'portal_peek_service', None),
+            screen_view_service=getattr(controller, 'screen_view_service', None),
+            app_beam_service=getattr(controller, 'app_beam_service', None),
+            shortcuts_provider=lambda: controller.file_settings().get('mobile_shortcuts'),
+            video_service=getattr(controller, 'video_service', None),
+            screen_stream_service=getattr(controller, 'screen_stream_service', None),
             status_callback=self._on_status,
+            response_time_callback=response_time_callback,
+            media_keys_allowed=lambda: media_key_policy.permits_receive(
+                controller.cfg.crossing.get("media_policy", media_key_policy.DEFAULT)),
+            media_keys_send_allowed=lambda: media_key_policy.permits_send(
+                controller.cfg.crossing.get("media_policy", media_key_policy.DEFAULT)),
+            media_keys_follow_pointer=lambda: controller.cfg.crossing.get("media_policy") == "follow",
             injector=input_injector_mac,
             desktop=desktop_mac,
+            cursor_concealment=lambda: getattr(controller.cfg, 'cursor_concealment', False),
             clipboard=clipboard_mac,
+            clipboard_settings=controller.clipboard_settings,
+            clipboard_progress=controller._clipboard_progress,
+            clipboard_files=controller.clipboard_files,
             unlock=no_unlock,
             hardware=hardware_mac.hardware_address_towards,
             # The machine this Mac's input is on, as bytes, so a `busy` refusal can name it.
@@ -64,26 +93,48 @@ class WindowsInput:
             zones=controller.book.zones,
             notch_span=lambda: controller.notch_range,
             owner_callback=self._on_owner,
+            independent_sources=lambda: controller.cfg.independent_sources,
+            input_sources=self._input_sources,
+            key_routes=lambda: getattr(controller.cfg, "key_routes", {}),
+            key_route_sources=lambda: getattr(controller.cfg, "key_route_sources", {}),
+            key_route_links=controller._key_route_links,
             # The crossing effects: the push home through a zone, and a peer's pointer landing
             # here. Both fire on a link's thread; the app marshals them.
             pressure_callback=pressure_callback,
             arrival_callback=arrival_callback,
+            arrival_peer_callback=arrival_peer_callback,
             arrangement_callback=self._on_arrangement,
             settings_callback=self._on_settings,
+            group_callback=lambda peer, message: getattr(controller.book, "group_runtime", None)
+                and controller.book.group_runtime.handle(peer, message),
+            desktop_action_callback=controller.receive_desktop_action,
+            phone_layout_callback=self._on_phone_layout,
+            pointer_style_callback=self._on_pointer_style,
+            beam_endpoint=getattr(controller, 'beam_endpoint', None),
             paired_callback=self._on_paired,
             identify_callback=controller.receive_identify_screens,
             link_callback=self._on_link,
+            file_callback=controller.file_transfers.receive,
+            local_motion=controller.local_actions.motion,
+            local_motion_enabled=lambda: controller.local_actions.enabled,
             announce=self._announce,
         )
         controller.responder = self.server
         controller.send_peer_home = self.server.send_home
         # Pause crossing and the full-screen hold are about this screen: a peer's pointer does not
         # go onward or home through a held edge either.
-        self.server.edges_held = lambda: controller.crossing_paused or controller.full_screen_app is not None
+        self.server.edges_held = lambda: (
+            controller.crossing_held or controller.drawing_hold or controller.full_screen_app is not None)
+        self.server.local_motion_cancel = controller.local_actions.cancel
+        self.server.local_crossing_paused = lambda: controller.crossing_paused
 
     @property
     def receiving(self) -> bool:
         return bool(self._controller.receiving)
+
+    def _input_sources(self):
+        cfg = self._controller.cfg
+        return {"keyboard": cfg.keyboard_source, "mouse": cfg.pointer_source}
 
     @property
     def peer_settings(self):
@@ -96,10 +147,17 @@ class WindowsInput:
 
     def sync(self, cfg) -> None:
         self._controller.crossing_displays_changed()
+        self.server.input_sources_changed()
         speeds = (cfg.pointer_speed, cfg.scroll_speed, cfg.reverse_scroll)
         if self.server.input_scale is None or speeds != self._speeds:
             self._speeds = speeds
             self.server.input_scale = receiver.InputScale(*speeds)
+            if self.speeds_callback is not None:
+                # Telling followers is secondary; a send fault must not stop this listener's own restart.
+                try:
+                    self.speeds_callback()
+                except Exception:
+                    self._logger.exception("A speed change could not be shared with following Nodes")
         wanted = self._controller.own_port
         with self._lock:
             if wanted == self._running_for and self.server.listening:
@@ -118,6 +176,8 @@ class WindowsInput:
             self._running_for = wanted
             self._armed_for = self._held()
         try:
+            self._receive_awake.close()
+            self._receive_awake = ReceiveAwake()
             self.server.start(wanted)
         except Exception:
             self._logger.exception("The listener for other machines' input could not start")
@@ -125,13 +185,19 @@ class WindowsInput:
     def _held(self):
         """What the responder arms and answers from: the peers' ids, tokens, sides and switches, and the zones."""
         book = self._controller.book
-        peers = tuple((p.get("id"), p.get("token"), p.get("side"), p.get("allow_drive"), p.get("in_use", True)) for p in book.peers())
-        return peers, json.dumps(book.zones(), sort_keys=True)
+        with book.lock:
+            settings = book._load() or {}
+            peers = tuple((p.get("id"), p.get("token"), p.get("side"), p.get("allow_drive"), p.get("in_use", True))
+                          for p in settings.get("peers", ()))
+            return peers, json.dumps(settings.get("zones", []), sort_keys=True)
 
     def stop(self) -> None:
         with self._lock:
             self._running_for = None
-        self.server.stop()
+        try:
+            self.server.stop()
+        finally:
+            self._receive_awake.close()
         self._controller.set_receiving(False)
         try:
             input_injector_mac.release_all()
@@ -165,7 +231,8 @@ class WindowsInput:
             caps = self.server.caps_of(peer)
             if protocol.id_text(peer) == source or caps is None or "settings" not in caps or self._outbound_up(peer):
                 continue
-            sent = self.server.send(peer, protocol.settings_msg(settings_sync.for_capabilities(data, caps))) or sent
+            sent = self.server.send(peer, protocol.settings_msg(settings_sync.for_capabilities(
+                data, caps, own_id=protocol.id_text(self._controller.identity()["id"])))) or sent
         return sent
 
     def _announce(self, peer: bytes):
@@ -196,15 +263,26 @@ class WindowsInput:
         if entry.get("port") != 0 and "profiles" in caps:
             self._controller.send_desk_to(text)
         if entry.get("port") != 0 and "settings" in caps and "layout" not in caps:
-            messages += [dict(m, data=settings_sync.for_capabilities(m.get("data", {}), caps))
+            messages += [dict(m, data=settings_sync.for_capabilities(
+                m.get("data", {}), caps, own_id=protocol.id_text(self._controller.identity()["id"])))
                          for m in self._controller.announce() if m.get("type") == protocol.MSG_SETTINGS]
         return messages
 
     def _on_link(self, peer, up):
+        runtime = getattr(self._controller.book, "group_runtime", None)
+        if runtime is not None:
+            runtime.connection(peer, up, self.server.group_caps_of(peer), route="inbound")
+        self._controller.file_link_changed(peer, up)
         if up:
             self._controller.profiles_capable()
         if up or not self._outbound_up(peer):
             self._controller.reset_desk_peer(protocol.id_text(peer))
+        notify = getattr(self._controller, "on_inbound_link", None)
+        if callable(notify):
+            notify(peer, up)
+        callback = getattr(self._controller, "on_status_change", None)
+        if callback is not None:
+            callback()
 
     def _on_arrangement(self, peer, read) -> None:
         if self._arrangement_callback is None:
@@ -220,6 +298,15 @@ class WindowsInput:
         if peer in desktops and self.settings_callback is not None:
             self.settings_callback(data, protocol.id_text(peer))
 
+    def _on_phone_layout(self, peer, message) -> None:
+        if self.phone_layout_callback is not None:
+            self.phone_layout_callback(protocol.id_text(peer), message)
+
+    def _on_pointer_style(self, state) -> bool:
+        if self.pointer_style_callback is None:
+            return False
+        return self.pointer_style_callback(state) is not False
+
     def _on_paired(self, peer, ids) -> None:
         self._controller.book.store_paired(protocol.id_text(peer), [protocol.id_text(ident) for ident in ids])
         if self.paired_callback is not None:
@@ -228,8 +315,29 @@ class WindowsInput:
     def _on_status(self, state, detail) -> None:
         self.state = state
         self.detail = detail
+        callback = getattr(self._controller, "on_status_change", None)
+        if callback is not None:
+            callback()
 
     def _on_owner(self, peer) -> None:
+        self._receive_awake.update(peer is not None)
         # The responder itself releases whatever the owner was holding before this fires.
+        previous = self._controller.driver
         self._controller.driver = protocol.id_text(peer) if peer is not None else None
         self._controller.set_receiving(peer is not None)
+        pending = getattr(self._controller, "_drag19_pending_owner_request", None)
+        trace_owner_state = getattr(self._controller, "_drag19_trace_owner_state", None)
+        if (pending is not None and previous == pending.get("owner_peer") and peer is None):
+            if trace_owner_state is not None:
+                trace_owner_state(
+                    "owner_request_reply", caller="mac_app.windows_input.InputServer._on_owner",
+                    request=pending.get("request"), reply="owner_transition_to_home",
+                    trace_id=pending.get("trace_id"), owner_peer=previous,
+                    peer=pending.get("peer"), edge=pending.get("edge"), event=pending.get("event", {}))
+            self._controller._drag19_pending_owner_request = None
+        elif trace_owner_state is not None:
+            trace_owner_state("owner_state_changed", caller="mac_app.windows_input.InputServer._on_owner",
+                              previous_owner=previous, new_owner=self._controller.driver)
+        callback = getattr(self._controller, 'on_status_change', None)
+        if previous != self._controller.driver and callback is not None:
+            callback()

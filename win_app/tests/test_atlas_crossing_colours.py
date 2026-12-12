@@ -85,7 +85,7 @@ class AtlasCrossingColoursTests(unittest.TestCase):
         for state, crosses, own, name, expected in (
                 ("edge", True, False, "", "Crosses"),
                 ("edge", False, False, "", "Edge off"),
-                ("gap", True, False, "", "Drag to connect"),
+                ("gap", True, False, "", "Drag to touch"),
                 ("between", False, False, "Studio", "Crosses to Studio"),
                 ("between", False, False, "", "Set elsewhere"),
                 ("set-elsewhere", False, False, "Studio", "Set on Studio"),

@@ -3,6 +3,7 @@ version 6 PC over loopback: the Mac's real controller driving a real LinkRespond
 the Mac's real responder driven by a scripted initiator (the PC's own pointer and take). The v6
 differences are named where a test pins one."""
 
+import copy
 import itertools
 import os
 import sys
@@ -13,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from bridge_fakes import PAIRED_TOKEN, FakeQuartz, crossing_config
-from core import protocol, return_edge, ways
+from core import crossing_state, protocol, return_edge, ways
 from core.tests.responder_harness import HERE
 from crossing import CORNERS, EDGES, OPPOSITE, CrossingEngine
 from settings_store import config_to_raw
@@ -311,7 +312,7 @@ class WhatIsSharedTests(unittest.TestCase):
 
         line = pages.SCOPE["crossing"]
         self.assertNotIn("Two are shared", line)
-        self.assertIn("Its side is shared with that machine", line)
+        self.assertIn("Its side is shared with it", line)
 
 
 def pc_at_edge(duo, edge):
@@ -340,6 +341,11 @@ class MacToPcTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: duo.pc_responder.responder.owner == duo.mac_id), "the PC was never taken")
         self.assertTrue(wait_for(lambda: duo.pc_responder.arrivals), "the pointer never landed on the PC")
 
+    def clear_pc_arrival_grace(self, duo, edge):
+        inward = outward(edge, -return_edge.ARRIVAL_GRACE_PX - 1)
+        duo.mac_move(1727, 558, *inward)
+        self.assertTrue(wait_for(lambda: ("move", *inward) in duo.pc_injector.seen()))
+
     def test_each_arrangement_crosses_to_the_opposite_edge_and_that_edge_leads_home(self):
         for edge in EDGES:
             with self.subTest(pc_is=edge):
@@ -348,7 +354,9 @@ class MacToPcTests(unittest.TestCase):
                 self.cross(duo, edge)
                 self.assertTrue(pc_at_edge(duo, OPPOSITE[edge]))
                 self.assertEqual(duo.pc_responder.arrivals[-1][0], OPPOSITE[edge])
-                self.assertTrue(duo.mac_lean(*outward(OPPOSITE[edge])), "the PC's edge facing this Mac never led home")
+                self.clear_pc_arrival_grace(duo, OPPOSITE[edge])
+                self.assertTrue(duo.mac_lean(*outward(OPPOSITE[edge], 50), times=1),
+                                "the PC's edge facing this Mac never led home")
                 self.assertEqual(self.arrival(duo).mac_edge, edge)
                 duo.close()
 
@@ -358,10 +366,17 @@ class MacToPcTests(unittest.TestCase):
         duo = self.duo(crossing={"resistance_px": 50})
         duo.link_mac_to_pc()
         self.cross(duo, "right")
-        self.assertTrue(duo.mac_lean(-30, times=4), "50 px of resistance did not give within four pushes")
+        self.clear_pc_arrival_grace(duo, 'left')
+        with mock.patch.object(return_edge, 'DECAY_PX_PER_SECOND', 0):
+            duo.mac_move(1727, 558, -30)
+            self.assertTrue(wait_for(lambda: any(model.pressure == 0.6
+                                                 for _, model in duo.pc_responder.responder._armed)))
+            self.assertTrue(duo.mac.redirecting, "30 px gave against 50 px of resistance")
+            self.assertTrue(duo.mac_lean(-30, times=1), "two 30 px pushes did not build enough pressure")
         duo = self.duo(crossing={"resistance_px": 400})
         duo.link_mac_to_pc()
         self.cross(duo, "right", times=60)
+        self.clear_pc_arrival_grace(duo, 'left')
         self.assertFalse(duo.mac_lean(-30, times=6), "400 px of resistance gave to 180 px of push")
         self.assertTrue(duo.mac.redirecting)
 
@@ -384,13 +399,17 @@ class MacToPcTests(unittest.TestCase):
         duo.pc_desktop.cursor = (0, int(THIRDS["middle"] * 1079))
         self.assertTrue(duo.mac_lean(-30), "the middle third did not lead home")
 
-    def test_a_corner_zone_leads_home_through_its_corner_and_only_by_a_diagonal_push(self):
-        duo = self.duo(pc_zones=[{"peer": "mac", "kind": "corner", "corner": "top_left", "edge": "left"}])
+    def test_a_non_layout_corner_zone_leads_home_only_by_a_diagonal_push(self):
+        # NOTCHRETURN keeps the layout-facing edge open; test a corner on the opposite side.
+        duo = self.duo(crossing={"edge": "left"},
+                       pc_zones=[{"peer": "mac", "kind": "corner", "corner": "top_left", "edge": "left"}])
         duo.link_mac_to_pc()
-        self.cross(duo, "right")
+        saved_zones = copy.deepcopy(duo.pc_responder.settings.data["zones"])
+        self.cross(duo, "left")
         duo.pc_desktop.cursor = (0, 0)
         self.assertFalse(duo.mac_lean(-30, 0, times=4), "a straight push into the corner led home")
         self.assertTrue(duo.mac_lean(-30, -30), "the diagonal push into the corner did not lead home")
+        self.assertEqual(duo.pc_responder.settings.data["zones"], saved_zones)
 
     def test_a_shortcut_take_names_no_position_and_the_pcs_zone_still_leads_home(self):
         # Whatever the Mac's own ways are: its engine arms nothing here, the PC's zone does.
@@ -404,18 +423,31 @@ class MacToPcTests(unittest.TestCase):
         self.assertTrue(duo.mac_lean(0, 30), "the PC's bottom edge, facing this Mac, never led home")
         self.assertEqual(self.arrival(duo).mac_edge, "top")
 
-    def test_a_notch_crossing_lands_on_the_pcs_bottom_edge_and_the_way_home_is_still_the_zone(self):
-        # Replaces the 1.4.x gap G6: the way home no longer depends on how the pointer left. It is
-        # the PC's zone for this Mac, so the edge the pointer arrived by is only where it landed.
-        duo = self.duo(crossing={"methods": ["edge", "notch"], "edge": "right"}, notch=NOTCH)
-        duo.link_mac_to_pc()
-        self.assertTrue(duo.mac_push(850.0, 0.0, 0, -30), "the push into the notch never crossed")
-        self.assertTrue(wait_for(lambda: duo.pc_responder.arrivals))
-        self.assertEqual(duo.pc_responder.arrivals[-1][0], "bottom")
-        duo.pc_desktop.cursor = (960, 1079)
-        self.assertFalse(duo.mac_lean(0, 30, times=6), "the edge it landed by led home")
-        duo.pc_desktop.cursor = (0, 540)
-        self.assertTrue(duo.mac_lean(-30), "the zone's edge did not lead home")
+    def test_notch_return_option_controls_the_landing_stretch_but_keeps_the_layout_return(self):
+        # The optional stretch supplements the layout edge.
+        for enabled in (False, True):
+            for return_side in ("bottom", "left"):
+                with self.subTest(notch_return=enabled, return_side=return_side):
+                    duo = self.duo(crossing={"methods": ["edge", "notch"], "edge": "right"}, notch=NOTCH)
+                    outcome = duo.mac.crossing_event(
+                        crossing_state.edit_ways, protocol.id_text(HERE), platform="mac",
+                        notch_return=enabled, live=lambda _peer: True, gone=lambda _peer: False,
+                        now=duo.clock())
+                    self.assertTrue(outcome["accepted"])
+                    self.assertIs(ways._entry(duo.store.current(), protocol.id_text(HERE))["notch_return"], enabled)
+                    duo.link_mac_to_pc()
+                    saved_zones = copy.deepcopy(duo.pc_responder.settings.data["zones"])
+                    self.assertTrue(duo.mac_push(850.0, 0.0, 0, -30), "the push into the notch never crossed")
+                    self.assertTrue(wait_for(lambda: duo.pc_responder.arrivals))
+                    self.assertEqual(duo.pc_responder.arrivals[-1][0], "bottom")
+                    duo.pc_desktop.cursor = PC_EDGE_POINT[return_side]
+                    returned = duo.mac_lean(*outward(return_side), times=6)
+                    self.assertEqual(returned, return_side == "left" or enabled)
+                    if not returned:
+                        duo.pc_desktop.cursor = PC_EDGE_POINT["left"]
+                        self.assertTrue(duo.mac_lean(-30), "the layout edge did not lead home with notch return off")
+                    self.assertEqual(duo.pc_responder.settings.data["zones"], saved_zones)
+                    duo.close()
 
     def test_nothing_crosses_while_the_link_is_down_and_nothing_is_swallowed(self):
         duo = self.duo(crossing={"edge": "right"})
@@ -445,16 +477,92 @@ class MacToPcTests(unittest.TestCase):
         self.assertIsNone(duo.pc_responder.responder.owner)
         self.assertIn("does not accept input from this Mac", duo.alerts[-1])
 
-    def test_paused_and_full_screen_hold_the_mac_pointer_but_not_the_pc_pointer_coming_home(self):
+    def test_unsupported_pause_and_full_screen_still_allow_coming_home(self):
         for held in ("crossing_paused", "full_screen_app"):
             with self.subTest(held=held):
                 duo = self.duo(crossing={"edge": "right"})
+                responder = duo.pc_responder.responder
+                identity = responder._identity
+
+                def without_hold():
+                    current = identity()
+                    return {**current, "caps": [cap for cap in current["caps"]
+                                                if cap != protocol.CROSSING_HOLD_CAPABILITY]}
+
+                responder._identity = without_hold
                 duo.link_mac_to_pc()
                 self.cross(duo, "right")
-                setattr(duo.mac, held, True if held == "crossing_paused" else "Steam")
+                if held == "crossing_paused":
+                    peer = duo.mac.owner.on
+                    self.assertFalse(duo.mac.toggle_pause())
+                    self.assertFalse(duo.mac.crossing_paused)
+                    self.assertEqual(duo.mac.owner.crossing_hold_reason, "unsupported")
+                    self.assertTrue(duo.mac.redirecting)
+                    self.assertEqual(duo.mac.owner.on, peer)
+                else:
+                    duo.mac.full_screen_app = "Steam"
                 duo.pc_desktop.cursor = (0, 540)
                 self.assertTrue(duo.mac_lean(-30), "the PC's edge stopped leading home while held")
+                self.assertIsNone(duo.mac.owner.on)
                 duo.close()
+
+    def test_current_destination_hold_blocks_edges_but_the_home_command_still_returns_input(self):
+        duo = self.duo(crossing={"edge": "right", "home_chord": "alt+shift+cmd+f12"})
+        responder = duo.pc_responder.responder
+        identity = responder._identity
+        responder._identity = lambda: dict(identity(), caps=protocol.offer_capability(
+            identity()["caps"], protocol.CROSSING_HOLD_CAPABILITY))
+        duo.link_mac_to_pc()
+        self.cross(duo, "right")
+        link = duo.mac._primary_link
+        self.assertIn(protocol.CROSSING_HOLD_CAPABILITY, link.caps)
+        self.assertIn(protocol.CROSSING_HOLD_CAPABILITY, link._own_caps)
+        peer = duo.mac.owner.on
+        duo.mac.toggle_pause()
+        self.assertTrue(wait_for(lambda: duo.mac.crossing_paused), "the PC never confirmed the hold")
+        self.assertFalse(duo.mac.owner.crossing_hold_pending)
+        duo.pc_desktop.cursor = (0, 540)
+        self.assertFalse(duo.mac_lean(-30), "an edge escaped the confirmed current-destination hold")
+        self.assertTrue(duo.mac.redirecting)
+        self.assertEqual(duo.mac.owner.on, peer)
+        event = {
+            FakeQuartz.kCGKeyboardEventKeycode: 0x6F,
+            "flags": (FakeQuartz.kCGEventFlagMaskCommand | FakeQuartz.kCGEventFlagMaskAlternate |
+                      FakeQuartz.kCGEventFlagMaskShift),
+        }
+        self.assertTrue(duo.mac._handle_jump_key(FakeQuartz.kCGEventKeyDown, event))
+        self.assertTrue(wait_for(lambda: not duo.mac.redirecting
+                                and duo.pc_responder.responder.owner is None))
+        self.assertIsNone(duo.mac.owner.on)
+        self.assertFalse(duo.mac.crossing_paused)
+        duo.close()
+
+    def test_acknowledged_pause_preserves_destination_until_unheld(self):
+        duo = self.duo(crossing={"edge": "right"})
+        responder = duo.pc_responder.responder
+        identity = responder._identity
+
+        def with_hold():
+            current = identity()
+            return {**current, "caps": list(dict.fromkeys(
+                [*current["caps"], protocol.CROSSING_HOLD_CAPABILITY]))}
+
+        responder._identity = with_hold
+        duo.link_mac_to_pc()
+        self.cross(duo, "right")
+        peer = duo.mac.owner.on
+        duo.mac.toggle_pause()
+        self.assertTrue(wait_for(lambda: duo.mac.crossing_paused))
+        self.assertTrue(responder.crossing_held)
+        duo.pc_desktop.cursor = (0, 540)
+        self.assertFalse(duo.mac_lean(-30), "an acknowledged hold let an edge change ownership")
+        self.assertTrue(duo.mac.redirecting)
+        self.assertEqual(duo.mac.owner.on, peer)
+        duo.mac.toggle_pause()
+        self.assertTrue(wait_for(lambda: not duo.mac.crossing_paused and not duo.mac.owner.crossing_hold_pending))
+        self.assertFalse(responder.crossing_held)
+        self.assertTrue(duo.mac_lean(-30), "unholding did not restore the edge home")
+        self.assertIsNone(duo.mac.owner.on)
 
 
 class MacDrivenTests(unittest.TestCase):
@@ -476,6 +584,16 @@ class MacDrivenTests(unittest.TestCase):
         x, y = duo.mac_desktop.cursor
         return {"left": x == 0, "right": x == 1727, "top": y == 0, "bottom": y == 1116}[edge]
 
+    def clear_mac_arrival_grace(self, duo, side):
+        duo.pc_leans(MAC_EDGE_POINT[side], *outward(side, -return_edge.ARRIVAL_GRACE_PX - 1))
+
+    def push_home_after_landing(self, duo, side):
+        self.clear_mac_arrival_grace(duo, side)
+        duo.pc_leans(MAC_EDGE_POINT[side], *outward(side, 50))
+        switch = duo.pc_switch()
+        self.assertIsNotNone(switch, f"the Mac's {side} edge did not return input")
+        return switch
+
     def test_each_arrangement_lands_on_the_edge_facing_the_pc_and_that_edge_leads_home(self):
         for side in EDGES:
             with self.subTest(pc_is=side):
@@ -483,8 +601,7 @@ class MacDrivenTests(unittest.TestCase):
                 self.drive(duo, side)
                 self.assertTrue(self.at_edge(duo, side))
                 self.assertEqual(duo.mac_responder.owner, HERE)
-                duo.pc_leans(MAC_EDGE_POINT[side], *outward(side), times=3)
-                switch = duo.pc_switch()
+                switch = self.push_home_after_landing(duo, side)
                 self.assertEqual((switch["next"], switch["edge"]), (protocol.id_text(HERE), OPPOSITE[side]))
                 duo.pc.let_go()
                 self.assertTrue(wait_for(lambda: not duo.mac.receiving))
@@ -495,10 +612,12 @@ class MacDrivenTests(unittest.TestCase):
         duo = self.duo(crossing={"resistance_px": 400})
         duo.link_pc_to_mac()
         duo.pc_drives("right", 0.5, resistance_px=50)
-        duo.pc_leans(MAC_EDGE_POINT["right"], 30)
-        self.assertIsNone(duo.pc_switch(0.05), "30 px gave against 50 px of resistance")
-        duo.pc_leans(MAC_EDGE_POINT["right"], 30, times=2)
-        self.assertIsNotNone(duo.pc_switch(), "90 px did not give against 50 px of resistance")
+        self.clear_mac_arrival_grace(duo, 'right')
+        with mock.patch.object(return_edge, 'DECAY_PX_PER_SECOND', 0):
+            duo.pc_leans(MAC_EDGE_POINT["right"], 30)
+            self.assertIsNone(duo.pc_switch(0.05), "30 px gave against 50 px of resistance")
+            duo.pc_leans(MAC_EDGE_POINT["right"], 30)
+            self.assertIsNotNone(duo.pc_switch(), "two 30 px pushes did not build enough pressure")
 
     def test_home_through_this_macs_zone_whatever_this_macs_own_ways_and_arrangement_are(self):
         for methods in (["notch"], ["corner"], ["part"], ["shortcut"]):
@@ -508,8 +627,7 @@ class MacDrivenTests(unittest.TestCase):
                 duo = self.duo(crossing={"methods": methods, "edge": "top"}, side="left",
                                mac_zones=[{"peer": "pc", "kind": "edge"}])
                 self.drive(duo, "left")
-                duo.pc_leans(MAC_EDGE_POINT["left"], -30, times=3)
-                self.assertIsNotNone(duo.pc_switch(), "this Mac's left edge never led home")
+                self.push_home_after_landing(duo, "left")
                 duo.close()
 
     def test_an_unplaced_machine_has_no_invented_edge_way_home(self):
@@ -531,16 +649,17 @@ class MacDrivenTests(unittest.TestCase):
     def test_the_macs_pause_and_full_screen_hold_its_edges_against_the_pcs_pointer(self):
         # 1.5.0 differs from 1.4.x here: the Mac's responder takes the hold, so the PC's pointer
         # no longer passes a held edge. Lifted, the same push leads home.
-        for held in ("crossing_paused", "full_screen_app"):
+        for held in ("crossing_paused", "drawing_hold", "full_screen_app"):
             with self.subTest(held=held):
-                # The full-screen hold is off by default since 02-10-2026.
+                # The full-screen hold is off by default.
                 duo = self.duo(crossing={"edge": "right", "hold_full_screen": True})
                 self.drive(duo, "right")
-                setattr(duo.mac, held, True if held == "crossing_paused" else "Steam")
-                duo.pc_leans(MAC_EDGE_POINT["right"], 30, times=4)
+                self.clear_mac_arrival_grace(duo, 'right')
+                setattr(duo.mac, held, "Steam" if held == "full_screen_app" else True)
+                duo.pc_leans(MAC_EDGE_POINT["right"], 50)
                 self.assertIsNone(duo.pc_switch(0.2), "a held edge led home")
-                setattr(duo.mac, held, False if held == "crossing_paused" else None)
-                duo.pc_leans(MAC_EDGE_POINT["right"], 30, times=3)
+                setattr(duo.mac, held, None if held == "full_screen_app" else False)
+                duo.pc_leans(MAC_EDGE_POINT["right"], 50)
                 self.assertIsNotNone(duo.pc_switch(), "the edge did not lead home once released")
                 duo.close()
 
@@ -549,8 +668,9 @@ class MacDrivenTests(unittest.TestCase):
             with self.subTest(hold_full_screen=enabled):
                 duo = self.duo(crossing={"edge": "right", "hold_full_screen": enabled})
                 self.drive(duo, "right")
+                self.clear_mac_arrival_grace(duo, 'right')
                 duo.mac.full_screen_app = "Steam"
-                duo.pc_leans(MAC_EDGE_POINT["right"], 30, times=4)
+                duo.pc_leans(MAC_EDGE_POINT["right"], 50)
                 if enabled:
                     self.assertIsNone(duo.pc_switch(0.2), "the Mac's enabled hold let the PC cross its edge")
                 else:

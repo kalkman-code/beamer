@@ -1,5 +1,6 @@
 import sys
 import unittest
+import socket
 from pathlib import Path
 import os
 
@@ -14,34 +15,69 @@ import pages
 class PagesTest(unittest.TestCase):
     def test_order(self):
         self.assertEqual(
-            pages.KEYS, ("overview", "permissions", "crossing", "keyboard", "design", "connection")
+            pages.KEYS, ("overview", "crossing", "features", "design", "transfers", "audio", "computers", "readiness", "app")
         )
 
+    def test_the_mobile_purpose_promises_no_profile_editor(self):
+        import importlib
+        from unittest.mock import patch
+        from core import feature_flags
+        with patch.object(feature_flags, "PHONE_FEATURES", True):
+            purpose = dict((page[0], page[3]) for page in importlib.reload(pages).PAGES)["mobile"]
+        importlib.reload(pages)
+        self.assertNotIn("profile", purpose)
+        self.assertNotIn("without leaving", purpose)
+        self.assertTrue(purpose.startswith("Pair a phone"))
+
     def test_the_footer_does_not_claim_connection_applies_as_you_type(self):
-        self.assertTrue(pages.footer("design").startswith("Changes apply as you make them."))
-        self.assertEqual(pages.footer("connection"), pages.FOOTER_RUNNING)
+        self.assertTrue(pages.footer("design").startswith(pages.FOOTER_APPLIES))
+        self.assertNotIn("as you type", pages.footer("design"))
+        self.assertEqual(pages.footer("readiness"), pages.FOOTER_RUNNING)
+        self.assertEqual(pages.footer("mobile"), pages.FOOTER_RUNNING)
+        self.assertNotIn("actions", pages.KEYS)
 
     def test_first_open(self):
-        self.assertEqual(pages.opening_page(None, True, True), "overview")
-        self.assertEqual(pages.opening_page(None, False, True), "permissions")
-        self.assertEqual(pages.opening_page(None, True, False), "permissions")
+        self.assertEqual(pages.opening_page(None, True, True, True), "overview")
+        self.assertEqual(pages.opening_page(None, False, True, True), "readiness")
+        self.assertEqual(pages.opening_page(None, True, False, True), "readiness")
+        self.assertEqual(pages.opening_page(None, True, True, False), "computers")
 
-    def test_later_opens_keep_the_last_page(self):
-        self.assertEqual(pages.opening_page("keyboard", False, False), "keyboard")
-        self.assertEqual(pages.opening_page("overview", False, True), "overview")
+    def test_later_opens_keep_the_last_page_once_set_up(self):
+        self.assertEqual(pages.opening_page("design", True, True, True), "design")
+        self.assertEqual(pages.opening_page("readiness", False, False, False), "readiness")
+        self.assertEqual(pages.opening_page("design", False, True, True), "readiness")
+        self.assertEqual(pages.opening_page("design", True, True, False), "computers")
+        self.assertEqual(pages.opening_page("actions", True, True, True), "overview")
+
+    def test_setup_is_needed_until_both_grants_are_in_and_one_machine_is_paired(self):
+        self.assertTrue(pages.setup_needed(False, False, False))
+        self.assertTrue(pages.setup_needed(True, True, False))
+        self.assertTrue(pages.setup_needed(True, False, True))
+        self.assertTrue(pages.setup_needed(False, True, True))
+        self.assertFalse(pages.setup_needed(True, True, True))
+
+    def test_the_setup_policy_and_the_opening_page_agree(self):
+        for access in (False, True):
+            for monitoring in (False, True):
+                for paired in (False, True):
+                    self.assertEqual(pages.setup_needed(access, monitoring, paired),
+                                     pages.opening_page(None, access, monitoring, paired) in {"readiness", "computers"})
 
     def test_dots(self):
         self.assertEqual(pages.dots(True, True, "mac"), {})
-        self.assertEqual(pages.dots(True, False, "mac"), {"permissions": "amber"})
-        self.assertEqual(pages.dots(True, True, "token"), {"overview": "fault"})
-        self.assertEqual(pages.dots(False, False, "token"), {"permissions": "amber", "overview": "fault"})
+        self.assertEqual(pages.dots(True, True, "mac", needs_relaunch=True), {"readiness": "amber"})
+        self.assertEqual(pages.dots(True, False, "mac"), {"readiness": "amber"})
+        self.assertEqual(pages.dots(True, True, "token"), {"computers": "fault"})
+        self.assertEqual(pages.dots(False, False, "token"), {"readiness": "amber", "computers": "fault"})
         self.assertEqual(pages.dots(True, True, "unreachable"), {})
 
     def test_step_stops_at_the_ends(self):
         self.assertEqual(pages.step("overview", -1), "overview")
-        self.assertEqual(pages.step("overview", 1), "permissions")
-        self.assertEqual(pages.step("connection", 1), "connection")
-        self.assertEqual(pages.step("keyboard", -1), "crossing")
+        self.assertEqual(pages.step("crossing", -1), "overview")
+        self.assertEqual(pages.step("features", 1), "design")
+        self.assertEqual(pages.step("app", 1), "app")
+        self.assertEqual(pages.step("advanced", 1), "readiness")
+        self.assertEqual(pages.step("transfers", -1), "design")
 
 
 class DiagramTest(unittest.TestCase):
@@ -78,30 +114,69 @@ class DiagramTest(unittest.TestCase):
 
 
 class DesignChoicesTest(unittest.TestCase):
-    def test_styles_are_today_then_each_direction_quiet_medium_showpiece(self):
+    def test_family_cards_group_the_catalogue_and_filter_by_category_and_search(self):
+        cards = pages.family_cards()
+        self.assertEqual(len(cards), 19)
+        self.assertIn("Dissolve", {name for name, _category, _styles in cards})
+        self.assertEqual(next(category for name, category, _styles in cards if name == "Pointer handoff"),
+                         "Portals & Energy")
+        self.assertEqual(pages.FAMILY_CATEGORIES,
+                         ("All", "Favourites", "Light & Optics", "Portals & Energy",
+                          "Physical & Craft", "Comic & Arcade"))
+        self.assertEqual(len(pages.filter_family_cards(cards, "Physical & Craft")),
+                         sum(category == "Physical & Craft" for _name, category, _styles in cards))
+        self.assertEqual([name for name, _category, _styles in
+                          pages.filter_family_cards(cards, "All", "rocket")], ["Rocket"])
+        self.assertEqual([name for name, _category, _styles in
+                          pages.filter_family_cards(cards, "Favourites", favourites={"Rocket"})], ["Rocket"])
+
+    def test_styles_are_today_then_each_registered_direction_and_intensity(self):
         from core import effects
 
         groups = pages.style_groups()
-        self.assertEqual([group for group, _ in groups], ["Light", "Membrane", "Sparks", "Instrument", "Folio", "Selvedge"])
+        self.assertEqual([group for group, _ in groups],
+                         ["Light"] + [title for _module, title, _ids, _packs in effects.DIRECTIONS])
         self.assertEqual([value for value, _title, _detail in groups[0][1]], ["glow", "beam", "aperture"])
         self.assertEqual([detail for _value, _title, detail in groups[0][1]], ["Quiet", "Medium", "Showpiece"])
-        for group, choices in groups[1:]:
+        for (group, choices), (_module, title, ids, _packs) in zip(groups[1:], effects.DIRECTIONS):
             with self.subTest(group=group):
-                self.assertEqual([detail for _value, _title, detail in choices], ["Quiet", "Medium", "Showpiece"])
+                self.assertEqual(group, title)
+                self.assertEqual(choices, [
+                    (value, effects.effect(value).name,
+                     effects.intensity_name(effects.effect(value).intensity)) for value in ids])
+                if group in ("Membrane", "Sparks", "Instrument", "Folio", "Selvedge"):
+                    self.assertEqual([detail for _value, _title, detail in choices], ["Quiet", "Medium", "Showpiece"])
         values = [value for _group, choices in groups for value, _title, _detail in choices if value not in ("glow", "beam")]
         self.assertEqual(tuple(values), effects.EFFECT_IDS)
-        self.assertEqual(groups[1][1][0][:2], ("skin", "Skin"))
+        self.assertEqual(dict(groups)["Membrane"][0][:2], ("skin", "Skin"))
+        hidden_ids = {"dig_through", "blink", "painted_tunnel", "paper-tear", "whoosh",
+                      "capillary", "viscous_drop", "sumi_bloom", "light_slit", "hyperdrive", "wormhole", "teleporter"}
+        self.assertTrue(hidden_ids.isdisjoint(values))
 
-    def test_colours_offer_five_per_group_including_mono(self):
+    def test_colours_offer_registered_authored_packs_and_preserve_original_groups(self):
         import crossing
         from core import effects
 
         groups = pages.colour_groups(crossing.GLOW_COLOURS)
-        self.assertEqual([group for group, _ in groups], ['Light', 'Mono', 'Membrane', 'Sparks', 'Instrument', 'Folio', 'Selvedge', 'Bright'])
+        palette_directions = [direction for direction in effects.DIRECTIONS if direction[3]]
+        self.assertEqual([group for group, _ in groups],
+                         ['Light', 'Mono'] + [title for _module, title, _ids, _packs in palette_directions] + ['Bright'])
         self.assertEqual(groups[1][1], [(value, name) for value, (name, _stops) in effects.MONO_PACKS.items()])
-        self.assertTrue(all(len(choices) == 5 for group, choices in groups))
+        self.assertEqual(groups[0][1], [(value, pages.COLOUR_NAMES.get(value, value.capitalize()))
+                                      for value in crossing.GLOW_COLOURS if value != "mono"]
+                         + [("aurora", pages.COLOUR_NAMES["aurora"])])
+        self.assertEqual(groups[-1][1], [(value, name) for value, (name, _stops) in effects.BRIGHT_PACKS.items()])
+        for group, choices in groups:
+            if group in ("Light", "Mono", "Membrane", "Sparks", "Instrument", "Folio", "Selvedge", "Bright"):
+                self.assertEqual(len(choices), 5, group)
+        for (_title, choices), (_module, _name, _ids, packs) in zip(groups[2:-1], palette_directions):
+            self.assertEqual(choices, [(value, effects.pack(value)[0]) for value in packs])
         self.assertCountEqual([value for _group, choices in groups[1:] for value, _title in choices], effects.PACK_IDS)
-        self.assertIn(("sodium", "Sodium"), groups[4][1])
+        self.assertIn(("sodium", "Sodium"), dict(groups)["Instrument"])
+        hidden_packs = {"clay", "blink_sunday_print", "blink_halftone", "blink_felt_tip", "brushwork",
+                        "plain_paper", "warm_paper", "blue_paper", "speed", "indigo_ink", "matcha",
+                        "terracotta", "neon", "vaporwave", "cyber", "scanline"}
+        self.assertTrue(hidden_packs.isdisjoint(value for _group, choices in groups for value, _title in choices))
 
     def test_without_the_effects_only_today_is_offered(self):
         import crossing
@@ -124,8 +199,13 @@ class DesignChoicesTest(unittest.TestCase):
     def test_every_place_plays_every_style_and_says_why_when_it_differs(self):
         self.assertEqual(pages.place_note("glow", "corner", ["corner"], True), "")
         self.assertEqual(pages.place_note("flint", "edge", ["edge"], True), "")
-        self.assertIn("not one of your ways in", pages.place_note("glow", "corner", ["edge"], True))
-        self.assertIn("notch style you choose here plays instead", pages.place_note("beam", "notch", ["notch"], True))
+        self.assertIn("is off. This is a preview.", pages.place_note("glow", "corner", ["edge"], True))
+        note = pages.place_note("beam", "notch", ["notch"], True)
+        self.assertEqual(note, "")
+        self.assertNotIn("At the notch", note)
+        off_note = pages.place_note("beam", "notch", ["edge"], True)
+        self.assertIn("Turn it on in Crossing", off_note)
+        self.assertNotIn("Glow and Beam", off_note)
         self.assertIn("Flint draws its own form", pages.place_note("flint", "notch", ["notch"], True))
         self.assertIn("no notch", pages.place_note("glow", "notch", ["notch"], False))
 
@@ -187,9 +267,10 @@ class CrossingPageRulesTests(unittest.TestCase):
 
     def test_the_crossing_line_gives_the_first_reason_nothing_can_cross(self):
         line = pages.crossing_state_sentence
-        self.assertTrue(line(False, False, False, True, False, None).startswith("Not paired yet"))
-        self.assertTrue(line(True, False, False, True, False, None).startswith("No machine is driven"))
-        self.assertTrue(line(True, True, False, True, False, None).startswith("Not connected to any machine"))
+        self.assertTrue(line(False, False, False, True, False, None).startswith("Pair a computer on Computers"))
+        self.assertIn("Pair a computer on Computers", line(False, False, False, True, False, None))
+        self.assertTrue(line(True, False, False, True, False, None).startswith("No computer is driven"))
+        self.assertTrue(line(True, True, False, True, False, None).startswith("Not connected to any computer"))
         self.assertEqual(line(True, True, True, False, False, None), "Only the shortcut is switched on; there is nothing to pause.")
         self.assertTrue(line(True, True, True, True, True, None).startswith("Pauses pointer crossing"))
         self.assertEqual(line(True, True, True, True, False, "Keynote"), "Held: an app is full screen.")
@@ -213,11 +294,20 @@ class CrossingPageRulesTests(unittest.TestCase):
 
 class RedactTests(unittest.TestCase):
     def test_hides_ip_and_hardware_addresses_only_when_asked(self):
-        line = "Desktop PC at 192.168.1.20:24820, woken by 02:1A:2B:3C:0D:4E"
+        line = "Desktop PC at 192.0.2.20:24820, woken by 00:00:5E:00:53:07"
         self.assertEqual(pages.redact(line, False), line)
-        self.assertEqual(pages.redact(line, True), "Desktop PC at •••:24820, woken by •••")
+        self.assertEqual(pages.redact(line, True), "Desktop PC at •••, woken by •••")
         self.assertEqual(pages.redact("port 24820 and version 1.4.0", True), "port 24820 and version 1.4.0")
         self.assertEqual(pages.redact("", True), "")
+
+    def test_hide_addresses_removes_this_computers_real_name_and_address(self):
+        hostname = socket.gethostname()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect(("192.0.2.1", 9))
+            address = route.getsockname()[0]
+        shown = pages.redact(f"{hostname} at {address}", True)
+        self.assertNotIn(hostname, shown)
+        self.assertNotIn(address, shown)
 
 
 def machine(label, side, methods=(), parts=("middle",), corner="top_left", chosen=False, key=None):
@@ -340,9 +430,9 @@ class MachineWordsTest(unittest.TestCase):
                          "Bee is to the left of this Mac. No way in is on.")
 
     def test_one_machine_keeps_todays_words_and_several_name_the_one_chosen(self):
-        self.assertEqual(pages.where_caption(None), "Where the other machine is")
+        self.assertEqual(pages.where_caption(None), "Where the other computer is")
         self.assertEqual(pages.where_caption("Bee"), "Where Bee is")
-        self.assertEqual(pages.notch_or_corner_note(None), pages.notch_or_corner_note("the other machine"))
+        self.assertEqual(pages.notch_or_corner_note(None), pages.notch_or_corner_note("the other computer"))
         self.assertIn("Bee's own push", pages.notch_or_corner_note("Bee"))
 
     def test_an_unplaced_machine_shows_no_side_unless_it_is_the_only_one(self):
@@ -384,7 +474,9 @@ class SendItemsTest(unittest.TestCase):
 
     def test_a_nameless_machines_address_is_hidden_when_asked(self):
         peers = [self.entry("A", ""), self.entry("B", "Sea")]
-        self.assertEqual(pages.send_items(peers, None, True)[0][1], "Send input to •••")
+        title = pages.send_items(peers, None, True)[0][1]
+        self.assertEqual(title, "Send input to Computer 2")
+        self.assertNotIn(peers[0]["host"], title)
 
 
 if __name__ == "__main__":

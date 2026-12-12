@@ -2,37 +2,177 @@
 
 import json
 import math
+import os
+import objc
 import statistics
+import sys
 import time
 from pathlib import Path
 
-from mac_app.tests.test_window_geometry import offscreen_control_window, kvm_bridge_app
+from mac_app.tests.test_window_geometry import offscreen_control_window as _control_window, kvm_bridge_app
+import effects_overlay
+import theme
 
 AppKit = kvm_bridge_app.AppKit
 
 
+def close_offscreen_control(control):
+    control.previews.stop()
+    from core import design_policy
+    for clock_name in ("appearance_watch", "tile_hover"):
+        clock = getattr(control, clock_name, None)
+        if clock is not None:
+            clock.stop()
+    # A test may already have detached the content view in its own cleanup; the leases below
+    # are released whether or not the canvases are still in the tree.
+    pending = [view for view in (control.window.contentView(),) if view is not None]
+    canvases = []
+    while pending:
+        view = pending.pop()
+        if isinstance(view, effects_overlay.EffectsCanvas):
+            canvases.append(view)
+        pending.extend(view.subviews())
+    for view in canvases:
+        view.painter = None
+        lease = getattr(view, "surface_lease", None)
+        if lease is not None:
+            design_policy.SURFACES.release(lease)
+            view.surface_lease = None
+        view.removeFromSuperview()
+    control.window.close()
+    for lease in tuple(design_policy.SURFACES.reservations):
+        design_policy.SURFACES.release(lease)
+
+
+def suspend_offscreen_previews(control):
+    pending = [control.window.contentView()]
+    while pending:
+        view = pending.pop()
+        if isinstance(view, effects_overlay.EffectsCanvas) and getattr(view, "painter", None) is not None:
+            view._offscreen_painter = view.painter
+            view.painter = None
+        pending.extend(view.subviews())
+
+
+class _ContentAlignmentCell(AppKit.NSTextFieldCell):
+    def drawingRectForBounds_(self, bounds):
+        view = self.controlView()
+        if view is not None:
+            original_bounds = self.geometry_original_bounds
+            original_alignment = self.geometry_original_alignment
+            return AppKit.NSMakeRect(
+                original_alignment[0] + bounds.origin.x - original_bounds[0],
+                original_alignment[1] + bounds.origin.y - original_bounds[1],
+                original_alignment[2] + bounds.size.width - original_bounds[2],
+                original_alignment[3] + bounds.size.height - original_bounds[3])
+        return objc.super(_ContentAlignmentCell, self).drawingRectForBounds_(bounds)
+
+
+def offscreen_control_window(*, paired=False, cleanup=None):
+    control = _control_window(paired=paired, cleanup=cleanup)
+    if cleanup is not None:
+        cleanup(close_offscreen_control, control)
+    suspend_offscreen_previews(control)
+    if "UI_GEOMETRY_PAGES" in os.environ:
+        from settings_ledger import CapabilitySection
+
+        control._geometry_retained_sections = (
+            control.page_sections,
+            getattr(control, "design_sections", ()),
+            getattr(control, "grouped_design_panels", {}),
+        )
+
+        control.page_sections = {page: list(sections)
+                                 for page, sections in control.page_sections.items()}
+        control.design_sections = [section for section in getattr(control, "design_sections", ())
+                                   if isinstance(section, CapabilitySection)]
+        control.grouped_design_panels = {}
+        control._geometry_cell_adapters = []
+        control._geometry_original_alignment_rects = {}
+        adapted_views = set()
+
+        def adapt_text_cells(view):
+            # AppKit installs and lays out its own text cells inside native buttons.
+            if isinstance(view, AppKit.NSButton):
+                return
+            if (isinstance(view, AppKit.NSTextField) and not view.isEditable()
+                    and id(view) not in adapted_views):
+                adapted_views.add(id(view))
+                original = view.cell()
+                bounds = view.bounds()
+                alignment = view.alignmentRectForFrame_(bounds)
+                control._geometry_original_alignment_rects[id(view)] = (
+                    float(alignment.origin.x), float(alignment.origin.y),
+                    float(alignment.size.width), float(alignment.size.height))
+                adapter = _ContentAlignmentCell.alloc().initTextCell_(original.stringValue())
+                adapter.geometry_original_bounds = (
+                    float(bounds.origin.x), float(bounds.origin.y),
+                    float(bounds.size.width), float(bounds.size.height))
+                adapter.geometry_original_alignment = (
+                    float(alignment.origin.x), float(alignment.origin.y),
+                    float(alignment.size.width), float(alignment.size.height))
+                adapter.setFont_(original.font())
+                adapter.setTextColor_(original.textColor())
+                adapter.setAlignment_(original.alignment())
+                adapter.setLineBreakMode_(original.lineBreakMode())
+                adapter.setWraps_(original.wraps())
+                adapter.setUsesSingleLineMode_(original.usesSingleLineMode())
+                adapter.setControlSize_(original.controlSize())
+                adapter.setEnabled_(original.isEnabled())
+                adapter.setEditable_(original.isEditable())
+                adapter.setSelectable_(original.isSelectable())
+                adapter.setDrawsBackground_(original.drawsBackground())
+                adapter.setBackgroundColor_(original.backgroundColor())
+                adapter.setBezeled_(original.isBezeled())
+                adapter.setBordered_(original.isBordered())
+                view.setCell_(adapter)
+                control._geometry_cell_adapters.append((view, original, adapter))
+            for child in view.subviews():
+                adapt_text_cells(child)
+
+        # Collection visits every page after fixture construction, so adapt each page after selection.
+        for page in control.pages:
+            control._select_page(page)
+            suspend_offscreen_previews(control)
+            settle(control.window)
+            adapt_text_cells(control.pages[page].documentView())
+    control._select_page("design")
+    suspend_offscreen_previews(control)
+    control.window.contentView().layoutSubtreeIfNeeded()
+    return control
+
+
 def settle(window):
-    from Foundation import NSDate, NSRunLoop
     window.contentView().layoutSubtreeIfNeeded()
-    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
     window.contentView().layoutSubtreeIfNeeded()
     assert not window.isVisible()
 
 
 def raster(view):
+    import effects_overlay
+    from Quartz import (
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGContextFillRect,
+        CGContextScaleCTM, CGContextSetFillColorWithColor, CGContextTranslateCTM,
+        CGColorSpaceCreateWithName, kCGColorSpaceSRGB, kCGImageAlphaPremultipliedLast,
+    )
+    preview = view.current() if isinstance(view, __import__("previews").TileStack) else view
+    if isinstance(preview, effects_overlay.EffectsCanvas):
+        width, height = preview.bounds().size
+        scale = 2
+        context = CGBitmapContextCreate(
+            None, round(width * scale), round(height * scale), 8, 0,
+            CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaPremultipliedLast)
+        CGContextTranslateCTM(context, 0, height * scale)
+        CGContextScaleCTM(context, scale, -scale)
+        CGContextSetFillColorWithColor(context, theme.cg("ground"))
+        CGContextFillRect(context, ((0, 0), (width, height)))
+        painter = getattr(preview, "_offscreen_painter", None) or preview.painter
+        painter(context, width, height)
+        return theme.AppKit.NSBitmapImageRep.alloc().initWithCGImage_(CGBitmapContextCreateImage(context))
+
     rep = view.bitmapImageRepForCachingDisplayInRect_(view.bounds())
     view.cacheDisplayInRect_toBitmapImageRep_(view.bounds(), rep)
     return rep
-
-
-def accent_pixels_near_top_edge(view):
-    rep = raster(view)
-    left, right = int(rep.pixelsWide() * .25), int(rep.pixelsWide() * .75)
-    return sum(
-        1 for y in range(2, min(16, rep.pixelsHigh())) for x in range(left, right)
-        if (lambda colour: colour.blueComponent() > .55 and
-            colour.blueComponent() - colour.redComponent() > .18)(rep.colorAtX_y_(x, y))
-    )
 
 
 def rect_list(rect):
@@ -62,8 +202,10 @@ def lit_pixels(view):
 
 
 def tiles(control):
-    return {value: rect_list(tile.convertRect_toView_(tile.bounds(), control.crossing_styles_box))
-            for row in control.glow_style_select.rows for value, tile, _name in row.tiles}
+    """The stable catalogue/editor geometry, independent of the browsed effect."""
+    return {name: rect_list(view.convertRect_toView_(view.bounds(), control.design_browse))
+            for name, view in (("library", control.glow_style_select.view),
+                               ("preview", control.design_preview))}
 
 
 def view_frames(view, path="content"):
@@ -75,26 +217,7 @@ def view_frames(view, path="content"):
 
 
 def tile_measurements(control):
-    frames = tiles(control)
-    rows = {}
-    for frame in frames.values():
-        rows.setdefault(round(frame[1] + frame[3], 1), []).append(frame)
-    gaps = []
-    slack = []
-    width = control.crossing_styles_box.bounds().size.width
-    for row in rows.values():
-        row.sort()
-        gaps.extend(second[0] - first[0] - first[2] for first, second in zip(row, row[1:]))
-        slack.append(width - row[-1][0] - row[-1][2])
-    outside = []
-    for choices in control.glow_style_select.rows:
-        for value, tile, _name in choices.tiles:
-            for child in tile.subviews():
-                rect = child.convertRect_toView_(child.bounds(), tile)
-                if not AppKit.NSContainsRect(tile.bounds(), rect):
-                    outside.append(value)
-    return dict(gaps=gaps, right_slack=slack, tile_content_outside=outside,
-                tile_widths=[frame[2] for frame in frames.values()])
+    return dict(frames=tiles(control), entries=len(control.glow_style_select.entries))
 
 
 def panel_overflows(body):
@@ -103,9 +226,23 @@ def panel_overflows(body):
     def inspect(view, panel, path):
         if view.isHidden():
             return
-        rect = view.convertRect_toView_(view.bounds(), panel)
+        if isinstance(view, AppKit.NSClipView):
+            # A scroller clips its document's length by design; only a wider document overflows.
+            document = view.documentView()
+            if document is not None and document.frame().size.width > view.bounds().size.width + .5:
+                outside.append(dict(path=path, frame=rect_list(document.frame()),
+                                    panel=rect_list(view.bounds())))
+            return
+        is_label = isinstance(view, AppKit.NSTextField) and not view.isEditable()
+        if is_label:
+            # AppKit text frames can extend two points beyond their layout alignment rect.
+            rect = view.superview().convertRect_toView_(view.alignmentRectForFrame_(view.frame()), panel)
+        else:
+            rect = view.convertRect_toView_(view.bounds(), panel)
         if not AppKit.NSContainsRect(AppKit.NSInsetRect(panel.bounds(), -.5, -.5), rect):
             outside.append(dict(path=path, frame=rect_list(rect), panel=rect_list(panel.bounds())))
+        if is_label:
+            return
         for index, child in enumerate(view.subviews()):
             inspect(child, panel, f"{path}/{index}:{type(child).__name__}")
 
@@ -121,6 +258,7 @@ def interaction_measurements(control):
         for child in view.subviews():
             yield from walk(child)
 
+    control._select_page("design")
     scroll = control.pages["design"]
     controls = [view for view in walk(scroll) if isinstance(view, kvm_bridge_app.widgets.Pressable)]
     started = time.perf_counter()
@@ -147,25 +285,9 @@ def resize_measurements(control):
     window = control.window
     frames = []
     changes_after_settling = []
-    arrange_times = []
-    originals = []
-    for choices in (*control.glow_style_select.rows, *control.switch_style_select.rows, *control.glow_colour_select.rows):
-        grid = choices.grid
-        arrange = grid.arrange
-
-        def measured_arrange(width, arrange=arrange):
-            started = time.perf_counter()
-            try:
-                return arrange(width)
-            finally:
-                arrange_times.append((time.perf_counter() - started) * 1000)
-
-        grid.arrange = measured_arrange
-        originals.append((grid, arrange))
     widths = list(range(760, 1901, 20)) + list(range(1900, 759, -20))
     try:
         for index, width in enumerate(widths):
-            arrange_start = len(arrange_times)
             pair_before = [pair.orientation() for pair in control.side_by_side]
             started = time.perf_counter()
             window.setFrame_display_(((100000 + index, 100000 + index), (width, 800 + index % 7)), False)
@@ -182,13 +304,11 @@ def resize_measurements(control):
                 changes_after_settling.append(dict(index=index, views=changed))
             frames.append(dict(width=width, milliseconds=callback_ms + layout_ms,
                                callback_ms=callback_ms, layout_ms=layout_ms,
-                               arrange_ms=sum(arrange_times[arrange_start:]),
-                               columns=control.glow_style_select.rows[0].columns, wide=control.wide,
+                               family_count=len(control.glow_style_select.groups), wide=control.wide,
                                pair_flips=[index for index, pair in enumerate(control.side_by_side)
                                            if pair.orientation() != pair_before[index]]))
     finally:
-        for grid, arrange in originals:
-            grid.arrange = arrange
+        assert not window.isVisible()
     origins = []
     for index in range(20):
         before = view_frames(window.contentView())
@@ -223,9 +343,11 @@ def render_all(destination):
         body = page.subviews()[0]
         maximum = max(0, page.frame().size.height - clip.bounds().size.height)
         counts = {}
-        for row in control.glow_style_select.rows:
-            for (value, _tile, _name), preview in zip(row.tiles, row.previews):
-                counts[value] = lit_pixels(preview)
+        saved = control.glow_style_select.value
+        for value, _title, _detail in control.glow_style_select.entries:
+            control.glow_style_select.value = value
+            counts[value] = lit_pixels(control.design_preview)
+        control.glow_style_select.value = saved
         for position, fraction in [("top", 0), ("middle", .5), ("bottom", 1)]:
             clip.scrollToPoint_((0, maximum * fraction))
             scroll.reflectScrolledClipView_(clip)
@@ -268,3 +390,7 @@ if __name__ == "__main__":
     for record in records:
         print(record["path"], "document", record["document"], "clip", record["clip"],
               "Beam lit", record["lit_pixels"]["beam"], flush=True)
+
+
+sys.modules.setdefault("design_offscreen", sys.modules[__name__])
+sys.modules.setdefault("mac_app.tests.design_offscreen", sys.modules[__name__])

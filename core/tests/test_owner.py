@@ -122,6 +122,64 @@ class TakeFromHomeTests(OwnerCase):
         self.assertEqual(self.o.input(MOVE), [LOCAL])
         self.assertEqual(self.o.input(key("keydown", "a", "a")), [LOCAL])
 
+    def test_local_left_press_stays_local_until_native_drag_continues_it(self):
+        press, release = button("mousedown"), button("mouseup")
+        self.assertEqual(self.o.input(press), [LOCAL])
+        self.o.go("B")
+        self.assertEqual(self.o.input(release), [LOCAL])
+        self.o.go(None)
+
+        self.assertEqual(self.o.input(press), [LOCAL])
+        self.o.go("B")
+        self.assertTrue(self.o.continue_file_drag())
+        self.assertEqual(self.o.input(release), [Send("B", release)])
+
+    def test_going_home_before_native_drag_release_sends_the_held_mouseup(self):
+        self.o.input(button("mousedown"))
+        self.o.go("B")
+        self.assertTrue(self.o.continue_file_drag())
+        actions = self.o.go(None)
+        self.assertEqual(sent(actions, "B"), [
+            ("B", button("mouseup")),
+            ("B", {"type": "focus", "data": {"route": 2, "target": "A"}}),
+        ])
+        self.assertFalse(self.o.continue_file_drag())
+
+    def test_coming_home_holding_a_drag_leaves_its_release_to_a_peer_that_carries_files(self):
+        self.o.carries_home = lambda peer: peer == "B"
+        self.o.go("B")
+        self.o.input(button("mousedown"))
+        actions = self.o.go(None)
+        self.assertEqual(sent(actions, "B"), [("B", {"type": "focus", "data": {"route": 2, "target": "A"}})])
+        self.assertFalse(self.o.home_drag("C"))
+        self.assertTrue(self.o.home_drag("B"))
+        self.assertFalse(self.o.home_drag("B"))
+        # The physical release now ends the drag here instead of being swallowed.
+        self.assertEqual(self.o.input(button("mouseup")), [LOCAL])
+
+    def test_a_home_drag_released_before_the_file_came_is_not_taken(self):
+        self.o.carries_home = lambda peer: True
+        self.o.go("B")
+        self.o.input(button("mousedown"))
+        self.o.go(None)
+        self.assertEqual(self.o.input(button("mouseup")), [])
+        self.assertFalse(self.o.home_drag("B"))
+
+    def test_a_held_drag_moving_on_to_another_peer_is_released_as_before(self):
+        self.o.carries_home = lambda peer: True
+        self.o.go("B")
+        self.o.input(button("mousedown"))
+        self.assertIn(("B", button("mouseup")), sent(self.o.go("C"), "B"))
+        self.assertFalse(self.o.home_drag("B"))
+
+    def test_native_drag_does_not_take_over_unrelated_buttons(self):
+        middle_down, middle_up = button("mousedown", "middle"), button("mouseup", "middle")
+        self.assertEqual(self.o.input(middle_down), [LOCAL])
+        self.o.input(button("mousedown"))
+        self.o.go("B")
+        self.assertTrue(self.o.continue_file_drag())
+        self.assertEqual(self.o.input(middle_up), [LOCAL])
+
     def test_no_answer_within_a_second_brings_the_input_home(self):
         self.o.go("B")
         self.assertEqual(self.o.deadline(), 1001.0)
@@ -158,7 +216,7 @@ class TakeFromHomeTests(OwnerCase):
         self.assertIsNone(moved(self.o.refuse("B", {"route": self.o.route, "why": "owned"})).other)
 
     def test_a_machine_that_refused_a_take_is_not_taken_again_for_a_while(self):
-        # The live check, 01-10-2026: every push at the laptop's edge took the rig again while the
+        # Every push at the laptop's edge took the PC again while the
         # Mac drove it, about 30 refusals and 30 notices in 20 seconds.
         for why in ("owned", "busy", "not_allowed"):
             with self.subTest(why=why):
@@ -172,13 +230,23 @@ class TakeFromHomeTests(OwnerCase):
                 self.o.go(None)
 
     def test_a_machine_that_sent_this_one_home_is_left_alone_for_as_long_as_it_would_refuse(self):
-        # The live check, 01-10-2026: thirty "sent_home" refusals in three seconds between two machines.
+        # Thirty sent_home refusals in three seconds between two machines.
         self.o.go("B")
         self.o.refuse("B", {"route": self.o.route, "why": "sent_home"})
         self.clock.now += owner.SENT_HOME_FOR - 0.1
-        self.assertEqual(self.o.go("B"), [])
+        self.assertEqual(self.o.go("B", edge="left", offset=0.5), [])
         self.clock.now += 0.1
+        self.assertEqual(moved(self.o.go("B", edge="left", offset=0.5)).to, "B")
+
+    def test_an_explicit_shortcut_take_is_not_held_back_after_sent_home(self):
+        # A double-tap shortcut within 5s of send_home must still take the peer and clear the
+        # edge hold-back once accepted.
+        self.o.go("B", edge="left", offset=0.5)
+        self.o.refuse("B", {"route": self.o.route, "why": "sent_home"})
+        self.assertTrue(self.o.held_back("B"))
+        self.assertFalse(self.o.held_back("B", edge=False))
         self.assertEqual(moved(self.o.go("B")).to, "B")
+        self.assertFalse(self.o.held_back("B"))
 
     def test_the_sent_home_window_is_the_responders_own(self):
         from core import receiver
@@ -346,7 +414,7 @@ class SwitchTests(OwnerCase):
         self.assertEqual(self.o.reach_sent, ["B", "D"])
 
     def test_a_hand_over_refused_names_the_machine_in_the_way(self):
-        # Opus review: an onward hand-over refused as owned came back as Unreachable without `other`.
+        # An onward hand-over refused as owned came back as Unreachable without `other`.
         self.take("B")
         self.switch("B", "C")
         actions = self.o.refuse("C", {"route": 2, "why": "owned", "other": "D"})
@@ -746,6 +814,21 @@ class ClipboardTests(OwnerCase):
         self.take("B")
         self.o.go(None)
         self.assertEqual(self.o.clipboard_arrived("B", 1010.01, {"type": "clipboard", "data": {"text": "x"}}), [])
+
+    def test_a_previous_visits_delayed_clipboard_cannot_consume_the_latest_return(self):
+        self.take("B")
+        self.o.go(None)
+        began = self.clock.now + 0.1
+        self.clock.now += 1
+        self.take("B")
+        self.clock.now += 1
+        self.o.go(None)
+        stale = {"type": "clipboard", "data": {"text": "previous visit"}}
+        fresh = {"type": "clipboard", "data": {"text": "latest visit"}}
+        self.assertFalse(self.o.expects_clipboard("B", began))
+        self.assertEqual(self.o.clipboard_arrived("B", began, stale), [])
+        self.assertTrue(self.o.expects_clipboard("B", self.clock.now))
+        self.assertEqual(self.o.clipboard_arrived("B", self.clock.now, fresh), [SetClipboard(fresh)])
 
     def test_in_a_chain_the_clipboard_of_the_machine_left_goes_on_to_the_next(self):
         self.take("B")

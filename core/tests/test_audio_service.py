@@ -1,0 +1,1116 @@
+"""Authenticated synthetic control and UDP; no desktop settings or native capture."""
+
+import json
+import socket
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from core import i18n, protocol
+from core.audio_engine import AudioMixer
+from core.tests.test_audio_security import pair, A, B
+
+try:
+    from core.audio_service import AudioService
+except ImportError:
+    AudioService = None
+
+
+class Capture:
+    def __init__(self):
+        self.closed = False
+        self.reads = 0
+        self.next_frame = time.monotonic()
+
+    def read_frame(self, timeout):
+        self.reads += 1
+        self.next_frame += .01
+        time.sleep(max(0, self.next_frame - time.monotonic()))
+        if self.closed:
+            raise EOFError('closed')
+        return time.monotonic_ns(), struct.pack('<960h', *([2000] * 960))
+
+    def close(self):
+        self.closed = True
+
+
+class Player:
+    def __init__(self):
+        self.frames = []
+        self.closed = False
+
+    def write_frame(self, pcm, deadline):
+        self.frames.append((pcm, deadline))
+
+    def close(self):
+        self.closed = True
+
+
+class Adapter:
+    def __init__(self):
+        self.players = []
+        self.captures = []
+        self.selected = ()
+
+    def snapshot(self):
+        return dict(capture_available=True, playback_available=True, permission='ready',
+                    route='pinned', outputs=[dict(id='phones', name='Headphones', available=True)])
+
+    def set_sources(self, sources):
+        self.selected = sources
+
+    def capture(self, sources):
+        worker = Capture()
+        self.captures.append(worker)
+        return worker
+
+    def playback(self, output):
+        if output != 'phones':
+            raise ValueError('unknown output')
+        player = Player()
+        self.players.append(player)
+        return player
+
+
+class SyntheticCodec:
+    def encode(self, pcm):
+        return bytes(60)
+
+    def decode(self, payload):
+        return bytes(1920)
+
+    def close(self):
+        pass
+
+
+class SyntheticMixer(AudioMixer):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault('decoder_factory', SyntheticCodec)
+        super().__init__(*args, **kwargs)
+
+
+class AudioServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch('core.audio_service.library_path', return_value='synthetic-test-codec'))
+        self.enterContext(mock.patch('core.audio_runtime.Opus', SyntheticCodec))
+        self.enterContext(mock.patch('core.audio_runtime.AudioMixer', SyntheticMixer))
+
+    def test_overview_snapshot_never_requests_device_or_source_discovery(self):
+        service = AudioService(adapter=Adapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        with service.lock:
+            service._sources_at = 0
+            service._sources_thread = None
+            service._outputs_viewed_at = 123
+            with mock.patch('core.audio_service.threading.Thread') as thread, \
+                    mock.patch.object(service.events, 'put_nowait') as queued:
+                snapshot = service.snapshot(discover=False)
+            self.assertTrue(snapshot['status'])
+            self.assertEqual(service._outputs_viewed_at, 123)
+            thread.assert_not_called()
+            queued.assert_not_called()
+
+    def test_refused_offer_exposes_only_the_negotiated_reason(self):
+        service = AudioService(adapter=Adapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        service.stop.set()
+        service.thread.join(1)
+        from core.audio_service import Attachment
+        ident = protocol.id_text(bytes([3]) * 16)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        session = SimpleNamespace(_media_revoked=False)
+        link = Attachment(session, protocol.id_text(B), '127.0.0.1', lambda _message: True)
+        service.configure(dict(destination=link.peer))
+        link.pending[ident] = sock, {}, time.monotonic()
+        service.links['link'] = link
+        service._control('link', dict(type='audio_stop', stream=ident))
+        self.assertEqual(link.pending, {})
+        self.assertIn('did not accept audio', service.snapshot()['status'])
+        self.assertIn('Audio page', service.snapshot()['status'])
+        with mock.patch.object(service.adapter, 'snapshot') as snapshot, \
+                mock.patch.object(service.events, 'put_nowait') as queued:
+            tray = service.tray_snapshot()
+        self.assertEqual(tray['refused'], link.peer)
+        self.assertEqual(tray['refusal_reason'], '')
+        self.assertEqual(tray['destinations'], {link.peer})
+        snapshot.assert_not_called()
+        queued.assert_not_called()
+        second = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(second.close)
+        link.pending[ident] = second, {}, time.monotonic()
+        service._control('link', dict(type='audio_stop', stream=ident, reason='output_not_selected'))
+        self.assertEqual(service.tray_snapshot()['refusal_reason'], 'output_not_selected')
+        self.assertIn('no output is selected', service.snapshot()['status'])
+        service.resume()
+        self.assertFalse(service.tray_snapshot()['refused'])
+
+    def test_only_losing_the_chosen_output_invalidates_on_device_changes(self):
+        adapter = Adapter()
+        outputs = [dict(id='phones', name='Headphones', available=True)]
+        adapter.snapshot = lambda: dict(capture_available=True, playback_available=True, permission='ready',
+                                        route=tuple(sorted(o['id'] for o in outputs)), outputs=list(outputs))
+        service = AudioService(adapter=adapter, feature_enabled=True)
+        self.addCleanup(service.close)
+        service.stop.set()
+        service.thread.join(1)
+        service.configure(dict(enabled=True, output='phones', sources=[protocol.id_text(B)]))
+        service.resume()
+        generation = service._generation
+        outputs.append(dict(id='tv', name='TV', available=True))
+        service._refresh_snapshot(active=True)
+        outputs.pop()
+        service._refresh_snapshot(active=True)
+        self.assertEqual(service._generation, generation)
+        self.assertEqual(service._error, '')
+        self.assertFalse(service.product._paused)
+        outputs.clear()
+        service._refresh_snapshot(active=True)
+        self.assertGreater(service._generation, generation)
+        self.assertTrue(service.product._paused)
+        self.assertIn('saved Output device is unavailable', service.snapshot(discover=False)['status'])
+        generation = service._generation
+        outputs.append(dict(id='phones', name='Headphones', available=True))
+        service._refresh_snapshot(active=True)
+        self.assertEqual(service._generation, generation)
+        self.assertEqual(service._error, '')
+
+    def test_output_loss_reason_only_reaches_the_sender_of_the_affected_stream(self):
+        from core.audio_service import Attachment
+        service = AudioService(adapter=Adapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        service.stop.set()
+        service.thread.join(1)
+        messages = []
+        session = type('Session', (), {'_media_revoked': False})()
+        link = Attachment(session, protocol.id_text(B), '127.0.0.1', messages.append,
+                          peer_caps=frozenset(('audio_refusal_v1',)))
+        send_id = protocol.id_text(bytes([3]) * 16)
+        receive_id = protocol.id_text(bytes([4]) * 16)
+        link.streams[send_id] = 'send', time.monotonic()
+        link.streams[receive_id] = 'receive', time.monotonic()
+        service._stop_link(link, reason='output_unavailable')
+        self.assertNotIn('reason', next(message for message in messages if message['stream'] == send_id))
+        self.assertEqual(next(message for message in messages if message['stream'] == receive_id)['reason'],
+                         'output_unavailable')
+
+    def test_peer_refusal_hold_clears_on_successful_receive_across_links(self):
+        from core.audio_service import Attachment
+        service = AudioService(adapter=Adapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        service.stop.set()
+        service.thread.join(1)
+        peer = protocol.id_text(B)
+        session = type('Session', (), {'_media_revoked': False})()
+        service.links['one'] = Attachment(session, peer, '127.0.0.1', lambda _message: True)
+        service.links['two'] = Attachment(session, peer, '127.0.0.1', lambda _message: True)
+        service._hold_peer(peer, 'The destination refused audio.')
+        service._clear_peer_hold(peer)
+        self.assertEqual(service.links['one'].held, '')
+        self.assertEqual(service.links['two'].held, '')
+        self.assertNotIn(peer, service._peer_holds)
+
+    def test_failed_capture_permission_is_visible_on_the_shared_page_snapshot(self):
+        adapter = Adapter()
+        adapter.request_permission = lambda: 'denied'
+        service = AudioService(adapter=adapter, feature_enabled=True)
+        self.addCleanup(service.close)
+        service.configure(dict(enabled=True, capture_consent=True,
+                               destination=protocol.id_text(B)))
+        service.select_sources(pids=(42,))
+        self.assertFalse(service.request_capture_permission(confirmed=True))
+        self.assertIn('permission was not granted', service.snapshot()['status'])
+        adapter.last_error = 'Selected source has no Core Audio process object'
+        self.assertFalse(service.request_capture_permission(confirmed=True))
+        self.assertIn('not playing audio yet', service.snapshot()['status'])
+        adapter.last_error = 'Capture clock device exposes physical inputs; microphone capture is refused'
+        self.assertFalse(service.request_capture_permission(confirmed=True))
+        self.assertIn('microphone input', service.snapshot()['status'])
+
+    def test_ui_reads_stay_responsive_while_source_enumeration_waits(self):
+        started, release = threading.Event(), threading.Event()
+        calls = []
+        sources = [dict(id='123', name='Synthetic source', available=True)]
+
+        class SlowAdapter(Adapter):
+            def enumerate_sources(self):
+                calls.append(threading.current_thread().name)
+                started.set()
+                release.wait(2)
+                return sources
+
+        service = AudioService(adapter=SlowAdapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        self.addCleanup(release.set)
+        self.assertEqual(service.snapshot()['sources'], [])
+        self.assertTrue(started.wait(1))
+        with mock.patch.object(service.adapter, 'snapshot', side_effect=AssertionError('native UI read')):
+            self.assertTrue(service.available)
+            self.assertEqual(service.snapshot()['sources'], [])
+        handled = threading.Event()
+        with mock.patch.object(service, '_control', side_effect=lambda *_: handled.set()):
+            service._enqueue(('control', 'synthetic', {}))
+            self.assertTrue(handled.wait(.5), 'source discovery blocked audio controls')
+        release.set()
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            state = service.snapshot()
+            if state['sources']:
+                break
+            time.sleep(.01)
+        self.assertEqual(state['sources'], sources)
+        self.assertEqual(calls, ['audio-sources'])
+
+    def test_close_discards_pending_source_discovery_and_never_restarts_it(self):
+        started, release = threading.Event(), threading.Event()
+
+        class SlowAdapter(Adapter):
+            def enumerate_sources(self):
+                started.set()
+                release.wait(2)
+                return [dict(id='123', name='Synthetic source', available=True)]
+
+        service = AudioService(adapter=SlowAdapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        self.addCleanup(release.set)
+        service.snapshot()
+        self.assertTrue(started.wait(1))
+        closing = threading.Thread(target=service.close)
+        closing.start()
+        self.assertTrue(service.stop.wait(1))
+        release.set()
+        closing.join(1)
+        self.assertFalse(closing.is_alive())
+        self.assertEqual(service.snapshot()['sources'], [])
+        self.assertIsNone(service._sources_thread)
+
+    def test_drop_trace_logs_counts_and_timing_without_peer_identity(self):
+        service = AudioService(adapter=Adapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        service.stop.set()
+        service.thread.join(1)
+        service.backend.hub = SimpleNamespace(
+            lock=threading.RLock(), streams={}, stop=threading.Event(),
+            close=lambda: None, dropped=2, max_iteration_ms=21.75,
+            render_late_ms=[2.5, 4.0],
+            mixer=SimpleNamespace(source_stats={
+                'private-peer-id': dict(late=3, lost=1, shed=5, silence=2, resets=1,
+                                         quality='degraded'),
+            }),
+        )
+        hub = service.backend.hub
+        hub.observation = lambda: dict(sources=hub.mixer.source_stats, dropped=hub.dropped,
+            max_iteration_ms=hub.max_iteration_ms, render_late_ms=list(hub.render_late_ms))
+        class ForbiddenLock:
+            def __enter__(self):
+                raise AssertionError('status or drop observer acquired playback lock')
+        hub.lock = ForbiddenLock()
+
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            service.snapshot()
+
+        line = next(line for line in captured.output if 'audio_drop_trace ' in line)
+        trace = json.loads(line.split('audio_drop_trace ', 1)[1])
+        self.assertEqual(trace['native_submission_drops'], 2)
+        self.assertEqual(trace['late_frames'], 3)
+        self.assertEqual(trace['shed_frames'], 5)
+        self.assertEqual(trace['max_iteration_ms'], 21.75)
+        self.assertNotIn('private-peer-id', line)
+
+        service._drop_trace_at = time.monotonic() - 1
+        service.backend.hub.mixer.source_stats = {
+            'remaining-peer': dict(late=3, lost=1, shed=5, silence=2, resets=1,
+                                  quality='degraded'),
+        }
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            service.snapshot()
+        self.assertTrue(any('audio_drop_trace ' in item for item in captured.output))
+
+        service._drop_trace_at = time.monotonic() - 1
+        service.backend.hub.mixer.source_stats['remaining-peer']['late'] = 4
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            service.snapshot()
+        line = next(item for item in captured.output if 'audio_drop_trace ' in item)
+        self.assertEqual(json.loads(line.split('audio_drop_trace ', 1)[1])['late_frames'], 4)
+
+    def test_receiver_trace_reports_concealment_and_holds_without_loss(self):
+        service = AudioService(platform='windows', adapter=Adapter(), feature_enabled=True)
+        self.addCleanup(service.close)
+        service.stop.set()
+        service.thread.join(1)
+        mixer = SyntheticMixer()
+        self.addCleanup(mixer.close)
+        mixer.add_source('synthetic-peer', delay=.040)
+        mixer.push('synthetic-peer', (0, 0, 1, b'opus'), 0.)
+        mixer.render(.04)
+        mixer.render(.05)
+        service.backend.hub = SimpleNamespace(
+            lock=threading.RLock(), streams={}, stop=threading.Event(),
+            close=lambda: None, dropped=0, max_iteration_ms=1., render_late_ms=[], mixer=mixer)
+        hub = service.backend.hub
+        hub.observation = lambda: dict(sources=hub.mixer.source_stats, dropped=hub.dropped,
+            max_iteration_ms=hub.max_iteration_ms, render_late_ms=list(hub.render_late_ms))
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            service.snapshot()
+        trace = json.loads(captured.output[-1].split('audio_drop_trace ', 1)[1])
+        self.assertEqual(trace.get('concealed_frames'), 1)
+        self.assertEqual(trace.get('buffer_holds'), 1)
+        self.assertEqual(trace.get('missing_frames'), 0)
+        self.assertEqual(trace['lost_frames'], 0)
+        self.assertNotIn('synthetic-peer', captured.output[-1])
+        mixer.render(.06)
+        service._drop_trace_at = time.monotonic() - 1
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            service.snapshot()
+        trace = json.loads(captured.output[-1].split('audio_drop_trace ', 1)[1])
+        self.assertEqual(trace['buffer_holds'], 2)
+        self.assertEqual(trace['concealed_frames'], 2)
+
+    def test_repeated_renewal_preserves_workers_decoder_and_global_sequence(self):
+        with mock.patch('core.audio_service.RENEW_SECONDS', .15):
+            left, right, qa, qb, pump = self.connected_pair()
+            pump(until=lambda: left.links['out'].streams)
+            hub = right.backend.hub
+            self.assertIsNotNone(hub)
+            stream = next(iter(left.links['out'].streams))
+            channel = left.links['out'].handles[stream]
+            # Ten renewals take about two seconds at this interval (each one needs a loop tick
+            # and a pump round trip), so the bound only guards against a stalled renewal.
+            end = time.monotonic() + 10
+            while channel.epoch < 10 and time.monotonic() < end:
+                pump()
+            self.assertGreaterEqual(channel.epoch, 10)
+            self.assertIs(right.backend.hub, hub)
+            self.assertEqual(len(left.adapter.captures), 1)
+            self.assertEqual(len(right.adapter.players), 1)
+            self.assertGreater(channel._sent, 50)
+            self.assertEqual(hub.mixer.source_stats[protocol.id_text(A)]['resets'], 0)
+            self.assertEqual(len(left.links['out'].handles), 1)
+            self.assertFalse(left.links['out'].renewing)
+            self.assertFalse(left._error)
+
+    def test_renewal_reply_delayed_past_the_key_overlap_keeps_the_stream(self):
+        # A receiver starved of CPU for a few seconds answered late; that
+        # must not end a live stream while its current epoch is still valid.
+        left, right, qa, qb, pump = self.connected_pair()
+        pump(until=lambda: left.links['out'].streams)
+        link = left.links['out']
+        ident = next(iter(link.streams))
+        channel = link.handles[ident]
+        with left.lock:
+            direction, _ = link.streams[ident]
+            link.streams[ident] = direction, time.monotonic() - 45
+            left._renew(link, time.monotonic())
+        time.sleep(3)
+        self.assertTrue(left.product.streams)
+        pump()
+        deadline = time.monotonic() + 1
+        while channel.epoch < 2 and time.monotonic() < deadline:
+            pump()
+        self.assertEqual(channel.epoch, 2)
+        self.assertTrue(left.product.streams)
+        self.assertFalse(link.renewing)
+        self.assertFalse(left._error)
+
+    def test_renewal_is_not_dropped_while_another_reader_holds_admission(self):
+        # The app reads one peer's controls on two links; a renewal arriving while the other
+        # reader is inside handle() used to be dropped, which ends the stream once its reply is due.
+        left, right, qa, qb, pump = self.connected_pair()
+        pump(until=lambda: left.links['out'].streams)
+        ident = next(iter(left.links['out'].streams))
+        with left.lock:
+            offer = left.links['out'].session.audio_renew(protocol.read_id(ident))
+        held, release = threading.Event(), threading.Event()
+        def other_reader():
+            with right.admission_lock:
+                held.set()
+                release.wait(1)
+        reader = threading.Thread(target=other_reader)
+        reader.start()
+        self.assertTrue(held.wait(1))
+        threading.Timer(.2, release.set).start()
+        try:
+            self.assertTrue(right.handle('in', offer))
+        finally:
+            release.set()
+            reader.join(1)
+
+    def test_dropped_renewal_reply_stops_instead_of_reusing_old_key(self):
+        self.enterContext(mock.patch('core.audio_wire.RENEW_REPLY_SECONDS', .5, create=True))
+        left, right, qa, qb, pump = self.connected_pair()
+        pump(until=lambda: left.links['out'].streams)
+        link = left.links['out']
+        ident = next(iter(link.streams))
+        channel = link.handles[ident]
+        with left.lock:
+            direction, _ = link.streams[ident]
+            link.streams[ident] = direction, time.monotonic() - 45
+            left._renew(link, time.monotonic())
+        deadline = time.monotonic() + 3
+        while left.product.streams and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(left.product.streams)
+        self.assertIsNone(channel._key)
+        self.assertEqual(channel.epoch, 1)
+
+    def test_stop_during_renewal_cannot_be_undone_by_queued_acceptance(self):
+        left, right, qa, qb, pump = self.connected_pair()
+        pump(until=lambda: left.links['out'].streams)
+        link = left.links['out']
+        ident = next(iter(link.streams))
+        with left.lock:
+            direction, _ = link.streams[ident]
+            link.streams[ident] = direction, time.monotonic() - 45
+            left._renew(link, time.monotonic())
+        left.configure(dict(left.raw, send_muted=True), [])
+        pump()
+        self.assertFalse(left.product.streams)
+        self.assertTrue(all(channel._key is None for channel in link.handles.values()))
+
+    def make_service(self, **kwargs):
+        self.assertIsNotNone(AudioService, 'missing production audio dispatcher')
+        service = AudioService(adapter=kwargs.pop('adapter', Adapter()), feature_enabled=True, **kwargs)
+        self.addCleanup(service.close)
+        return service
+
+    def test_audio_stop_reason_is_a_bounded_allowlisted_extension(self):
+        stop = dict(type='audio_stop', version=1, stream=protocol.id_text(A), sequence=1)
+        self.assertIsNone(protocol.read_audio_stop(stop))
+        self.assertTrue(AudioService._valid(stop))
+        refusal = dict(stop, reason='output_unavailable')
+        self.assertEqual(protocol.read_audio_stop(refusal), 'output_unavailable')
+        self.assertTrue(AudioService._valid(refusal))
+        for invalid in (dict(stop, reason='native exception: device id 123'),
+                        dict(stop, reason='output_unavailable', device='private-id'),
+                        dict(stop, sequence=2**32 + 1)):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(protocol.ProtocolError):
+                    protocol.read_audio_stop(invalid)
+                self.assertFalse(AudioService._valid(invalid))
+
+    def settings(self, destination='', sources=()):
+        return dict(enabled=True, capture_consent=True, muted=False, output='phones',
+                    destination=destination, sources=list(sources))
+
+    def connected_pair(self, left_adapter=None, right_adapter=None, *, right_platform='macos'):
+        left = self.make_service(**({'adapter': left_adapter} if left_adapter is not None else {}))
+        right = self.make_service(platform=right_platform, **({'adapter': right_adapter} if right_adapter is not None else {}))
+        a, b = pair()
+        a.bind_media_peer(A, B)
+        b.bind_media_peer(B, A)
+        qa, qb = [], []
+        left.attach('out', a, protocol.id_text(B), '127.0.0.1', ['audio_follow_v1'], lambda m: qb.append(m) or True)
+        right.attach('in', b, protocol.id_text(A), '127.0.0.1', ['audio_follow_v1'], lambda m: qa.append(m) or True)
+        right.configure(self.settings(sources=[protocol.id_text(A)]), [])
+        left.select_sources(pids=(123,))
+        left.configure(self.settings(destination=protocol.id_text(B)), [])
+        left.resume()
+        right.resume()
+        deadline = time.monotonic() + 1
+        while not qb and time.monotonic() < deadline:
+            time.sleep(.002)
+        def pump(until=None):
+            # A 100 ms quiet window alone ends early when a loaded host delays the
+            # service's reply, so a test that needs the handshake done names it.
+            quiet = time.monotonic() + .1
+            deadline = time.monotonic() + 5
+            while time.monotonic() < quiet or (
+                    until is not None and not until() and time.monotonic() < deadline):
+                while qb:
+                    right.handle('in', b.open(a.seal(qb.pop(0))[4:]))
+                    quiet = time.monotonic() + .1
+                while qa:
+                    left.handle('out', a.open(b.seal(qa.pop(0))[4:]))
+                    quiet = time.monotonic() + .1
+                time.sleep(.002)
+        return left, right, qa, qb, pump
+
+    def test_reason_code_from_a_peer_without_the_extension_is_refused(self):
+        _left, right, _qa, _qb, _pump = self.connected_pair()
+        message = dict(type='audio_stop', version=1, stream=protocol.id_text(A),
+                       sequence=1, reason='output_unavailable')
+        self.assertFalse(right.links['in'].refusal_capable)
+        self.assertFalse(right.handle('in', message))
+        message.pop('reason')
+        self.assertTrue(right.handle('in', message))
+
+    def test_windows_resume_waits_for_output_open_and_tries_current_default(self):
+        tv = 'LGCX (NVIDIA High Definition Audio)'
+        entered, release = threading.Event(), threading.Event()
+
+        class UnavailableOutput(Adapter):
+            def __init__(self):
+                super().__init__()
+                self.opens = []
+                self.block = False
+                self.allow_default = False
+
+            def snapshot(self):
+                state = super().snapshot()
+                state['outputs'].append(dict(id='tv', name=tv, available=True))
+                state['default_output'] = 'phones'
+                return state
+
+            def playback(self, output):
+                self.opens.append(output)
+                if self.block and output == 'tv':
+                    entered.set()
+                    release.wait(3)
+                if output == 'tv' or not self.allow_default:
+                    raise OSError('Simulated WASAPI endpoint open failure')
+                return super().playback(output)
+
+        adapter = UnavailableOutput()
+        left, right, _, _, pump = self.connected_pair(right_adapter=adapter, right_platform='windows')
+        self.addCleanup(release.set)
+        right.configure(dict(right.raw, output='tv'))
+        pump(until=lambda: right.tray_snapshot()['fault'])
+        self.assertTrue(right.tray_snapshot()['fault'])
+        first_status = right.snapshot(discover=False)['status']
+        adapter.block = True
+        right.resume()
+        left.resume()
+        pump(until=entered.is_set)
+        self.assertTrue(entered.is_set())
+        self.assertEqual(right.snapshot(discover=False)['status'], 'Starting…',
+                         f'Output failure disappeared during a blocked retry: {first_status}')
+        release.set()
+        pump(until=lambda: right.tray_snapshot()['fault'])
+        self.assertIn(tv, right.snapshot(discover=False)['status'])
+        self.assertEqual(adapter.opens, ['tv', 'phones', 'tv', 'phones'])
+
+        adapter.allow_default = True
+        right.resume()
+        left.resume()
+        pump(until=lambda: bool(adapter.players and adapter.players[0].frames))
+        self.assertTrue(adapter.players[0].frames)
+        self.assertFalse(right.tray_snapshot()['fault'])
+        fallback_status = right.snapshot(discover=False)['status']
+        self.assertIn(tv, fallback_status)
+        self.assertIn('Headphones', fallback_status)
+        self.assertEqual(right.raw['output'], 'tv')
+        self.assertEqual(adapter.opens[-2:], ['tv', 'phones'])
+
+    def test_changing_output_during_live_receive_pauses_until_resume(self):
+        class TwoOutputs(Adapter):
+            def snapshot(self):
+                state = super().snapshot()
+                state['outputs'] = state['outputs'] + [dict(id='phones2', name='Headphones 2', available=True)]
+                return state
+            def playback(self, output):
+                player = Player()
+                self.players.append(player)
+                return player
+        left, right, qa, qb, pump = self.connected_pair(right_adapter=TwoOutputs())
+        pump()
+        self.assertIn(('receive', protocol.id_text(A)), right.product.streams)
+        right.configure(dict(right.raw, output='phones2'), [])
+        self.assertEqual(right.product.streams, {})
+        self.assertTrue(right.product._paused)
+
+    def test_changing_destination_during_live_send_pauses_before_reoffering(self):
+        left, right, qa, qb, pump = self.connected_pair()
+        pump()
+        self.assertIn(('send', protocol.id_text(B)), left.product.streams)
+        left.configure(dict(left.raw, destination=''), [])
+        left.configure(dict(left.raw, destination=protocol.id_text(B)), [])
+        time.sleep(.2)
+        self.assertTrue(left.product._paused)
+        self.assertFalse(any(link.pending for link in left.links.values()))
+
+    def test_disabled_service_never_enumerates_or_opens_audio(self):
+        self.assertIsNotNone(AudioService, 'missing production audio dispatcher')
+        class Forbidden:
+            def snapshot(self):
+                raise AssertionError('off switch touched native adapter')
+        with mock.patch('core.audio_service.library_path', side_effect=AssertionError('off switch resolved Opus')):
+            service = AudioService(adapter=Forbidden(), feature_enabled=False)
+        self.addCleanup(service.close)
+        service.configure(self.settings(), [])
+        self.assertFalse(service.available)
+        self.assertEqual(service.snapshot()['outputs'], [])
+
+    def test_missing_codec_does_not_advertise_attach_or_start_native_audio(self):
+        adapter = mock.Mock()
+        with mock.patch('core.audio_service.library_path', return_value=None):
+            service = self.make_service(adapter=adapter)
+        service.configure(self.settings(destination=protocol.id_text(B)), [])
+        a, _b = pair()
+        a.bind_media_peer(A, B)
+        self.assertFalse(service.available)
+        self.assertFalse(service.attach('out', a, protocol.id_text(B), '127.0.0.1',
+                                        ['audio_follow_v1'], lambda message: True))
+        self.assertFalse(service.select_sources(pids=(123,)))
+        self.assertFalse(service.request_capture_permission(confirmed=True))
+        self.assertIn('codec is missing', service.snapshot()['status'])
+        self.assertIsNone(service.thread)
+        adapter.snapshot.assert_not_called()
+        adapter.capture.assert_not_called()
+        adapter.playback.assert_not_called()
+
+    def test_snapshot_translates_raw_diagnostics_once_and_preserves_product_status(self):
+        adapter = mock.Mock()
+        missing = 'Audio forwarding is unavailable: the Opus audio codec is missing.'
+        failed = "Audio is busy. Resume audio to try again."
+        with mock.patch('core.audio_service.library_path', return_value=None), \
+                mock.patch.object(i18n, '_translations', i18n.load('qps')), \
+                mock.patch('core.audio_service.tr', wraps=i18n.tr) as translate:
+            service = AudioService(platform='linux', adapter=adapter, feature_enabled=True)
+            self.addCleanup(service.close)
+            self.assertEqual(service._unavailable_reason, missing)
+            self.assertEqual(service.snapshot()['status'], i18n.tr(missing))
+            translate.assert_called_once_with(missing)
+            service._unavailable_reason = ''
+            service._error = failed
+            translate.reset_mock()
+            self.assertEqual(service.snapshot()['status'], i18n.tr(failed))
+            self.assertEqual(service._error, failed)
+            translate.assert_called_once_with(failed)
+            service._error = ''
+            translate.reset_mock()
+            self.assertEqual(service.snapshot()['status'], service.product.status)
+            translate.assert_not_called()
+            self.assertIsNone(service.thread)
+            adapter.snapshot.assert_not_called()
+
+    def test_flatpak_without_scoped_pipewire_remote_stays_unavailable(self):
+        # An empty runtime dir keeps a Linux host's own pipewire-0 socket out of the sandbox check.
+        with tempfile.TemporaryDirectory() as runtime_dir, mock.patch.dict('os.environ', {
+                'FLATPAK_ID': 'synthetic.audio.test', 'PIPEWIRE_REMOTE': '',
+                'PIPEWIRE_RUNTIME_DIR': runtime_dir, 'XDG_RUNTIME_DIR': runtime_dir}):
+            service = AudioService(platform='linux', feature_enabled=True)
+        self.addCleanup(service.close)
+        self.assertFalse(service.available)
+        self.assertIn('unavailable in Flatpak', service.snapshot()['status'])
+        self.assertFalse(service.product.streams)
+
+    def test_encrypted_offer_accept_drives_real_udp_and_mixer_then_mute_revokes(self):
+        left, right, qa, qb, pump = self.connected_pair()
+        pump()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and (not right.adapter.players or not right.adapter.players[0].frames
+                                               or not right.tray_snapshot()['receiving']):
+            time.sleep(.01)
+        self.assertTrue(right.adapter.players, right.snapshot())
+        self.assertGreater(len(right.adapter.players[0].frames), 0)
+        self.assertEqual(left.tray_snapshot()['sending'], protocol.id_text(B))
+        self.assertEqual(right.tray_snapshot()['receiving'], (protocol.id_text(A),))
+        worker = left.adapter.captures[0]
+        left.configure(dict(left.product.settings, send_muted=True), [])
+        pump()
+        self.assertTrue(worker.closed)
+        self.assertFalse(left.product.streams)
+        self.assertFalse(right.product.streams)
+        self.assertFalse(left.tray_snapshot()['sending'])
+        self.assertFalse(right.tray_snapshot()['receiving'])
+
+    def test_failed_stop_notification_does_not_leave_capture_worker_running(self):
+        left, right, _qa, _qb, pump = self.connected_pair()
+        self.addCleanup(right.close)
+        pump()
+        self.assertTrue(left.adapter.captures)
+        worker = left.adapter.captures[0]
+        left.links['out'].post = lambda _message: (_ for _ in ()).throw(OSError('link closed'))
+
+        left.close()
+
+        self.assertTrue(worker.closed)
+        self.assertFalse(left.product.streams)
+
+    def test_receiver_grant_and_explicit_selected_process_are_required(self):
+        left, right, qa, qb, pump = self.connected_pair()
+        right.configure(self.settings(), [])
+        pump()
+        self.assertEqual(left.adapter.captures, [])
+        self.assertEqual(right.adapter.players, [])
+        self.assertFalse(right.product.streams)
+
+    def test_controls_refuse_extra_keys_replayed_stops_and_foreign_link(self):
+        left, right, qa, qb, pump = self.connected_pair()
+        offer = dict(qb[0])
+        self.assertFalse(right.handle('in', dict(offer, host='8.8.8.8')))
+        self.assertFalse(right.handle('foreign', offer))
+        pump()
+        stop = dict(type='audio_stop', version=1, stream=offer['stream'], sequence=1)
+        self.assertTrue(right.handle('in', stop))
+        self.assertFalse(right.handle('in', stop))
+        self.assertFalse(right.handle('in', offer))
+
+    def test_disconnect_cancels_pending_offer_and_never_starts_capture(self):
+        left, right, qa, qb, pump = self.connected_pair()
+        left.detach('out')
+        pump()
+        self.assertEqual(left.adapter.captures, [])
+        self.assertFalse(left.product.streams)
+
+    def test_mute_and_input_admission_do_not_wait_for_blocked_capture_start(self):
+        class BlockingCapture(Adapter):
+            def __init__(self):
+                super().__init__()
+                self.entered, self.release = threading.Event(), threading.Event()
+
+            def capture(self, sources):
+                self.entered.set()
+                if not self.release.wait(3):
+                    raise TimeoutError('synthetic native startup was not released')
+                return super().capture(sources)
+
+        adapter = BlockingCapture()
+        self.addCleanup(adapter.release.set)
+        left, right, _qa, _qb, pump = self.connected_pair(left_adapter=adapter)
+        pump()
+        self.assertTrue(adapter.entered.wait(1), 'capture startup was not reached')
+        ident = next(iter(left.links['out'].handles))
+        began = time.monotonic()
+        self.assertTrue(left.handle('out', dict(type='audio_stop', version=1, stream=ident, sequence=1)))
+        left.configure(dict(left.raw, send_muted=True), [])
+        self.assertLess(time.monotonic() - began, .2)
+        self.assertIsNone(left.links['out'].handles[ident]._key)
+        adapter.release.set()
+        deadline = time.monotonic() + 1
+        while (not adapter.captures or not adapter.captures[0].closed) and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertTrue(adapter.captures and adapter.captures[0].closed)
+        self.assertEqual(adapter.captures[0].reads, 0)
+        self.assertFalse(left.product.streams)
+        self.assertFalse(any(player.frames for player in right.adapter.players))
+
+    def test_source_revocation_does_not_wait_for_blocked_native_output(self):
+        class BlockingPlayback(Adapter):
+            def __init__(self):
+                super().__init__()
+                self.entered, self.release = threading.Event(), threading.Event()
+
+            def playback(self, output):
+                self.entered.set()
+                if not self.release.wait(3):
+                    raise TimeoutError('synthetic native startup was not released')
+                return super().playback(output)
+
+        adapter = BlockingPlayback()
+        self.addCleanup(adapter.release.set)
+        left, right, _qa, _qb, pump = self.connected_pair(right_adapter=adapter)
+        pump()
+        self.assertTrue(adapter.entered.wait(1), 'playback startup was not reached')
+        began = time.monotonic()
+        right.configure(self.settings(), [])
+        self.assertLess(time.monotonic() - began, .2)
+        self.assertTrue(all(channel._key is None for channel in right.links['in'].handles.values()))
+        adapter.release.set()
+        deadline = time.monotonic() + 1
+        while (not adapter.players or not adapter.players[0].closed) and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertTrue(adapter.players and adapter.players[0].closed)
+        self.assertFalse(right.product.streams)
+        self.assertFalse(adapter.players[0].frames)
+        self.assertFalse(left.adapter.captures)
+
+    def test_receiver_allows_bounded_native_capture_startup_before_first_frame(self):
+        class SlowCapture(Adapter):
+            def capture(self, sources):
+                time.sleep(.9)
+                return super().capture(sources)
+
+        left, right, _qa, _qb, pump = self.connected_pair(left_adapter=SlowCapture())
+        pump()
+        deadline = time.monotonic() + 2
+        while (not right.adapter.players or not right.adapter.players[0].frames) and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(right.adapter.players and right.adapter.players[0].frames)
+        hub = right.backend.hub
+        self.assertGreater(hub.submitted, 0)
+        self.assertTrue(hub.submissions)
+        self.assertTrue(hub.render_late_ms)
+        self.assertGreater(hub.max_iteration_ms, 0)
+        self.assertTrue(all(submitted >= captured for submitted, captured in hub.submissions))
+        self.assertTrue(left.product.streams)
+
+    def test_receiver_startup_deadline_is_not_extended_by_invalid_udp(self):
+        class SlowCapture(Adapter):
+            def capture(self, sources):
+                time.sleep(.6)
+                return super().capture(sources)
+
+        with mock.patch('core.audio_runtime.STARTUP_SECONDS', .25):
+            left, right, _qa, _qb, pump = self.connected_pair(left_adapter=SlowCapture())
+            pump()
+            hub = right.backend.hub
+            self.assertIsNotNone(hub)
+            stream = next(iter(hub.streams.values()))
+            target = ('127.0.0.1', stream.sock.getsockname()[1])
+            attempts = 0
+            deadline = time.monotonic() + .3
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as noise:
+                while right.product.streams and time.monotonic() < deadline:
+                    noise.sendto(b'invalid', target)
+                    attempts += 1
+                    time.sleep(.005)
+            self.assertGreater(attempts, 0)
+            self.assertFalse(right.product.streams)
+            self.assertFalse(any(player.frames for player in right.adapter.players))
+
+    def test_local_mute_emits_mute_without_changing_receiver_preferences(self):
+        left, right, _qa, qb, _pump = self.connected_pair()
+        original = dict(right.raw)
+        left.configure(dict(left.raw, send_muted=True), [])
+        messages = list(qb)
+        self.assertTrue(any(message['type'] == 'audio_mute' for message in messages))
+        for message in messages:
+            right.handle('in', message)
+        time.sleep(.05)
+        self.assertEqual(right.raw, original)
+
+    def test_unrelated_mutes_keep_authenticated_udp_workers_and_renewal_alive(self):
+        left, right, _qa, _qb, pump = self.connected_pair()
+        pump()
+        sender = next(iter(left.product.streams.values()))
+        receiver = next(iter(right.product.streams.values()))
+        channel = sender.channel
+        captures, players = len(left.adapter.captures), len(right.adapter.players)
+        left.configure(dict(left.raw, playback_muted=True))
+        right.configure(dict(right.raw, send_muted=True))
+        pump()
+        self.assertIs(next(iter(left.product.streams.values())), sender)
+        self.assertIs(next(iter(right.product.streams.values())), receiver)
+        self.assertFalse(left.adapter.captures[0].closed)
+        self.assertFalse(right.adapter.players[0].closed)
+        before = len(right.adapter.players[0].frames)
+        time.sleep(.06)
+        self.assertGreater(len(right.adapter.players[0].frames), before)
+        with left.lock:
+            ident, (direction, _) = next(iter(left.links['out'].streams.items()))
+            left.links['out'].streams[ident] = direction, time.monotonic() - 46
+            left._renew(left.links['out'], time.monotonic())
+        pump()
+        self.assertIs(sender.channel, channel)
+        self.assertFalse(left.links['out'].renewing)
+        self.assertEqual(len(left.adapter.captures), captures)
+        self.assertEqual(len(right.adapter.players), players)
+
+    def test_incoming_mute_preserves_pending_outbound_negotiation(self):
+        left, right, _qa, _qb, pump = self.connected_pair()
+        pending = dict(left.links['out'].pending)
+        self.assertTrue(pending)
+        left.configure(dict(left.raw, playback_muted=True))
+        self.assertEqual(left.links['out'].pending, pending)
+        pump()
+        self.assertTrue(left.product.streams)
+        self.assertTrue(right.product.streams)
+
+    def test_outgoing_mute_rejects_a_delayed_acceptance_without_starting_capture(self):
+        left, right, qa, qb, pump = self.connected_pair()
+        offer = qb.pop(0)
+        # Let the receiver accept the offer, but hold its authenticated reply in transit.
+        a, b = left.links['out'].session, right.links['in'].session
+        self.assertTrue(right.handle('in', b.open(a.seal(offer)[4:])))
+        deadline = time.monotonic() + 1
+        while not qa and time.monotonic() < deadline:
+            time.sleep(.002)
+        self.assertTrue(qa)
+        self.assertTrue(right.product.streams)
+        left.configure(dict(left.raw, send_muted=True))
+        self.assertFalse(left.links['out'].pending)
+        pump()
+        self.assertEqual(left.adapter.captures, [])
+        self.assertFalse(left.product.streams)
+        self.assertFalse(right.product.streams)
+
+    def test_playback_mute_stops_receive_without_changing_remote_settings(self):
+        left, right, _qa, _qb, pump = self.connected_pair()
+        pump()
+        original = dict(left.raw)
+        receiver = next(iter(right.product.streams.values()))
+        right.configure(dict(right.raw, playback_muted=True))
+        self.assertIsNone(receiver.channel._key)
+        self.assertFalse(right.product.streams)
+        pump()
+        self.assertFalse(left.product.streams)
+        self.assertEqual(left.raw, original)
+        right.configure(dict(right.raw, playback_muted=False))
+        left.resume()
+        pump()
+        self.assertTrue(right.product.streams)
+
+    def test_only_affected_mute_revokes_blocked_native_start(self):
+        for direction in ('send', 'receive'):
+            with self.subTest(direction=direction):
+                entered, release = threading.Event(), threading.Event()
+
+                class BlockingAdapter(Adapter):
+                    def capture(self, sources):
+                        if direction == 'send':
+                            entered.set()
+                            if not release.wait(4):
+                                raise TimeoutError('capture was not released')
+                        return super().capture(sources)
+
+                    def playback(self, output):
+                        if direction == 'receive':
+                            entered.set()
+                            if not release.wait(4):
+                                raise TimeoutError('playback was not released')
+                        return super().playback(output)
+
+                self.addCleanup(release.set)
+                adapter = BlockingAdapter()
+                left, right, _qa, _qb, pump = self.connected_pair(
+                    left_adapter=adapter if direction == 'send' else None,
+                    right_adapter=adapter if direction == 'receive' else None)
+                pump()
+                self.assertTrue(entered.wait(1))
+                service = left if direction == 'send' else right
+                with service.lock:
+                    channel, _sock, _direction = next(iter(service._opening.values()))
+                unrelated = 'playback_muted' if direction == 'send' else 'send_muted'
+                affected = 'send_muted' if direction == 'send' else 'playback_muted'
+                service.configure(dict(service.raw, **{unrelated: True}))
+                self.assertIsNotNone(channel._key)
+                began = time.monotonic()
+                service.configure(dict(service.raw, **{affected: True}))
+                self.assertLess(time.monotonic() - began, .2)
+                self.assertIsNone(channel._key)
+                service.configure(dict(service.raw, **{affected: False}))
+                release.set()
+                deadline = time.monotonic() + 1
+                while service._opening and time.monotonic() < deadline:
+                    time.sleep(.005)
+                self.assertFalse(service._opening)
+                workers = adapter.captures if direction == 'send' else adapter.players
+                self.assertTrue(workers)
+                self.assertTrue(workers[0].closed)
+                self.assertFalse(service.product.streams)
+                left.close()
+                right.close()
+
+    def test_source_selection_refreshes_capability_before_explicit_permission(self):
+        class SelectedAdapter(Adapter):
+            def snapshot(self):
+                state = super().snapshot()
+                state.update(capture_available=bool(self.selected), route=self.selected)
+                return state
+            def request_permission(self):
+                return 'ready'
+        service = self.make_service(adapter=SelectedAdapter())
+        service.configure(self.settings(), [])
+        service.select_sources(pids=(123,))
+        self.assertTrue(service.request_capture_permission(confirmed=True))
+        self.assertFalse(service.product._paused)
+
+    def test_disabling_a_connected_peer_stops_media_before_transport_detaches(self):
+        left, _right, _qa, _qb, pump = self.connected_pair()
+        pump()
+        self.assertTrue(left.product.streams)
+        left.configure(left.raw, [dict(id=protocol.id_text(B), in_use=False)])
+        self.assertFalse(left.product.streams)
+
+    def test_periodic_snapshot_does_not_cancel_source_selection_in_progress(self):
+        entered, release = threading.Event(), threading.Event()
+        class SlowSelection(Adapter):
+            def snapshot(self):
+                if threading.current_thread().name == 'synthetic-selection':
+                    entered.set()
+                    if not release.wait(2):
+                        raise TimeoutError('test selection was not released')
+                return super().snapshot()
+        service = self.make_service(adapter=SlowSelection())
+        result = []
+        selector = threading.Thread(target=lambda: result.append(service.select_sources(pids=(123,))),
+                                    name='synthetic-selection')
+        selector.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            with service.lock:
+                service._last_snapshot = 0
+            began = time.monotonic()
+            service._enqueue(('tick',))
+            while service._last_snapshot < began and time.monotonic() - began < 1:
+                time.sleep(.002)
+            self.assertGreaterEqual(service._last_snapshot, began)
+        finally:
+            release.set()
+            selector.join(2)
+        self.assertEqual(result, [True])
+        self.assertEqual(service.selected, (123,))
+
+    def test_snapshot_started_during_selection_cannot_overwrite_completed_selection(self):
+        selecting, snapshot_started, finish_selection, finish_snapshot = (threading.Event() for _ in range(4))
+        class SelectionAdapter(Adapter):
+            def snapshot(self):
+                state = super().snapshot()
+                if threading.current_thread().name == 'synthetic-selection':
+                    selecting.set()
+                    finish_selection.wait(2)
+                    return dict(state, route='new-route')
+                if threading.current_thread().name == 'audio-control' and selecting.is_set():
+                    snapshot_started.set()
+                    finish_snapshot.wait(2)
+                return state
+        service = self.make_service(adapter=SelectionAdapter())
+        result = []
+        selector = threading.Thread(target=lambda: result.append(service.select_sources(pids=(123,))),
+                                    name='synthetic-selection')
+        selector.start()
+        try:
+            self.assertTrue(selecting.wait(1))
+            with service.lock:
+                service._last_snapshot = 0
+            service._enqueue(('tick',))
+            self.assertTrue(snapshot_started.wait(1))
+            finish_selection.set()
+            selector.join(1)
+            self.assertEqual(result, [True])
+            with service.lock:
+                generation = service._generation
+            finish_snapshot.set()
+            deadline = time.monotonic() + .25
+            while service._last_snapshot == 0 and time.monotonic() < deadline:
+                time.sleep(.002)
+            self.assertEqual(service._generation, generation)
+            self.assertEqual(service._state['route'], 'new-route')
+        finally:
+            finish_selection.set()
+            finish_snapshot.set()
+            selector.join(2)
+
+    def test_snapshot_before_permission_cannot_revoke_completed_approval(self):
+        snapshot_started, finish_snapshot = threading.Event(), threading.Event()
+        class PermissionAdapter(Adapter):
+            approved = False
+            armed = False
+            def snapshot(self):
+                state = dict(super().snapshot(), permission='ready' if self.approved else 'not_determined')
+                if self.armed and threading.current_thread().name == 'audio-control':
+                    self.armed = False
+                    snapshot_started.set()
+                    finish_snapshot.wait(2)
+                return state
+            def request_permission(self):
+                self.approved = True
+                return 'ready'
+        adapter = PermissionAdapter()
+        service = self.make_service(adapter=adapter)
+        service.configure(self.settings(), [])
+        self.assertTrue(service.select_sources(pids=(123,)))
+        try:
+            adapter.armed = True
+            with service.lock:
+                service._last_snapshot = 0
+            service._enqueue(('tick',))
+            self.assertTrue(snapshot_started.wait(1))
+            self.assertTrue(service.request_capture_permission(confirmed=True))
+            finish_snapshot.set()
+            deadline = time.monotonic() + .25
+            while service._last_snapshot == 0 and time.monotonic() < deadline:
+                time.sleep(.002)
+            self.assertEqual(service._state['permission'], 'ready')
+            self.assertFalse(service.product._paused)
+        finally:
+            finish_snapshot.set()
+
+
+if __name__ == '__main__':
+    unittest.main()

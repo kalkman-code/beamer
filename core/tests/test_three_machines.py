@@ -87,6 +87,8 @@ class ScriptedOwner:
                     self.carry_out(self.owner.accepts(peer, data.get("accepts")))
                 elif kind == protocol.MSG_CLIPBOARD:
                     self.carry_out(self.owner.clipboard_arrived(peer, time.monotonic(), message))
+                elif kind == protocol.MSG_CROSSING_HOLD_RESULT:
+                    self.carry_out(self.owner.crossing_hold_result(peer, data))
         self.carry_out(self.owner.tick())
 
     def until(self, predicate, timeout=3.0):
@@ -98,8 +100,8 @@ class ScriptedOwner:
             time.sleep(0.005)
         return False
 
-    def go(self, machine):
-        self.carry_out(self.owner.go(None if machine is None else text(machine.own)))
+    def go(self, machine, **kwargs):
+        self.carry_out(self.owner.go(None if machine is None else text(machine.own), **kwargs))
 
     def move(self, dx, dy):
         self.carry_out(self.owner.input(protocol.mousemove_msg(dx, dy)))
@@ -136,7 +138,9 @@ class Chain(unittest.TestCase):
         self.machines = {A: self.a, B: self.b, C: self.c}
         self.o = ScriptedOwner(self, O, [self.a, self.b, self.c])
         self.o.go(self.a)
-        self.assertTrue(self.o.until(lambda: self.a.responder.owner == O))
+        self.assertTrue(self.o.until(lambda: self.a.responder.owner == O
+                                     and self.o.owner._wait is None
+                                     and not self.o.owner.crossing_hold_pending))
 
     def push_right(self, machine):
         """The pointer at `machine`'s right edge, pushed on through it."""
@@ -150,7 +154,10 @@ class Chain(unittest.TestCase):
     def hand_over(self, push, here, there):
         before = len(self.o.sent)
         push(self.machines[here])
-        self.assertTrue(self.o.until(lambda: self.o.on == text(there) and self.machines[there].responder.owner == O))
+        self.assertTrue(self.o.until(lambda: self.o.on == text(there)
+                                     and self.machines[there].responder.owner == O
+                                     and self.o.owner._wait is None
+                                     and not self.o.owner.crossing_hold_pending))
         self.assertTrue(wait_for(lambda: self.machines[here].responder.owner is None))
         return self.o.sent[before:]
 
@@ -248,7 +255,7 @@ class WhereTheRoutesMustAgree(Chain):
         self.push_right(self.a)
         switch = self.o.links[text(A)].expect(protocol.MSG_SWITCH)
         self.o.carry_out(self.o.owner.switch(text(A), switch))
-        self.assertTrue(wait_for(lambda: self.b.responder.owner == O))
+        self.assertTrue(wait_for(lambda: self.b.responder.owner == O), self.b.statuses)
         time.sleep(owner_module.TAKE_WAIT + 0.05)
         self.o.carry_out(self.o.owner.tick())
         self.assertEqual(self.o.dropped, [text(B)])
@@ -266,10 +273,13 @@ class WhereTheRoutesMustAgree(Chain):
         self.assertTrue(self.a.responder.send_home())
         self.assertTrue(self.o.until(lambda: self.o.on is None))
         self.assertTrue(wait_for(lambda: self.a.responder.owner is None))
-        self.o.go(self.a)
+        self.o.go(self.a, edge="top", offset=0.5)
         self.assertTrue(self.o.until(lambda: self.o.moved[-1].why == "sent_home"))
         self.assertIsNone(self.o.on)
         self.assertIsNone(self.a.responder.owner)
+        self.o.go(self.a)
+        self.assertTrue(self.o.until(lambda: self.a.responder.owner == O))
+        self.assertEqual(self.o.on, text(A))
 
     def test_turning_allow_drive_off_sends_the_input_home_and_takes_the_machine_out_of_reach(self):
         self.a.settings.peer(key(A, O))["allow_drive"] = False

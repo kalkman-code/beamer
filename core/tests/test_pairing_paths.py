@@ -1,6 +1,6 @@
-"""Pairing over a machine with more than one way to the other (beta.4).
+"""Pairing over a machine with more than one way to the other.
 
-On 01-10-2026 the spare laptop took a VPN's subnet route for its own home network, so its UDP answer
+When a laptop took a VPN's subnet route for its own network, its UDP answer
 left from the VPN's address rather than the Wi-Fi address the request had come in on, and the
 requester, which took an answer only from the address it asked, ignored it: both directions said
 "did not answer". Now the host answers from the address on the requester's own network where it has
@@ -34,28 +34,58 @@ def _can_bind(address):
 
 class BroadcastTargetTests(unittest.TestCase):
     def test_each_interface_is_sent_the_broadcast_of_its_own_netmask(self):
-        interfaces = [("192.168.1.20", "255.255.255.0"), ("169.254.3.7", "255.255.0.0"),
-                      ("10.1.2.5", "255.255.255.252"), ("172.20.9.9", "255.240.0.0")]
+        interfaces = [("172.16.10.20", "255.255.255.0"), ("172.17.10.20", "255.255.0.0"),
+                      ("192.168.2.5", "255.255.255.252"), ("192.168.4.9", "255.255.255.0")]
         self.assertEqual(pairing.broadcast_targets(47000, interfaces), [
-            ("255.255.255.255", 47000), ("192.168.1.255", 47000), ("169.254.255.255", 47000),
-            ("10.1.2.7", 47000), ("172.31.255.255", 47000),
+            ("255.255.255.255", 47000), ("172.16.10.255", 47000), ("172.17.255.255", 47000),
+            ("192.168.2.7", 47000), ("192.168.4.255", 47000),
         ])
 
     def test_two_addresses_on_one_network_send_it_one_broadcast(self):
-        interfaces = [("192.168.1.20", "255.255.255.0"), ("192.168.1.21", "255.255.255.0")]
-        self.assertEqual(pairing.broadcast_targets(1, interfaces), [("255.255.255.255", 1), ("192.168.1.255", 1)])
+        interfaces = [("192.0.2.20", "255.255.255.0"), ("192.0.2.21", "255.255.255.0")]
+        self.assertEqual(pairing.broadcast_targets(1, interfaces), [("255.255.255.255", 1), ("192.0.2.255", 1)])
 
     def test_with_no_interfaces_known_it_falls_back_to_a_24(self):
-        with mock.patch.object(pairing, "_local_ipv4_addresses", return_value=["10.9.8.7"]):
-            self.assertEqual(pairing.broadcast_targets(1, []), [("255.255.255.255", 1), ("10.9.8.255", 1)])
+        with mock.patch.object(pairing, "_local_ipv4_addresses", return_value=["192.0.2.7"]):
+            self.assertEqual(pairing.broadcast_targets(1, []), [("255.255.255.255", 1), ("192.0.2.255", 1)])
 
 
 class InterfaceTests(unittest.TestCase):
+    def stub_interfaces(self, interfaces):
+        reader = "_windows_interfaces" if pairing.sys.platform == "win32" else "_posix_interfaces"
+        self.enterContext(mock.patch.object(pairing, reader, return_value=interfaces))
+        self.enterContext(mock.patch.object(pairing.socket, "getaddrinfo", return_value=[]))
+
+    def test_direct_ethernet_without_a_default_route_has_a_pairing_address(self):
+        self.stub_interfaces([("169.254.10.37", "255.255.0.0")])
+        with mock.patch.object(pairing, "local_address_towards", side_effect=OSError("no route")):
+            self.assertEqual(pairing.pairing_address(), "169.254.10.37")
+
+    def test_all_addresses_include_direct_ethernet_beside_wifi_and_hotspot(self):
+        self.stub_interfaces([
+            ("169.254.10.37", "255.255.0.0"), ("198.51.100.2", "255.255.255.0"),
+            ("192.0.2.20", "255.255.255.0"), ("127.0.0.1", "255.0.0.0"),
+            ("0.0.0.0", "255.255.255.0"),
+        ])
+        with mock.patch.object(pairing, "local_address_towards", return_value="192.0.2.20"):
+            self.assertEqual(pairing.pairing_addresses(), ["192.0.2.20", "169.254.10.37", "198.51.100.2"])
+
+    def test_no_network_addresses_gives_an_empty_list(self):
+        with mock.patch.object(pairing, "pairing_address", return_value=None), \
+                mock.patch.object(pairing, "_local_ipv4_addresses", return_value=[]):
+            self.assertEqual(pairing.pairing_addresses(), [])
+
+    def test_pairing_addresses_excludes_unusable_addresses(self):
+        with mock.patch.object(pairing, "pairing_address", return_value="127.0.0.1"), \
+                mock.patch.object(pairing, "_local_ipv4_addresses", return_value=[
+                    "169.254.10.37", "127.0.0.2", "0.0.0.0", "224.0.0.1"]):
+            self.assertEqual(pairing.pairing_addresses(), ["169.254.10.37"])
+
     def test_qr_address_keeps_default_when_it_is_on_lan(self):
-        with mock.patch.object(pairing, "_interfaces", return_value=[("192.168.50.20", "255.255.255.0"),
-                                                                    ("192.168.60.20", "255.255.255.0")]), \
-                mock.patch.object(pairing, "local_address_towards", return_value="192.168.60.20"):
-            self.assertEqual(pairing.pairing_address(), "192.168.60.20")
+        with mock.patch.object(pairing, "_interfaces", return_value=[("172.16.20.20", "255.255.255.0"),
+                                                                    ("192.168.20.20", "255.255.255.0")]), \
+                mock.patch.object(pairing, "local_address_towards", return_value="192.168.20.20"):
+            self.assertEqual(pairing.pairing_address(), "192.168.20.20")
 
     def test_this_machine_s_interfaces_are_read_with_real_netmasks(self):
         found = pairing._interfaces()
@@ -69,9 +99,9 @@ class InterfaceTests(unittest.TestCase):
             self.assertTrue(_can_bind(address), address)
 
     def test_pairing_address_prefers_a_private_default_route_outside_broadcast_interfaces(self):
-        with mock.patch.object(pairing, "local_address_towards", return_value="10.8.0.4"), \
-                mock.patch.object(pairing, "_local_ipv4_addresses", return_value=["192.168.50.22"]):
-            self.assertEqual(pairing.pairing_address(), "10.8.0.4")
+        with mock.patch.object(pairing, "local_address_towards", return_value="172.20.1.8"), \
+                mock.patch.object(pairing, "_local_ipv4_addresses", return_value=["172.16.20.8"]):
+            self.assertEqual(pairing.pairing_address(), "172.20.1.8")
 
     def test_a_platform_that_will_not_say_gives_none(self):
         failing = mock.patch.object(pairing, "_posix_interfaces" if pairing.sys.platform != "win32" else "_windows_interfaces",
@@ -81,19 +111,19 @@ class InterfaceTests(unittest.TestCase):
 
 
 class AnswerSourceTests(unittest.TestCase):
-    INTERFACES = [("192.168.50.22", "255.255.255.0"), ("192.168.56.1", "255.255.255.0")]
+    INTERFACES = [("192.0.2.22", "255.255.255.0"), ("198.51.100.1", "255.255.255.0")]
 
     def test_a_requester_on_one_of_this_machine_s_networks_is_answered_from_that_network(self):
-        source = pairing._answer_source("192.168.50.5", self.INTERFACES, towards=lambda host: "100.64.0.7")
-        self.assertEqual(source, "192.168.50.22")
+        source = pairing._answer_source("192.0.2.5", self.INTERFACES, towards=lambda host: "100.64.0.7")
+        self.assertEqual(source, "192.0.2.22")
 
     def test_where_the_routing_table_agrees_nothing_changes(self):
-        self.assertIsNone(pairing._answer_source("192.168.50.5", self.INTERFACES, towards=lambda host: "192.168.50.22"))
+        self.assertIsNone(pairing._answer_source("192.0.2.5", self.INTERFACES, towards=lambda host: "192.0.2.22"))
 
     def test_two_addresses_on_the_requester_s_network_leave_the_routing_table_s_choice_alone(self):
-        interfaces = [("192.168.50.10", "255.255.255.0"), ("192.168.50.20", "255.255.255.0")]
-        self.assertIsNone(pairing._answer_source("192.168.50.5", interfaces, towards=lambda host: "192.168.50.20"))
-        self.assertEqual(pairing._answer_source("192.168.50.5", interfaces, towards=lambda host: "100.64.0.7"), "192.168.50.10")
+        interfaces = [("192.0.2.10", "255.255.255.0"), ("192.0.2.20", "255.255.255.0")]
+        self.assertIsNone(pairing._answer_source("192.0.2.5", interfaces, towards=lambda host: "192.0.2.20"))
+        self.assertEqual(pairing._answer_source("192.0.2.5", interfaces, towards=lambda host: "100.64.0.7"), "192.0.2.10")
 
     def test_a_requester_on_no_network_of_this_machine_s_is_routed_as_ever(self):
         self.assertIsNone(pairing._answer_source("203.0.113.9", self.INTERFACES, towards=lambda host: "100.64.0.7"))
@@ -203,7 +233,7 @@ class RequesterTakesAnAnswerFromAnyAddressTests(unittest.TestCase):
 class AskTests(unittest.TestCase):
     """_ask on its own, with replies handed in as they would arrive."""
 
-    TARGET = ("192.168.50.3", 47000)
+    TARGET = ("192.0.2.3", 47000)
     ELSEWHERE = ("192.0.2.9", 4)
 
     def ask(self, arrivals, reply_type="pair_answer", proves=None, windows=None):
@@ -301,7 +331,7 @@ class OversizedDatagramTests(unittest.TestCase):
 
 
 class HostileNearbyDatagramTests(unittest.TestCase):
-    """Datagrams a LAN host can send while easy pair is in 1.5.3 (reviews of 10-10-2026)."""
+    """Datagrams a LAN host can send under the 1.5.3 easy-pair protocol."""
 
     def setUp(self):
         self.mac = Machine(self, "Loop Mac", MAC_ID, "macos")

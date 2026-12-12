@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from crossing import DECAY_S, CrossingEngine, Ways
+from crossing import CARRY_RESISTANCE_PX, DECAY_S, CrossingEngine, Ways
 
 BOUNDS = (0, 0, 1728, 1117)
 RIGHT_X = 1727.0
@@ -38,10 +38,18 @@ class ArrivalDirectionTests(unittest.TestCase):
         step = machine.feed(0, 335, -20, 0, BOUNDS, 1.0, displays=[BOUNDS])
         self.assertTrue(step.crossed)
         self.assertEqual((step.edge, step.display, step.side), ("right", "0", "right"))
+        self.assertEqual((step.peer, step.way), ("peer", "edge:left"))
         point = CrossingEngine.arrival_point(step.edge, step.offset, BOUNDS,
                                               displays=[BOUNDS], display=step.display, side=step.side)
         self.assertEqual(point[0], RIGHT_X - 2)
         self.assertAlmostEqual(point[1], 335, delta=1)
+
+    def test_part_departure_carries_the_selected_part_way(self):
+        machine = CrossingEngine(resistance_px=0, ways=[
+            Ways("peer", frozenset({"part"}), "right", frozenset({"middle"}), "top_right")])
+        step = machine.feed(RIGHT_X, 500, 20, 0, BOUNDS, 1.0)
+        self.assertTrue(step.crossed)
+        self.assertEqual(step.way, "part:right:middle")
 
 
 class ContactSpanTests(unittest.TestCase):
@@ -156,9 +164,9 @@ class ResistanceTests(unittest.TestCase):
         from core.resistance_strip import resistance_x
 
         self.assertEqual(resistance_x(720, 0), 18.0)
-        self.assertEqual(resistance_x(720, 500), 702.0)
-        self.assertEqual(resistance_x(720, 250), 360.0)
-        self.assertEqual(resistance_x(720, 700), resistance_x(720, 500))
+        self.assertEqual(resistance_x(720, 2000), 702.0)
+        self.assertEqual(resistance_x(720, 1000), 360.0)
+        self.assertEqual(resistance_x(720, 2500), resistance_x(720, 2000))
 
     def test_a_slow_lean_never_builds(self):
         machine = engine()
@@ -315,6 +323,32 @@ class GuardTests(unittest.TestCase):
         machine = engine(block_while_dragging=False)
         step = push_right(machine, 10, dx=40, dragging=True)
         self.assertTrue(step.crossed)
+
+    def test_a_carried_file_crosses_on_a_short_slow_push(self):
+        # A trackpad click-drag has a few pixels left at the wall and pushes slowly.
+        def slow(carrying):
+            machine = engine()
+            for index in range(4):
+                step = machine.feed(RIGHT_X, 500.0, 8, 0, BOUNDS, 1.0 + index * 0.3, carrying=carrying)
+                if step.crossed:
+                    return step
+            return step
+        self.assertTrue(slow(True).crossed)
+        self.assertFalse(slow(False).crossed)
+
+    def test_a_carried_file_still_needs_a_push(self):
+        machine = engine()
+        step = machine.feed(RIGHT_X, 500.0, 20, 0, BOUNDS, 1.0, carrying=True)
+        self.assertFalse(step.crossed)
+
+    def test_a_carried_file_fills_the_glow_and_ticks_against_its_own_push(self):
+        machine = engine()
+        step = machine.feed(RIGHT_X, 500.0, 20, 0, BOUNDS, 1.0, carrying=True)
+        self.assertAlmostEqual(step.pressure, 20 / CARRY_RESISTANCE_PX)
+        self.assertTrue(step.tick)
+        self.assertAlmostEqual(machine.pressure_at(5.0), 20 / CARRY_RESISTANCE_PX)
+        plain = engine()
+        self.assertAlmostEqual(plain.feed(RIGHT_X, 500.0, 20, 0, BOUNDS, 1.0).pressure, 20 / 120)
 
     def test_an_internal_edge_between_two_mac_displays_never_triggers(self):
         wide = (0, 0, 1728 + 1920, 1117)
@@ -738,7 +772,7 @@ class MonitorLayoutTests(unittest.TestCase):
         self.assertGreater(y, 982)
 
     def test_an_arrival_with_no_display_named_lands_where_it_crossed_as_on_the_pc(self):
-        # rc16 bug hunt (11-10-2026): a switch naming no display (a 1.5.1 peer, or a picture without
+        # A switch naming no display (a 1.5.1 peer, or a picture without
         # this Mac's displays) laid the whole edge's fraction across one display, about a display's
         # width from where the pointer crossed. return_edge.arrival_position keeps the point.
         side_by_side = [(0, 0, 1920, 1080), (1920, 0, 3840, 1080)]
@@ -764,6 +798,45 @@ class CornerAndEdgeTests(unittest.TestCase):
         step = drive(machine, RIGHT_X, 0.0, 30, -30, 20)
         self.assertTrue(step.crossed)
         self.assertEqual(step.via, "corner")
+
+
+class Drag19LeftEdgeReplayTests(unittest.TestCase):
+    """The source Mac has a target only on its right edge at x=1726. The destination's logged
+    arrival edge was left, so using that edge for the source push produced 250 moves at x=0
+    with dx=-8 without ever meeting the source zone."""
+
+    RIG = "desk"
+    Y = 558.0
+
+    def machine(self):
+        return CrossingEngine(resistance_px=120, ways=[
+            Ways(self.RIG, frozenset({"edge"}), "right", frozenset(), "top_right", "0")])
+
+    def replay(self, machine, start_x, dx, moves, now=1.0):
+        steps, x = [], start_x
+        for index in range(moves):
+            x = min(max(x + dx, 0.0), RIGHT_X)
+            steps.append(machine.feed(x, self.Y, dx, 0, BOUNDS, now + index * 0.008, displays=[BOUNDS]))
+        return steps, x
+
+    def test_the_retained_left_edge_push_never_meets_a_zone(self):
+        machine = self.machine()
+        _, x = self.replay(machine, 0.0, 8, 64)
+        self.assertEqual(x, 512.0)
+        steps, x = self.replay(machine, x, -8, 250, now=2.0)
+        self.assertEqual(x, 0.0, "186 of the 250 moves push at x=0, as the session tap saw")
+        self.assertFalse(any(step.crossed or step.hold or step.pressure for step in steps))
+        self.assertFalse(machine.touching)
+        self.assertIsNone(machine.mac_edge)
+
+    def test_the_same_push_at_the_right_edge_crosses_to_the_rigs_left_edge(self):
+        machine = self.machine()
+        steps, _ = self.replay(machine, 1216.0, 8, 250)
+        # The engine resets once it crosses and the replay keeps pushing, so only the first counts.
+        first = next(index for index, step in enumerate(steps) if step.crossed)
+        self.assertTrue(any(step.hold for step in steps[:first]), "the wall resisted before it gave")
+        crossed = steps[first]
+        self.assertEqual((crossed.mac_edge, crossed.edge, crossed.peer), ("right", "left", self.RIG))
 
 
 if __name__ == "__main__":

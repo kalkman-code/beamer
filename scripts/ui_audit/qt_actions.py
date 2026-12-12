@@ -291,7 +291,9 @@ def exercise(window, app, output=None, snapshot=None):
     finally:
         sys.excepthook = previous_hook
         for name in ("trigger_recorder", "jump_recorder", "ignored_recorder"):
-            getattr(window, name).cancel()
+            recorder = getattr(window, name, None)
+            if recorder is not None:
+                recorder.cancel()
 
     report = {"actions": results, "counts": {kind: sum(row["result"] == kind for row in results)
                                              for kind in ("pass", "fail", "disabled")}}

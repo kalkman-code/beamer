@@ -11,7 +11,7 @@ from core import pairing
 
 @unittest.skipIf(qr_code.segno is None, "needs segno")
 class QrCodeTest(unittest.TestCase):
-    TEXT = pairing.qr_text("192.168.77.5", 24821, "123456", bytes(range(16)))
+    TEXT = pairing.qr_text("192.0.2.5", 24821, "123456", bytes(range(16)))
 
     def test_the_grid_is_square_with_a_quiet_zone_and_the_three_finder_corners(self):
         rows = qr_code.modules(self.TEXT)

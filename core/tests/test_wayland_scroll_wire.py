@@ -1,6 +1,6 @@
 """Synthetic libei events through capture and the real sender, without a GUI or portal.
 
-These characterise GH16's reported path; passing is not a physical GNOME reproduction.
+The cases exercise the sender's scroll path independently of a physical GNOME desktop.
 """
 
 from pathlib import Path
@@ -15,16 +15,20 @@ import capture_win
 import capture_x11
 import libei
 import sender
-from core import owner, protocol
+from core import owner, protocol, receiver
+from core.tests.responder_harness import Settings, entry, token
 
 
 class ScrollPath:
     def __init__(self):
         self.sent = []
-        self.sender = sender.LinkSender(None, lambda: {}, links=lambda _: SimpleNamespace(
+        own, peer = bytes(range(16)), bytes(range(16, 32))
+        settings = Settings([entry(peer, "Peer", token=token(1))], own=own)
+        book = receiver.PeerBook(settings.load, settings.save)
+        self.sender = sender.LinkSender(book, lambda: {}, links=lambda _: SimpleNamespace(
             live=lambda peer: True, send_input=lambda peer, message: self.sent.append(message) or True))
-        self.sender._owner = owner.Owner(bytes(range(16)), lambda: 0)
-        self.sender._owner.on = bytes(range(16, 32))
+        self.sender._owner = owner.Owner(own, lambda: 0)
+        self.sender._owner.on = peer
         self.hooks = capture_portal.Hooks(None, self.mouse, None, tokens=object())
         self.hooks._activation = 3
         self.device = object()

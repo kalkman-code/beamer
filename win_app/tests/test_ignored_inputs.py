@@ -36,7 +36,7 @@ def make_config(**overrides):
 
 class SenderTests(unittest.TestCase):
     def test_mouse_only_keeps_keys_dead_keys_text_and_media_here(self):
-        self.sender.update_config(rig_config(mouse_only=True))
+        self.take_mode("mouse")
         for name, vk in (("a", VK_A), ("volume_up", 0xAF), ("shift", 0xA0), ("b", None)):
             self.assertFalse(self.sender.on_key(name, True, vk))
             self.assertFalse(self.sender.on_key(name, False, vk))
@@ -52,21 +52,30 @@ class SenderTests(unittest.TestCase):
 
     def test_mouse_only_composed_text_can_cross_again_after_switching_off(self):
         self.rig.links.caps_of[B] = frozenset({"text"})
-        self.sender.update_config(rig_config(mouse_only=True))
+        self.take_mode("mouse")
         self.assertFalse(self.sender.on_text("á", VK_A))
-        self.sender.on_key("a", False, VK_A)
-        self.sender.update_config(rig_config(mouse_only=False))
+        self.take_mode("both")
+        self.assertFalse(self.sender.on_text("á", VK_A))
+        self.assertTrue(self.sender.on_text("", VK_A, False))
         self.assertTrue(self.sender.on_text("á", VK_A))
         self.assertEqual(self.rig.sent(B, protocol.MSG_TEXT), [protocol.text_msg("á")])
 
-    def test_composed_text_repeats_follow_the_press_when_mouse_only_changes(self):
+    def test_mode_change_ends_the_visit_before_a_composed_repeat(self):
         self.rig.links.caps_of[B] = frozenset({"text"})
         self.assertTrue(self.sender.on_text("á", VK_A))
-        self.sender.update_config(rig_config(mouse_only=True))
-        self.assertTrue(self.sender.on_text("a", VK_A))
+        self.take_mode("mouse")
+        self.assertFalse(self.sender.on_text("a", VK_A))
         self.assertTrue(self.sender.on_text("", VK_A, False))
         self.assertFalse(self.sender.on_text("a", VK_A))
-        self.assertEqual(self.rig.sent(B, protocol.MSG_TEXT), [protocol.text_msg("á"), protocol.text_msg("a")])
+        self.assertEqual(self.rig.sent(B, protocol.MSG_TEXT), [protocol.text_msg("á")])
+
+    def take_mode(self, mode):
+        self.sender.update_config(rig_config(input_mode=mode))
+        self.assertFalse(self.sender.redirecting)
+        self.assertTrue(self.sender.set_redirecting(True))
+        self.rig.inbound(B, {"type": protocol.MSG_ACCEPT,
+                             "data": {"route": self.sender._owner.route, "inputs": mode}})
+        self.assertTrue(self.sender.redirecting)
 
     def setUp(self):
         self.rig = Rig(cursor=(900, 500), ignored_inputs=[ignored.key(VK_F13), ignored.button("back")])
@@ -183,12 +192,16 @@ class CaptureTests(unittest.TestCase):
 class ConfigTests(unittest.TestCase):
     def test_mouse_only_defaults_off_and_survives_save_reload(self):
         raw = app_config.config_to_dict(make_config(port=24820))
+        raw.pop("input_mode")
         raw.pop("mouse_only")
         self.assertFalse(app_config.config_from_dict(raw).mouse_only)
+        legacy_mouse = app_config.config_from_dict({**raw, "mouse_only": True})
+        self.assertEqual(legacy_mouse.input_mode, "mouse")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
-            app_config.save_config(path, make_config(port=24820, mouse_only=True))
+            app_config.save_config(path, legacy_mouse)
             self.assertTrue(app_config.load_config(path).mouse_only)
+            self.assertEqual(app_config.load_config(path).input_mode, "mouse")
         with self.assertRaises(app_config.ConfigError):
             app_config.validate_config(make_config(port=24820, mouse_only="true"))
 

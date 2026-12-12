@@ -8,6 +8,7 @@ import os
 import select
 import socket
 import struct
+import threading
 import time
 import unittest
 from unittest import mock
@@ -56,18 +57,22 @@ class TheWelcomesHardwareAddress(unittest.TestCase):
 
     def test_the_hook_is_asked_with_the_address_the_link_came_from_and_its_answer_is_sent(self):
         asked = []
-        welcome = self.welcome_of(hardware=lambda host: asked.append(host) or "aa:bb:cc:dd:ee:01", hw="11:11:11:11:11:11")
+        welcome = self.welcome_of(hardware=lambda host: asked.append(host) or "00:00:5e:00:53:03", hw="00:00:5e:00:53:04")
         self.assertEqual(asked, ["127.0.0.1"])
-        self.assertEqual(welcome["hw"], "aa:bb:cc:dd:ee:01")
+        self.assertEqual(welcome["hw"], "00:00:5e:00:53:03")
 
     def test_without_a_hook_the_identitys_hw_is_sent_as_before(self):
-        self.assertEqual(self.welcome_of(hw="11:11:11:11:11:11")["hw"], "11:11:11:11:11:11")
+        self.assertEqual(self.welcome_of(hw="00:00:5e:00:53:04")["hw"], "00:00:5e:00:53:04")
 
     def test_a_hook_that_raises_sends_no_hw_and_the_link_still_comes_up(self):
+        error = OSError("no adapter table")
         def broken(host):
-            raise OSError("no adapter table")
+            raise error
 
-        self.assertIsNone(self.welcome_of(hardware=broken, hw="11:11:11:11:11:11")["hw"])
+        with self.assertLogs(receiver.LOGGER, level="ERROR") as logged:
+            self.assertIsNone(self.welcome_of(hardware=broken, hw="00:00:5e:00:53:04")["hw"])
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("core.receiver", "ERROR", "Could not read this machine's hardware address towards %s", ("127.0.0.1",), OSError, error)])
 
     def test_a_hook_that_knows_nothing_sends_no_hw(self):
         self.assertIsNone(self.welcome_of(hardware=lambda host: "")["hw"])
@@ -121,27 +126,27 @@ class TheLookup(Case):
 
     def test_the_hello_updates_the_entry_and_is_saved(self):
         link = self.initiator()
-        link.handshake(link.hello(name="Bee Two", platform="linux", hw="aa:bb:cc:dd:ee:ff", port=24830))
+        link.handshake(link.hello(name="Bee Two", platform="linux", hw="00:00:5e:00:53:01", port=24830))
         saved = self.machine.settings.peer(TOKENS[B])
-        self.assertEqual((saved["name"], saved["platform"], saved["hw"], saved["port"]), ("Bee Two", "linux", "aa:bb:cc:dd:ee:ff", 24830))
+        self.assertEqual((saved["name"], saved["platform"], saved["hw"], saved["port"]), ("Bee Two", "linux", "00:00:5e:00:53:01", 24830))
         # Loopback never changes a saved host.
-        self.assertEqual(saved["host"], "192.168.77.9")
+        self.assertEqual(saved["host"], "192.0.2.9")
 
     def test_an_absent_hw_keeps_the_saved_one(self):
-        self.machine.settings.peer(TOKENS[B])["hw"] = "11:22:33:44:55:66"
+        self.machine.settings.peer(TOKENS[B])["hw"] = "00:00:5e:00:53:06"
         self.initiator().handshake()
-        self.assertEqual(self.machine.settings.peer(TOKENS[B])["hw"], "11:22:33:44:55:66")
+        self.assertEqual(self.machine.settings.peer(TOKENS[B])["hw"], "00:00:5e:00:53:06")
 
     def test_authenticated_reverse_link_preserves_the_selected_address(self):
         # Treat this loopback client as a learnable LAN source without touching a real interface.
         with mock.patch.object(receiver, "learnable_host", return_value=True):
             self.initiator().handshake()
-        self.assertEqual(self.machine.settings.peer(TOKENS[B])["host"], "192.168.77.9")
+        self.assertEqual(self.machine.settings.peer(TOKENS[B])["host"], "192.0.2.9")
 
     def test_which_addresses_teach_a_host(self):
-        self.assertTrue(receiver.learnable_host("192.168.77.5", 24820))
-        self.assertTrue(receiver.learnable_host("192.168.1.20", 1))
-        self.assertFalse(receiver.learnable_host("192.168.77.5", 0))
+        self.assertTrue(receiver.learnable_host("192.0.2.5", 24820))
+        self.assertTrue(receiver.learnable_host("198.51.100.20", 1))
+        self.assertFalse(receiver.learnable_host("192.0.2.5", 0))
         self.assertFalse(receiver.learnable_host("127.0.0.1", 24820))
         self.assertFalse(receiver.learnable_host("127.4.5.6", 24820))
         self.assertFalse(receiver.learnable_host("169.254.10.1", 24820))
@@ -321,24 +326,24 @@ class TheDeadlines(Case):
 class TheSlots(unittest.TestCase):
     def test_a_second_connection_from_an_address_replaces_the_first(self):
         slots = receiver.HandshakeSlots()
-        self.assertIsNone(slots.take("192.168.77.2", "one"))
-        self.assertEqual(slots.take("192.168.77.2", "two"), "one")
+        self.assertIsNone(slots.take("192.0.2.2", "one"))
+        self.assertEqual(slots.take("192.0.2.2", "two"), "one")
         self.assertEqual(len(slots), 1)
 
     def test_a_fifth_address_replaces_the_oldest(self):
         slots = receiver.HandshakeSlots()
         for n in range(4):
-            self.assertIsNone(slots.take(f"192.168.77.{n}", n))
-        self.assertEqual(slots.take("192.168.77.9", 9), 0)
+            self.assertIsNone(slots.take(f"192.0.2.{n}", n))
+        self.assertEqual(slots.take("192.0.2.9", 9), 0)
         self.assertEqual(len(slots), 4)
 
     def test_freeing_is_only_for_the_connection_holding_the_slot(self):
         slots = receiver.HandshakeSlots()
-        slots.take("192.168.77.2", "one")
-        slots.take("192.168.77.2", "two")
-        slots.free("192.168.77.2", "one")
+        slots.take("192.0.2.2", "one")
+        slots.take("192.0.2.2", "two")
+        slots.free("192.0.2.2", "one")
         self.assertEqual(len(slots), 1)
-        slots.free("192.168.77.2", "two")
+        slots.free("192.0.2.2", "two")
         self.assertEqual(len(slots), 0)
 
 
@@ -360,17 +365,49 @@ class TheSlotsLive(Case):
         self.assertFalse(link.closed.is_set())
         self.assertEqual(self.machine.responder.links(), {B})
 
+    def test_a_welcomed_peer_is_not_displaced_before_its_handshake_returns(self):
+        welcomed = threading.Event()
+        release = threading.Event()
+        send = protocol.send_msg
+
+        def send_and_hold(connection, session, message):
+            send(connection, session, message)
+            if message.get("type") == protocol.MSG_WELCOME and not welcomed.is_set():
+                welcomed.set()
+                release.wait(5)
+
+        with mock.patch.object(protocol, "send_msg", side_effect=send_and_hold):
+            try:
+                first = self.initiator(B)
+                first.handshake()
+                self.assertTrue(welcomed.wait(1), "the first welcome was not published")
+                second = self.initiator(C)
+                second.handshake()
+                release.set()
+                self.assertTrue(wait_for(lambda: self.machine.responder.links() == {B, C}, 1),
+                                self.machine.responder.links())
+                self.assertFalse(first.closed.is_set())
+                self.assertFalse(second.closed.is_set())
+                route = first.take()
+                self.assertEqual(first.answer(route), (protocol.MSG_ACCEPT,
+                                                       {"route": route, "crossing_local_held": False}))
+                seq = first.move(3, 4)
+                self.assertIsNotNone(first.acked(seq))
+                self.assertIn(("move", 3, 4), self.machine.injected())
+            finally:
+                release.set()
+
 
 class TwoOfOneName(Case):
     peers = [entry(B, "Studio"), entry(C, "Studio")]
 
-    def test_the_status_tells_two_machines_of_one_name_apart(self):
+    def test_the_status_names_two_machines_without_exposing_ids(self):
         first = self.initiator(B)
         first.handshake(first.hello(name="Studio"))
         second = self.initiator(C)
         second.handshake(second.hello(name="Studio"))
         self.assertTrue(wait_for(lambda: self.machine.responder.links() == {B, C}))
-        expected = "Connected to " + ", ".join(sorted(f"Studio ({protocol.id_text(peer)[-4:]})" for peer in (B, C)))
+        expected = "Connected to Studio, Studio"
         self.assertTrue(wait_for(lambda: any(detail == expected for _, detail in self.machine.statuses)), self.machine.statuses)
 
 
@@ -413,7 +450,7 @@ class OlderPeers(Case):
         self.assertEqual(len(self.machine.responder._slots), 0)
 
     def test_past_the_drain_cap_the_reply_still_survives_what_was_already_sent(self):
-        # Gemini's review: with every drain busy the socket was closed over unread bytes, and the
+        # With every drain busy the socket was closed over unread bytes, and the
         # reset threw the reply away.
         with mock.patch.object(receiver, "MAX_DRAINS", 0):
             sock = self.raw()
@@ -425,7 +462,7 @@ class OlderPeers(Case):
 
 class TheThreadCap(Case):
     def test_connections_past_the_cap_are_closed_without_a_thread_or_a_slot(self):
-        # Gemini's review: every accepted connection had a thread, however fast they came.
+        # Every accepted connection had a thread, however fast they came.
         with mock.patch.object(receiver, "MAX_HANDSHAKE_THREADS", 1):
             first = self.raw()
             first.sendall(b"BEA")

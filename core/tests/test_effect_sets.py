@@ -10,7 +10,8 @@ from types import SimpleNamespace
 from core import effects
 
 
-IDS = ("aperture", "crease", "pleat", "concertina", "thread", "weave", "jacquard")
+IDS = ("aperture", "crease", "pleat", "concertina", "thread", "weave", "jacquard",
+       "rocket_spark", "rocket", "rocket_blast")
 PALETTES = {
     "crease": "vellum",
     "pleat": "carbon_copy",
@@ -18,6 +19,9 @@ PALETTES = {
     "thread": "flax",
     "weave": "madder",
     "jacquard": "tide",
+    "rocket_spark": "smoke_ink",
+    "rocket": "smoke_ink",
+    "rocket_blast": "smoke_ink",
 }
 W, H = 1200.0, 800.0
 NOTCH = {"x": 500.0, "y": 0.0, "w": 200.0, "h": 32.0, "r": 10.0}
@@ -109,18 +113,17 @@ def benchmark_frame_generation(samples=300):
 
 
 class EffectSetRegistryTests(unittest.TestCase):
-    def test_new_effects_are_recognised_and_hidden_ids_stay_hidden(self):
+    def test_effect_registry_has_unique_ids(self):
+        modules = [module for module, _name, _ids, _packs in effects.ALL_DIRECTIONS]
+        self.assertEqual(len(modules), len(set(modules)))
+        titles = [title for _module, title, _ids, _packs in effects.ALL_DIRECTIONS]
+        self.assertEqual(len(titles), len(set(titles)))
+        self.assertEqual(len(effects.EFFECT_IDS), len(set(effects.EFFECT_IDS)))
+        self.assertEqual(len(effects.PACK_IDS), len(set(effects.PACK_IDS)))
         self.assertTrue(set(IDS) <= set(effects.EFFECT_IDS))
         for effect_id in IDS:
             with self.subTest(effect=effect_id):
                 self.assertIsNotNone(effects.effect(effect_id))
-        hidden_ids = {effect_id for module, _name, ids, _packs in effects.ALL_DIRECTIONS
-                      if module in effects.HIDDEN for effect_id in ids}
-        hidden_packs = {pack_id for module, _name, _ids, packs in effects.ALL_DIRECTIONS
-                        if module in effects.HIDDEN for pack_id in packs}
-        self.assertTrue(hidden_ids.isdisjoint(effects.EFFECT_IDS))
-        self.assertTrue(hidden_packs.isdisjoint(effects.PACK_IDS))
-
     def test_each_new_pack_is_offered_and_legible_for_both_wallpaper_modes(self):
         for pack_id in effects.PACK_IDS:
             with self.subTest(pack=pack_id):
@@ -129,7 +132,7 @@ class EffectSetRegistryTests(unittest.TestCase):
             with self.subTest(effect=effect_id, pack=pack_id):
                 packed = effects.pack(pack_id)
                 self.assertIsNotNone(packed)
-                self.assertEqual(len(packed[1]), 3)
+                self.assertEqual(len(packed[1]), 5 if pack_id == "smoke_ink" else 3)
                 for dark in (False, True):
                     colours = effects.legible(packed[1], dark, effects.effect(effect_id))
                     self.assertEqual(len(colours), len(packed[1]))
@@ -138,7 +141,8 @@ class EffectSetRegistryTests(unittest.TestCase):
                         lightness = colorsys.rgb_to_hls(*effects.parse_colour(colour)[:3])[1]
                         if dark:
                             self.assertGreaterEqual(lightness, effects.DARK_FLOOR - 1 / 255)
-                        else:
+                        # Pale smoke is bounded by dark ink rather than darkened as a flat glow.
+                        elif pack_id != "smoke_ink":
                             self.assertLessEqual(lightness, effects.LIGHT_CEILING + 1 / 255)
 
 
@@ -150,6 +154,17 @@ class EffectFrameContracts(unittest.TestCase):
     def draw_arrival(self, effect_id, s):
         s.palette = palette_for(effect_id, s.dark)
         return effects.draw(effects.effect(effect_id), "arrive", s)
+
+    def test_rocket_reduced_arrival_keeps_only_its_fixed_smoke_ring(self):
+        frames = []
+        for since in (0.05, 0.25):
+            pen = self.draw_arrival("rocket", arrival("left", 2.0, 400.0, notch=False,
+                                                        reduced=True, since=since))
+            self.assertIsNotNone(pen)
+            self.assertEqual(len(pen.ops), 1)
+            frames.append(pen)
+        self.assertEqual([op[1] for op in frames[0].ops], [op[1] for op in frames[1].ops])
+        self.assertNotEqual([op[3] for op in frames[0].ops], [op[3] for op in frames[1].ops])
 
     def test_full_phase_grid_in_both_wallpapers_and_motion_modes(self):
         for effect_id in IDS:

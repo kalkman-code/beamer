@@ -1,10 +1,14 @@
 """What the windows do to the peers list, and the words they use for pairing, the same on every desktop."""
 
+import ast
 import copy
+from pathlib import Path
+from types import SimpleNamespace
 import time
 import unittest
+from unittest import mock
 
-from core import pairing, peerlist, protocol, ways
+from core import feature_flags, pairing, peerlist, protocol, receiver, ways
 
 A = "AAAAAAAAAAAAAAAAAAAAAA"
 B = "BBBBBBBBBBBBBBBBBBBBBw"
@@ -12,7 +16,7 @@ C = "CCCCCCCCCCCCCCCCCCCCCg"
 
 
 def peer(ident, name="STUDIO-PC", token=None, **extra):
-    return {"id": ident, "name": name, "platform": "windows", "token": token or ident * 3, "host": "10.1.1.2",
+    return {"id": ident, "name": name, "platform": "windows", "token": token or ident * 3, "host": "192.0.2.12",
             "port": 24820, "send": True, "allow_drive": True, "side": "", "linked": True, "from_1_4": False,
             "paired_at": 1_700_000_000, **extra}
 
@@ -38,40 +42,102 @@ class LabelTests(unittest.TestCase):
 
         self.assertEqual(peerlist.labels([entry])[entry["token"]], "X" * 64)
 
-    def test_duplicate_labels_keep_the_existing_id_tail(self):
+    def test_duplicate_labels_show_only_the_computer_name(self):
         first, second = peer(A, "First", label="Desk"), peer(B, "Second", label="Desk")
 
         self.assertEqual(peerlist.labels([first, second]),
-                         {first["token"]: "Desk (AAAA)", second["token"]: "Desk (BBBw)"})
+                         {first["token"]: "Desk", second["token"]: "Desk"})
 
-    def test_two_machines_with_one_name_each_show_the_last_four_characters_of_their_id(self):
+    def test_two_machines_with_one_name_each_do_not_show_their_ids(self):
         labels = peerlist.labels([peer(A, "Desk"), peer(B, "Desk"), peer(C, "Laptop")])
-        self.assertEqual(labels[A * 3], "Desk (AAAA)")
-        self.assertEqual(labels[B * 3], "Desk (BBBw)")
+        self.assertEqual(labels[A * 3], "Desk")
+        self.assertEqual(labels[B * 3], "Desk")
         self.assertEqual(labels[C * 3], "Laptop")
 
     def test_the_comparison_ignores_case_and_surrounding_space(self):
         labels = peerlist.labels([peer(A, "Desk"), peer(B, " desk ")])
-        self.assertTrue(all("(" in label for label in labels.values()))
+        self.assertEqual(set(labels.values()), {"Desk", "desk"})
 
     def test_an_entry_with_no_id_yet_has_the_name_alone(self):
         labels = peerlist.labels([peer("", "Desk", token="legacy", from_1_4=True), peer(B, "Desk")])
         self.assertEqual(labels["legacy"], "Desk")
-        self.assertEqual(labels[B * 3], "Desk (BBBw)")
+        self.assertEqual(labels[B * 3], "Desk")
 
-    def test_an_entry_with_no_name_is_called_by_its_address_then_by_what_it_is(self):
+    def test_an_entry_with_no_name_never_shows_its_address_or_id(self):
         labels = peerlist.labels([peer(A, ""), peer(B, "", host="")])
-        self.assertEqual(labels[A * 3], "10.1.1.2")
-        self.assertEqual(labels[B * 3], "Unnamed machine")
+        self.assertEqual(labels[A * 3], "an unknown computer")
+        self.assertEqual(labels[B * 3], "an unknown computer")
 
     def test_a_phone_without_a_token_is_not_labelled_as_a_machine(self):
-        phone = {"id": "phone", "name": "Sam's phone", "port": 0}
+        phone = {"id": "phone", "name": "Work phone", "port": 0}
         labels = peerlist.labels([peer(A, "Desk"), phone])
         self.assertEqual(labels, {A * 3: "Desk"})
 
     def test_a_paired_phone_keeps_its_label_for_input_sent_to_this_machine(self):
         phone = {"id": "phone", "name": "Phone", "port": 0, "token": "phone-token"}
         self.assertEqual(peerlist.labels([phone]), {"phone-token": "Phone"})
+
+
+class FakeWelcomeLabelTests(unittest.TestCase):
+    """The socket-free native fixture must teach the same peer metadata as a welcome."""
+
+    def setUp(self):
+        path = Path(__file__).resolve().parents[2] / "mac_app/tests/fake_link.py"
+        tree = ast.parse(path.read_text())
+        fixture = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "FakeLink")
+        fixture.body = [node for node in fixture.body
+                        if isinstance(node, ast.FunctionDef) and node.name in {"__init__", "up"}]
+        constants = [node for node in tree.body if isinstance(node, ast.Assign)
+                     and any(getattr(target, "id", None) in {"PEER_ID", "CAPS"} for target in node.targets)]
+        namespace = {"copy": copy, "protocol": protocol}
+        exec(compile(ast.Module(body=constants + [fixture], type_ignores=[]), str(path), "exec"), namespace)
+        self.ident = bytes(range(1, 17))
+        self.held = settings(peer("", "", token="paired-token", host="192.0.2.10", linked=False,
+                                  send=False, allow_drive=False))
+
+        def save(value):
+            self.held.clear()
+            self.held.update(value)
+
+        self.book = receiver.PeerBook(lambda: self.held, save)
+        self.link = namespace["FakeLink"]("paired-token", self.book, lambda: None)
+        self.observed = []
+
+        def observe(*_args):
+            peers = self.book.read()
+            self.observed.append((copy.deepcopy(peers[0]), peerlist.labels(peers)["paired-token"]))
+
+        self.controller = SimpleNamespace(_link_state=observe, _link_up=observe)
+
+    def test_welcome_name_is_available_to_both_callbacks_instead_of_the_address(self):
+        self.link.up(self.controller, ident=self.ident, name="Office PC", platform="windows", hw="00:00:5e:00:53:02")
+
+        self.assertEqual(len(self.observed), 2)
+        for entry, label in self.observed:
+            self.assertEqual(label, "Office PC")
+            self.assertEqual((entry["id"], entry["name"], entry["platform"], entry["hw"], entry["linked"]),
+                             (protocol.id_text(self.ident), "Office PC", "windows", "00:00:5e:00:53:02", True))
+            self.assertEqual((entry["host"], entry["send"], entry["allow_drive"]),
+                             ("192.0.2.10", False, False))
+
+    def test_reconnecting_refreshes_metadata_and_keeps_the_local_label_and_hardware(self):
+        self.held["peers"][0].update(id=protocol.id_text(self.ident), name="Old PC", label="My desk", hw="00:00:5e:00:53:02")
+        self.link.up(self.controller, ident=self.ident, name="Renamed PC", platform="linux")
+
+        self.assertEqual(len(self.observed), 2)
+        for entry, label in self.observed:
+            self.assertEqual(label, "My desk")
+            self.assertEqual((entry["id"], entry["name"], entry["platform"], entry["hw"], entry["linked"]),
+                             (protocol.id_text(self.ident), "Renamed PC", "linux", "00:00:5e:00:53:02", True))
+            self.assertEqual((entry["send"], entry["allow_drive"]), (False, False))
+
+    def test_a_missing_pairing_does_not_become_a_live_link(self):
+        self.held["peers"].clear()
+        with self.assertRaises(StopIteration):
+            self.link.up(self.controller)
+        self.assertFalse(self.link._live)
+        self.assertEqual(self.observed, [])
+        self.assertEqual(self.book.read(), [])
 
 
 class PairedIdsTests(unittest.TestCase):
@@ -104,7 +170,7 @@ class AddPeerTests(unittest.TestCase):
 
     def test_a_machine_paired_crosses_by_its_whole_edge_until_its_ways_are_chosen(self):
         # Pairing made no zones before beta.5, so a second machine's side, once set, led nowhere
-        # (the rig and the laptop, 01-10-2026).
+        # while the PC and laptop could still reach each other.
         held = settings(peer(A, side="left"), zones=[{"peer": A, "kind": "edge"}])
         peerlist.add_peer(held, peer(B, token="second"))
         self.assertEqual(held["zones"], [{"peer": A, "kind": "edge", "side": "left",
@@ -115,7 +181,7 @@ class AddPeerTests(unittest.TestCase):
         self.assertEqual(ways.ways(held, B)["parts"], list(ways.PARTS))
 
     def test_the_replaced_entrys_zones_go_with_it_when_it_was_matched_by_name_alone(self):
-        held = settings(peer("", token="legacy", host="10.1.1.9", from_1_4=True), zones=[{"peer": "", "kind": "edge"}])
+        held = settings(peer("", token="legacy", host="192.0.2.19", from_1_4=True), zones=[{"peer": "", "kind": "edge"}])
         peerlist.add_peer(held, peer(A), replaced=copy.deepcopy(held["peers"][0]))
         self.assertEqual(held["zones"], [{"peer": A, "kind": "edge", "side": "bottom",
                                          "contact_span": [0.0, 1.0], "target_span": [0.0, 1.0]}])
@@ -214,6 +280,30 @@ class RemovePeerTests(unittest.TestCase):
 
 
 class WordsTests(unittest.TestCase):
+    def test_no_answer_explains_recovery_on_a_routed_network(self):
+        text = peerlist.pairing_error_text(pairing.PairingError("no_answer"), "192.0.2.70")
+        self.assertIn("192.0.2.70 could not be reached", text)
+        self.assertIn("route", text)
+        self.assertIn("firewall", text)
+        self.assertIn("code", text)
+        self.assertNotIn("Back", text)
+        self.assertNotIn("same network", text)
+
+    def test_network_help_covers_the_three_ip_paths_and_their_limits(self):
+        for phones_enabled in (False, True):
+            with self.subTest(phones_enabled=phones_enabled), \
+                    mock.patch.object(feature_flags, "PHONE_FEATURES", phones_enabled):
+                text = peerlist.network_pairing_help(24821, 24820)
+                for phrase in ("Ethernet", "same subnet", "gateway", "VPN", "NAT", "static IP", "TCP", "UDP", "24821", "24820",
+                               "without disabling them or exposing ports to the internet"):
+                    self.assertIn(phrase, text)
+                if phones_enabled:
+                    self.assertIn("Phone hotspot", text)
+                    self.assertIn("Client isolation on some hotspots blocks pairing", text)
+                else:
+                    self.assertNotIn("Phone", text)
+                    self.assertNotIn("hotspot", text)
+
     def test_every_requester_error_has_a_sentence_naming_the_machine(self):
         for reason in (pairing.ERROR_NOT_PAIRING, pairing.ERROR_REFUSED, pairing.ERROR_VERSION, "no_answer"):
             text = peerlist.pairing_error_text(pairing.PairingError(reason), "Desk")
@@ -222,7 +312,7 @@ class WordsTests(unittest.TestCase):
 
     def test_an_old_beamer_is_told_to_update_to_1_5_0(self):
         text = peerlist.pairing_error_text(pairing.PairingError(pairing.ERROR_VERSION), "Desk")
-        self.assertEqual(text, "Desk runs an older Beamer. Update Beamer on it to 1.5.0, then pair again.")
+        self.assertEqual(text, "Desk runs an older Beamer. Update it, then pair\u00a0again.")
 
     def test_known_names_the_entry_and_the_day_it_was_paired(self):
         entry = peer(A, "Desk", paired_at=int(time.mktime((2026, 9, 24, 12, 0, 0, 0, 0, -1))))
@@ -238,21 +328,21 @@ class WordsTests(unittest.TestCase):
 
     def test_known_where_the_other_machine_claimed_this_ones_own_id(self):
         text = peerlist.pairing_error_text(pairing.AlreadyPaired(None), "that machine")
-        self.assertIn("this machine", text.lower())
+        self.assertIn("this computer", text.lower())
 
     def test_full_may_be_either_machine_and_known_from_the_host_says_to_remove_this_one_there(self):
         full = peerlist.pairing_error_text(pairing.PairingError(pairing.ERROR_FULL), "Desk")
-        self.assertIn("Either this machine or Desk", full)
+        self.assertIn("Either this computer or Desk", full)
         self.assertIn("Remove one", full)
         known = peerlist.pairing_error_text(pairing.PairingError(pairing.ERROR_KNOWN), "Desk")
-        self.assertEqual(known, "Desk already has this machine paired. Remove this machine from its list there, then pair again.")
+        self.assertEqual(known, "Desk already has this computer paired. Remove this computer from its list there, then pair\u00a0again.")
 
     def test_not_saved_and_busy_say_what_to_do(self):
         self.assertIn("could not save", peerlist.pairing_error_text(pairing.PairingError("not_saved"), "Desk"))
         self.assertIn("moment", peerlist.pairing_error_text(pairing.PairingError("busy"), "Desk"))
 
     def test_a_reason_nobody_has_seen_is_still_said(self):
-        self.assertEqual(peerlist.pairing_error_text(pairing.PairingError("strange"), "Desk"), "Pairing failed: strange.")
+        self.assertEqual(peerlist.pairing_error_text(pairing.PairingError("strange"), "Desk"), "Pairing failed:\u00a0strange.")
 
     def test_every_outcome_a_code_can_end_in_has_a_sentence(self):
         for outcome in ("paired", "refused", "version", "expired", "known", "known_there", "full", "not_saved"):
@@ -260,7 +350,7 @@ class WordsTests(unittest.TestCase):
             self.assertTrue(text and text.endswith("."), outcome)
 
     def test_known_there_says_what_wire_md_says(self):
-        self.assertIn("That machine may already be paired here, or the code was wrong.",
+        self.assertIn("That computer may already be paired here, or the code was wrong.",
                       peerlist.host_outcome_text("known_there", None))
 
     def test_a_code_that_ended_without_an_outcome_says_nothing(self):
@@ -276,10 +366,10 @@ class LabelForTests(unittest.TestCase):
         self.assertEqual(peerlist.label_for([first, second], token=second["token"]), labels[second["token"]])
         self.assertEqual(peerlist.label_for([first, second], peer_id=first["id"]), labels[first["token"]])
         self.assertEqual(peerlist.label_for([first, second], host="192.0.2.11"), labels[second["token"]])
-        self.assertIn("(", peerlist.label_for([first, second], token=first["token"]))
+        self.assertEqual(peerlist.label_for([first, second], token=first["token"]), "Studio")
 
     def test_a_phone_without_a_token_has_no_machine_label(self):
-        phone = {"id": "phone", "name": "Sam's phone", "port": 0}
+        phone = {"id": "phone", "name": "Work phone", "port": 0}
         self.assertEqual(peerlist.label_for([peer(A, "Desk"), phone], peer_id="phone"), "")
 
     def test_a_known_desktop_name_does_not_require_a_pairing_token_to_be_displayed(self):
@@ -314,9 +404,9 @@ class RefusalTextTests(unittest.TestCase):
 
     def test_with_no_machine_named_it_is_another_machine(self):
         self.assertEqual(peerlist.refusal_text("owned", "Laptop-PC", ""),
-                         "Can't cross to Laptop-PC: another machine is driving it.")
+                         "Can't cross to Laptop-PC: another computer is driving it.")
         self.assertEqual(peerlist.refusal_text("busy", "Desk-PC", None),
-                         "Can't cross to Desk-PC: it is driving another machine.")
+                         "Can't cross to Desk-PC: it is driving another computer.")
 
     def test_other_reasons_are_left_to_the_apps_own_words(self):
         for why in ("not_allowed", "sent_home", "malformed", "refused", "no_answer", "link_lost"):
@@ -328,6 +418,54 @@ class RefusalTextTests(unittest.TestCase):
         self.assertTrue(throttle.allow(message, 10.0))
         self.assertFalse(throttle.allow(message, 20.0))
         self.assertTrue(throttle.allow(message, 41.0))
+
+
+class WrapPeerNameTests(unittest.TestCase):
+    def test_short_name_stays_on_one_line_untouched(self):
+        self.assertEqual(peerlist.wrap_peer_name("Gaming-PC", 20, len), "Gaming-PC")
+
+    def test_thirty_character_name_wraps_at_word_or_bracket_boundary_without_truncating(self):
+        name = "Studio MacBook Pro (14-inch)!!"
+        self.assertEqual(len(name), 30)
+        for width in (20, 28):
+            with self.subTest(width=width):
+                wrapped = peerlist.wrap_peer_name(name, width, len)
+                self.assertEqual(wrapped, "Studio MacBook Pro \n(14-inch)!!")
+                self.assertNotIn("…", wrapped)
+
+    def test_space_at_a_line_break_does_not_count_against_the_width(self):
+        # "Synthetic Editing" fills the width exactly; the space that ends the line is not drawn.
+        wrapped = peerlist.wrap_peer_name("Synthetic Editing Computer", 17, len)
+        self.assertEqual(wrapped, "Synthetic Editing \nComputer")
+
+    def test_unspaced_bracket_boundary_wraps_onto_second_line_without_truncating(self):
+        name = "StudioWorkstation(ABCD)"
+        wrapped = peerlist.wrap_peer_name(name, 18, len)
+        self.assertEqual(wrapped, "StudioWorkstation\n(ABCD)")
+
+    def test_name_longer_than_two_lines_keeps_every_character(self):
+        name = "Studio Primary Production MacBook Pro (16-inch, Late 2026, Studio Display)"
+        wrapped = peerlist.wrap_peer_name(name, 26, len)
+        lines = wrapped.split("\n")
+        self.assertGreater(len(lines), 2)
+        self.assertEqual("".join(lines), name)
+        self.assertTrue(all(len(line.rstrip()) <= 26 for line in lines))
+
+    def test_long_unbroken_name_uses_the_supplied_glyph_widths_without_loss(self):
+        name = "WideWWNarrowiiii" * 8
+        measure = lambda value: sum(3 if char == "W" else 1 for char in value)
+        wrapped = peerlist.wrap_peer_name(name, 14, measure)
+        self.assertEqual("".join(wrapped.splitlines()), name)
+        self.assertTrue(all(measure(line) <= 14 for line in wrapped.splitlines()))
+
+    def test_narrower_than_one_glyph_still_makes_progress_without_loss(self):
+        self.assertEqual(peerlist.wrap_peer_name("WW", 1, lambda value: len(value) * 3), "W\nW")
+
+    def test_spacing_and_unicode_are_retained(self):
+        name = "Bureau  éclairé [制作室]  Machine"
+        wrapped = peerlist.wrap_peer_name(name, 9, len)
+        self.assertEqual(wrapped.replace("\n", ""), name)
+        self.assertTrue(all(len(line) <= 9 for line in wrapped.splitlines()))
 
 
 if __name__ == "__main__":

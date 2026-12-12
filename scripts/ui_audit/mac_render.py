@@ -25,7 +25,9 @@ import settings_store
 import widgets
 import theme
 from wake import WakingController
+from mac_app.tests.bridge_fakes import stop_controller
 from core.link import OutboundLink
+from core import profiles
 
 AppKit.NSApplication.sharedApplication()
 theme.init_fonts()
@@ -68,14 +70,18 @@ def peers(count):
              "paired_at": i + 1} for i in range(count)]
 
 
-def fixture(entries, connected, appearance="system"):
+def fixture(entries, connected, appearance="system", *, cleanup=None):
     AppKit.NSApplication.sharedApplication()
     store = object.__new__(settings_store.SettingsStore)
     store.lock = threading.RLock()
+    store.profile_load_notes = set()
+    store._profile_load_notes_seen = set()
     store._handed_token = ""
-    store._cache = store._complete({**store._fresh(), "name": "Mac audit", "appearance": appearance,
-                                   "machine_id": settings_store._b64(bytes([100]) * 16), "peers": entries,
-                                   "zones": [{"peer": p["id"], "kind": "edge"} for p in entries if p["port"] and p["side"]]})
+    settings, _notes = profiles.before_load({**store._fresh(), "name": "Mac audit", "appearance": appearance,
+                                            "machine_id": settings_store._b64(bytes([100]) * 16), "peers": entries,
+                                            "zones": [{"peer": p["id"], "kind": "edge"} for p in entries if p["port"] and p["side"]]})
+    store._cache, _changes = profiles.after_load(store._complete(settings), platform="mac", capable=(),
+                                                  app=settings_store.PROFILE_APP_VERSION)
     store._check(store._cache)
     store.path = ROOT / "renders/mac/synthetic-settings.json"
     store._write = lambda *args, **kwargs: None
@@ -87,6 +93,8 @@ def fixture(entries, connected, appearance="system"):
     logger = logging.getLogger("ui-audit")
     book, identity = app.bridge.links_from_store(store, app.VERSION)
     controller = WakingController(cfg, logger=logger, book=book, identity=identity, hardware=lambda _host: "")
+    if cleanup is not None:
+        cleanup(stop_controller, controller)
     controller.start_input_capture = lambda: None
     controller.peers_changed = lambda: None
     controller._sync_links = lambda: None
@@ -182,9 +190,11 @@ def measure(root):
             title_rect = view.cell().titleRectForBounds_(view.bounds())
             entry.update(text=str(view.title()), cell=rect(title_rect),
                          ink_width=round(title.size().width, 2), ink_height=round(title.size().height, 2))
-            if title.size().width > title_rect.size.width + 2:
+            # An image-only button (the Map's padlock) has no title to fit.
+            titled = bool(str(view.title()))
+            if titled and title.size().width > title_rect.size.width + 2:
                 flags.append({**entry, "kind": "button-title-width"})
-            if title.size().height > title_rect.size.height + 2:
+            if titled and title.size().height > title_rect.size.height + 2:
                 flags.append({**entry, "kind": "button-title-height"})
         elif isinstance(view, widgets._RulerView):
             owner = view.owner
@@ -201,7 +211,9 @@ def measure(root):
                     flags.append({**entry, "text": str(value), "kind": "drawn-ruler-text"})
         parent = view.superview()
         if parent is not None and not isinstance(parent, AppKit.NSClipView) and view.className() != "NSButtonTextField":
-            f, b = view.frame(), parent.bounds()
+            # Native chrome (a popup's bezel, a button's shadow) draws outside the alignment rect by
+            # design; what has to stay inside the parent is the part the layout aligns.
+            f, b = view.alignmentRectForFrame_(view.frame()), parent.bounds()
             if f.size.width > 1 and f.size.height > 1 and (f.origin.x < b.origin.x - 2 or f.origin.x + f.size.width > b.origin.x + b.size.width + 2):
                 flags.append({**entry, "kind": "outside-parent-horizontal", "parent": parent.className(), "parent_bounds": rect(b)})
         if isinstance(view, AppKit.NSStackView):

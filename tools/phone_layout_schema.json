@@ -1,0 +1,436 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beamer.tools/schema/phone-layout-v1",
+  "title": "Beamer phone layout v1",
+  "description": "Structural schema. UTF-8 byte limits, module membership, screen cross-field rules, macro aggregate limits, capability requirements and pairing references additionally require phone_layout_schema.md semantic validation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "screen",
+    "name",
+    "density",
+    "zones",
+    "modules"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "screen": {
+      "enum": [
+        "drawer",
+        "trackpad",
+        "pointer"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48
+    },
+    "desktop_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "density": {
+      "enum": [
+        "full",
+        "focus",
+        "pure",
+        "wide",
+        "grid"
+      ]
+    },
+    "zones": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "strip_a",
+          "strip_b",
+          "surface",
+          "base",
+          "preview",
+          "type_top",
+          "mode_bar",
+          "pad",
+          "keys",
+          "dock",
+          "grid"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "edge_scrolling": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "presenter_flavour": {
+      "enum": [
+        "keynote",
+        "powerpoint",
+        "google_slides",
+        "pdf_viewer",
+        null
+      ]
+    },
+    "pointer_style": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "style",
+            "size",
+            "colour",
+            "visibility",
+            "fade_seconds"
+          ],
+          "properties": {
+            "style": {
+              "enum": [
+                "red_dot",
+                "ring",
+                "spotlight",
+                "highlighter_trail",
+                "crosshair"
+              ]
+            },
+            "size": {
+              "enum": [
+                "small",
+                "medium",
+                "large"
+              ]
+            },
+            "colour": {
+              "enum": [
+                "red",
+                "yellow",
+                "green",
+                "blue",
+                "white"
+              ]
+            },
+            "visibility": {
+              "enum": [
+                "while_held",
+                "always"
+              ]
+            },
+            "fade_seconds": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 30
+            }
+          }
+        }
+      ]
+    },
+    "custom_shortcut": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/chord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pages": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tiles"
+        ],
+        "properties": {
+          "tiles": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/$defs/tile"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "chord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "modifiers"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "modifiers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "primary",
+              "cmd",
+              "ctrl",
+              "alt",
+              "shift"
+            ]
+          }
+        }
+      }
+    },
+    "leaf": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "colour",
+            "icon",
+            "application"
+          ],
+          "properties": {
+            "kind": {
+              "const": "app"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "colour": {
+              "type": "string",
+              "minLength": 1
+            },
+            "icon": {
+              "type": "string",
+              "minLength": 1
+            },
+            "application": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "colour",
+            "icon",
+            "action"
+          ],
+          "properties": {
+            "kind": {
+              "const": "shortcut"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "colour": {
+              "type": "string",
+              "minLength": 1
+            },
+            "icon": {
+              "type": "string",
+              "minLength": 1
+            },
+            "action": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chord": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/chord"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "colour",
+            "icon",
+            "text"
+          ],
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "colour": {
+              "type": "string",
+              "minLength": 1
+            },
+            "icon": {
+              "type": "string",
+              "minLength": 1
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "colour",
+            "icon",
+            "steps"
+          ],
+          "properties": {
+            "kind": {
+              "const": "macro"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "colour": {
+              "type": "string",
+              "minLength": 1
+            },
+            "icon": {
+              "type": "string",
+              "minLength": 1
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "$ref": "#/$defs/macroStep"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "macroStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "chord"],
+          "properties": {
+            "kind": { "const": "chord" },
+            "chord": { "$ref": "#/$defs/chord" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "text" },
+            "text": { "type": "string", "maxLength": 4096 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "milliseconds"],
+          "properties": {
+            "kind": { "const": "delay" },
+            "milliseconds": { "type": "integer", "minimum": 0, "maximum": 5000 }
+          }
+        }
+      ]
+    },
+    "tile": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/leaf"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "colour",
+            "icon",
+            "tiles"
+          ],
+          "properties": {
+            "kind": {
+              "const": "folder"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "colour": {
+              "type": "string",
+              "minLength": 1
+            },
+            "icon": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tiles": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "$ref": "#/$defs/leaf"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

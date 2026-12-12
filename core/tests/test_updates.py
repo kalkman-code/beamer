@@ -46,6 +46,14 @@ class NewerReleaseTests(unittest.TestCase):
         self.assertEqual(updates.newer_release("1.3.3", release("v1.4.0")),
                          updates.Release("1.4.0", "https://github.com/kalkman-code/beamer/releases/tag/v1.4.0"))
 
+    def test_patch_notification_requires_the_important_marker(self):
+        quiet = updates.newer_release("1.6.0", release("v1.6.1", body="<!-- beamer-notify: quiet -->"))
+        important = updates.newer_release("1.6.0", release("v1.6.1", body="<!-- beamer-notify: important -->"))
+        feature = updates.newer_release("1.6.0", release("v1.7.0", body="<!-- beamer-notify: quiet -->"))
+        self.assertFalse(quiet.notify)
+        self.assertTrue(important.notify)
+        self.assertTrue(feature.notify)
+
     def test_the_same_or_an_older_tag_is_not(self):
         self.assertIsNone(updates.newer_release("1.4.0", release("v1.4.0")))
         self.assertIsNone(updates.newer_release("1.4.0", release("v1.3.9")))
@@ -70,12 +78,120 @@ class NewerReleaseTests(unittest.TestCase):
         found = updates.newer_release("1.3.3", release("v1.4.0", html_url="https://example.com/beamer.exe"))
         self.assertEqual(found, updates.Release("1.4.0", updates.RELEASES_PAGE))
 
+    def test_a_trusted_prefix_with_a_dot_segment_or_userinfo_is_replaced(self):
+        # A browser resolves `..` out of the path, so a raw prefix test would open another account's file.
+        for url in (
+            "https://github.com/kalkman-code/beamer/../../attacker/rel/releases/download/v1/Beamer-Setup.exe",
+            "https://github.com/kalkman-code/beamer/%2e%2e/%2e%2e/attacker/x",
+            "https://github.com/kalkman-code/beamer/./releases",
+            "https://beamerapp.co.uk/..\\evil",
+            "https://beamerapp.co.uk@evil.example/beta",
+            "https://beamerapp.co.uk:443@evil.example/",
+            "https://beamerapp.co.uk/beta\r\nX",
+            "HTTPS://GITHUB.COM/kalkman-code/beamer/releases",
+            "https://github.com/kalkman-code/beamer",
+        ):
+            with self.subTest(url=url):
+                found = updates.newer_release("1.3.3", release("v1.4.0", html_url=url))
+                self.assertEqual(found, updates.Release("1.4.0", updates.RELEASES_PAGE))
+
+    def test_a_plain_trusted_page_is_kept(self):
+        for url in ("https://github.com/kalkman-code/beamer/releases/tag/v1.4.0",
+                    "https://beamerapp.co.uk/beta/1.6/",
+                    "https://beamerapp.co.uk/"):
+            with self.subTest(url=url):
+                found = updates.newer_release("1.3.3", release("v1.4.0", html_url=url))
+                self.assertEqual(found, updates.Release("1.4.0", url))
+
+    def test_version_digits_are_ascii_and_bounded(self):
+        self.assertIsNone(updates.newer_release("1.3.3", release("v١.٦.٠")))
+        self.assertIsNone(updates.newer_release("1.3.3", release("v1." + "9" * 4000 + ".0")))
+        self.assertIsNone(updates.newer_release("1.3.3", release("v1.4.0-beta." + "9" * 4000)))
+        self.assertIsNone(updates.newer_release("1.3.3", release(1.7)))
+        self.assertEqual(updates.parse_version("v9999.9999.9999"), (9999, 9999, 9999))
+
+    def test_shown_version_uses_the_same_trimmed_text_as_validation(self):
+        found = updates.newer_release("1.3.3", release(" v1.4.0\n"))
+        self.assertEqual(found.version, "1.4.0")
+
+
+class RedirectTests(unittest.TestCase):
+    def test_incomplete_body_before_the_deadline_keeps_its_original_error(self):
+        from http.client import IncompleteRead
+        from unittest.mock import MagicMock, patch
+
+        error = IncompleteRead(b"partial")
+        response = MagicMock()
+        response.read1.side_effect = error
+        context = MagicMock()
+        context.__enter__.return_value = response
+        with (patch.object(updates.sys, "platform", "win32"),
+              patch.object(updates._OPENER, "open", return_value=context),
+              patch.object(updates.time, "monotonic", return_value=0),
+              patch.object(updates.threading, "Timer") as timer):
+            with self.assertRaises(IncompleteRead) as caught:
+                updates.fetch()
+        self.assertIs(caught.exception, error)
+        timer.return_value.cancel.assert_called_once_with()
+
+    def test_trickling_body_returns_control_before_the_total_deadline(self):
+        import http.server
+        import threading
+        import time
+        from unittest.mock import patch
+
+        class Trickle(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"1;")
+                    for _ in range(200):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.01)
+                    self.wfile.write(b"\r\na\r\n0\r\n\r\n")
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch.object(updates.sys, "platform", "win32"), patch.object(updates, "TIMEOUT_SECONDS", 0.2):
+                    started = time.monotonic()
+                    with self.assertRaises(OSError):
+                        updates.fetch(f"http://127.0.0.1:{server.server_port}/")
+                    self.assertLess(time.monotonic() - started, 1.5)
+            finally:
+                server.shutdown()
+                worker.join(2)
+
+    def test_redirects_leave_only_for_https_on_the_two_hosts(self):
+        import urllib.error
+        handler = updates._Redirects()
+        for target in ("http://api.github.com/x", "ftp://127.0.0.1:1/x", "https://evil.example/x",
+                       "https://api.github.com.evil.example/x", "file:///etc/passwd"):
+            with self.subTest(target=target), self.assertRaises(urllib.error.HTTPError):
+                handler.redirect_request(None, None, 302, "Found", {}, target)
+        for target in ("https://api.github.com/repos/kalkman-code/beamer/releases/latest",
+                       "https://beamerapp.co.uk/beta/1.6/manifest.json"):
+            with self.subTest(target=target):
+                self.assertTrue(handler.allowed(target))
+
+    def test_a_redirect_chain_is_short(self):
+        self.assertLessEqual(updates._Redirects.max_redirections, 3)
+
 
 class BetaTests(unittest.TestCase):
     def test_a_beta_reads_its_own_version(self):
         self.assertIsNotNone(updates.parse_version("1.5.0-beta.1"))
         self.assertIsNone(updates.parse_version("1.5.0-beta"))
-        self.assertIsNone(updates.parse_version("1.5.0-rc.1"))
+        self.assertEqual(updates.parse_version("1.5.0-rc.1"), (1, 5, 0))
 
     def test_the_public_release_is_offered_to_a_beta_without_an_announce(self):
         self.assertEqual(updates.newer_release("1.5.0-beta.1", release("v1.5.0"))[0], "1.5.0")
@@ -86,12 +202,171 @@ class BetaTests(unittest.TestCase):
         self.assertIsNone(updates.newer_release("1.5.0-beta.1", release("v1.4.3")))
         self.assertIsNone(updates.newer_release("1.5.0-beta.1", release("v1.4.9", body="<!-- announce -->")))
 
-    def test_a_beta_is_never_offered_to_anyone(self):
+    def test_an_alpha_reads_like_a_beta(self):
+        self.assertEqual(updates.parse_version("1.6.0-alpha.1"), (1, 6, 0))
+        self.assertEqual(updates.newer_release("1.6.0-alpha.1", release("v1.6.0"))[0], "1.6.0")
+        self.assertIsNone(updates.newer_release("1.6.0-alpha.1", release("v1.5.11")))
+        self.assertIsNone(updates.newer_release("1.5.11", release("v1.6.0-alpha.2")))
+
+    def test_a_beta_is_never_offered_to_a_stable_install(self):
         self.assertIsNone(updates.newer_release("1.4.3", release("v1.5.0-beta.2")))
         self.assertIsNone(updates.newer_release("1.4.3", release("v1.5.0-beta.2", prerelease=True)))
-        self.assertIsNone(updates.newer_release("1.5.0-beta.1", release("v1.5.0-beta.2")))
-        self.assertIsNone(updates.newer_release("1.5.0-beta.1", release("v1.5.0-beta.2", prerelease=True)))
         self.assertIsNone(updates.newer_release("1.4.3", release("v1.5.0", prerelease=True)))
+        self.assertIsNone(updates.newer_release("1.4.3", release("v1.5.0-rc.1")))
+
+    def test_a_beta_is_told_about_a_newer_beta_candidate_or_release(self):
+        for current, tag in (("1.6.0-beta.1", "v1.6.0-beta.2"), ("1.6.0-beta.1", "v1.6.0-rc.1"),
+                             ("1.6.0-rc.1", "v1.6.0"), ("1.6.0-beta.2", "v1.6.1"), ("1.6.0-alpha.4", "v1.6.0-beta.1")):
+            with self.subTest(current=current, tag=tag):
+                found = updates.newer_release(current, release(tag, prerelease="-" in tag))
+                self.assertEqual((found[0], found.notify), (tag[1:], True))
+
+    def test_a_beta_is_not_told_about_itself_or_an_older_pre_release(self):
+        for current, tag in (("1.6.0-beta.2", "v1.6.0-beta.2"), ("1.6.0-beta.2", "v1.6.0-beta.1"),
+                             ("1.6.0-rc.1", "v1.6.0-beta.9"), ("1.6.0-beta.1", "v1.5.15")):
+            with self.subTest(current=current, tag=tag):
+                self.assertIsNone(updates.newer_release(current, release(tag, prerelease="-" in tag)))
+
+    def test_a_beta_install_reads_the_beta_manifest_for_a_later_beta(self):
+        results = []
+        manifest = {"version": "1.6.0-beta.2", "build": "7", "windowsSigned": False, "files": []}
+        checker = updates.Checker("1.6.0-beta.1", lambda: True, results.append,
+                                  fetcher=lambda: json.dumps(release("v1.5.15")).encode("utf-8"),
+                                  beta_fetcher=lambda: json.dumps(manifest).encode("utf-8"),
+                                  logger=updates.logging.getLogger("test-updates"))
+        checker.check_once()
+        self.assertEqual([(r[0], r.notify) for r in results], [("1.6.0-beta.2", True)])
+        manifest["version"] = "1.6.0-beta.1"
+        checker.check_once()
+        self.assertIsNone(results[-1])
+
+    def test_a_missing_beta_manifest_leaves_the_release_answer(self):
+        results = []
+        def missing():
+            raise OSError("404")
+        checker = updates.Checker("1.6.0-beta.1", lambda: True, results.append,
+                                  fetcher=lambda: json.dumps(release("v1.6.0")).encode("utf-8"),
+                                  beta_fetcher=missing, logger=updates.logging.getLogger("test-updates"))
+        checker.check_once()
+        self.assertEqual([r[0] for r in results], ["1.6.0"])
+
+    def test_github_failure_does_not_hide_a_newer_beta_or_report_manual_failure(self):
+        for manual in (False, True):
+            for failure in (OSError("offline"), b'{"message":"rate limited"}', b'not json'):
+                with self.subTest(manual=manual, failure=failure):
+                    results, checks = [], []
+
+                    def github():
+                        if isinstance(failure, Exception):
+                            raise failure
+                        return failure
+
+                    checker = updates.Checker(
+                        "1.6.0-beta.1", lambda: not manual, results.append,
+                        fetcher=github,
+                        beta_fetcher=lambda: b'{"version":"1.6.0-beta.2","url":"https://beamerapp.co.uk/beta/1.6/"}',
+                        portable=True, on_check=lambda *args: checks.append(args))
+                    checker.download_url = "stale-portable-url"
+                    checker.check_once(manual=manual)
+                    found = updates.Release("1.6.0-beta.2", "https://beamerapp.co.uk/beta/1.6/")
+                    self.assertEqual(checker.latest, found)
+                    self.assertIsNone(checker.download_url)
+                    self.assertFalse(checker._failed)
+                    self.assertEqual(results, [] if manual else [found])
+                    self.assertEqual(checks, [("checking", None), ("available", found)] if manual else [])
+
+    def test_failed_github_and_unusable_beta_keep_cached_page_and_download(self):
+        for manifest in (b'not json', b'{"version":"invalid"}', b'[]'):
+            with self.subTest(manifest=manifest):
+                results, checks = [], []
+                checker = updates.Checker(
+                    "1.6.0-beta.1", lambda: True, results.append,
+                    fetcher=lambda: (_ for _ in ()).throw(OSError("offline")),
+                    beta_fetcher=lambda: manifest, on_check=lambda *args: checks.append(args))
+                held = updates.Release("1.6.0-beta.3", updates.RELEASES_PAGE)
+                checker.latest, checker.download_url = held, "held-download"
+                checker.check_once(manual=True)
+                self.assertEqual(checks, [("checking", None), ("failed", None)])
+                self.assertEqual(results, [])
+                self.assertIs(checker.latest, held)
+                self.assertEqual(checker.download_url, "held-download")
+
+    def test_valid_current_beta_manifest_completes_when_github_is_unavailable(self):
+        for version in ("1.6.0-beta.1", "1.6.0-alpha.9"):
+            with self.subTest(version=version):
+                checks = []
+                checker = updates.Checker(
+                    "1.6.0-beta.1", lambda: True, lambda found: None,
+                    fetcher=lambda: (_ for _ in ()).throw(OSError("offline")),
+                    beta_fetcher=lambda: json.dumps({"version": version}).encode(),
+                    on_check=lambda *args: checks.append(args))
+                checker.latest = updates.Release("1.6.0-beta.3", updates.RELEASES_PAGE)
+                checker.download_url = "stale-download"
+                checker.check_once(manual=True)
+                self.assertEqual(checks, [("checking", None), ("current", None)])
+                self.assertIsNone(checker.latest)
+                self.assertIsNone(checker.download_url)
+
+    def test_failed_github_still_honours_stop_and_disable_during_beta_fetch(self):
+        for action, manual in (("stop", False), ("disable", False), ("stop", True)):
+            with self.subTest(action=action, manual=manual):
+                results, checks, calls = [], [], []
+                enabled = [True]
+                checker = updates.Checker(
+                    "1.6.0-beta.1", lambda: enabled[0], results.append,
+                    fetcher=lambda: (_ for _ in ()).throw(OSError("offline")),
+                    on_check=lambda *args: checks.append(args))
+
+                def manifest():
+                    calls.append("manifest")
+                    if action == "stop":
+                        checker.stop()
+                    else:
+                        enabled[0] = False
+                    return b'{"version":"1.6.0-beta.2"}'
+
+                checker.beta_fetcher = manifest
+                checker.check_once(manual=manual)
+                self.assertEqual(calls, ["manifest"])
+                self.assertEqual(results, [])
+                self.assertIsNone(checker.latest)
+                self.assertEqual(checks, [("checking", None)] if manual else [])
+
+    def test_stopping_or_disabling_during_beta_fetch_discards_the_entire_check(self):
+        for action, manual in (('stop', False), ('disable', False), ('stop', True)):
+            with self.subTest(action=action, manual=manual):
+                results, checks = [], []
+                enabled = [True]
+                checker = updates.Checker(
+                    '1.6.0-beta.1', lambda: enabled[0], results.append,
+                    fetcher=lambda: json.dumps(release('v1.6.0')).encode(),
+                    on_check=lambda *args: checks.append(args))
+                held = updates.Release('1.6.0-beta.2', updates.RELEASES_PAGE)
+                checker.latest = held
+                checker.download_url = 'held-download'
+
+                def beta_fetcher():
+                    if action == 'stop':
+                        checker.stop()
+                    else:
+                        enabled[0] = False
+                    return json.dumps({'version': '1.6.0-beta.3'}).encode()
+
+                checker.beta_fetcher = beta_fetcher
+                checker.check_once(manual=manual)
+                self.assertEqual(results, [])
+                self.assertEqual(checks, [('checking', None)] if manual else [])
+                self.assertIs(checker.latest, held)
+                self.assertEqual(checker.download_url, 'held-download')
+
+    def test_a_stable_install_never_reads_the_beta_manifest(self):
+        def forbidden():
+            raise AssertionError("a stable install must not read the beta manifest")
+        checker = updates.Checker("1.5.15", lambda: True, lambda found: None,
+                                  fetcher=lambda: json.dumps(release("v1.5.15")).encode("utf-8"),
+                                  beta_fetcher=forbidden, logger=updates.logging.getLogger("test-updates"))
+        checker.check_once()
+        self.assertIsNone(checker.latest)
 
     def test_a_beta_checks_for_updates_like_any_install(self):
         results = []
@@ -247,6 +522,30 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(checker.latest[0], "1.4.0")
         self.assertEqual(len(results), 1)
 
+    def test_disabling_checks_during_a_fetch_does_not_publish_its_result(self):
+        checker, results = self.make()
+
+        def fetcher():
+            checker.enabled = lambda: False
+            return json.dumps(release("v1.4.0")).encode("utf-8")
+
+        checker.fetcher = fetcher
+        checker.check_once()
+        self.assertEqual(results, [])
+        self.assertIsNone(checker.latest)
+
+    def test_stopping_during_a_fetch_does_not_publish_its_result(self):
+        checker, results = self.make()
+
+        def fetcher():
+            checker.stop()
+            return json.dumps(release("v1.4.0")).encode("utf-8")
+
+        checker.fetcher = fetcher
+        checker.check_once()
+        self.assertEqual(results, [])
+        self.assertIsNone(checker.latest)
+
 
 class NoticeTests(unittest.TestCase):
     def test_a_quiet_patch_never_becomes_a_notice_even_after_an_explicit_check(self):
@@ -270,6 +569,23 @@ class NoticeTests(unittest.TestCase):
     def test_off_setting_hides_a_cached_result_and_none_stays_hidden(self):
         self.assertIsNone(updates.visible_notice(updates.Release("1.6.0", updates.RELEASES_PAGE), False, ""))
         self.assertIsNone(updates.visible_notice(None, True, ""))
+
+    def test_quiet_patch_stays_off_the_global_notice_even_when_requested(self):
+        quiet = updates.newer_release("1.6.0", release("v1.6.1"))
+        self.assertIsNone(updates.visible_notice(quiet, True, "", requested=True))
+
+
+class ManualCheckTests(unittest.TestCase):
+    def test_explicit_check_works_with_automatic_checks_off_without_changing_setting(self):
+        events = []
+        payload = release("v1.6.1")
+        checker = updates.Checker("1.6.0", lambda: False, lambda found: events.append(("result", found)),
+                                  fetcher=lambda: json.dumps(payload).encode(),
+                                  on_check=lambda state, found: events.append((state, found)))
+        checker.check_once(manual=True)
+        self.assertEqual([event[0] for event in events], ["checking", "available"])
+        self.assertEqual(events[-1][1][0], "1.6.1")
+        self.assertFalse(checker.enabled())
 
 
 class PortableCheckerTests(unittest.TestCase):

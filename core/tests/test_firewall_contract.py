@@ -19,8 +19,10 @@ class LinuxFirewallContractTests(unittest.TestCase):
         shell._closing = False
         shell._firewall_busy = True
         shell._firewall_again = False
+        shell._refresh_setup_card = lambda: None
         shell.firewall_note = SimpleNamespace(setText=lambda _: None)
-        shell.firewall_button = SimpleNamespace(setText=lambda _: None, setEnabled=lambda _: None)
+        shell.firewall_button = SimpleNamespace(setText=lambda _: None, setEnabled=lambda _: None,
+                                                setVisible=lambda _: None)
         status = FirewallStatus(24820, allowed=True, covered=True)
         shell._on_firewall(status)
         self.assertIs(shell._firewall_status, status)

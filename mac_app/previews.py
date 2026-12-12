@@ -20,20 +20,20 @@ import AppKit
 import Quartz
 import objc
 
-import crossing
-from core import effects
+from core import effects, shake_effects
 import effects_overlay
 from frame_clock import PREVIEW_MAX_RATE, FrameClock
 import motion
 import notch_beam
 import notch_island
-from core.i18n import N_
+from core.i18n import N_, tr
 import theme
 import tokens
 
 PUSH_S = 1.8
 REST_S = 1.0
 FALLBACK_NOTCH = (185.0, 32.0)
+CLASSIC_NOTCH_STILL = effects._P_CROSS + 0.25
 
 
 def preview_frame(elapsed, after):
@@ -221,6 +221,8 @@ class HostedNotchScene(effects_overlay.EffectsCanvas):
             Quartz.CGContextScaleCTM(ctx, scale, scale)
             Quartz.CGContextTranslateCTM(ctx, -crop[0], -crop[1])
             Quartz.CGContextClipToRect(ctx, ((crop[0], crop[1]), (scene_w, scene_h)))
+            sx, sy, sw, sh, _os = scene["screens"][0]
+            Quartz.CGContextClipToRect(ctx, ((sx, sy), (sw, sh)))
             # The renderer's layers are a real notch's size, as the scene's effects are drawn on a
             # screen PREVIEW_REAL times its own and shrunk.
             Quartz.CGContextTranslateCTM(ctx, x + w / 2.0, y)
@@ -656,24 +658,34 @@ class TileHover:
         # A tracking area does not keep its owner.
         self.owners.append(owner)
 
-    def enter(self, preview):
+    def enter(self, preview, *, immediate=False):
         if self.current is preview:
             return
         self.stop()
         self.current = preview
         target = self.target = preview.current() if isinstance(preview, TileStack) else preview
+        budget = getattr(target, "frame_budget", None)
+        if budget is not None:
+            budget.reset()
         self.loop.hover(target)
         if self.loop.owns(target) or effects_overlay.reduce_motion():
             return
         # A pointer passing over on its way elsewhere leaves the tiles it crosses still.
-        target.playing_since = time.monotonic() + HOVER_INTENT_S
+        target.playing_since = time.monotonic() + (0 if immediate else HOVER_INTENT_S)
+        if immediate:
+            target.setNeedsDisplay_(True)
         self.clock = FrameClock(target, self._tick, PREVIEW_MAX_RATE)
         self.clock.start()
 
     def sync_clock(self):
         if self.clock is None:
             return
-        if on_screen(self.target) and not effects_overlay.reduce_motion():
+        budget = getattr(self.target, "frame_budget", None)
+        if on_screen(self.target) and not effects_overlay.reduce_motion() and (budget is None or budget.rate):
+            rate = budget.rate if budget is not None else PREVIEW_MAX_RATE
+            if self.clock.max_rate != rate:
+                self.clock.stop()
+                self.clock.max_rate = rate
             self.clock.start()
         else:
             self.clock.stop()
@@ -700,13 +712,8 @@ class TileHover:
             preview.setNeedsDisplay_(True)
 
 
-def edge_update(renderer):
-    step = crossing.Step
-    return lambda kind, level: renderer.update(kind, step(pressure=level, mac_edge="right", region=(0, 0, 1, 1)))
 
 
-def notch_update(renderer):
-    return lambda kind, _level: renderer.update(kind)
 
 
 # The crossing effects' previews: effects.preview_scene drawn by effects_overlay.draw_scene, the same
@@ -728,11 +735,11 @@ def _live(view):
 
 
 def effect_still(effect_id, colour, logger, height=84, place=lambda: "edge", pace=lambda: 1.0,
-                 effect_size=lambda: "medium", effect_size_fraction=lambda: None):
+                 effect_size=lambda: "medium", effect_size_fraction=lambda: None, *, notch_owner=None, aspect=2.0):
     """A tile's still frame of `effect_id`, in the selected colour, place, length and size."""
     view = effects_overlay.EffectsCanvas.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 1, 1))
     view.setTranslatesAutoresizingMaskIntoConstraints_(False)
-    view.widthAnchor().constraintEqualToAnchor_multiplier_(view.heightAnchor(), 2.0).setActive_(True)
+    view.widthAnchor().constraintEqualToAnchor_multiplier_(view.heightAnchor(), aspect).setActive_(True)
     view.setWantsLayer_(True)
     view.layer().setCornerRadius_(theme.RADIUS["field"])
     view.layer().setMasksToBounds_(True)
@@ -741,16 +748,28 @@ def effect_still(effect_id, colour, logger, height=84, place=lambda: "edge", pac
     view.playing_since = None
 
     def paint(ctx, width, height):
-        fx = effects.preview_effect(effect_id)
+        fx = effects.preview_effect(effect_id() if callable(effect_id) else effect_id)
         dark = theme.is_dark()
         where = place()
         current_pace, current_size, size_fraction = pace(), effect_size(), effect_size_fraction()
+        live = _live(view)
+        crop = effects.still_view(fx, where, current_size, current_pace, size_fraction, resting=not live)
+        if notch_owner is not None and where == "notch" and fx.id in ("glow", "beam"):
+            # Both classic styles hand off to the configured notch renderer at the cutout.
+            notch = notch_size()
+            at = _played(view, CLASSIC_NOTCH_STILL)
+            scene = effects.preview_scene(
+                fx, at, where, effects_overlay.palette(colour()), dark=dark, pace=current_pace,
+                effect_size=current_size, effect_size_fraction=size_fraction, notch_geometry=notch)
+            effects_overlay.draw_scene(Quartz, ctx, scene, width, height, where, dark, crop=crop, pointer=11.0)
+            _paint_classic_notch(ctx, width, height, crop, scene, at, notch_owner, notch, fx.id)
+            return
         held_at = effects.still_time(fx, where, current_size, current_pace, size_fraction)
-        crop = effects.still_view(fx, where, current_size, current_pace, size_fraction)
         scene = effects.preview_still_scene(
             fx, _played(view, held_at), where, effects_overlay.palette(colour()), dark=dark,
-            pace=current_pace, effect_size=current_size, live=_live(view), view_width=crop[2],
-            effect_size_fraction=size_fraction)
+            pace=current_pace, effect_size=current_size, live=live, view_width=crop[2],
+            effect_size_fraction=size_fraction, halves=not live,
+            view_scale=min(width / crop[2], height / crop[3]))
         effects_overlay.draw_scene(Quartz, ctx, scene, width, height, where, dark, crop=crop, pointer=11.0)
 
     view.painter = paint
@@ -768,13 +787,169 @@ def switch_still(fx, colour, logger, height=84, pace=lambda: 1.0, effect_size=la
         effect = fx()
         current_pace, current_size, size_fraction = pace(), effect_size(), effect_size_fraction()
         t = _played(view, effects.still_time(effect, "switch", current_size, current_pace, size_fraction), switch=True)
-        crop = effects.still_view(effect, "switch", current_size, current_pace, size_fraction)
+        live = _live(view)
+        crop = effects.still_view(effect, "switch", current_size, current_pace, size_fraction, resting=not live)
         scene = effects.preview_still_scene(
             effect, t, "switch", effects_overlay.palette(colour()), dark=dark, pace=current_pace,
-            effect_size=current_size, live=_live(view), view_width=crop[2],
-            effect_size_fraction=size_fraction)
+            effect_size=current_size, live=live, view_width=crop[2],
+            effect_size_fraction=size_fraction, view_scale=min(width / crop[2], height / crop[3]))
         effects_overlay.draw_scene(Quartz, ctx, scene, width, height, "switch", dark,
                                    crop=crop, pointer=11.0)
 
     view.painter = paint
     return view
+
+
+def library_still(owner):
+    """A single Quartz canvas, including notch styles, without CALayer renderInContext.
+
+    Masked conic layers cannot safely be flattened in a settings NSView. The notch uses the
+    live renderer's path geometry directly; effects keep the shared production Pen replay.
+    """
+    view = effect_still(None, lambda: owner._preview_colour(), owner.logger,
+                        aspect=tokens.DESIGN_EDITOR_PREVIEW_ASPECT)
+    view.setAccessibilityLabel_(tr("Effect preview"))
+    view.setAccessibilityElement_(True)
+    view.setAccessibilityRole_(AppKit.NSAccessibilityImageRole)
+
+    view.effect_id = lambda: owner._displayed_effect().id
+
+    def paint(ctx, width, height):
+        Quartz.CGContextSetFillColorWithColor(ctx, theme.cg("well"))
+        Quartz.CGContextFillRect(ctx, ((0, 0), (width, height)))
+        if owner.style_for_select.value == "shake":
+            at = _played(view, shake_effects.DURATION / 2)
+            scene = shake_preview_scene(owner.shake_animation.value, at,
+                                        dark=theme.is_dark(),
+                                        reduced=effects_overlay.reduce_motion())
+            size = effects.PREVIEW_SCREEN
+            effects_overlay.draw_scene(Quartz, ctx, scene, width, height, "switch", theme.is_dark(),
+                                       crop=(0.0, 0.0, *size), pointer=11.0)
+            return
+        fx = owner._displayed_effect()
+        where = "switch" if owner.style_for_select.value == "switch" else owner.place
+        pace, size, fraction = owner.length_select.numeric_value(), owner.size_select.value, owner.size_select.numeric_value()
+        classic_notch = where == "notch" and fx.id in ("glow", "beam")
+        held = CLASSIC_NOTCH_STILL if classic_notch else effects.still_time(fx, where, size, pace, fraction)
+        at = _played(view, held, switch=where == "switch")
+        crop = effects.still_view(fx, where, size, pace, fraction, resting=not _live(view))
+        x, y, crop_width, crop_height = crop
+        extra_width = max(0, crop_height * width / height - crop_width)
+        extra_height = max(0, crop_width * height / width - crop_height)
+        crop = (x - extra_width / 2, y - extra_height / 2,
+                crop_width + extra_width, crop_height + extra_height)
+        notch = notch_size() if where == "notch" else None
+        render = effects.preview_switch_scene if where == "switch" else effects.preview_scene
+        options = {} if where == "switch" else dict(method=where, notch_geometry=notch)
+        if where != "switch" and not _live(view) and not classic_notch:
+            scene = effects.preview_still_scene(
+                fx, at, where, effects_overlay.palette(owner._preview_colour()), dark=theme.is_dark(),
+                pace=pace, effect_size=size, effect_size_fraction=fraction, notch_geometry=notch, halves=True)
+        else:
+            scene = render(fx, at, palette=effects_overlay.palette(owner._preview_colour()),
+                           dark=theme.is_dark(), pace=pace, effect_size=size,
+                           effect_size_fraction=fraction, **options)
+        effects_overlay.draw_scene(Quartz, ctx, scene, width, height, where, theme.is_dark(), crop=crop, pointer=11.0)
+        if classic_notch:
+            _paint_classic_notch(ctx, width, height, crop, scene, at, owner, notch, fx.id)
+
+    view.painter = paint
+    return view
+
+
+def shake_preview_scene(style, at, *, dark=True, reduced=False):
+    """Draw the selected production shake particles on one preview screen."""
+    width, height = effects.PREVIEW_SCREEN
+    particle = shake_effects.frame(style, at % shake_effects.DURATION,
+                                   (width / 2.0, height / 2.0), dark=dark, reduced=reduced)
+    return {"screens": [(0.0, 0.0, width, height, "mac")], "notch": None,
+            "pointer": (width / 2.0, height / 2.0, "mac"),
+            "pens": [particle] if particle is not None else []}
+
+
+def _paint_classic_notch(ctx, width, height, crop, scene, at, owner, notch, effect_id):
+    at %= effects.PREVIEW_LOOP_S
+    if at < effects._P_PUSH:
+        return
+    after = (owner.notch_after_select.value or 1200) / 1000.0
+    elapsed = max(0.0, at - effects._P_CROSS)
+    if elapsed >= after:
+        return
+    level = 1.0 if at >= effects._P_CROSS else (1 - math.cos(math.pi * (at - effects._P_PUSH) / (effects._P_CROSS - effects._P_PUSH))) / 2
+    phase = notch_island.breakthrough_phase(elapsed, after) if at >= effects._P_CROSS else None
+    flash = phase[1] if phase is not None else 0.0
+    island = owner.notch_style_select.value == "island"
+    geometry = types.SimpleNamespace(notch_width=notch[0], notch_height=notch[1], centre=0.0)
+    grow_w = level * tokens.ISLAND["grow_width"] if island else notch_beam.GROW_W
+    grow_d = level * tokens.ISLAND["grow_depth"] if island else notch_beam.GROW_D
+    outline = notch_island.NotchIsland._outline(geometry, grow_w, grow_d, closed=True)
+    border = notch_island.NotchIsland._outline(geometry, grow_w, grow_d, closed=False, shoulders=True)
+    x, y, w, _h, _r = scene["notch"]
+    scale = min(width / crop[2], height / crop[3])
+    Quartz.CGContextSaveGState(ctx)
+    try:
+        Quartz.CGContextTranslateCTM(ctx, (width - crop[2] * scale) / 2, (height - crop[3] * scale) / 2)
+        Quartz.CGContextScaleCTM(ctx, scale, scale)
+        Quartz.CGContextTranslateCTM(ctx, -crop[0], -crop[1])
+        sx, sy, sw, sh, _os = scene["screens"][0]
+        Quartz.CGContextClipToRect(ctx, ((sx, sy), (sw, sh)))
+        Quartz.CGContextTranslateCTM(ctx, x + w / 2, y)
+        Quartz.CGContextScaleCTM(ctx, 1 / effects.PREVIEW_REAL, 1 / effects.PREVIEW_REAL)
+        Quartz.CGContextSetRGBFillColor(ctx, 0, 0, 0, 1)
+        Quartz.CGContextAddPath(ctx, outline)
+        Quartz.CGContextFillPath(ctx)
+        colours = ([notch_island._colour(notch_island.FLASH_RIM) if flash else theme.cg("signal")] if island
+                   else notch_beam.palette_colours(owner.glow_colour_select.value, dark=theme.is_dark()))
+        if len(colours) == 1:
+            colours *= 2
+        radius = 10 + grow_d * .35
+        # Exact lengths of the two quadratic bottom corners and concave shoulders in _outline.
+        quadrant = 1 + math.asinh(1) / math.sqrt(2)
+        length = (notch[0] + 2 * grow_w + 2 * (notch[1] + grow_d)
+                  + (2 * quadrant - 4) * radius + (2 * quadrant - 2) * notch_island.SHOULDER)
+        gradient = Quartz.CGGradientCreateWithColors(Quartz.CGColorSpaceCreateDeviceRGB(), colours, None)
+
+        def stroke(alpha, thickness, start=0.0, end=1.0):
+            if end <= start or alpha <= 0:
+                return
+            Quartz.CGContextSaveGState(ctx)
+            try:
+                Quartz.CGContextSetAlpha(ctx, min(1.0, alpha))
+                Quartz.CGContextAddPath(ctx, border)
+                Quartz.CGContextSetLineWidth(ctx, thickness)
+                if start or end < 1:
+                    Quartz.CGContextSetLineDash(ctx, -start * length, [(end - start) * length, length * 2], 2)
+                Quartz.CGContextReplacePathWithStrokedPath(ctx)
+                Quartz.CGContextClip(ctx)
+                Quartz.CGContextDrawLinearGradient(ctx, gradient, (-notch[0] / 2, 0), (notch[0] / 2, notch[1]), 3)
+            finally:
+                Quartz.CGContextRestoreGState(ctx)
+
+        if effect_id == "glow":
+            stroke(.2, notch_beam.BLOOM_STROKE * 7)
+            stroke(.45, notch_beam.BLOOM_STROKE * 4)
+            stroke(1, notch_beam.BLOOM_STROKE * 2)
+        elif island:
+            stroke(.25 + level * .9 + flash, 2)
+            if at >= effects._P_CROSS:
+                head = notch_island.trace_head(elapsed / max(after, .001), after)
+                stroke(1, 3, max(0, head - notch_island.TRACE_LENGTH), min(1, head))
+            Quartz.CGContextSetRGBFillColor(ctx, *theme.rgb(theme.T["signal"]), 1)
+            for index in range(4):
+                Quartz.CGContextSetAlpha(ctx, 1 if level >= (index + 1) / 4 else .25)
+                Quartz.CGContextFillRect(ctx, ((-24 + index * 13, notch[1] + grow_d * .45), (9, 3)))
+        else:
+            strength = min(1, level + flash)
+            stroke(max(0.78, notch_beam.BASE * strength), notch_beam.STROKE * 96)
+            base = notch_beam.LAP * .3
+            if at < effects._P_CROSS:
+                position = (base + notch_beam.LAP * (at - effects._P_PUSH) / notch_beam.turn_seconds(level)) % notch_beam.LAP
+            else:
+                crossed = (base + notch_beam.LAP * (effects._P_CROSS - effects._P_PUSH) / notch_beam.turn_seconds(1)) % notch_beam.LAP
+                position = (crossed + notch_beam.lap_finish(crossed, after) * notch_island.ease_out(elapsed / max(after, .001))) % notch_beam.LAP
+                stroke(max(0, 1 - elapsed / notch_beam.HALO_S) * .6, notch_beam.BLOOM_STROKE)
+            for (start, end), (_half, opacity) in zip(notch_beam.comet_segments(position), notch_beam.SEGMENTS):
+                stroke(opacity * strength * .7, notch_beam.BLOOM_STROKE * 1.5, start, end)
+                stroke(opacity * strength, notch_beam.STROKE * 3, start, end)
+    finally:
+        Quartz.CGContextRestoreGState(ctx)

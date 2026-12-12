@@ -1,0 +1,1011 @@
+"""Scoped PipeWire PCM adapters; importing this module does not contact PipeWire.
+
+pw-cat targets an object serial, never the default device. WirePlumber's no-fallback
+and no-reconnect properties accompany graph checks before accepting captured PCM.
+Flatpak audio uses the host PipeWire socket (xdg-run/pipewire-0) when exposed and
+fails closed when absent.
+"""
+
+from array import array
+import codecs
+import configparser
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import select
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+from core.audio_apps import ALL_APPS
+from core.audio_devices import OUTPUT_MONITOR_RETRY_SECONDS
+from core.i18n import tr
+
+FRAME_BYTES = 1920
+MAX_SOURCES = 4
+_X11_WM_CLASS = 'WM_CLASS'
+VIRTUAL_MIC_ID = 'pipewire:virtual-mic:beamer'
+VIRTUAL_MIC_NAME = 'Beamer Virtual Microphone'
+PIPEWIRE_TOOLS = ('pw-dump', 'pw-record', 'pw-play')
+
+
+def is_flatpak():
+    return bool(os.environ.get('FLATPAK_ID') or os.path.exists('/.flatpak-info'))
+
+
+def pipewire_socket_path():
+    remote = os.environ.get('PIPEWIRE_REMOTE', '').strip() or 'pipewire-0'
+    candidate = Path(remote)
+    if not candidate.is_absolute():
+        runtime_dir = os.environ.get('PIPEWIRE_RUNTIME_DIR') or os.environ.get('XDG_RUNTIME_DIR') or ''
+        if not runtime_dir:
+            return None
+        candidate = Path(runtime_dir) / remote
+    try:
+        info = candidate.stat()
+    except OSError:
+        return None
+    return candidate if stat.S_ISSOCK(info.st_mode) else None
+
+
+def flatpak_pipewire_available():
+    if not is_flatpak():
+        return True
+    return pipewire_socket_path() is not None
+
+
+class _LinuxLocalSpeakerMute:
+    """Mute the default Linux output sink while streaming and always restore prior state."""
+
+    def __init__(self, *, runner=None, which=None):
+        self._runner = runner or subprocess.run
+        self._which = which or shutil.which
+        self._tool = None
+        self._muted_by_us = False
+        self._lock = threading.Lock()
+
+    def _run(self, command):
+        return self._runner(command, capture_output=True, text=True, timeout=1.0, check=False)
+
+    def acquire(self):
+        with self._lock:
+            if self._muted_by_us:
+                return True
+            if self._which('wpctl'):
+                state = self._run(['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@'])
+                if state.returncode == 0:
+                    already_muted = '[MUTED]' in (state.stdout or '').upper()
+                    if already_muted:
+                        return False
+                    muted = self._run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '1'])
+                    if muted.returncode == 0:
+                        self._tool = 'wpctl'
+                        self._muted_by_us = True
+                        return True
+            if self._which('pactl'):
+                state = self._run(['pactl', 'get-sink-mute', '@DEFAULT_SINK@'])
+                if state.returncode == 0:
+                    already_muted = 'yes' in (state.stdout or '').lower()
+                    if already_muted:
+                        return False
+                    muted = self._run(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', '1'])
+                    if muted.returncode == 0:
+                        self._tool = 'pactl'
+                        self._muted_by_us = True
+                        return True
+            return False
+
+    def restore(self):
+        with self._lock:
+            if not self._muted_by_us:
+                return False
+            self._muted_by_us = False
+            tool, self._tool = self._tool, None
+            try:
+                if tool == 'wpctl':
+                    self._run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'])
+                    return True
+                if tool == 'pactl':
+                    self._run(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', '0'])
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return False
+
+
+@lru_cache(maxsize=1)
+def _desktop_apps():
+    roots = [Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))]
+    roots += [Path(root) for root in os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share').split(':')]
+    apps = {}
+    for root in roots:
+        for path in (root / 'applications').glob('*.desktop'):
+            try:
+                parser = configparser.ConfigParser(interpolation=None, strict=False)
+                parser.read(path, encoding='utf-8')
+                entry = parser['Desktop Entry']
+                if entry.get('Type') != 'Application' or entry.get('Hidden') == 'true':
+                    continue
+                name = entry.get('Name', path.stem)
+                command = shlex.split(entry.get('Exec', ''))
+                keys = [path.stem, entry.get('StartupWMClass', '')]
+                if command:
+                    keys.append(Path(command[0]).name)
+                for key in keys:
+                    if key:
+                        apps.setdefault(key.casefold(), (path.stem, name))
+            except (OSError, ValueError, KeyError, configparser.Error):
+                continue
+    return apps
+
+
+def _app_identity(props):
+    binary = props.get('application.process.binary')
+    app_id = props.get('application.id')
+    for value in (app_id, binary):
+        if value and str(value).casefold() in _desktop_apps():
+            return 'linux:' + _desktop_apps()[str(value).casefold()][0]
+    return 'linux:' + str(app_id or binary or props['node.name'])
+
+
+def _window_apps():
+    # Wayland deliberately has no global window-list API. Audio sessions remain available.
+    if not os.environ.get('DISPLAY') or not shutil.which('xprop'):
+        return []
+    def query(*args):
+        return subprocess.run(['xprop', *args], capture_output=True, timeout=.5,
+                              check=True, text=True).stdout[:65536]
+    result = []
+    deadline = time.monotonic() + 2
+    try:
+        windows = re.findall(r'0x[0-9a-fA-F]+', query('-root', '_NET_CLIENT_LIST'))[:256]
+        for window in windows:
+            if time.monotonic() >= deadline:
+                break
+            props = query('-id', window, '_NET_WM_PID', _X11_WM_CLASS)
+            pid = re.search(r'_NET_WM_PID\(CARDINAL\) = (\d+)', props)
+            classes = re.findall(r'"([^"]+)"', props)
+            if not pid or not classes:
+                continue
+            binary = Path('/proc', pid[1], 'exe').resolve(strict=True).name
+            if binary.casefold().startswith('beamer'):
+                continue
+            desktop = next((_desktop_apps()[key.casefold()] for key in [*classes, binary]
+                            if key.casefold() in _desktop_apps()), (binary, classes[-1]))
+            identity, name = desktop
+            result.append(dict(id='window:' + pid[1], app_id='linux:' + identity,
+                               name=name, audio=False, window=True, capture=False, available=True))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
+def _stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=.15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.wait(timeout=.15)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def _nodes(document):
+    return {item['id']: (item.get('info') or {}).get('props') or {}
+            for item in document if item.get('type', '').endswith(':Node')}
+
+
+def _identity(props):
+    name, serial = props.get('node.name'), props.get('object.serial')
+    if (not isinstance(name, str) or not name or len(name) > 400
+            or any(ord(char) < 32 for char in name)
+            or not str(serial).isdigit()):
+        return None
+    return f'pipewire:{serial}:{name}'
+
+
+def _capture_node(props):
+    name = str(props.get('node.name', ''))
+    app_id = str(props.get('application.id', '')).lower()
+    binary = os.path.basename(str(props.get('application.process.binary', ''))).lower()
+    return (props.get('media.class') == 'Stream/Output/Audio'
+            and not name.startswith('beamer.audio.')
+            and not app_id.startswith('uk.co.kalkman.beamer')
+            and binary not in ('beamer', 'beamer.exe', 'beamer-preview', 'beamer-preview.exe'))
+
+
+def _default_metadata_node(document, keys):
+    for item in document:
+        if not item.get('type', '').endswith(':Metadata'):
+            continue
+        entries = item.get('metadata') or ()
+        if not isinstance(entries, list):
+            continue
+        for wanted in keys:
+            for entry in entries:
+                if not isinstance(entry, dict) or entry.get('key') != wanted:
+                    continue
+                value = entry.get('value')
+                if isinstance(value, str):
+                    try:
+                        value = json.loads(value)
+                    except ValueError:
+                        continue
+                if isinstance(value, dict) and isinstance(value.get('name'), str) and value['name']:
+                    return value['name']
+    return None
+
+
+def _default_sink(document):
+    sinks = [(number, props) for number, props in _nodes(document).items()
+             if props.get('media.class') == 'Audio/Sink' and _identity(props)
+             and not str(props.get('node.name', '')).startswith('beamer.audio.')]
+    if not sinks:
+        raise ValueError('No PipeWire audio sink is available for All apps capture')
+    preferred = _default_metadata_node(document, ('default.audio.sink', 'default.configured.audio.sink'))
+    if preferred:
+        for number, props in sinks:
+            if props.get('node.name') == preferred:
+                return number, props
+    return sinks[0]
+
+
+def _default_source(document):
+    sources = [(number, props) for number, props in _nodes(document).items()
+               if props.get('media.class') == 'Audio/Source' and _identity(props)
+               and not str(props.get('node.name', '')).startswith('beamer.audio.')]
+    if not sources:
+        raise ValueError('No PipeWire microphone input is available')
+    preferred = _default_metadata_node(document, ('default.audio.source', 'default.configured.audio.source'))
+    if preferred:
+        for number, props in sources:
+            if props.get('node.name') == preferred:
+                return number, props
+    return sources[0]
+
+
+def _physical_node(document, props):
+    name = str(props.get('node.name', '')).casefold()
+    if (str(props.get('node.virtual', '')).casefold() in ('true', '1')
+            or any(word in name for word in (
+                'beamer.', 'loopback', 'monitor', 'virtual', 'null', 'blackhole', 'snd_aloop', 'snd-aloop'))
+            or str(props.get('device.profile.name', '')).casefold() == 'pro-audio-loopback'):
+        return False
+    device_id = str(props.get('device.id'))
+    device = next(((item.get('info') or {}).get('props') or {} for item in document
+                   if item.get('type', '').endswith(':Device') and str(item.get('id')) == device_id), {})
+    api = props.get('device.api') or device.get('device.api')
+    return api in ('alsa', 'bluez5', 'v4l2') or name.startswith(
+        ('alsa_input.', 'alsa_output.', 'bluez_input.', 'bluez_output.'))
+
+
+def _physical_default(document, *, mic=False):
+    medium, key = ('Audio/Source', 'source') if mic else ('Audio/Sink', 'sink')
+    preferred = _default_metadata_node(document, (f'default.audio.{key}',))
+    matches = [(number, props) for number, props in _nodes(document).items()
+               if props.get('media.class') == medium and _identity(props)
+               and preferred and props.get('node.name') == preferred
+               and _physical_node(document, props)]
+    if len(matches) != 1:
+        raise ValueError('The PipeWire default is missing or is not a physical audio endpoint')
+    return matches[0]
+
+
+def _links(document):
+    return [(item.get('info') or {}) for item in document if item.get('type', '').endswith(':Link')]
+
+
+def _monitor_has_feedback(document, sink):
+    """Trace upstream from the sink to catch Beamer playback and indirect graph routes."""
+    nodes = _nodes(document)
+    links = _links(document)
+    pending = [sink]
+    visited = set()
+    while pending:
+        current = pending.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        props = nodes.get(current, {})
+        if str(props.get('node.name', '')).startswith('beamer.audio.'):
+            return True
+        pending.extend(link.get('output-node-id') for link in links
+                       if link.get('input-node-id') == current and 'output-node-id' in link)
+    return False
+
+
+def _selected(document, identity, capture, *, monitor=False, mic=False):
+    if mic:
+        required = 'Audio/Source'
+    elif monitor or not capture:
+        required = 'Audio/Sink'
+    else:
+        required = 'Stream/Output/Audio'
+    matches = [(number, props) for number, props in _nodes(document).items()
+               if _identity(props) == identity and props.get('media.class') == required
+               and (not capture or monitor or mic or _capture_node(props))
+               and not (mic and str(props.get('node.name', '')).startswith('beamer.audio.'))]
+    if len(matches) != 1:
+        raise ValueError('The selected PipeWire node is unavailable or outside the allowed scope')
+    return matches[0]
+
+
+def verify_graph(document, worker_name, identity, capture, *, monitor=False, mic=False, automatic=False,
+                 selected=False):
+    target, target_props = _selected(document, identity, capture, monitor=monitor, mic=mic)
+    if automatic and capture:
+        if (not _physical_node(document, target_props)
+                or not selected and target != _physical_default(document, mic=mic)[0]):
+            raise ValueError('The default PipeWire capture endpoint changed')
+    if monitor and _monitor_has_feedback(document, target):
+        raise ValueError('Beamer playback feeds the PipeWire sink monitor')
+    workers = [(number, props) for number, props in _nodes(document).items()
+               if props.get('node.name') == worker_name]
+    if len(workers) != 1:
+        return False
+    worker, props = workers[0]
+    if str(props.get('target.object')) != str(target_props['object.serial']):
+        raise ValueError('PipeWire changed the explicit audio target')
+    links = _links(document)
+    linked = [link for link in links if link.get(
+        'input-node-id' if capture else 'output-node-id') == worker]
+    if any(link.get('output-node-id' if capture else 'input-node-id') != target
+           for link in linked):
+        raise ValueError('PipeWire linked audio outside the selected node')
+    return any(link.get('state') == 'active' for link in linked)
+
+
+def verify_virtual_mic_graph(document, worker_name):
+    nodes = _nodes(document)
+    workers = [number for number, props in nodes.items()
+               if props.get('node.name') == worker_name
+               and props.get('media.class') == 'Audio/Source/Virtual' and _identity(props)]
+    if len(workers) != 1:
+        return False
+    worker = workers[0]
+    for link in _links(document):
+        if link.get('output-node-id') == worker:
+            target = nodes.get(link.get('input-node-id'), {})
+            if (target.get('media.class') != 'Stream/Input/Audio'
+                    or str(target.get('node.name', '')).startswith('beamer.audio.')):
+                raise ValueError('The PipeWire virtual microphone feeds an unsafe endpoint')
+    return True
+
+
+class GraphMonitor:
+    """Drain every published graph delta before PCM IO; never reuse a partial update.
+
+    A transient foreign link is latched even if a later delta restores the target.
+    pw-dump line-buffers its JSON change arrays; object info fields are incremental.
+    """
+
+    def __init__(self, process, verify):
+        self.process, self.verify = process, verify
+        os.set_blocking(process.stdout.fileno(), False)
+        self._objects = {}
+        self._text = ''
+        self._decoder = codecs.getincrementaldecoder('utf-8')()
+        self._json = json.JSONDecoder()
+        self._lock = threading.Lock()
+        self._initial = False
+        self._valid = False
+        self._revoked = False
+        self._closed = False
+
+    def _apply(self, update):
+        if not isinstance(update, list):
+            raise ValueError('Invalid PipeWire graph delta')
+        for item in update:
+            if not isinstance(item, dict) or type(item.get('id')) is not int:
+                raise ValueError('Invalid PipeWire graph object')
+            number = item['id']
+            if ('info' in item and item['info'] is None) or ('props' in item and item['props'] is None):
+                self._objects.pop(number, None)
+                continue
+            previous = self._objects.get(number, {})
+            kind = item.get('type', previous.get('type', ''))
+            if not kind.endswith((':Node', ':Link', ':Metadata', ':Device')):
+                continue
+            merged = dict(previous)
+            merged.update(item)
+            if 'info' in item:
+                info = dict(previous.get('info') or {})
+                info.update(item['info'])
+                merged['info'] = info
+            self._objects[number] = merged
+        if (len(self._objects) > 4096 or
+                sum(len(json.dumps(item)) for item in self._objects.values()) > 4 * 1024 * 1024):
+            raise ValueError('PipeWire graph exceeds the supported size')
+        valid = self.verify(list(self._objects.values()))
+        if self._valid and not valid:
+            self._revoked = True
+        self._valid = valid
+        self._initial = True
+
+    def validate(self):
+        try:
+            return self._validate()
+        except Exception:
+            self._revoked = True
+            raise
+
+    def _validate(self):
+        with self._lock:
+            if self._closed or self._revoked or self.process.poll() is not None:
+                raise ValueError('PipeWire graph monitor stopped or route was revoked')
+            deadline = time.monotonic() + (.05 if self._initial else .5)
+            while True:
+                while self._text.lstrip():
+                    self._text = self._text.lstrip()
+                    try:
+                        update, end = self._json.raw_decode(self._text)
+                    except json.JSONDecodeError:
+                        break
+                    self._text = self._text[end:]
+                    self._apply(update)
+                    if self._revoked:
+                        raise ValueError('PipeWire briefly linked outside the selected route')
+                pending = bool(self._text.strip()) or not self._initial
+                timeout = max(0, deadline - time.monotonic()) if pending else 0
+                if not select.select([self.process.stdout], [], [], timeout)[0]:
+                    if pending:
+                        raise ValueError('PipeWire graph update is incomplete')
+                    break
+                chunk = os.read(self.process.stdout.fileno(), 65536)
+                if not chunk:
+                    raise ValueError('PipeWire graph monitor ended')
+                self._text += self._decoder.decode(chunk)
+                if len(self._text) > 4 * 1024 * 1024:
+                    raise ValueError('PipeWire graph update exceeds the supported size')
+                if time.monotonic() > deadline:
+                    raise ValueError('PipeWire graph updates exceeded the time bound')
+            if self.process.poll() is not None:
+                raise ValueError('PipeWire graph monitor ended')
+            return self._valid
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            _stop_process(self.process)
+            self.process.stdout.close()
+            self._objects.clear()
+            self._text = ''
+
+
+class PipeWorker:
+    """One nonblocking PCM pipe, with bounded IO and a graph-loss revocation hook."""
+
+    def __init__(self, process, *, capture, validate, on_device_lost=None, close_graph=None, on_close=None):
+        self.process, self.capture = process, capture
+        self.validate, self.on_device_lost = validate, on_device_lost
+        self.close_graph = close_graph
+        self.on_close = on_close
+        self.pipe = process.stdout if capture else process.stdin
+        os.set_blocking(self.pipe.fileno(), False)
+        self._closed = threading.Event()
+        self._close_lock = threading.Lock()
+        self._lost_once = threading.Event()
+        self._partial = bytearray()
+        self._watcher = threading.Thread(target=self._watch, name='beamer-pipewire-watch', daemon=True)
+        self._watcher.start()
+
+    def _watch(self):
+        while not self._closed.wait(.1):
+            try:
+                self._check()
+            except (RuntimeError, OSError, ValueError):
+                return
+
+    def _check(self):
+        if self._closed.is_set():
+            raise RuntimeError('PipeWire audio is stopped')
+        try:
+            valid = self.validate()
+        except Exception:
+            valid = False
+        if not valid:
+            self._lost()
+            raise RuntimeError('The selected PipeWire audio route was lost')
+
+    def _lost(self):
+        with self._close_lock:
+            if self._lost_once.is_set():
+                return
+            self._lost_once.set()
+        self.close()
+        if self.on_device_lost:
+            self.on_device_lost()
+
+    def read_frame(self, timeout):
+        if not self.capture or not 0 < timeout <= 5:
+            raise ValueError('Capture requires a timeout of at most five seconds')
+        deadline = time.monotonic() + timeout
+        self._check()
+        try:
+            while len(self._partial) < FRAME_BYTES:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('PipeWire capture timed out')
+                if not select.select([self.pipe], [], [], min(remaining, .05))[0]:
+                    self._check()
+                    continue
+                chunk = os.read(self.pipe.fileno(), FRAME_BYTES - len(self._partial))
+                if not chunk:
+                    self._lost()
+                    raise RuntimeError('PipeWire capture ended')
+                self._partial.extend(chunk)
+            captured_ns = time.monotonic_ns()
+            self._check()
+            pcm = bytes(self._partial)
+            self._partial.clear()
+            return captured_ns, pcm
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            self._lost()
+            raise RuntimeError('PipeWire capture stopped') from None
+
+    def write_frame(self, pcm, deadline):
+        if self.capture or not isinstance(pcm, bytes) or len(pcm) != FRAME_BYTES:
+            raise ValueError('Playback requires one 10 ms stereo s16 frame')
+        now = time.monotonic_ns()
+        if type(deadline) is not int or not now < deadline <= now + 2_000_000_000:
+            raise TimeoutError('PipeWire playback deadline expired or is unbounded')
+        self._check()
+        view = memoryview(pcm)
+        try:
+            while view:
+                remaining = (deadline - time.monotonic_ns()) / 1e9
+                if remaining <= 0:
+                    self._lost()
+                    raise TimeoutError('PipeWire playback timed out')
+                if not select.select([], [self.pipe], [], min(remaining, .05))[1]:
+                    self._check()
+                    continue
+                count = os.write(self.pipe.fileno(), view)
+                if count <= 0:
+                    raise OSError('PipeWire playback ended')
+                view = view[count:]
+            self._check()
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            self._lost()
+            raise RuntimeError('PipeWire playback stopped') from None
+
+    def close(self):
+        with self._close_lock:
+            if self._closed.is_set():
+                return
+            self._closed.set()
+            self._partial.clear()
+            try:
+                _stop_process(self.process)
+                self.pipe.close()
+                if self.close_graph:
+                    self.close_graph()
+            finally:
+                if self.on_close:
+                    self.on_close()
+
+
+class MixedCapture:
+    def __init__(self, workers, *, on_close=None):
+        self.workers = workers
+        self._on_close = on_close
+        self._closed = False
+
+    def read_frame(self, timeout):
+        if not 0 < timeout <= 5:
+            raise ValueError('Capture requires a bounded timeout')
+        deadline = time.monotonic() + timeout
+        frames = []
+        try:
+            for worker in self.workers:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('PipeWire source mixing timed out')
+                frames.append(worker.read_frame(remaining))
+        except BaseException:
+            self.close()
+            raise
+        samples = [array('h', pcm) for _, pcm in frames]
+        if sys.byteorder != 'little':
+            for values in samples:
+                values.byteswap()
+        mixed = array('h', (max(-32768, min(32767, sum(values))) for values in zip(*samples)))
+        if sys.byteorder != 'little':
+            mixed.byteswap()
+        return max(stamp for stamp, _ in frames), mixed.tobytes()
+
+    def close(self):
+        try:
+            for worker in self.workers:
+                worker.close()
+        finally:
+            if not self._closed:
+                self._closed = True
+                if self._on_close:
+                    self._on_close()
+
+
+class PipeWireAdapter:
+    def __init__(self, *, on_device_lost=None, graph_provider=None, local_mute_factory=None, defer_setup=False):
+        if not defer_setup and not flatpak_pipewire_available():
+            raise RuntimeError('Flatpak audio requires PipeWire socket access (xdg-run/pipewire-0)')
+        self.on_device_lost = on_device_lost
+        self._graph_provider = graph_provider
+        self._local_mute_factory = local_mute_factory or _LinuxLocalSpeakerMute
+        self._sources = ()
+        self._graph_monitor = None
+        self._monitor_retry_at = 0.0
+        self._lock = threading.RLock()
+        self._closed = False
+
+    def _document(self):
+        if not flatpak_pipewire_available():
+            raise OSError('Flatpak cannot access the PipeWire socket')
+        if self._graph_provider:
+            return self._graph_provider()
+        with self._lock:
+            if self._closed:
+                raise OSError('PipeWire adapter is closed')
+            if self._graph_monitor is None and time.monotonic() >= self._monitor_retry_at:
+                self._monitor_retry_at = time.monotonic() + OUTPUT_MONITOR_RETRY_SECONDS
+                process = subprocess.Popen(['pw-dump', '--monitor', '--no-colors'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                try:
+                    # Discovery accepts every valid graph, including a temporarily empty one.
+                    # Stream-specific monitors retain their strict route-revocation latch.
+                    self._graph_monitor = GraphMonitor(process, lambda _document: True)
+                except BaseException:
+                    _stop_process(process)
+                    process.stdout.close()
+                    raise
+            if self._graph_monitor is None:
+                raise OSError('PipeWire graph monitor could not start')
+            try:
+                self._graph_monitor.validate()
+            except BaseException:
+                self._graph_monitor.close()
+                self._graph_monitor = None
+                raise
+            with self._graph_monitor._lock:
+                return list(self._graph_monitor._objects.values())
+
+    def _enumerate(self, capture, document=None):
+        required = 'Stream/Output/Audio' if capture else 'Audio/Sink'
+        return [{'id': _identity(props),
+                 'name': str(props.get('node.description') or props.get('application.name')
+                             or props['node.name'])[:512], 'available': True}
+                for props in _nodes(self._document() if document is None else document).values()
+                if props.get('media.class') == required and _identity(props)
+                and (not capture or _capture_node(props))]
+
+    def enumerate_sources(self):
+        sources = []
+        for props in _nodes(self._document()).values():
+            if not _capture_node(props) or not _identity(props):
+                continue
+            source = dict(id=_identity(props), name=str(props.get('application.name')
+                          or props.get('node.description') or props['node.name'])[:512], available=True)
+            identity = _app_identity(props)
+            if identity:
+                source.update(app_id=identity, audio=True)
+            sources.append(source)
+        # A supplied graph defines the source scope; do not mix in host windows.
+        if not self._graph_provider:
+            sources.extend(_window_apps())
+        return sources
+
+    def enumerate_outputs(self):
+        return self._enumerate(False)
+
+    def enumerate_mic_outputs(self, document=None):
+        doc = self._document() if document is None else document
+        items = [dict(id=VIRTUAL_MIC_ID, name=tr('Beamer Virtual Microphone (PipeWire)'),
+                      available=True, virtual=True)]
+        for props in _nodes(doc).values():
+            ident = _identity(props)
+            name = str(props.get('node.name', ''))
+            media_class = props.get('media.class', '')
+            if not ident:
+                continue
+            if (media_class == 'Audio/Sink'
+                    and ('virtual' in name.casefold() or 'null' in name.casefold()
+                         or name.startswith('beamer.virtual_mic'))):
+                items.append(dict(id=ident,
+                                  name=str(props.get('node.description') or props.get('node.name'))[:512],
+                                  available=True, virtual=True))
+        return items
+
+    def set_sources(self, nodes):
+        if isinstance(nodes, (tuple, list)) and tuple(nodes) == (ALL_APPS,):
+            _default_sink(self._document())
+            self._sources = (ALL_APPS,)
+            return
+        if (not isinstance(nodes, (tuple, list)) or len(nodes) > MAX_SOURCES
+                or any(not isinstance(value, str) for value in nodes)
+                or len(set(nodes)) != len(nodes)):
+            raise ValueError('Choose up to four playback application nodes')
+        document = self._document()
+        for identity in nodes:
+            _selected(document, identity, True)
+        self._sources = tuple(nodes)
+
+    def request_permission(self):
+        return 'ready' if flatpak_pipewire_available() and (self._graph_provider or (
+            sys.platform == 'linux' and all(shutil.which(tool) for tool in PIPEWIRE_TOOLS))) else 'unavailable'
+
+    def _setup_problem(self):
+        if not flatpak_pipewire_available():
+            return 'socket'
+        if self._graph_provider:
+            return ''
+        if sys.platform != 'linux' or not all(shutil.which(tool) for tool in PIPEWIRE_TOOLS):
+            return 'tools'
+        return '' if pipewire_socket_path() else 'socket'
+
+    def request_mic_permission(self):
+        if self.request_permission() != 'ready':
+            return 'unavailable'
+        try:
+            _default_source(self._document())
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 'unavailable'
+        return 'ready'
+
+    def snapshot(self, *, automatic_role=None):
+        flatpak_blocked = not flatpak_pipewire_available()
+        problem = 'socket' if flatpak_blocked else self._setup_problem() if automatic_role is not None else ''
+        try:
+            if problem:
+                raise OSError('PipeWire prerequisites are unavailable')
+            document = self._document()
+            if automatic_role is not None and not _nodes(document):
+                raise ValueError('PipeWire did not expose audio graph nodes')
+            outputs = self._enumerate(False, document)
+            capture = bool(self._sources)
+            try:
+                if self._sources == (ALL_APPS,):
+                    _default_sink(document)
+                else:
+                    for identity in self._sources:
+                        _selected(document, identity, True)
+            except ValueError:
+                if automatic_role is None:
+                    raise
+                capture = False
+            mic_outputs = self.enumerate_mic_outputs(document)
+            try:
+                _default_source(document)
+                has_mic = True
+            except ValueError:
+                has_mic = False
+        except (OSError, ValueError, subprocess.SubprocessError):
+            state = dict(capture_available=False, playback_available=False,
+                         permission='unavailable', route=None, outputs=(),
+                         mic_capture_available=False, mic_playback_available=False,
+                         mic_permission='unavailable', mic_outputs=())
+            if flatpak_blocked:
+                state['pipewire_flatpak_blocked'] = True
+            if automatic_role is not None:
+                directions = ('receive', 'mic_send') if automatic_role == 'controller' else ('send', 'mic_receive')
+                state.update(pipewire_problem=problem or 'graph',
+                             pipewire_package='flatpak' if is_flatpak() else 'system',
+                             automatic_blockers=dict.fromkeys(directions, 'pipewire_access'))
+            return state
+        ready = self.request_permission() == 'ready'
+        state = dict(capture_available=ready and capture, playback_available=ready and bool(outputs),
+                    permission='ready' if ready else 'unavailable',
+                    route=(self._sources, tuple(item['id'] for item in outputs)), outputs=outputs,
+                    mic_capture_available=ready and has_mic,
+                    mic_playback_available=ready and bool(mic_outputs),
+                    mic_permission='ready' if ready and has_mic else 'unavailable',
+                    mic_outputs=mic_outputs,
+                    mic_inputs=[dict(id=_identity(props), name=props.get('node.description') or props['node.name'],
+                                     available=True)
+                                for props in _nodes(document).values()
+                                if props.get('media.class') == 'Audio/Source'
+                                and _identity(props) and _physical_node(document, props)])
+        if automatic_role == 'controller':
+            state.update(default_output=self._automatic_default(document),
+                         default_mic=self._automatic_default(document, mic=True))
+        elif automatic_role == 'controlled':
+            monitor = self._automatic_default(document)
+            safe_monitor = self._automatic_default(document, monitor=True)
+            state.update(virtual_mic_output=VIRTUAL_MIC_ID if ready else '',
+                         virtual_mic_input_name=VIRTUAL_MIC_NAME,
+                         sound_capture_endpoint=safe_monitor,
+                         automatic_capture_available=ready)
+            if monitor and not safe_monitor:
+                state['automatic_blockers'] = {'send': 'unsafe_sound_capture'}
+        return state
+
+    def snapshot_automatic(self, role):
+        return self.snapshot(automatic_role=role)
+
+    def control_speaker_mute(self):
+        return self._local_mute_factory()
+
+    def retry_automatic_discovery(self):
+        with self._lock:
+            self._monitor_retry_at = 0.
+
+    @staticmethod
+    def _automatic_default(document, *, mic=False, monitor=False):
+        try:
+            number, props = _physical_default(document, mic=mic)
+        except ValueError:
+            return ''
+        return '' if monitor and _monitor_has_feedback(document, number) else _identity(props)
+
+    def _start(self, identity, capture, *, monitor=False, mic=False, on_close=None, automatic=False, selected=False):
+        document = self._document()
+        number, target = _selected(document, identity, capture, monitor=monitor, mic=mic)
+        if monitor and _monitor_has_feedback(document, number):
+            raise ValueError('Beamer playback feeds the PipeWire sink monitor')
+        if automatic and (not _physical_node(document, target)
+                          or not selected and identity != self._automatic_default(document, mic=mic, monitor=monitor)):
+            raise ValueError('The PipeWire capture endpoint changed')
+        name = 'beamer.audio.' + uuid.uuid4().hex
+        properties = json.dumps({'node.name': name, 'node.dont-fallback': True,
+                                 'node.dont-reconnect': True, 'stream.capture.sink': bool(monitor)})
+        command = ['pw-record' if capture else 'pw-play', '--target', str(target['object.serial']),
+                   '--properties', properties, '--latency=480', '--raw', '--rate=48000', '--channels=2',
+                   '--format=s16', '-']
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL if capture else subprocess.PIPE,
+                                   stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        monitor_proc = None
+        if self._graph_provider:
+            def validate():
+                return verify_graph(self._document(), name, identity, capture, monitor=monitor, mic=mic,
+                                    automatic=automatic, selected=selected)
+        else:
+            try:
+                graph_process = subprocess.Popen(['pw-dump', '--monitor', '--no-colors'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                monitor_proc = GraphMonitor(graph_process, lambda document: verify_graph(
+                    document, name, identity, capture, monitor=monitor, mic=mic, automatic=automatic, selected=selected))
+                validate = monitor_proc.validate
+            except BaseException:
+                _stop_process(process)
+                (process.stdout if capture else process.stdin).close()
+                raise
+
+        try:
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and process.poll() is None:
+                if validate():
+                    return PipeWorker(process, capture=capture, validate=validate,
+                                      on_device_lost=self.on_device_lost,
+                                      close_graph=monitor_proc.close if monitor_proc else None,
+                                      on_close=on_close)
+                time.sleep(.025)
+            raise RuntimeError('PipeWire did not link to the selected audio node')
+        except BaseException:
+            _stop_process(process)
+            pipe = process.stdout if capture else process.stdin
+            pipe.close()
+            if monitor_proc:
+                monitor_proc.close()
+            raise
+
+    def capture(self, source_nodes, *, mute_local_speaker=False):
+        self.set_sources(source_nodes)
+        if not self._sources:
+            raise ValueError('Choose at least one playback application node')
+        mute_guard = self._local_mute_factory() if mute_local_speaker else None
+        if mute_guard is not None:
+            mute_guard.acquire()
+        workers = []
+        try:
+            if self._sources == (ALL_APPS,):
+                _, sink_props = _default_sink(self._document())
+                sink_id = _identity(sink_props)
+                return self._start(sink_id, True, monitor=True,
+                                   on_close=mute_guard.restore if mute_guard else None)
+            if len(self._sources) == 1:
+                return self._start(self._sources[0], True,
+                                   on_close=mute_guard.restore if mute_guard else None)
+            for identity in self._sources:
+                workers.append(self._start(identity, True))
+        except BaseException:
+            for worker in workers:
+                worker.close()
+            if mute_guard is not None:
+                mute_guard.restore()
+            raise
+        return MixedCapture(workers, on_close=mute_guard.restore if mute_guard else None)
+
+    def capture_mic(self):
+        _, source_props = _default_source(self._document())
+        source_id = _identity(source_props)
+        return self._start(source_id, True, mic=True)
+
+    def capture_automatic(self, endpoint, *, mute_local_speaker=False):
+        mute_guard = self._local_mute_factory() if mute_local_speaker else None
+        if mute_guard is not None:
+            mute_guard.acquire()
+        try:
+            return self._start(endpoint, True, monitor=True, automatic=True,
+                               on_close=mute_guard.restore if mute_guard else None)
+        except BaseException:
+            if mute_guard is not None:
+                mute_guard.restore()
+            raise
+
+    def capture_approved_app(self, nodes, _endpoint):
+        return self.capture(nodes)
+
+    def capture_automatic_mic(self, endpoint, *, selected=False):
+        return self._start(endpoint, True, mic=True, automatic=True, selected=selected)
+
+    def playback(self, output_id):
+        return self._start(output_id, False)
+
+    def playback_mic(self, output_id):
+        if output_id != VIRTUAL_MIC_ID:
+            return self._start(output_id, False)
+        name = 'beamer.audio.mic.' + uuid.uuid4().hex
+        properties = json.dumps({
+            'node.name': name,
+            'node.description': VIRTUAL_MIC_NAME,
+            'media.class': 'Audio/Source/Virtual',
+            'audio.position': 'FL,FR',
+            'node.dont-fallback': True,
+            'node.dont-reconnect': True,
+        })
+        command = ['pw-play', '--target', '0', '--properties', properties, '--latency=480',
+                   '--raw', '--rate=48000', '--channels=2', '--format=s16', '-']
+        process = subprocess.Popen(command, stdin=subprocess.PIPE,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        monitor_proc = None
+        if self._graph_provider:
+            def validate():
+                return verify_virtual_mic_graph(self._document(), name)
+        else:
+            try:
+                graph_process = subprocess.Popen(['pw-dump', '--monitor', '--no-colors'],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                monitor_proc = GraphMonitor(graph_process,
+                                            lambda document: verify_virtual_mic_graph(document, name))
+                validate = monitor_proc.validate
+            except BaseException:
+                _stop_process(process)
+                process.stdin.close()
+                raise
+        try:
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and process.poll() is None:
+                if validate():
+                    return PipeWorker(process, capture=False, validate=validate,
+                                      on_device_lost=self.on_device_lost,
+                                      close_graph=monitor_proc.close if monitor_proc else None)
+                time.sleep(.025)
+            raise RuntimeError('PipeWire did not publish the virtual microphone node')
+        except BaseException:
+            _stop_process(process)
+            process.stdin.close()
+            if monitor_proc:
+                monitor_proc.close()
+            raise
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            if self._graph_monitor is not None:
+                self._graph_monitor.close()

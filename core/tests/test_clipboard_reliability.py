@@ -1,23 +1,24 @@
 """Clipboard retries against transient platform failures, without native GUI imports."""
 
-import threading
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 from core import protocol, receiver
-from core.tests.responder_harness import FakeClipboard, FakeInjector
+from core.tests.responder_harness import B, HERE, TOKENS, FakeClipboard, FakeInjector, Settings, entry
 
 
 class ClipboardReliability(unittest.TestCase):
     def setUp(self):
         self.clipboard = FakeClipboard("before")
         self.sent = []
-        self.link = SimpleNamespace(name="Peer", closed=threading.Event(),
-                                    caps={"clipboard"}, own_caps={"clipboard"},
-                                    held={}, post=self.sent.append)
-        self.responder = receiver.LinkResponder(None, lambda: {}, status_callback=lambda *_: None,
+        self.link = receiver._Link(None, None, B, protocol.key_id(TOKENS[B]), "host", "Peer",
+                                   {"clipboard"}, HERE, {"clipboard"}, True, "windows")
+        self.link.post = lambda message: self.sent.append(message) or True
+        settings = Settings([entry(B, "Peer")])
+        self.book = receiver.PeerBook(settings.load, settings.save)
+        self.responder = receiver.LinkResponder(self.book, lambda: {}, status_callback=lambda *_: None,
                                                 clipboard=self.clipboard, injector=FakeInjector())
+        self.responder._links[B] = self.link
         self.responder._owner = self.link
         self.responder._visit = 1
         self.responder._clipboard_mark = self.clipboard.stamp
@@ -233,3 +234,14 @@ class ClipboardReliability(unittest.TestCase):
             self.receive()
         self.assertGreater(write.call_count, 1)
         self.assertLessEqual(write.call_count, 25)
+
+
+class ResponderLockOrder(unittest.TestCase):
+    def test_the_responder_tells_its_book_which_lock_it_holds(self):
+        """The book's reads must not wait for the settings lock on a thread that holds this one
+        (one lock order, settings first; 1.6.0-beta.1 deadlocked without it)."""
+        settings = Settings([entry(B, "Peer")])
+        book = receiver.PeerBook(settings.load, settings.save)
+        responder = receiver.LinkResponder(book, lambda: {}, status_callback=lambda *_: None,
+                                           clipboard=FakeClipboard("x"), injector=FakeInjector())
+        self.assertIs(book.outer_lock, responder._lock)

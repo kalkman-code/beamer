@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ui_audit"))
 
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QStyle, QStyleOptionButton, QVBoxLayout
 
 import kvm_bridge_win as kvm
@@ -54,8 +54,8 @@ class ElidingTextGeometryTests(unittest.TestCase):
     def test_audited_button_text_areas_elide_painted_text_and_keep_full_names(self):
         cases = (
             ("pairing discovery", 339,
-             f"{LONG_NAME[:48]}  ·  Windows  ·  showing a code",
-             "  ·  Windows  ·  showing a code"),
+             f"{LONG_NAME[:48]}  ·  Windows  ·  Code ready",
+             "  ·  Windows  ·  Code ready"),
             ("Send input", 335, f"Send input to {LONG_NAME}", ""),
             ("machine picker", 135, LONG_NAME, ""),
             ("share recipient tile", 219, f"Middle\n{LONG_NAME}", ""),
@@ -78,6 +78,24 @@ class ElidingTextGeometryTests(unittest.TestCase):
                 self.assertEqual(button.accessibleName(), f"Accessible: {full_text}")
                 self.assertEqual(button.toolTip(), full_text)
                 self.assertIsNone(qt_audit.text_measure(button))
+
+    def test_action_button_at_its_own_size_hint_shows_its_whole_label(self):
+        for text in ("Send input", "Send input to Desk", "Check for updates",
+                     "Manage computer permissions"):
+            for kind in ("primary", "secondary"):
+                with self.subTest(text=text, kind=kind):
+                    button = widgets.ElidingActionButton(text)
+                    self.addCleanup(button.deleteLater)
+                    button.setProperty("vernier", kind)
+                    button.show()
+                    self.settle()
+                    button.resize(button.sizeHint())
+                    self.settle()
+                    self.assertEqual(button.text(), text)
+                    button.resize(button.sizeHint().width() - 24, button.height())
+                    self.settle()
+                    self.assertTrue(button.text().endswith("…"), button.text())
+                    self.assertEqual(button.toolTip(), text)
 
     def test_audited_peer_headings_elide_to_their_real_label_width(self):
         for title in (f"Ways from this screen to {LONG_NAME}", f"Jump to {LONG_NAME}"):
@@ -124,15 +142,29 @@ class ElidingTextGeometryTests(unittest.TestCase):
         self.assertEqual(button.displayed_text(), "Desk",
                          f"short choice allocated {button.width()}px in the audited 361px row")
 
-    def test_pairing_discovery_retains_the_separator_before_its_platform_and_status(self):
+    def test_pairing_discovery_keeps_the_full_name_and_unbroken_platform_status(self):
         panel = machines_win.PairingSheet(*([lambda *_: None] * 4))
         self.addCleanup(panel.deleteLater)
-        panel.set_machines([dict(name=LONG_NAME[:48], platform="windows", address="192.0.2.10",
-                                 pairing=3, pair_id="fixture")], lambda *_: "")
+        name = LONG_NAME[:48]
+        panel.select_step("code")
+        panel.set_machines([dict(name=name, platform="windows", address="192.0.2.10",
+                                 pairing=3, pair_id="fixture")])
         button = panel.group.buttons()[0]
-        button.resize(300, 32)
-        displayed = button.displayed_text()
-        self.assertIn("…  ·  Windows", displayed)
+        button.ensurePolished()
+        # Discovery uses a wrapping name above its metadata (a2ba5215c, 4f47b207a).
+        self.assertEqual(button.displayed_text(), f"{name}\nWindows\u00a0·\u00a0Code ready")
+        self.assertEqual(button.accessibleName(), f"{name} · Windows · Code ready")
+        for width in (300, 440):
+            with self.subTest(width=width):
+                button.resize(width, button.heightForWidth(width))
+                option = QStyleOptionButton()
+                button.initStyleOption(option)
+                content = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+                metrics = button.fontMetrics()
+                self.assertLessEqual(metrics.horizontalAdvance(button.text().splitlines()[1]), content.width())
+                text_bounds = metrics.boundingRect(QRect(0, 0, content.width(), 10000),
+                                                   int(Qt.TextFlag.TextWordWrap), button.text())
+                self.assertLessEqual(text_bounds.height(), content.height())
 
     def test_audit_keeps_source_text_when_elision_itself_cannot_fit(self):
         button = self.make_button(LONG_NAME, 1)

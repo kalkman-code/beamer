@@ -21,11 +21,46 @@ from wake import WakingController
 
 
 class AtlasCanvas(Page):
+    @staticmethod
+    def focus_control(window, peer_token, name):
+        from widgets import view_metadata
+        stack = [window.panel.list]
+        while stack:
+            view = stack.pop()
+            if view_metadata(view).get("focus_id") == (peer_token, name):
+                return view
+            stack.extend(view.subviews())
+        raise AssertionError(f"no {name} control for {peer_token!r}")
+
     def setUp(self):
         super().setUp()
         capture = mock.patch.object(WakingController, "start_input_capture")
         capture.start()
         self.addCleanup(capture.stop)
+
+    def test_profile_with_painted_zones_still_loads_and_draws_on_the_map(self):
+        from core import crossing_state, desk_zones
+        window = self.build([(BEE, token(100), "Studio PC", {"side": "right"})])
+        own = window.own_id()
+        document = desk_zones.empty()
+        for zone_id, side, span, job in (
+                ("old-cross", "right", [0., .4], {"kind": "cross", "target": BEE}),
+                ("old-action", "left", [.2, .6], {"kind": "desktop", "number": 3}),
+                ("old-blocked", "top", [.1, .9], None)):
+            document = desk_zones.paint(document, own, "0", [{"side": side, "span": span}], job,
+                                        zone_id=zone_id)
+        window._profile_event(crossing_state.set_zone_document, document)
+        window._refresh_zone_editor()
+        canvas = window.atlas_canvas
+        self.assertEqual({zone["id"] for zone in canvas.desk_zone_document["zones"]},
+                         {"old-cross", "old-action", "old-blocked"})
+        self.assertEqual({zone["id"] for zone in window._local_zone_document()["zones"]},
+                         {"old-cross", "old-action", "old-blocked"})
+        canvas._draw(False)
+        for name in ("paint_mode", "erase_mode", "set_paint_mode", "on_zone_paint"):
+            self.assertFalse(hasattr(canvas, name), name)
+        self.assertFalse(hasattr(window, "zone_paint_switch"))
+        self.assertFalse(hasattr(window, "clear_zones_button"))
 
     def test_per_screen_desk_canvas_draws_both_machine_display_groups(self):
         from core.tests.crossing_harness import per_screen_layout
@@ -42,6 +77,81 @@ class AtlasCanvas(Page):
         self.assertEqual(len(canvas.display_layers[BEE]), 2)
         self.assertEqual([frame["display"] for frame in core_ways._display_frames(tiles[own])], ["0", "1"])
         self.assertEqual([frame["display"] for frame in core_ways._display_frames(tiles[BEE])], ["0", "1"])
+
+    def dries_desk(self):
+        from core.tests.crossing_harness import per_screen_layout
+
+        window = self.build([(BEE, token(100), "Studio PC", {"side": "right"})])
+        own = self.store.current()["machine_id"]
+        tiles = per_screen_layout(own, BEE, a_sizes=((160, 90), (160, 90)), b_sizes=((160, 90), (160, 90)))
+        settings = {"machine_id": own, "peers": [{"id": BEE, "port": 24820, "side": ""}], "zones": []}
+        state = core_ways.compile_layout(settings, tiles, now=10)["tiles"][BEE]
+        canvas = window.atlas_canvas
+        canvas.setFrame_(((0, 0), (720, canvas.HEIGHT)))
+        peer = {**state, "corner_ways": state["corners"], "state": "edge", "crosses": True}
+        canvas.show_layout(tiles, {own: {"state": "this"}, BEE: peer},
+                           {own: "This Mac", BEE: "Studio PC"}, own, BEE)
+        canvas._draw(False)
+        return canvas, own
+
+    def test_every_screen_is_its_own_tile_with_the_machine_name_and_no_machine_box(self):
+        canvas, own = self.dries_desk()
+        for key, name in ((own, "This Mac"), (BEE, "Studio PC")):
+            with self.subTest(machine=name):
+                tile = canvas.layer_for_tile[key]
+                self.assertTrue(tile.isHidden())
+                first, second = (AppKit.NSRectFromCGRect(layer.frame()) for layer in canvas.display_layers[key])
+                self.assertFalse(AppKit.NSIntersectsRect(first, second))
+                self.assertTrue(canvas.label_for_tile[key].isHidden())
+                screen_labels = [layer.sublayers()[0] for layer in canvas.display_layers[key]]
+                self.assertEqual([str(lbl.string()) for lbl in screen_labels],
+                                 [f"{name}\nScreen 1", f"{name}\nScreen 2"])
+                for layer, lbl in zip(canvas.display_layers[key], screen_labels):
+                    self.assertFalse(lbl.isHidden())
+                    self.assertTrue(AppKit.NSContainsRect(layer.bounds(), lbl.frame()))
+                for layer in canvas.display_layers[key]:
+                    self.assertGreater(layer.borderWidth(), 0)
+                top = max(layer.zPosition() for layer in canvas.display_layers[key])
+                for screen, badge in zip((first, second), canvas.display_number_layers[key]):
+                    self.assertFalse(badge.isHidden())
+                    self.assertTrue(AppKit.NSContainsRect(screen, AppKit.NSRectFromCGRect(badge.frame())))
+
+    def test_b1_corner_pads_sit_where_b1_meets_a0_and_a1(self):
+        canvas, own = self.dries_desk()
+        frames, _scale = canvas._map()
+        b1 = canvas.display_layers[BEE][1].frame()
+        inset = 2
+        for corner, vertex in (("bottom_right", (b1.origin.x - inset, b1.origin.y - inset)),
+                               ("bottom_left", (b1.origin.x + b1.size.width + inset, b1.origin.y - inset))):
+            with self.subTest(corner=corner):
+                x, y = canvas._corner_point(frames, BEE, corner)
+                self.assertAlmostEqual(x, vertex[0], delta=0.5)
+                self.assertAlmostEqual(y, vertex[1], delta=0.5)
+                self.assertEqual(canvas._corner_hit(AppKit.NSMakePoint(x, y)), (BEE, corner))
+
+    def test_seam_halos_follow_the_contacted_screen_instead_of_the_machine_bounds(self):
+        canvas, own = self.dries_desk()
+        frames, _ = canvas._map()
+        vx, vy = canvas._corner_point(frames, BEE, 'bottom_right')
+        start, end = canvas._stop_at_corner_halos(frames, 'bottom', (vx-50,vy),(vx-2,vy))
+        self.assertEqual(end, (vx-11,vy))
+        other_x,_=canvas._corner_point(frames,BEE,'bottom_left')
+        untouched = ((other_x+20,vy),(other_x+50,vy))
+        self.assertEqual(canvas._stop_at_corner_halos(frames,'bottom',*untouched),untouched)
+        canvas.keyboard_focus = True
+        canvas._draw(False)
+        self.assertEqual(sum(not ring.isHidden() for ring in canvas.focus_layers), 2)
+        # Permanent interior 3x3 grid lines are removed in Easy mode.
+        self.assertEqual(sum(not line.isHidden() for line in canvas.grid_layers), 0)
+
+    def test_ground_between_separate_screens_is_not_a_machine_hit_target(self):
+        canvas,own=self.dries_desk()
+        tile=copy.deepcopy(canvas.tiles[own])
+        canvas.show_layout({own:tile},{own:dict(state='this')},{own:'This Mac'},own,own)
+        first,second=sorted(canvas._screen_frames(own))
+        point=AppKit.NSMakePoint((first[0]+first[2]+second[0])/2,first[1]+first[3]/2)
+        self.assertIsNone(canvas.tile_at(point))
+        self.assertEqual(canvas.tile_at(AppKit.NSMakePoint(second[0]+second[2]/2,second[1]+second[3]/2)),own)
 
     def layout(self, bee_x=320, bee_y=100):
         window = self.build([(BEE, token(100), "Bee", {"side": "right"}),
@@ -100,8 +210,9 @@ class AtlasCanvas(Page):
         self.assertEqual(canvas.label_for_tile[own].string(), "This Mac")
         self.assertIn(own, canvas.display_layers)
         self.assertEqual(canvas.states[BEE]["platform"], "Linux")
-        self.assertEqual(canvas.state_for_tile[BEE].string(), "Linux · Linked")
-        self.assertTrue(canvas.state_for_tile[own].string().endswith(" · macOS"))
+        # The tile's second line names the screen; the link state is the pill and the dot.
+        self.assertEqual(canvas.state_for_tile[BEE].string(), "Screen 1")
+        self.assertEqual(canvas.state_for_tile[own].string(), "Screen 1")
         self.assertLess(canvas.dot_for_tile[BEE].frame().origin.x,
                         canvas.state_for_tile[BEE].frame().origin.x)
 
@@ -113,8 +224,9 @@ class AtlasCanvas(Page):
         canvas.setFrame_(((0, 0), (480, canvas.HEIGHT)))
         canvas._draw(False)
 
-        self.assertIn("macOS", canvas.state_for_tile[own].string())
-        self.assertNotIn("Offline", canvas.state_for_tile[own].string())
+        self.assertEqual(canvas.state_for_tile[own].string(), "Screen 1")
+        self.assertNotIn("Offline", canvas.outcome_for_tile[own].string())
+        self.assertEqual(canvas.label_for_tile[own].string(), "This Mac")
 
     def test_own_name_is_above_its_display_layers(self):
         window = self.build([(BEE, token(100), "Bee", {"side": "right"})])
@@ -191,7 +303,7 @@ class AtlasCanvas(Page):
         for layer in (canvas.state_for_tile[BEE], canvas.outcome_for_tile[BEE],
                       canvas.dot_for_tile[BEE], canvas.cycle_for_tile[BEE]):
             self.assertGreater(layer.zPosition(), max(item.zPosition() for item in canvas.display_layers[BEE]))
-        self.assertEqual(canvas.state_for_tile[BEE].string(), "Windows · Offline")
+        self.assertEqual(canvas.state_for_tile[BEE].string(), "Screen 1")
         window._ledger_edge(BEE)
         self.assertFalse(core_ways.has_way(self.store.current(), BEE))
         self.assertFalse(core_ways.crosses_on_map(self.store.current(), BEE))
@@ -271,9 +383,9 @@ class AtlasCanvas(Page):
         self.assertTrue(window.atlas_canvas.states[BEE]["edge_off"])
 
     def test_tile_outcome_invites_connection_without_old_set_elsewhere_label(self):
-        self.assertEqual(diagram.outcome_for_tile("gap", False), "Drag to connect")
-        self.assertEqual(diagram.outcome_for_tile("set-elsewhere", False), "Drag to connect")
-        self.assertEqual(diagram.outcome_for_tile("between", True), "Drag to connect")
+        self.assertEqual(diagram.outcome_for_tile("gap", False), "Drag to touch")
+        self.assertEqual(diagram.outcome_for_tile("set-elsewhere", False), "Drag to touch")
+        self.assertEqual(diagram.outcome_for_tile("between", True), "Drag to touch")
 
     def test_crossing_page_omits_the_old_picker_and_current_chain(self):
         window = self.layout()
@@ -281,24 +393,45 @@ class AtlasCanvas(Page):
             self.assertFalse(hasattr(window, name), name)
         self.assertEqual(window.crossing_ledger.accessibilityRole(), AppKit.NSAccessibilityTableRole)
 
-    def test_atlas_places_hint_legend_and_ledger_in_order(self):
+    def test_arrange_keeps_map_in_the_edge_editor_and_controls_under_the_ways_owner(self):
         window = self.layout()
-        arranged = list(window.atlas_legend.superview().arrangedSubviews())
-        self.assertLess(arranged.index(window.atlas_canvas), arranged.index(window.atlas_canvas_hint.view))
-        self.assertLess(arranged.index(window.atlas_canvas_hint.view), arranged.index(window.atlas_legend))
-        # The ledger has its own card below the map's (1.5.5, Map first): find each card in the page.
-        def card(view):
-            while view.superview() is not None and view.superview() is not page:
-                view = view.superview()
-            return view
-        page = window.atlas_canvas.superview()
-        while page is not None and not any(v is not None and v.isKindOfClass_(AppKit.NSStackView)
-                                           and window.crossing_ledger.isDescendantOf_(v) and v is not page
-                                           for v in [page.superview()]):
-            page = page.superview()
-        page = page.superview()
-        cards = list(page.arrangedSubviews())
-        self.assertLess(cards.index(card(window.atlas_legend)), cards.index(card(window.crossing_ledger)))
+        panel = window.crossing_page.grouped_panels['map']
+        self.assertTrue(window.crossing_page.frame.isDescendantOf_(panel.view))
+        self.assertTrue(window.crossing_page.caption.isDescendantOf_(panel.view))
+        frame_row = next(row for row in panel.rows if window.crossing_page.frame.isDescendantOf_(row.view))
+        caption_row = next(row for row in panel.rows if window.crossing_page.caption.isDescendantOf_(row.view))
+        self.assertLess(panel.rows.index(frame_row), panel.rows.index(caption_row))
+        self.assertIs(panel.view.superview(), window.edge_editor)
+        self.assertIn(window.edge_editor, list(window.crossing_page.main.arrangedSubviews()))
+        self.assertTrue(window.crossing_page.sections['ways'].view.isDescendantOf_(
+            window.crossing_page.advanced_edges))
+        self.assertTrue(window.atlas_canvas.isDescendantOf_(window.crossing_page.frame))
+        self.assertTrue(window.crossing_page.arrange_button.view.isHidden())
+        self.assertIs(window.identify_screens_button.view.superview(),
+                      window.crossing_page.sections["map"].heading_row)
+        self.assertTrue(window.crossing_ledger.isDescendantOf_(window.crossing_page.sections["ways"].view))
+        self.assertFalse(window.crossing_ledger.isDescendantOf_(window.crossing_page.frame))
+        well = window.crossing_page.grouped_other.well
+        self.assertIs(window.crossing_page.other_ways_box, well.view)
+        self.assertEqual(len(well.rows), 1)
+        self.assertIs(window.crossing_ledger.superview(), well.rows[0].body)
+        self.assertTrue(window.crossing_ledger.isDescendantOf_(well.view))
+        self.assertEqual(tuple(window.crossing_page.grouped_panels),
+                         ("map", "mode", "back", "shortcut", "guard"))
+        self.assertIn("advanced-mode", window.crossing_page.sections)
+        self.assertIn("advanced-zones", window.crossing_page.sections)
+        self.assertNotIn("zones", window.crossing_page.sections)
+        before = copy.deepcopy(self.store.current())
+        self.assertTrue(window.crossing_page.arranging)
+        self.assertFalse(window.crossing_page.frame.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(window.crossing_page.caption.isHiddenOrHasHiddenAncestor())
+        window.crossing_page.show_advanced_edges(True)
+        self.assertTrue(window.crossing_page.showing_advanced_edges)
+        self.assertFalse(window.edge_canvas.isHiddenOrHasHiddenAncestor())
+        window.crossing_page.show_advanced_edges(False)
+        self.assertFalse(window.crossing_page.showing_advanced_edges)
+        self.assertFalse(window.crossing_page.frame.isHiddenOrHasHiddenAncestor())
+        self.assertEqual(self.store.current(), before)
 
     def test_left_out_ledger_row_has_status_and_named_put_back_action(self):
         window = self.build([(BEE, token(100), "Bee", {"left_out": True})])
@@ -306,9 +439,13 @@ class AtlasCanvas(Page):
         self.assertEqual(row.name.view.stringValue(), "Bee")
         self.assertEqual(row.status_text, "Windows · Left out")
         button = row.leave
-        self.assertEqual(button.title(), "Put back")
+        # The ledger row now opens the computer's own Exclusion switch on Computers.
+        self.assertEqual(button.title(), "Change crossing exclusion in Computers")
         self.assertEqual(button.accessibilityLabel(), "Put back Bee")
         button.performClick_(None)
+        self.assertEqual(window.page, "computers")
+        window.left_out_handler = lambda _token, on: window._set_atlas_left_out(BEE, on)
+        self.focus_control(window, token(100), "left_out").accessibilityPerformPress()
         peer = next(entry for entry in self.store.current()["peers"] if entry["id"] == BEE)
         self.assertFalse(peer.get("left_out", False))
 
@@ -316,7 +453,7 @@ class AtlasCanvas(Page):
         window = self.layout()
         window._set_atlas_left_out(BEE, True)
         self.assertEqual(window.crossing_ledger.rows[BEE].leave.toolTip(),
-                         "Left out machines stay paired and linked. The shortcut, menu and clipboard still reach them.")
+                         "Left out computers stay paired and linked. The shortcut, menu and clipboard still reach them.")
         window.shortcut_goes_to._choose("next")
         self.assertIn("This Mac is always in the cycle.", window.shortcut_cycle_note.view.stringValue())
         self.assertNotIn("Home is always in the cycle", window.shortcut_cycle_note.view.stringValue())
@@ -328,15 +465,20 @@ class AtlasCanvas(Page):
                 window.direction_handler = mock.Mock()
                 row = window.crossing_ledger.rows[BEE]
                 row.leave.performClick_(None)
+                self.assertEqual(window.page, "computers")
+                self.focus_control(window, token(100), "in_use").accessibilityPerformPress()
                 window.direction_handler.assert_called_once_with(token(100), in_use=True)
 
     def test_left_out_ledger_machine_can_be_excluded_from_the_shortcut_cycle(self):
         window = self.layout()
         window.shortcut_goes_to._choose("ticked")
         window._set_atlas_left_out(BEE, True)
-        tick = window.crossing_ledger.rows[BEE].cycle
-        self.assertEqual(tick.state(), AppKit.NSControlStateValueOn)
-        tick.performClick_(None)
+        window.crossing_ledger.rows[BEE].cycle.performClick_(None)
+        self.assertEqual(window.page, "computers")
+        window.panel.refresh()
+        tick = window.panel._cycle_controls[token(100)]
+        self.assertTrue(tick.value)
+        tick.view.accessibilityPerformPress()
         peer = next(peer for peer in self.store.current()["peers"] if peer["id"] == BEE)
         self.assertFalse(peer["shortcut_cycle"])
         self.assertNotIn(BEE, window.controller._shortcut_cycle())
@@ -346,6 +488,8 @@ class AtlasCanvas(Page):
         window.shortcut_goes_to._choose("ticked")
         window._set_atlas_left_out(BEE, True)
         window.panel.refresh()
+        self.assertTrue(window.sidebar.rows["computers"][1].accessibilityPerformPress())
+        self.assertEqual(window.page, "computers")
         tick = window.panel._cycle_controls[token(100)]
         tick.view.accessibilityPerformPress()
         peer = next(peer for peer in self.store.current()["peers"] if peer["id"] == BEE)
@@ -498,7 +642,7 @@ class AtlasCanvas(Page):
         event.modifierFlags.return_value = 0
         canvas.keyDown_(event)
         self.assertEqual(canvas.tiles[BEE]["x"], before + 53)
-        self.assertEqual(canvas.accessibilityLabel(), "Bee, right of This Mac. Drag to connect.")
+        self.assertEqual(canvas.accessibilityLabel(), "Bee, right of This Mac. Drag to touch.")
 
     def test_rename_action_uses_the_existing_peer_rename_path(self):
         window = self.layout()
@@ -545,10 +689,65 @@ class AtlasCanvas(Page):
         window = self.layout()
         window.shortcut_goes_to._choose("ticked")
         window.atlas_canvas.toggle_cycle(BEE)
+        # The map's tick opens the computer's own cycle switch on Computers.
+        self.assertEqual(window.page, "computers")
+        window.panel.refresh()
+        window.panel._cycle_controls[token(100)].view.accessibilityPerformPress()
         window._apply_settings()
         self.assertEqual(self.store.current()["crossing"]["shortcut_goes_to"], "ticked")
         peer = next(peer for peer in self.store.current()["peers"] if peer["id"] == BEE)
         self.assertFalse(peer["shortcut_cycle"])
+
+    def single_screen_pair(self):
+        canvas = diagram.AtlasCanvas.alloc().initWithFrame_(((0, 0), (720, 260))).setup()
+        canvas.set_easy_mode(True)
+        canvas.locked_at = lambda machine, display: machine == BEE
+        canvas.show_layout(
+            {"home": dict(x=-89, y=99, w=114, h=74, displays={"0": dict(x=0, y=0, w=3456, h=2234)}),
+             BEE: dict(x=25, y=100, w=127, h=72, displays={"0": dict(x=0, y=0, w=3840, h=2160)})},
+            {"home": {"state": "this"}, BEE: {"state": "edge", "linked": True, "crosses": True}},
+            {"home": "This Mac", BEE: "Studio PC"}, "home", BEE)
+        canvas.window = mock.Mock()
+        canvas.screen_editor = mock.Mock()
+        canvas.convertPoint_fromView_ = lambda point, view: point
+        canvas.on_layout_change = mock.Mock()
+        return canvas
+
+    def press_screen(self, canvas, key, drag_fraction=0):
+        x, y, w, h = canvas._map()[0][key]
+        event = mock.Mock()
+        event.clickCount.return_value = 1
+        event.modifierFlags.return_value = 0
+        event.locationInWindow.return_value = AppKit.NSMakePoint(x + w / 2, y + h / 2)
+        with mock.patch.object(diagram.AppKit, "NSCursor"):
+            canvas.mouseDown_(event)
+            if drag_fraction:
+                event.locationInWindow.return_value = AppKit.NSMakePoint(x + w * (.5 + drag_fraction), y + h / 2)
+                canvas.mouseDragged_(event)
+            canvas.mouseUp_(event)
+        canvas.screen_editor.select.assert_called_with(key, "0")
+
+    def test_dragging_the_only_mac_display_keeps_the_seam_and_caption(self):
+        canvas = self.single_screen_pair()
+        before = copy.deepcopy(canvas.tiles)
+        self.assertIn(("home", BEE, "signal"), canvas.contact_layers)
+        self.press_screen(canvas, "home", drag_fraction=.25)
+        self.assertEqual(canvas.tiles, before)
+        self.assertIn(("home", BEE, "signal"), canvas.contact_layers)
+        self.assertEqual(canvas.outcome_for_tile[BEE].string(), "Crosses")
+        canvas.on_layout_change.assert_not_called()
+
+    def test_lock_label_follows_screen_selection(self):
+        canvas = self.single_screen_pair()
+        self.press_screen(canvas, BEE)
+        self.assertIn("This screen is locked", canvas.accessibilityLabel())
+        self.press_screen(canvas, "home")
+        self.assertEqual(canvas.accessibilityLabel(), "Selected computer: This Mac")
+        canvas.show_layout(canvas.tiles, canvas.states, canvas.labels, "home", BEE)
+        self.assertIn("This Mac", canvas.accessibilityLabel())
+        self.assertNotIn("locked", canvas.accessibilityLabel())
+        self.press_screen(canvas, BEE)
+        self.assertIn("This screen is locked", canvas.accessibilityLabel())
 
     def test_dragging_this_mac_never_changes_its_tile_or_compiles_a_layout(self):
         window = self.layout()
@@ -586,7 +785,8 @@ class AtlasCanvas(Page):
         self.assertAlmostEqual((before[0]+before[2])/2, 240)
         self.assertAlmostEqual((before[1]+before[3])/2, canvas.HEIGHT/2)
         before_scale = canvas._map()[1]
-        canvas.tiles[BEE] = {**canvas.tiles[BEE], "x": 520, "y": 180}
+        # Force a width-limited refit after reserving the Map controls' row.
+        canvas.tiles[BEE] = {**canvas.tiles[BEE], "x": 720, "y": 180}
         after = box()
         scale = canvas._map()[1]
         self.assertNotEqual(after, before)
@@ -607,7 +807,9 @@ class AtlasCanvas(Page):
         top = min(frame[1] for frame in frames.values())
         right = max(frame[0] + frame[2] for frame in frames.values())
         bottom = max(frame[1] + frame[3] for frame in frames.values())
-        expected = min((480-2*canvas.INSET)/160, (canvas.HEIGHT-2*canvas.INSET)/300, 1.15)
+        _bx,by,_bw,bh=canvas._recentre_frame()
+        expected = min((480-2*canvas.INSET)/160,
+                       (canvas.HEIGHT-2*(by+bh+canvas.INSET))/300, 1.15)
         self.assertAlmostEqual(scale, expected)
         self.assertAlmostEqual((left+right)/2, 240)
         self.assertAlmostEqual((top+bottom)/2, canvas.HEIGHT/2)
@@ -618,7 +820,9 @@ class AtlasCanvas(Page):
         canvas.setFrame_(((0, 0), (480, canvas.HEIGHT)))
         base_scale = canvas._map()[1]
         canvas.tiles[BEE] = {**canvas.tiles[BEE],
-                             "displays": {"main": {"x": 0, "y": 0, "w": 160, "h": 100}},
+                             # Only one of several displays splits away; a lone one stays in its frame.
+                             "displays": {"side": {"x": 0, "y": 0, "w": 160, "h": 100},
+                                          "main": {"x": 160, "y": 0, "w": 160, "h": 100}},
                              "display_offsets": {"main": {"x": 400, "y": 0}}}
 
         self.assertLess(canvas._map()[1], base_scale)
@@ -627,6 +831,7 @@ class AtlasCanvas(Page):
         window = self.layout()
         canvas = window.atlas_canvas
         canvas.setFrame_(((0, 0), (480, canvas.HEIGHT)))
+        canvas.set_identifying(True)
         canvas.tiles[BEE] = {**canvas.tiles[BEE], "y": 1000}
         canvas._draw(False)
         frame = canvas._map()[0][BEE]
@@ -690,6 +895,31 @@ class AtlasCanvas(Page):
         own_frame = canvas._map()[0][canvas.own_id]
         canvas.tiles[BEE] = {**canvas.tiles[BEE], "x": 1000}
         self.assertEqual(canvas._map()[0][canvas.own_id], own_frame)
+
+    def test_a_locked_screen_cannot_be_dragged_in_arrange_but_an_unlocked_one_can(self):
+        window = self.layout()
+        canvas = window.atlas_canvas
+        canvas.setFrame_(((0, 0), (480, canvas.HEIGHT)))
+        canvas.tiles[BEE] = {**canvas.tiles[BEE],
+                             "displays": {"main": {"x": 0, "y": 0, "w": 160, "h": 100}}}
+        canvas.display_at = mock.Mock(return_value=(BEE, "main"))
+        canvas.window = mock.Mock()
+        canvas.convertPoint_fromView_ = mock.Mock(return_value=AppKit.NSMakePoint(10, 10))
+        event = mock.Mock()
+        event.locationInWindow.return_value = AppKit.NSMakePoint(10, 10)
+        event.clickCount.return_value = 1
+        event.modifierFlags.return_value = AppKit.NSEventModifierFlagOption
+        before = copy.deepcopy(self.store.current()["layout"][BEE])
+        canvas.locked_at = lambda machine, display: (machine, display) == (BEE, "main")
+        with mock.patch.object(diagram.AppKit, "NSCursor"):
+            canvas.mouseDown_(event)
+        self.assertIsNone(canvas.dragging)
+        self.assertIn("locked", canvas.last_announcement)
+        self.assertEqual(self.store.current()["layout"][BEE], before)
+        canvas.locked_at = lambda machine, display: False
+        with mock.patch.object(diagram.AppKit, "NSCursor"):
+            canvas.mouseDown_(event)
+        self.assertIsNotNone(canvas.dragging)
 
     def test_selection_relayout_does_not_change_either_drag_transform(self):
         for display in (None, "main"):
@@ -825,7 +1055,7 @@ class AtlasCanvas(Page):
         callback.assert_called_once_with(canvas.tiles, BEE, snap=False)
 
     def test_non_touching_tile_invites_connection(self):
-        self.assertEqual(diagram.outcome_for_tile("between", False), "Drag to connect")
+        self.assertEqual(diagram.outcome_for_tile("between", False), "Drag to touch")
 
     def test_a_drop_ten_visible_pixels_from_a_snap_point_snaps_on_a_small_map(self):
         window = self.layout()
@@ -840,7 +1070,8 @@ class AtlasCanvas(Page):
         window = self.build([(BEE, token(100), "Bee", {"in_use": False})])
         self.assertNotIn(BEE, window.atlas_canvas.tiles)
         self.assertIn(BEE, window.crossing_ledger.rows)
-        self.assertEqual(window.crossing_ledger.rows[BEE].leave.title(), "Put back")
+        self.assertEqual(window.crossing_ledger.rows[BEE].leave.title(), "Change crossing exclusion in Computers")
+        self.assertEqual(window.crossing_ledger.rows[BEE].leave.accessibilityLabel(), "Put back Bee")
 
     def test_mouse_drop_announces_the_compiled_position(self):
         window = self.layout(bee_x=320)
@@ -971,9 +1202,8 @@ class WrapAroundSeams(unittest.TestCase):
                     self.assertEqual(frame.origin.y, 40 + 100 - 22)
 
     def test_no_wrap_label_ever_lands_on_the_name_the_status_line_or_another_label(self):
-        """rc4: with Top on, "wraps to <the PC>" was drawn over the "This Mac" title, and with Top,
-        Right and Bottom three of them stacked. Every set of sides for one machine, at every height,
-        and for two machines at once."""
+        """Wrap labels must clear the This Mac title and one another. Check every combination
+        of sides and height with one and two machines."""
         def rect(layer):
             frame = layer.frame()
             return frame.origin.x, frame.origin.y, frame.origin.x + frame.size.width, frame.origin.y + frame.size.height

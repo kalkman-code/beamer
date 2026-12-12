@@ -1,0 +1,21 @@
+FROM docker.io/library/ubuntu:24.04 AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git python3 python3-venv python3-dev build-essential cmake pkg-config \
+    qt6-base-dev libx11-dev libxrandr-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+    libei1 libxkbcommon-x11-0 libxcb-cursor0 libopus0 dpkg-dev \
+    && apt-get clean
+RUN python3 -m venv /opt/venv
+COPY win_app/requirements-linux.txt /opt/requirements-linux.txt
+RUN /opt/venv/bin/pip install --no-cache-dir -r /opt/requirements-linux.txt pyinstaller cryptography packaging
+ENV PATH=/opt/venv/bin:$PATH
+
+FROM docker.io/library/ubuntu:24.04 AS runtime
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates python3 python3-nacl python3-cryptography systemd libdbus-1-3 libei1 \
+    libglib2.0-0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libgstreamer-gl1.0-0 \
+    gstreamer1.0-gl libx11-6 libx11-xcb1 libxcb1 libxcb-cursor0 libxkbcommon0 \
+    libxkbcommon-x11-0 libxrandr2 libxrender1 pipewire-bin \
+    && apt-get clean
+ENV QT_QPA_PLATFORM=offscreen

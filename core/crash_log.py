@@ -1,10 +1,10 @@
-"""What a crash leaves behind, for both apps: an exception that ends a worker thread goes to the log,
-and on macOS a fatal signal writes every thread's Python stack beside it.
+"""What a crash leaves behind, for both apps: an exception that ends a worker thread, or the main
+thread itself, goes to the log, and on macOS a fatal signal writes every thread's Python stack beside it.
 
 Without this a thread's uncaught exception went to stderr, which a bundled app has nowhere to show,
 and a native crash left only the system's report, which names the C frames but not the Python
-line that called into them (06-10-2026: a crash under rapid switching on an Intel Mac, with nothing
-in Beamer.log to say where).
+line that called into them. An uncaught startup exception on the main thread likewise left
+Beamer.log ending at its last ordinary line.
 """
 
 from __future__ import annotations
@@ -32,7 +32,22 @@ def install(directory, logger=None, fatal_signals=None) -> None:
         logger.critical("thread %s ended on an uncaught exception", name,
                         exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
 
+    previous_hook = sys.excepthook
+
+    def log_main_exception(exc_type, exc_value, exc_traceback):
+        # Logged first, and the earlier hook still runs, so the launcher's own report is unchanged.
+        if not issubclass(exc_type, (SystemExit, KeyboardInterrupt)):
+            try:
+                logger.critical("the main thread ended on an uncaught exception",
+                                exc_info=(exc_type, exc_value, exc_traceback))
+                for handler in logger.handlers:
+                    handler.flush()
+            except Exception:
+                pass
+        previous_hook(exc_type, exc_value, exc_traceback)
+
     threading.excepthook = log_thread_exception
+    sys.excepthook = log_main_exception
     if fatal_signals is None:
         fatal_signals = sys.platform == "darwin"
     if not fatal_signals:

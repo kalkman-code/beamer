@@ -70,7 +70,7 @@ class Duo:
 
     def __init__(self, crossing=None, mac_cfg=None, side=None, mac_zones=None, pc_zones=None, pc_side=None,
                  mac_bounds=MAC_BOUNDS, pc_monitors=None, notch=None, pc_notch=None, allow_drive=True,
-                 side_stamp=0, side_by="", socket_factory=socket.create_connection):
+                 side_stamp=0, side_by="", socket_factory=socket.create_connection, pc_caps=None):
         FakeQuartz.reset_cursor_spies()
         self.clock = FakeClock()
         self.feedback = []
@@ -96,6 +96,7 @@ class Duo:
                    side=self.pc_side)],
             self._named(pc_zones if pc_zones is not None else [{"peer": "mac", "kind": "edge"}]),
             desktop=self.pc_desktop, notch_span=(lambda: pc_notch) if pc_notch else None,
+            **({} if pc_caps is None else {"caps": pc_caps}),
         ).start()
         self.pc_injector = self.pc_responder.injector
 
@@ -257,7 +258,9 @@ class Duo:
         """`pc_takes`, with the answer read and the Mac seen to be driven. Returns the route."""
         route = self.pc_takes(edge, offset, **fields)
         answer = self.pc.answer(route)
-        assert answer == (protocol.MSG_ACCEPT, {"route": route}), f"the Mac answered {answer}"
+        assert answer is not None and answer[0] == protocol.MSG_ACCEPT, f"the Mac answered {answer}"
+        assert answer[1].get("route") == route, f"the Mac accepted a different route: {answer}"
+        assert type(answer[1].get("crossing_local_held")) is bool, f"the Mac omitted local hold state: {answer}"
         assert wait_for(lambda: self.mac.receiving), "the Mac never became driven"
         return route
 

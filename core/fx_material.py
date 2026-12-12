@@ -19,9 +19,9 @@ def surface(pen, s, departing):
     return lambda u, v: (u, v)
 
 
-def stroke(pen, colour, width, alpha, dark):
+def stroke(pen, colour, width, alpha, dark, cap="round"):
     """A narrow contrasting keyline preserves the material against busy wallpaper."""
-    pen.lineJoin, pen.lineCap = "round", "round"
+    pen.lineJoin, pen.lineCap = "round", cap
     pen.strokeStyle = "#000000"
     pen.lineWidth, pen.globalAlpha = width + 1.6, alpha * (0.4 if dark else 0.62)
     pen.stroke()

@@ -30,12 +30,12 @@ class DormantPeerTests(unittest.TestCase):
         peer = self.settings["peers"][0]
         self.assertTrue(peer["dormant"])
         self.assertEqual(peer["dormant_reason"], "wrong_id")
-        self.assertEqual(peerlist.dormant_reason(peer), "The saved pairing now identifies a different machine.")
+        self.assertEqual(peerlist.dormant_reason(peer), "The saved pairing now identifies a different computer.")
 
     def test_forgotten_marks_the_peer_dormant_with_a_reason(self):
         self.book.mark_dormant(TOKEN, "forgotten")
         self.assertEqual(peerlist.dormant_reason(self.settings["peers"][0]),
-                         "The other machine no longer has this pairing.")
+                         "The other computer no longer has this pairing.")
 
     def test_dormant_without_a_reason_still_needs_repair(self):
         self.assertEqual(peerlist.dormant_reason(entry(dormant=True)), "This pairing needs to be set up again.")
@@ -206,7 +206,7 @@ class DormantPeerTests(unittest.TestCase):
     def test_dormant_state_is_saved_by_peer_book(self):
         self.book.mark_dormant(TOKEN, "forgotten")
         reopened = receiver.PeerBook(lambda: self.settings, self.save)
-        self.assertEqual(peerlist.dormant_reason(reopened.peers()[0]), "The other machine no longer has this pairing.")
+        self.assertEqual(peerlist.dormant_reason(reopened.peers()[0]), "The other computer no longer has this pairing.")
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@ class FakeBus:
     Response, or a callable taking the body and returning one; `returns[method]` is the body a
     plain call returns. Every call is recorded in `calls` as (interface, method, body)."""
 
-    REQUESTS = {"CreateSession", "SelectDevices", "Start", "GetZones", "SetPointerBarriers", "BindShortcuts"}
+    REQUESTS = {"CreateSession", "SelectSources", "SelectDevices", "Start", "GetZones",
+                "SetPointerBarriers", "BindShortcuts"}
 
     def __init__(self, versions=None) -> None:
         self.unique_name = ":1.42"

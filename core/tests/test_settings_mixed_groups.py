@@ -1,4 +1,4 @@
-"""Same on all machines past the per-key suite (rc16 bug hunt, 11-10-2026): a group holding a 1.5.1
+"""Same on all machines with mixed versions: a group holding a 1.5.1
 machine, two edits whose messages cross in flight, four desks, and a machine paired again, each
 through the apps' own arrival code (settings_behaviour's fixtures) and recipients()' routing."""
 

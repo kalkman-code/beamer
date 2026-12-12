@@ -2,12 +2,63 @@
 
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from core import protocol, receiver, return_edge
 from core.tests.responder_harness import B, HERE, FakeDesktop, Machine, entry
 
 
 class ReceiverQueuedGeometryTests(unittest.TestCase):
+    def test_motion_batch_reads_geometry_once_before_injection(self):
+        # display_map has its own adapter cache; count receiver reads independently.
+        for pointer, samples, drag, reads in (
+                ((500, 500), [(2, 0), (3, 0)], False, 1),
+                ((1915, 500), [(10, 0)], False, 1),
+                ((1915, 500), [(10, 0), (-2, 0)], False, 2),
+                ((500, 500), [(2, 0), (0, 2)] * 20, True, 1)):
+            with self.subTest(pointer=pointer, drag=drag):
+                desktop = FakeDesktop(cursor=pointer)
+                desktop.display_map = lambda: {"0": return_edge.Rect(0, 0, 1920, 1080)}
+                machine = Machine([entry(B, "Driver")], desktop=desktop)
+                responder = machine.responder
+                link = receiver._Link(SimpleNamespace(shutdown=lambda _how: None), None,
+                                      B, None, "127.0.0.1", "Driver", [], HERE, [], True)
+                responder._owner = link
+                responder._armed = [(B, return_edge.ReturnEdge("right"))]
+                responder._zones_live = True
+                responder.input_scale = receiver.InputScale(1)
+                link.physical_context = (None, {})
+                if drag:
+                    link.held[("button", "left")] = None
+                read = dict(type=protocol.MSG_MOUSEMOVE, samples=samples,
+                            dx=sum(dx for dx, _ in samples), dy=sum(dy for _, dy in samples))
+                with mock.patch.object(desktop, "cursor_position", wraps=desktop.cursor_position) as cursor, \
+                        mock.patch.object(desktop, "monitors", wraps=desktop.monitors) as monitors:
+                    for batch in range(2):
+                        responder._apply_motion_path_locked(link, read, [])
+                        self.assertEqual(cursor.call_count, (batch + 1) * reads)
+                        self.assertEqual(monitors.call_count, (batch + 1) * reads)
+                self.assertEqual(len(machine.injected()), 2 * reads)
+
+    def test_local_warp_discards_batch_geometry_before_zones_and_seam(self):
+        desktop = FakeDesktop(cursor=(500, 500))
+        machine = Machine([entry(B, "Driver")], desktop=desktop)
+        responder = machine.responder
+        link = receiver._Link(SimpleNamespace(shutdown=lambda _how: None), None,
+                              B, None, "127.0.0.1", "Driver", [], HERE, [], True)
+        responder._owner = link
+        responder._armed = [(B, return_edge.ReturnEdge("right"))]
+        responder._zones_live = True
+
+        def warp(dx, dy, held):
+            desktop.set_cursor_position(1900, 500)
+            return False, False
+
+        responder.local_motion = warp
+        read = dict(type=protocol.MSG_MOUSEMOVE, samples=[(100, 0)], dx=100, dy=0)
+        responder._apply_motion_path_locked(link, read, [])
+        self.assertEqual(machine.injected(), [("move", 19, 0)])
+
     def deliver(self, moves, pointer, model, queued, sender=False, calls=None, display_map=None, input_scale=None, held_button=None):
         desktop = FakeDesktop(cursor=pointer)
         if display_map is not None:

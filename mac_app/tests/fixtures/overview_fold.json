@@ -1,0 +1,231 @@
+{
+  "reference": "d42684b27d97d7f36fdee25db63dddd49246d37a",
+  "common": [
+    "overview-connection-link",
+    "overview-connection-link/label:Connection details",
+    "overview-connection-link/label:›",
+    "overview-control-crossing",
+    "overview-control-input",
+    "overview-control-node",
+    "overview-node-caption",
+    "overview-control-pair",
+    "overview-control-pair/label:Pair another computer",
+    "overview-control-profile",
+    "overview-group-computers",
+    "overview-address-readout",
+    "overview-identity",
+    "overview-group-crossing",
+    "overview-group-features",
+    "overview-group-profile",
+    "overview-heading-computers",
+    "overview-heading-crossing",
+    "overview-heading-features",
+    "overview-heading-profile",
+    "overview-latency-chart",
+    "overview-link-crossing",
+    "overview-link-crossing/label:Open Crossing",
+    "overview-link-crossing/label:›",
+    "overview-link-input",
+    "overview-link-input/label:Open Keys & mouse",
+    "overview-link-input/label:›",
+    "overview-profile-manage",
+    "overview-profile-manage/label:Manage profiles",
+    "overview-row-crossing",
+    "overview-row-input",
+    "overview-row-profile",
+    "overview-profile-scope",
+    "overview/label:Overview",
+    "overview-node-status"
+  ],
+  "variants": [
+    {
+      "scenes": [
+        "900x640/empty/ready",
+        "1440x900/empty/ready",
+        "2560x1440/empty/ready",
+        "900x640/empty/save-fault",
+        "1440x900/empty/save-fault",
+        "2560x1440/empty/save-fault",
+        "1440x900/populated/ready",
+        "2560x1440/populated/ready",
+        "1440x900/populated/save-fault",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-control-appearance",
+        "overview-control-phones",
+        "overview-control-phones/label:Pair a phone",
+        "overview-group-app",
+        "overview-group-mobile",
+        "overview-heading-app",
+        "overview-heading-mobile",
+        "overview-link-appearance",
+        "overview-link-appearance/label:Appearance",
+        "overview-link-appearance/label:›",
+        "overview-link-phones",
+        "overview-link-phones/label:Phones",
+        "overview-link-phones/label:›",
+        "overview-row-appearance",
+        "overview-row-phones",
+        "overview-row-phones/label:0 paired phones"
+      ]
+    },
+    {
+      "scenes": [
+        "900x640/empty/ready",
+        "1440x900/empty/ready",
+        "2560x1440/empty/ready",
+        "1440x900/empty/save-fault",
+        "2560x1440/empty/save-fault",
+        "900x640/populated/ready",
+        "1440x900/populated/ready",
+        "2560x1440/populated/ready",
+        "1440x900/populated/save-fault",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-field-audio_summary",
+        "overview-field-audio_summary/label:Audio",
+        "overview-field-audio_summary/label:Audio summary: the selected output device is unavailable while connected computers continue to reconnect and restore routing."
+      ]
+    },
+    {
+      "scenes": [
+        "1440x900/empty/ready",
+        "2560x1440/empty/ready",
+        "1440x900/empty/save-fault",
+        "2560x1440/empty/save-fault",
+        "1440x900/populated/ready",
+        "2560x1440/populated/ready",
+        "1440x900/populated/save-fault",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-control-audio",
+        "overview-group-design",
+        "overview-heading-audio",
+        "overview-heading-design",
+        "overview-link-animation",
+        "overview-link-animation/label:Crossing animations",
+        "overview-link-animation/label:›",
+        "overview-link-audio",
+        "overview-link-audio/label:Open Audio",
+        "overview-link-audio/label:›",
+        "overview-link-shuffle",
+        "overview-link-shuffle/label:Shuffle crossing effects",
+        "overview-link-shuffle/label:›",
+        "overview-row-animation",
+        "overview-row-audio",
+        "overview-row-shuffle"
+      ]
+    },
+    {
+      "scenes": [
+        "1440x900/empty/ready",
+        "2560x1440/empty/ready",
+        "1440x900/empty/save-fault",
+        "2560x1440/empty/save-fault",
+        "2560x1440/populated/ready",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-control-files",
+        "overview-control-receive",
+        "overview-control-send",
+        "overview-groups",
+        "overview-link-files",
+        "overview-link-files/label:Open Transfers",
+        "overview-link-files/label:›",
+        "overview-link-receive",
+        "overview-link-receive/label:Open Transfers",
+        "overview-link-receive/label:›",
+        "overview-link-send",
+        "overview-link-send/label:Open Transfers",
+        "overview-link-send/label:›",
+        "overview-row-files",
+        "overview-row-receive",
+        "overview-row-send"
+      ]
+    },
+    {
+      "scenes": [
+        "1440x900/empty/ready",
+        "2560x1440/empty/ready",
+        "1440x900/empty/save-fault",
+        "2560x1440/empty/save-fault",
+        "1440x900/populated/ready",
+        "2560x1440/populated/ready",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-control-output",
+        "overview-group-audio",
+        "overview-link-output",
+        "overview-link-output/label:Output device",
+        "overview-link-output/label:›",
+        "overview-row-output"
+      ]
+    },
+    {
+      "scenes": [
+        "1440x900/empty/ready",
+        "2560x1440/empty/ready",
+        "900x640/empty/save-fault",
+        "1440x900/empty/save-fault",
+        "2560x1440/empty/save-fault",
+        "1440x900/populated/ready",
+        "2560x1440/populated/ready",
+        "900x640/populated/save-fault",
+        "1440x900/populated/save-fault",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-audio-status"
+      ]
+    },
+    {
+      "scenes": [
+        "900x640/populated/ready",
+        "1440x900/populated/ready",
+        "2560x1440/populated/ready",
+        "900x640/populated/save-fault",
+        "1440x900/populated/save-fault",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-latency-now",
+        "overview-latency-average",
+        "overview-latency-jitter",
+        "overview-latency-range"
+      ]
+    },
+    {
+      "scenes": [
+        "1440x900/empty/ready",
+        "2560x1440/empty/ready",
+        "1440x900/empty/save-fault",
+        "2560x1440/empty/save-fault",
+        "2560x1440/populated/ready",
+        "2560x1440/populated/save-fault"
+      ],
+      "elements": [
+        "overview-group-transfers",
+        "overview-heading-transfers"
+      ]
+    }
+  ],
+  "partiallyVisible": {
+    "1440x900/populated/ready": [
+      "overview-group-transfers",
+      "overview-heading-transfers"
+    ],
+    "1440x900/populated/save-fault": [
+      "overview-control-output",
+      "overview-group-audio",
+      "overview-link-output",
+      "overview-link-output/label:Output device",
+      "overview-link-output/label:›",
+      "overview-row-output"
+    ]
+  }
+}

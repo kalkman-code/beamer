@@ -47,9 +47,10 @@ class LengthSizeSliderTests(unittest.TestCase):
         view = mock.Mock()
         view.widthAnchor.return_value = anchor
         label = mock.Mock(view=view)
-        with mock.patch.object(kvm_bridge_app.widgets, "Label", return_value=label):
+        with mock.patch.object(kvm_bridge_app.widgets, "Label", return_value=label) as make_label:
             readout = kvm_bridge_app.design_readout()
         self.assertIs(readout, label)
+        self.assertFalse(make_label.call_args.kwargs["mono"])
         anchor.constraintEqualToConstant_.assert_called_once_with(effects.DESIGN_READOUT_WIDTH)
         constraint.setActive_.assert_called_once_with(True)
         self.assertEqual(effects.play_through_seconds("beam", 2.0), 1.2)

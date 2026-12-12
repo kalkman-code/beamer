@@ -26,7 +26,10 @@ class GlobalShortcutTests(unittest.TestCase):
         self.assertTrue(tile.isChecked())
         before = app_config.load_settings(self.path)
         rig = Rig(machine_id=window._config.machine_id)
-        shell = SimpleNamespace(sender=rig.sender, _trigger=capture_win.Trigger("ctrl_r", "hold", 300))
+        shell = SimpleNamespace(sender=rig.sender, _trigger=capture_win.Trigger("ctrl_r", "hold", 300),
+                                _beam_capture=None, _beam_physical=lambda *_args: None,
+                                _beam_input_fenced=lambda: False,
+                                server=SimpleNamespace(route_key=lambda *_args: None))
         for on in (False, True, False):
             tile.click()
             saved = app_config.load_settings(self.path)
@@ -72,8 +75,13 @@ class GlobalShortcutTests(unittest.TestCase):
     def test_tile_is_first_and_key_detail_tracks_local_recording(self):
         window = self.window
         self.assertTrue(hasattr(window, "shortcut_tile"), "global Shortcut control is missing")
-        self.assertIs(window.shortcut_module.body.itemAt(1).widget(), window.shortcut_tile)
-        self.assertEqual(window.shortcut_tile.text(), "Shortcut")
+        # Grouped settings (6a6b28799) lifts the tile out of the Shortcut module into its own row
+        # of the "Switch with a shortcut" section, so read the tiles in that section's row order.
+        section = window.crossing_page.sections["shortcut"][0]
+        tiles = [tile for row in section.rows for tile in row.findChildren(kvm.widgets.WayTile)]
+        self.assertTrue(tiles)
+        self.assertIs(tiles[0], window.shortcut_tile)
+        self.assertEqual(window.shortcut_tile.text(), "Enable the switching key")
         self.assertEqual(window.shortcut_tile.detail.text(), "Right Ctrl, to where input last went")
         window._record_trigger("key", kvm.TRIGGER_VKS["alt_r"])
         self.assertEqual(window.shortcut_tile.accessibleDescription(), "Right Alt, to where input last went")

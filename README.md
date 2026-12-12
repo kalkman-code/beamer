@@ -13,22 +13,91 @@
 
 Push the pointer off the edge of the screen and it carries on onto the other machine, the way it
 would onto a second monitor. Or double-tap a key. The clipboard comes with you, your shortcuts
-still work, and what you type never leaves your network.
+still work. Input and clipboard data move only between paired computers on your network. Connections
+are encrypted; Beamer sends no input or clipboard data to an account or relay. Update checks contact
+GitHub separately and can be switched off.
 
 ## Download
 
-Free, with no account. Mac, Windows and experimental Linux downloads are on the [releases page](https://github.com/kalkman-code/beamer/releases/latest). Linux uses Flatpak; there is no AppImage.
+Free, with no account. Mac, Windows and Linux downloads are on the [releases page](https://github.com/kalkman-code/beamer/releases/latest). Linux has native packages (`.deb`, `.rpm`, Arch `PKGBUILD` and Nix flake) as well as Flatpak; there is no AppImage.
 
 | Platform | Get it | Notes |
 |---|---|---|
 | macOS 13 or later, Apple silicon or Intel | `Beamer-<version>.dmg` | One universal app, signed and notarised by Apple |
-| Windows 10 and 11 | `Beamer-Setup-<version>.exe` | Not code-signed; see step 1 below |
-| Linux, 64-bit x86 (experimental Flatpak) | [Install from the Kalkman Code repository](https://flatpak.kalkmancode.co.uk/beamer.flatpakref); `Beamer-<version>-x86_64.flatpak` is available as an offline alternative | Tested on Fedora 44 GNOME under Wayland; KDE Plasma 6 is a supported test target on this branch, awaiting hardware verification; X11 remains unverified |
+| Windows 10 and 11 | `Beamer-Setup-<version>.exe` | Signed with a Certum code-signing certificate; SmartScreen may still warn, see step 1 below |
+| Linux (`.deb`, `.rpm`, Arch, Nix, Flatpak) | Native `.deb` (Ubuntu 24.04 / Debian 13+), `.rpm` (Fedora 44+), Arch `PKGBUILD`, Nix flake, or [Flatpak from the Kalkman Code repository](https://flatpak.kalkmancode.co.uk/beamer.flatpakref) | `x86_64` and `aarch64`; see [Install on Linux](#install-on-linux) below |
 
 ### Install on Linux
 
-Beamer for Linux is an experimental Flatpak for 64-bit x86. There is no AppImage. Fedora, Linux
-Mint, Pop!_OS and other distributions with Flatpak can install it with one command:
+Beamer for Linux is available as native packages (`.deb`, `.rpm`, Arch `PKGBUILD` and a Nix flake with a Home Manager module) and as a Flatpak. There is no AppImage.
+
+#### Debian and Ubuntu (`.deb` / `apt`)
+
+Download `beamer-<version>.<arch>.deb` (`x86_64` or `aarch64`, targeting Ubuntu 24.04 / Debian 13 or later) from the [releases page](https://github.com/kalkman-code/beamer/releases/latest) and install it with `apt`:
+
+```sh
+sudo apt install ./beamer-<version>.x86_64.deb
+```
+
+Because the native `.deb` runs outside a Flatpak sandbox, it can also use native PipeWire audio and direct Wayland clipboard fallback on desktops whose portal does not expose `org.freedesktop.portal.Clipboard` (such as Pop!_OS COSMIC). To build a `.deb` locally on Ubuntu 24.04 (or inside `packaging/linux/Containerfile.ubuntu`):
+
+```sh
+python3 packaging/linux/build.py --format deb --output /tmp/beamer-deb
+```
+
+#### Fedora (`.rpm` / `dnf`)
+
+Download `beamer-<version>.<arch>.rpm` (`x86_64` or `aarch64`, targeting Fedora 44 or later) from the [releases page](https://github.com/kalkman-code/beamer/releases/latest) and install it with `dnf`:
+
+```sh
+sudo dnf install ./beamer-<version>.x86_64.rpm
+```
+
+To build an `.rpm` locally on Fedora 44:
+
+```sh
+python3 packaging/linux/build.py --format rpm --output /tmp/beamer-rpm
+```
+
+#### Arch Linux (`PKGBUILD` / AUR)
+
+An Arch `PKGBUILD` template (`packaging/linux/PKGBUILD.in`) is maintained in this repository for both `x86_64` and `aarch64`. From a clean Git checkout, render the versioned source archive and `PKGBUILD` and install with `makepkg`:
+
+```sh
+python3 packaging/linux/source_archive.py --output /tmp/beamer-arch
+cd /tmp/beamer-arch && makepkg -si
+```
+
+Publishing to the upstream AUR repository awaits a dedicated AUR maintainer account.
+
+#### Nix, NixOS and Home Manager (`flake.nix`)
+
+The repository provides a Nix flake for `x86_64-linux` and `aarch64-linux`:
+
+```sh
+nix run github:kalkman-code/beamer
+nix profile install github:kalkman-code/beamer
+```
+
+For Home Manager, import `homeManagerModules.default` and enable `services.beamer`:
+
+```nix
+{
+  inputs.beamer.url = "github:kalkman-code/beamer";
+
+  outputs = { home-manager, beamer, ... }: {
+    # Inside your Home Manager configuration:
+    imports = [ beamer.homeManagerModules.default ];
+    services.beamer.enable = true;
+  };
+}
+```
+
+The module installs Beamer and configures a `beamer` systemd user service starting with `--hidden` (`services.beamer.startHidden`, `services.beamer.extraArgs` and `services.beamer.systemdTarget` can be customised).
+
+#### Flatpak (distro-independent)
+
+Fedora, Linux Mint, Pop!_OS and other distributions with Flatpak can install the 64-bit x86 Flatpak with one command:
 
 ```sh
 flatpak install --user https://flatpak.kalkmancode.co.uk/beamer.flatpakref
@@ -50,9 +119,9 @@ flatpak install --user https://flatpak.kalkmancode.co.uk/beamer.flatpakref
 
 Older Ubuntu and Debian releases cannot send input out under Wayland because they lack the
 InputCapture portal; use an X11 session there. On Wayland, allow both desktop prompts: the first
-lets Beamer send input and the second lets it receive input. Start Beamer from the app menu; the
-Flatpak cannot start at sign-in yet. Update with `flatpak update` or your software centre's update
-tool, like any Flatpak.
+lets Beamer send input and the second lets it receive input. Start Beamer from the app menu;
+enable start at sign-in in App settings. Your desktop may ask for permission. Update Flatpak
+installs with `flatpak update` or your software centre's update tool.
 
 If you installed an earlier downloaded bundle, remove it first; your settings are kept:
 
@@ -63,25 +132,36 @@ flatpak install --user https://flatpak.kalkmancode.co.uk/beamer.flatpakref
 
 The downloadable `Beamer-<version>-x86_64.flatpak` bundle remains available from the [releases
 page](https://github.com/kalkman-code/beamer/releases/latest) as an offline alternative. To build
-for arm64, follow [the Linux instructions](docs/flatpak-build.md).
+the Flatpak for arm64, follow [the Linux instructions](docs/flatpak-build.md).
 
 ## Quick start
 
 1. **Install on every machine.** On the Mac, drag Beamer to Applications, open it, and press the
-   two Grant buttons on the Permissions page (Accessibility, then Input Monitoring), then Relaunch
-   Beamer on the same page: macOS only passes keys to an app started after the grant, so until then
+   two Grant buttons under Readiness → Access (Accessibility, then Input Monitoring), then Relaunch
+   Beamer there: macOS only passes keys to an app started after the grant, so until then
    the pointer crosses but the keyboard does not. On Windows,
    run the installer. It is signed with a Certum code-signing certificate, but Windows may still
    say "Windows protected your PC" the first time: choose More info, then Run anyway. The installer
-   asks for administrator permission once, for Beamer's firewall rules; Beamer itself runs with
-   your normal rights. On Linux,
-   follow [Install on Linux](#install-on-linux) to install Beamer from the Kalkman Code repository.
-2. **Pair them.** On one machine, choose Pair a machine to show a six-digit code. On the other,
+   asks for administrator permission once, for Beamer's firewall rules; Beamer itself runs with your
+   normal rights. On Linux,
+   follow [Install on Linux](#install-on-linux) to install a native package (`.deb`, `.rpm`, Arch,
+   Nix) or the Flatpak.
+2. **Pair them.** On one machine, choose Pair a computer to show a six-digit code. On the other,
    choose that machine from the list and enter the code. It lasts a minute and works once. If it
    does not appear in the list, enter the address shown with its code on the other machine.
 3. **Cross.** Push the pointer through the edge you set, or use the shortcut. On Wayland, an edge
    sends input out and the shortcut brings it back. The other machine's keyboard and pointer come
    with it. Cross back through the edge or use the shortcut again.
+
+The first time Beamer opens, Readiness shows Set up Beamer. It shows one step at a time, and
+only the steps this machine still needs. On a Mac these are Accessibility, Input Monitoring, Local
+Network, Screen Recording and pairing. On Windows they are a Windows Firewall check, Control
+administrator windows, a step for sign-in and permission prompts, and pairing. The sign-in step
+shows only when the secure desktop service is not installed. On Linux under Wayland they are the
+desktop's permission prompts and pairing. Each step has Skip, and Skip setup closes the rest. To
+see the steps again, choose Run setup again under Readiness → Permissions. On Windows with the
+secure desktop service installed, Beamer asks once after you pair a computer whether it may use
+sign-in, the lock screen and permission prompts. Not now is the default.
 
 That is all most people need. The edge, the keys and everything else can be changed in each
 machine's settings.
@@ -173,14 +253,19 @@ when Same on all machines is on.
 
 ## Known limits
 
-- **Windows secure desktop support is optional.** Select the secure desktop service in the
-  Windows installer, then approve each paired PC before it can send input to Windows permission
-  prompts or the lock screen. Without this service and approval, use the PC's own keyboard there.
-- **Files do not cross**, only text and images, up to 256KB of text and an 8MB image.
+- **Windows sign-in, the lock screen and permission prompts need the secure desktop service.**
+  These run on the Windows secure desktop, which a normal app cannot type into. The installer
+  selects the service by default, but it accepts no input until you approve a paired computer
+  under Readiness → Permissions. Without the service, or in the portable build, use the PC's own
+  keyboard there. See [Windows specifics](#windows-specifics). Apps that run as administrator are
+  different: turn on Control administrator windows in setup or on Readiness, and Beamer can type
+  and click in them.
+- **Transfers send files and folders** to paired computers that allow receiving. Clipboard sharing
+  still carries only text and images, up to 256KB of text and an 8MB image.
 - **AltGr is out of reach from the Mac.**
 - **Linux on Wayland has fewer controls.** Its limits are listed under [Linux](#linux).
 - **Linux gestures are not supported.**
-- **The Windows installer is unsigned.** SmartScreen may warn when you first run it; choose More
+- **SmartScreen may still warn** when you first run the signed Windows installer; choose More
   info, then Run anyway.
 
 ## In detail
@@ -310,7 +395,7 @@ the Mac's system gestures do the equivalent thing there and nothing on the Mac:
 | Thumb and three fingers spread (Show desktop) | Show desktop |
 | Thumb and three fingers pinched (Launchpad) | Start |
 
-A two-finger pinch and a two-finger swipe between pages are not passed to the other machine yet.
+A two-finger pinch is passed to the PC as Ctrl+wheel; a two-finger swipe between pages is not passed on yet.
 
 The Mac classifies a system gesture when it ends and sends one message. The PC replays it as a real
 swipe through a synthetic Precision Touchpad, so Windows' own touchpad settings apply and Task View
@@ -361,15 +446,15 @@ password-authenticated key exchange, from the six-digit code. What that does and
 <summary><strong>Update check</strong></summary>
 
 Once a day, and at start, Beamer asks GitHub's public releases API for the latest release of this
-repository and compares its version with its own. A new minor or major version is always offered;
-a patch release (1.5.0 to 1.5.1) only when its release notes ask for it, so a run of small fixes
-does not nag. Drafts and pre-releases never count and nothing is downloaded. When a newer one is out, the menu says Beamer X is available and Overview offers a
-Download button that opens the release page. The request is an ordinary HTTPS request, so GitHub
-sees the address it came from, as it would for a browser. Switch it off with Check for updates on
-Overview.
+repository and compares its version with its own. Newer stable releases appear under App → Updates.
+Important patches and new minor or major releases also show a notice. On Mac and installed Windows,
+use the update button to download, verify and install the update. Windows portable opens the ZIP
+download. The HTTPS check shares your IP address with GitHub, as a browser would. Switch automatic
+checks off under App → Updates.
 
 </details>
 
+<a id="windows-specifics"></a>
 <details>
 <summary><strong>Windows specifics</strong></summary>
 
@@ -378,9 +463,11 @@ shortcut. Quit Beamer from the tray before installing a newer version over it; o
 runs at a time.
 
 Beamer launches with normal user permissions and no administrator prompt. It controls normal
-windows; the optional secure desktop service handles Windows permission prompts and the lock
-screen for approved paired PCs. Without that service, these need local input. Overview's
-start-at-sign-in switch uses the same normal permissions. Upgrading lowers an existing elevated
+windows. Control administrator windows, offered in first-launch setup and on Readiness, restarts
+Beamer as administrator so it can also control apps that run as administrator; Windows asks for
+permission once. Windows sign-in, the lock screen and permission prompts need the secure desktop
+service, described below. Overview's
+start-at-sign-in switch uses the same permissions as Beamer. Upgrading lowers an existing elevated
 startup task while preserving whether startup was enabled.
 
 The installer requests administrator permission once for maintenance. It sets private-network
@@ -390,11 +477,25 @@ mark a trusted network Private in Windows Settings. Custom input ports need a ma
 configured by an administrator. If a SYSTEM or administrator window blocks input later, click a
 normal window locally to continue.
 
-**The lock screen.** The optional secure desktop service runs as SYSTEM and can accept input
-from paired PCs approved by an administrator. The installer leaves this option unticked, and the
-service stays disabled until a PC is approved. Its firewall rule covers Public and Private
-networks, restricted to the approved PCs' addresses. Beamer does not store your Windows password;
-type it when Windows asks. Without the service and approval, unlock the PC locally.
+**Sign-in, the lock screen and permission prompts.** These run on the Windows secure desktop,
+which only SYSTEM can type into. The optional Beamer Secure Desktop service runs as SYSTEM and
+accepts input from paired computers that an administrator has approved. The installer selects it
+by default. It accepts no input until you approve a computer under Readiness → Permissions, or
+choose Allow when Beamer offers it after pairing. Windows asks for administrator permission for
+each change. Phones cannot be approved.
+
+An approved computer can type, click and scroll at Windows sign-in, the lock screen and permission
+prompts. It can therefore enter a password it knows and approve an administrator prompt. Only
+approve computers you trust. To take permission away, choose Remove permission under Readiness →
+Permissions. Unpairing a computer also ends it. Turning off its control of this PC pauses it until
+you turn control back on. The
+service's firewall rule accepts only approved computers' addresses, on every network type. Beamer
+never stores your Windows password; type it when Windows asks. If Windows requires Ctrl+Alt+Delete
+before sign-in, press it on the PC itself. Installing a newer version keeps existing approvals and
+a running service. If you untick Secure desktop in Setup, the service stays off and keeps its
+approvals. To turn it on again, select Secure desktop in Setup, then remove and approve a computer
+under Readiness → Permissions.
+Without the service and an approval, unlock the PC and answer those prompts locally.
 
 </details>
 
@@ -402,9 +503,9 @@ type it when Windows asks. Without the service and approval, unlock the PC local
 <details>
 <summary><strong>Linux</strong></summary>
 
-Linux support is experimental. There is no AppImage. Install the 64-bit x86 Flatpak from the Kalkman
-Code repository using [Install on Linux](#install-on-linux), or build for arm64 with [the Flatpak
-instructions](docs/flatpak-build.md). On one Fedora 44 GNOME desktop under Wayland, paired with a
+Linux support is experimental. There is no AppImage. Install a native package (`.deb`, `.rpm`,
+Arch `PKGBUILD` or Nix flake) or the Flatpak using [Install on Linux](#install-on-linux), or build
+the Flatpak for arm64 with [the Flatpak instructions](docs/flatpak-build.md). On one Fedora 44 GNOME desktop under Wayland, paired with a
 Mac and a Windows PC, the window and tray, pairing, crossing both ways, typing and the clipboard
 work; crossings show no edge animation on the Linux machine, and the selected option in settings is
 not filled in. X11 runs with Beamer's keyboard, pointer, pairing and clipboard features, but has not
@@ -427,7 +528,7 @@ On Wayland, the desktop limits what Beamer can do:
 Older Ubuntu and Debian releases lack the InputCapture portal, so they cannot send input out under
 Wayland; use an X11 session there. Linux does not offer gestures. KDE Plasma awaits hardware
 testing. On KDE Wayland, partly exposed sides in staggered monitor layouts are unavailable;
-use a completely exposed monitor edge. The Flatpak's start-at-sign-in toggle remains unavailable.
+use a completely exposed monitor edge.
 
 </details>
 
@@ -438,9 +539,19 @@ On the Mac, double-click `mac_app/Install-Beamer-Mac.command`. It builds a self-
 installs it at `/Applications/Beamer.app`, and leaves it closed so the permission prompts do not
 appear unexpectedly.
 
-On Windows, run `win_app\Install-Beamer.ps1` from the signed-in user's PowerShell. It builds and
-installs `%LOCALAPPDATA%\Beamer\Beamer.exe`, adds a Start menu shortcut, then asks once for
-administrator permission to add the two firewall rules.
+The Mac build needs a universal Python and Opus toolchain, and the build scripts stop unless they
+can find one. Either mount a volume at `/Volumes/Builds`, or set the environment variable
+`BEAMER_MAC_TOOLCHAIN` to an empty folder you own before you build (for example
+`export BEAMER_MAC_TOOLCHAIN="$HOME/beamer-toolchain"`). The first build then downloads and compiles
+Python, OpenSSL and Opus into that folder, which takes about 15 minutes. Keep the folder: later builds
+reuse it, and it cannot be moved once built.
+
+On Windows, run `.\Install-Beamer.ps1` from `win_app` in the signed-in user's PowerShell.
+It scopes tests from the commit in `build\last-built.txt`, which records the last successful build.
+If that commit is unavailable, the installer prints why and runs the core-flow tests. You can
+also pass `-Since <ref>` or `-ModulesFile .\affected-tests.txt` directly to the installer.
+It builds and installs `%LOCALAPPDATA%\Beamer\Beamer.exe`, adds a Start menu shortcut, then
+asks once for administrator permission to add the two firewall rules.
 
 Pairing is the easy path, not the only one: each Connection page still takes an address, port and
 shared token typed by hand, and they must match on both machines.
@@ -450,28 +561,43 @@ shared token typed by hand, and they must match on both machines.
 <details>
 <summary><strong>Development checks</strong></summary>
 
-From `mac_app`:
+On the Mac, run each affected test module in its own process in an isolated source snapshot
+with a synthetic home. Compare the DiagnosticReports filenames in the real home before and
+after each run. A change to shared code can affect both Mac and core modules. For example,
+from `mac_app` with the test environment set up:
 
 ```sh
-.venv/bin/python3 -m unittest discover -s tests -t .. -v
+.venv/bin/python3 -B ../scripts/ui_audit/guarded_tests.py tests.test_bridge -v
+.venv/bin/python3 -B ../scripts/ui_audit/guarded_tests.py core.tests.test_crash_log -v
 ./build_dmg.sh
 ```
 
 From `win_app`:
 
 ```powershell
-python -m unittest discover -s tests -v
-.\build_win_app.ps1
+.\build_win_app.ps1 -PrivateTest -Unsigned -Since <ref>
+.\build_win_app.ps1 -PrivateTest -Unsigned -ModulesFile .\affected-tests.txt
 ```
 
-A local Mac build is signed with the release's Developer ID identity when the login keychain can
-reach it, so privacy grants carry between local builds and releases, and ad-hoc otherwise (over
-SSH), under the hardened runtime either way. It is not notarised.
+Replace `<ref>` with a Git commit, branch or tag. The build checks committed, staged, unstaged
+and non-ignored untracked Python changes against that ref. It selects changed tests, tests that
+directly import or mention changed Python modules, and the core-flow tests for pairing, crossing,
+input and saving settings. The text scan can match comments and strings. Use a manifest when
+changes need coverage through transitive imports, computed module names or non-Python files.
+
+`-ModulesFile` takes precedence over `-Since`. List one test module per line, using
+`test_x.py` for Windows tests and `core.test_x.py` for shared tests.
+
+A local Mac build uses Developer ID by default so privacy grants carry between local builds and
+releases. To explicitly sign an ordinary local build ad hoc, run
+`BEAMER_SIGN_IDENTITY=- ./build_dmg.sh`. The signed `--app-only` build and `--release` require
+Developer ID. All signed builds use the hardened runtime. Local builds skip notarisation.
 
 What both apps run the same way (`protocol.py`, `pairing.py`, `receiver.py`, `return_edge.py`, the
 crossing effects and others) lives once in `core/`, which both apps import and both packagers
 bundle; `core/tests` runs inside each app's suite. Linux uses the Windows app's Qt shell and its
-Linux back ends, packaged as a Flatpak. `tokens.py` is still copied into `win_app`, and a
+Linux back ends, packaged as native Linux builds (`.deb`, `.rpm`, Arch `PKGBUILD`, Nix flake) and
+as a Flatpak. `tokens.py` is still copied into `win_app`, and a
 test fails if the two drift. `Beamer.svg` is the master of the mark, and `Beamer.ico`, `Beamer.png` and
 `Beamer.icns` are rendered from it.
 
@@ -486,7 +612,8 @@ uncommitted changes outside `docs/`, upload nothing except the Mac's notary subm
 to `docs/beamer-releases/<version>/` in the folder that contains the repository.
 
 On the Mac, from `mac_app`, in a desktop session (the keychain will not release a Developer ID
-identity over SSH):
+identity over SSH), run the full Mac and core test inventories once on the final public candidate.
+Run one module per process, listing core modules individually. Then package that candidate:
 
 ```sh
 ./build_dmg.sh --release
@@ -503,9 +630,12 @@ On Windows, from `win_app`:
 .\build_win_app.ps1 -Release
 ```
 
-It runs the tests, builds `Beamer.exe` and compiles `Beamer-Setup.iss` with Inno Setup 6 into
+It runs the full Windows and shared test inventory. A validated `-QualificationReceipt` can
+stand in for a completed full run. `-Release` cannot use `-Since` or `-ModulesFile`.
+The build produces `Beamer.exe` and compiles `Beamer-Setup.iss` with Inno Setup 6 into
 `Beamer-Setup-<version>.exe`. The installer adds firewall rules; its optional start-at-sign-in
-task is off by default.
+task is off by default. A release build includes the secure desktop service, as the published
+installer does; add `-WithoutSecureDesktop` to leave it out.
 
 </details>
 

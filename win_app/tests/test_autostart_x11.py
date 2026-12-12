@@ -100,6 +100,16 @@ class AutostartX11Test(unittest.TestCase):
         self.entry.write_text(text + "Hidden=false\n", encoding="utf-8")
         self.assertTrue(autostart_x11.is_enabled(base=self.base))
 
+    def test_malformed_entries_are_not_enabled(self):
+        self.entry.parent.mkdir()
+        for text in ("", "[Other]\nType=Application\nExec=beamer\n",
+                     "[Desktop Entry]\nType=Application\n",
+                     "[Desktop Entry]\nType=Link\nExec=beamer\n",
+                     "[Desktop Entry]\nType=Application\nExec=   \n"):
+            with self.subTest(text=text):
+                self.entry.write_text(text, encoding="utf-8")
+                self.assertFalse(autostart_x11.is_enabled(base=self.base))
+
     def test_gnome_switch_off_reads_as_disabled(self):
         self.enable()
         text = self.entry.read_text(encoding="utf-8").replace("Autostart-enabled=true", "Autostart-enabled=false")

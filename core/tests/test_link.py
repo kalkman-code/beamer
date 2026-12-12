@@ -58,7 +58,91 @@ def machine_with_peer(**kwargs):
     return Machine([make(B, "Peer")], **kwargs).start()
 
 
+def retry_waits(link):
+    """Signal that the dial loop evaluated its entry and reached a retry wait."""
+    waiting = threading.Event()
+    original = link._wake.wait
+
+    def wait(timeout=None):
+        waiting.set()
+        return original(timeout)
+
+    link._wake.wait = wait
+    return waiting
+
+
 class ResponseTimeLinkTests(unittest.TestCase):
+    def test_idle_probes_survive_full_file_drag_capabilities_and_reconnect(self):
+        from core.tests.test_key_routes import native_capabilities
+        caps = ["file_drag_v1" if cap == "ping_rtt" else cap for cap in native_capabilities()]
+        offered = protocol.caps_for_peer(caps, "windows")
+        self.assertEqual(len(offered), 16)
+        self.assertIn("file_drag_v1", offered)
+        self.assertTrue(set(protocol.FILE_DRAG_REQUIRED).issubset(offered))
+        self.assertIn("files_v1", offered)
+        self.assertIn("display_peer_v1", offered)
+        self.assertNotIn("ping_rtt", offered)
+        machine = machine_with_peer(caps=caps)
+        self.addCleanup(machine.stop)
+        side = Side(machine)
+        side.identity = lambda: {"id": B, "name": "Near", "platform": "macos", "app": "1.6.0",
+                                 "caps": caps, "port": 24820}
+        link = side.link()
+        self.addCleanup(link.stop)
+        link.start()
+        self.assertTrue(wait_for(lambda: link.response_time_ms is not None, 4.0))
+        self.assertTrue(wait_for(lambda: machine.responder.response_time_ms(B) is not None, 4.0))
+        self.assertEqual(link.round_trips(), [], "idle RTT must not depend on input ACKs")
+        self.assertIn("file_drag_v1", link.caps)
+        self.assertTrue(set(protocol.FILE_DRAG_REQUIRED).issubset(link.caps))
+        self.assertIn("files_v1", link.caps)
+        self.assertIn("display_peer_v1", link.caps)
+        self.assertNotIn("ping_rtt", link.caps)
+        self.assertEqual(machine.injected(), [])
+        from types import SimpleNamespace
+        from core.tests.app_methods import load_methods
+        peer = protocol.id_text(HERE)
+        mac = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", ["_header_response_time"],
+                           {"protocol": protocol})()
+        mac.windows_input = None
+        mac.controller = SimpleNamespace(owner=SimpleNamespace(on=peer), cfg=SimpleNamespace(hide_addresses=False),
+            _owner_lock=threading.RLock(),
+            _peers_up={peer: link}, _link_of=lambda _peer: link, _status_link=lambda: link,
+            _label=lambda _wanted: "Peer")
+        qt = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_header_response_time"],
+                          {"protocol": protocol})()
+        qt._peer_entries = [{"id": peer}]
+        qt.sender = SimpleNamespace(owner=HERE, links=SimpleNamespace(up=lambda _peer: True,
+                                                                    _link=lambda _peer: link))
+        qt.server = SimpleNamespace(owner=None, links=lambda: set())
+        qt._label_of = lambda _peer: "Peer"
+        for app in (mac, qt):
+            label, measured, connected = app._header_response_time()
+            self.assertEqual(label, "Peer")
+            self.assertTrue(connected)
+            self.assertIsInstance(measured, int)
+        link.stop()
+        self.assertIsNone(link.response_time_ms)
+        self.assertTrue(wait_for(lambda: machine.responder.response_time_ms(B) is None))
+        link.start()
+        self.assertTrue(wait_for(lambda: link.response_time_ms is not None, 4.0))
+
+    def test_legacy_initiator_without_ping_support_receives_no_probes(self):
+        from core.tests.responder_harness import Initiator
+        machine = machine_with_peer(caps=CAPS)
+        self.addCleanup(machine.stop)
+        legacy = Initiator(machine)
+        self.addCleanup(legacy.close)
+        legacy.handshake(legacy.hello())
+        self.assertTrue(wait_for(lambda: B in machine.responder.links()))
+        inbound = machine.responder._links[B]
+        self.assertFalse(inbound.response_time_enabled)
+        for _ in range(4):
+            legacy.send(protocol.ping_msg())
+            self.assertIsNotNone(legacy.expect(protocol.MSG_ACK))
+        self.assertFalse(any(message["type"] == protocol.MSG_PING for message in legacy.seen))
+        self.assertIsNone(machine.responder.response_time_ms(B))
+
     def test_capable_initiator_keeps_legacy_peer_pings_empty(self):
         pings = []
 
@@ -98,12 +182,24 @@ class ResponseTimeLinkTests(unittest.TestCase):
         now[0] += 0.02
         link._handle_ping(protocol.ping_msg(echo=probe))
         self.assertEqual(link.response_time_ms, 20)
+        self.assertIsNone(link.peer_response_time_ms)
         self.assertEqual(link._last_ack_seq, -1)
         self.assertIsNone(link.last_ack_at)
         self.assertEqual(link._ack_stall_credit, {})
         now[0] = 10.0 + link_module.ACK_STALL_SECONDS + 0.01
         with self.assertRaisesRegex(link_module.LinkEnded, "stopped acknowledging input"):
             link._tick(now[0])
+
+    def test_ping_rtt_reports_the_peer_direction_without_acknowledging_input(self):
+        now = [10.0]
+        link = Side(None).link(clock=lambda: now[0])
+        link._live = True
+        link._response_time_enabled = True
+        link._handle_ping(protocol.ping_msg(rtt_ms=24))
+        self.assertEqual(link.peer_response_time_ms, 24)
+        now[0] += 3.001
+        self.assertIsNone(link.peer_response_time_ms)
+        self.assertEqual(link._last_ack_seq, -1)
 
     def test_negotiated_probes_measure_both_link_directions_and_clear_on_close(self):
         caps = tuple(CAPS) + ("ping_rtt",)
@@ -119,7 +215,11 @@ class ResponseTimeLinkTests(unittest.TestCase):
         link.start()
 
         self.assertTrue(wait_for(lambda: link.response_time_ms is not None, 5.0))
-        self.assertIsNotNone(machine.responder.response_time_ms(B))
+        self.assertTrue(wait_for(lambda: machine.responder.response_time_ms(B) is not None, 5.0))
+        self.assertTrue(wait_for(lambda: link.response_jitter_ms is not None, 5.0))
+        self.assertTrue(wait_for(lambda: machine.responder.response_jitter_ms(B) is not None, 5.0))
+        self.assertTrue(wait_for(lambda: link.peer_response_time_ms is not None, 5.0))
+        self.assertTrue(wait_for(lambda: machine.responder.peer_response_time_ms(B) is not None, 5.0))
 
         deadline = time.monotonic() + 3.2
         while time.monotonic() < deadline:
@@ -130,7 +230,11 @@ class ResponseTimeLinkTests(unittest.TestCase):
 
         link.stop()
         self.assertIsNone(link.response_time_ms)
+        self.assertIsNone(link.response_jitter_ms)
         self.assertTrue(wait_for(lambda: machine.responder.response_time_ms(B) is None))
+        self.assertTrue(wait_for(lambda: machine.responder.response_jitter_ms(B) is None))
+        self.assertIsNone(link.peer_response_time_ms)
+        self.assertTrue(wait_for(lambda: machine.responder.peer_response_time_ms(B) is None))
 
 
 class Scripted:
@@ -144,6 +248,9 @@ class Scripted:
         self.port = self.listener.getsockname()[1]
         self.connections = 0
         self.stopped = False
+        self._lock = threading.Lock()
+        self._clients = set()
+        self._workers = []
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
@@ -153,8 +260,15 @@ class Scripted:
                 connection, _ = self.listener.accept()
             except OSError:
                 return
-            self.connections += 1
-            threading.Thread(target=self._one, args=(connection,), daemon=True).start()
+            with self._lock:
+                if self.stopped:
+                    connection.close()
+                    return
+                self.connections += 1
+                self._clients.add(connection)
+                worker = threading.Thread(target=self._one, args=(connection,), daemon=True)
+                self._workers.append(worker)
+                worker.start()
 
     def _one(self, connection):
         try:
@@ -166,10 +280,30 @@ class Scripted:
                 connection.close()
             except OSError:
                 pass
+            with self._lock:
+                self._clients.discard(connection)
+
+    def hold(self, connection):
+        """Keep the peer open until the link closes it, independent of runner load."""
+        connection.settimeout(None)
+        while connection.recv(65536):
+            pass
 
     def stop(self):
-        self.stopped = True
+        with self._lock:
+            self.stopped = True
+            clients = list(self._clients)
+        for connection in [self.listener, *clients]:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         self.listener.close()
+        self.thread.join(2)
+        for worker in self._workers:
+            worker.join(2)
+        if self.thread.is_alive() or any(worker.is_alive() for worker in self._workers):
+            raise AssertionError("scripted peer threads survived test cleanup")
 
 
 def scripted_session(connection, token):
@@ -189,6 +323,7 @@ class LinkHandshakeTests(unittest.TestCase):
     def start(self, side, **kwargs):
         link = side.link(**kwargs)
         self.addCleanup(link.stop)
+        self.waiting = retry_waits(link)
         link.start()
         return link
 
@@ -224,7 +359,7 @@ class LinkHandshakeTests(unittest.TestCase):
     def test_a_typed_token_is_never_dialled(self):
         side = Side(self.machine, token="hunter2")
         link = self.start(side)
-        time.sleep(0.4)
+        self.assertTrue(self.waiting.wait(3), "the dial loop never checked the typed token")
         self.assertEqual(self.machine.links, [])
         self.assertFalse(link.live())
 
@@ -235,7 +370,7 @@ class LinkHandshakeTests(unittest.TestCase):
                 side.peer().update(fields)
                 now = [1000.0]
                 link = self.start(side, clock=lambda: now[0])
-                time.sleep(0.4)
+                self.assertTrue(self.waiting.wait(3), "the dial loop never checked the migrated entry")
                 self.assertEqual(self.machine.links, [])
                 self.assertFalse(link.live())
                 now[0] += 60
@@ -247,12 +382,12 @@ class LinkHandshakeTests(unittest.TestCase):
         side = Side(self.machine)
         side.peer()["send"] = False
         self.start(side)
-        time.sleep(0.3)
+        self.assertTrue(self.waiting.wait(3), "the dial loop never checked the send switch")
         self.assertEqual(self.machine.links, [])
 
 
     def test_a_peer_that_does_not_know_the_key_id_closes_and_the_text_follows_linked(self):
-        for linked, expected in ((False, "Update Beamer on Far to 1.5.0"), (True, "closed the connection")):
+        for linked, expected in ((False, "Update Beamer on Far."), (True, "closed the connection")):
             side = Side(self.machine, token=other_token(), linked=linked)
             link = self.start(side)
             self.assertTrue(wait_for(lambda: side.states and not side.states[-1][0]), side.states)
@@ -270,17 +405,24 @@ class LinkHandshakeTests(unittest.TestCase):
         side = Side(self.machine)
         reads = []
         load = side.settings.load
+        error = PermissionError("settings.json is locked")
 
         def flaky():
             reads.append(1)
             if len(reads) == 1:
-                raise PermissionError("settings.json is locked")
+                raise error
             return load()
 
         side.book = receiver.PeerBook(flaky, side.settings.save)
-        link = self.start(side)
-        self.assertTrue(wait_for(lambda: side.ups, 5.0), side.states)
-        self.assertTrue(link.running)
+        with self.assertLogs(link_module.LOGGER, level="ERROR") as logged:
+            link = self.start(side)
+            try:
+                self.assertTrue(wait_for(lambda: side.ups, 5.0), side.states)
+                self.assertTrue(link.running)
+            finally:
+                link.stop()
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("Beamer", "ERROR", "Could not read the settings for a link; trying again", (), PermissionError, error)])
 
 
 def ident_other():
@@ -308,7 +450,7 @@ class LinkRefusalTests(unittest.TestCase):
         def script(connection):
             connection.recv(62)
             connection.sendall(b"BEAMY\x05" + bytes(8))
-            time.sleep(0.5)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
@@ -317,11 +459,11 @@ class LinkRefusalTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: side.states), side.states)
         self.assertIn("Update Beamer on Far: it is older than this one", side.last_text())
 
-    def test_two_machines_of_one_name_are_told_apart_in_what_the_link_says(self):
+    def test_two_machines_of_one_name_are_named_without_exposing_ids(self):
         def script(connection):
             connection.recv(62)
             connection.sendall(b"BEAMY\x05" + bytes(8))
-            time.sleep(0.5)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
@@ -331,13 +473,13 @@ class LinkRefusalTests(unittest.TestCase):
         side.settings.data["peers"].append(twin)
         self.link(side)
         self.assertTrue(wait_for(lambda: side.states), side.states)
-        self.assertIn(f"Update Beamer on Studio ({protocol.id_text(HERE)[-4:]}): it is older than this one", side.last_text())
+        self.assertIn("Update Beamer on Studio: it is older than this one", side.last_text())
 
     def test_a_newer_peer_says_this_machine_is_older(self):
         def script(connection):
             connection.recv(62)
             connection.sendall(b"BEAMY\x07" + bytes(8))
-            time.sleep(0.5)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
@@ -349,20 +491,20 @@ class LinkRefusalTests(unittest.TestCase):
     def test_a_peer_that_is_not_a_beamer_is_said_to_be_one_from_before_version_4(self):
         def script(connection):
             connection.recv(62)
-            time.sleep(6)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
         side.peer()["port"] = server.port
         self.link(side)
         self.assertTrue(wait_for(lambda: side.states, 8.0), side.states)
-        self.assertIn("before version 4", side.last_text())
+        self.assertIn("Check that Beamer is open and up to date there.", side.last_text())
 
     def test_a_peer_that_answers_with_something_else_is_said_not_to_be_a_beamer(self):
         def script(connection):
             connection.recv(62)
             connection.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
-            time.sleep(0.5)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
@@ -375,7 +517,7 @@ class LinkRefusalTests(unittest.TestCase):
         def script(connection):
             connection.recv(62)
             connection.sendall(b"BEAMY\x06" + bytes(8) + bytes(16) + bytes(32))
-            time.sleep(0.5)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
@@ -388,14 +530,14 @@ class LinkRefusalTests(unittest.TestCase):
         def script(connection):
             session, _ = scripted_session(connection, TOKENS[B])
             protocol.send_msg(connection, session, protocol.wrong_id_v6())
-            time.sleep(0.3)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
         side.peer()["port"] = server.port
         link = self.link(side)
         self.assertTrue(wait_for(lambda: side.states))
-        self.assertIn("under another machine: use Re-pair on Overview", side.last_text())
+        self.assertIn("under another computer. Use Re-pair on Computers.", side.last_text())
         self.assertEqual(side.peer().get("dormant_reason"), "wrong_id")
         seen = server.connections
         time.sleep(0.5)
@@ -419,15 +561,15 @@ class LinkRefusalTests(unittest.TestCase):
         return wait_for(lambda: len(side.states) >= count, 5.0)
 
     def test_a_machine_that_closes_unanswered_for_a_minute_is_said_to_have_removed_this_one_and_dialled_slowly(self):
-        # 06-10-2026: the lent laptop dialled the rig every two seconds on a pairing the rig no longer had.
+        # The laptop dialled the PC every two seconds on a pairing the PC no longer had.
         server, side, now = self.closing_peer(linked=True)
         self.link(side, clock=lambda: now[0])
         self.assertTrue(self.seen(side, 3), side.states)
         self.assertTrue(all("no longer has this pairing" not in text for _up, text in side.states))
-        self.assertIn("may have removed this machine", side.states[0][1])
+        self.assertIn("may have removed this computer", side.states[0][1])
         now[0] += link_module.FORGOTTEN_AFTER_SECONDS
         self.assertTrue(wait_for(lambda: "no longer has this pairing" in (side.last_text() or ""), 5.0), side.states)
-        self.assertEqual(side.last_text(), "Far no longer has this pairing: use Re-pair on Overview")
+        self.assertEqual(side.last_text(), "Far no longer has this pairing. Use Re-pair on Computers.")
         self.assertEqual(side.peer().get("dormant_reason"), "forgotten")
         seen = server.connections
         time.sleep(0.5)
@@ -476,7 +618,7 @@ class LinkRefusalTests(unittest.TestCase):
         def script(connection):
             session, _ = scripted_session(connection, TOKENS[B])
             protocol.send_msg(connection, session, protocol.invalid_hello_v6())
-            time.sleep(0.3)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
@@ -489,7 +631,7 @@ class LinkRefusalTests(unittest.TestCase):
         def script(connection):
             session, _ = scripted_session(connection, TOKENS[B])
             protocol.send_msg(connection, session, protocol.welcome_v6(B, "Me", "macos", "1.5.0", CAPS, True))
-            time.sleep(0.3)
+            server.hold(connection)
 
         server = self.serve(script)
         side = Side(None)
@@ -500,6 +642,96 @@ class LinkRefusalTests(unittest.TestCase):
         self.assertIn("different Beamer", side.last_text())
         self.assertEqual(side.peer()["id"], "")
         self.assertEqual(side.ups, [])
+
+
+class LocalStopReadErrorTests(unittest.TestCase):
+    def test_a_read_error_from_local_stop_reports_off_and_keeps_the_down_callback(self):
+        machine = machine_with_peer()
+        self.addCleanup(machine.stop)
+        side = Side(machine)
+        link = side.link()
+        self.addCleanup(link.stop)
+
+        def stopped_read(*args, **kwargs):
+            link.stop()
+            raise OSError(10038, "synthetic stopped socket")
+
+        with mock.patch.object(link, "_read", side_effect=stopped_read):
+            link.start()
+            self.assertTrue(wait_for(lambda: side.states and not link.running), side.states)
+        self.assertTrue(side.ups, "the real peer must complete its handshake")
+        self.assertEqual(side.states[-1], (False, "This link was stopped"))
+        self.assertEqual(link.kind, "off")
+        self.assertFalse(link.live())
+        self.assertTrue(wait_for(lambda: (B, False) in machine.links))
+
+    def test_a_read_error_without_local_stop_still_reports_failure(self):
+        machine = machine_with_peer()
+        self.addCleanup(machine.stop)
+        side = Side(machine)
+        link = side.link(reconnect_seconds=60)
+        self.addCleanup(link.stop)
+        error = OSError(10038, "synthetic unexpected socket failure")
+        with mock.patch.object(link, "_read", side_effect=error):
+            link.start()
+            self.assertTrue(wait_for(lambda: any(not up for up, _ in side.states)), side.states)
+            self.assertEqual(link.kind, "failed")
+            self.assertEqual(side.states[-1], (False, f"The link to Here failed: {error}"))
+
+    def test_an_explicit_drop_reason_survives_a_local_stop_read_error(self):
+        machine = machine_with_peer()
+        self.addCleanup(machine.stop)
+        side = Side(machine)
+        link = side.link()
+        self.addCleanup(link.stop)
+
+        def dropped_read(*args, **kwargs):
+            link.drop("synthetic explicit drop")
+            link.stop()
+            raise OSError(10038, "synthetic stopped socket")
+
+        with mock.patch.object(link, "_read", side_effect=dropped_read):
+            link.start()
+            self.assertTrue(wait_for(lambda: side.states and not link.running), side.states)
+        self.assertEqual(link.kind, "failed")
+        self.assertEqual(side.states[-1], (False, "synthetic explicit drop"))
+
+    def test_retry_backoff_seconds_grows_exponentially_and_caps(self):
+        from core.link import retry_backoff_seconds
+        self.assertEqual(
+            [retry_backoff_seconds(step, base=1.0, maximum=30.0) for step in range(7)],
+            [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0],
+        )
+        self.assertEqual(retry_backoff_seconds(-2, base=0.01, maximum=1.0), 0.05)
+
+    def test_start_from_down_callback_restarts_a_stopped_link(self):
+        machine = machine_with_peer()
+        self.addCleanup(machine.stop)
+        side = Side(machine)
+        restarted = False
+
+        def on_state(current, up, text):
+            nonlocal restarted
+            side.states.append((up, text))
+            if not up and current.kind == "off" and not restarted:
+                restarted = True
+                current.start()
+
+        link = OutboundLink(
+            TOKENS[B], side.book, side.identity,
+            state=on_state,
+            up=lambda _link, fields: side.ups.append(fields),
+            message=lambda _link, msg: side.messages.append(msg),
+            reconnect_seconds=0.05,
+        )
+        self.addCleanup(link.stop)
+        link.start()
+        self.assertTrue(wait_for(lambda: len(side.ups) == 1), side.states)
+        link.stop(wait=True)
+        self.assertTrue(wait_for(lambda: len(side.ups) == 2 and link.live()), side.states)
+        self.assertTrue(link.running)
+        self.assertEqual(link.kind, "connected")
+
 
 
 class LinkLiveTests(unittest.TestCase):
@@ -573,15 +805,46 @@ class LinkLiveTests(unittest.TestCase):
 
     def test_a_clipboard_is_dropped_when_the_peer_lacks_the_capability(self):
         self.link._caps = frozenset()
-        self.assertTrue(self.link.post(protocol.clipboard_msg("hello")))
-        time.sleep(0.2)
+        with mock.patch.object(self.link, "_enqueue", wraps=self.link._enqueue) as enqueue:
+            self.assertTrue(self.link.post(protocol.clipboard_msg("hello")))
+        self.assertNotIn(protocol.MSG_CLIPBOARD, [call.args[0]["type"] for call in enqueue.call_args_list])
         self.assertEqual(self.machine.clipboard.set_calls, [])
 
     def test_settings_are_not_sent_to_a_peer_without_the_capability(self):
         self.link._caps = frozenset()
-        self.assertTrue(self.link.post(protocol.settings_msg({"a": 1})))
-        time.sleep(0.2)
+        with mock.patch.object(self.link, "_enqueue", wraps=self.link._enqueue) as enqueue:
+            self.assertTrue(self.link.post(protocol.settings_msg({"a": 1})))
+        self.assertNotIn(protocol.MSG_SETTINGS, [call.args[0]["type"] for call in enqueue.call_args_list])
         self.assertEqual(self.machine.settings_seen, [])
+
+    def test_server_action_messages_require_negotiated_capability_in_both_directions(self):
+        request = {"type": "server_menu_get", "data": {"request_id": "menu_1"}}
+        queued = []
+        self.link._enqueue = lambda message, seq: queued.append(message) or True
+        self.link._caps = frozenset()
+        self.link._own_caps = frozenset()
+        self.assertFalse(self.link.post(request))
+        self.link._caps = frozenset({"server_v2"})
+        self.assertFalse(self.link.post(request))
+        self.link._own_caps = frozenset({"server_v2"})
+        self.assertTrue(self.link.post(request))
+        self.assertEqual(queued, [request])
+        self.assertFalse(self.link.post({"type": "server_unrecognised", "data": {}}))
+
+        response = protocol.Message({"type": "server_menu", "data": {"request_id": "menu_1"}})
+        server_messages = lambda: [message for message in self.side.messages
+                                   if message.get("type") == "server_menu"]
+        baseline = len(server_messages())
+        self.link._own_caps = frozenset()
+        self.link._caps = frozenset()
+        self.link._deal(response, time.monotonic())
+        self.assertEqual(len(server_messages()), baseline)
+        self.link._caps = frozenset({"server_v2"})
+        self.link._deal(response, time.monotonic())
+        self.assertEqual(len(server_messages()), baseline)
+        self.link._own_caps = frozenset({"server_v2"})
+        self.link._deal(response, time.monotonic())
+        self.assertTrue(wait_for(lambda: len(server_messages()) > baseline))
 
     def test_focus_display_target_is_stripped_for_a_peer_without_displays(self):
         self.link._caps = frozenset()
@@ -592,6 +855,21 @@ class LinkLiveTests(unittest.TestCase):
         message = queued[0]
         self.assertNotIn("display", message["data"])
         self.assertNotIn("side", message["data"])
+
+    def test_headless_focus_cannot_escape_without_binding_caps_or_return_edge(self):
+        from core.tests.test_headless_media_security import MODE
+        binding = dict(visit_id='11' * 16, output_id='22' * 16,
+                       display_id='9', mode=MODE, generation=1)
+        message = protocol.focus_v6(1, HERE, edge='right', offset=.5,
+                                    display='9', side='left', headless_binding=binding)
+        queued = []
+        self.link._enqueue = lambda value, seq: queued.append(value) or True
+        self.link._caps = frozenset({'displays', 'display_peer_v1'})
+        self.link._own_caps = frozenset({'displays', 'display_peer_v1', 'headless_display_v1'})
+        self.assertFalse(self.link.post(message))
+        self.link._caps = self.link._own_caps
+        self.assertFalse(self.link.post(message))
+        self.assertEqual(queued, [])
 
     def test_the_link_reconnects_after_the_responder_closes_it(self):
         first = len(self.side.ups)
@@ -620,10 +898,11 @@ def protocol_id(ident):
 
 class LinkLivenessTests(unittest.TestCase):
     def test_a_silent_peer_ends_the_link_after_two_seconds(self):
+        from core import link_trace
         def script(connection):
             session, hello = scripted_session(connection, TOKENS[B])
             protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
-            time.sleep(6)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -631,11 +910,19 @@ class LinkLivenessTests(unittest.TestCase):
         side.peer()["port"] = server.port
         link = side.link(reconnect_seconds=30)
         self.addCleanup(link.stop)
-        link.start()
-        self.assertTrue(wait_for(lambda: side.ups))
-        began = time.monotonic()
-        self.assertTrue(wait_for(lambda: any(not up and "stopped responding" in text
-                                             for up, text in side.states), 5.0), side.states)
+        # No input owner or platform adapter: an idle link must still leave evidence.
+        with mock.patch.object(link_trace, "dump_peer", wraps=link_trace.dump_peer) as dump:
+            link.start()
+            self.assertTrue(wait_for(lambda: side.ups))
+            began = link._last_rx
+            self.assertTrue(wait_for(lambda: any(not up and "stopped responding" in text
+                                                 for up, text in side.states), 5.0), side.states)
+            self.assertTrue(wait_for(lambda: dump.called), "idle timeout left no stall record")
+            dump.assert_called_once_with(link.peer_id, "link_lost")
+            trace = link._timing.trace.snapshot("link_lost", "test")
+            deadlines = [event for event in trace["events"] if event[1] == "silence_deadline"]
+            self.assertEqual(len(deadlines), 1)
+            self.assertGreaterEqual(deadlines[0][-1], int(link_module.SILENCE_SECONDS * 1e9))
         self.assertGreaterEqual(time.monotonic() - began, 1.5)
         self.assertFalse(link.live())
 
@@ -671,7 +958,7 @@ class LinkLivenessTests(unittest.TestCase):
             session, hello = scripted_session(connection, TOKENS[B])
             protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
             protocol.send_msg(connection, session, protocol.ack_v6(5, 0))
-            time.sleep(1)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -688,7 +975,7 @@ class LinkLivenessTests(unittest.TestCase):
             session, hello = scripted_session(connection, TOKENS[B])
             protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
             protocol.send_msg(connection, session, {"type": "ack", "data": {"seq": 0, "held_us": -1}})
-            time.sleep(1)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -709,10 +996,11 @@ class LinkLivenessTests(unittest.TestCase):
             protocol.send_msg(connection, session, protocol.ack_v6(0, 0, locked=True))
             cleared.wait(5)
             protocol.send_msg(connection, session, protocol.ack_v6(0, 0))
-            time.sleep(2)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
+        self.addCleanup(cleared.set)
         side = Side(None)
         side.peer()["port"] = server.port
         link = side.link(reconnect_seconds=30)
@@ -749,7 +1037,7 @@ class AckStallTests(unittest.TestCase):
             clipboard = session.seal(protocol.clipboard_msg("c" * protocol.CLIPBOARD_MAX_BYTES))
             acknowledgement = session.seal(protocol.ack_v6(seq, 0))
             connection.sendall(clipboard + acknowledgement)
-            time.sleep(2)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -792,7 +1080,7 @@ class AckStallTests(unittest.TestCase):
                 connection.sendall(frame[offset:offset + 8192])
                 time.sleep(0.12)
             protocol.send_msg(connection, session, protocol.ack_v6(seq, 0))
-            time.sleep(2)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -803,7 +1091,8 @@ class AckStallTests(unittest.TestCase):
         link.start()
         self.assertTrue(wait_for(lambda: side.ups))
         self.assertTrue(link.send_input(protocol.key_msg("keydown", "a")))
-        self.assertTrue(wait_for(lambda: link._last_ack_seq == 1, 6.0), side.states)
+        # The paced fragment writes can take more than six seconds on macOS.
+        self.assertTrue(wait_for(lambda: link._last_ack_seq == 1, 12.0), side.states)
         self.assertTrue(link.live())
 
     def test_a_live_heartbeat_cannot_keep_unacknowledged_input_away(self):
@@ -857,7 +1146,7 @@ class AckStallTests(unittest.TestCase):
 class LinkFollowTests(unittest.TestCase):
     def link(self, clock, tried):
         side = Side(None)
-        side.peer()["host"] = "192.168.77.7"
+        side.peer()["host"] = "192.0.2.7"
         side.peer()["host_pinned"] = False
 
         def factory(address, timeout=None):
@@ -879,22 +1168,22 @@ class LinkFollowTests(unittest.TestCase):
         link.start()
         self.assertTrue(wait_for(lambda: tried))
         tried.clear()
-        beacon = [{"name": "Far", "address": "192.168.77.9"}, {"name": "Other", "address": "192.168.77.10"}]
+        beacon = [{"name": "Far", "address": "192.0.2.9"}, {"name": "Other", "address": "192.0.2.10"}]
         link.follow(beacon)
         time.sleep(0.2)
-        self.assertNotIn(("192.168.77.9", 24820), tried)
+        self.assertNotIn(("192.0.2.9", 24820), tried)
         clock.now += 11
         link.follow(beacon)
-        self.assertTrue(wait_for(lambda: ("192.168.77.9", 24820) in tried), tried)
-        self.assertNotIn(("192.168.77.10", 24820), tried)
+        self.assertTrue(wait_for(lambda: ("192.0.2.9", 24820) in tried), tried)
+        self.assertNotIn(("192.0.2.10", 24820), tried)
         tried.clear()
         clock.now += 5
         link.follow(beacon)
         time.sleep(0.2)
-        self.assertNotIn(("192.168.77.9", 24820), tried)
+        self.assertNotIn(("192.0.2.9", 24820), tried)
         clock.now += 30
         link.follow(beacon)
-        self.assertTrue(wait_for(lambda: ("192.168.77.9", 24820) in tried), tried)
+        self.assertTrue(wait_for(lambda: ("192.0.2.9", 24820) in tried), tried)
 
     def test_discovery_matches_the_machine_name_not_its_local_label(self):
         clock, tried = FakeClock(), []
@@ -905,40 +1194,40 @@ class LinkFollowTests(unittest.TestCase):
         tried.clear()
         clock.now += 11
 
-        link.follow([{"name": "Work Mac", "address": "192.168.77.9"}])
+        link.follow([{"name": "Work Mac", "address": "192.0.2.9"}])
         time.sleep(0.1)
-        self.assertNotIn(("192.168.77.9", 24820), tried)
+        self.assertNotIn(("192.0.2.9", 24820), tried)
 
-        link.follow([{"name": "Far", "address": "192.168.77.10"}])
-        self.assertTrue(wait_for(lambda: ("192.168.77.10", 24820) in tried), tried)
+        link.follow([{"name": "Far", "address": "192.0.2.10"}])
+        self.assertTrue(wait_for(lambda: ("192.0.2.10", 24820) in tried), tried)
 
     def test_a_beacon_that_names_another_machine_is_never_tried_and_one_at_its_address_is_tried_last(self):
         clock, tried = FakeClock(), []
         side, link = self.link(clock, tried)
-        side.settings.data["peers"].append(entry(C, "Far", token=TOKENS[C], host="192.168.77.20", port=24820, send=True))
+        side.settings.data["peers"].append(entry(C, "Far", token=TOKENS[C], host="192.0.2.20", port=24820, send=True))
         link.start()
         self.assertTrue(wait_for(lambda: tried))
-        beacons = [{"name": "Far", "address": "192.168.77.20"},
-                   {"name": "Far", "address": "192.168.77.21", "id": protocol.id_text(C)},
-                   {"name": "Far", "address": "192.168.77.22", "id": protocol.id_text(HERE)}]
+        beacons = [{"name": "Far", "address": "192.0.2.20"},
+                   {"name": "Far", "address": "192.0.2.21", "id": protocol.id_text(C)},
+                   {"name": "Far", "address": "192.0.2.22", "id": protocol.id_text(HERE)}]
         tried.clear()
         clock.now += 11
         link.follow(beacons)
-        self.assertTrue(wait_for(lambda: ("192.168.77.22", 24820) in tried), tried)
-        self.assertNotIn(("192.168.77.20", 24820), tried)
+        self.assertTrue(wait_for(lambda: ("192.0.2.22", 24820) in tried), tried)
+        self.assertNotIn(("192.0.2.20", 24820), tried)
         # Two machines may have swapped addresses, so the other machine's saved one is still tried, last.
         clock.now += 31
         link.follow(beacons)
-        self.assertTrue(wait_for(lambda: ("192.168.77.20", 24820) in tried), tried)
-        self.assertNotIn(("192.168.77.21", 24820), tried)
+        self.assertTrue(wait_for(lambda: ("192.0.2.20", 24820) in tried), tried)
+        self.assertNotIn(("192.0.2.21", 24820), tried)
 
     def test_several_beacons_with_the_name_are_tried_in_turn(self):
         clock, tried = FakeClock(), []
         side, link = self.link(clock, tried)
         link.start()
         self.assertTrue(wait_for(lambda: tried))
-        beacons = [{"name": "Far", "address": "192.168.77.9"}, {"name": "Far", "address": "192.168.77.10"}]
-        for address in ("192.168.77.9", "192.168.77.10", "192.168.77.9"):
+        beacons = [{"name": "Far", "address": "192.0.2.9"}, {"name": "Far", "address": "192.0.2.10"}]
+        for address in ("192.0.2.9", "192.0.2.10", "192.0.2.9"):
             tried.clear()
             clock.now += 31
             link.follow(beacons)
@@ -950,22 +1239,22 @@ class LinkFollowTests(unittest.TestCase):
         link.start()
         self.assertTrue(wait_for(lambda: tried))
         clock.now += 11
-        link.follow([{"name": "Far", "address": "192.168.77.9"}])
-        self.assertTrue(wait_for(lambda: ("192.168.77.9", 24820) in tried))
-        self.assertEqual(side.peer()["host"], "192.168.77.7")
+        link.follow([{"name": "Far", "address": "192.0.2.9"}])
+        self.assertTrue(wait_for(lambda: ("192.0.2.9", 24820) in tried))
+        self.assertEqual(side.peer()["host"], "192.0.2.7")
 
     def test_the_address_is_saved_once_the_link_authenticates_there(self):
         machine = machine_with_peer()
         self.addCleanup(machine.stop)
         clock = FakeClock()
         side = Side(machine)
-        side.peer()["host"] = "10.255.255.1"
+        side.peer()["host"] = "198.51.100.1"
         side.peer()["host_pinned"] = False
 
         real = socket.create_connection
 
         def factory(address, timeout=None):
-            if address[0] == "10.255.255.1":
+            if address[0] == "198.51.100.1":
                 raise OSError("no route")
             return real(address, timeout=timeout)
 
@@ -1006,7 +1295,7 @@ class LinkHeldTests(unittest.TestCase):
                 message = protocol.recv_msg(connection, session)
             time.sleep(0.05)
             protocol.send_msg(connection, session, protocol.ack_v6(message["data"]["seq"], 5_000_000))
-            time.sleep(0.5)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -1056,7 +1345,7 @@ class LinkReviewFindingsTests(unittest.TestCase):
 
     def test_stop_during_a_handshake_ends_the_thread_and_start_runs_it_again(self):
         def script(connection):
-            time.sleep(6)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -1076,26 +1365,36 @@ class LinkReviewFindingsTests(unittest.TestCase):
 
     def test_stop_without_waiting_returns_at_once_reports_nothing_after_and_start_runs_it_again(self):
         # A window removing machines must not wait on a link thread that is in a handshake.
+        handshaking = threading.Event()
+        answer = threading.Event()
+        answered = threading.Event()
+
         def script(connection):
             session, hello = scripted_session(connection, TOKENS[B])
-            time.sleep(0.5)
-            protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
-            time.sleep(1)
+            handshaking.set()
+            answer.wait()
+            try:
+                protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
+            finally:
+                answered.set()
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
+        self.addCleanup(answer.set)
         side = Side(None)
         side.peer()["port"] = server.port
         link = side.link()
         self.addCleanup(link.stop)
         link.start()
-        self.assertTrue(wait_for(lambda: server.connections))
-        time.sleep(0.1)
+        self.assertTrue(handshaking.wait(3), "the peer never reached the welcome gate")
         began = time.monotonic()
         link.stop(wait=False)
         self.assertLess(time.monotonic() - began, 0.05)
         states, ups = list(side.states), list(side.ups)
-        time.sleep(1.2)
+        answer.set()
+        self.assertTrue(answered.wait(3), "the peer never attempted its late welcome")
+        self.assertTrue(wait_for(lambda: not link.running))
         self.assertEqual((side.states, side.ups), (states, ups))
         self.assertFalse(link.running)
         before = server.connections
@@ -1103,23 +1402,33 @@ class LinkReviewFindingsTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: server.connections > before), "the link did not dial again")
 
     def test_nothing_is_reported_after_stop_returns(self):
+        handshaking = threading.Event()
+        answer = threading.Event()
+        answered = threading.Event()
+
         def script(connection):
             session, hello = scripted_session(connection, TOKENS[B])
-            time.sleep(0.8)
-            protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
-            time.sleep(1)
+            handshaking.set()
+            answer.wait()
+            try:
+                protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
+            finally:
+                answered.set()
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
+        self.addCleanup(answer.set)
         side = Side(None)
         side.peer()["port"] = server.port
         link = side.link()
+        self.addCleanup(link.stop)
         link.start()
-        self.assertTrue(wait_for(lambda: server.connections))
-        time.sleep(0.2)
+        self.assertTrue(handshaking.wait(3), "the peer never reached the welcome gate")
         link.stop()
         states, ups, saved = list(side.states), list(side.ups), side.settings.saves
-        time.sleep(1.5)
+        answer.set()
+        self.assertTrue(answered.wait(3), "the peer never attempted its late welcome")
         self.assertEqual((side.states, side.ups, side.settings.saves), (states, ups, saved))
 
     def test_a_failed_try_at_a_beacons_address_shows_nothing_and_blocks_nothing(self):
@@ -1130,13 +1439,13 @@ class LinkReviewFindingsTests(unittest.TestCase):
         self.addCleanup(server.stop)
         clock = FakeClock()
         side = Side(None)
-        side.peer()["host"] = "10.255.255.1"
+        side.peer()["host"] = "198.51.100.1"
         side.peer()["host_pinned"] = False
         side.peer()["port"] = server.port
         real = socket.create_connection
 
         def factory(address, timeout=None):
-            if address[0] == "10.255.255.1":
+            if address[0] == "198.51.100.1":
                 raise OSError("no route")
             return real(address, timeout=timeout)
 
@@ -1167,7 +1476,7 @@ class LinkReviewFindingsTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: tried))
         clock.now += 11
         side.peer()["send"] = False
-        link._try_host = "192.168.77.9"
+        link._try_host = "192.0.2.9"
         link._wake.set()
         tried.clear()
         time.sleep(0.4)
@@ -1207,6 +1516,7 @@ class LinkReviewFindingsTests(unittest.TestCase):
     def test_send_input_takes_only_input_and_filters_media_keys(self):
         side = Side(None)
         link = side.link()
+        link.peer_id = side.peer()["id"]
         link._live = True
         link._sock = object()
         link._caps = frozenset()
@@ -1246,6 +1556,7 @@ class LinkFramingTests(unittest.TestCase):
             session, hello = scripted_session(connection, TOKENS[B])
             protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
             after_welcome(connection, session)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -1263,7 +1574,6 @@ class LinkFramingTests(unittest.TestCase):
             for index in range(len(frame)):
                 connection.sendall(frame[index:index + 1])
                 time.sleep(0.002)
-            time.sleep(1)
 
         side, link = self.serve(after)
         self.assertTrue(wait_for(lambda: side.messages), side.states)
@@ -1272,17 +1582,35 @@ class LinkFramingTests(unittest.TestCase):
     def test_a_frame_that_takes_longer_than_its_deadline_from_its_first_byte_ends_the_link(self):
         # A byte every tenth of a second keeps the link alive, so only the frame's own deadline,
         # counted from its first length byte, can end it.
-        def after(connection, session):
-            connection.sendall(struct.pack(">I", 1000))
-            for _ in range(40):
-                connection.sendall(b"\x00")
-                time.sleep(0.1)
+        clock = FakeClock()
+
+        class Socket:
+            def __init__(self):
+                self.reads = 0
+
+            def recv(self, size):
+                self.reads += 1
+                clock.now = 1000.0 + (self.reads - 1) * 0.1
+                return struct.pack(">I", 1000) if self.reads == 1 else b"\x00"
+
+            def settimeout(self, timeout):
+                pass
+
+        sock = Socket()
+        link = Side(None).link(clock=clock)
+        link._sock = sock
+        link._last_rx = clock()
+        session = mock.Mock()
 
         with mock.patch.object(protocol, "FRAME_COMPLETE_SECONDS", 0.8):
-            side, link = self.serve(after)
-            self.assertTrue(wait_for(lambda: any(not up and "too long" in text
-                                                 for up, text in side.states), 3.0), side.states)
-        self.assertEqual(side.messages, [])
+            with mock.patch.object(link, "_deal") as deal:
+                with self.assertRaisesRegex(link_module.LinkEnded, "took too long to send one message"):
+                    link._read(sock, session, "peer")
+        self.assertGreater(clock() - 1000.0, 0.8)
+        self.assertLess(clock() - 1000.0, link_module.SILENCE_SECONDS)
+        self.assertEqual(link._last_rx, clock(), "fresh bytes must keep the silence deadline alive")
+        session.open_raw.assert_not_called()
+        deal.assert_not_called()
 
     def test_a_frame_completed_after_its_deadline_is_not_dispatched(self):
         class Socket:
@@ -1309,7 +1637,6 @@ class LinkFramingTests(unittest.TestCase):
     def test_two_frames_in_one_segment_are_two_messages(self):
         def after(connection, session):
             connection.sendall(session.seal(protocol.accept_msg(3)) + session.seal(protocol.accept_msg(4)))
-            time.sleep(1)
 
         side, link = self.serve(after)
         self.assertTrue(wait_for(lambda: len(side.messages) == 2))
@@ -1323,7 +1650,7 @@ class LinkFramingTests(unittest.TestCase):
 
         def after(connection, session):
             connection.sendall(session.seal(filler) + session.seal(protocol.accept_msg(3)))
-            time.sleep(1)
+            server.hold(connection)
 
         def script(connection):
             session, hello = scripted_session(connection, TOKENS[B])
@@ -1357,7 +1684,6 @@ class LinkFramingTests(unittest.TestCase):
     def test_a_frame_claiming_more_than_the_maximum_ends_the_link(self):
         def after(connection, session):
             connection.sendall((protocol.MAX_FRAME_BYTES + 1).to_bytes(4, "big"))
-            time.sleep(1)
 
         side, link = self.serve(after)
         self.assertTrue(wait_for(lambda: not link.live(), 3.0))
@@ -1366,7 +1692,6 @@ class LinkFramingTests(unittest.TestCase):
         def after(connection, session):
             frame = session.seal(protocol.accept_msg(3))
             connection.sendall(frame + frame)
-            time.sleep(1)
 
         side, link = self.serve(after)
         self.assertTrue(wait_for(lambda: not link.live(), 3.0))
@@ -1472,7 +1797,7 @@ class LinkHardwareTests(unittest.TestCase):
             session, hello = scripted_session(connection, TOKENS[B])
             seen.append(hello)
             protocol.send_msg(connection, session, protocol.welcome_v6(HERE, "Here", "windows", "1.5.0", CAPS, True))
-            time.sleep(1)
+            server.hold(connection)
 
         server = Scripted(script)
         self.addCleanup(server.stop)
@@ -1486,31 +1811,35 @@ class LinkHardwareTests(unittest.TestCase):
     def test_the_hook_is_asked_with_the_host_this_link_dials(self):
         asked = []
         side = Side(None)
-        hello = self.hello_of(side, hardware=lambda host: asked.append(host) or "aa:bb:cc:dd:ee:01")
+        hello = self.hello_of(side, hardware=lambda host: asked.append(host) or "00:00:5e:00:53:03")
         self.assertEqual(asked, [LOOPBACK])
-        self.assertEqual(hello["hw"], "aa:bb:cc:dd:ee:01")
+        self.assertEqual(hello["hw"], "00:00:5e:00:53:03")
 
     def test_the_hook_wins_over_the_identitys_own_hw(self):
         side = Side(None)
         side.identity = lambda: {"id": B, "name": "Near", "platform": "macos", "app": "1.5.0", "caps": list(CAPS),
-                                 "port": 24820, "hw": "11:11:11:11:11:11"}
-        hello = self.hello_of(side, hardware=lambda host: "aa:bb:cc:dd:ee:02")
-        self.assertEqual(hello["hw"], "aa:bb:cc:dd:ee:02")
+                                 "port": 24820, "hw": "00:00:5e:00:53:04"}
+        hello = self.hello_of(side, hardware=lambda host: "00:00:5e:00:53:05")
+        self.assertEqual(hello["hw"], "00:00:5e:00:53:05")
 
     def test_without_a_hook_the_identitys_hw_is_sent_as_before(self):
         side = Side(None)
         side.identity = lambda: {"id": B, "name": "Near", "platform": "macos", "app": "1.5.0", "caps": list(CAPS),
-                                 "port": 24820, "hw": "11:11:11:11:11:11"}
-        self.assertEqual(self.hello_of(side)["hw"], "11:11:11:11:11:11")
+                                 "port": 24820, "hw": "00:00:5e:00:53:04"}
+        self.assertEqual(self.hello_of(side)["hw"], "00:00:5e:00:53:04")
 
     def test_a_hook_that_raises_sends_no_hw_and_the_link_still_comes_up(self):
+        error = OSError("no adapter table")
         def broken(host):
-            raise OSError("no adapter table")
+            raise error
 
         side = Side(None)
-        hello = self.hello_of(side, hardware=broken)
-        self.assertIsNone(hello["hw"])
-        self.assertTrue(wait_for(lambda: side.ups), side.states)
+        with self.assertLogs(link_module.LOGGER, level="ERROR") as logged:
+            hello = self.hello_of(side, hardware=broken)
+            self.assertIsNone(hello["hw"])
+            self.assertTrue(wait_for(lambda: side.ups), side.states)
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("Beamer", "ERROR", "Could not read this machine's hardware address towards %s", (LOOPBACK,), OSError, error)])
 
     def test_a_hook_that_knows_nothing_sends_no_hw(self):
         side = Side(None)

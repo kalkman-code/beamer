@@ -12,7 +12,24 @@ DURATION = 0.2
 # under it close the gap over where it was.
 FADE_OUT = 0.1
 
-_serials: dict = {}
+_STATE = 'beamer.motion_state'
+
+
+class _MotionState(AppKit.NSObject):
+    pass
+
+
+def _state(view):
+    state = objc.getAssociatedObject(view, _STATE)
+    return (state.serial, state.target) if state is not None else (None, None)
+
+
+def _set_state(view, serial, target):
+    # A control's bookkeeping must die with the native control, including plain NSStackViews.
+    # A native holder also avoids converting Python tuple state on each transition.
+    state = _MotionState.alloc().init()
+    state.serial, state.target = serial, target
+    objc.setAssociatedObject(view, _STATE, state)
 
 
 def reduced():
@@ -78,13 +95,13 @@ def _collapse(view):
     page = scroll.documentView() if scroll is not None else None
     floor = getattr(page, "floor", None)
     if floor is None:
-        view.setHidden_(True)
+        set_hidden_now(view, True)
         _relayout(view)
         return
     clip = scroll.contentView()
     height, origin = page.frame().size.height, clip.bounds().origin
     _now(lambda: floor.setConstant_(0.0))
-    view.setHidden_(True)
+    set_hidden_now(view, True)
     _relayout(view)
     natural = page.frame().size.height
     if natural >= height:
@@ -97,13 +114,13 @@ def _collapse(view):
         scroll.reflectScrolledClipView_(clip)
 
     _now(hold)
-    key = objc.pyobjc_id(page)
-    serial = _serials.get(key, (0, None))[0] + 1
-    _serials[key] = (serial, None)
+    serial = object()
+    _set_state(page, serial, None)
 
     def eased():
-        if _serials.get(key, (None,))[0] == serial:
+        if _state(page)[0] == serial:
             _now(lambda: floor.setConstant_(0.0))
+            objc.setAssociatedObject(page, _STATE, None)
 
     _group(DURATION, lambda: floor.animator().setConstant_(natural), eased)
 
@@ -111,12 +128,35 @@ def _collapse(view):
 def heading(view):
     """Whether `view` is hidden, or is on its way to being: during a hide the view is still shown
     for its fade, so isHidden() reads False until the fade is over."""
-    target = _serials.get(objc.pyobjc_id(view), (0, None))[1]
+    target = _state(view)[1]
     return bool(view.isHidden()) if target is None else target
 
 
 def moving(view):
-    return _serials.get(objc.pyobjc_id(view), (0, None))[1] is not None
+    return _state(view)[1] is not None
+
+
+def heading_hidden(view):
+    """Where a row is going: the hide or show in flight, or its state when nothing is moving."""
+    _serial, target = _state(view)
+    return bool(view.isHidden()) if target is None else target
+
+
+STACK_FILL = "widgets.stack_fill"
+
+
+def set_hidden_now(view, hidden):
+    """Hidden arranged roots must stop pulling their subtrees through every width change."""
+    # Associated, not a Python attribute: most roots are plain NSStackView or NSTextField
+    # instances, which cannot carry one. The view retains the fill and frees it with itself.
+    fill = objc.getAssociatedObject(view, STACK_FILL)
+    # A Settings ledger detaches the modules of unselected features; their fill names a stack
+    # they are no longer in, and activating it would raise. widgets.add makes a new one on return.
+    if fill is not None and not hidden and view.superview() == fill.secondItem():
+        fill.setActive_(True)
+    view.setHidden_(hidden)
+    if fill is not None and hidden:
+        fill.setActive_(False)
 
 
 def set_hidden(view, hidden, done=None):
@@ -124,23 +164,22 @@ def set_hidden(view, hidden, done=None):
     or open its space, so the page does not jump under the pointer. `done` runs once a hide has
     collapsed, or at once when there is nothing to move."""
     hidden = bool(hidden)
-    key = objc.pyobjc_id(view)
-    serial, target = _serials.get(key, (0, None))
+    serial, target = _state(view)
     # Called again for where it is already going, as the window's refresh does several times a
     # second, it leaves a move in flight alone.
     if target == hidden or (target is None and bool(view.isHidden()) == hidden):
         if done is not None and target is None:
             done()
         return
-    serial += 1
-    _serials[key] = (serial, hidden)
+    serial = object()
+    _set_state(view, serial, hidden)
 
     def settled():
-        if _serials.get(key, (None,))[0] == serial:
-            _serials[key] = (serial, None)
+        if _state(view)[0] == serial:
+            objc.setAssociatedObject(view, _STATE, None)
 
     if not live(view):
-        view.setHidden_(hidden)
+        set_hidden_now(view, hidden)
         view.setAlphaValue_(1.0)
         settled()
         if done is not None:
@@ -148,21 +187,21 @@ def set_hidden(view, hidden, done=None):
         return
     if hidden:
         def collapsed():
-            if _serials.get(key, (None,))[0] == serial:
+            if _state(view)[0] == serial:
                 view.setAlphaValue_(1.0)
                 settled()
                 if done is not None:
                     done()
 
         def collapse():
-            if _serials.get(key, (None,))[0] != serial:
+            if _state(view)[0] != serial:
                 return
             _group(DURATION, lambda: _collapse(view), collapsed)
 
         _group(FADE_OUT, lambda: view.animator().setAlphaValue_(0.0), collapse)
         return
     def reveal():
-        view.setHidden_(False)
+        set_hidden_now(view, False)
         view.setAlphaValue_(1.0)
         _relayout(view)
 

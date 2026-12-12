@@ -6,23 +6,27 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_SOURCE="$SCRIPT_DIR/dist/Beamer.app"
 DEST_APP="/Applications/Beamer.app"
 
+cleanup() {
+    status=$?
+    trap - EXIT
+    rm -rf "${SCRIPT_DIR:?}/build" "${SCRIPT_DIR:?}/dist"
+    exit "$status"
+}
+trap cleanup EXIT
 trap 'status=$?; echo "Installation failed."; read -r -p "Press Return to close"; exit $status' ERR
 
 "$SCRIPT_DIR/build_dmg.sh"
 killall Beamer 2>/dev/null || true
 
-rm -rf "$DEST_APP"
-ditto "$APP_SOURCE" "$DEST_APP"
-xattr -cr "$DEST_APP"
+xattr -cr "$APP_SOURCE"
+bash "$SCRIPT_DIR/../tools/replace_mac_app.sh" "$APP_SOURCE" "$DEST_APP"
 
 # An ad-hoc build is a different code identity on every build wearing the same bundle id. macOS
 # keeps the old grant against the old identity, which is why such a reinstall can sit in the
 # Privacy pane with a tick beside it and still receive no events -- the tick belongs to a build
 # that no longer exists. Revoking turns that silent failure into a visible prompt.
-# Only ad-hoc builds need it. build_dmg.sh signs with a real identity where one
-# is reachable, and that identity is stable across rebuilds, so the grants carry over and
-# revoking them would throw away the very thing the signing bought. The ad-hoc path still
-# exists for builds driven over SSH, where the login keychain cannot be unlocked.
+# The Developer ID signature keeps grants stable across rebuilds. Reset permissions only for
+# an install from a build explicitly signed ad hoc.
 # Resetting resolves the id through LaunchServices, so it runs after the new bundle is in place,
 # and never blocks the install: a first install on a clean machine has nothing to revoke.
 BUNDLE_ID="uk.co.kalkman.beamer"
@@ -38,12 +42,6 @@ if codesign -dv "$DEST_APP" 2>&1 | grep -q "Signature=adhoc"; then
 else
     REVOKED=0
 fi
-
-# The app is installed, so the staged copy has done its job and must not survive. Spotlight
-# indexes any .app left under build/ or dist/, which puts a second Beamer in Launchpad beside the
-# real one with no way to tell them apart. build_dmg.sh stages inside the repo, so nothing else
-# clears these.
-rm -rf "$SCRIPT_DIR/build" "$SCRIPT_DIR/dist"
 
 echo "Beamer is installed at $DEST_APP"
 if [ "$REVOKED" -eq 1 ]; then

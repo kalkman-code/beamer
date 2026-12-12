@@ -1,4 +1,4 @@
-"""Qt update notice with synthetic settings; run offscreen from a Claude session."""
+"""Offscreen Qt update notice with synthetic settings."""
 
 import os
 from pathlib import Path
@@ -7,6 +7,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -22,6 +23,13 @@ from core import updates
 FOUND = updates.Release("1.5.11", "https://github.com/kalkman-code/beamer/releases/tag/v1.5.11")
 
 
+def _no_service_but_group_keyring(thread):
+    # Linux opens the group keyring off the GUI thread (core/group_runtime.py). Groups are not
+    # under test here, so that setup is left pending; any other service is still a failure.
+    if thread.name != "Beamer-groups":
+        raise AssertionError("service started")
+
+
 class UpdateNoticeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -34,8 +42,12 @@ class UpdateNoticeTest(unittest.TestCase):
         self.path = Path(directory.name) / "settings.json"
         app_config.write_settings(self.path, app_config.load_settings(self.path))
         for blocker in (
-            patch.object(threading.Thread, "start", side_effect=AssertionError("service started")),
+            patch.dict(sys.modules, {"file_drag_win": SimpleNamespace(
+                NativeFileDrag=mock.Mock(), DragInjector=mock.Mock())}),
+            patch.object(threading.Thread, "start", _no_service_but_group_keyring),
+            patch.object(kvm.feature_flags, "AUDIO_FOLLOW_ENABLED", False),
             patch.object(kvm.WindowsApplication, "_make_pairing", return_value=None),
+            patch.object(kvm.DesktopContextFeed, "start", return_value=None),
             patch.object(kvm.autostart_win, "installed_exe", return_value=None),
             patch.object(kvm.portal, "sandboxed", return_value=False),
             patch("core.locale.is_us_region", return_value=False),
@@ -49,6 +61,7 @@ class UpdateNoticeTest(unittest.TestCase):
         window.refresh_timer.stop()
         window.full_screen_timer.stop()
         self.addCleanup(window.deleteLater)
+        self.addCleanup(window.quit)
         return window
 
     def test_quiet_patch_is_available_on_updates_page_without_a_banner_or_tray_alert(self):
@@ -161,7 +174,7 @@ class UpdateNoticeTest(unittest.TestCase):
         self.assertIn("No portable download", self.window.update_notice_text.text())
 
     def test_dismissal_survives_rebuilding_and_other_settings_changes(self):
-        self.window._on_update(FOUND)
+        self.window._on_update(FOUND, manual=True)
         self.assertFalse(self.window.update_notice.isHidden())
         self.assertFalse(self.window.isVisible())
         self.window.update_dismiss.click()
@@ -196,18 +209,52 @@ class UpdateNoticeTest(unittest.TestCase):
             self.window._on_update(FOUND)
         self.assertTrue(self.window.header_action.isEnabled())
 
+    def test_dismissal_clears_global_actions_but_keeps_the_manually_found_download(self):
+        for automatic in (True, False):
+            with self.subTest(automatic=automatic), patch.object(kvm.portal, "sandboxed", return_value=False), \
+                    patch.object(kvm.portable_runtime, "enabled", return_value=False):
+                window = self.build()
+                window._config.check_updates = automatic
+                with patch.object(window.update_checker, "check_now") as check:
+                    window.check_for_updates()
+                    check.assert_called_once_with(manual=True)
+                    window._on_update_check("available", FOUND)
+                    self.assertFalse(window.update_notice.isHidden())
+                    self.assertTrue(window.header_action.isEnabled())
+                    check.reset_mock()
+                    window.update_dismiss.click()
+                    self.assertTrue(window.update_notice.isHidden())
+                    self.assertFalse(window._manual_update)
+                    self.assertEqual(window.header_action.text(), kvm.tr("Beamer {version}").format(version=kvm.VERSION))
+                    self.assertFalse(window.header_action.isEnabled())
+                    self.assertEqual(window._update, FOUND)
+                    self.assertFalse(window.update_button.isHidden())
+                    self.assertFalse(window.update_page_notes.isHidden())
+                    self.assertIn(FOUND[0], window.update_status.text())
+                    check.assert_not_called()
+                    with patch.object(kvm.QDesktopServices, "openUrl") as opened:
+                        window.update_button.click()
+                    self.assertEqual(opened.call_args.args[0].toString(), FOUND[1])
+
     def test_linux_start_checks_for_updates_without_waiting_for_a_toggle(self):
         events = []
-        owner = SimpleNamespace(update_checker=SimpleNamespace(start=lambda: events.append("check")),
-                                _listen=lambda: events.append("listen"))
+        owner = SimpleNamespace(_schedule_theme_prewarm=lambda: events.append("prewarm"),
+                                update_checker=SimpleNamespace(start=lambda: events.append("check")),
+                                _listen=lambda: events.append("listen"),
+                                _sync_mobile_services=mock.Mock(side_effect=lambda: events.append("mobile")))
         with patch.object(kvm.sys, "platform", "linux"), patch.object(kvm.sys, "frozen", False, create=True):
             kvm.WindowsApplication.start(owner)
-        self.assertEqual(events, ["check", "listen"])
+        self.assertEqual(events, ["prewarm", "check", "listen", "mobile"])
+        owner._sync_mobile_services.assert_called_once_with()
 
     def test_unreadable_settings_do_not_block_opening_the_panel(self):
         self.window._on_update(FOUND)
-        with patch.object(app_config, "load_settings", side_effect=OSError("locked")):
+        error = OSError("locked")
+        with self.assertLogs(kvm.LOGGER, level="ERROR") as logged, \
+                patch.object(app_config, "load_settings", side_effect=error):
             self.window._refresh_update_notice()
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("kvm_bridge_win", "ERROR", "Update notice settings could not be read", (), OSError, error)])
         self.assertTrue(self.window.update_notice.isHidden())
 
     def test_whats_new_opens_the_release_only_on_a_click(self):
@@ -218,7 +265,26 @@ class UpdateNoticeTest(unittest.TestCase):
         self.assertEqual(opened.call_args.args[0].toString(), FOUND[1])
 
     def test_failed_save_keeps_the_notice_available(self):
-        self.window._on_update(FOUND)
-        with patch.object(app_config, "write_settings", side_effect=OSError("read only")):
+        self.window._on_update(FOUND, manual=True)
+        error = OSError("read only")
+        with self.assertLogs(kvm.LOGGER, level="ERROR") as logged, \
+                patch.object(app_config, "write_settings", side_effect=error):
             self.window.update_dismiss.click()
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("kvm_bridge_win", "ERROR", "Update dismissal could not be saved", (), OSError, error)])
         self.assertFalse(self.window.update_notice.isHidden())
+        self.assertTrue(self.window._manual_update)
+        self.assertTrue(self.window.header_action.isEnabled())
+
+    def test_manual_check_runs_with_automatic_checks_off(self):
+        self.window._config.check_updates = False
+        with patch.object(self.window.update_checker, "check_now") as check:
+            self.window.check_for_updates()
+        check.assert_called_once_with(manual=True)
+        self.assertIn("Checking", self.window.update_status.text())
+
+    def test_quiet_patch_does_not_change_the_header_or_global_notice(self):
+        self.window._on_update(updates.Release("1.6.1", FOUND[1], False))
+        self.assertNotIn("available", self.window.header_action.text())
+        self.assertFalse(self.window.header_action.isEnabled())
+        self.assertTrue(self.window.update_notice.isHidden())

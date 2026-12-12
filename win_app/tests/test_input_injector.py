@@ -60,6 +60,7 @@ class BackspaceTests(unittest.TestCase):
             "backspace", down, mods_down, char_vk_down, fake_vk_lookup, fake_scan_lookup
         )
 
+
     def test_plain_backspace_stays_backspace(self):
         char_vk_down = {}
         self.assertEqual(self.plan(True, set(), char_vk_down), [(0x08, 0x0E, 0)])
@@ -78,6 +79,86 @@ class BackspaceTests(unittest.TestCase):
                 self.plan(False, mods, char_vk_down), [(0x08, 0x0E, KEYEVENTF_KEYUP)]
             )
         self.assertEqual(char_vk_down, {})
+
+
+class RussianLayoutTests(unittest.TestCase):
+    def test_russian_letter_on_us_punctuation_place_uses_target_place(self):
+        held = {}
+        place = lambda us: (0xBA, ";") if us == ";" else None
+
+        down = plan_key_inputs("ж", True, set(), held, fake_vk_lookup,
+                               fake_scan_lookup, us=";", place_lookup=place)
+        up = plan_key_inputs("ж", False, set(), held, fake_vk_lookup,
+                             fake_scan_lookup, us=";", place_lookup=place)
+
+        self.assertEqual(down, [(0xBA, 0, 0)])
+        self.assertEqual(up, [(0xBA, 0, KEYEVENTF_KEYUP)])
+
+    def test_foreign_layout_punctuation_uses_the_key_place(self):
+        cases = (("\"", "2", {"shift"}, 0x32),
+                 ("№", "3", {"shift"}, 0x33),
+                 (".", "/", set(), 0xBF),
+                 (",", "/", {"shift"}, 0xBF),
+                 ("ё", "`", set(), 0xC0))
+        for character, us, mods, vk in cases:
+            with self.subTest(character=character, us=us, mods=mods):
+                held = {}
+                place = lambda key, us=us, vk=vk: (vk, key) if key == us else None
+                lookup = lambda ch: 0x0132 if ch == "@" else 0x0122 if ch == '"' else -1
+                plan = plan_key_inputs(character, True, set(mods), held, lookup,
+                                       fake_scan_lookup, us=us, place_lookup=place)
+                self.assertEqual(plan, [(vk, fake_scan_lookup(vk), 0)])
+                self.assertEqual(held, {character: vk})
+                release = plan_key_inputs(character, False, set(mods), held, lookup,
+                                          fake_scan_lookup, us=us, place_lookup=place)
+                self.assertEqual(release, [(vk, fake_scan_lookup(vk), KEYEVENTF_KEYUP)])
+                self.assertEqual(held, {})
+
+    def test_us_punctuation_on_a_russian_pc_types_its_own_key(self):
+        # GitHub #67 case 3: an English PC driving a Russian one types what the Russian keyboard does.
+        russian = {"a": (0x41, "ф"), "2": (0x32, "2"), "3": (0x33, "3"), "4": (0x34, "4"),
+                   "6": (0x36, "6"), "7": (0x37, "7"), "\\": (0xDC, "\\"), "/": (0xBF, ".")}
+        lookup = lambda ch: {"/": 0x01DC, "\\": 0x00DC, "?": 0x0137}.get(ch, -1)  # KBDRU
+        for character, us, mods in (("@", "2", {"shift"}), ("#", "3", {"shift"}), ("$", "4", {"shift"}),
+                                    ("^", "6", {"shift"}), ("&", "7", {"shift"}), ("|", "\\", {"shift"}),
+                                    ("/", "/", set()), ("?", "/", {"shift"})):
+            with self.subTest(character=character):
+                held = {}
+                vk = russian[us][0]
+                self.assertEqual(plan_key_inputs(character, True, set(mods), held, lookup,
+                                                 fake_scan_lookup, us=us, place_lookup=russian.get),
+                                 [(vk, fake_scan_lookup(vk), 0)])
+                self.assertEqual(plan_key_inputs(character, False, set(mods), held, lookup,
+                                                 fake_scan_lookup, us=us, place_lookup=russian.get),
+                                 [(vk, fake_scan_lookup(vk), KEYEVENTF_KEYUP)])
+
+    def test_us_punctuation_and_target_layout_mapping_are_preserved(self):
+        held = {}
+        place = lambda key: (0x32, "2") if key == "2" else None
+        self.assertEqual(plan_key_inputs("@", True, {"shift"}, held,
+                                         lambda ch: 0x0132 if ch == "@" else -1,
+                                         fake_scan_lookup, us="2", place_lookup=place),
+                         [(0x32, fake_scan_lookup(0x32), 0)])
+
+        held = {}
+        russian_place = lambda key: (0x1E, "я") if key == "z" else None
+        self.assertEqual(plan_key_inputs("z", True, set(), held, lambda _ch: -1,
+                                         fake_scan_lookup, us="z", place_lookup=russian_place),
+                         [(0x1E, fake_scan_lookup(0x1E), 0)])
+
+    def test_accented_latin_text_does_not_move_to_an_unrelated_place(self):
+        held = {}
+        place = lambda key: (0x32, "2") if key == "2" else None
+        self.assertEqual(plan_key_inputs("é", True, set(), held, lambda _ch: -1,
+                                         fake_scan_lookup, us="2", place_lookup=place),
+                         [(0, ord("é"), KEYEVENTF_UNICODE)])
+
+    def test_unavailable_place_does_not_override_character_text(self):
+        for place in (lambda _key: None, lambda key: (0x32, "") if key == "2" else None):
+            with self.subTest(place=place):
+                self.assertEqual(plan_key_inputs('"', True, {"shift"}, {}, lambda _ch: -1,
+                                                 fake_scan_lookup, us="2", place_lookup=place),
+                                 [(0, ord('"'), KEYEVENTF_UNICODE)])
 
 
 class PlanKeyInputsChordTests(unittest.TestCase):
@@ -229,6 +310,32 @@ class PlanKeyInputsChordTests(unittest.TestCase):
                                      [(vk, scan, 0)])
                     self.assertEqual(plan_key_inputs(name, False, set(), held, lookup, lambda key: scan),
                                      [(vk, scan, KEYEVENTF_KEYUP)])
+
+
+class PhysicalLockStateTests(unittest.TestCase):
+    def test_physical_capitals_use_real_keys_without_fabricating_shift(self):
+        for character in ("C", "Ф", "Ω"):
+            with self.subTest(character=character):
+                held = {}
+                self.assertEqual(plan_key_inputs(character, True, set(), held,
+                                                 lambda ch: 0x0143, fake_scan_lookup, us="c"),
+                                 [(0x43, 0x2E, 0)])
+                self.assertEqual(plan_key_inputs(character, False, set(), held,
+                                                 lambda ch: -1, fake_scan_lookup, us="c"),
+                                 [(0x43, 0x2E, KEYEVENTF_KEYUP)])
+                self.assertEqual(held, {})
+
+    def test_physical_capitals_from_another_script_keep_the_target_key(self):
+        held = {}
+        args = (held, lambda ch: -1, fake_scan_lookup, "c", lambda us: (0x43, "c"))
+        self.assertEqual(plan_key_inputs("Ф", True, set(), *args), [(0x43, 0x2E, 0)])
+        self.assertEqual(plan_key_inputs("Ф", False, set(), *args), [(0x43, 0x2E, KEYEVENTF_KEYUP)])
+        self.assertEqual(held, {})
+
+    def test_physical_character_requiring_altgr_stays_text(self):
+        self.assertEqual(plan_key_inputs("É", True, set(), {}, lambda ch: 0x0645,
+                                         fake_scan_lookup, us="e"),
+                         [(0, ord("É"), KEYEVENTF_UNICODE)])
 
 
 class PlanKeyInputsBareCharacterTests(unittest.TestCase):
@@ -558,6 +665,12 @@ class InjectTextTests(unittest.TestCase):
     def test_a_character_outside_the_bmp_goes_as_its_surrogate_pair(self):
         plan = input_injector.plan_text_inputs("\U0001F600")
         self.assertEqual([scan for _vk, scan, _flags in plan], [0xD83D, 0xD83D, 0xDE00, 0xDE00])
+
+    def test_combining_marks_and_zwj_sequences_keep_their_exact_utf_16_units(self):
+        plan = input_injector.plan_text_inputs("e\u0301\U0001F469\u200d\U0001F4BB")
+        units = (0x0065, 0x0301, 0xD83D, 0xDC69, 0x200D, 0xD83D, 0xDCBB)
+        down, up = KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+        self.assertEqual(plan, [event for unit in units for event in ((0, unit, down), (0, unit, up))])
 
     def test_injecting_text_sends_one_batch_stamped_with_the_mark(self):
         sent = []

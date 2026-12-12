@@ -201,7 +201,7 @@ class ARowLosingAMachine(Desks):
 
 
 class AMachinePairedLate(Desks):
-    """The rig of 01-10-2026: Bee paired first with its edge, Sea paired second with no zone at all.
+    """Bee paired first with its edge, then Sea paired without a zone.
     Sea's side arrives over its link, as `arrangement` brings it, and has to give Ay a way to it."""
 
     LAYOUT = {
@@ -242,7 +242,8 @@ class AMachinePairedLate(Desks):
         # Ay answers, and Sea learns at once that its side was taken but leads nowhere.
         on_sea = self.desks[C].machine.settings.data
         self.assertEqual(self.answers(A, C), (True, []))
-        self.assertIn("has no way back", ways.no_way_back_sentence(on_sea, text(A)))
+        self.assertEqual(ways.no_way_back_sentence(on_sea, text(A)),
+                         "No edge on Peer leads back here. Check its Crossing page.")
         self.assertEqual(self.answers(A, C), (False, []))
         # The map gives each machine a contact, then the page narrows its own thirds.
         layout = {

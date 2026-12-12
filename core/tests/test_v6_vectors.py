@@ -596,11 +596,11 @@ class PairingV3ExchangeTests(unittest.TestCase):
                 )
                 start = client.start()
                 self.assertEqual(start, ex["messages"]["pair_start"])
-                answer = host.handle(start, "10.1.2.3")
+                answer = host.handle(start, "192.0.2.3")
                 self.assertEqual(answer, ex["messages"]["pair_answer"])
                 confirm = client.accept(answer)
                 self.assertEqual(confirm, ex["messages"]["pair_confirm"])
-                done = host.handle(confirm, "10.1.2.3")
+                done = host.handle(confirm, "192.0.2.3")
                 self.assertEqual(done, ex["messages"]["pair_done"])
                 self.assertEqual(client.finish(done), ex["token"])
                 self.assertEqual(len(stored), 1)
@@ -676,8 +676,8 @@ class PairingV3FailureTests(unittest.TestCase):
         )
         host.begin()
         host.code = vector["code"]
-        self.assertEqual(host.handle(vector["pair_start_received"], "10.1.2.3"), vector["pair_answer"])
-        self.assertEqual(host.handle(vector["pair_confirm_abort"], "10.1.2.3"), vector["host_reply_to_abort"])
+        self.assertEqual(host.handle(vector["pair_start_received"], "192.0.2.3"), vector["pair_answer"])
+        self.assertEqual(host.handle(vector["pair_confirm_abort"], "192.0.2.3"), vector["host_reply_to_abort"])
 
     def test_the_refused_identities_are_refused_by_the_host(self):
         refusals = P3["refusals"]
@@ -690,7 +690,7 @@ class PairingV3FailureTests(unittest.TestCase):
                 )
                 host.begin()
                 host.code = refusals["code"]
-                self.assertEqual(host.handle(case["pair_start"], "10.1.2.3"), case["must_answer"])
+                self.assertEqual(host.handle(case["pair_start"], "192.0.2.3"), case["must_answer"])
                 self.assertEqual(case["must_answer"], {"type": "pair_answer", "pair": refusals["pair_id"], "ok": False, "error": "refused"})
                 self.assertIsNone(host.code)
 

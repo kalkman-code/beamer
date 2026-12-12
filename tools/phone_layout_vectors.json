@@ -1,0 +1,1617 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "module-trackpad-editing",
+      "reason": "Editing is allowed in Strip A",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "trackpad",
+        "zone": "strip_a",
+        "module": "editing"
+      },
+      "expected": true
+    },
+    {
+      "id": "module-trackpad-trackpad",
+      "reason": "The surface only accepts the Trackpad module",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "trackpad",
+        "zone": "surface",
+        "module": "trackpad"
+      },
+      "expected": true
+    },
+    {
+      "id": "module-trackpad-off-base",
+      "reason": "Base may be switched off",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "trackpad",
+        "zone": "base",
+        "module": "off"
+      },
+      "expected": true
+    },
+    {
+      "id": "reject-browser-on-base",
+      "reason": "Browser is not allowed in Base",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "trackpad",
+        "zone": "base",
+        "module": "browser"
+      },
+      "expected": false
+    },
+    {
+      "id": "reject-strip-module-on-surface",
+      "reason": "A strip key set cannot replace the surface",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "trackpad",
+        "zone": "surface",
+        "module": "editing"
+      },
+      "expected": false
+    },
+    {
+      "id": "module-pointer-presenter",
+      "reason": "Mode bar allows Presenter",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "pointer",
+        "zone": "mode_bar",
+        "module": "presenter"
+      },
+      "expected": true
+    },
+    {
+      "id": "reject-pointer-dock-media",
+      "reason": "Dock does not accept Media mode",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "pointer",
+        "zone": "dock",
+        "module": "media"
+      },
+      "expected": false
+    },
+    {
+      "id": "module-drawer-grid",
+      "reason": "Drawer grid has its structural module",
+      "rule": "allowed_module",
+      "input": {
+        "screen": "drawer",
+        "zone": "grid",
+        "module": "drawer_grid"
+      },
+      "expected": true
+    },
+    {
+      "id": "density-full",
+      "reason": "Full trackpad contains Strip A, Surface and Base",
+      "rule": "density",
+      "input": {
+        "screen": "trackpad",
+        "density": "full"
+      },
+      "expected": [
+        "strip_a",
+        "surface",
+        "base"
+      ]
+    },
+    {
+      "id": "density-focus",
+      "reason": "Focus omits Base",
+      "rule": "density",
+      "input": {
+        "screen": "trackpad",
+        "density": "focus"
+      },
+      "expected": [
+        "strip_a",
+        "surface"
+      ]
+    },
+    {
+      "id": "density-pure",
+      "reason": "Pure keeps only the surface",
+      "rule": "density",
+      "input": {
+        "screen": "trackpad",
+        "density": "pure"
+      },
+      "expected": [
+        "surface"
+      ]
+    },
+    {
+      "id": "density-wide",
+      "reason": "Wide includes both strips and Base",
+      "rule": "density",
+      "input": {
+        "screen": "trackpad",
+        "density": "wide"
+      },
+      "expected": [
+        "strip_a",
+        "strip_b",
+        "surface",
+        "base"
+      ]
+    },
+    {
+      "id": "density-pointer-full",
+      "reason": "Pointer Full includes all four zones",
+      "rule": "density",
+      "input": {
+        "screen": "pointer",
+        "density": "full"
+      },
+      "expected": [
+        "mode_bar",
+        "pad",
+        "keys",
+        "dock"
+      ]
+    },
+    {
+      "id": "density-pointer-focus",
+      "reason": "Pointer Focus omits Dock",
+      "rule": "density",
+      "input": {
+        "screen": "pointer",
+        "density": "focus"
+      },
+      "expected": [
+        "mode_bar",
+        "pad",
+        "keys"
+      ]
+    },
+    {
+      "id": "density-pointer-pure",
+      "reason": "Pointer Pure keeps mode and pad",
+      "rule": "density",
+      "input": {
+        "screen": "pointer",
+        "density": "pure"
+      },
+      "expected": [
+        "mode_bar",
+        "pad"
+      ]
+    },
+    {
+      "id": "density-drawer",
+      "reason": "Drawer density is the grid",
+      "rule": "density",
+      "input": {
+        "screen": "drawer",
+        "density": "grid"
+      },
+      "expected": [
+        "grid"
+      ]
+    },
+    {
+      "id": "density-preview-setting",
+      "reason": "Settings adds preview above the surface",
+      "rule": "density",
+      "input": {
+        "screen": "trackpad",
+        "density": "full",
+        "preview": true
+      },
+      "expected": [
+        "strip_a",
+        "preview",
+        "surface",
+        "base"
+      ]
+    },
+    {
+      "id": "drop-wide-no-drop",
+      "reason": "All positive-size zones fit in eighteen units",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "wide",
+        "available": 18
+      },
+      "expected": {
+        "shown": [
+          "strip_a",
+          "strip_b",
+          "surface",
+          "base"
+        ],
+        "hidden": []
+      }
+    },
+    {
+      "id": "drop-strip-b-first",
+      "reason": "Strip B has the lowest priority and drops first",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "wide",
+        "available": 12
+      },
+      "expected": {
+        "shown": [
+          "strip_a",
+          "surface",
+          "base"
+        ],
+        "hidden": [
+          "strip_b"
+        ]
+      }
+    },
+    {
+      "id": "drop-base-next",
+      "reason": "Base drops after Strip B",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "wide",
+        "available": 0
+      },
+      "expected": {
+        "shown": [
+          "surface"
+        ],
+        "hidden": [
+          "strip_b",
+          "base",
+          "strip_a"
+        ]
+      }
+    },
+    {
+      "id": "drop-full-strip-a-only",
+      "reason": "At six units Strip A and the surface remain",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "full",
+        "available": 6
+      },
+      "expected": {
+        "shown": [
+          "strip_a",
+          "surface"
+        ],
+        "hidden": [
+          "base"
+        ]
+      }
+    },
+    {
+      "id": "drop-focus-fit",
+      "reason": "Focus uses exactly Strip A's six units",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "focus",
+        "available": 6
+      },
+      "expected": {
+        "shown": [
+          "strip_a",
+          "surface"
+        ],
+        "hidden": []
+      }
+    },
+    {
+      "id": "drop-pure-zero",
+      "reason": "The structural surface remains even with no key units",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "pure",
+        "available": 0
+      },
+      "expected": {
+        "shown": [
+          "surface"
+        ],
+        "hidden": []
+      }
+    },
+    {
+      "id": "drop-strip-a-small",
+      "reason": "Strip A drops only after Strip B and Base",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "wide",
+        "available": 5
+      },
+      "expected": {
+        "shown": [
+          "surface"
+        ],
+        "hidden": [
+          "strip_b",
+          "base",
+          "strip_a"
+        ]
+      }
+    },
+    {
+      "id": "drop-tie-later-zone-first",
+      "reason": "Equal-priority ties drop later zones first",
+      "rule": "drop_order",
+      "input": {
+        "screen": "trackpad",
+        "density": "wide",
+        "available": 6,
+        "zone_sizes": {
+          "strip_a": 3,
+          "strip_b": 3
+        }
+      },
+      "expected": {
+        "shown": [
+          "strip_a",
+          "surface"
+        ],
+        "hidden": [
+          "strip_b",
+          "base"
+        ]
+      }
+    },
+    {
+      "id": "drop-pointer-dock-first",
+      "reason": "Pointer Dock drops before the Keys zone",
+      "rule": "drop_order",
+      "input": {
+        "screen": "pointer",
+        "density": "full",
+        "available": 6
+      },
+      "expected": {
+        "shown": [
+          "mode_bar",
+          "pad",
+          "keys"
+        ],
+        "hidden": [
+          "dock"
+        ]
+      }
+    },
+    {
+      "id": "drop-pointer-keys-second",
+      "reason": "Pointer Keys drops after Dock while mode and pad remain",
+      "rule": "drop_order",
+      "input": {
+        "screen": "pointer",
+        "density": "full",
+        "available": 0
+      },
+      "expected": {
+        "shown": [
+          "mode_bar",
+          "pad"
+        ],
+        "hidden": [
+          "dock",
+          "keys"
+        ]
+      }
+    },
+    {
+      "id": "key-copy-mac",
+      "reason": "Copy uses Command on Mac",
+      "rule": "resolve_key",
+      "input": {
+        "action": "copy",
+        "platform": "mac"
+      },
+      "expected": {
+        "modifiers": [
+          "cmd"
+        ],
+        "key": "c"
+      }
+    },
+    {
+      "id": "key-copy-windows",
+      "reason": "Copy uses Control on Windows",
+      "rule": "resolve_key",
+      "input": {
+        "action": "copy",
+        "platform": "windows"
+      },
+      "expected": {
+        "modifiers": [
+          "ctrl"
+        ],
+        "key": "c"
+      }
+    },
+    {
+      "id": "key-copy-linux",
+      "reason": "Copy uses Control on Linux",
+      "rule": "resolve_key",
+      "input": {
+        "action": "copy",
+        "platform": "linux"
+      },
+      "expected": {
+        "modifiers": [
+          "ctrl"
+        ],
+        "key": "c"
+      }
+    },
+    {
+      "id": "key-redo-mac",
+      "reason": "Redo adds Shift to the Mac primary chord",
+      "rule": "resolve_key",
+      "input": {
+        "action": "redo",
+        "platform": "mac"
+      },
+      "expected": {
+        "modifiers": [
+          "cmd",
+          "shift"
+        ],
+        "key": "z"
+      }
+    },
+    {
+      "id": "key-next-track",
+      "reason": "Next track resolves to the wire media key",
+      "rule": "resolve_key",
+      "input": {
+        "action": "next_track",
+        "platform": "linux"
+      },
+      "expected": {
+        "modifiers": [],
+        "key": "media_next"
+      }
+    },
+    {
+      "id": "key-app-switch-mac",
+      "reason": "Mac app switching uses Command Tab",
+      "rule": "resolve_key",
+      "input": {
+        "action": "app_switch",
+        "platform": "mac"
+      },
+      "expected": {
+        "modifiers": [
+          "cmd"
+        ],
+        "key": "tab"
+      }
+    },
+    {
+      "id": "key-app-switch-windows",
+      "reason": "Windows app switching uses Alt Tab",
+      "rule": "resolve_key",
+      "input": {
+        "action": "app_switch",
+        "platform": "windows"
+      },
+      "expected": {
+        "modifiers": [
+          "alt"
+        ],
+        "key": "tab"
+      }
+    },
+    {
+      "id": "key-browser-back",
+      "reason": "Browser back uses Alt Left",
+      "rule": "resolve_key",
+      "input": {
+        "action": "browser_back",
+        "platform": "mac"
+      },
+      "expected": {
+        "modifiers": [
+          "alt"
+        ],
+        "key": "left"
+      }
+    },
+    {
+      "id": "key-f12",
+      "reason": "Function action resolves identically by platform",
+      "rule": "resolve_key",
+      "input": {
+        "action": "f12",
+        "platform": "windows"
+      },
+      "expected": {
+        "modifiers": [],
+        "key": "f12"
+      }
+    },
+    {
+      "id": "key-presenter-start-keynote",
+      "reason": "Keynote starts with Command Return",
+      "rule": "resolve_key",
+      "input": {
+        "action": "presenter_start",
+        "platform": "mac",
+        "flavour": "keynote"
+      },
+      "expected": {
+        "modifiers": [
+          "cmd"
+        ],
+        "key": "enter"
+      }
+    },
+    {
+      "id": "key-presenter-start-powerpoint",
+      "reason": "PowerPoint starts with F5 on Windows",
+      "rule": "resolve_key",
+      "input": {
+        "action": "presenter_start",
+        "platform": "windows",
+        "flavour": "powerpoint"
+      },
+      "expected": {
+        "modifiers": [],
+        "key": "f5"
+      }
+    },
+    {
+      "id": "key-presenter-next",
+      "reason": "Presenter next resolves to Right",
+      "rule": "resolve_key",
+      "input": {
+        "action": "next_slide",
+        "platform": "linux",
+        "flavour": "google_slides"
+      },
+      "expected": {
+        "modifiers": [],
+        "key": "right"
+      }
+    },
+    {
+      "id": "accept-media-all",
+      "reason": "Accepted desktop with media capability enables media in use",
+      "rule": "availability",
+      "input": {
+        "action": "play_pause",
+        "accepts": true,
+        "caps": [
+          "media_keys"
+        ]
+      },
+      "expected": {
+        "editor": "enabled",
+        "runtime": "shown"
+      }
+    },
+    {
+      "id": "accept-media-no-cap",
+      "reason": "Missing media capability disables editor key and hides use key",
+      "rule": "availability",
+      "input": {
+        "action": "play_pause",
+        "accepts": true,
+        "caps": []
+      },
+      "expected": {
+        "editor": "disabled",
+        "runtime": "hidden"
+      }
+    },
+    {
+      "id": "accept-media-no-drive",
+      "reason": "welcome.accepts false disables all input",
+      "rule": "availability",
+      "input": {
+        "action": "play_pause",
+        "accepts": false,
+        "caps": [
+          "media_keys"
+        ]
+      },
+      "expected": {
+        "editor": "disabled",
+        "runtime": "hidden"
+      }
+    },
+    {
+      "id": "accept-normal-key",
+      "reason": "Ordinary shortcuts need no media capability",
+      "rule": "availability",
+      "input": {
+        "action": "copy",
+        "accepts": true,
+        "caps": []
+      },
+      "expected": {
+        "editor": "enabled",
+        "runtime": "shown"
+      }
+    },
+    {
+      "id": "accept-style-no-cap",
+      "reason": "Pointer style controls require pointer_style capability",
+      "rule": "availability",
+      "input": {
+        "action": "pointer_style",
+        "accepts": true,
+        "caps": []
+      },
+      "expected": {
+        "editor": "disabled",
+        "runtime": "hidden"
+      }
+    },
+    {
+      "id": "accept-style-cap",
+      "reason": "Pointer style is available when advertised",
+      "rule": "availability",
+      "input": {
+        "action": "pointer_style",
+        "accepts": true,
+        "caps": [
+          "pointer_style"
+        ]
+      },
+      "expected": {
+        "editor": "enabled",
+        "runtime": "shown"
+      }
+    },
+    {
+      "id": "invalid-version",
+      "reason": "Only schema version one is supported",
+      "rule": "profile_valid",
+      "input": {
+        "version": 2,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "trackpad",
+          "base": "off"
+        },
+        "modules": {}
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-screen",
+      "reason": "Screen must be one of the three named screens",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "keyboard",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {},
+        "modules": {}
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-empty-name",
+      "reason": "Profile name cannot be empty",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "trackpad",
+          "base": "off"
+        },
+        "modules": {}
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-density",
+      "reason": "Density must belong to its screen",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "trackpad",
+          "base": "off"
+        },
+        "modules": {}
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-zone-module",
+      "reason": "A disallowed module invalidates the profile",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "editing",
+          "base": "off"
+        },
+        "modules": {}
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-missing-surface",
+      "reason": "Trackpad profile requires its surface",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "base": "off"
+        },
+        "modules": {}
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-action-module",
+      "reason": "A key list cannot contain an action outside its module",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "trackpad",
+          "base": "off"
+        },
+        "modules": {
+          "editing": [
+            "browser_back"
+          ]
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-unknown-field",
+      "reason": "Unknown profile fields are rejected",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "trackpad",
+          "base": "off"
+        },
+        "modules": {},
+        "extra": true
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-unknown-module-list",
+      "reason": "Key lists may only name known modules",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "trackpad",
+          "base": "off"
+        },
+        "modules": {
+          "unknown": []
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-duplicate-action",
+      "reason": "Duplicate action ids in a module are rejected",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "trackpad",
+        "name": "Desk",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "strip_a": "editing",
+          "surface": "trackpad",
+          "base": "off"
+        },
+        "modules": {
+          "editing": [
+            "copy",
+            "copy"
+          ]
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-pointer-flavour",
+      "reason": "Unknown presenter flavour is rejected",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "pointer",
+        "name": "Remote",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "mode_bar": "presenter",
+          "pad": "aim_pad",
+          "keys": "presenter_keys",
+          "dock": "off"
+        },
+        "modules": {},
+        "presenter_flavour": "slides"
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-pointer-style-size",
+      "reason": "Pointer style size must be a named size",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "pointer",
+        "name": "Remote",
+        "desktop_id": null,
+        "density": "full",
+        "zones": {
+          "mode_bar": "mouse",
+          "pad": "aim_pad",
+          "keys": "mouse_keys",
+          "dock": "pointer_style"
+        },
+        "modules": {},
+        "pointer_style": {
+          "style": "red_dot",
+          "size": "huge",
+          "colour": "red",
+          "visibility": "always",
+          "fade_seconds": 2
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-drawer-nine-tiles",
+      "reason": "A drawer page has at most eight tiles",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Apps",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "1"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "2"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "3"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "4"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "5"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "6"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "7"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "8"
+              },
+              {
+                "kind": "text",
+                "name": "t",
+                "colour": "x",
+                "icon": "text",
+                "text": "9"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-folder-nesting",
+      "reason": "Folders cannot contain another folder",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Apps",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "folder",
+                "name": "A",
+                "colour": "x",
+                "icon": "folder",
+                "tiles": [
+                  {
+                    "kind": "folder",
+                    "name": "B",
+                    "colour": "x",
+                    "icon": "folder",
+                    "tiles": []
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "valid-drawer",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "valid-custom-tile",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Custom",
+                "colour": "blue",
+                "icon": "keyboard",
+                "action": "custom_shortcut",
+                "chord": {
+                  "modifiers": [
+                    "ctrl",
+                    "shift"
+                  ],
+                  "key": "k"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "invalid-ordinary-tile-chord",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy",
+                "chord": {
+                  "modifiers": [],
+                  "key": "k"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-custom-repeated-modifier",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          }
+        ],
+        "custom_shortcut": {
+          "modifiers": [
+            "cmd",
+            "cmd"
+          ],
+          "key": "k"
+        }
+      },
+      "expected": false
+    },
+    {
+      "id": "valid-empty-custom-slot",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "custom_shortcut"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "invalid-boolean-version",
+      "rule": "profile_valid",
+      "input": {
+        "version": true,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-desktop-display-name",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": "Office Mac",
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-unknown-action",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "future_action"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-empty-page",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": []
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "invalid-17-pages",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          },
+          {
+            "tiles": [
+              {
+                "kind": "shortcut",
+                "name": "Copy",
+                "colour": "blue",
+                "icon": "copy",
+                "action": "copy"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "id": "valid-4096-byte-text",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "text",
+                "name": "Text",
+                "colour": "green",
+                "icon": "text",
+                "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "id": "invalid-4098-byte-text",
+      "rule": "profile_valid",
+      "input": {
+        "version": 1,
+        "screen": "drawer",
+        "name": "Everyday",
+        "desktop_id": null,
+        "density": "grid",
+        "zones": {
+          "grid": "drawer_grid"
+        },
+        "modules": {},
+        "edge_scrolling": false,
+        "presenter_flavour": null,
+        "pointer_style": null,
+        "pages": [
+          {
+            "tiles": [
+              {
+                "kind": "text",
+                "name": "Text",
+                "colour": "green",
+                "icon": "text",
+                "text": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": false
+    }
+  ]
+}

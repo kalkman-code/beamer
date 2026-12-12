@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from core import crash_log
@@ -50,6 +51,50 @@ class AThreadThatRaises(unittest.TestCase):
         self.assertIs(record.exc_info[0], ValueError)
 
 
+class TheMainThreadThatRaises(unittest.TestCase):
+    def test_its_exception_reaches_the_log_before_the_process_ends(self):
+        # The beta.30 start-up crash: an exception out of main() went to a stderr that a launched
+        # app discards, and Beamer.log stopped at its last ordinary line.
+        script = (
+            "import logging, sys\n"
+            "from core import crash_log\n"
+            "logger = logging.getLogger('Beamer')\n"
+            "logger.setLevel(logging.INFO)\n"
+            f"logger.addHandler(logging.FileHandler({str(Path(self.directory) / 'Beamer.log')!r}))\n"
+            f"crash_log.install({self.directory!r}, logger, fatal_signals=False)\n"
+            "logger.info('type: Hanken Grotesk / B612 Mono')\n"
+            "raise KeyError('startup state this Mac holds')\n"
+        )
+        result = subprocess.run([sys.executable, "-c", script], cwd=REPO, capture_output=True, timeout=30)
+        text = (Path(self.directory) / "Beamer.log").read_text(encoding="utf-8")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the main thread ended on an uncaught exception", text)
+        self.assertIn("KeyError: 'startup state this Mac holds'", text)
+        self.assertIn("KeyError", result.stderr.decode(), "the earlier hook still reports it")
+
+    def test_a_deliberate_exit_is_not_logged_as_a_crash(self):
+        before = sys.excepthook
+        self.addCleanup(setattr, sys, "excepthook", before)
+        before_thread = threading.excepthook
+        self.addCleanup(setattr, threading, "excepthook", before_thread)
+        logger = logging.getLogger("crash-log-exit-test")
+        logger.propagate = False
+        catch = Catch()
+        logger.addHandler(catch)
+        self.addCleanup(logger.removeHandler, catch)
+        # The hook under test chains to the one before it; a runner's own hook would record the exit.
+        sys.excepthook = lambda *_details: None
+        crash_log.install(self.directory, logger, fatal_signals=False)
+        with open(os.devnull, "w") as quiet, unittest.mock.patch("sys.stderr", new=quiet):
+            sys.excepthook(SystemExit, SystemExit(0), None)
+        self.assertEqual(catch.records, [])
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = temporary.name
+
+
 def _run_child(directory, ending):
     script = (
         "import os, signal, threading, time\n"
@@ -66,7 +111,7 @@ def _run_child(directory, ending):
 
 
 # Not on macOS: a real fatal signal there makes ReportCrash put a crash report and its dialog on
-# the desktop of whoever is at the Mac, every run (14-10-2026). The Mac test below proves the same
+# the desktop of whoever is at the Mac. The Mac test below proves the same
 # wiring without dying.
 @unittest.skipUnless(sys.platform.startswith("linux"), "a real fatal signal runs on Linux only")
 class AFatalSignal(unittest.TestCase):

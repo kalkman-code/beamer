@@ -1,0 +1,1434 @@
+// Native helper. Capture is refused before any authorisation request.
+import Foundation
+import CoreGraphics
+import ScreenCaptureKit
+import AVFoundation
+import AppKit
+import CoreAudio
+import AudioToolbox
+import Security
+
+let rate = 48_000.0
+let frames = 480
+let frameBytes = 1920
+
+func report(_ value: [String: Any]) {
+    if let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) {
+        FileHandle.standardError.write(data + Data([10]))
+    }
+}
+
+func fail(_ message: String) -> Never {
+    report(["error": message])
+    exit(2)
+}
+
+func appendLE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+    var value = value.littleEndian
+    withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+}
+
+func readFrame(size: Int = frameBytes) -> Data? {
+    var data = Data()
+    while data.count < size {
+        let next = FileHandle.standardInput.readData(ofLength: size - data.count)
+        if next.isEmpty {
+            if !data.isEmpty { fail("Truncated PCM input") }
+            return nil
+        }
+        data.append(next)
+    }
+    return data
+}
+
+let playedLock = NSLock()
+let renderHistory = 6000
+var played = [UInt64](repeating: 0, count: renderHistory)
+var playedIndices = [Int](repeating: -1, count: renderHistory)
+
+func queuedInputBytes() -> Int32 {
+    var bytes: Int32 = 0
+    // FIONREAD is a function-like macro Swift does not import: _IOR('f', 127, int).
+    return ioctl(FileHandle.standardInput.fileDescriptor, 0x4004_667F, &bytes) == 0 ? bytes : 0
+}
+
+func property<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                 _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, _ empty: T) -> T? {
+    var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    var value = empty
+    var size = UInt32(MemoryLayout<T>.size)
+    return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
+}
+
+func defaultOutputDevice() -> AudioObjectID? {
+    property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, AudioObjectID(0))
+}
+
+func defaultInputDevice() -> AudioObjectID? {
+    guard let device = property(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice,
+                                kAudioObjectPropertyScopeGlobal, AudioObjectID(0)),
+          device != kAudioObjectUnknown,
+          property(device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, UInt32(0)) == 1 else {
+        return nil
+    }
+    return device
+}
+
+func inputDevices() -> [AudioObjectID] {
+    audioDevices().filter { device in
+        var streams = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                 mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var streamSize: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &streamSize) == noErr && streamSize > 0
+            && property(device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, UInt32(0)) == 1
+    }
+}
+
+func inputRows() -> [[String: Any]] {
+    let current = defaultInputDevice()
+    return inputDevices().compactMap { device in
+        guard let uid = outputUID(device),
+              let name = property(device, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, "" as CFString) else { return nil }
+        return ["id": uid, "name": name as String, "available": true, "default": current == device,
+                "virtual": isVirtualAudioDevice(device)]
+    }
+}
+
+func audioDevices() -> [AudioObjectID] {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return [] }
+    return devices
+}
+
+func outputDevices() -> [AudioObjectID] {
+    audioDevices().filter { device in
+        var streams = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                  mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var streamSize: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &streamSize) == noErr && streamSize > 0
+            && property(device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, UInt32(0)) == 1
+    }
+}
+
+func outputUID(_ device: AudioObjectID) -> String? {
+    property(device, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, "" as CFString) as String?
+}
+
+func setSpeakerMute(_ device: AudioObjectID, muted: Bool) -> Bool {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute,
+        mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+    var value: UInt32 = muted ? 1 : 0
+    var settable: DarwinBoolean = false
+    guard let current = property(device, address.mSelector, address.mScope, UInt32(0)),
+          current != value, AudioObjectIsPropertySettable(device, &address, &settable) == noErr,
+          settable.boolValue else { return false }
+    return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
+}
+
+func isVirtualAudioDevice(_ device: AudioObjectID) -> Bool {
+    let transport = property(device, kAudioDevicePropertyTransportType,
+                             kAudioObjectPropertyScopeGlobal, UInt32(0))
+    return transport == kAudioDeviceTransportTypeVirtual || transport == kAudioDeviceTransportTypeAggregate
+}
+
+func outputRows() -> [[String: Any]] {
+    let current = defaultOutputDevice()
+    return outputDevices().compactMap { device in
+        guard let uid = outputUID(device),
+              let name = property(device, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, "" as CFString) else { return nil }
+        var inputs = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        let status = AudioObjectGetPropertyDataSize(device, &inputs, 0, nil, &size)
+        return ["id": uid, "name": name as String, "available": true,
+                "input_streams": status == noErr ? Int(size) / MemoryLayout<AudioStreamID>.size : -1,
+                "default": current == device, "virtual": isVirtualAudioDevice(device)]
+    }
+}
+
+func writeDeviceJSON(_ value: Any) throws {
+    let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+    FileHandle.standardOutput.write(data + Data([10]))
+}
+
+final class OutputDeviceWatch {
+    let queue = DispatchQueue(label: "beamer.audio.outputs", qos: .utility)
+    var listeners: [(AudioObjectID, AudioObjectPropertyAddress)] = []
+    var systemListeners = 0
+    var stopped = false
+    // A callback can still be in flight after its listener is removed, so the watch stays alive
+    // for the rest of the helper process rather than freeing the context under that callback.
+    lazy var context = Unmanaged.passRetained(self).toOpaque()
+
+    // AudioObjectRemovePropertyListenerBlock reports success for a Swift block but leaves it
+    // registered, so each refresh added a live copy that refreshed again on the next device event
+    // and the copies multiplied until the helper spun. A C callback and context are removed exactly.
+    static let changed: AudioObjectPropertyListenerProc = { _, _, _, context in
+        let watch = Unmanaged<OutputDeviceWatch>.fromOpaque(context!).takeUnretainedValue()
+        watch.queue.async {
+            guard !watch.stopped else { return }
+            do { try watch.refresh() } catch { fail("Audio output notifications failed: \(error)") }
+        }
+        return noErr
+    }
+
+    func listen(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) throws {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
+                                                mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectHasProperty(object, &address) else { return }
+        try checked(AudioObjectAddPropertyListener(object, &address, Self.changed, context), "Output listener")
+        listeners.append((object, address))
+    }
+
+    func remove(from index: Int) {
+        for (object, storedAddress) in listeners.dropFirst(index) {
+            var address = storedAddress
+            AudioObjectRemovePropertyListener(object, &address, Self.changed, context)
+        }
+        listeners.removeSubrange(index...)
+    }
+
+    func refresh() throws {
+        // Retain the system listeners while the device listeners follow hotplug generations.
+        remove(from: systemListeners)
+        for device in audioDevices() {
+            try listen(device, kAudioDevicePropertyDeviceIsAlive)
+            try listen(device, kAudioObjectPropertyName)
+            try listen(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)
+            try listen(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
+        }
+        try writeDeviceJSON(["inputs": inputRows(), "outputs": outputRows()])
+    }
+
+    func run() throws {
+        defer { queue.sync { stopped = true; remove(from: 0) } }
+        try queue.sync {
+            try listen(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
+            try listen(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice)
+            try listen(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
+            systemListeners = listeners.count
+            try refresh()
+        }
+        while !FileHandle.standardInput.readData(ofLength: 1).isEmpty {}
+    }
+}
+
+func selectedOutput(_ uid: String) -> AudioObjectID? {
+    outputDevices().first { outputUID($0) == uid }
+}
+
+func sourceProcesses() -> [[String: Any]] {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
+                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    check(AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size), "Process list size")
+    guard size <= 65_536 else { fail("Too many audio processes") }
+    var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &processes), "Process list")
+    let apps = NSWorkspace.shared.runningApplications.filter {
+        $0.activationPolicy == .regular && $0.bundleIdentifier != nil
+            && !$0.bundleIdentifier!.lowercased().hasPrefix("uk.co.kalkman.beamer")
+    }
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    let visible = Set(windows.compactMap { window -> pid_t? in
+        guard window[kCGWindowLayer as String] as? Int == 0 else { return nil }
+        return (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+    })
+    var sources: [[String: Any]] = processes.compactMap { process in
+        let running = property(process, kAudioProcessPropertyIsRunningOutput, kAudioObjectPropertyScopeGlobal, UInt32(0)) == 1
+        guard let pid = property(process, kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, pid_t(0)),
+              pid > 0, pid != getpid(), pid != getppid() else { return nil }
+        let bundle = property(process, kAudioProcessPropertyBundleID, kAudioObjectPropertyScopeGlobal, "" as CFString) as String? ?? ""
+        guard !bundle.lowercased().hasPrefix("uk.co.kalkman.beamer") else { return nil }
+        guard let app = apps.first(where: { $0.processIdentifier == pid || $0.bundleIdentifier == bundle })
+            ?? apps.first(where: { bundle.hasPrefix($0.bundleIdentifier! + ".") }),
+              let identity = app.bundleIdentifier, let name = app.localizedName else { return nil }
+        let hasWindow = visible.contains(app.processIdentifier)
+        guard running || hasWindow else { return nil }
+        return ["id": String(pid), "app_id": "macos:" + identity, "name": String(name.prefix(512)),
+                "audio": running, "window": hasWindow, "capture": true, "available": true]
+    }
+    let audioApps = Set(sources.compactMap { $0["app_id"] as? String })
+    for app in apps where visible.contains(app.processIdentifier) {
+        let identity = "macos:" + app.bundleIdentifier!
+        if !audioApps.contains(identity), let name = app.localizedName {
+            sources.append(["id": String(app.processIdentifier), "app_id": identity, "name": name,
+                            "audio": false, "window": true, "capture": false, "available": true])
+        }
+    }
+    return Array(sources.prefix(256))
+}
+
+struct AudioFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+func checked(_ status: OSStatus, _ what: String) throws {
+    if status != noErr { throw AudioFailure(message: "\(what) failed: \(status)") }
+}
+
+@discardableResult
+func watchDevice(_ device: AudioObjectID, onLoss: @escaping (String) -> Void = { fail($0) }) throws -> () -> Void {
+    let queue = DispatchQueue(label: "beamer.audio.device-loss")
+    var alive = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive,
+                                           mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    let aliveBlock: AudioObjectPropertyListenerBlock = { _, _ in
+        if property(device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, UInt32(0)) != 1 {
+            onLoss("Selected audio device disconnected")
+        }
+    }
+    try checked(AudioObjectAddPropertyListenerBlock(device, &alive, queue, aliveBlock), "Device loss listener")
+    // A default-route event must never make AVAudioEngine silently move onto speakers.
+    var route = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                           mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    let routeBlock: AudioObjectPropertyListenerBlock = { _, _ in
+        onLoss("System output route changed; select the output again")
+    }
+    let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &route, queue, routeBlock)
+    if status != noErr {
+        AudioObjectRemovePropertyListenerBlock(device, &alive, queue, aliveBlock)
+        try checked(status, "Route listener")
+    }
+    return {
+        var aliveAddress = alive, routeAddress = route
+        AudioObjectRemovePropertyListenerBlock(device, &aliveAddress, queue, aliveBlock)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &routeAddress, queue, routeBlock)
+    }
+}
+
+// API-reported output path, the reference for physical output; not an acoustic measurement.
+func outputDeviceReference(uid: String? = nil) -> [String: Any] {
+    guard let device = uid == nil ? defaultOutputDevice() : selectedOutput(uid!) else { return ["error": "selected output device is unavailable"] }
+    let out = kAudioObjectPropertyScopeOutput
+    let rate = property(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, Float64(0)) ?? 0
+    let frames = { (selector: AudioObjectPropertySelector) in Double(property(device, selector, out, UInt32(0)) ?? 0) }
+    var streamLatency = 0.0
+    var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: out, mElement: kAudioObjectPropertyElementMain)
+    var stream = AudioObjectID(0)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    if AudioObjectGetPropertyData(device, &address, 0, nil, &size, &stream) == noErr, size > 0 {
+        streamLatency = Double(property(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, UInt32(0)) ?? 0)
+    }
+    let transport = property(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0)) ?? 0
+    let fourCC = String(bytes: withUnsafeBytes(of: transport.bigEndian) { Array($0) }, encoding: .ascii) ?? "?"
+    let latency = frames(kAudioDevicePropertyLatency), safety = frames(kAudioDevicePropertySafetyOffset)
+    let buffer = frames(kAudioDevicePropertyBufferFrameSize)
+    return ["transport": fourCC, "sample_rate": rate, "device_latency_frames": latency,
+            "safety_offset_frames": safety, "stream_latency_frames": streamLatency, "buffer_frames": buffer,
+            "path_ms": rate > 0 ? (latency + safety + streamLatency + buffer) / rate * 1000 : 0]
+}
+
+struct PlaybackDeadlineQueue {
+    private var pending = [(end: UInt64, index: Int)]()
+    var isEmpty: Bool { pending.isEmpty }
+    var isFull: Bool { pending.count >= 12 }
+
+    mutating func retire(through time: UInt64) -> [(end: UInt64, index: Int)] {
+        let rendered = pending.filter { $0.end <= time }
+        pending.removeAll { $0.end <= time }
+        return rendered
+    }
+
+    mutating func admit(_ end: UInt64, renderedThrough: UInt64?, index: Int = -1) -> Bool {
+        if let renderedThrough { _ = retire(through: renderedThrough) }
+        guard !isFull else { return false }
+        pending.append((end, index))
+        return true
+    }
+
+}
+
+func playbackRenderFloor(now: UInt64, renderedThrough: UInt64?, quantum: UInt64) -> UInt64 {
+    max(now + 2_000_000, renderedThrough.map { $0 + quantum + 2_000_000 } ?? 0)
+}
+
+func playbackFirstSample(target: UInt64, earliest: UInt64) -> Int {
+    target < earliest ? Int(min(Double(frames), ceil(Double(earliest - target) * rate / 1e9))) : 0
+}
+
+func play(toneSeconds: Double? = nil, timed: Bool = false, output: String? = nil) throws {
+    let engine = AVAudioEngine()
+    let player = AVAudioPlayerNode()
+    if let output {
+        guard let device = selectedOutput(output), let unit = engine.outputNode.audioUnit else {
+            fail("Selected output UID is unavailable; no fallback allowed")
+        }
+        var selected = device
+        check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                   &selected, UInt32(MemoryLayout<AudioObjectID>.size)), "Output device selection")
+        var actual = AudioObjectID(0)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        check(AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                   &actual, &size), "Output device verification")
+        guard actual == device else { fail("Output selection was not honoured") }
+        try watchDevice(device)
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+            fail("Output configuration changed; audio stopped")
+        }
+    }
+    guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else {
+        fail("Cannot construct stereo output format")
+    }
+    engine.attach(player)
+    if toneSeconds == nil && output == nil { player.volume = 0.02 }
+    engine.connect(player, to: engine.mainMixerNode, format: format)
+    try engine.start()
+    defer { player.stop(); engine.stop() }
+    let outputReference = outputDeviceReference(uid: output)
+    let deviceRate = outputReference["sample_rate"] as? Double ?? 0
+    let bufferFrames = outputReference["buffer_frames"] as? Double ?? 0
+    let renderQuantum = deviceRate > 0 ? UInt64(ceil(bufferFrames / deviceRate * 1e9)) : 0
+    if timed {
+        let scheduling = audioThreadScheduling()
+        report(["playback_qos": scheduling.qos, "playback_realtime": scheduling.realtime])
+    }
+    player.play()
+    // Playback signals too, so PCM never queues in the pipe while the engine is still starting.
+    FileHandle.standardOutput.write(Data("ready\n".utf8))
+    // The receiver reserves native render-ahead time while its lead adapts up to 110 ms.
+    // The 120 ms deadline limit below and the credit count both bound the queue.
+    let slots = DispatchSemaphore(value: 12)
+    var deadlines = PlaybackDeadlineQueue()
+    var renderedThrough: UInt64?
+    func retireTimedBuffers() -> Bool {
+        guard let time = player.lastRenderTime, time.isHostTimeValid else {
+            renderedThrough = nil
+            return false
+        }
+        let through = UInt64(AVAudioTime.seconds(forHostTime: time.hostTime) * 1e9)
+        renderedThrough = through
+        for entry in deadlines.retire(through: through) {
+            played[entry.index % renderHistory] = through
+            playedIndices[entry.index % renderHistory] = entry.index
+        }
+        return true
+    }
+    let group = DispatchGroup()
+    var count = 0, input = -1, dropped = 0, trimmed = 0
+    var rejectionCounts = [String: Int]()
+    var rejections = [[String: Any]]()
+    func reject(_ reason: String, _ index: Int, _ deadline: UInt64?, _ now: UInt64) {
+        rejectionCounts[reason, default: 0] += 1
+        if rejections.count < 128 {
+            let headroom: Any
+            if let deadline {
+                headroom = (Double(deadline) - Double(now)) / 1e6
+            } else {
+                headroom = NSNull()
+            }
+            rejections.append(["reason": reason, "input_index": index,
+                               "deadline_headroom_ms": headroom])
+        }
+    }
+    while true {
+        var pcm: Data?
+        var scheduled: AVAudioTime?
+        var targetDeadline: UInt64?
+        var firstSample = 0
+        if let seconds = toneSeconds {
+            if count >= Int(seconds * 100) { break }
+        } else {
+            guard let record = readFrame(size: frameBytes + (timed ? 8 : 0)) else { break }
+            input += 1
+            pcm = timed ? Data(record.dropFirst(8)) : record
+            if timed {
+                let target = record.prefix(8).enumerated().reduce(UInt64(0)) {
+                    $0 | UInt64($1.element) << ($1.offset * 8)
+                }
+                targetDeadline = target
+                let now = DispatchTime.now().uptimeNanoseconds
+                if target > now && target - now > 120_000_000 {
+                    fail("Playback deadline exceeds queue limit")
+                }
+                // Keep a small scheduling margin. Trim only expired samples, rather than
+                // allowing a pipe or player stall to shift every later frame.
+                _ = retireTimedBuffers()
+                let earliest = playbackRenderFloor(now: DispatchTime.now().uptimeNanoseconds,
+                                                   renderedThrough: renderedThrough, quantum: renderQuantum)
+                if target < earliest {
+                    firstSample = playbackFirstSample(target: target, earliest: earliest)
+                    trimmed += firstSample
+                    if firstSample >= frames {
+                        dropped += 1
+                        reject("expired_deadline", input, target, now)
+                        continue
+                    }
+                }
+                let seconds = Double(target) / 1e9 + Double(firstSample) / rate
+                scheduled = AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: seconds))
+            }
+            // Playback only runs at real time, so a backlog left by an upstream stall never drains by itself
+            // (+169 ms over 30 s). Dropping while more than two frames wait bounds the added latency.
+            if !timed && queuedInputBytes() > Int32(frameBytes * 2) {
+                dropped += 1
+                continue
+            }
+        }
+        let index = input
+        // Completion delivery can lag audio rendering under load. Retire timed credits
+        // from the player's render clock, retaining twelve buffers and the 120 ms cap.
+        let admitted: Bool
+        if targetDeadline != nil {
+            let hasRenderClock = renderedThrough != nil
+            admitted = !deadlines.isFull
+            if !admitted && !hasRenderClock {
+                fail("Native output render clock is unavailable")
+            }
+        } else {
+            admitted = slots.wait(timeout: .now() + 1) == .success
+        }
+        guard admitted else {
+            if timed {
+                dropped += 1
+                reject("render_queue_pressure", input, targetDeadline, DispatchTime.now().uptimeNanoseconds)
+                continue
+            }
+            fail("Output device stalled")
+        }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480),
+              let channels = buffer.floatChannelData else { fail("Cannot allocate output buffer") }
+        buffer.frameLength = AVAudioFrameCount(frames - firstSample)
+        for sample in firstSample..<frames {
+            for channel in 0..<2 {
+                if let pcm = pcm {
+                    let offset = (sample * 2 + channel) * 2
+                    let value = Int16(bitPattern: UInt16(pcm[offset]) | UInt16(pcm[offset + 1]) << 8)
+                    channels[channel][sample - firstSample] = Float(value) / 32768
+                } else {
+                    // A quiet synthetic signal, confined to this process for the capture filter.
+                    channels[channel][sample] = 0.002 * sin(Float(count * frames + sample) * 2 * .pi * 997 / 48000)
+                }
+            }
+        }
+        if timed {
+            if let targetDeadline {
+                _ = retireTimedBuffers()
+                let earliest = playbackRenderFloor(now: DispatchTime.now().uptimeNanoseconds,
+                                                   renderedThrough: renderedThrough, quantum: renderQuantum)
+                let required = playbackFirstSample(target: targetDeadline, earliest: earliest)
+                if required > firstSample {
+                    let extra = required - firstSample
+                    trimmed += extra
+                    if required >= frames {
+                        dropped += 1
+                        reject("expired_before_schedule", input, targetDeadline, DispatchTime.now().uptimeNanoseconds)
+                        continue
+                    }
+                    for channel in 0..<2 {
+                        for sample in 0..<(frames - required) {
+                            channels[channel][sample] = channels[channel][sample + extra]
+                        }
+                    }
+                    firstSample = required
+                    buffer.frameLength = AVAudioFrameCount(frames - required)
+                    scheduled = AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds:
+                        Double(targetDeadline) / 1e9 + Double(required) / rate))
+                }
+                // Only buffers ready for scheduling enter the render ledger. A conversion
+                // pause cannot make an unscheduled buffer appear to have been rendered.
+                if !deadlines.admit(targetDeadline + 10_000_000, renderedThrough: nil, index: index) {
+                    dropped += 1
+                    reject("render_queue_pressure", input, targetDeadline, DispatchTime.now().uptimeNanoseconds)
+                    continue
+                }
+            }
+            // No completion closures accumulate behind a stalled dispatch queue.
+            player.scheduleBuffer(buffer, at: scheduled, options: [], completionHandler: nil)
+        } else {
+            group.enter()
+            player.scheduleBuffer(buffer, at: scheduled, options: [], completionCallbackType: .dataRendered) { _ in
+                slots.signal()
+                group.leave()
+            }
+        }
+        count += 1
+    }
+    let completed: Bool
+    if timed {
+        let until = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+        while !deadlines.isEmpty && DispatchTime.now().uptimeNanoseconds < until {
+            _ = retireTimedBuffers()
+            if !deadlines.isEmpty { Thread.sleep(forTimeInterval: 0.002) }
+        }
+        completed = deadlines.isEmpty
+    } else {
+        completed = group.wait(timeout: .now() + 2) == .success
+    }
+    var result: [String: Any] = ["played_buffers": count, "dropped_for_latency": dropped,
+                                 "trimmed_samples": trimmed, "timed": timed, "drained": completed,
+                                 "rejection_counts": rejectionCounts, "rejections": rejections,
+                                 "output_presentation_latency_ms": engine.outputNode.presentationLatency * 1000,
+                                 "output_device": outputReference]
+    playedLock.lock()
+    // Keep production telemetry bounded after epoch renewal removes the session cap.
+    let first = max(0, input + 1 - renderHistory)
+    result["rendered_ns_first_index"] = first
+    result["rendered_ns"] = (first..<(input + 1)).map {
+        playedIndices[$0 % renderHistory] == $0 ? played[$0 % renderHistory] : 0
+    }
+    playedLock.unlock()
+    report(result)
+    if !completed { fail("Playback did not drain") }
+}
+
+final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
+    var pending = Data()
+    var pendingTime: UInt64 = 0
+    var emitted = 0
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        fail("Capture stopped: \(error.localizedDescription)")
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
+                of type: SCStreamOutputType) {
+        guard type == .audio, sampleBuffer.isValid,
+              let description = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description) else { return }
+        let audio = asbd.pointee
+        guard audio.mFormatID == kAudioFormatLinearPCM, audio.mSampleRate == rate,
+              audio.mChannelsPerFrame == 2, audio.mBitsPerChannel == 32,
+              audio.mFormatFlags & kAudioFormatFlagIsFloat != 0 else {
+            fail("Capture format is not 48 kHz stereo float PCM")
+        }
+        let list = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(list.unsafeMutablePointer) }
+        var block: CMBlockBuffer?
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer, bufferListSizeNeededOut: nil, bufferListOut: list.unsafeMutablePointer,
+            bufferListSize: MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, blockBufferOut: &block)
+        guard status == noErr else { fail("Cannot read capture buffer: \(status)") }
+        let count = CMSampleBufferGetNumSamples(sampleBuffer)
+        let planar = audio.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        guard list.count == (planar ? 2 : 1), list.allSatisfy({ $0.mData != nil }),
+              list.allSatisfy({ Int($0.mDataByteSize) >= count * 4 * (planar ? 1 : 2) }) else {
+            fail("Capture buffer layout is invalid")
+        }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+        let host = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        let age = host - pts
+        guard age.isFinite, age >= -0.1, age < 5 else { fail("Capture timestamp is outside host clock") }
+        let now = DispatchTime.now().uptimeNanoseconds
+        let captured = now - UInt64(max(0, age) * 1_000_000_000)
+        if pending.isEmpty { pendingTime = captured }
+        for sample in 0..<count {
+            for channel in 0..<2 {
+                let buffer = list[planar ? channel : 0]
+                let floats = buffer.mData!.assumingMemoryBound(to: Float.self)
+                let value = floats[planar ? sample : sample * 2 + channel]
+                guard value.isFinite else { fail("Non-finite capture sample") }
+                appendLE(Int16(max(-32768, min(32767, value * 32768))), to: &pending)
+            }
+        }
+        while pending.count >= frameBytes {
+            var record = Data()
+            appendLE(pendingTime, to: &record)
+            record.append(pending.prefix(frameBytes))
+            FileHandle.standardOutput.write(record)
+            pending.removeFirst(frameBytes)
+            pendingTime += 10_000_000
+            emitted += 1
+        }
+    }
+}
+
+// Core Audio process tap on one PID. The IO block only copies device-rate floats into a preallocated
+// single-producer/single-consumer ring and records a host-time anchor per callback; it never waits on the
+// lock, so contention or a full ring drops that callback and marks a gap. A writer thread reads the ring
+// outside the lock, resamples to 48 kHz and owns the blocking stdout pipe.
+final class Tap {
+    static let anchorSlots = 4096
+    let inRate: Double
+    let capacity: Int
+    let ring: UnsafeMutablePointer<Float>
+    let anchorIndex = UnsafeMutablePointer<Int>.allocate(capacity: anchorSlots)
+    let anchorTime = UnsafeMutablePointer<UInt64>.allocate(capacity: anchorSlots)
+    let anchorGap = UnsafeMutablePointer<Bool>.allocate(capacity: anchorSlots)
+    var head = 0, tail = 0, anchorHead = 0, anchorTail = 0
+    // IO-thread only.
+    var gapPending = false, dropped = 0, callbacks = 0
+    var emitted = 0, gaps = 0, peak: Int16 = 0
+    let lock = NSLock()
+    let ready = DispatchSemaphore(value: 0)
+    var finished = false
+    var failure: String?
+    let live: Bool
+    let timebase: mach_timebase_info_data_t = { var info = mach_timebase_info_data_t(); mach_timebase_info(&info); return info }()
+
+    init(inRate: Double, live: Bool = false) {
+        self.inRate = inRate
+        self.live = live
+        capacity = Int(inRate) * 2
+        ring = UnsafeMutablePointer<Float>.allocate(capacity: capacity * 2)
+    }
+
+    func ns(_ host: UInt64) -> UInt64 { host * UInt64(timebase.numer) / UInt64(timebase.denom) }
+
+    func stop(_ error: String? = nil) {
+        lock.lock()
+        finished = true
+        if failure == nil { failure = error }
+        lock.unlock()
+        ready.signal()
+    }
+
+    var stopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished
+    }
+
+    func writeRecord(_ data: Data) -> Bool {
+        if !live { FileHandle.standardOutput.write(data); return true }
+        return data.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < data.count {
+                if stopped { return false }
+                let written = Darwin.write(STDOUT_FILENO, bytes.baseAddress!.advanced(by: offset), data.count - offset)
+                if written > 0 { offset += written; continue }
+                if written < 0 && (errno == EAGAIN || errno == EINTR) {
+                    Thread.sleep(forTimeInterval: 0.002)
+                    continue
+                }
+                stop("Capture output pipe closed")
+                return false
+            }
+            return true
+        }
+    }
+
+    func consume(_ list: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>) {
+        callbacks += 1
+        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
+        guard time.pointee.mFlags.contains(.hostTimeValid), let first = buffers.first, first.mData != nil else { return }
+        let planar = buffers.count >= 2
+        let count = Int(first.mDataByteSize) / 4 / (planar ? 1 : 2)
+        guard count > 0 else { return }
+        guard lock.try() else {
+            dropped += 1
+            gapPending = true
+            return
+        }
+        if finished { lock.unlock(); return }
+        let start = head
+        let room = capacity - (head - tail) >= count && anchorHead - anchorTail < Tap.anchorSlots
+        lock.unlock()
+        guard room else {
+            dropped += 1
+            gapPending = true
+            return
+        }
+        // Slots past head are free until head is published, so the copy needs no lock.
+        for sample in 0..<count {
+            let slot = ((start + sample) % capacity) * 2
+            for channel in 0..<2 {
+                let floats = buffers[planar ? channel : 0].mData!.assumingMemoryBound(to: Float.self)
+                let value = floats[planar ? sample : sample * 2 + channel]
+                ring[slot + channel] = value.isFinite ? value : 0
+            }
+        }
+        let anchor = anchorHead % Tap.anchorSlots
+        anchorIndex[anchor] = start
+        anchorTime[anchor] = ns(time.pointee.mHostTime)
+        anchorGap[anchor] = gapPending
+        guard lock.try() else {
+            // Unpublished: the samples are simply overwritten by the next callback.
+            dropped += 1
+            gapPending = true
+            return
+        }
+        gapPending = false
+        anchorHead += 1
+        head += count
+        lock.unlock()
+        ready.signal()
+    }
+
+    func writer() {
+        _ = audioThreadScheduling()
+        guard let inFormat = AVAudioFormat(standardFormatWithSampleRate: inRate, channels: 2),
+              let outFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2),
+              let converter = AVAudioConverter(from: inFormat, to: outFormat) else { stop("Cannot build resampler"); return }
+        var base = 0, produced = 0
+        var anchors: [(index: Int, time: UInt64)] = []
+        var pending = Data()
+        var pendingTime: UInt64 = 0
+        while true {
+            ready.wait()
+            lock.lock()
+            let end = head, firstAnchor = anchorTail, lastAnchor = anchorHead, done = finished
+            lock.unlock()
+            if live && done { return }
+            if firstAnchor == lastAnchor {
+                if done {
+                    // A zero timestamp ends the stream; LaunchServices may hold the pipe open after exit.
+                    _ = writeRecord(Data(count: frameBytes + 8))
+                    return
+                }
+                continue
+            }
+            // One segment per callback, so a gap always falls on a segment boundary.
+            for k in firstAnchor..<lastAnchor {
+                let slot = k % Tap.anchorSlots
+                let start = anchorIndex[slot]
+                let stop = k + 1 < lastAnchor ? anchorIndex[(k + 1) % Tap.anchorSlots] : end
+                if anchorGap[slot] {
+                    // Never join pre- and post-gap audio under one timestamp.
+                    gaps += 1
+                    pending.removeAll(keepingCapacity: true)
+                    converter.reset()
+                    anchors.removeAll()
+                    base = start
+                    produced = 0
+                }
+                anchors.append((start, anchorTime[slot]))
+                let length = stop - start
+                guard let input = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: AVAudioFrameCount(length)),
+                      let channels = input.floatChannelData else { self.stop("Cannot allocate resampler input"); return }
+                for sample in 0..<length {
+                    let index = ((start + sample) % capacity) * 2
+                    channels[0][sample] = ring[index]
+                    channels[1][sample] = ring[index + 1]
+                }
+                input.frameLength = AVAudioFrameCount(length)
+                let room = AVAudioFrameCount(Double(length) * rate / inRate) + 64
+                guard let output = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: room),
+                      let converted = output.floatChannelData else { self.stop("Cannot allocate resampler output"); return }
+                var given = false
+                var error: NSError?
+                converter.convert(to: output, error: &error) { _, status in
+                    if given { status.pointee = .noDataNow; return nil }
+                    given = true
+                    status.pointee = .haveData
+                    return input
+                }
+                if let error { self.stop("Resampling failed: \(error.localizedDescription)"); return }
+                // shortcut: ignores the converter's few-sample group delay, below a millisecond at these rates.
+                for sample in 0..<Int(output.frameLength) {
+                    if pending.isEmpty {
+                        let source = Double(base) + Double(produced + sample) * inRate / rate
+                        while anchors.count > 1 && Double(anchors[1].index) <= source { anchors.removeFirst() }
+                        let anchor = anchors[0]
+                        pendingTime = anchor.time + UInt64(max(0, (source - Double(anchor.index)) / inRate * 1e9))
+                    }
+                    for channel in 0..<2 {
+                        let pcm = Int16(max(-32768, min(32767, converted[channel][sample] * 32768)))
+                        peak = max(peak, pcm == Int16.min ? Int16.max : abs(pcm))
+                        appendLE(pcm, to: &pending)
+                    }
+                    if pending.count == frameBytes {
+                        var record = Data()
+                        appendLE(pendingTime, to: &record)
+                        record.append(pending)
+                        if !writeRecord(record) { return }
+                        emitted += 1
+                        pending.removeAll(keepingCapacity: true)
+                    }
+                }
+                produced += Int(output.frameLength)
+            }
+            lock.lock()
+            tail = end
+            anchorTail = lastAnchor
+            lock.unlock()
+        }
+    }
+}
+
+func check(_ status: OSStatus, _ what: String) {
+    if status != noErr { fail("\(what) failed: \(status)") }
+}
+
+@available(macOS 14.2, *)
+func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOwner: pid_t? = nil,
+         expectedClock: String? = nil) throws {
+    // A duplex physical subdevice also exposes its microphone to the aggregate IO callback.
+    // Until tap-only clocking is exercised, production refuses that route before creating a tap.
+    if seconds == nil {
+        guard let output = defaultOutputDevice() else { throw AudioFailure(message: "No capture clock device") }
+        if let expected = expectedClock, outputUID(output) != expected || isVirtualAudioDevice(output) {
+            throw AudioFailure(message: "The physical capture clock changed")
+        }
+        var inputs = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        try checked(AudioObjectGetPropertyDataSize(output, &inputs, 0, nil, &size), "Capture clock input check")
+        guard size == 0 else { throw AudioFailure(message: "Capture clock device exposes physical inputs; microphone capture is refused") }
+    }
+    var processes: [AudioObjectID] = []
+    for pid in pids {
+        guard pid != getpid(), pid != getppid(), kill(pid, 0) == 0 else { throw AudioFailure(message: "Selected source process is unavailable") }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var pidValue = pid
+        var process = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        try checked(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                     UInt32(MemoryLayout<pid_t>.size), &pidValue, &size, &process), "PID translation")
+        guard process != kAudioObjectUnknown else { throw AudioFailure(message: "Selected source has no Core Audio process object") }
+        let bundle = property(process, kAudioProcessPropertyBundleID, kAudioObjectPropertyScopeGlobal, "" as CFString) as String? ?? ""
+        guard !bundle.lowercased().hasPrefix("uk.co.kalkman.beamer") else { throw AudioFailure(message: "Beamer cannot capture its own audio output") }
+        processes.append(process)
+    }
+    if let owner = excludingOwner {
+        guard owner == getppid(), kill(owner, 0) == 0 else {
+            throw AudioFailure(message: "All apps must exclude the owning Beamer process")
+        }
+        processes = try beamerProcessObjects(owner: owner)
+    }
+    let description = captureDescription(processes: processes, allApps: excludingOwner != nil)
+    description.uuid = UUID()
+    description.isPrivate = true
+    description.muteBehavior = .muted
+    var tapID = AudioObjectID(kAudioObjectUnknown)
+    try checked(AudioHardwareCreateProcessTap(description, &tapID), "Process tap creation")
+    defer { AudioHardwareDestroyProcessTap(tapID) }
+    guard let format = property(tapID, kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, AudioStreamBasicDescription()) else {
+        throw AudioFailure(message: "Cannot read tap format")
+    }
+    guard format.mFormatID == kAudioFormatLinearPCM, format.mChannelsPerFrame == 2,
+          format.mBitsPerChannel == 32, format.mFormatFlags & kAudioFormatFlagIsFloat != 0 else {
+        throw AudioFailure(message: "Tap format is not stereo float PCM: \(format.mChannelsPerFrame) ch")
+    }
+    guard let output = defaultOutputDevice(),
+          let outputUID = property(output, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, "" as CFString) else {
+        throw AudioFailure(message: "No default output device")
+    }
+    if let expected = expectedClock, (outputUID as String) != expected || isVirtualAudioDevice(output) {
+        throw AudioFailure(message: "The physical capture clock changed")
+    }
+    if seconds == nil {
+        var inputs = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        try checked(AudioObjectGetPropertyDataSize(output, &inputs, 0, nil, &size), "Capture clock input recheck")
+        guard size == 0 else { throw AudioFailure(message: "Capture clock device exposes physical inputs; microphone capture is refused") }
+    }
+    let aggregate: [String: Any] = [
+        kAudioAggregateDeviceNameKey: "Beamer selected process audio",
+        kAudioAggregateDeviceUIDKey: UUID().uuidString,
+        kAudioAggregateDeviceMainSubDeviceKey: outputUID as String,
+        kAudioAggregateDeviceIsPrivateKey: true,
+        kAudioAggregateDeviceIsStackedKey: false,
+        kAudioAggregateDeviceTapAutoStartKey: true,
+        kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID as String]],
+        kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true,
+                                           kAudioSubTapUIDKey: description.uuid.uuidString]],
+    ]
+    var device = AudioObjectID(kAudioObjectUnknown)
+    try checked(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device), "Aggregate device creation")
+    defer { AudioHardwareDestroyAggregateDevice(device) }
+    // The tap format claimed 48 kHz on a 44.1 kHz built-in output while frames arrived at the device rate,
+    // so the aggregate's own clock is the input rate.
+    guard let deviceRate = property(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, Float64(0)),
+          deviceRate >= 8000 else { throw AudioFailure(message: "Cannot read tap device rate") }
+    let state = Tap(inRate: deviceRate, live: seconds == nil)
+    var unwatch: (() -> Void)?
+    if seconds == nil {
+        unwatch = try watchDevice(output) { state.stop($0) }
+    }
+    defer { unwatch?() }
+    let writer = Thread { state.writer() }
+    var procID: AudioDeviceIOProcID?
+    try checked(AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) { _, input, inputTime, _, _ in
+        state.consume(input, inputTime)
+    }, "IO proc creation")
+    defer { if let procID { AudioDeviceDestroyIOProcID(device, procID) } }
+    if seconds == nil && awaitSender {
+        FileHandle.standardOutput.write(Data("ready\n".utf8))
+        guard FileHandle.standardInput.readData(ofLength: 1) == Data([83]) else { return }
+    }
+    try checked(AudioDeviceStart(device, procID), "Tap start")
+    var running = true
+    defer { if running { AudioDeviceStop(device, procID) } }
+    // Only the writer emits PCM, so readiness cannot race the first binary frame.
+    if seconds == nil && !awaitSender { FileHandle.standardOutput.write(Data("ready\n".utf8)) }
+    if seconds == nil {
+        signal(SIGPIPE, SIG_IGN)
+        _ = fcntl(STDOUT_FILENO, F_SETFL, fcntl(STDOUT_FILENO, F_GETFL) | O_NONBLOCK)
+        Thread {
+            _ = FileHandle.standardInput.readData(ofLength: 1)
+            state.stop()
+        }.start()
+    }
+    writer.start()
+    if let seconds {
+        Thread.sleep(forTimeInterval: seconds)
+    } else {
+        while !state.stopped {
+            Thread.sleep(forTimeInterval: 0.01)
+            if pids.contains(where: { kill($0, 0) != 0 }) { state.stop("Selected source process exited") }
+            if let owner = excludingOwner {
+                if owner != getppid() || kill(owner, 0) != 0 { state.stop("Beamer process exited"); continue }
+                // The adapter serialises playback and global capture; no new playback helper
+                // can start until this process has exited. Existing helpers were excluded above.
+            }
+        }
+    }
+    AudioDeviceStop(device, procID)
+    running = false
+    state.stop()
+    let joinDeadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
+    while !writer.isFinished && DispatchTime.now().uptimeNanoseconds < joinDeadline { Thread.sleep(forTimeInterval: 0.002) }
+    if !writer.isFinished { throw AudioFailure(message: "Capture writer cleanup timed out") }
+    if let error = state.failure { throw AudioFailure(message: error) }
+    report(["tapped_frames": state.emitted, "dropped_callbacks": state.dropped, "gaps": state.gaps, "callbacks": state.callbacks,
+            "peak": Int(state.peak), "tap_format_rate": format.mSampleRate, "device_rate": deviceRate,
+            "planar": format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0])
+}
+
+@_silgen_name("proc_pidpath")
+private func processPath(_ pid: Int32, _ buffer: UnsafeMutableRawPointer, _ size: UInt32) -> Int32
+
+func executablePath(_ pid: pid_t) -> String {
+    var path = [CChar](repeating: 0, count: 4096)
+    guard processPath(pid, &path, UInt32(path.count)) > 0 else { return "" }
+    return String(cString: path)
+}
+
+func isBeamerAudioProcess(pid: pid_t, bundle: String, path: String, owner: pid_t, helper: String) -> Bool {
+    pid == owner || pid == getpid() || bundle.lowercased().hasPrefix("uk.co.kalkman.beamer")
+        || (!helper.isEmpty && path == helper)
+}
+
+@available(macOS 14.2, *)
+func beamerProcessObjects(owner: pid_t) throws -> [AudioObjectID] {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    try checked(AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size), "Exclusion list size")
+    guard size <= 65_536 else { throw AudioFailure(message: "Too many audio processes") }
+    var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    try checked(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &objects), "Exclusion list")
+    let helper = executablePath(getpid())
+    guard !helper.isEmpty else { throw AudioFailure(message: "Cannot identify Beamer audio helper") }
+    return objects.filter { object in
+        guard let pid = property(object, kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, pid_t(0)) else { return false }
+        let bundle = property(object, kAudioProcessPropertyBundleID, kAudioObjectPropertyScopeGlobal, "" as CFString) as String? ?? ""
+        return isBeamerAudioProcess(pid: pid, bundle: bundle, path: executablePath(pid), owner: owner, helper: helper)
+    }.sorted()
+}
+
+@available(macOS 14.2, *)
+func captureDescription(processes: [AudioObjectID], allApps: Bool) -> CATapDescription {
+    allApps ? CATapDescription(stereoGlobalTapButExcludeProcesses: processes)
+            : CATapDescription(stereoMixdownOfProcesses: processes)
+}
+
+// Core Audio exposes no public permission query for process taps. Keep the
+// optional framework loaded for the lifetime of this short-lived helper.
+let audioTCC = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_LAZY)
+let audioCaptureService = "kTCCServiceAudioCapture" as CFString
+
+func systemAudioPermission() -> String {
+    guard let audioTCC, let symbol = dlsym(audioTCC, "TCCAccessPreflight") else { return "unavailable" }
+    typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int
+    switch unsafeBitCast(symbol, to: Preflight.self)(audioCaptureService, nil) {
+    case 0: return "ready"
+    case 1: return "denied"
+    case 2: return "not_determined"
+    default: return "unavailable"
+    }
+}
+
+func requestSystemAudioPermission() async throws {
+    let status = systemAudioPermission()
+    if status != "ready" {
+        guard status == "not_determined", let audioTCC,
+              let symbol = dlsym(audioTCC, "TCCAccessRequest") else {
+            throw AudioFailure(message: "System audio permission cannot be requested")
+        }
+        typealias Request = @convention(c) (CFString, CFDictionary?, @escaping (Bool) -> Void) -> Void
+        let request = unsafeBitCast(symbol, to: Request.self)
+        let granted = await withCheckedContinuation { continuation in
+            request(audioCaptureService, nil) { granted in continuation.resume(returning: granted) }
+        }
+        guard granted else { throw AudioFailure(message: "System audio permission was denied") }
+    }
+    FileHandle.standardOutput.write(Data("ready\n".utf8))
+}
+
+func microphonePermission() -> String {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized: return "ready"
+    case .notDetermined: return "not_determined"
+    case .denied, .restricted: return "denied"
+    @unknown default: return "unavailable"
+    }
+}
+
+func helperMissingMicEntitlement() -> Bool {
+    var code: SecStaticCode?
+    var information: CFDictionary?
+    let executable = URL(fileURLWithPath: CommandLine.arguments[0]) as CFURL
+    guard SecStaticCodeCreateWithPath(executable, [], &code) == errSecSuccess, let code,
+          SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation),
+                                       &information) == errSecSuccess,
+          let info = information as? [String: Any],
+          info[kSecCodeInfoRuntimeVersion as String] != nil else { return false }
+    let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any]
+    return entitlements?["com.apple.security.device.audio-input"] as? Bool != true
+}
+
+func requestMicPermission() async throws {
+    guard !helperMissingMicEntitlement() else {
+        throw AudioFailure(message: "The audio helper lacks microphone access entitlement")
+    }
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized:
+        break
+    case .notDetermined:
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        guard granted else { throw AudioFailure(message: "Microphone permission was denied") }
+    case .denied, .restricted:
+        throw AudioFailure(message: "Microphone permission was denied")
+    @unknown default:
+        throw AudioFailure(message: "Microphone permission status is unsupported")
+    }
+    guard defaultInputDevice() != nil else {
+        throw AudioFailure(message: "No microphone input device is available")
+    }
+    FileHandle.standardOutput.write(Data("ready\n".utf8))
+}
+
+func captureMic(expected: String? = nil, selected: Bool = false) throws {
+    guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+        throw AudioFailure(message: "Microphone permission is not granted")
+    }
+    let candidate = selected ? inputDevices().first(where: { outputUID($0) == expected }) : defaultInputDevice()
+    guard let inputDevice = candidate else {
+        throw AudioFailure(message: "No microphone input device is available")
+    }
+    if let expected = expected, outputUID(inputDevice) != expected || isVirtualAudioDevice(inputDevice) {
+        throw AudioFailure(message: "The physical microphone changed")
+    }
+    let engine = AVAudioEngine()
+    let inputNode = engine.inputNode
+    if selected {
+        guard let unit = inputNode.audioUnit else { throw AudioFailure(message: "No microphone audio unit") }
+        var device = inputDevice
+        try checked(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                        0, &device, UInt32(MemoryLayout<AudioDeviceID>.size)), "Select microphone")
+    }
+    let watchDefault = expected != nil && !selected
+    let inFormat = inputNode.outputFormat(forBus: 0)
+    guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
+        throw AudioFailure(message: "Microphone input format is unavailable")
+    }
+    guard let outFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2),
+          let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
+        throw AudioFailure(message: "Cannot build microphone resampler")
+    }
+    let stateLock = NSLock()
+    var stopped = false
+    var failure: String?
+    var pending = Data()
+    var pendingTime: UInt64 = 0
+    let done = DispatchSemaphore(value: 0)
+    func stopMic(_ reason: String? = nil) {
+        stateLock.lock()
+        let wasStopped = stopped
+        stopped = true
+        if failure == nil { failure = reason }
+        stateLock.unlock()
+        if !wasStopped { done.signal() }
+    }
+    func writeAll(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < data.count {
+                stateLock.lock()
+                let isStopped = stopped
+                stateLock.unlock()
+                if isStopped { return false }
+                let written = Darwin.write(STDOUT_FILENO, bytes.baseAddress!.advanced(by: offset), data.count - offset)
+                if written > 0 { offset += written; continue }
+                if written < 0 && (errno == EAGAIN || errno == EINTR) {
+                    Thread.sleep(forTimeInterval: 0.002)
+                    continue
+                }
+                stopMic("Microphone output pipe closed")
+                return false
+            }
+            return true
+        }
+    }
+    let watchQueue = DispatchQueue(label: "beamer.audio.mic-loss")
+    var aliveAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive,
+                                                  mScope: kAudioObjectPropertyScopeGlobal,
+                                                  mElement: kAudioObjectPropertyElementMain)
+    let aliveBlock: AudioObjectPropertyListenerBlock = { _, _ in
+        if property(inputDevice, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, UInt32(0)) != 1 {
+            stopMic("Microphone input device disconnected")
+        }
+    }
+    try checked(AudioObjectAddPropertyListenerBlock(inputDevice, &aliveAddress, watchQueue, aliveBlock), "Mic loss listener")
+    defer { AudioObjectRemovePropertyListenerBlock(inputDevice, &aliveAddress, watchQueue, aliveBlock) }
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    var defaultAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                   mScope: kAudioObjectPropertyScopeGlobal,
+                                                   mElement: kAudioObjectPropertyElementMain)
+    let defaultBlock: AudioObjectPropertyListenerBlock = { _, _ in
+        if defaultInputDevice() != inputDevice { stopMic("Default microphone changed") }
+    }
+    if watchDefault {
+        try checked(AudioObjectAddPropertyListenerBlock(system, &defaultAddress, watchQueue, defaultBlock),
+                    "Default microphone listener")
+    }
+    defer {
+        if watchDefault { AudioObjectRemovePropertyListenerBlock(system, &defaultAddress, watchQueue, defaultBlock) }
+    }
+    let configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+        stopMic("Microphone configuration changed; capture stopped")
+    }
+    defer { NotificationCenter.default.removeObserver(configObserver) }
+    inputNode.installTap(onBus: 0, bufferSize: 480, format: inFormat) { buffer, _ in
+        stateLock.lock()
+        let isStopped = stopped
+        stateLock.unlock()
+        if isStopped || buffer.frameLength == 0 { return }
+        let room = AVAudioFrameCount(Double(buffer.frameLength) * rate / inFormat.sampleRate) + 64
+        guard let output = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: room),
+              let converted = output.floatChannelData else {
+            stopMic("Cannot allocate microphone output buffer")
+            return
+        }
+        var provided = false
+        var convertError: NSError?
+        converter.convert(to: output, error: &convertError) { _, status in
+            if provided { status.pointee = .noDataNow; return nil }
+            provided = true
+            status.pointee = .haveData
+            return buffer
+        }
+        if let convertError {
+            stopMic("Microphone resampling failed: \(convertError.localizedDescription)")
+            return
+        }
+        let now = DispatchTime.now().uptimeNanoseconds
+        if pending.isEmpty { pendingTime = now }
+        for sample in 0..<Int(output.frameLength) {
+            for channel in 0..<2 {
+                let value = converted[channel][sample]
+                let clamped = value.isFinite ? max(-32768, min(32767, value * 32768)) : 0
+                appendLE(Int16(clamped), to: &pending)
+            }
+            if pending.count == frameBytes {
+                var record = Data()
+                appendLE(pendingTime, to: &record)
+                record.append(pending)
+                if !writeAll(record) { return }
+                pending.removeAll(keepingCapacity: true)
+                pendingTime += 10_000_000
+            }
+        }
+    }
+    defer { inputNode.removeTap(onBus: 0) }
+    try engine.start()
+    defer { engine.stop() }
+    if watchDefault && defaultInputDevice() != inputDevice {
+        throw AudioFailure(message: "Default microphone changed during startup")
+    }
+    signal(SIGPIPE, SIG_IGN)
+    FileHandle.standardOutput.write(Data("ready\n".utf8))
+    _ = fcntl(STDOUT_FILENO, F_SETFL, fcntl(STDOUT_FILENO, F_GETFL) | O_NONBLOCK)
+    Thread {
+        _ = FileHandle.standardInput.readData(ofLength: 1)
+        stopMic()
+    }.start()
+    done.wait()
+    if let reason = failure {
+        throw AudioFailure(message: reason)
+    }
+}
+
+#if !BEAMER_AUDIO_QUEUE_TEST
+@main
+struct Main {
+    static func main() async {
+        let args = CommandLine.arguments
+        guard args.count >= 2 else { fail("Use preflight, capture PID SECONDS, playback, or tone SECONDS") }
+        do {
+            switch args[1] {
+            case "send-pcm": try runPCMSender(args)
+            case "preflight":
+                let allowed = CGPreflightScreenCaptureAccess()
+                print("{\"screen_capture_allowed\":\(allowed)}")
+                if !allowed { exit(3) }
+            case "playback": try play()
+            case "playback-timed": try play(timed: true)
+            case "outputs":
+                try writeDeviceJSON(outputRows())
+            case "inputs":
+                try writeDeviceJSON(inputRows())
+            case "mic-preflight":
+                print(helperMissingMicEntitlement() ? "mic_entitlement" : microphonePermission())
+            case "system-audio-preflight":
+                print(systemAudioPermission())
+            case "system-audio-permission":
+                try await requestSystemAudioPermission()
+            case "mic-permission":
+                try await requestMicPermission()
+            case "mic-live":
+                let selected = args.count == 4 && args[3] == "--selected"
+                guard args.count <= 3 || selected else { fail("Expected microphone UID") }
+                try captureMic(expected: args.count >= 3 ? args[2] : nil, selected: selected)
+            case "mute-built-in-speakers":
+                if let device = defaultOutputDevice(),
+                   property(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0))
+                       == kAudioDeviceTransportTypeBuiltIn,
+                   let uid = outputUID(device), setSpeakerMute(device, muted: true) {
+                    print(uid)
+                }
+            case "restore-speaker-mute":
+                guard args.count == 3 else { fail("Output UID required") }
+                if let device = outputDevices().first(where: { outputUID($0) == args[2] }) {
+                    _ = setSpeakerMute(device, muted: false)
+                }
+            case "outputs-watch":
+                try OutputDeviceWatch().run()
+            case "sources":
+                let data = try JSONSerialization.data(withJSONObject: sourceProcesses(), options: [.sortedKeys])
+                FileHandle.standardOutput.write(data + Data([10]))
+            case "output-reference":
+                guard args.count == 3, !args[2].isEmpty else { fail("Output UID required") }
+                let data = try JSONSerialization.data(withJSONObject: outputDeviceReference(uid: args[2]), options: [.sortedKeys])
+                FileHandle.standardOutput.write(data + Data([10]))
+            case "playback-device":
+                guard args.count == 3, !args[2].isEmpty, args[2].utf8.count <= 512 else { fail("Output UID required") }
+                try play(timed: true, output: args[2])
+            case "tap-all-live", "tap-all-permission":
+                let live = args[1] == "tap-all-live"
+                let awaitSender = live && args.last == "await-sender"
+                let end = args.count - (awaitSender ? 1 : 0)
+                let expectedClock = live && end == 5 && args[3] == "--capture-clock" ? args[4] : nil
+                guard end == 3 || expectedClock != nil,
+                      let owner = Int32(args[2]), owner > 0, owner == getppid() else { fail("Beamer owner PID required") }
+                if live && expectedClock != nil && systemAudioPermission() != "ready" {
+                    throw AudioFailure(message: "System audio permission is not granted")
+                }
+                if #available(macOS 14.2, *) {
+                    try tap(pids: [], seconds: nil, awaitSender: awaitSender, excludingOwner: owner,
+                            expectedClock: expectedClock)
+                } else {
+                    throw AudioFailure(message: "System audio capture requires macOS 14.2")
+                }
+            case "tap-policy-test":
+                if #available(macOS 14.2, *) {
+                    let global = captureDescription(processes: [42, 43], allApps: true)
+                    let single = captureDescription(processes: [44], allApps: false)
+                    guard global.isExclusive, !single.isExclusive, global.processes == [42, 43], single.processes == [44],
+                          isBeamerAudioProcess(pid: 42, bundle: "", path: "", owner: 42, helper: "/helper"),
+                          isBeamerAudioProcess(pid: 43, bundle: "", path: "/helper", owner: 42, helper: "/helper"),
+                          isBeamerAudioProcess(pid: 44, bundle: "uk.co.kalkman.beamer", path: "", owner: 42, helper: "/helper"),
+                          !isBeamerAudioProcess(pid: 45, bundle: "com.example.Player", path: "/player", owner: 42, helper: "/helper")
+                    else { throw AudioFailure(message: "Tap exclusion policy failed") }
+                    print("global exclusions, selected-app inclusion and Beamer/helper exclusion pass")
+                }
+            case "tap-live", "tap-permission":
+                let live = args[1] == "tap-live"
+                let awaitSender = live && args.last == "await-sender"
+                let end = args.count - (awaitSender ? 1 : 0)
+                let expectedClock = live && end == 5 && args[3] == "--capture-clock" ? args[4] : nil
+                guard end == 3 || expectedClock != nil else { fail("Selected source PID set required") }
+                if expectedClock != nil && systemAudioPermission() != "ready" {
+                    throw AudioFailure(message: "System audio permission is not granted")
+                }
+                let values = args[2].split(separator: ",", omittingEmptySubsequences: false)
+                let pids = values.compactMap { Int32($0) }
+                guard !pids.isEmpty, pids.count <= 32, pids.count == values.count,
+                      Set(pids).count == pids.count, pids.allSatisfy({ $0 > 0 }) else { fail("Invalid source PID set") }
+                if #available(macOS 14.2, *) {
+                    try tap(pids: pids, seconds: nil, awaitSender: awaitSender, expectedClock: expectedClock)
+                } else {
+                    throw AudioFailure(message: "Process audio capture requires macOS 14.2")
+                }
+            case "synthetic-pcm", "synthetic-silence":
+                guard args.count == 3 || (args.count == 4 && args[3] == "await-sender"),
+                      let seconds = Int(args[2]), seconds > 0, seconds <= 1810 else {
+                    fail("Synthetic PCM duration must be 1–1810 seconds")
+                }
+                _ = audioThreadScheduling()
+                FileHandle.standardOutput.write(Data("ready\n".utf8))
+                if args.count == 4 {
+                    guard FileHandle.standardInput.readData(ofLength: 1) == Data([83]) else { return }
+                }
+                let began = DispatchTime.now().uptimeNanoseconds
+                for index in 0..<(seconds * 100) {
+                    if args.count == 4 {
+                        var control = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                        if poll(&control, 1, 0) > 0 { return }
+                    }
+                    let due = began + UInt64(index) * 10_000_000
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if due > now { Thread.sleep(forTimeInterval: Double(due - now) / 1e9) }
+                    var stamp = DispatchTime.now().uptimeNanoseconds.littleEndian
+                    var record = withUnsafeBytes(of: &stamp) { Data($0) }
+                    for sample in 0..<480 {
+                        var value = (args[1] == "synthetic-silence" ? Int16(0) :
+                            Int16(2000 * sin(Double(index * 480 + sample) * 2 * .pi * 997 / 48000))).littleEndian
+                        withUnsafeBytes(of: &value) { bytes in
+                            record.append(contentsOf: bytes)
+                            record.append(contentsOf: bytes)
+                        }
+                    }
+                    FileHandle.standardOutput.write(record)
+                }
+            case "tone":
+                guard args.count == 3, let seconds = Double(args[2]), seconds > 0, seconds <= 60 else {
+                    fail("Tone duration must be 0–60 seconds")
+                }
+                _ = NSApplication.shared.setActivationPolicy(.prohibited)
+                NSApplication.shared.finishLaunching()
+                try play(toneSeconds: seconds)
+            case "tap":
+                guard args.count == 4, let pid = Int32(args[2]), pid > 0,
+                      let seconds = Double(args[3]), seconds > 0, seconds <= 60 else {
+                    fail("Tap requires a synthetic source PID and 0–60 seconds")
+                }
+                if #available(macOS 14.2, *) {
+                    try tap(pids: [pid], seconds: seconds)
+                } else {
+                    throw AudioFailure(message: "Process audio capture requires macOS 14.2")
+                }
+            case "capture":
+                guard args.count == 4, let pid = Int32(args[2]), pid > 0,
+                      let seconds = Double(args[3]), seconds > 0, seconds <= 60 else {
+                    fail("Capture requires a synthetic source PID and 0–60 seconds")
+                }
+                guard CGPreflightScreenCaptureAccess() else { fail("Screen capture permission absent; no prompt requested") }
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard let display = content.displays.first,
+                      let source = content.applications.first(where: { $0.processID == pid }) else {
+                    fail("Synthetic source is not shareable")
+                }
+                let config = SCStreamConfiguration()
+                config.width = 2
+                config.height = 2
+                config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+                config.capturesAudio = true
+                config.excludesCurrentProcessAudio = true
+                config.sampleRate = 48000
+                config.channelCount = 2
+                let filter = SCContentFilter(display: display, including: [source], exceptingWindows: [])
+                let capture = Capture()
+                let stream = SCStream(filter: filter, configuration: config, delegate: capture)
+                try stream.addStreamOutput(capture, type: .audio, sampleHandlerQueue: DispatchQueue(label: "aud1.capture"))
+                try await stream.startCapture()
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                try await stream.stopCapture()
+                report(["captured_buffers": capture.emitted])
+            default: fail("Unknown command")
+            }
+        } catch { fail(error.localizedDescription) }
+    }
+}
+#endif

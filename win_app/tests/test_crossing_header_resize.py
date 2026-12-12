@@ -1,14 +1,16 @@
-"""1.5.2 rc10: the Crossing page's selected-machine header went side by side at a fixed 120 DIP for its
+"""The Crossing page's selected-machine header went side by side at a fixed 120 DIP for its
 text, under the "Selected machine" eyebrow's own 124 on Windows, and side by side it asked for its
 side-by-side minimum. Shown first at a narrow width, before ColumnFit pins the column, that minimum held
 the page wider than the scroll area's viewport, which kept the header side by side, while stacked was
 stable too; QScrollArea's cached minimum lagged each switch, so it resized the page between the two with
-no Python frame in between until the native stack overflowed (0xC00000FD on the rig). On the Mac the
+no Python frame in between until the native stack overflowed (0xC00000FD on the PC). On the Mac the
 loop never starts, so this fails only on Windows if the bug returns, and fails rather than crashes."""
 
 import unittest
 
 from PySide6.QtCore import QEvent, QObject
+from PySide6.QtTest import QTest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QBoxLayout
 
 import test_settings_layout_acceptance as acceptance
@@ -40,12 +42,13 @@ class CrossingHeaderResizeTests(unittest.TestCase):
     settle = acceptance.SettingsLayoutAcceptance.settle
     set_size = acceptance.SettingsLayoutAcceptance.set_size
     page_scroll = acceptance.SettingsLayoutAcceptance.page_scroll
+    finish_motion = acceptance.SettingsLayoutAcceptance.finish_motion
 
     def test_header_direction_never_holds_the_page_open(self):
-        scroll = self.window.stack.widget(self.window._page_indexes["crossing"])
+        scroll = self.window.crossing_deck_scroll
         header = self.window.crossing_ledger
         counter = ResizeCounter(scroll.widget())
-        # rc10's path: the page is first shown narrow, before ColumnFit has pinned its column, with
+        # Show the page narrow before ColumnFit has pinned its column, with
         # the header built side by side.
         self.set_size(320)
         for width in (320, *range(326, 720, 6), *range(714, 320, -6)):
@@ -53,6 +56,9 @@ class CrossingHeaderResizeTests(unittest.TestCase):
             self.set_size(width)
             if width == 320:
                 self.page_scroll("crossing")
+                QTest.mouseClick(self.window.crossing_page.other_ways_button, Qt.MouseButton.LeftButton)
+                self.window.crossing_page.select("crossing-ways")
+                self.finish_motion(self.window.crossing_page)
             with self.subTest(width=width):
                 self.assertTrue(header.isVisible())
                 self.assertLess(counter.count, ResizeCounter.CAP, "the page resized without end")
@@ -65,6 +71,9 @@ class CrossingHeaderResizeTests(unittest.TestCase):
         self.window._reflect_ways()
         self.set_size(320)
         self.page_scroll("crossing")
+        QTest.mouseClick(self.window.crossing_page.other_ways_button, Qt.MouseButton.LeftButton)
+        self.window.crossing_page.select("crossing-ways")
+        self.finish_motion(self.window.crossing_page)
 
         header = self.window.crossing_ledger
         name = header.rows[self.window._peer_entries[0]["id"]].name
@@ -77,7 +86,7 @@ class CrossingHeaderResizeTests(unittest.TestCase):
         with self.subTest("header still asks only for its stacked minimum"):
             self.assertLessEqual(header.minimumSizeHint().width(), header.width())
             self.assertLessEqual(header.width(), self.window.stack.widget(
-                self.window._page_indexes["crossing"]
+                self.window._page_indexes["features"]
             ).width())
 
 if __name__ == "__main__":

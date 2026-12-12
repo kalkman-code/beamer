@@ -6,6 +6,7 @@ initiator bytes in order: the preamble, the hello and every input frame after it
 replay inside a connection was always refused; this is the whole stream again, into a fresh
 responder, and it must fail the tag rather than type what was recorded."""
 
+import errno
 import functools
 import socket
 import time
@@ -68,7 +69,12 @@ def replay(port, data):
             reply += chunk
         try:
             attacker.sendall(data[PREAMBLE:])
-            attacker.shutdown(socket.SHUT_WR)
+            try:
+                attacker.shutdown(socket.SHUT_WR)
+            except OSError as error:
+                # Linux can report an already rejected connection as disconnected at half-close.
+                if error.errno != errno.ENOTCONN:
+                    raise
         except (ConnectionResetError, ConnectionAbortedError):
             return bytes(reply)
         while True:

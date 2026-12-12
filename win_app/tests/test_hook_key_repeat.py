@@ -4,26 +4,93 @@ import time
 import unittest
 import os
 import sys
+import threading
 from typing import Optional
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import capture_win
+import sender
 from core.capture_types import DeadKey, TextInput
-from core import protocol
+from core import protocol, receiver
 from capture_win import Trigger
 from links_rig import B, Rig, make_config
 from core.tests.app_methods import load_methods
 
-Application = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_on_hook_key"], globals())
+_method_namespace = {**globals(), "OWN_PLATFORM": "windows"}
+Application = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_on_hook_key"], _method_namespace)
 
 
 def dispatch(trigger, link_sender, name, down, vk=None, us=None):
-    return Application._on_hook_key(SimpleNamespace(_trigger=trigger, sender=link_sender), name, down, vk, us)
+    shell = SimpleNamespace(_trigger=trigger, sender=link_sender, _beam_capture=None,
+                            _beam_physical=lambda *_args: None,
+                            _beam_input_fenced=lambda: False,
+                            server=SimpleNamespace(route_key=lambda *_args: None))
+    return Application._on_hook_key(shell, name, down, vk, us)
 
 
 class HeldTriggerRepeatTests(unittest.TestCase):
+    def test_prior_selected_key_route_keeps_repeats_and_release_during_recording(self):
+        for available in (True, False):
+            for stop_recording in (False, True):
+                with self.subTest(available=available, stop_recording=stop_recording):
+                    routed = []
+                    peer = protocol.id_text(B)
+                    transport = SimpleNamespace(peer_id=peer, key_route_ready=lambda name: available,
+                        key_route_send=lambda name, down: routed.append((name, down)) or True)
+                    router = object.__new__(receiver.LinkResponder)
+                    router._key_route_lock = threading.RLock()
+                    router._key_route_presses = {}
+                    router._key_route_settings = lambda: ({"left": peer}, {})
+                    router._key_route_transports = lambda: [transport]
+                    shell = SimpleNamespace(_trigger=self.trigger, sender=self.link_sender,
+                                            _beam_capture=None, server=router,
+                                            _beam_physical=lambda *_args: None, _beam_input_fenced=lambda: False)
+                    self.link_sender.jump_recording = False
+                    self.assertIs(Application._on_hook_key(shell, "left", True, 0x25), available)
+                    self.link_sender.jump_recording = True
+                    self.assertIs(Application._on_hook_key(shell, "left", True, 0x25), available)
+                    self.link_sender.jump_recording = not stop_recording
+                    self.assertIs(Application._on_hook_key(shell, "left", False, 0x25), available)
+                    self.assertNotIn("left", router._key_route_presses)
+                    self.assertNotIn(0x25, self.link_sender._recording_keys)
+                    self.assertEqual(routed, [("left", True), ("left", True), ("left", False)] if available else [])
+
+    def test_newly_recorded_selected_key_does_not_start_a_route(self):
+        peer, routed = protocol.id_text(B), []
+        transport = SimpleNamespace(peer_id=peer, key_route_ready=lambda name: True,
+            key_route_send=lambda name, down: routed.append((name, down)) or True)
+        router = object.__new__(receiver.LinkResponder)
+        router._key_route_lock = threading.RLock()
+        router._key_route_presses = {}
+        router._key_route_settings = lambda: ({"left": peer}, {})
+        router._key_route_transports = lambda: [transport]
+        shell = SimpleNamespace(_trigger=self.trigger, sender=self.link_sender, _beam_capture=None, server=router,
+                                _beam_physical=lambda *_args: None, _beam_input_fenced=lambda: False)
+        self.link_sender.jump_recording = True
+        self.assertFalse(Application._on_hook_key(shell, "left", True, 0x25))
+        self.link_sender.jump_recording = False
+        self.assertFalse(Application._on_hook_key(shell, "left", True, 0x25))
+        self.assertFalse(Application._on_hook_key(shell, "left", False, 0x25))
+        self.assertEqual(routed, [])
+        self.assertEqual(router._key_route_presses, {})
+        self.assertTrue(Application._on_hook_key(shell, "left", True, 0x25))
+        self.assertTrue(Application._on_hook_key(shell, "left", False, 0x25))
+        self.assertEqual(routed, [("left", True), ("left", False)])
+
+    def test_recorded_keypad_release_stays_local_instead_of_entering_key_routes(self):
+        route = Mock(return_value=None)
+        shell = SimpleNamespace(_trigger=self.trigger, sender=self.link_sender, _beam_capture=None,
+                                _beam_physical=lambda *_args: None, _beam_input_fenced=lambda: False,
+                                server=SimpleNamespace(route_key=route))
+        self.link_sender.jump_recording = True
+        self.assertFalse(Application._on_hook_key(shell, "numpad_1", True, 0x61))
+        self.link_sender.jump_recording = False
+        self.assertFalse(Application._on_hook_key(shell, "numpad_1", False, 0x61))
+        route.assert_not_called()
+
     def setUp(self):
         self.trigger = Trigger("alt_r", "hold", 300)
         self.rig = Rig()
@@ -31,6 +98,69 @@ class HeldTriggerRepeatTests(unittest.TestCase):
 
     def keys(self, kind):
         return self.rig.sent(B, kind)
+
+    def test_recording_keeps_the_trigger_local_even_while_away(self):
+        for style in ("double_tap", "hold"):
+            with self.subTest(style=style):
+                trigger = Trigger("cmd_r", style, 300)
+                self.link_sender.set_redirecting(True)
+                self.link_sender.jump_recording = True
+                self.assertFalse(dispatch(trigger, self.link_sender, "cmd_r", True, 0xA3))
+                self.link_sender.jump_recording = False
+                self.assertFalse(dispatch(trigger, self.link_sender, "cmd_r", True, 0xA3))
+                self.assertFalse(dispatch(trigger, self.link_sender, "cmd_r", False, 0xA3))
+                self.assertTrue(self.link_sender.redirecting)
+                self.assertEqual(self.keys(protocol.MSG_KEYDOWN) + self.keys(protocol.MSG_KEYUP), [])
+
+    def test_recording_keeps_typing_key_release_local_after_recorder_closes(self):
+        self.link_sender.set_redirecting(True)
+        self.link_sender.jump_recording = True
+        self.assertFalse(dispatch(self.trigger, self.link_sender, "a", True, 0x41))
+        self.link_sender.jump_recording = False
+        self.assertFalse(dispatch(self.trigger, self.link_sender, "a", False, 0x41))
+        self.assertEqual(self.keys(protocol.MSG_KEYDOWN) + self.keys(protocol.MSG_KEYUP), [])
+
+    def test_cancelled_recording_discards_a_previous_half_double_tap(self):
+        trigger = Trigger("cmd_r", "double_tap", 300)
+        self.assertFalse(dispatch(trigger, self.link_sender, "cmd_r", True, 0xA3))
+        self.assertFalse(dispatch(trigger, self.link_sender, "cmd_r", False, 0xA3))
+        self.link_sender.jump_recording = True
+        self.link_sender.jump_recording = False
+        self.assertFalse(dispatch(trigger, self.link_sender, "cmd_r", True, 0xA3))
+        self.assertFalse(self.link_sender.redirecting)
+
+    def test_an_existing_remote_press_keeps_its_release_when_recording_starts(self):
+        self.link_sender.set_redirecting(True)
+        self.assertTrue(dispatch(self.trigger, self.link_sender, "a", True, 0x41))
+        self.link_sender.jump_recording = True
+        self.assertTrue(dispatch(self.trigger, self.link_sender, "a", False, 0x41))
+        self.assertEqual(self.keys(protocol.MSG_KEYDOWN), [{"type": protocol.MSG_KEYDOWN, "data": {"key": "a"}}])
+        self.assertEqual(self.keys(protocol.MSG_KEYUP), [{"type": protocol.MSG_KEYUP, "data": {"key": "a"}}])
+
+    def test_recording_does_not_release_or_leak_a_trigger_already_claimed_by_hold(self):
+        self.assertTrue(dispatch(self.trigger, self.link_sender, "alt_r", True, 0xA5))
+        self.assertTrue(self.link_sender.redirecting)
+        self.link_sender.jump_recording = True
+        self.link_sender.jump_recording = False
+        self.assertTrue(dispatch(self.trigger, self.link_sender, "alt_r", False, 0xA5))
+        self.assertTrue(self.link_sender.redirecting)
+        self.assertEqual(self.keys(protocol.MSG_KEYDOWN) + self.keys(protocol.MSG_KEYUP), [])
+
+    def test_recorded_press_never_reaches_routes_but_an_earlier_routed_release_still_does(self):
+        from unittest import mock
+        route = mock.Mock(return_value=True)
+        shell = SimpleNamespace(_trigger=self.trigger, sender=self.link_sender, _beam_capture=None,
+                                _beam_physical=lambda *_args: None, _beam_input_fenced=lambda: False,
+                                server=SimpleNamespace(route_key=route))
+        self.link_sender.jump_recording = True
+        self.assertFalse(Application._on_hook_key(shell, "a", True, 0x41))
+        self.link_sender.jump_recording = False
+        self.assertFalse(Application._on_hook_key(shell, "a", False, 0x41))
+        route.assert_not_called()
+        self.link_sender.jump_recording = True
+        if sender.OWN_PLATFORM == "windows":
+            self.assertTrue(Application._on_hook_key(shell, "f12", False, 0x7B))
+            route.assert_called_once_with("f12", False, None)
 
     def test_held_trigger_key_repeat_is_not_forwarded_to_the_peer(self):
         # Physical press: the trigger claims it, redirecting turns on.

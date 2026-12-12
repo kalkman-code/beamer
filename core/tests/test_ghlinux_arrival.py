@@ -8,7 +8,7 @@ import unittest
 from typing import Optional
 from unittest.mock import Mock
 
-from core import return_edge
+from core import feature_flags, return_edge
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -25,8 +25,9 @@ def functions(filename, names, namespace, owner=None):
 
 class WaylandArrival(unittest.TestCase):
     def setUp(self):
-        self.methods = functions("sender.py", {"zone_models", "_press_edge"},
-                                 {"return_edge": return_edge, "LOGGER": Mock()}, "LinkSender")
+        self.methods = functions("sender.py", {"zone_models", "_press_edge", "_modifier_crossing_held"},
+                                 {"return_edge": return_edge, "feature_flags": feature_flags,
+                                  "LOGGER": Mock()}, "LinkSender")
         self.model = return_edge.PartEdge("left", ["middle"], 10)
         self.sender = NS(_lock=threading.RLock(), _owner=object(), driven=lambda: True,
                          _refresh_display_peers=Mock(), _display_peer_models=[],
@@ -34,6 +35,7 @@ class WaylandArrival(unittest.TestCase):
                          _models=[(b"peer", self.model)], receiving_split=lambda: False,
                          _home_hold=None, push_out=Mock(), _buttons_held=set(),
                          _desktop_module=Mock(side_effect=AssertionError("local crossing was evaluated")))
+        self.sender._modifier_crossing_held = lambda: self.methods["_modifier_crossing_held"](self.sender)
 
     def test_arrival_removes_overlapping_local_barriers_until_the_visit_ends(self):
         self.assertEqual(self.methods["zone_models"](self.sender), [])

@@ -34,11 +34,19 @@ def deterministic(label):
 
 
 class EasyPairWindowTests(unittest.TestCase):
+    def test_comparison_number_is_seven_digits_and_cannot_be_a_pairing_code(self):
+        a, b, _ = windows()
+        exchange(a, b)
+        self.assertRegex(a.sas, r"^[0-9]{7}$")
+        for code in (a.sas, f"{a.sas[:2]} {a.sas[2:4]} {a.sas[4:]}"):
+            with self.subTest(code=code), self.assertRaises(pairing.PairingError):
+                pairing.PairingClient("test", code, "Requester")
+
     def test_matching_confirmation_requires_both_approvals(self):
         a, b, _ = windows()
         exchange(a, b)
         assert a.state == b.state == "confirm"
-        assert a.sas == b.sas and len(a.sas) == 6
+        assert a.sas == b.sas and len(a.sas) == 7
         assert not a.ready and not b.ready
         a.approve(a.sas, a.attempt)
         exchange(a, b)
@@ -52,7 +60,7 @@ class EasyPairWindowTests(unittest.TestCase):
         a, b, _ = windows()
         exchange(a, b)
         with self.assertRaises(pairing.PairingError):
-            a.approve("999999" if a.sas != "999999" else "000000", a.attempt)
+            a.approve("9999999" if a.sas != "9999999" else "0000000", a.attempt)
         assert a.state == "refused" and not a.messages() and not a.ready
 
     def test_third_machine_and_cross_window_replay_do_not_advance(self):
@@ -86,6 +94,15 @@ class EasyPairWindowTests(unittest.TestCase):
         with self.assertRaises(pairing.PairingError):
             c.select(offer)
         assert c.state == "searching"
+
+    def test_old_six_digit_sas_mode_cannot_select_nearby(self):
+        a, b, _ = windows()
+        c = EasyPairWindow("New", b"c" * 16, "linux", 24802)
+        offer = b.offer("192.0.2.2", 9002)
+        offer["pair_modes"] = ["cpace_v3", "sas_v1"]
+        with self.assertRaises(pairing.PairingError):
+            c.select(offer)
+        self.assertEqual(c.state, "searching")
 
     def test_reveal_before_commit_and_modified_reveal(self):
         a, b, _ = windows()

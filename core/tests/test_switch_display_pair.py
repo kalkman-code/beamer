@@ -1,6 +1,6 @@
 """A zone that knows the display it leads to but not which of its sides (or the reverse) still
-crosses, and a driven machine whose switch cannot be built keeps its zones (rc12, 10-10-2026: the rig's
-first push back raised "display and side go together" after disarming, and nothing crossed after)."""
+crosses, and a driven machine whose switch cannot be built keeps its zones. Disarming before validation can leave no active crossings if building
+an incomplete display-and-side pair raises."""
 
 import unittest
 from unittest import mock
@@ -69,13 +69,21 @@ class DrivenSwitch(unittest.TestCase):
         route = link.take(reach=[], resistance_px=120)
         self.assertEqual(link.answer(route)[0], protocol.MSG_ACCEPT)
         real = protocol.switch_v6
-        with mock.patch.object(protocol, "switch_v6", side_effect=ValueError("broken")) as broken:
+        error = ValueError("broken")
+        with self.assertLogs("core.receiver", level="ERROR") as logged, \
+                mock.patch.object(protocol, "switch_v6", side_effect=error) as broken:
             machine.desktop.cursor = (0, 540)
             for _ in range(8):
                 link.move(-40, 0)
                 machine.desktop.cursor = (0, 540)
             self.assertTrue(wait_for(lambda: broken.call_count >= 1, 2.0), "the push never reached the edge")
             self.assertTrue(link.acked(link.seq), "the moves were not all taken")
+        self.assertGreater(broken.call_count, 0)
+        self.assertEqual(broken.call_count % 2, 0)
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("core.receiver", "ERROR", "The zone at this machine's %s edge could not name where it leads", ("left",), ValueError, error),
+                          ("core.receiver", "ERROR", "The zone at this machine's %s edge could not cross", ("left",), ValueError, error)]
+                         * (broken.call_count // 2))
         self.assertTrue(machine.responder._zones_live, "a failed switch disarmed the way out")
         with mock.patch.object(protocol, "switch_v6", real):
             for _ in range(8):

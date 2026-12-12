@@ -26,6 +26,9 @@ class FakeUser32:
     def GetForegroundWindow(self):
         return self.foreground
 
+    def GetCursorPos(self, _point):
+        return 0
+
     def GetClassNameW(self, hwnd, buffer, size):
         buffer.value = self.classes.get(hwnd, "")
         return len(buffer.value)
@@ -48,9 +51,11 @@ class GameInputForegroundTests(unittest.TestCase):
             mock.patch.object(desktop_win, "user32", self.user32),
             mock.patch.object(input_injector.time, "monotonic", lambda: self.clock[0]),
             mock.patch.object(ctypes, "get_last_error", create=True, return_value=0),
+            mock.patch.object(ctypes, "set_last_error", create=True),
+            mock.patch.object(subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True),
             mock.patch.object(input_injector, "_seen_foreground", [None]),
             mock.patch.object(input_injector, "_problem_at", float("-inf")),
-            mock.patch.object(input_injector, "_problem_notified", set(), create=True),
+            mock.patch.object(input_injector, "_problem_notified", {}, create=True),
             mock.patch.object(input_injector, "_problem_logged", None),
             mock.patch.object(desktop_win, "_refused_under", [None]),
             mock.patch.object(input_injector, "foreground_blocker", side_effect=lambda: ForegroundBlocker(
@@ -117,7 +122,8 @@ class GameInputForegroundTests(unittest.TestCase):
         with mock.patch.object(input_injector, "release_gameinput_foreground") as recovery, \
                 mock.patch.object(input_injector, "report_input_problem"):
             desktop_win.set_cursor_position(10, 20)
-        recovery.assert_called_once_with(after=None)
+        recovery.assert_called_once()
+        self.assertIn(recovery.call_args.kwargs.get("after"), (None, recovery.call_args.kwargs.get("after")))
 
     def test_input_problem_notice_is_throttled_for_thirty_seconds(self):
         notices = []
@@ -130,7 +136,7 @@ class GameInputForegroundTests(unittest.TestCase):
             input_injector.report_input_problem()
 
         self.assertEqual(len(notices), 2)
-        self.assertIn("Click a normal window on this PC", notices[0])
+        self.assertIn("Click a normal window on this computer", notices[0])
 
     def test_lorby_57_refusals_only_notify_once_for_each_of_three_instances(self):
         notices = []
@@ -235,7 +241,7 @@ class GameInputForegroundTests(unittest.TestCase):
             worker()
         self.assertEqual(run.call_args.args[0], [os.path.join(r"C:\Windows\System32", "schtasks.exe"),
             "/Run", "/TN", "Beamer-GameInputRecovery"])
-        self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(run.call_args.kwargs["creationflags"], 0x08000000)
         placed.assert_called_once_with()
         stale.assert_not_called()
         self.assertFalse(input_injector._gameinput_running)

@@ -30,8 +30,47 @@ class InstallerMaintenanceContractTests(unittest.TestCase):
         self.assertNotIn("New-NetFirewallRule", install)
         self.assertIn('$_.Path -eq $ExeDestination', install)
         self.assertNotIn("--uninstall-cleanup", setup)
-        self.assertNotIn('[Run]', setup)
+        updater_run = setup[setup.index('[Run]'):setup.index('[UninstallRun]')]
+        entries = [line for line in updater_run.splitlines() if line.startswith('Filename:')]
+        self.assertEqual(len(entries), 1)
+        self.assertIn('#ifdef SignInstaller', updater_run)
+        self.assertIn('Check: IsUpdateRelaunch', entries[0])
+        self.assertIn('Parameters: "--hidden"', entries[0])
+        self.assertIn('runasoriginaluser', entries[0])
+        self.assertIn("ExpandConstant('{param:RELAUNCH|0}') = '1'", setup)
+        self.assertIn("ExpandConstant('{param:UPDATEEXE|}')", setup)
         self.assertIn('-Remove', setup)
+
+    def test_hotspot_rules_are_public_only_for_the_sharing_address(self):
+        # GitHub #73: every Public rule names the sharing PC's own 192.168.137.1 and its /24, so
+        # an ordinary public network stays closed; removal names every rule repair writes.
+        import re
+        source = MAINTENANCE.read_text(encoding="utf-8")
+        self.assertIn("$script:HotspotLocalAddress = '192.168.137.1'", source)
+        self.assertIn("$script:HotspotRemoteAddress = '192.168.137.0/24'", source)
+        creates = [line.strip() for line in source.splitlines() if line.strip().startswith("New-NetFirewallRule")]
+        self.assertEqual(len(creates), 2)
+        for line in creates:
+            self.assertIn("-Direction Inbound", line)
+            self.assertIn("-Action Allow", line)
+            self.assertIn("-Program $ExePath", line)
+            profile = re.search(r"-Profile (\w+)", line).group(1)
+            self.assertIn(profile, ("Private", "Public"))
+            if profile == "Public":
+                self.assertIn("-LocalAddress $script:HotspotLocalAddress", line)
+                self.assertIn("-RemoteAddress $script:HotspotRemoteAddress", line)
+            else:
+                self.assertNotIn("Address", line)
+        written = set(re.findall(r"Name = '(Beamer [^']+)'", source))
+        removal = source[source.index("$script:BeamerFirewallRuleNames"):source.index("function Remove-BeamerFirewall")]
+        self.assertEqual(written, set(re.findall(r"'(Beamer [^']+)'", removal)))
+        self.assertEqual(len(written), 6)
+        import sys
+        for path in (str(WIN_APP), str(WIN_APP.parent)):
+            if path not in sys.path:
+                sys.path.append(path)
+        import firewall_win
+        self.assertEqual({name for name in written if "Hotspot" in name}, firewall_win.HOTSPOT_RULE_NAMES)
 
     def test_elevation_cannot_launch_the_app_or_accept_an_arbitrary_command(self):
         self.assertTrue(MAINTENANCE.is_file(), "The installer-owned maintenance script is missing")
@@ -79,6 +118,23 @@ function Register-ScheduledTask { param($TaskName, $TaskPath, $Xml, [switch]$For
 }
 Update-BeamerAutostart -ExePath 'C:\Beamer\Beamer.exe' -UserSid 'S-1-5-21-123'
 if ($script:registered.Count) { throw 'Upgrade rewrote an opted-in administrator task' }
+''')
+
+    def test_an_empty_root_task_folder_does_not_fail_maintenance(self):
+        # GitHub #46: Get-ScheduledTask -TaskPath throws for a folder with no task, as the real cmdlet
+        # does, so a PC with nothing in its root task folder failed install maintenance with exit 1.
+        self.run_probe(r'''
+$script:registered = @()
+function Get-BeamerAdministratorPreference($UserSid) { return $true }
+function Get-ScheduledTask { param($TaskPath, $ErrorAction)
+    if ($TaskPath) { throw "No MSFT_ScheduledTask objects found with property 'TaskPath' equal to '$TaskPath'." }
+    return @([pscustomobject]@{ TaskName='OneDrive Reporting Task'; TaskPath='\Microsoft\' })
+}
+function Register-ScheduledTask { param($TaskName, $TaskPath, $Xml, [switch]$Force, $ErrorAction)
+    $script:registered += $Xml
+}
+Update-BeamerAutostart -ExePath 'C:\Beamer\Beamer.exe' -UserSid 'S-1-5-21-123'
+if ($script:registered.Count) { throw 'A task outside the root folder was rewritten' }
 ''')
 
     def test_upgrade_preserves_omitted_default_runlevel_without_registration(self):
@@ -245,16 +301,22 @@ $script:rules = @()
 $script:restarted = @()
 function Get-NetFirewallRule { param($DisplayName, $ErrorAction) return @() }
 function Remove-NetFirewallRule { param([Parameter(ValueFromPipeline=$true)]$InputObject) }
-function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $Action, $Profile, $Program, $ErrorAction)
-    $script:rules += [pscustomobject]@{ Name=$DisplayName; Port=$LocalPort; Protocol=$Protocol; Profile=$Profile; Program=$Program }
+function New-NetFirewallRule { param($DisplayName, $Direction, $Protocol, $LocalPort, $Action, $Profile, $LocalAddress, $RemoteAddress, $Program, $ErrorAction)
+    $script:rules += [pscustomobject]@{ Name=$DisplayName; Port=$LocalPort; Protocol=$Protocol; Profile=$Profile; Program=$Program; Local=$LocalAddress; Remote=$RemoteAddress; Direction=$Direction; Action=$Action }
 }
 function Get-Service { param($Name, $ErrorAction) return $null }
 function Restart-Service { param($Name, [switch]$Force, $ErrorAction) $script:restarted += $Name }
 Repair-BeamerFirewall -ExePath 'C:\A & B\Beamer.exe'
 Repair-BeamerGameInput
-if ($script:rules.Count -ne 3) { throw 'Expected exactly three firewall rules' }
-if (@($script:rules | Where-Object { $_.Profile -ne 'Private' -or $_.Program -ne 'C:\A & B\Beamer.exe' }).Count) { throw 'Rule scope broadened' }
-if (($script:rules | ForEach-Object { "$($_.Protocol):$($_.Port)" }) -join ',' -ne 'TCP:24820,UDP:24821,TCP:24821') { throw 'Unexpected ports or protocols' }
+if ($script:rules.Count -ne 6) { throw 'Expected exactly six firewall rules' }
+if (@($script:rules | Where-Object { $_.Program -ne 'C:\A & B\Beamer.exe' -or $_.Direction -ne 'Inbound' -or $_.Action -ne 'Allow' }).Count) { throw 'Rule program or direction broadened' }
+$private = @($script:rules | Where-Object { $_.Profile -eq 'Private' })
+$public = @($script:rules | Where-Object { $_.Profile -eq 'Public' })
+if ($private.Count -ne 3 -or $public.Count -ne 3) { throw 'Rule scope broadened' }
+if (@($private | Where-Object { $_.Local -or $_.Remote }).Count) { throw 'Private rules gained an address scope' }
+if (@($public | Where-Object { $_.Local -ne '192.168.137.1' -or $_.Remote -ne '192.168.137.0/24' }).Count) { throw 'A Public rule is not limited to the hotspot address' }
+if (($private | ForEach-Object { "$($_.Protocol):$($_.Port)" }) -join ',' -ne 'TCP:24820,UDP:24821,TCP:24821') { throw 'Unexpected ports or protocols' }
+if (($public | ForEach-Object { "$($_.Protocol):$($_.Port)" }) -join ',' -ne 'TCP:24820,UDP:24821,TCP:24821') { throw 'Unexpected hotspot ports or protocols' }
 if ($script:restarted.Count) { throw 'Restarted absent GameInput service' }
 function Get-Service { param($Name, $ErrorAction) return [pscustomobject]@{ Name='GameInputSvc' } }
 Repair-BeamerGameInput
@@ -271,17 +333,21 @@ function Export-ScheduledTask { param($TaskName, $TaskPath, $ErrorAction)
     return '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal><UserId>S-1-5-21-123</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Actions><Exec><Command>C:\Beamer\Beamer.exe</Command></Exec></Actions></Task>'
 }
 function Unregister-ScheduledTask { param($TaskName, $TaskPath, $Confirm, $ErrorAction) $script:removedTasks += $TaskName }
+$script:names = @('Beamer Receiver (TCP-In)', 'Beamer Pairing (UDP-In)', 'Beamer Pairing (TCP-In)',
+    'Beamer Receiver Hotspot (TCP-In)', 'Beamer Pairing Hotspot (UDP-In)', 'Beamer Pairing Hotspot (TCP-In)')
 function Get-NetFirewallRule { param($DisplayName, $ErrorAction)
-    return @([pscustomobject]@{ Name='ours' }, [pscustomobject]@{ Name='other-install' })
+    if ($script:names -notcontains $DisplayName) { return @() }
+    return @([pscustomobject]@{ Name="ours:$DisplayName" }, [pscustomobject]@{ Name="other-install:$DisplayName" })
 }
 function Get-NetFirewallApplicationFilter { param([Parameter(ValueFromPipeline=$true)]$InputObject)
-    process { if ($InputObject.Name -eq 'ours') { [pscustomobject]@{ Program='C:\Beamer\Beamer.exe' } } else { [pscustomobject]@{ Program='C:\Other\Beamer.exe' } } }
+    process { if ($InputObject.Name -like 'ours:*') { [pscustomobject]@{ Program='C:\Beamer\Beamer.exe' } } else { [pscustomobject]@{ Program='C:\Other\Beamer.exe' } } }
 }
 function Remove-NetFirewallRule { param([Parameter(ValueFromPipeline=$true)]$InputObject) process { $script:removedRules += $InputObject.Name } }
 Update-BeamerAutostart -ExePath 'C:\Beamer\Beamer.exe' -UserSid 'S-1-5-21-123' -Remove
 Remove-BeamerFirewall -ExePath 'C:\Beamer\Beamer.exe'
 if ($script:removedTasks.Count -ne 1 -or $script:removedTasks[0] -ne 'Beamer') { throw 'Matching task was not removed' }
-if ($script:removedRules.Count -ne 3 -or @($script:removedRules | Where-Object { $_ -ne 'ours' }).Count) { throw 'Removed another install firewall rule' }
+if (@($script:removedRules | Where-Object { $_ -notlike 'ours:*' }).Count) { throw 'Removed another install firewall rule' }
+if ((@($script:removedRules | ForEach-Object { $_.Substring(5) } | Sort-Object) -join '|') -ne ((@($script:names) | Sort-Object) -join '|')) { throw 'Did not remove each of the six rules once' }
 ''')
 
 
@@ -289,8 +355,6 @@ if ($script:removedRules.Count -ne 3 -or @($script:removedRules | Where-Object {
 class LauncherArgumentHandoffTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not (os.environ.get("SSH_CLIENT") or os.environ.get("SSH_CONNECTION")):
-            raise unittest.SkipTest("Real launcher handoff requires an SSH session")
         cls.powershell = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) /
                              "System32/WindowsPowerShell/v1.0/powershell.exe")
         probe = r'''
@@ -310,7 +374,7 @@ $principal = New-Object Security.Principal.WindowsPrincipal($identity)
             raise unittest.SkipTest("Could not establish a safe noninteractive launcher context")
         context = json.loads(result.stdout)
         if not context["elevated"] or context["session"] != 0:
-            raise unittest.SkipTest("Real launcher handoff requires an elevated SSH process in session 0")
+            raise unittest.SkipTest("Real launcher handoff requires an elevated process in session 0")
         cls.caller_sid = context["sid"]
 
     def prepare_launcher(self, directory):
@@ -358,6 +422,122 @@ exit $LASTEXITCODE
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Invalid installer path", " ".join((result.stdout + result.stderr).split()))
             self.assertFalse((Path(directory) / "received.json").exists(), "The maintenance child ran before path validation")
+
+
+@unittest.skipUnless(os.name == "nt", "Maintenance failures are checked on Windows")
+class MaintenanceFailureTests(unittest.TestCase):
+    def run_script(self, script):
+        return subprocess.run(
+            [shutil.which("powershell") or "pwsh", "-NoProfile", "-NonInteractive",
+             "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_child_logs_the_real_error_and_failing_step(self):
+        with tempfile.TemporaryDirectory(prefix="beamer-maintenance-error-") as directory:
+            root = Path(directory)
+            maintenance = root / MAINTENANCE.name
+            shutil.copyfile(MAINTENANCE, maintenance)
+            (root / "Beamer.exe").touch()
+            driver = root / "probe.ps1"
+            driver.write_text(r'''
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Install-Maintenance.ps1')
+function New-Object { return [pscustomobject]@{} | Add-Member ScriptMethod IsInRole { param($role) return $true } -PassThru }
+function Update-BeamerAutostart { throw 'Synthetic task failure 0xD000005A: accès refusé' }
+function Repair-BeamerFirewall { throw 'Firewall must not run after the first failure' }
+function Update-BeamerGameInputRecovery { throw 'Recovery must not run after the first failure' }
+function Repair-BeamerGameInput { throw 'Service repair must not run after the first failure' }
+function Remove-BeamerFirewall { throw 'Firewall removal must not run after the first failure' }
+$ExePath = Join-Path $PSScriptRoot 'Beamer.exe'
+$UserSid = 'S-1-5-18'
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Install-Maintenance.ps1'), [ref]$null, [ref]$null)
+# Keep file invocation semantics ($PSScriptRoot) after replacing the maintenance mutations.
+$entry = Join-Path $PSScriptRoot 'entry.ps1'
+$ast.EndBlock.Statements[-1].Extent.Text | Set-Content -LiteralPath $entry -Encoding UTF8
+& $entry
+exit $LASTEXITCODE
+''', encoding="utf-8-sig")
+            result = self.run_script(driver)
+            output = (result.stdout or "") + (result.stderr or "")
+            self.assertEqual(result.returncode, 1, output)
+            log = root / "install-maintenance.log"
+            self.assertTrue(log.is_file(), output)
+            detail = log.read_text(encoding="utf-8-sig")
+            self.assertIn("Synthetic task failure 0xD000005A: accès refusé", detail)
+            self.assertIn("Update-BeamerAutostart", detail)
+
+    def test_launcher_distinguishes_cancel_failure_and_success_without_uac(self):
+        for outcome, expected in (("cancel", 1223), ("wrapped-cancel", 1223), ("failure", 1), ("success", 0), ("launch-error", 1)):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(prefix="beamer-launcher-error-") as directory:
+                root = Path(directory)
+                shutil.copyfile(WIN_APP / "Invoke-InstallMaintenance.ps1", root / "Invoke-InstallMaintenance.ps1")
+                log = root / "install-maintenance.log"
+                log.write_text("Stale error from an earlier install", encoding="utf-8-sig")
+                driver = root / "probe.ps1"
+                driver.write_text(r'''
+$ErrorActionPreference = 'Stop'
+function New-Object { return [pscustomobject]@{} | Add-Member ScriptMethod IsInRole { param($role) return $false } -PassThru }
+function Start-Process {
+    param($FilePath, $ArgumentList, $Verb, $WindowStyle, [switch]$Wait, [switch]$PassThru)
+    if ($Verb -ne 'RunAs' -or $WindowStyle -ne 'Hidden') { throw 'Incorrect elevation handoff' }
+    switch ('OUTCOME') {
+        'cancel' { throw [ComponentModel.Win32Exception]::new(1223) }
+        'wrapped-cancel' { throw [InvalidOperationException]::new('Launch cancelled', [ComponentModel.Win32Exception]::new(1223)) }
+        'launch-error' { throw [ComponentModel.Win32Exception]::new(5) }
+        'failure' {
+            'Synthetic child error 0xD000005A' | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'install-maintenance.log') -Encoding UTF8
+            return [pscustomobject]@{ ExitCode=1 }
+        }
+        'success' { return [pscustomobject]@{ ExitCode=0 } }
+    }
+}
+& (Join-Path $PSScriptRoot 'Invoke-InstallMaintenance.ps1') -ExePath (Join-Path $PSScriptRoot 'Beamer.exe')
+exit $LASTEXITCODE
+'''.replace("OUTCOME", outcome), encoding="utf-8-sig")
+                result = self.run_script(driver)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                detail = log.read_text(encoding="utf-8-sig") if log.exists() else ""
+                self.assertNotIn("Stale error", detail)
+                if outcome in ("cancel", "wrapped-cancel"):
+                    self.assertIn("You cancelled the permission request.", detail)
+                    self.assertNotIn("exit code 1", detail)
+                elif outcome == "failure":
+                    self.assertIn("Synthetic child error 0xD000005A", detail)
+                elif outcome == "launch-error":
+                    self.assertTrue(detail)
+                    self.assertNotIn("cancelled", detail)
+                else:
+                    self.assertEqual(detail, "")
+
+    def test_powershell_installer_surfaces_failure_detail_and_cancellation(self):
+        for code, expected in ((1, "Synthetic maintenance failure"), (1223, "You cancelled the permission request.")):
+            with self.subTest(code=code), tempfile.TemporaryDirectory(prefix="beamer-installer-error-") as directory:
+                root = Path(directory)
+                installer = str(WIN_APP / "Install-Beamer.ps1").replace("'", "''")
+                (root / "launcher.ps1").write_text(f"exit {code}\n", encoding="utf-8-sig")
+                (root / "install-maintenance.log").write_text("Synthetic maintenance failure", encoding="utf-8-sig")
+                driver = root / "probe.ps1"
+                driver.write_text(r'''
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile('INSTALLER', [ref]$null, [ref]$null)
+$statements = $ast.EndBlock.Statements
+for ($index = 0; $index -lt $statements.Count; $index++) {
+    if ($statements[$index].Extent.Text.StartsWith('& $PowerShellPath ') -and
+        $statements[$index].Extent.Text.Contains('-ExePath $ExeDestination')) { break }
+}
+if ($index -ge $statements.Count) { throw 'Missing installer maintenance handoff' }
+# Execute only the real handoff and result handling, excluding builds and installation.
+$entry = Join-Path $PSScriptRoot 'handoff.ps1'
+$statements[$index..($index + 2)].Extent.Text | Set-Content -LiteralPath $entry -Encoding UTF8
+$PowerShellPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$MaintenanceLauncher = Join-Path $PSScriptRoot 'launcher.ps1'
+$ExeDestination = Join-Path $PSScriptRoot 'Beamer.exe'
+& $entry
+'''.replace("INSTALLER", installer), encoding="utf-8-sig")
+                result = self.run_script(driver)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(expected, " ".join((result.stdout + result.stderr).split()))
 
 
 if __name__ == "__main__":

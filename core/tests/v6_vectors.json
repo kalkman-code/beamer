@@ -201,12 +201,13 @@
                     "text",
                     "settings"
                   ],
-                  "hw": "02:00:5e:10:00:01",
+                  "caps_extra": [],
+                  "hw": "00:00:5e:00:53:0d",
                   "port": 24820
                 }
               },
-              "plaintext_json": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Zo\u00eb\u2019s \ud835\udd39eamer Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"hw\":\"02:00:5e:10:00:01\",\"port\":24820}}",
-              "frame_hex": "0000010f000000019d8e521f5109a56876d829db5ddaf5b206a033f29c830351a488889adcc5948fb4b5ce476283fbb9e6d93ef6937a270c88b7780d078a2e2b00cf5968b7daf225baacfc5a6229f1596b1ccf80ea5d25d94b4c90be19707e5be53a2e5913062ee37a524c2780eceee6d04cf67de999a3a4c8d9b2581038e8c440dd83f966103706a0a20fad71ce6b0f1f9778c23afaf4927c2fa732983db37b48a3b2cf6f281fa3504785fda0251df91cf4aea8157b8aea164e78104511096fabafaae0da2c177a194237cdf3b08208b07ad8a915d7ca4a64be48c04f566f405998cb1678edbf3076b9863ae583411b418bd2bb89fb18b083af3adf1716665ece318700e37d90c7c8fd13508f3dd5670b1c90"
+              "plaintext_json": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Zo\u00eb\u2019s \ud835\udd39eamer Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"caps_extra\":[],\"hw\":\"00:00:5e:00:53:0d\",\"port\":24820}}",
+              "frame_hex": "0000011f000000019d8e521f5109a56876d829db5ddaf5b206a033f29c830351a488889adcc5948fb4b5ce476283fbb9e6d93ef6937a270c88b7780d078a2e2b00cf5968b7daf225baacfc5a6229f1596b1ccf80ea5d25d94b4c90be19707e5be53a2e5913062ee37a524c2780eceee6d04cf67de999a3a4c8d9b2581038e8c440dd83f966103706a0a20fad71ce6b0f1f9778c23afaf4927c2fa732983db37b48a3b2cf6f281fa3504785fda0251df91cf4aea8157b8aea164e78104511096fabafaae0da2c177a194237cdf3b08208b07ad8a915d7ca4a64be48c04f5d791210e59e5c36afee287987e127f7d106094199d3a99fe958e5c4be22d515186b5fc47c9e13178c7b879676cce7d956ecc76ec5fdd03b998397b5d7cfeb140cc51d5966cc"
             },
             {
               "direction": "responder_to_initiator",
@@ -227,12 +228,13 @@
                     "text",
                     "settings"
                   ],
-                  "hw": "02:00:5e:10:00:02",
+                  "caps_extra": [],
+                  "hw": "00:00:5e:00:53:0e",
                   "accepts": true
                 }
               },
-              "plaintext_json": "{\"type\":\"welcome\",\"data\":{\"version\":6,\"id\":\"lVXSDStonSxb-Ghfu3s_Eg\",\"name\":\"VECTOR-PC\",\"platform\":\"windows\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"hw\":\"02:00:5e:10:00:02\",\"accepts\":true}}",
-              "frame_hex": "00000108000000016576d825fdf4783e905e01465424997d0b6553233cb2e36df6e04b6e2ba3dfccbc58836ef781a9bad7040a1ce35d9467e62b110961080b97a93745f70f9b51e43d01adabcd34a021be1ce7c593c9b920562686d75f93bd92d0915bb257ce6fd78dff15303357f1bd990dff8bdd8ec1f12c40a0c0805ef8cfc367b70f4d6993b5f3584efc0fedfe3d7c388e74555497dd264c5e57d07b087ec61f4b32f5980d96aef4a7ef2ac08cb62620707a01c751be5889fcd062173158ba7f0c72c214af479377c310086448e990eeb31551e04d7f56a73351b6d5048a3e9f038256ef8a3b76d80b2636508739f9562c7eb32988a8d4c4448d129b03cbf946775543959398668db819"
+              "plaintext_json": "{\"type\":\"welcome\",\"data\":{\"version\":6,\"id\":\"lVXSDStonSxb-Ghfu3s_Eg\",\"name\":\"VECTOR-PC\",\"platform\":\"windows\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"caps_extra\":[],\"hw\":\"00:00:5e:00:53:0e\",\"accepts\":true}}",
+              "frame_hex": "00000118000000016576d825fdf4783e905e01465424997d0b6553233cb2e36df6e04b6e2ba3dfccbc58836ef781a9bad7040a1ce35d9467e62b110961080b97a93745f70f9b51e43d01adabcd34a021be1ce7c593c9b920562686d75f93bd92d0915bb257ce6fd78dff15303357f1bd990dff8bdd8ec1f12c40a0c0805ef8cfc367b70f4d6993b5f3584efc0fedfe3d7c388e74555497dd264c5e57d07b087ec61f4b32f5980d96aef4a7ef2ac08cb62620707a01c751be5889fcd062173158ba7f0c72c214af479377c310086448e990eeb3155af61f362bf2791ff4841c8500f81e9004a8983b64da19302401de6ff91c683dab26cfe091c41bdc97894e596752e5eea5ca908abd1b41c9ac6bf9c06020b2e919b45c032449f5a4"
             },
             {
               "direction": "initiator_to_responder",
@@ -524,11 +526,12 @@
                   "caps": [
                     "text"
                   ],
+                  "caps_extra": [],
                   "port": 24820
                 }
               },
-              "plaintext_json": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"Jn0hacrGB0cVCWudQUQKuA\",\"name\":\"Vector Linux\",\"platform\":\"linux\",\"app\":\"1.5.0\",\"caps\":[\"text\"],\"port\":24820}}",
-              "frame_hex": "000000ab00000001c4ba3b8c0126062fb13075f5c71de0c282aca36e3dc48f93487b4b70463d206d44805f8ab984cfa7751757df78b9decf5b8ad21c93b0d7366ea41ad5965d48a9a26a7cff2ef8ad8772c2d54cf8f9e08e7128550d588f44956392fcff70ddc1e2c67b3372bfdf3adddf8f37ba5694dc3002ec93c93f4281df194430dd74cf4368d93a5cd06c9dfe140710e17348abc0b94725f0a4aae570b0d7d5d90323e5774b6bb5aa5816091f"
+              "plaintext_json": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"Jn0hacrGB0cVCWudQUQKuA\",\"name\":\"Vector Linux\",\"platform\":\"linux\",\"app\":\"1.5.0\",\"caps\":[\"text\"],\"caps_extra\":[],\"port\":24820}}",
+              "frame_hex": "000000bb00000001c4ba3b8c0126062fb13075f5c71de0c282aca36e3dc48f93487b4b70463d206d44805f8ab984cfa7751757df78b9decf5b8ad21c93b0d7366ea41ad5965d48a9a26a7cff2ef8ad8772c2d54cf8f9e08e7128550d588f44956392fcff70ddc1e2c67b3372bfdf3adddf8f37ba5694dc3002ec93c93f4281df194430dd74cf4368d93a5cd06c9dfe140710f27d4aacbde60d65baf7b8a2564a879aa2451d8272a46c646738d87a3137d3e749d2a13754e3f8276b53f64563"
             },
             {
               "direction": "responder_to_initiator",
@@ -549,11 +552,12 @@
                     "text",
                     "settings"
                   ],
+                  "caps_extra": [],
                   "accepts": true
                 }
               },
-              "plaintext_json": "{\"type\":\"welcome\",\"data\":{\"version\":6,\"id\":\"lVXSDStonSxb-Ghfu3s_Eg\",\"name\":\"VECTOR-PC\",\"platform\":\"windows\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"accepts\":true}}",
-              "frame_hex": "000000ef00000001af092c709c7fbd25b8d36fea2b33c52b88279a82e46f41f45088294961a87979432a320fa92b75c22cd7e5951aba5e8dc4b2c33e1e8b5482f0774eae6ad61e7c1de7d7e5d806e99830e47c87269caa125f50ae5d912fdbb9fa404c376b6cff57ae2b84ae13012eed4a24f273bd92e115e25495e1f722b67f5ffc2146c0f0b41fdf37795e73c7f112f3ecb6174607047ff906ec6fe29080153615f9eb4b8784ac747efaf5d286b54591d456b70e5908a1e605c96abaa16859c203461ed0f2ecc9855fdf843717dd140130547c8db2737455dfb6f0da4b9ee0d32073e788c50c20b95c90c609e8d26860c8bf"
+              "plaintext_json": "{\"type\":\"welcome\",\"data\":{\"version\":6,\"id\":\"lVXSDStonSxb-Ghfu3s_Eg\",\"name\":\"VECTOR-PC\",\"platform\":\"windows\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"caps_extra\":[],\"accepts\":true}}",
+              "frame_hex": "000000ff00000001af092c709c7fbd25b8d36fea2b33c52b88279a82e46f41f45088294961a87979432a320fa92b75c22cd7e5951aba5e8dc4b2c33e1e8b5482f0774eae6ad61e7c1de7d7e5d806e99830e47c87269caa125f50ae5d912fdbb9fa404c376b6cff57ae2b84ae13012eed4a24f273bd92e115e25495e1f722b67f5ffc2146c0f0b41fdf37795e73c7f112f3ecb6174607047ff906ec6fe29080153615f9eb4b8784ac747efaf5d286b54591d456b70e5908a1e605c96abaa16859c203461ed0f2ecc9855fdf843717dd140130547c8fb060627acebda6925eceafed002211427fa06461cb5601ac3adf2111a93c945bd232c2d9bc3d36bd1062869630d3"
             },
             {
               "direction": "initiator_to_responder",
@@ -665,11 +669,12 @@
                     "text",
                     "settings"
                   ],
+                  "caps_extra": [],
                   "port": 24820
                 }
               },
-              "plaintext_json": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"8FBlxLFvgwCi51Lrwo3i_g\",\"name\":\"Not the paired machine\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"port\":24820}}",
-              "frame_hex": "000000f6000000019e27e5e544a4c753d5237054484603d59926a6200d6e2e02fe338ca02cdf0a9cc35aa6428e5b026159f6ff7db8a0765600893a785db5e16c21bd5b7fdbc21c7e3e7d0085d8c8b523a58575457d8c3bea7e681c29ab30a8c9d5d50246deca02cece8b44a17cbfd591ed93233f602c5779ab88e7f5983415428df469fd6a2862e0c60a6f1a1daa86cc9cea77917809d1e8fe9bcdc2fb07e65691100a4ad75380b4c27cf3c34a5b5261405fb8021e3af1a63299d0a6c66d8e39edd655a360fee0763c42e7c3af2d34185e6ca6dc2b79b1a08112325dbeb7df96edaa1140bbec9986d1c417bdd74b1da1cd99f3b3f70b5de93a1b"
+              "plaintext_json": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"8FBlxLFvgwCi51Lrwo3i_g\",\"name\":\"Not the paired machine\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"clipboard_image\",\"gestures\",\"media_keys\",\"text\",\"settings\"],\"caps_extra\":[],\"port\":24820}}",
+              "frame_hex": "00000106000000019e27e5e544a4c753d5237054484603d59926a6200d6e2e02fe338ca02cdf0a9cc35aa6428e5b026159f6ff7db8a0765600893a785db5e16c21bd5b7fdbc21c7e3e7d0085d8c8b523a58575457d8c3bea7e681c29ab30a8c9d5d50246deca02cece8b44a17cbfd591ed93233f602c5779ab88e7f5983415428df469fd6a2862e0c60a6f1a1daa86cc9cea77917809d1e8fe9bcdc2fb07e65691100a4ad75380b4c27cf3c34a5b5261405fb8021e3af1a63299d0a6c66d8e39edd655a360fee0763c42e7c3af2d34185e6ca6dc2b79b1a08112325dbea4d194ead74e0afba6ca9496e2c8c07c24cbe6d6684502d21bef491d8599a97f1607da3732d0e1fe64e70a6e0e"
             },
             {
               "direction": "responder_to_initiator",
@@ -718,21 +723,22 @@
           "caps": [
             "text"
           ],
+          "caps_extra": [],
           "port": 24820
         }
       },
-      "good_frame_hex": "000000a900000001ae2c9c3e4c81ff61fda7b1bcbf59580ae7b7757e6217750ffee65c144956f722240dee7d6d426e8e780bb9a007243d46f57890d494af15b01e7a0471c04e0f3cf97c743edb8f2daffdeb872d7fca46f22e4dafd10a6a0be38e41ef561d924bccd0ab10249899448a09c65162e5c012b8395114dc1612e1bc103d3d1940f50859c2f578e5ad3b445d3a01e9294c9bf7f6345533549b628f818cece55116a8cf1ab5644280b0",
+      "good_frame_hex": "000000b900000001ae2c9c3e4c81ff61fda7b1bcbf59580ae7b7757e6217750ffee65c144956f722240dee7d6d426e8e780bb9a007243d46f57890d494af15b01e7a0471c04e0f3cf97c743edb8f2daffdeb872d7fca46f22e4dafd10a6a0be38e41ef561d924bccd0ab10249899448a09c65162e5c012b8395114dc1612e1bc103d3d1940f50859c2f578e5ad3b445d290feb2e31c4bdb67e062113bdbd59a51d00ae37222eb20cebe69d3859855207f68ec1e52b7d8273e2befe5171",
       "cases": [
         {
           "comment": "the last tag byte flipped",
           "receiver": "responder",
-          "frame_hex": "000000a900000001ae2c9c3e4c81ff61fda7b1bcbf59580ae7b7757e6217750ffee65c144956f722240dee7d6d426e8e780bb9a007243d46f57890d494af15b01e7a0471c04e0f3cf97c743edb8f2daffdeb872d7fca46f22e4dafd10a6a0be38e41ef561d924bccd0ab10249899448a09c65162e5c012b8395114dc1612e1bc103d3d1940f50859c2f578e5ad3b445d3a01e9294c9bf7f6345533549b628f818cece55116a8cf1ab5644280b1",
+          "frame_hex": "000000b900000001ae2c9c3e4c81ff61fda7b1bcbf59580ae7b7757e6217750ffee65c144956f722240dee7d6d426e8e780bb9a007243d46f57890d494af15b01e7a0471c04e0f3cf97c743edb8f2daffdeb872d7fca46f22e4dafd10a6a0be38e41ef561d924bccd0ab10249899448a09c65162e5c012b8395114dc1612e1bc103d3d1940f50859c2f578e5ad3b445d290feb2e31c4bdb67e062113bdbd59a51d00ae37222eb20cebe69d3859855207f68ec1e52b7d8273e2befe5170",
           "must": "close_without_reply"
         },
         {
           "comment": "a skipped counter: a valid hello sealed as counter 2, offered as the first frame",
           "receiver": "responder",
-          "frame_hex": "000000a9000000022c6e825c24d7151aa9ee61ba7e86c0476eea67da477089082bb3b906fe9e5c3fbf7b61568f7607badfe06fac7ab45ff144f65de64dc315af6c366383b204057469aed3c26c8f6b6fdd7bd3f43ad14e565c6c50c29fb877f0d1df2ed3b31478754f430da52a37e8fd7be8097dd196fd25ac49479715b74dc435525498e464a9858f8bd4a377abaadabb127342cb596f7dc8179e784cf89013e217e6c8fb52dae1697ff78168",
+          "frame_hex": "000000b9000000022c6e825c24d7151aa9ee61ba7e86c0476eea67da477089082bb3b906fe9e5c3fbf7b61568f7607badfe06fac7ab45ff144f65de64dc315af6c366383b204057469aed3c26c8f6b6fdd7bd3f43ad14e565c6c50c29fb877f0d1df2ed3b31478754f430da52a37e8fd7be8097dd196fd25ac49479715b74dc435525498e464a9858f8bd4a377abaadaa81c7145b606253d82448c3f6ab0abb910e8f5d09393c9450f35992e198c6edf921cf272954bec2b104312fde2",
           "must": "close_without_reply"
         },
         {
@@ -808,8 +814,8 @@
     "malformed": {
       "$comment": "Message bodies a receiver must not act on, and what a desktop does with each: `end_link` ends the link, `ignore` drops the message and the link goes on, `answer_invalid_hello` is a first frame answered with welcome carrying error invalid_hello (and the link closed). `reader` says which validator a desktop reads it with: a hello or welcome as the first frame each way, an ack, or any other message. `also_acceptable` is for a text a JSON parser may refuse outright (WIRE.md, Encodings): ending the link instead of ignoring it is allowed. `well_formed_hello` is accepted, so the refusals around it mean something.",
       "well_formed_hello": {
-        "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-        "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}"
+        "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+        "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}"
       },
       "cases": [
         {
@@ -916,134 +922,134 @@
         },
         {
           "comment": "hello: hw in upper case",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35453a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5E:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35453a30303a35333a3044227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5E:00:53:0D\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: hw too short",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a3565227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a3565227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: app empty",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: app over 32 characters",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22787878787878787878787878787878787878787878787878787878787878787878222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22787878787878787878787878787878787878787878787878787878787878787878222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: app outside printable ASCII",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e305c7530306539222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\\u00e9\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e305c7530306539222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\\u00e9\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: caps not a list",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a22636c6970626f617264222c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":\"clipboard\",\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a22636c6970626f617264222c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":\"clipboard\",\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: more than 16 caps",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b2263617030222c2263617031222c2263617032222c2263617033222c2263617034222c2263617035222c2263617036222c2263617037222c2263617038222c2263617039222c226361703130222c226361703131222c226361703132222c226361703133222c226361703134222c226361703135222c226361703136225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"cap0\",\"cap1\",\"cap2\",\"cap3\",\"cap4\",\"cap5\",\"cap6\",\"cap7\",\"cap8\",\"cap9\",\"cap10\",\"cap11\",\"cap12\",\"cap13\",\"cap14\",\"cap15\",\"cap16\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b2263617030222c2263617031222c2263617032222c2263617033222c2263617034222c2263617035222c2263617036222c2263617037222c2263617038222c2263617039222c226361703130222c226361703131222c226361703132222c226361703133222c226361703134222c226361703135222c226361703136225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"cap0\",\"cap1\",\"cap2\",\"cap3\",\"cap4\",\"cap5\",\"cap6\",\"cap7\",\"cap8\",\"cap9\",\"cap10\",\"cap11\",\"cap12\",\"cap13\",\"cap14\",\"cap15\",\"cap16\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: an empty cap",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b2274657874222c22225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"text\",\"\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b2274657874222c22225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"text\",\"\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: a cap that is not a string",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b2274657874222c355d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"text\",5],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b2274657874222c355d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"text\",5],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: platform with a space",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a224d6163204f53222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"Mac OS\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a224d6163204f53222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"Mac OS\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: platform over 16 characters",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226161616161616161616161616161616161222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"aaaaaaaaaaaaaaaaa\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226161616161616161616161616161616161222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"aaaaaaaaaaaaaaaaa\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: name empty",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: name of 49 code points",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a226e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a226e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: id of sixteen zero bytes",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a2241414141414141414141414141414141414141414141222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a2241414141414141414141414141414141414141414141222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: id of the wrong length",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f65222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoe\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f65222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoe\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: version 5",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a352c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":5,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a352c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a32343832302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":5,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":24820,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: port above 65535",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a36353533362c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":65536,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a36353533362c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":65536,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: port as a string",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a223234383230222c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":\"24820\",\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a223234383230222c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":\"24820\",\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },
         {
           "comment": "hello: port written 1.0",
-          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a312e302c226877223a2230323a30303a35653a31303a30303a3031227d7d",
-          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":1.0,\"hw\":\"02:00:5e:10:00:01\"}}",
+          "hex": "7b2274797065223a2268656c6c6f222c2264617461223a7b2276657273696f6e223a362c226964223a227a6b73737a7a614b704541774555687051486f657a67222c226e616d65223a22566563746f72204d6163222c22706c6174666f726d223a226d61636f73222c22617070223a22312e352e30222c2263617073223a5b22636c6970626f617264222c2274657874225d2c22706f7274223a312e302c226877223a2230303a30303a35653a30303a35333a3064227d7d",
+          "text": "{\"type\":\"hello\",\"data\":{\"version\":6,\"id\":\"zksszzaKpEAwEUhpQHoezg\",\"name\":\"Vector Mac\",\"platform\":\"macos\",\"app\":\"1.5.0\",\"caps\":[\"clipboard\",\"text\"],\"port\":1.0,\"hw\":\"00:00:5e:00:53:0d\"}}",
           "reader": "hello",
           "action": "answer_invalid_hello"
         },

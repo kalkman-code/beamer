@@ -6,8 +6,8 @@ old colour mark carried: signal connected, amber waiting, fault needs attention,
 receiver that is not running, stopped or in error, cannot be driven, so it dims the glyph.
 """
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
 import theme
 
@@ -16,9 +16,9 @@ import theme
 LOCAL, ELSEWHERE, HELD = "local", "elsewhere", "held"
 DRIVE_STATES = (LOCAL, ELSEWHERE, HELD)
 DESCRIPTIONS = {
-    LOCAL: "Input on this PC",
-    ELSEWHERE: "Input on another machine",
-    HELD: "Input held on this PC; crossing is paused",
+    LOCAL: 'Input on this computer',
+    ELSEWHERE: 'Input on another computer',
+    HELD: 'Input held on this computer; crossing is paused',
 }
 # What a tray asks for: Windows takes 16 at 100%, 20 at 125%, 24 at 150% and 32 at 200%.
 SIZES = (16, 20, 24, 32, 48, 64)
@@ -112,3 +112,45 @@ def taskbar_is_dark(system_dark: bool) -> bool:
             return winreg.QueryValueEx(key, "SystemUsesLightTheme")[0] == 0
     except (ImportError, OSError):
         return system_dark
+
+
+def response_text(milliseconds) -> str:
+    return "—" if milliseconds is None else str(min(999, max(0, milliseconds)))
+
+
+def response_pixmap(milliseconds, size: int, dark: bool) -> QPixmap:
+    image = QPixmap(size, size)
+    image.fill(Qt.GlobalColor.transparent)
+    if milliseconds is None:
+        # Match the dash across taskbar fonts, including fonts whose raster bounds differ.
+        width = max(1, size * 2 // 3)
+        height = max(1, size // 12)
+        painter = QPainter(image)
+        painter.fillRect((size - width) // 2, (size - height) // 2, width, height, _ink(dark))
+        painter.end()
+        return image
+
+    text = response_text(milliseconds)
+    font = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+    font.setWeight(QFont.Weight.DemiBold)
+    for pixels in range(size - 2, 0, -1):
+        font.setPixelSize(pixels)
+        bounds = QFontMetricsF(font).tightBoundingRect(text)
+        # Raster hinting can extend one pixel beyond the reported ink bounds.
+        if bounds.width() <= size - 3 and bounds.height() <= size - 3:
+            break
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    painter.setPen(_ink(dark))
+    painter.setFont(font)
+    painter.drawText(QPointF(round((size - bounds.width()) / 2 - bounds.x()),
+                            round((size - bounds.height()) / 2 - bounds.y())), text)
+    painter.end()
+    return image
+
+
+def response_icon(milliseconds, dark: bool) -> QIcon:
+    result = QIcon()
+    for size in SIZES:
+        result.addPixmap(response_pixmap(milliseconds, size, dark))
+    return result

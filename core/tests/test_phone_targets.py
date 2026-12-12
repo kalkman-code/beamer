@@ -40,7 +40,7 @@ class PhoneTargetsTests(unittest.TestCase):
 
     def test_phone_arrangement_is_ignored(self):
         self.assertEqual(ways.arrangement(self.settings, self.ident, "left", 100,
-                                         self.ident, "this machine"), (False, []))
+                                         self.ident, "this computer"), (False, []))
 
     def test_no_kind_of_zone_can_lead_to_phone(self):
         zones = [{"peer": self.ident, "kind": "edge"},

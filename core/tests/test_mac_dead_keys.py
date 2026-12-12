@@ -143,6 +143,11 @@ class MacDeadKeyTests(unittest.TestCase):
                 self.accent(accent)
                 self.assertEqual(self.feed(base, text="e"), [{"type": "text", "data": {"text": "é"}}])
                 self.feed(base, False)
+                if isinstance(translations.get((accent, 4)), capture_types.DeadKey):
+                    self.accent(accent, 1 << 16)
+                    self.assertEqual(self.feed(base, text="E", flags=1 << 16),
+                                     [{"type": "text", "data": {"text": "É"}}])
+                    self.feed(base, False, flags=1 << 16)
                 found.add(source_id)
         finally:
             core.CFRelease(sources)
@@ -174,6 +179,56 @@ class MacDeadKeyTests(unittest.TestCase):
         self.assertEqual(self.feed(49), [{"type": "text", "data": {"text": "'"}}])
         self.feed(49, False)
 
+    def test_layout_results_override_unicode_composition_and_preserve_spacing_fallbacks(self):
+        compositions = {"a": "á", "c": "ç", "n": "'n", "s": "'s", "z": "'z"}
+        bases = ((0, "a"), (8, "c"), (45, "n"), (1, "s"), (6, "z"), (7, "x"))
+        results = {(code, 0): compositions[base] for code, base in bases if base in compositions}
+        translations = {(39, 0): capture_types.DeadKey("'", compositions=results)}
+        translations.update({(code, 0): base for code, base in bases})
+        self.layout.install({39: None}, translations)
+        for code, base in bases:
+            with self.subTest(base=base):
+                self.accent()
+                self.assertEqual(self.feed(code, text=base),
+                                 [{"type": "text", "data": {"text": compositions.get(base, "'" + base)}}])
+                self.feed(code, False)
+
+    def test_layout_results_distinguish_same_base_from_different_keys_and_modifiers(self):
+        translations = {(39, 0): capture_types.DeadKey("'", compositions={
+            (8, 0): "ç", (8, 4): "Ç", (9, 0): "'c", (8, 14): "'c"}),
+            (8, 0): "c", (8, 4): "C", (9, 0): "c", (8, 14): "c"}
+        self.layout.install({39: None}, translations)
+        for code, flags, expected in ((8, 0, "ç"), (8, 1 << 16, "Ç"), (9, 0, "'c"), (8, 11 << 16, "'c")):
+            with self.subTest(code=code, flags=flags):
+                self.accent()
+                self.assertEqual(self.feed(code, text="c", flags=flags),
+                                 [{"type": "text", "data": {"text": expected}}])
+                self.feed(code, False, flags=flags)
+
+    def test_carbon_reads_each_ordinary_key_and_modifier_once_per_dead_state(self):
+        carbon = self.layout._Carbon.__new__(self.layout._Carbon)
+        carbon.layout_data_key = 1
+        carbon.carbon = SimpleNamespace(TISGetInputSourceProperty=lambda *_: 1, LMGetKbdType=lambda: 0)
+        carbon.core = SimpleNamespace(CFDataGetBytePtr=lambda _: 1)
+        calls = []
+        ordinary = {(0, 0): "a", (0, 2): "A", (8, 0): "c", (8, 4): "C", (8, 14): "c", (45, 0): "n", (49, 0): " "}
+        expected = {(0, 0): "á", (0, 2): "Á", (8, 0): "ç", (8, 4): "Ç", (8, 14): "'c", (45, 0): "'n", (49, 0): "'"}
+
+        def translate(_layout, code, _kbd_type, options, modifiers=0, dead_state=0):
+            if dead_state:
+                calls.append((dead_state, code, modifiers))
+                return expected.get((code, modifiers), ""), 0
+            if code in (39, 50) and modifiers == 0:
+                return ("'", 0) if options else ("", 7)
+            return ordinary.get((code, modifiers), ""), 0
+
+        carbon.translate = translate
+        translations = carbon.layout_translations(None)
+        self.assertEqual(translations[39, 0].compositions, expected)
+        self.assertIs(translations[39, 0].compositions, translations[50, 0].compositions)
+        self.assertEqual(calls.count((7, 0, 0)), 1)
+        self.assertEqual(set(calls), {(7, code, modifiers) for code, modifiers in ordinary})
+
     def test_layout_translations_builds_dead_key_table_after_ordinary_keys_and_skips_chained_keys(self):
         carbon = self.layout._Carbon.__new__(self.layout._Carbon)
         carbon.layout_data_key = 1
@@ -196,7 +251,7 @@ class MacDeadKeyTests(unittest.TestCase):
         translations = carbon.layout_translations(1)
         dead = translations[dead_code, 0]
         self.assertEqual(dead.character, "'")
-        self.assertEqual(dead.compositions, {"a": "á", "c": "ç", "s": "'s"})
+        self.assertEqual(dead.compositions, {(a_code, 0): "á", (c_code, 0): "ç", (s_code, 0): "'s"})
 
     @unittest.skipUnless(sys.platform == "darwin", "reads installed macOS layouts without selecting them")
     def test_us_international_dead_key_table_composes_despite_ascii_spacing(self):
@@ -225,12 +280,21 @@ class MacDeadKeyTests(unittest.TestCase):
                 self.layout.install(carbon.layout_chars(source), translations)
                 acute = next(code for (code, mods), value in translations.items()
                              if mods == 0 and isinstance(value, capture_types.DeadKey) and value.character == "'")
-                for flags, ch, want in ((0, "a", "á"), (0, "c", "ç"), (0, "s", "'s"), (1 << 17, "t", '"t')):
+                grave = next(code for (code, mods), value in translations.items()
+                             if mods == 0 and isinstance(value, capture_types.DeadKey) and value.character == "`")
+                for key, dead_flags, base_flags, ch, want in (
+                    (acute, 0, 0, "a", "á"), (acute, 0, 0, "c", "ç"), (acute, 1 << 16, 1 << 16, "c", "Ç"),
+                    (acute, 0, 1 << 16, "c", "Ç"), (acute, 0, 0, "n", "'n"), (acute, 0, 0, "s", "'s"),
+                    (acute, 0, 0, "z", "'z"), (acute, 1 << 17, 0, "t", '"t'),
+                    # GitHub #54's own cases: Shift+' a is ä, ` a is à and Shift+` a is ã.
+                    (acute, 1 << 17, 0, "a", "ä"), (grave, 0, 0, "a", "à"), (grave, 1 << 17, 0, "a", "ã"),
+                ):
                     base = next(code for (code, mods), value in translations.items() if mods == 0 and value == ch)
                     self.translator.dead_keys.reset()
-                    self.accent(acute, flags)
-                    self.assertEqual(self.feed(base, text=ch), [{"type": "text", "data": {"text": want}}])
-                    self.feed(base, False)
+                    self.accent(key, dead_flags)
+                    self.assertEqual(self.feed(base, text=ch, flags=base_flags),
+                                     [{"type": "text", "data": {"text": want}}], (ch, dead_flags, base_flags))
+                    self.feed(base, False, flags=base_flags)
                 found = True
         finally:
             core.CFRelease(sources)

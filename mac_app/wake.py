@@ -60,18 +60,18 @@ class WakingController(KVMController):
 
     @connection_status.setter
     def connection_status(self, value):
-        self._connection_status = value
+        KVMController.connection_status.fset(self, value)
 
     def _wake_name(self, peer=None):
         peer = peer or self._in_question()
         name = self._label(lambda entry: entry.get("id") == peer) if peer else None
-        return name or self.peer_label or self.cfg.pc_name or self.cfg.host or tr("the other machine")
+        return name or self.peer_label or self.cfg.pc_name or self.cfg.host or tr("the other computer")
 
     def _wake_address(self, peer):
         """`peer`'s (hardware address, host): its entry's; a Config-built controller's flat settings'."""
         if self._memory is not None:
             return self.cfg.mac_address, self.cfg.host
-        entry = next((item for item in self.book.peers() if item.get("id") == peer), None) or {}
+        entry = next((item for item in self.book.read() if item.get("id") == peer), None) or {}
         if entry.get("port") == 0:
             return "", ""
         return entry.get("hw") or "", entry.get("host") or ""
@@ -79,8 +79,7 @@ class WakingController(KVMController):
     def _awake(self, peer):
         if self._memory is not None:
             return self.connected
-        link = self._peers_up.get(peer) if peer else None
-        return link is not None and link.live()
+        return self.peer_connected(peer)
 
     @property
     def waking(self) -> bool:
@@ -94,7 +93,7 @@ class WakingController(KVMController):
         return bool(self._wake_address(peer)[0]) and not self._awake(peer)
 
     def set_redirecting(self, value, edge=None, offset=None, came_home=True, peer=None, reason=None,
-                        display=None, side=None):
+                        display=None, side=None, display_peer=None, notch_return=None):
         target = peer or self._shortcut_peer()
         # From home, or on from the machine input is on to another (a menu naming it): one asleep is woken.
         leaving = not self.redirecting or (peer is not None and peer != self.owner.on)
@@ -103,7 +102,8 @@ class WakingController(KVMController):
             self.wake(target)
             return False
         return super().set_redirecting(value, edge, offset, came_home=came_home, peer=peer, reason=reason,
-                                       display=display, side=side)
+                                       display=display, side=side, display_peer=display_peer,
+                                       notch_return=notch_return)
 
     def _refused(self, peer=None) -> bool:
         """A machine that answered and refused -- the pairing, or the protocol version -- is awake,
@@ -123,6 +123,9 @@ class WakingController(KVMController):
                 return False
             self._waking = True
             self._waking_peer = peer
+        callback = getattr(self, 'on_status_change', None)
+        if callback is not None:
+            callback()
         threading.Thread(target=self._wake_worker, args=(peer,), name="wake", daemon=True).start()
         return True
 
@@ -136,6 +139,9 @@ class WakingController(KVMController):
             self.logger.warning("wake-on-LAN packet not sent: %s", exc)
             self._waking = False
             self.connection_status = not_woken_status(name)
+            callback = getattr(self, 'on_status_change', None)
+            if callback is not None:
+                callback()
             self._alert("Beamer", tr("Could not send the wake-up packet"))
             return
         self.logger.info("sent wake-on-LAN to %s", host)
@@ -143,6 +149,9 @@ class WakingController(KVMController):
         while not self.stop_event.wait(self.WAKE_POLL_SECONDS):
             if self._awake(peer):
                 self._waking = False
+                callback = getattr(self, 'on_status_change', None)
+                if callback is not None:
+                    callback()
                 self.logger.info("%s woke and connected", name)
                 self._alert("Beamer", tr("{name} is awake — switch again to send input").format(name=name))
                 return
@@ -150,6 +159,9 @@ class WakingController(KVMController):
                 break
         self._waking = False
         self.connection_status = not_woken_status(name)
+        callback = getattr(self, 'on_status_change', None)
+        if callback is not None:
+            callback()
         self.logger.warning("%s did not answer within %.0fs of the wake-on-LAN packet", name, WAKE_WINDOW_SECONDS)
         self._alert("Beamer", tr("{name} did not wake").format(name=name))
 

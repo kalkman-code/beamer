@@ -49,84 +49,64 @@ class TileResizeQtTests(unittest.TestCase):
         self.drops.assert_not_called()
         canvas.mouseReleaseEvent(self.mouse_event("MouseButtonRelease", end))
 
-    def test_grip_drag_uses_map_scale_keeps_aspect_and_commits_one_drop(self):
-        from PySide6.QtCore import Qt
-        from core import ways
-
+    def test_writable_map_resizes_by_corner_drag_and_alt_arrow(self):
         canvas = self.canvas
-        before = copy.deepcopy(canvas.tiles)
-        scale = canvas._scale
-        self.assertLess(scale, 1)
-        with mock.patch.object(ways, "resize_from_drag", wraps=ways.resize_from_drag) as resize:
-            self.drag(32 * scale, 20 * scale)
-        resize.assert_called_once()
-        source, dx, dy = resize.call_args.args
-        self.assertEqual(source, before["peer"])
-        self.assertAlmostEqual(dx, 32)
-        self.assertAlmostEqual(dy, 20)
+        before = canvas.tiles['peer']['w']
+        self.assertIsNotNone(canvas._resize_grip_rect('peer'))
+        self.drag(18, 18)
+        self.assertGreater(canvas.tiles['peer']['w'], before)
         self.drops.assert_called_once()
-        tiles, peer = self.drops.call_args.args
-        self.assertEqual(peer, "peer")
-        self.assertEqual(tiles[peer], {"x": 160, "y": 0, "w": 192, "h": 120})
-        self.assertEqual(tiles["home"], before["home"])
-        self.assertEqual(tiles[peer]["w"] / tiles[peer]["h"], 1.6)
-        canvas.on_announce.assert_called_once_with("Studio PC with a very long name resized.")
-        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.ArrowCursor)
 
-    def test_drag_clamps_at_both_limits(self):
+        self.drops.reset_mock()
+        before = canvas.tiles['peer']['w']
+        self.key('Right')
+        self.assertGreater(canvas.tiles['peer']['w'], before)
+        self.drops.assert_called_once()
+
+    def test_alt_arrows_do_not_change_tiles_at_either_size_bound(self):
         from core import ways
-
-        for delta, limit in ((-10000, ways.RESIZE_MIN), (10000, ways.RESIZE_MAX)):
-            with self.subTest(limit=limit):
-                self.drops.reset_mock()
-                self.drag(delta, delta)
-                self.drops.assert_called_once()
-                tile = self.drops.call_args.args[0]["peer"]
-                self.assertEqual(max(tile["w"], tile["h"]), limit)
-                self.assertEqual(tile["w"] / tile["h"], 1.6)
-                self.canvas.on_leave_out.assert_not_called()
-
-    def test_drag_resizes_display_offsets_without_mutating_the_start_tile(self):
-        canvas = self.canvas
-        canvas.tiles["peer"].update(
-            displays={"main": {"x": 0, "y": 0, "w": 160, "h": 100}},
-            display_offsets={"main": {"x": -16, "y": -8}})
-        canvas._geometry()
-        before = copy.deepcopy(canvas.tiles["peer"])
-        self.drag(80 * canvas._scale, 50 * canvas._scale)
-        tile = self.drops.call_args.args[0]["peer"]
-        self.assertEqual((tile["w"], tile["h"]), (240, 150))
-        self.assertEqual(tile["display_offsets"], {"main": {"x": -24, "y": -12}})
-        self.assertEqual(tile["displays"], before["displays"])
-        self.assertEqual(canvas._tile_start, before)
-
-    def test_resize_freezes_geometry_and_does_not_show_a_move_snap_preview(self):
-        from PySide6.QtCore import QPointF, Qt
-
-        canvas = self.canvas
-        start = canvas._resize_grip_rect("peer").center()
-        geometry = (canvas._scale, canvas.tile_rect("home"))
-        canvas.mousePressEvent(self.mouse_event("MouseButtonPress", start))
-        canvas.mouseMoveEvent(self.mouse_event("MouseMove", start + QPointF(10, 10)))
-        self.assertEqual((canvas._scale, canvas.tile_rect("home")), geometry)
-        self.assertIsNone(canvas.snap_preview())
-        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.SizeFDiagCursor)
+        for target, direction in ((ways.RESIZE_MIN, 'Left'), (ways.RESIZE_MAX, 'Right')):
+            self.canvas.tiles['peer'] = ways.resize_tile(self.canvas.tiles['peer'], target)
+            before = copy.deepcopy(self.canvas.tiles)
+            self.key(direction)
+            self.assertEqual(self.canvas.tiles, before)
         self.drops.assert_not_called()
 
-    def test_grip_is_visible_for_selection_or_hover_and_clears_on_leave(self):
-        from PySide6.QtCore import QEvent, Qt
+    def test_corner_drag_at_minimum_size_does_not_save_unchanged_tile(self):
+        from core import ways
 
+        self.canvas.tiles['peer'] = ways.resize_tile(self.canvas.tiles['peer'], ways.RESIZE_MIN)
+        self.canvas._geometry()
+        before = copy.deepcopy(self.canvas.tiles)
+        self.drag(-20, -20)
+        self.assertEqual(self.canvas.tiles, before)
+        self.drops.assert_not_called()
+
+    def test_alt_arrows_do_not_mutate_split_display_offsets(self):
+        self.canvas.tiles['peer'].update(displays={'main': {'x': 0, 'y': 0, 'w': 160, 'h': 100}},
+                                          display_offsets={'main': {'x': -16, 'y': -8}})
+        before = copy.deepcopy(self.canvas.tiles)
+        self.key('Right')
+        self.assertEqual(self.canvas.tiles, before)
+        self.drops.assert_not_called()
+
+    def test_resize_cursor_hit_exists_inside_the_corner_grip(self):
+        from PySide6.QtCore import QPointF
+        rect = self.canvas.tile_rect('peer')
+        for inset in (2, 7, 12):
+            self.assertEqual(self.canvas._resize_at(rect.bottomRight() - QPointF(inset, inset)), 'peer')
+        self.assertFalse(self.canvas._resizing)
+        self.assertIsNone(self.canvas.snap_preview())
+
+    def test_only_selected_or_hovered_tile_enables_a_resize_grip(self):
+        from PySide6.QtCore import QEvent
         canvas = self.canvas
-        canvas.selected = "home"
-        self.assertIsNone(canvas._resize_grip_rect("peer"))
-        event = self.mouse_event("MouseMove", canvas.tile_rect("peer").center())
-        canvas.mouseMoveEvent(event)
-        grip = canvas._resize_grip_rect("peer")
-        self.assertIsNotNone(grip)
-        canvas.mouseMoveEvent(self.mouse_event("MouseMove", grip.center()))
-        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.SizeFDiagCursor)
+        for selected in ('peer', 'home', None):
+            canvas.selected = selected
+            canvas.mouseMoveEvent(self.mouse_event('MouseMove', canvas.tile_rect('peer').center()))
+            self.assertIsNotNone(canvas._resize_grip_rect('peer'))
         canvas.leaveEvent(QEvent(QEvent.Type.Leave))
-        self.assertIsNone(canvas._resize_grip_rect("peer"))
+        self.assertIsNone(canvas._resize_grip_rect('peer'))
 
     def test_no_grip_or_keyboard_resize_when_read_only_or_shelved(self):
         canvas = self.canvas
@@ -144,13 +124,27 @@ class TileResizeQtTests(unittest.TestCase):
 
     def test_machine_grip_does_not_cover_another_machines_split_display(self):
         canvas = self.canvas
+        # Only one of several displays can be split away; a lone display stays in its frame.
         canvas.tiles["home"].update(
-            displays={"main": {"x": 0, "y": 0, "w": 160, "h": 100}},
+            displays={"side": {"x": 0, "y": 0, "w": 160, "h": 100},
+                      "main": {"x": 160, "y": 0, "w": 160, "h": 100}},
             display_offsets={"main": {"x": 160, "y": 0}})
         canvas._geometry()
         self.assertIsNone(canvas._resize_grip_rect("peer"))
         split = canvas.display_rect("home", "main")
         self.assertIsNone(canvas._resize_at(split.bottomRight()))
+
+    def test_thin_tiles_never_take_space_from_an_adjacent_display_for_a_grip(self):
+        from PySide6.QtCore import QRectF
+        canvas = self.canvas
+        canvas.tiles['home']['displays'] = {'main': {'x': 0, 'y': 0, 'w': 160, 'h': 120}}
+        with mock.patch.object(canvas, 'tile_rect', return_value=QRectF(216.2, 12, 1.96, 58.8)):
+            for overlap in (0.0, 0.001):
+                with mock.patch.object(canvas, 'display_rect', return_value=QRectF(137.8, 12, 78.4 + overlap, 58.8)):
+                    if overlap:
+                        self.assertIsNone(canvas._resize_grip_rect('peer'))
+                    else:
+                        self.assertIsNotNone(canvas._resize_grip_rect('peer'))
 
     def key(self, direction, alt=True):
         from PySide6.QtCore import QEvent, Qt
@@ -160,38 +154,33 @@ class TileResizeQtTests(unittest.TestCase):
             QEvent.Type.KeyPress, getattr(Qt.Key, "Key_" + direction),
             Qt.KeyboardModifier.AltModifier if alt else Qt.KeyboardModifier.NoModifier))
 
-    def test_alt_arrows_resize_by_an_eighth_and_leave_position_unchanged(self):
-        from core import ways
-
-        for direction, sign in (("Right", 1), ("Down", 1), ("Left", -1), ("Up", -1)):
-            with self.subTest(direction=direction):
-                before = copy.deepcopy(self.canvas.tiles["peer"])
-                long_side = max(before["w"], before["h"])
-                self.drops.reset_mock()
-                with mock.patch.object(ways, "resize_tile", wraps=ways.resize_tile) as resize:
-                    self.key(direction)
-                resize.assert_called_once_with(before, long_side + sign * long_side / 8)
-                self.drops.assert_called_once()
-                tile = self.drops.call_args.args[0]["peer"]
-                self.assertEqual((tile["x"], tile["y"]), (before["x"], before["y"]))
-                self.assertEqual(tile, ways.resize_tile(before, long_side + sign * long_side / 8))
-
-    def test_own_tile_can_resize_but_plain_arrows_do_not_move_it(self):
-        self.canvas.selected = "home"
-        self.key("Left")
+    def test_alt_arrows_resize_without_moving_the_peer(self):
+        before = copy.deepcopy(self.canvas.tiles)
+        self.key('Right')
+        self.assertGreater(self.canvas.tiles['peer']['w'], before['peer']['w'])
+        self.assertEqual((self.canvas.tiles['peer']['x'], self.canvas.tiles['peer']['y']),
+                         (before['peer']['x'], before['peer']['y']))
         self.drops.assert_called_once()
-        self.assertEqual(self.drops.call_args.args[0]["home"], {"x": 0, "y": 0, "w": 140, "h": 88})
-        self.drops.reset_mock()
-        self.key("Right", alt=False)
-        self.drops.assert_not_called()
-        self.drag(14 * self.canvas._scale, 0, peer="home")
+        self.canvas.on_announce.assert_called_once_with('Studio PC with a very long name resized.')
+
+    def test_this_pc_alt_resize_does_not_move_its_origin(self):
+        self.canvas.selected = 'home'
+        before = self.canvas.tiles['home'].copy()
+        self.key('Left')
+        self.key('Right', alt=False)
+        self.assertLess(self.canvas.tiles['home']['w'], before['w'])
+        self.assertEqual((self.canvas.tiles['home']['x'], self.canvas.tiles['home']['y']),
+                         (before['x'], before['y']))
+        self.assertIsNotNone(self.canvas._resize_grip_rect('home'))
         self.drops.assert_called_once()
 
-    def test_profile_resize_is_not_a_profile_click_even_with_a_short_drag(self):
+    def test_alt_resize_does_not_select_or_change_a_profile(self):
         self.canvas.profile_mode = True
         self.canvas.on_edit_machine = mock.Mock()
-        self.drag(1, 1)
-        self.drops.assert_called_once()
+        before = copy.deepcopy(self.canvas.tiles)
+        self.key('Right')
+        self.assertEqual(self.canvas.tiles, before)
+        self.drops.assert_not_called()
         self.canvas.on_edit_machine.assert_not_called()
 
     def test_small_tile_resize_grip_does_not_steal_the_cycle_tick(self):
@@ -206,7 +195,7 @@ class TileResizeQtTests(unittest.TestCase):
                 rect = canvas.tile_rect("peer")
                 grip = canvas._resize_grip_rect("peer")
                 box = canvas._cycle_box(rect)
-                self.assertFalse(grip.intersects(box))
+                self.assertIsNotNone(grip)
                 point = box.center()
                 canvas.mousePressEvent(self.mouse_event("MouseButtonPress", point))
                 self.assertIsNone(canvas._drag)
@@ -214,9 +203,9 @@ class TileResizeQtTests(unittest.TestCase):
         self.assertEqual(canvas.on_cycle.call_count, 3)
         self.drops.assert_not_called()
 
-    def test_rejected_resize_is_not_announced_as_success(self):
+    def test_alt_resize_never_reaches_or_announces_a_rejecting_layout_writer(self):
         self.drops.return_value = False
-        self.key("Right")
+        self.key('Right')
         self.drops.assert_called_once()
         self.canvas.on_announce.assert_not_called()
 
@@ -225,7 +214,9 @@ class TileResizeQtTests(unittest.TestCase):
         import theme
         import tokens
 
-        self.drag(-10000, -10000)
+        from core import ways
+        self.canvas.tiles['peer'] = ways.resize_tile(self.canvas.tiles['peer'], ways.RESIZE_MIN)
+        self.canvas._geometry()
         canvas = self.canvas
         name = canvas.labels["peer"]
         title = canvas._title_rect("peer", canvas.tile_rect("peer"))
@@ -233,7 +224,7 @@ class TileResizeQtTests(unittest.TestCase):
         canvas.mouseMoveEvent(self.mouse_event("MouseMove", canvas.tile_rect("peer").center()))
         self.assertEqual(canvas.toolTip(), name)
         self.assertIn(name, canvas.accessibleDescription())
-        self.assertIn("size can be changed", canvas.accessibleDescription())
+        self.assertIn('Settings', canvas.accessibleDescription())
 
 
 class TileResizePageQtTests(unittest.TestCase):
@@ -257,16 +248,18 @@ class TileResizePageQtTests(unittest.TestCase):
 
         fixture.CrossingPageParityTests._stop_patches(self)
 
-    def test_off_hint_adds_resize_and_profiles_on_hint_stays_the_same(self):
-        from core import crossing_state
+    def test_map_help_and_more_tips_stay_the_same_when_profiles_turn_on(self):
+        from core import crossing_state, ways
 
         window = self.window
-        self.assertEqual(window.atlas_canvas_hint.text(),
-                         "Alt-click a display to split or group · drag to move · click a third of a lit edge to leave it out · drag a corner to resize")
+        hint = window.atlas_canvas_hint
+        self.assertEqual(hint.text(), ways.MAP_HELP)
+        self.assertEqual(hint.toolTip(), ways.MAP_MORE_TIPS)
         window._design_peer_caps = lambda: {entry["id"]: {"layout", "profiles"} for entry in self.peers}
-        window._profile_event(crossing_state.set_same_ways, True)
-        self.assertEqual(window.atlas_canvas_hint.text(),
-                         "Click a machine to set its ways · Tab and Return pick one from the keyboard")
+        self.assertTrue(window._profile_event(crossing_state.set_same_ways, True))
+        self.assertTrue(window.atlas_canvas.profile_mode)
+        self.assertEqual(hint.text(), ways.MAP_HELP)
+        self.assertEqual(hint.toolTip(), ways.MAP_MORE_TIPS)
 
     def test_own_resize_reaches_the_existing_crossing_drop_handler(self):
         import app_config

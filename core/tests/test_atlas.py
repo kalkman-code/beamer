@@ -2,11 +2,54 @@ import copy
 import math
 import unittest
 
-from core import settings_sync, ways
+from core import crossing_state, settings_sync, ways
 from core.tests.crossing_harness import per_screen_layout
 
 
 class AtlasTests(unittest.TestCase):
+    def test_five_monitor_layout_keeps_left_mac_to_windows_route_when_another_screen_moves(self):
+        mac, windows_left, mac_other, windows_switched = "mac", "windows-left", "mac-other", "windows-switched"
+        held = {
+            "machine_id": mac,
+            "peers": [{"id": peer, "port": 24820, "side": ""}
+                      for peer in (windows_left, mac_other, windows_switched)],
+            "zones": [],
+        }
+        displays = {
+            mac: {"x": 0, "y": 0, "w": 200, "h": 100, "displays": {
+                "left": {"x": 0, "y": 0, "w": 100, "h": 100},
+                "right": {"x": 100, "y": 0, "w": 100, "h": 100},
+            }},
+            windows_left: {"x": -100, "y": 0, "w": 100, "h": 100, "displays": {
+                "screen": {"x": 0, "y": 0, "w": 100, "h": 100},
+            }},
+            mac_other: {"x": 0, "y": -100, "w": 100, "h": 100, "displays": {
+                "screen": {"x": 0, "y": 0, "w": 100, "h": 100},
+            }},
+            windows_switched: {"x": 200, "y": 0, "w": 100, "h": 100, "displays": {
+                "screen": {"x": 0, "y": 0, "w": 100, "h": 100},
+            }},
+        }
+        self.assertEqual(sum(len(tile["displays"]) for tile in displays.values()), 5)
+
+        direct = ways.compile_layout(held, displays, now=10)
+        switched_layout = copy.deepcopy(displays)
+        switched_layout[windows_switched]["x"] = 100
+        switched_layout[windows_switched]["y"] = 100
+        switched = ways.compile_layout(held, switched_layout, now=10)
+
+        def route(result, peer, display, side):
+            return next(zone for zone in result["settings"]["zones"]
+                        if zone.get("peer") == peer and zone.get("display") == display
+                        and zone.get("side") == side and zone.get("kind") == "edge")
+
+        left_route = route(direct, windows_left, "left", "left")
+        self.assertTrue(direct["accepted"])
+        self.assertEqual((left_route["target_display"], left_route["target_side"]), ("screen", "right"))
+        moved_route = route(switched, windows_switched, "right", "bottom")
+        self.assertTrue(switched["accepted"])
+        self.assertEqual((moved_route["target_display"], moved_route["target_side"]), ("screen", "top"))
+
     def test_taller_a_display_keeps_both_contacts_that_share_its_end_third(self):
         held = {"machine_id": "A", "peers": [{"id": "B", "port": 24820, "side": ""}], "zones": []}
         layout = {
@@ -126,6 +169,36 @@ class AtlasTests(unittest.TestCase):
         self.assertEqual({(zone.get("display"), zone.get("corner"), zone.get("target_display"), zone.get("target_side"))
                           for zone in from_b if zone["kind"] == "corner"},
                          {("1", "top_left", "0", "right"), ("1", "top_right", "1", "left")})
+
+    def test_per_screen_corners_sit_on_the_screen_that_meets_b1_not_the_machine_box(self):
+        tiles = per_screen_layout(A, B)
+        b1 = next(frame for frame in ways._display_frames(tiles[B]) if frame["display"] == "1")
+        for own, peer, expected in ((A, B, {"bottom_right": "0", "bottom_left": "1"}),
+                                    (B, A, {"top_left": "1", "top_right": "1"})):
+            with self.subTest(own=own):
+                settings = {"machine_id": own, "peers": [{"id": peer, "port": 24820, "side": ""}], "zones": []}
+                state = ways.compile_layout(settings, tiles, now=10)["tiles"][peer]
+                self.assertEqual(state["corner_displays"], expected)
+                vertices = {corner: ways.corner_vertex(tiles[own], corner, display)
+                            for corner, display in state["corner_displays"].items()}
+                b1_top = {(b1["x"], b1["y"]), (b1["x"] + b1["w"], b1["y"])}
+                if own == A:
+                    self.assertEqual(set(vertices.values()), b1_top)
+                else:
+                    self.assertEqual(vertices, {"top_left": (b1["x"], b1["y"]), "top_right": (b1["x"] + b1["w"], b1["y"])})
+
+    def test_unticked_corner_pads_sit_where_ticking_them_puts_the_zone(self):
+        tiles = per_screen_layout(A, B)
+        settings = {"machine_id": A, "zones": [],
+                    "peers": [{"id": B, "port": 24820, "side": "", "ways": {"edge": False, "corner": False}}]}
+        result = ways.compile_layout(settings, tiles, now=10)
+        self.assertEqual(result["tiles"][B]["corners"], [])
+        self.assertEqual(result["tiles"][B]["corner_displays"], {"bottom_right": "0", "bottom_left": "1"})
+
+    def test_corner_vertex_without_screens_is_the_tile_s_own(self):
+        tile = {"x": 10, "y": 20, "w": 160, "h": 100}
+        self.assertEqual(ways.corner_vertex(tile, "bottom_right"), (170, 120))
+        self.assertEqual(ways.corner_vertex(tile, "top_left", "0"), (10, 20))
 
     def test_layout_compile_edge_part_gap_and_corner(self):
         settings = self.settings(A)
@@ -824,6 +897,56 @@ class AtlasTests(unittest.TestCase):
         stamp = settings["layout_set_at"]
         self.assertFalse(ways.refresh_displays(settings, displays, now=11))
         self.assertEqual(settings["layout_set_at"], stamp)
+
+    def test_second_screen_does_not_reactivate_a_legacy_single_screen_offset(self):
+        settings = self.settings(A)
+        own = settings["machine_id"]
+        settings["layout"] = {
+            own: {**self.tile(160, 0, 160, 100), "displays": {
+                "0": self.tile(0, 0, 3840, 2160)}, "display_offsets": {"0": {"x": -70, "y": 52}}},
+            A: self.tile(0, 0, 160, 100),
+        }
+        displays = {"0": ways.return_edge.Rect(-3840, 0, 3840, 2160),
+                    "1": ways.return_edge.Rect(0, 0, 3440, 1440)}
+        self.assertTrue(ways.refresh_displays(settings, displays, now=10))
+        result = ways.compile_layout(settings, settings["layout"])
+        self.assertNotEqual(result["tiles"][A]["state"], "overlap")
+        self.assertEqual(ways._display_frames(settings["layout"][own])[0]["x"], 160)
+
+    def test_snap_apart_repairs_the_saved_three_screen_overlap(self):
+        settings = self.settings(A)
+        own = settings["machine_id"]
+        layout = settings["layout"] = {
+            own: {**self.tile(160, 0, 160, 100), "displays": {
+                "0": self.tile(-3840, 0, 3840, 2160), "1": self.tile(0, 0, 3440, 1440)},
+                "display_offsets": {"0": {"x": -70, "y": 52}}},
+            A: {**self.tile(0, 0, 160, 100), "displays": {"0": self.tile(0, 0, 1728, 1117)}},
+        }
+        self.assertEqual(ways.compile_layout(settings, layout)["tiles"][A]["state"], "overlap")
+        options = dict(platform="pc", capable={own, A}, live=lambda _: True, gone=None, now=30)
+        repair = crossing_state.repair_overlap(settings, **options)
+        self.assertTrue(repair["accepted"])
+        self.assertTrue(repair["send_picture"])
+        self.assertEqual(repair["settings"]["layout"][own], layout[own])
+        self.assertNotEqual(repair["tiles"][A]["state"], "overlap")
+        self.assertFalse(crossing_state.repair_overlap(repair["settings"], **options)["changed"])
+
+    def test_size_match_cannot_move_a_split_screen_into_another_computer(self):
+        settings = self.settings(A)
+        own = settings["machine_id"]
+        settings["layout"] = {
+            own: {**self.tile(160, 0, 160, 100), "displays": {
+                "0": {**self.tile(0, 0, 1000, 800), "mm_w": 360, "mm_h": 240},
+                "1": {**self.tile(1000, 0, 1000, 800), "mm_w": 360, "mm_h": 240}},
+                "display_offsets": {"0": {"x": -18, "y": 0}}},
+            A: self.tile(0, 0, 140, 100),
+        }
+        self.assertFalse(ways.screens_overlap(settings["layout"]))
+        self.assertFalse(ways.can_match_screen_sizes(settings["layout"], own))
+        result = crossing_state.match_real_sizes(settings, platform="pc", live=None, gone=None, now=30)
+        self.assertFalse(result["accepted"])
+        self.assertEqual(result["reason"], "size_overlap")
+        self.assertEqual(result["settings"], settings)
 
     def test_split_display_offsets_move_one_panel_without_changing_its_reported_geometry(self):
         tile = {

@@ -1,6 +1,6 @@
 """Same on all machines across three desks, value by value, through each app's own arrival code
 (settings_behaviour's fixtures): a Mac and a PC sharing non-default choices, a fresh third machine
-pairing in, and a machine that missed an edit making one of its own (rc14, 10-10-2026)."""
+pairing in, and a machine that missed an edit making one of its own."""
 
 import time
 import unittest

@@ -1,5 +1,6 @@
 """Directional ACK latency and diagnostics, using real encrypted loopback links."""
 
+import threading
 import time
 import unittest
 
@@ -25,21 +26,33 @@ class DirectionalLatencyTests(unittest.TestCase):
             self.assertTrue(link.post(protocol.focus_v6(1, target, resistance_px=120, reach=[])))
         self.assertTrue(wait_for(lambda: slow.responder.driven and fast.responder.driven))
         original = slow.injector.inject_key
+        injecting = threading.Event()
+        release = threading.Event()
 
         def delayed(key, down, us=None):
-            time.sleep(0.02)
+            if key == "b" and down:
+                injecting.set()
+                release.wait(3)
             original(key, down, us=us)
 
         slow.injector.inject_key = delayed
         inbound_route = slow.responder._links[B].timing.route
         with self.assertLogs("Beamer", "INFO") as captured:
-            for _ in range(24):
+            for _ in range(23):
                 self.assertTrue(forward.send_input(protocol.key_msg("keydown", "a")))
-            self.assertTrue(backward.send_input(protocol.key_msg("keydown", "a")))
-            self.assertTrue(wait_for(lambda: forward._last_ack_seq == 24 and backward._last_ack_seq == 1))
+            self.assertTrue(wait_for(lambda: forward._last_ack_seq == 23))
+            self.assertTrue(forward.send_input(protocol.key_msg("keydown", "b")))
+            try:
+                self.assertTrue(injecting.wait(3))
+                self.assertTrue(backward.send_input(protocol.key_msg("keydown", "a")))
+                self.assertTrue(wait_for(lambda: backward._last_ack_seq == 1))
+                self.assertLess(backward.round_trips()[-1], 0.2)
+                time.sleep(0.4)
+            finally:
+                release.set()
+            self.assertTrue(wait_for(lambda: forward._last_ack_seq == 24))
             self.assertGreater(forward.round_trips()[-1], 0.35)
             self.assertGreater(forward.round_trips()[-1] - forward.round_trips()[0], 0.2)
-            self.assertLess(backward.round_trips()[-1], 0.2)
             forward.stop()
             backward.stop()
             slow.stop()

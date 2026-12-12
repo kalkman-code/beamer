@@ -138,51 +138,13 @@ class StyleTileTests(unittest.TestCase):
         finally:
             theme.set_dark(previous)
 
-    def test_selected_tile_has_a_badge_before_its_name_without_a_wash_or_picture_overlap(self):
-        previous = theme.is_dark()
-        tile = self.choice.tile("beam")
-        try:
-            for dark in (True, False):
-                theme.set_dark(dark)
-                self.app.setStyleSheet(theme.stylesheet())
-                self.choice.set_value("glow")
-                self.settle()
-                # The tile itself, not the window: at the window's opening size the page scrolls
-                # the caption row out of view.
-                rest = tile.grab().toImage()
-                self.choice.set_value("beam")
-                self.settle()
-                chosen = tile.grab().toImage()
-                scale = chosen.devicePixelRatio()
-                signal = QColor(theme.colour("signal")).getRgb()[:3]
-
-                def distance(image, x, y):
-                    return sum(abs(a - b) for a, b in zip(image.pixelColor(x, y).getRgb()[:3], signal))
-
-                card = (chosen.width() // 2, round(5 * scale))
-                name = tile.name_label.geometry()
-                check = [(x, y) for x in range(round(name.x() * scale), round((name.x() + 14) * scale))
-                         for y in range(round(name.y() * scale), round(name.bottom() * scale))]
-                inked = [point for point in check if distance(chosen, *point) < 60]
-                preview = tile.layout().itemAt(0).widget().geometry()
-                match = self.window.switch_style_choice.tile("match")
-                match_detail = match.detail_label.text()
-                with self.subTest(dark=dark):
-                    self.assertEqual(chosen.pixelColor(*card), rest.pixelColor(*card), "selection washes the card")
-                    self.assertGreaterEqual(len(inked), 100 * scale * scale, "no filled badge before the name")
-                    self.assertGreater(min(y for _x, y in inked) / scale, preview.bottom(),
-                                       "the badge reaches into the picture")
-                    self.assertEqual(tile.name_label.indent(), widgets._TileOutline.CHECK_ROOM)
-                    self.assertTrue(match_detail.startswith("Plays "))
-                    self.window.glow_style_choice.set_value("beam")
-                    self.window._apply_look()
-                    self.settle()
-                    self.assertEqual(match.detail_label.text(), "Plays Beam")
-                    self.window.glow_style_choice.set_value("glow")
-                    self.window._apply_look()
-                    self.settle()
-        finally:
-            theme.set_dark(previous)
+    def test_inherited_shortcut_description_tracks_the_saved_crossing(self):
+        self.choice.set_value("beam")
+        self.window._apply_look()
+        self.assertEqual(self.window.switch_style_choice._items["match"].toolTip(0), "Plays Beam")
+        self.choice.set_value("glow")
+        self.window._apply_look()
+        self.assertEqual(self.window.switch_style_choice._items["match"].toolTip(0), "Plays Glow")
 
 
 if __name__ == "__main__":

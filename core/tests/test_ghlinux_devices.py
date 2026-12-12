@@ -1,5 +1,6 @@
 """Portal device replacement against production methods with fake input devices."""
 
+import math
 import threading
 from types import SimpleNamespace as NS
 from typing import Optional
@@ -27,8 +28,9 @@ class PortalReplacement(unittest.TestCase):
     def setUp(self):
         self.now = 1.0
         self.desktop = Mock()
+        helpers = functions("capture_portal.py", {"_finite", "_finite_point"}, {"math": math})
         namespace = functions("capture_portal.py", {"_ei_event", "_tick", "_signal"},
-                              {"Optional": Optional, "LOGGER": Mock(), "desktop_portal": self.desktop,
+                              {**helpers, "Optional": Optional, "LOGGER": Mock(), "desktop_portal": self.desktop,
                                "DISABLED_SECONDS": 0.3, "HOME_AGAIN_SECONDS": 0.5,
                                "LANDING_SECONDS": 0.1}, "Hooks")
         hooks_type = type("Hooks", (), {name: namespace[name] for name in ("_ei_event", "_tick", "_signal")})

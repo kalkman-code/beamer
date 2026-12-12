@@ -1,5 +1,6 @@
 setuptools>=68,<81
 pyobjc-framework-Quartz==12.2.2
+pyobjc-framework-ScreenCaptureKit==12.2.2
 pyobjc-framework-ApplicationServices==12.2.2
 pyobjc-framework-UserNotifications==12.2.2
 rumps==0.4.0

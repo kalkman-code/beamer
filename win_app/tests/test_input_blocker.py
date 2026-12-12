@@ -12,9 +12,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import input_blocker
 
 LORBY_CLASSES = (
-    "HwndWrapper[LorbyAxisAndOhs_MSFS2024.exe;;00000000-0000-4000-8000-000000000001]",
-    "HwndWrapper[LorbyAxisAndOhs_MSFS2024.exe;;00000000-0000-4000-8000-000000000002]",
-    "HwndWrapper[LorbyAxisAndOhs_MSFS2024.exe;;00000000-0000-4000-8000-000000000003]",
+    "HwndWrapper[LorbyAxisAndOhs_MSFS2024.exe;;62ea3846-869c-449d-be63-e6e37f97207c]",
+    "HwndWrapper[LorbyAxisAndOhs_MSFS2024.exe;;1f50236f-0e68-48be-ad83-9bf6f4f3663f]",
+    "HwndWrapper[LorbyAxisAndOhs_MSFS2024.exe;;23921c66-a0a5-47bc-bc2f-8c0b42f615f4]",
 )
 
 

@@ -96,6 +96,26 @@ class NotifyTest(unittest.TestCase):
                                       ("alert", {"title": ("s", "Beamer"), "body": ("s", "Cannot switch")}))])
         self.assertTrue(bus.closed)
 
+    def test_actionable_notification_ignores_other_ids_and_delivers_exact_action(self):
+        bus = FakeBus()
+        received = []
+        call = bus.call
+
+        def deliver(path, interface, method, signature, body):
+            result = call(path, interface, method, signature, body)
+            if method == 'AddNotification':
+                for identifier, action in (('old-notice', 'decline'), (body[0], 'allow')):
+                    bus.emit(path, interface, 'ActionInvoked', (identifier, action, []))
+            return result
+
+        bus.call = deliver
+        portal.notify('Audio', 'Open Audio to answer', connect=lambda: bus,
+                      activate=lambda action, token: received.append((action, token)),
+                      buttons=(('allow', 'Allow audio'),)).join(2)
+        self.assertEqual(received, [('allow', None)])
+        self.assertEqual(bus.calls[1], (portal.NOTIFICATION, 'RemoveNotification', (bus.calls[0][2][0],)))
+        self.assertTrue(bus.closed)
+
     def test_a_portal_that_fails_or_a_bus_out_of_reach_costs_only_the_message(self):
         bus = FakeBus()
         bus.failures["AddNotification"] = portal.PortalError("No such interface")

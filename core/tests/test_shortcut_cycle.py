@@ -64,7 +64,7 @@ class ShortcutCycleTests(unittest.TestCase):
 
 # A synced layout: a Windows PC, a Linux machine and the Mac in a row, a fourth machine up to the
 # right and switched off. With Linux home the cycle from the Mac is the fourth, the PC, then home.
-RIG, FEDORA, MAC, FAR = "rig", "fedora", "mac", "far"
+RIG, FEDORA, MAC, FAR = "desk", "fedora", "mac", "far"
 SYNCED = {RIG: (-960, -50, 160, 100), FEDORA: (-800, -50, 160, 100),
           MAC: (-640, -50, 160, 100), FAR: (-198, -119, 160, 100)}
 

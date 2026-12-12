@@ -14,15 +14,32 @@ show; `up(link, fields)` once the handshake is done and before anything else is 
 being the `welcome` as protocol.read_welcome gives it (`id` as 16 bytes); `message(link, message)`."""
 
 import collections
+import json
 import errno
 import logging
 import math
 import socket
 import threading
+from . import clipboard as clipboard_sync
 import time
+import uuid
 
+from core import idle_quiet
+from core import link_trace
 from core import peerlist
+from core import feature_flags
 from core import protocol
+from core import key_routes
+from core import phone_layout
+from core import beam_wire
+from core import portal_wire
+from core import picture_in_picture as pip
+from core import screen_ink
+from core.beam_link import BeamClient
+from core import desktop_context_wire
+from core import disk_usage
+from core import wifi_pauses
+from core import desktop_shortcuts_wire
 from core import receiver
 from core.i18n import tr
 from core.response_time import ResponseTime
@@ -34,11 +51,14 @@ CONNECT_SECONDS = 1.0
 SECURE_DESKTOP_PORT = 24822
 HANDSHAKE_SECONDS = 5.0
 RECONNECT_SECONDS = 2.0
+STOPPED_BACKOFF_BASE_SECONDS = 1.0
+STOPPED_BACKOFF_MAX_SECONDS = 30.0
 FORGOTTEN_AFTER_SECONDS = 60.0
 FORGOTTEN_RETRY_SECONDS = 30.0
 PING_SECONDS = 1.0
 SILENCE_SECONDS = 2.0
 READ_SECONDS = 0.1
+WRITER_WAIT_SECONDS = 1.0
 QUEUE_LIMIT = 2048
 QUEUE_BYTES = 32 * 1024 * 1024
 STALL_SECONDS = 2.0
@@ -50,9 +70,20 @@ WINDOW_SECONDS = 30.0
 LOG_SECONDS = 60.0
 FOLLOW_AFTER_SECONDS = 10.0
 FOLLOW_EVERY_SECONDS = 30.0
+ENDPOINT_CACHE_SECONDS = 15 * 60.0
+ENDPOINT_CACHE_LIMIT = 4
 SEND_CHUNK = 65536
 _CAP_FOR = {protocol.MSG_GESTURE: "gestures", protocol.MSG_TEXT: "text", protocol.MSG_SETTINGS: "settings",
             protocol.MSG_IDENTIFY_SCREENS: "identify_screens"}
+_AUDIO_TYPES = frozenset({"audio_offer", "audio_accept", "audio_stop", "audio_route", "audio_mute", "audio_device_change", "audio_renew", "audio_renew_accept"}) | protocol.AUDIO_APPROVAL_TYPES | protocol.AUDIO_STATUS_TYPES
+_HEADLESS_TYPES = frozenset({'headless_offer', 'headless_accept', 'headless_state', 'headless_feedback'})
+_VIDEO_TYPES = frozenset({'video_offer', 'video_accept', 'video_state', 'video_feedback'})
+_SCREEN_STREAM_TYPES = frozenset({'screen_view_request', 'screen_view_result', 'screen_view_cancel', 'screen_ink'})
+_SERVER_ACTION_TYPES = frozenset({
+    'server_menu_get', 'server_history_get', 'server_action_prepare', 'server_action_run',
+    'server_action_cancel', 'server_menu', 'server_history', 'server_action_challenge',
+    'server_action_result',
+})
 
 
 class LinkEnded(Exception):
@@ -65,11 +96,19 @@ class LinkEnded(Exception):
         self.stop_dialling = stop_dialling
 
 
+def retry_backoff_seconds(attempt, *, base=STOPPED_BACKOFF_BASE_SECONDS, maximum=STOPPED_BACKOFF_MAX_SECONDS):
+    """Exponential backoff delay for retrying a stopped link, capped at `maximum`."""
+    step = max(0, int(attempt))
+    floor = max(0.05, float(base))
+    ceiling = max(floor, float(maximum))
+    return min(ceiling, floor * (2 ** min(step, 16)))
+
+
 def connection_ended(exc, name):
     """What a failed connect says, in the words 1.4.x used, naming the peer."""
     number = getattr(exc, "errno", None)
     if number in (51, 64, 65, errno.EHOSTUNREACH, errno.ENETUNREACH):
-        return LinkEnded(tr("{name} is unreachable from this machine. Check that both can communicate on the local network.").format(name=name), "unreachable")
+        return LinkEnded(tr("{name} is unreachable from this computer. Check that both can communicate on the local network.").format(name=name), "unreachable")
     if number in (61, errno.ECONNREFUSED):
         return LinkEnded(tr("{name} is reachable, but Beamer is not listening on this port.").format(name=name), "refused")
     if isinstance(exc, (socket.timeout, TimeoutError)):
@@ -93,11 +132,24 @@ class OutboundLink:
         reconnect_seconds=RECONNECT_SECONDS,
         hardware=None,
         large=None,
+        audio_service=None,
+        headless_service=None,
+        beam_endpoint=None,
+        key_route_changed=None,
+        portal_peek_service=None,
+        app_beam_service=None,
+        screen_view_service=None,
+        video_service=None,
+        screen_stream_service=None,
+        wifi_check=None,
     ):
         self.token = token
         self.key_id = protocol.key_id(token) if protocol.is_paired_token(token) else None
         self._book = book
         self._identity = identity
+        self.beam_endpoint = beam_endpoint
+        self.beam_client = None
+        self._beam_sets = set()
         # `hardware(host)`: this machine's address on the interface that reaches `host`, asked for each
         # link's own host so every peer is sent the address its wake-on-LAN must go to.
         self._hardware = hardware
@@ -105,6 +157,24 @@ class OutboundLink:
         # arriving at `began`, may be read: only the clipboard of a let-go (owner.expects_clipboard).
         # Any other such frame is opened, so its counter is spent, and dropped without being parsed.
         self._large = large
+        # `wifi_check(local)`: whether this machine's address `local`, the link socket's own end, is
+        # on Wi-Fi while AWDL is active (the Mac only). Without it the link never watches for Wi-Fi
+        # pauses. The socket's address needs no route lookup or name resolution on the reader thread.
+        self._wifi_check = wifi_check
+        self._wifi_watch = wifi_pauses.Watch() if wifi_check is not None else None
+        self._wifi_window_at = 0.0
+        self._wifi_local = ""
+        self._audio_service = audio_service
+        self._key_route_changed = key_route_changed
+        self.key_route_grants = frozenset()
+
+        self._headless_service = headless_service
+        self._portal_peek_service = portal_peek_service
+        self._app_beam_service = app_beam_service
+        self._screen_view_service = screen_view_service
+        self._video_service = video_service
+        self._screen_stream_service = screen_stream_service
+        self._portal_key = None
         self._callbacks = (state, up, message)
         self._muted = False
         self._factory = socket_factory
@@ -113,6 +183,7 @@ class OutboundLink:
         self._reconnect = reconnect_seconds
         self._stop = threading.Event()
         self._thread = None
+        self._restart_requested = False
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stall = threading.Event()
@@ -123,6 +194,7 @@ class OutboundLink:
         self._outbox = collections.deque()
         self._queued_at = {}
         self._timing = LinkTiming("outbound")
+        self._bulk_outbox = collections.deque()
         self._cond = threading.Condition(self._lock)
         self._seq = 0
         self.last_sent_seq = 0
@@ -139,7 +211,9 @@ class OutboundLink:
         self._last_rx = 0.0
         self._last_tx = 0.0
         self._logged_at = 0.0
+        self._quiet = idle_quiet.Quiet(False)
         self._caps = frozenset()
+        self._own_caps = frozenset()
         self.peer_id = ""
         self.peer_platform = ""
         self.peer_name = ""
@@ -157,7 +231,13 @@ class OutboundLink:
         self._followed_at = None
         self._followed_to = None
         self._answered = False
+        self._endpoint_identity = None
+        self._endpoints = collections.OrderedDict()
         self._response_time = ResponseTime(clock=clock)
+        self._peer_response_time = ResponseTime(clock=clock)
+        self._disk_usage = disk_usage.PeerUsage(clock=clock)
+        self._disk_usage_enabled = False
+        self._next_disk_usage_ping = 0.0
         self._response_time_enabled = False
         self._next_response_probe = 0.0
         self._checked_at = 0.0
@@ -168,6 +248,8 @@ class OutboundLink:
         self.kind = "failed"
         self.dialled = None
         self._drop_reason = None
+        self._fast_reconnect_until = 0.0
+        self._fast_reconnect_interval = 0.25
 
     # Lifetime
 
@@ -179,20 +261,57 @@ class OutboundLink:
     def caps(self):
         return self._caps
 
+    @property
+    def disk_usage(self):
+        return self._disk_usage.snapshot() if self.live() else None
+
+    def key_route_ready(self, name):
+        return self.key_route_status(name) == "ready"
+
+    def key_route_status(self, name):
+        if not self._live:
+            return "unlinked"
+        if (self._secure_endpoint or self.via_tunnel
+                or key_routes.CAPABILITY not in self._caps or key_routes.CAPABILITY not in self._own_caps):
+            return "unavailable"
+        return "ready" if name in self.key_route_grants else "not_allowed"
+
+    def key_route_send(self, name, down):
+        # A grant can be revoked while a press is held; its release must still leave.
+        return self.post(key_routes.key_message(name, down))
+
+    def _key_routes_changed(self):
+        if self._key_route_changed is not None:
+            try:
+                self._key_route_changed(self)
+            except Exception:
+                LOGGER.exception("Could not refresh selected key routes")
+
     def start(self):
         old = self._thread
         if old is not None and old.is_alive() and self._stop.is_set() and old is not threading.current_thread():
             old.join(timeout=2.0)
+        thread = None
         with self._lock:
             if self.running:
+                if self._stop.is_set():
+                    self._stop.clear()
+                    self._muted = False
+                    self._restart_requested = True
+                    if self.kind == "off":
+                        self.status = tr("Waiting to connect")
                 self._blocked_for = None
                 self._wake.set()
                 return
             self._stop.clear()
             self._muted = False
+            self._restart_requested = False
             self._blocked_for = None
-            self._thread = threading.Thread(target=self._run, name="Beamer-link", daemon=True)
-        self._thread.start()
+            if self.kind == "off":
+                self.status = tr("Waiting to connect")
+            thread = threading.Thread(target=self._run, name="Beamer-link", daemon=True)
+            self._thread = thread
+        thread.start()
 
     def stop(self, wait=True):
         """End the link for good. By default this returns once its thread has, so nothing is
@@ -202,6 +321,11 @@ class OutboundLink:
         self._muted = not wait
         self._stop.set()
         self._wake.set()
+        with self._lock:
+            self._restart_requested = False
+            self._endpoints.clear()
+            self._endpoint_identity = None
+            self._fast_reconnect_until = 0.0
         self._close()
         thread = self._thread
         if wait and thread is not None and thread is not threading.current_thread():
@@ -218,13 +342,25 @@ class OutboundLink:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             with self._cond:
-                if not self._live or (not self._outbox and not self._writing):
+                if not self._live or (not self._outbox and not self._bulk_outbox and not self._writing):
                     return
             time.sleep(0.01)
 
     def refresh(self):
         """The entry changed: a link that stopped dialling after `wrong_id` may try again."""
         self._blocked_for = None
+        self._wake.set()
+
+    def redial_now(self, *, duration=0.0, interval=0.25):
+        """Wake the reconnect loop immediately, optionally keeping a faster redial cadence for
+        `duration` seconds during a bounded resume grace hold (GitHub #74)."""
+        self._blocked_for = None
+        if duration and duration > 0:
+            until = self._clock() + min(float(duration), 30.0)
+            cadence = max(0.05, min(float(interval), self._reconnect))
+            with self._lock:
+                self._fast_reconnect_until = max(self._fast_reconnect_until, until)
+                self._fast_reconnect_interval = cadence
         self._wake.set()
 
     def live(self):
@@ -239,7 +375,7 @@ class OutboundLink:
     # Reading the entry
 
     def entry(self):
-        for peer in self._book.peers():
+        for peer in self._book.read():
             if peer.get("token") == self.token:
                 return peer
         return None
@@ -249,7 +385,8 @@ class OutboundLink:
         """Where to dial the entry, or None when it is not dialled: send off, no address, or not
         made by pairing (a typed token, or any token migrated from 1.4.x)."""
         host, port = entry.get("host"), entry.get("port")
-        if (not protocol.linkable(entry) or entry.get("in_use", True) is not True or entry.get("send") is not True
+        if (not protocol.linkable(entry) or entry.get("in_use", True) is not True
+                or (entry.get("send") is not True and not entry.get("group_id"))
                 or not host or isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
             return None
         return host, port
@@ -258,11 +395,11 @@ class OutboundLink:
         """What this link's sentences call the machine: its label, so two of one name are told apart."""
         entry = entry or {}
         try:
-            shown = peerlist.label_for(self._book.peers(), token=entry.get("token"),
+            shown = peerlist.label_for(self._book.read(), token=entry.get("token"),
                                        peer_id=entry.get("id"), host=entry.get("host"))
         except Exception:
             shown = ""
-        return shown or entry.get("host") or tr("The other machine")
+        return shown or entry.get("host") or tr("The other computer")
 
     # The thread
 
@@ -315,7 +452,7 @@ class OutboundLink:
                         # with: it no longer has this pairing (WIRE.md section 2, initiator step 3). A
                         # peer that is busy or still waking answers something else, or answers, within
                         # that time. Said once, and dialled slowly, rather than every two seconds for
-                        # ever (06-10-2026).
+                        # ever.
                         now = self._clock()
                         if ended.kind == "closed" and entry.get("linked"):
                             if closed_since is None:
@@ -331,7 +468,7 @@ class OutboundLink:
                             if self.kind != "forgotten":
                                 LOGGER.info("%s has closed every handshake for %d seconds; it no longer has this pairing",
                                             name, FORGOTTEN_AFTER_SECONDS)
-                            self._report(False, tr("{name} no longer has this pairing: use Re-pair on Overview").format(name=name), "forgotten")
+                            self._report(False, tr("{name} no longer has this pairing. Use Re-pair on Computers.").format(name=name), "forgotten")
                             wait = max(wait, FORGOTTEN_RETRY_SECONDS)
                         else:
                             self._report(False, ended.text, ended.kind)
@@ -349,15 +486,38 @@ class OutboundLink:
                         self._report(False, tr("The link failed"), "failed")
                 if self._stop.is_set():
                     break
+                with self._lock:
+                    fast_until = self._fast_reconnect_until
+                    fast_interval = self._fast_reconnect_interval
+                if (self._blocked_for is None and self._clock() < fast_until
+                        and (closed_since is None or self._clock() - closed_since < FORGOTTEN_AFTER_SECONDS)):
+                    wait = min(wait, fast_interval)
                 self._wake.wait(wait)
                 self._wake.clear()
         finally:
             self._live = False
+            restart = None
+            with self._lock:
+                self._endpoints.clear()
+                self._endpoint_identity = None
+                if self._thread is threading.current_thread():
+                    if self._restart_requested and not self._stop.is_set():
+                        self._restart_requested = False
+                        self._muted = False
+                        restart = threading.Thread(target=self._run, name="Beamer-link", daemon=True)
+                        self._thread = restart
+                    else:
+                        self._thread = None
+            if restart is not None:
+                restart.start()
 
     def _report(self, up, text, kind=None):
         self.status = text
         if kind is not None:
             self.kind = kind
+        session = getattr(self._book, 'node_session', None)
+        if not up and session is not None and self.peer_id:
+            session.disconnected(self.peer_id, route=self)
         state = self._callbacks[0]
         if state is not None and not self._muted:
             try:
@@ -366,6 +526,9 @@ class OutboundLink:
                 LOGGER.exception("state callback failed")
 
     def _call(self, index, *args):
+        session = getattr(self._book, 'node_session', None)
+        if index == 1 and session is not None:
+            session.connected(self.peer_id, self._caps.intersection(self._own_caps), self.post, route=self)
         callback = self._callbacks[index]
         if callback is None or self._muted:
             return
@@ -377,6 +540,79 @@ class OutboundLink:
     # The handshake (WIRE.md section 2, the initiator)
 
     def _connect_endpoints(self, entry, host, port, direct):
+        if not getattr(feature_flags, "MULTI_INTERFACE_FAILOVER_ENABLED", False):
+            with self._lock:
+                self._endpoints.clear()
+                self._endpoint_identity = None
+            return self._connect_primary(entry, host, port, direct)
+        self._cached_endpoints(self.entry())
+        ended = None
+        try:
+            self._connect_primary(entry, host, port, direct)
+            kind = self.kind
+        except LinkEnded as exc:
+            ended, kind = exc, exc.kind
+        if not direct and not self._stop.is_set() and kind in {
+                "refused", "unreachable", "timeout", "closed", "stopped", "stalled"}:
+            original = (entry.get("token"), entry.get("id"))
+            for endpoint in self._cached_endpoints(self.entry()):
+                if endpoint == (host, port):
+                    continue
+                current = self.entry()
+                if (current is None or (current.get("token"), current.get("id")) != original
+                        or self._target(current) != (host, port)
+                        or endpoint not in self._cached_endpoints(current)):
+                    break
+                try:
+                    # An alternate is an ordinary authenticated endpoint, never authority to
+                    # move the Windows secure service or use the primary address's tunnel.
+                    self._connect(current, *endpoint, direct=True)
+                    return
+                except LinkEnded as alternate:
+                    if alternate.kind not in {"refused", "unreachable", "timeout", "closed", "stopped"}:
+                        with self._lock:
+                            self._endpoints.pop(endpoint, None)
+                    if self._stop.is_set():
+                        break
+        if ended is not None:
+            raise ended
+
+    def _cached_endpoints(self, entry):
+        identity = ((self.token, entry.get("id")) if entry is not None
+                    and entry.get("token") == self.token and protocol.read_id(entry.get("id")) is not None
+                    else None)
+        enabled = (getattr(feature_flags, "MULTI_INTERFACE_FAILOVER_ENABLED", False)
+                   and identity is not None and entry.get("host_pinned") is False
+                   and self._target(entry) is not None and not self._stop.is_set())
+        now = self._clock()
+        with self._lock:
+            if not enabled or identity != self._endpoint_identity:
+                self._endpoints.clear()
+                self._endpoint_identity = identity if enabled else None
+            for endpoint, at in tuple(self._endpoints.items()):
+                if not 0 <= now - at < ENDPOINT_CACHE_SECONDS:
+                    del self._endpoints[endpoint]
+            return tuple(reversed(self._endpoints)) if enabled else ()
+
+    def _remember_endpoint(self, entry, host, port):
+        if not getattr(feature_flags, "MULTI_INTERFACE_FAILOVER_ENABLED", False):
+            return
+        current = self.entry()
+        self._cached_endpoints(current)
+        if (self._secure_endpoint or self.via_tunnel or current is None
+                or (current.get("token"), current.get("id")) != (entry.get("token"), entry.get("id"))
+                or not isinstance(host, str) or not host or type(port) is not int or not 1 <= port <= 65535):
+            return
+        with self._lock:
+            if self._endpoint_identity != (self.token, entry.get("id")) or self._stop.is_set():
+                return
+            endpoint = host, port
+            self._endpoints.pop(endpoint, None)
+            self._endpoints[endpoint] = self._clock()
+            while len(self._endpoints) > ENDPOINT_CACHE_LIMIT:
+                self._endpoints.popitem(last=False)
+
+    def _connect_primary(self, entry, host, port, direct):
         ended = None
         try:
             self._connect(entry, host, port, direct)
@@ -438,8 +674,9 @@ class OutboundLink:
         except (socket.timeout, TimeoutError):
             self._forget_pending(sock)
             if self._answered:
+                link_trace.dump_peer(entry.get("id"), "link_lost")
                 raise LinkEnded(tr("{name} stopped responding").format(name=name), "stopped") from None
-            raise LinkEnded(tr("{name} did not answer as a Beamer: it is probably running one from before version 4").format(name=name), "not_beamer") from None
+            raise LinkEnded(tr("{name} did not answer as Beamer. Check that Beamer is open and up to date there.").format(name=name), "not_beamer") from None
         except (protocol.ConnectionClosed, ConnectionError):
             self._forget_pending(sock)
             raise LinkEnded(self._closed_text(entry), "closed") from None
@@ -478,15 +715,38 @@ class OutboundLink:
     def _closed_text(self, entry):
         name = self._name(entry)
         if not entry.get("linked"):
-            return tr("Update Beamer on {name} to 1.5.0; if it is up to date, pair the two again").format(name=name)
-        return tr("{name} closed the connection: it may have removed this machine, or be too busy to answer").format(name=name)
+            return tr("Update Beamer on {name}. If it is up to date, pair the two computers again.").format(name=name)
+        return tr("{name} closed the connection: it may have removed this computer, or be too busy to answer").format(name=name)
 
     def _handshake(self, sock, entry, host, deadline, direct, port=None):
+        from . import app_beam
         name = self._name(entry)
         identity = self._identity()
+        identity = dict(identity, caps=protocol.caps_for_peer(identity["caps"], entry.get("platform"), extended=True))
+        identity = dict(identity, caps=beam_wire.capability_offer(
+            identity['caps'], None, entry.get('platform') if protocol.linkable(entry) else None,
+            enabled=self.beam_endpoint is not None and not self._secure_endpoint,
+            flows=self.beam_endpoint is not None and self.beam_endpoint.runtime is not None))
+        identity = dict(identity, caps=portal_wire.capability_offer(
+            identity['caps'], None, entry.get('platform'),
+            enabled=self._portal_peek_service is not None
+                and getattr(self._portal_peek_service, 'enabled', True) is True
+                and not self.via_tunnel and not self._secure_endpoint))
+        identity = dict(identity, caps=app_beam.capabilities(identity['caps'], entry.get('platform'),
+            enabled=self._app_beam_service is not None and self._app_beam_service.enabled
+            and not self.via_tunnel and not self._secure_endpoint))
+        if self._screen_view_service is not None and entry.get('platform') in portal_wire.DESKTOPS:
+            identity = dict(identity, caps=pip.offer_capabilities(identity['caps']))
+        self._own_caps = frozenset(identity["caps"])
         own_id = bytes(identity["id"])
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+            try:
+                if sock.getsockopt(socket.SOL_SOCKET, opt) < 524288:
+                    sock.setsockopt(socket.SOL_SOCKET, opt, 524288)
+            except (AttributeError, OSError):
+                pass
         session = protocol.LinkSession(self.token, protocol.ROLE_INITIATOR)
         sock.sendall(session.preamble())
         try:
@@ -497,21 +757,23 @@ class OutboundLink:
                 raise LinkEnded(tr("{name} did not answer as a Beamer").format(name=name), "not_beamer") from None
             if exc.peer_version < protocol.LINK_VERSION:
                 raise LinkEnded(tr("Update Beamer on {name}: it is older than this one").format(name=name), "older") from None
-            raise LinkEnded(tr("{name} runs a newer Beamer: update Beamer on this machine").format(name=name), "newer") from None
+            raise LinkEnded(tr("{name} runs a newer Beamer: update Beamer on this computer").format(name=name), "newer") from None
         try:
             session.accept_preamble(preamble)
         except protocol.PreambleRefused:
             raise LinkEnded(tr("A different Beamer answered at {host}").format(host=host), "different") from None
         hello = protocol.hello_v6(
-            own_id, identity["name"], identity["platform"], identity["app"], identity["caps"], int(identity.get("port") or 0), self._hardware_towards(host, identity))
+            own_id, identity["name"], identity["platform"], identity["app"], identity["caps"], int(identity.get("port") or 0), self._hardware_towards(host, identity), ping_rtt=True,
+            disk_usage_v1=identity["platform"] in disk_usage.DESKTOPS and not self._secure_endpoint,
+            idle_quiet_v1=idle_quiet.supported(identity["platform"]) and not self._secure_endpoint)
         sock.settimeout(max(0.001, deadline - time.monotonic()))
         protocol.send_msg(sock, session, hello)
         try:
             welcome = protocol.read_welcome(protocol.recv_first_msg(sock, session, deadline))
         except protocol.HelloRefused as refused:
             if refused.error == protocol.ERROR_WRONG_ID:
-                raise LinkEnded(tr("{name} has this pairing under another machine: use Re-pair on Overview.").format(name=name), "wrong_id", stop_dialling=True) from None
-            raise LinkEnded(tr("{name} could not read what this machine sent first; Beamer on the two machines may differ").format(name=name), "unreadable") from None
+                raise LinkEnded(tr("{name} has this pairing under another computer. Use Re-pair on Computers.").format(name=name), "wrong_id", stop_dialling=True) from None
+            raise LinkEnded(tr("{name} could not read what this computer sent first; Beamer on the two computers may differ").format(name=name), "unreadable") from None
         except (protocol.InvalidWelcome, protocol.NotAnObject):
             raise LinkEnded(tr("A different Beamer answered at {host}").format(host=host), "different") from None
         changes = {"name": welcome["name"], "platform": welcome["platform"]}
@@ -524,13 +786,17 @@ class OutboundLink:
             outcome, _ = self._book.admit(self.key_id, own_id, welcome["id"], changes)
         except Exception:
             LOGGER.exception("Could not save what the link to %s taught", name)
-            raise LinkEnded(tr("Could not save what {name} told this machine").format(name=name), "failed") from None
+            raise LinkEnded(tr("Could not save what {name} told this computer").format(name=name), "failed") from None
         if outcome == receiver.GONE:
             raise LinkEnded(tr("This pairing was removed"), "removed")
         if outcome == receiver.WRONG_ID:
                 raise LinkEnded(tr("A different Beamer answered at {host}").format(host=host), "different")
         sock.settimeout(READ_SECONDS)
-        welcome["own_caps"] = identity["caps"]
+        session.bind_media_peer(own_id, welcome["id"])
+        if outcome == receiver.ADMITTED:
+            self._remember_endpoint(entry, host, port if port is not None else entry.get("port"))
+        welcome["own_caps"] = protocol.caps_seen_by_peer(identity["caps"], welcome)
+        self._own_caps = frozenset(welcome["own_caps"])
         welcome["session"] = session
         return welcome
 
@@ -541,30 +807,96 @@ class OutboundLink:
         own_caps = fields.pop("own_caps", ())
         entry = self.entry() or {}
         now = self._clock()
+        timing = LinkTiming("outbound")
         with self._lock:
             self._sock, self._session = sock, session
             self._caps = frozenset(fields["caps"])
-            self._response_time_enabled = "ping_rtt" in self._caps and "ping_rtt" in own_caps
+            self._response_time_enabled = (fields.get("ping_rtt", False)
+                                           or "ping_rtt" in self._caps and "ping_rtt" in own_caps)
             self._next_response_probe = now + PING_SECONDS
             self._response_time.reset()
+            self._peer_response_time.reset()
             self.peer_id = protocol.id_text(fields["id"])
+            self.beam_client = BeamClient(self.peer_id,
+                capability=beam_wire.negotiated_capability(own_caps, self._caps))
+            self._beam_sets.clear()
             self.peer_platform = fields["platform"]
+            self._disk_usage_enabled = (fields.get("disk_usage_v1") is True
+                                        and self.peer_platform in disk_usage.DESKTOPS
+                                        and not self._secure_endpoint)
+            self._next_disk_usage_ping = now + disk_usage.INTERVAL
+            # The welcome carries the field only when the hello did and both ends are desktops.
+            self._quiet = idle_quiet.Quiet(fields.get(idle_quiet.FIELD) is True
+                                           and idle_quiet.supported(self.peer_platform)
+                                           and not self._secure_endpoint, now)
             self.peer_name = fields["name"]
             self._reset_link_state()
             self._last_rx = self._last_tx = self._last_progress = self._logged_at = now
+            self._wifi_window_at = now
+            self._wifi_local = protocol.local_socket_address(sock) if self._wifi_watch is not None else ""
             self.dialled = (self._dialled_to, self._dialled_port)
+            self._timing = timing
+            self._fast_reconnect_until = 0.0
             self._live = True
+        if self.beam_endpoint is not None:
+            self.beam_endpoint.watch(self._beam_changed)
         name = self._name(entry)
-        self._timing.connected(sock)
-        writer = threading.Thread(target=self._write, args=(sock, session), name="Beamer-link-writer", daemon=True)
+        # A reconnect gets a fresh clock exchange and frame-counter namespace.
+        timing.connected(sock, self.peer_id, session)
+        writer = threading.Thread(target=self._write, args=(sock, session, timing), name="Beamer-link-writer", daemon=True)
         writer.start()
+        if self._screen_allowed():
+            self._screen_view_service.attach(session, self.peer_id, pip.paired_name(self.entry(), self.peer_id),
+                self._caps.intersection(self._own_caps),
+                lambda value, current=session: current is self._session and self.post(value),
+                pairing=self.key_id)
+        if self._app_beam_allowed():
+            self._app_beam_service.attach(session, self.peer_id, self._caps.intersection(self._own_caps),
+                lambda value, current=session: current is self._session and self.post(value))
+        if self._portal_allowed():
+            self._portal_key = session
+            try:
+                self._portal_peek_service.attach(session, session, self.peer_id,
+                    self._caps.intersection(self._own_caps),
+                    lambda message, key=session: self._portal_post(key, message))
+            except Exception:
+                self._portal_key = None
+                self._portal_peek_service.detach(session)
+                LOGGER.warning('Could not attach portal peek to authenticated link')
+        self._refresh_beam_menu()
+        if self._audio_service is not None and not self.via_tunnel and not self._secure_endpoint:
+            try:
+                self._audio_service.attach(self, session, self.peer_id, sock.getpeername()[0],
+                                           self._caps.intersection(self._own_caps),
+                                           lambda message, current=session: current is self._session and self.post(message),
+                                           local_host=protocol.local_socket_address(sock))
+            except (AttributeError, OSError, ValueError):
+                LOGGER.exception("Could not attach audio to the authenticated link")
         message = (tr("Connected to {name} via the secure macOS 27 fallback").format(name=name) if self.via_tunnel
                    else tr("Connected to {name}").format(name=name))
         self._report(True, message, "connected")
         self._call(1, fields)
+        if self._headless_service is not None and self._headless_allowed():
+            try:
+                self._headless_service.attach(self, session, self.peer_id, sock.getpeername()[0],
+                                              self._caps, self.post)
+            except (AttributeError, OSError, ValueError):
+                LOGGER.exception('Could not attach headless media to authenticated link')
+        if self._video_allowed():
+            try:
+                self._video_service.attach(self, session, self.peer_id, sock.getpeername()[0],
+                    self._caps.intersection(self._own_caps), self.post, allowed=self._video_allowed)
+            except (AttributeError, OSError, ValueError):
+                LOGGER.exception('Could not attach video to authenticated link')
+        if self._screen_stream_allowed():
+            self._screen_stream_service.attach(protocol.read_id(self.peer_id), session,
+                sock.getpeername()[0], tuple(self._own_caps), tuple(self._caps),
+                lambda value, current=session: current is self._session and self.post(value),
+                name=name, available=lambda: self._screen_stream_allowed()
+                    and (self._video_service is None or not self._video_service.busy()))
         reason, kind = tr("{name} closed the connection").format(name=name), "closed"
         try:
-            self._read(sock, session, name)
+            self._read(sock, session, name, timing)
         except LinkEnded as ended:
             reason, kind = ended.text, ended.kind
         except (protocol.ConnectionClosed, ConnectionError):
@@ -574,18 +906,30 @@ class OutboundLink:
         except (OSError, protocol.ProtocolError) as exc:
             reason, kind = tr("The link to {name} failed: {error}").format(name=name, error=exc), "failed"
         finally:
-            if self._drop_reason is not None:
+            local_drop = self._drop_reason is not None
+            if local_drop:
                 reason, kind, self._drop_reason = self._drop_reason, "failed", None
+            elif self._stop.is_set():
+                reason, kind = tr("This link was stopped"), "off"
             self._close()
+            self._end_wifi_watch()
             writer.join(timeout=1.0)
-            self._timing.flush(force=True, ping_ms=self.response_time_ms)
+            timing.flush(force=True, ping_ms=self.response_time_ms,
+                         peer_ping_ms=self.peer_response_time_ms)
+            timing.trace.close()
             self.down_since = self._clock()
             self._followed_at = None
             self._report(False, reason, kind)
+            # Idle failures have no owner action to dump evidence. Local stop/reconfiguration
+            # is intentional; release input before recording any unexpected transport loss.
+            if not self._stop.is_set() and not local_drop and kind in ("stopped", "stalled", "closed", "failed"):
+                link_trace.dump_peer(self.peer_id, "link_lost")
 
     def _reset_link_state(self):
+        self.key_route_grants = frozenset()
         self._outbox.clear()
         self._queued_at.clear()
+        self._bulk_outbox.clear()
         self._queued_bytes = 0
         self._ping_queued = False
         self._writing = False
@@ -602,24 +946,56 @@ class OutboundLink:
         self._locked = False
         self._drop_reason = None
         self._response_time.reset()
+        self._peer_response_time.reset()
+        self._disk_usage.update(None)
 
     def _close(self, only=None):
         with self._cond:
             if only is not None and self._sock is not only:
                 return
             sock, self._sock = self._sock, None
+            app_beam_key = self._session
+            if self._session is not None:
+                self._session.revoke_media()
             pending = self._pending if only is None else None
             self._live = False
+            portal_key, self._portal_key = self._portal_key, None
+            self.key_route_grants = frozenset()
+            if self.beam_client is not None:
+                self.beam_client.invalidate()
             self._cond.notify_all()
+        if self.beam_endpoint is not None:
+            self.beam_endpoint.unwatch(self._beam_changed)
         _close_socket(sock)
         _close_socket(pending)
+        if self._app_beam_service is not None and app_beam_key is not None:
+            self._app_beam_service.detach(app_beam_key)
+        if self._portal_peek_service is not None and portal_key is not None:
+            self._portal_peek_service.detach(portal_key)
+        if self._screen_view_service is not None and app_beam_key is not None:
+            self._screen_view_service.detach(app_beam_key)
+        if self._audio_service is not None:
+            self._audio_service.detach(self)
+        self._key_routes_changed()
 
-    def _read(self, sock, session, name):
+        if self._headless_service is not None:
+            self._headless_service.detach(self)
+        if self._video_service is not None:
+            self._video_service.detach(self)
+        if self._screen_stream_service is not None and app_beam_key is not None:
+            self._screen_stream_service.detach(protocol.read_id(self.peer_id), session=app_beam_key)
+
+    def _read(self, sock, session, name, timing=None):
+        timing = timing or self._timing
         buffer = bytearray()
         began = None
+        wait = applied = READ_SECONDS  # the handshake left the socket at READ_SECONDS
         while not self._stop.is_set() and self._sock is sock:
             try:
-                chunk = sock.recv(65536)
+                if wait != applied:
+                    sock.settimeout(wait)
+                    applied = wait
+                chunk = timing.trace.recv(sock, 65536)
             except socket.timeout:
                 chunk = None
             now = self._clock()
@@ -634,7 +1010,9 @@ class OutboundLink:
                     length = int.from_bytes(buffer[:protocol.HEADER_SIZE], "big")
                     if length - 20 > protocol.SMALL_MESSAGE_BYTES:
                         self._begin_ack_pause(began or now)
-            elif now - self._last_rx > SILENCE_SECONDS:
+            elif now > self._quiet.silence_deadline(self._last_rx, SILENCE_SECONDS,
+                                                    idle_quiet.QUIET_INITIATOR_SILENCE_SECONDS):
+                timing.trace.event("silence_deadline", began=int(self._last_rx * 1e9))
                 raise LinkEnded(tr("{name} stopped responding").format(name=name), "stopped")
             while len(buffer) >= protocol.HEADER_SIZE:
                 length = int.from_bytes(buffer[:protocol.HEADER_SIZE], "big")
@@ -643,18 +1021,45 @@ class OutboundLink:
                 if len(buffer) < protocol.HEADER_SIZE + length:
                     break
                 if now - began > protocol.FRAME_COMPLETE_SECONDS:
+                    timing.trace.event("frame_deadline", began=int(began * 1e9))
                     raise LinkEnded(tr("{name} took too long to send one message").format(name=name), "stopped")
                 body = bytes(buffer[protocol.HEADER_SIZE:protocol.HEADER_SIZE + length])
                 del buffer[:protocol.HEADER_SIZE + length]
                 dispatch_at = time.monotonic()
+                timing.trace.event("frame", counter=int.from_bytes(body[:4], "big"), size=len(body))
                 plain = session.open_raw(body)
                 try:
-                    if len(plain) > protocol.SMALL_MESSAGE_BYTES and not self._large_due(began or now):
+                    if beam_wire.oversized_namespace(plain):
+                        continue
+                    large_ok = len(plain) <= protocol.SMALL_MESSAGE_BYTES or self._large_due(began or now)
+                    screen_frame = (len(plain) <= pip.wire_limit(self._own_caps, self._caps)
+                                    and b'"screen_stills"' in plain[:64] and self._screen_allowed())
+                    large_ok = large_ok or screen_frame
+                    ink_frame = (len(plain) <= screen_ink.MAX_MESSAGE_BYTES
+                                 and getattr(self, 'peer_platform', '') in ('ios', 'android')
+                                 and b'"screen_ink"' in plain[:64]
+                                 and 'screen-ink-v1' in self._caps and 'screen-ink-v1' in self._own_caps
+                                 and self._screen_stream_allowed())
+                    large_ok = large_ok or ink_frame
+                    if not large_ok and not self._file_v2_frame_allowed(plain):
                         LOGGER.warning("Dropped a %d byte message from %s that no clipboard was due for", len(plain), name)
                     else:
-                        self._deal(protocol.parse_message(plain), began or now)
+                        parsed = protocol.parse_message(plain)
+                        timing.trace.received(parsed, counter=int.from_bytes(body[:4], "big"))
+                        if (parsed.get("type") == screen_ink.MESSAGE
+                                and len(plain) > screen_ink.MAX_MESSAGE_BYTES):
+                            LOGGER.info("Dropped an oversized screen-ink message from %s", name)
+                            continue
+                        if not large_ok and parsed.get("type") != protocol.MSG_FILE:
+                            LOGGER.warning("Dropped a %d byte message from %s that no clipboard was due for", len(plain), name)
+                        else:
+                            timing.trace.event("dispatch_begin", parsed,
+                                               counter=int.from_bytes(body[:4], "big"))
+                            self._deal(parsed, began or now)
+                            timing.trace.event("dispatch_done", parsed,
+                                               counter=int.from_bytes(body[:4], "big"))
                 finally:
-                    self._timing.add("read_dispatch", time.monotonic() - dispatch_at)
+                    timing.add("read_dispatch", time.monotonic() - dispatch_at)
                     if length - 20 > protocol.SMALL_MESSAGE_BYTES:
                         self._end_ack_pause(self._clock())
                 began = now if buffer else None
@@ -663,9 +1068,28 @@ class OutboundLink:
                     if next_length - 20 > protocol.SMALL_MESSAGE_BYTES:
                         self._begin_ack_pause(began or now)
             if buffer and now - began > protocol.FRAME_COMPLETE_SECONDS:
+                timing.trace.event("frame_deadline", began=int(began * 1e9))
                 raise LinkEnded(tr("{name} took too long to send one message").format(name=name), "stopped")
-            self._tick(self._clock())
-            self._timing.flush(ping_ms=self.response_time_ms)
+            ticked = self._clock()
+            self._tick(ticked)
+            timing.flush(ping_ms=self.response_time_ms,
+                         peer_ping_ms=self.peer_response_time_ms)
+            wait = self._read_wait(ticked, bool(buffer))
+
+    def _file_v2_frame_allowed(self, plain):
+        return (
+            len(plain) <= protocol.FILE_V2_FRAME_BYTES
+            and protocol.FILE_CAPABILITY in self._caps
+            and protocol.FILE_CAPABILITY in self._own_caps
+            and protocol.FILE_V2_CAPABILITY in self._caps
+            and protocol.FILE_V2_CAPABILITY in self._own_caps
+            and b'"file"' in plain[:64]
+        )
+
+    def _file_frame_budget(self):
+        if protocol.FILE_V2_CAPABILITY in self._caps and protocol.FILE_V2_CAPABILITY in self._own_caps:
+            return protocol.FILE_V2_FRAME_BYTES
+        return protocol.FILE_FRAME_BYTES
 
     def _large_due(self, began):
         if self._large is None:
@@ -691,6 +1115,146 @@ class OutboundLink:
                     )
 
     def _deal(self, message, began):
+        if message.get('type') in _SCREEN_STREAM_TYPES | _VIDEO_TYPES:
+            from core.screen_view_contract import from_wire
+            try:
+                message = from_wire(message, wrapped=getattr(self, 'peer_platform', '') in ('ios', 'android'))
+            except (TypeError, ValueError):
+                return
+        if idle_quiet.real(message):
+            self._real_message(began)
+        if not self._book.group_payload_allowed(self.peer_id, message):
+            return
+        kind = message.get("type")
+        if isinstance(kind, str) and kind.startswith('server_'):
+            if (kind not in _SERVER_ACTION_TYPES or 'server_v2' not in self._caps
+                    or 'server_v2' not in self._own_caps):
+                return
+        if kind == 'desk_power':
+            from core.desk_power import transport_allowed
+            if not transport_allowed(self._own_caps, self._caps, message, secure=self._secure_endpoint):
+                return
+        if kind == pip.MESSAGE:
+            if self._screen_allowed():
+                self._screen_view_service.handle(self._session, message)
+            return
+        if kind == 'app_beam':
+            if self._app_beam_allowed():
+                self._app_beam_service.handle(self._session, message)
+        if kind == 'node_mode':
+            session = getattr(self._book, 'node_session', None)
+            if session is not None and not self._secure_endpoint and not self.via_tunnel:
+                try:
+                    reply = session.receive(self.peer_id, message, own_caps=self._own_caps, peer_caps=self._caps)
+                    if reply is not None:
+                        self.post(reply)
+                except (ValueError, OSError, TypeError):
+                    LOGGER.info('Node message rejected')
+            return
+        if kind == portal_wire.MESSAGE:
+            clean = portal_wire.read(message)
+            if clean is not None and self._portal_allowed() and self._portal_key is self._session:
+                self._portal_peek_service.handle(self._portal_key, clean)
+            return
+        if isinstance(kind, str) and kind.startswith("group_"):
+            from core.group_pairing import CAPABILITY, TYPES
+            if (kind not in TYPES or self._secure_endpoint
+                    or CAPABILITY not in self._caps or CAPABILITY not in self._own_caps):
+                return
+        if message.get("type") in (key_routes.MESSAGE, key_routes.GRANTS):
+            if (self._secure_endpoint or self.via_tunnel
+                    or key_routes.CAPABILITY not in self._caps or key_routes.CAPABILITY not in self._own_caps):
+                return
+            parsed = key_routes.read(message)
+            if parsed is not None and parsed[0] == key_routes.GRANTS:
+                self.key_route_grants = frozenset(parsed[1]["keys"])
+                self._key_routes_changed()
+            return
+
+        if message.get('type') in _SCREEN_STREAM_TYPES:
+            if self._screen_stream_allowed():
+                self._screen_stream_service.handle(protocol.read_id(self.peer_id), message, session=self._session)
+            return
+        if message.get('type') in _VIDEO_TYPES:
+            stream = getattr(self, '_screen_stream_service', None)
+            if (self._screen_stream_allowed() and stream.owns(protocol.read_id(self.peer_id), session=self._session)):
+                stream.handle(protocol.read_id(self.peer_id), message, session=self._session)
+                return
+            if self._video_allowed():
+                from core.video_contract import validate
+                try:
+                    clean = validate(message)
+                except (TypeError, ValueError):
+                    return
+                self._video_service.handle(self, clean)
+            return
+        if message.get('type') in _HEADLESS_TYPES:
+            if self._headless_service is not None and self._headless_allowed():
+                from core.headless_media import validate
+                try:
+                    clean = validate(message)
+                except (TypeError, ValueError):
+                    return
+                self._headless_service.handle(self, clean)
+            return
+        if message.get("type") in _AUDIO_TYPES:
+            if self._audio_service is not None and not self.via_tunnel and not self._secure_endpoint:
+                self._audio_service.handle(self, message)
+            return
+        kind = message.get('type')
+        if isinstance(kind, str) and kind.startswith('beam_'):
+            if not self._beam_allowed():
+                return
+            owner = (self.beam_endpoint.owner_id if kind in beam_wire.REQUEST_TYPES
+                     else self.peer_id)
+            clean = beam_wire.read(message, owner_id=owner)
+            if clean is None:
+                return
+            if kind in beam_wire.REQUEST_TYPES:
+                reply = self.beam_endpoint.receive(self.peer_id, clean,
+                    capability=beam_wire.negotiated_capability(self._own_caps, self._caps))
+                if reply is not None:
+                    self.post(reply)
+                    if reply['type'] == 'beam_menu':
+                        self._beam_sets.add(reply['data']['set_id'])
+                if kind in ('beam_put', 'beam_delete'):
+                    self.beam_endpoint.changed()
+                return
+            clean = self.beam_client.receive(clean)
+            if clean is None:
+                return
+            if kind == 'beam_changed' or (kind == 'beam_invoke_result' and clean['data']['status'] != 'success'):
+                self._refresh_beam_menu()
+            message = protocol.Message(clean)
+        if kind == protocol.MSG_ACCEPTS and self.beam_client is not None:
+            self.beam_client.invalidate()
+            self._refresh_beam_menu()
+        if message.get("type") == protocol.MSG_DESKTOP_ACTION:
+            if (protocol.DESKTOP_ACTION_CAPABILITY not in self._caps
+                    or protocol.DESKTOP_ACTION_CAPABILITY not in self._own_caps
+                    or protocol.read_desktop_action(message) is None):
+                return
+        if message.get("type") == protocol.MSG_SHARED_FOCUS:
+            if (self._secure_endpoint
+                    or protocol.SHARED_POINTER_CAPABILITY not in self._caps
+                    or protocol.SHARED_POINTER_CAPABILITY not in self._own_caps
+                    or protocol.read_shared_focus(message) is None):
+                return
+        if message.get("type") == clipboard_sync.MESSAGE:
+            if (clipboard_sync.CAPABILITY not in self._caps
+                    or clipboard_sync.CAPABILITY not in self._own_caps
+                    or not clipboard_sync.valid_message(message)):
+                return
+        if message.get("type") == protocol.MSG_FILE:
+            if (protocol.FILE_CAPABILITY not in self._caps
+                    or protocol.FILE_CAPABILITY not in self._own_caps
+                    or protocol.read_file(message, self._file_frame_budget()) is None):
+                return
+        if message.get("type") == protocol.MSG_FILE_DRAG:
+            required = protocol.FILE_DRAG_REQUIRED
+            if (any(cap not in self._caps or cap not in self._own_caps for cap in required)
+                    or protocol.read_file_drag(message) is None):
+                return
         if message.get("type") == protocol.MSG_ACK:
             self._ack(protocol.read_ack(message))
             return
@@ -700,15 +1264,19 @@ class OutboundLink:
         self._call(2, message)
 
     def _handle_ping(self, message):
-        if not self._response_time_enabled:
-            return
         read = protocol.read_ping(message)
         if read is None:
             return
+        if self._disk_usage_enabled and "disk_usage" in read:
+            self._disk_usage.update(read["disk_usage"], age_ms=read.get('disk_usage_age_ms'))
+        if not self._response_time_enabled:
+            return
+        if "rtt_ms" in read:
+            self._peer_response_time.report(read["rtt_ms"])
         if "echo" in read:
             self._response_time.echoed(read["echo"])
         if "probe" in read:
-            self._enqueue(protocol.ping_msg(echo=read["probe"]), seq=False)
+            self._enqueue(protocol.ping_msg(echo=read["probe"], rtt_ms=self.response_time_ms), seq=False)
 
     def _tick(self, now):
         with self._lock:
@@ -720,29 +1288,78 @@ class OutboundLink:
             if self._last_ack_progress_at is not None:
                 oldest_age = min(oldest_age, now - self._last_ack_progress_at)
         if oldest is not None and not ack_paused and oldest_age > ACK_STALL_SECONDS:
+            self._timing.trace.event("ack_deadline", protocol.ack_v6(oldest[0], 0),
+                                     began=int((now - oldest_age) * 1e9))
             LOGGER.warning(
                 "%s stopped acknowledging input: oldest seq %d, last acked seq %d, %d unacknowledged",
                 self.peer_name, oldest[0], last_acked, pending,
             )
             raise LinkEnded(tr("{name} stopped acknowledging input").format(name=self.peer_name), "stalled")
         if self._writing and now - self._last_progress > STALL_SECONDS:
+            self._timing.trace.event("write_deadline", began=int(self._last_progress * 1e9))
             raise LinkEnded(tr("{name} stopped accepting data").format(name=self._name(self.entry())), "stopped")
         if now - self._checked_at >= 1.0:
             self._checked_at = now
             entry = self.entry()
             if entry is None:
                 raise LinkEnded(tr("This pairing was removed"), "removed")
-            if entry.get("send") is not True:
-                raise LinkEnded(tr("Sending to this machine was switched off"), "off")
+            if entry.get("send") is not True and not entry.get("group_id"):
+                raise LinkEnded(tr("Sending to this computer was switched off"), "off")
+        ping_every = self._quiet.interval(now, PING_SECONDS, idle_quiet.QUIET_PING_SECONDS)
         if self._response_time_enabled:
             if now >= self._next_response_probe:
-                self._next_response_probe = now + PING_SECONDS
+                self._next_response_probe = now + ping_every
                 self._tick_response_ping()
-        elif now - self._last_tx >= PING_SECONDS:
+        elif (now - self._last_tx >= ping_every
+              or self._disk_usage_enabled and now >= self._next_disk_usage_ping):
+            self._next_disk_usage_ping = now + disk_usage.INTERVAL
             self._tick_ping()
         if now - self._logged_at >= LOG_SECONDS:
             self._logged_at = now
             self._log_round_trips()
+        if self._wifi_watch is not None and now - self._wifi_window_at >= wifi_pauses.WINDOW_SECONDS:
+            self._judge_wifi_window(now)
+
+    @property
+    def wifi_pauses(self):
+        """Whether this link's input shows Wi-Fi pauses (AWDL) now."""
+        return self._wifi_watch is not None and self._wifi_watch.active and self._live
+
+    def _judge_wifi_window(self, now):
+        """No deadline of its own: it rides `_tick`, which a link carrying input wakes often."""
+        start, self._wifi_window_at = self._wifi_window_at, now
+        with self._lock:
+            window = [sample for at, sample in self._samples if at > start]
+        watch = self._wifi_watch
+        try:
+            change = watch.window(now, window, lambda: self._wifi_check(self._wifi_local))
+        except Exception:
+            LOGGER.exception("Could not judge Wi-Fi pauses towards %s", self.peer_name)
+            return
+        count, median, p95, share = watch.last
+        if change == "started":
+            LOGGER.info(
+                "Wi-Fi pauses towards %s started: %d of the last %d windows had a low median and a tail of long round trips; "
+                "this window %d samples, median %.1f ms, 95th percentile %.1f ms, %.0f%% at %d ms or more (Wi-Fi route, awdl0 active)",
+                self.peer_name, watch.hits, watch.judged, count, median * 1000, p95 * 1000,
+                share * 100, wifi_pauses.TAIL_FROM * 1000)
+        elif change == "cleared":
+            self._log_wifi_cleared(watch)
+
+    def _log_wifi_cleared(self, watch):
+        count, median, p95, share = watch.last
+        LOGGER.info(
+            "Wi-Fi pauses towards %s cleared: %s; last window %d samples, median %.1f ms, 95th percentile %.1f ms, %.0f%% at %d ms or more",
+            self.peer_name, watch.reason, count, median * 1000, p95 * 1000, share * 100,
+            wifi_pauses.TAIL_FROM * 1000)
+
+    def _end_wifi_watch(self):
+        watch = self._wifi_watch
+        if watch is not None and watch.active:
+            watch.reason = wifi_pauses.CLOSED
+            self._log_wifi_cleared(watch)
+        if watch is not None:
+            watch.reset()
 
     def _log_round_trips(self):
         """Section 9's line for the minute just past: what was measured, and nothing when no input
@@ -771,12 +1388,39 @@ class OutboundLink:
             self.peer_name, count, ordered[count // 2] * 1000, ordered[math.ceil(count * 0.95) - 1] * 1000,
             ordered[-1] * 1000, sum(held for _sample, held in period) / count)
 
+    def _real_message(self, now):
+        """Anything but liveness, either way: a quiet link is back at the full rate."""
+        self._quiet.touch(now)
+        self._next_response_probe = min(self._next_response_probe, now + PING_SECONDS)
+
+    def _read_wait(self, now, buffered):
+        """How long the reader may block before `_tick` has something to do. While input is
+        unacknowledged, a write is in progress, a frame is part read or a large one holds the
+        ack watchdog, it keeps READ_SECONDS. Otherwise it sleeps to the next ping, probe, silence
+        or check deadline, at most a second: input sent meanwhile is then still checked against
+        ACK_STALL_SECONDS on time, because its first check comes within a second of it."""
+        with self._lock:
+            busy = bool(self._sent_at) or self._ack_pause_since is not None
+        if busy or buffered or self._writing:
+            return READ_SECONDS
+        ping_every = self._quiet.interval(now, PING_SECONDS, idle_quiet.QUIET_PING_SECONDS)
+        due = [self._checked_at + 1.0, self._logged_at + LOG_SECONDS,
+               self._quiet.silence_deadline(self._last_rx, SILENCE_SECONDS,
+                                            idle_quiet.QUIET_INITIATOR_SILENCE_SECONDS)]
+        if self._response_time_enabled:
+            due.append(self._next_response_probe)
+        else:
+            due.append(self._last_tx + ping_every)
+            if self._disk_usage_enabled:
+                due.append(self._next_disk_usage_ping)
+        return min(1.0, max(0.001, min(due) - now + 0.002))
+
     def _tick_ping(self):
         with self._cond:
             if self._ping_queued:
                 return
             self._ping_queued = True
-        if not self._enqueue(protocol.ping_msg(), seq=False):
+        if not self._enqueue(protocol.ping_msg(rtt_ms=self.response_time_ms if self._response_time_enabled else None), seq=False):
             self._ping_queued = False
 
     def _tick_response_ping(self):
@@ -785,7 +1429,8 @@ class OutboundLink:
                 return
             self._ping_queued = True
         probe = self._response_time.new_probe()
-        if probe is None or not self._enqueue(protocol.ping_msg(probe=probe), seq=False):
+        if probe is None or not self._enqueue(protocol.ping_msg(
+                probe=probe, rtt_ms=self.response_time_ms), seq=False):
             self._ping_queued = False
 
     @property
@@ -794,7 +1439,39 @@ class OutboundLink:
             return None
         return self._response_time.response_time_ms
 
+    @property
+    def peer_response_time_ms(self):
+        if not self._live or not self._response_time_enabled:
+            return None
+        return self._peer_response_time.response_time_ms
+
+    @property
+    def response_jitter_ms(self):
+        if not self._live or not self._response_time_enabled:
+            return None
+        return self._response_time.jitter_ms
+
     # Sending
+
+    def confirm_audio_control(self, route):
+        service = getattr(self, '_audio_service', None)
+        confirm = getattr(service, 'confirm_control', None)
+        if confirm is not None:
+            confirm(self, self._session, route, role='controller')
+
+    def end_audio_control_for_focus(self, message):
+        service = getattr(self, '_audio_service', None)
+        end = getattr(service, 'end_control', None)
+        if end is None:
+            return
+        peer = protocol.read_id(self.peer_id)
+        data = message.get('data') or {}
+        target = data.get('target')
+        if isinstance(target, bytes) and len(target) == protocol.MACHINE_ID_SIZE:
+            message = dict(message, data=dict(data, target=protocol.id_text(target)))
+        focus = protocol.read_focus(message, peer) if peer is not None else None
+        if focus is not None and not focus['malformed'] and not focus['here']:
+            end(self, self._session, before=focus['route'])
 
     def post(self, message):
         """A message that carries no `seq`. False when the link is down, the queue is full, or the
@@ -802,13 +1479,159 @@ class OutboundLink:
         if not self._live:
             return False
         kind = message.get("type")
+        if isinstance(kind, str) and kind.startswith('server_'):
+            if (kind not in _SERVER_ACTION_TYPES or 'server_v2' not in self._caps
+                    or 'server_v2' not in self._own_caps):
+                return False
+            return self._enqueue(message, seq=False)
+        if kind == 'desk_power':
+            from core.desk_power import transport_allowed
+            if not transport_allowed(self._own_caps, self._caps, message, secure=self._secure_endpoint):
+                return False
+        if kind == pip.MESSAGE:
+            return (self._screen_allowed()
+                    and self._screen_view_service.may_send(self._session, message)
+                    and self._enqueue(message, seq=False))
+        if kind == 'app_beam':
+            return (self._app_beam_allowed() and self._app_beam_service.may_send(self._session, message)
+                    and self._enqueue(message, seq=False))
+        if kind == protocol.MSG_IDENTIFY_SCREENS and "identify_screens" not in self._caps:
+            return True
+        if not self._book.group_payload_allowed(self.peer_id, message, outgoing=True):
+            return False
+        if kind == 'node_mode':
+            from .node_runtime import CAPABILITY
+            if (self._secure_endpoint or self.via_tunnel or CAPABILITY not in self._caps
+                    or CAPABILITY not in self._own_caps or getattr(self._book, 'node_session', None) is None):
+                return False
+            return self._enqueue(message, seq=False)
+        if kind == portal_wire.MESSAGE:
+            message = portal_wire.read(message)
+            if message is None or not self._portal_may_send(message, self._session):
+                return False
+            return self._enqueue(message, seq=False)
+        if (kind == protocol.MSG_FOCUS and not self._group_input_allowed()
+                and not self._book.release_payload_allowed(self.peer_id, message, outgoing=True)):
+            return False
+        if isinstance(kind, str) and kind.startswith("group_"):
+            from core.group_pairing import CAPABILITY, TYPES
+            if (kind not in TYPES or self._secure_endpoint
+                    or CAPABILITY not in self._caps or CAPABILITY not in self._own_caps):
+                return False
+        if kind in (key_routes.MESSAGE, key_routes.GRANTS):
+            parsed = key_routes.read(message)
+            if (parsed is None or kind != key_routes.MESSAGE or self._secure_endpoint or self.via_tunnel
+                    or key_routes.CAPABILITY not in self._caps or key_routes.CAPABILITY not in self._own_caps):
+                return False
+            return self._enqueue(message, seq=False)
+
+        if kind in _VIDEO_TYPES:
+            if not self._video_may_send(message, self._session):
+                return False
+            from core.video_contract import validate
+            try:
+                message = validate(message)
+            except (TypeError, ValueError):
+                return False
+        if kind in _SCREEN_STREAM_TYPES and not self._screen_stream_may_send(message, self._session):
+            return False
+        if kind in _HEADLESS_TYPES:
+            if not self._headless_allowed():
+                return False
+            from core.headless_media import validate
+            try:
+                message = validate(message)
+            except (TypeError, ValueError):
+                return False
+        if isinstance(kind, str) and kind.startswith('beam_'):
+            if not self._beam_allowed():
+                return False
+            owner = self.beam_endpoint.owner_id if kind in beam_wire.RESPONSE_TYPES else self.peer_id
+            message = beam_wire.read(message, owner_id=owner)
+            if message is None:
+                return False
+            if kind in beam_wire.REQUEST_TYPES:
+                message = self.beam_client.prepare(message)
+                if message is None:
+                    return False
+        if kind == desktop_context_wire.MESSAGE:
+            return False
+        if kind == desktop_shortcuts_wire.MESSAGE:
+            return False
+        if kind == protocol.MSG_DESKTOP_ACTION:
+            if (self._secure_endpoint or protocol.DESKTOP_ACTION_CAPABILITY not in self._caps
+                    or protocol.DESKTOP_ACTION_CAPABILITY not in self._own_caps
+                    or protocol.read_desktop_action(message) is None):
+                return False
+        if kind == protocol.MSG_SHARED_FOCUS:
+            if (self._secure_endpoint
+                    or protocol.SHARED_POINTER_CAPABILITY not in self._caps
+                    or protocol.SHARED_POINTER_CAPABILITY not in self._own_caps
+                    or protocol.read_shared_focus(message) is None):
+                return False
         if self._secure_endpoint and kind not in {protocol.MSG_FOCUS, protocol.MSG_PING}:
             return True
+        if kind == protocol.MSG_FOCUS and 'headless_binding' in (message.get('data') or {}):
+            required = ('headless_display_v1', 'display_peer_v1', 'displays')
+            if (self._secure_endpoint or any(cap not in self._caps or cap not in self._own_caps
+                                             for cap in required)):
+                return False
+            target = protocol.read_id(self.peer_id)
+            focus = protocol.read_focus(message, target) if target is not None else None
+            if (focus is None or focus['malformed'] or 'headless_binding' not in focus
+                    or 'display_peer' not in focus):
+                return False
+        if kind == protocol.MSG_FOCUS and 'display_peer' in (message.get('data') or {}):
+            required = ('displays', protocol.DISPLAY_PEER_CAPABILITY)
+            if self._secure_endpoint or any(cap not in self._caps or cap not in self._own_caps for cap in required):
+                return False
+            target = protocol.read_id(self.peer_id)
+            if target is None:
+                return False
+            focus = protocol.read_focus(message, target)
+            if focus is None or focus['malformed'] or 'display_peer' not in focus:
+                return False
+        if kind == protocol.MSG_FOCUS and ("physical_display_v1" not in self._caps
+                                          or "physical_display_v1" not in self._own_caps):
+            message = {"type": kind, "data": dict(message.get("data") or {})}
+            message["data"].pop("source_display", None)
+        if kind == protocol.MSG_FOCUS and (self._secure_endpoint
+                                          or protocol.SHARED_POINTER_CAPABILITY not in self._caps
+                                          or protocol.SHARED_POINTER_CAPABILITY not in self._own_caps):
+            data = dict(message.get("data") or {})
+            if "shared_pointer" in data or "origin" in data:
+                data.pop("shared_pointer", None)
+                data.pop("origin", None)
+                message = {"type": kind, "data": data}
+        if kind == protocol.MSG_FOCUS and (self._secure_endpoint
+                                          or protocol.INPUT_LANGUAGE_CAPABILITY not in self._caps
+                                          or protocol.INPUT_LANGUAGE_CAPABILITY not in self._own_caps):
+            data = dict(message.get("data") or {})
+            if "input_language" in data:
+                data.pop("input_language", None)
+                message = {"type": kind, "data": data}
+        if kind == protocol.MSG_FOCUS:
+            self.end_audio_control_for_focus(message)
         if kind in (protocol.MSG_FOCUS, protocol.MSG_SWITCH) and "displays" not in self._caps:
             data = dict(message.get("data") or {})
             data.pop("display", None)
             data.pop("side", None)
             message = {"type": kind, "data": data}
+        if kind == clipboard_sync.MESSAGE:
+            if (clipboard_sync.CAPABILITY not in self._caps
+                    or clipboard_sync.CAPABILITY not in self._own_caps
+                    or not clipboard_sync.valid_message(message)):
+                return False
+        if kind == protocol.MSG_FILE:
+            if (protocol.FILE_CAPABILITY not in self._caps
+                    or protocol.FILE_CAPABILITY not in self._own_caps
+                    or protocol.read_file(message, self._file_frame_budget()) is None):
+                return False
+        if kind == protocol.MSG_FILE_DRAG:
+            required = protocol.FILE_DRAG_REQUIRED
+            if (any(cap not in self._caps or cap not in self._own_caps for cap in required)
+                    or protocol.read_file_drag(message) is None):
+                return False
         if kind == protocol.MSG_CLIPBOARD:
             data = dict(message.get("data") or {})
             if "clipboard" not in self._caps:
@@ -819,28 +1642,170 @@ class OutboundLink:
             if not data.get("text") and "image" not in data:
                 return True
             message = {"type": kind, "data": data}
+        elif kind in phone_layout.LEGACY_WIRE_TYPES:
+            # Desktop connections are responders for this extension; never relay a layout.
+            return False
         elif _CAP_FOR.get(kind) is not None and _CAP_FOR[kind] not in self._caps:
             return True
         return self._enqueue(message, seq=False)
+
+    def _video_allowed(self):
+        entry = self.entry()
+        return bool(self._video_service is not None and self._live
+            and not self.via_tunnel and not self._secure_endpoint
+            and 'video-v1' in self._caps and 'video-v1' in self._own_caps
+            and entry is not None and entry.get('in_use', True) is True and entry.get('id') == self.peer_id
+            and self._book.group_payload_allowed(self.peer_id, {'type': 'video_offer'}))
+
+    def _video_may_send(self, message, session):
+        if self._screen_stream_may_send(message, session):
+            return True
+        if not self._video_allowed() or session is not self._session:
+            return False
+        try:
+            return self._video_service.may_send(self, message) is True
+        except Exception:
+            return False
+
+    def _screen_stream_allowed(self):
+        entry = self.entry()
+        return bool(getattr(self, '_screen_stream_service', None) is not None and self._live
+            and not self.via_tunnel and not self._secure_endpoint
+            and all(cap in self._caps and cap in self._own_caps for cap in ('video-v1', 'screen-view-v1'))
+            and entry is not None and entry.get('in_use', True) is True and entry.get('id') == self.peer_id
+            and self._book.group_payload_allowed(self.peer_id, {'type': 'video_offer'}))
+
+    def _screen_stream_may_send(self, message, session):
+        if not self._screen_stream_allowed() or session is not self._session:
+            return False
+        return self._screen_stream_service.may_send(protocol.read_id(self.peer_id), message, session=session)
+
+    def _headless_allowed(self):
+        required = ('headless_display_v1', 'display_peer_v1', 'displays')
+        return (self._live and not self.via_tunnel and not self._secure_endpoint
+                and all(cap in self._caps and cap in self._own_caps for cap in required))
+
+    def _app_beam_allowed(self):
+        from . import app_beam
+        entry = self.entry()
+        return bool(self._app_beam_service is not None and self._app_beam_service.enabled and self._live
+                    and not self.via_tunnel and not self._secure_endpoint
+                    and self.peer_platform in app_beam.DESKTOPS
+                    and app_beam.CAPABILITY in self._caps and app_beam.CAPABILITY in self._own_caps
+                    and entry and entry.get('in_use', True) is True and entry.get('id') == self.peer_id
+                    and type(entry.get('port')) is int and entry['port'] > 0
+                    and self._book.group_payload_allowed(self.peer_id, {'type': app_beam.MESSAGE}))
+
+    def _screen_allowed(self):
+        entry = self.entry()
+        return bool(self._screen_view_service is not None and self._live
+            and not self.via_tunnel and not self._secure_endpoint
+            and self.peer_platform in portal_wire.DESKTOPS
+            and pip.CAPABILITY in self._caps and pip.CAPABILITY in self._own_caps
+            and isinstance(entry, dict) and entry.get('in_use', True) is True
+            and entry.get('id') == self.peer_id
+            and type(entry.get('port')) is int and entry['port'] > 0
+            and self._book.group_payload_allowed(self.peer_id, {'type': pip.MESSAGE}))
+
+    def _portal_allowed(self):
+        entry = self.entry()
+        return bool(self._portal_peek_service is not None and self._live
+            and not self.via_tunnel and not self._secure_endpoint
+            and self.peer_platform in portal_wire.DESKTOPS
+            and portal_wire.CAPABILITY in self._caps and portal_wire.CAPABILITY in self._own_caps
+            and isinstance(entry, dict) and entry.get('in_use', True) is True
+            and entry.get('id') == self.peer_id
+            and type(entry.get('port')) is int and entry['port'] > 0
+            and self._book.group_payload_allowed(self.peer_id, {'type': portal_wire.MESSAGE}))
+
+    def _portal_post(self, key, message):
+        return key is self._session and key is self._portal_key and self.post(message)
+
+    def _portal_may_send(self, message, session):
+        if not self._portal_allowed() or session is not self._session or self._portal_key is not session:
+            return False
+        try:
+            return self._portal_peek_service.may_send(session, message, session) is True
+        except Exception:
+            return False
+
+    def _beam_allowed(self):
+        entry = self.entry()
+        return bool(self._live and not self._secure_endpoint and self.beam_endpoint is not None
+                    and beam_wire.negotiated_capability(self._own_caps, self._caps)
+                    and entry is not None and entry.get('in_use', True) is True
+                    and entry.get('id') == self.peer_id)
+
+    def _refresh_beam_menu(self):
+        if self._beam_allowed():
+            self.post(beam_wire.message('beam_menu_get', dict(owner_id=self.peer_id,
+                request_id=str(uuid.uuid4()), set_id=None)))
+
+    def _beam_changed(self):
+        sets = set(self._beam_sets)
+        default = self.beam_endpoint.store.menu_snapshot(self.peer_id)
+        if default is not None:
+            sets.add(default['set_id'])
+        for set_id in sets:
+            self.post(beam_wire.message('beam_changed', dict(owner_id=self.beam_endpoint.owner_id,
+                set_id=set_id, collection_revision=self.beam_endpoint.store.collection_revision)))
 
     def send_input(self, message):
         """An input message: given the link's next `seq` and its send time recorded. False when the
         link is down or its queue is full, which the caller treats as the link having failed."""
         kind = message.get("type")
-        if kind not in protocol.INPUT_TYPES or not self._live:
+        if kind not in protocol.INPUT_TYPES or not self._live or not self._group_input_allowed():
             return False
-        if self._secure_endpoint and kind in {protocol.MSG_TEXT, protocol.MSG_GESTURE}:
+        if self._secure_endpoint and kind in {protocol.MSG_TEXT, protocol.MSG_GESTURE, protocol.MSG_INPUT_LANGUAGE}:
+            return True
+        if kind == protocol.MSG_INPUT_LANGUAGE and (
+                protocol.INPUT_LANGUAGE_CAPABILITY not in self._caps
+                or protocol.INPUT_LANGUAGE_CAPABILITY not in self._own_caps):
             return True
         if kind in _CAP_FOR and _CAP_FOR[kind] not in self._caps:
             return True
         if kind in (protocol.MSG_KEYDOWN, protocol.MSG_KEYUP) and (message.get("data") or {}).get("key") in MEDIA_KEYS and "media_keys" not in self._caps:
             return True
+        if "origin" in (message.get("data") or {}) and (
+                self._secure_endpoint
+                or protocol.SHARED_POINTER_CAPABILITY not in self._caps
+                or protocol.SHARED_POINTER_CAPABILITY not in self._own_caps):
+            data = dict(message["data"])
+            data.pop("origin", None)
+            message = {"type": kind, "data": data}
+        if "input_language" in (message.get("data") or {}) and (
+                self._secure_endpoint
+                or protocol.INPUT_LANGUAGE_CAPABILITY not in self._caps
+                or protocol.INPUT_LANGUAGE_CAPABILITY not in self._own_caps):
+            data = dict(message["data"])
+            data.pop("input_language", None)
+            message = {"type": kind, "data": data}
         return self._enqueue(message, seq=True)
 
+    def _group_input_allowed(self):
+        entry = self.entry()
+        return (self._book.group_input_allowed(self.peer_id)
+                and (not entry.get("group_id") or entry.get("send") is True)) if entry else False
+
     def _enqueue(self, message, seq):
+        screen_frame = message.get('type') == pip.MESSAGE and message.get('action') == 'frame'
+        portal_frame = (message.get('type') == portal_wire.MESSAGE
+                        and message.get('data', {}).get('kind') in ('frame', 'reciprocal_frame'))
+        bulk = not seq and (message.get("type") == protocol.MSG_FILE or portal_frame or screen_frame)
         with self._cond:
             if not self._live:
                 return False
+            if screen_frame:
+                for queued in tuple(self._bulk_outbox):
+                    if queued.get('type') == pip.MESSAGE and queued.get('action') == 'frame':
+                        self._bulk_outbox.remove(queued)
+                        self._queued_bytes = max(0, self._queued_bytes - _weight(queued))
+            if portal_frame:
+                for queued in tuple(self._bulk_outbox):
+                    if (queued.get('type') == portal_wire.MESSAGE
+                            and queued.get('data', {}).get('kind') == message['data']['kind']):
+                        self._bulk_outbox.remove(queued)
+                        self._queued_bytes = max(0, self._queued_bytes - _weight(queued))
             if seq:
                 data = dict(message.get("data") or {})
                 data["seq"] = self._seq + 1
@@ -848,9 +1813,12 @@ class OutboundLink:
             merged = None
             if seq and self._outbox:
                 merged = protocol.coalesce_mousemove(self._outbox[-1], message, preserve_path="motion_path" in self._caps)
+                if merged is None:
+                    merged = protocol.coalesce_scroll(self._outbox[-1], message)
             previous_size = _weight(self._outbox[-1]) if merged is not None else 0
             added_size = _weight(merged) - previous_size if merged is not None else _weight(message)
-            if ((merged is None and len(self._outbox) >= QUEUE_LIMIT)
+            total_queued = len(self._outbox) + len(self._bulk_outbox)
+            if ((merged is None and total_queued >= QUEUE_LIMIT)
                     or self._queued_bytes + added_size > QUEUE_BYTES):
                 return False
             self._queued_bytes += added_size
@@ -858,38 +1826,110 @@ class OutboundLink:
                 self._seq += 1
                 self.last_sent_seq = self._seq
                 self._queued_at[self._seq] = time.monotonic()
-            if merged is not None:
+            if bulk:
+                self._bulk_outbox.append(message)
+            elif merged is not None:
                 old_seq = self._outbox[-1]["data"]["seq"]
                 self._queued_at[self._seq] = self._queued_at.pop(old_seq)
                 self._outbox[-1] = merged
             else:
                 self._outbox.append(message)
+            self._timing.trace.event("enqueue", message)
             self._cond.notify()
             return True
 
-    def _write(self, sock, session):
+    def discard_clipboard(self):
+        """Drop outgoing clipboard frames that the writer has yet to take from the queue,
+        preserving input, control, and file-transfer frames."""
+        with self._cond:
+            dropped = 0
+            kept = collections.deque()
+            for message in self._outbox:
+                if _is_outgoing_clipboard_frame(message):
+                    dropped += _weight(message)
+                else:
+                    kept.append(message)
+            if len(kept) != len(self._outbox):
+                self._queued_bytes = max(0, self._queued_bytes - dropped)
+                self._outbox = kept
+                self._cond.notify_all()
+
+    def _input_ready(self):
+        """The head of the outbox may go: input waits while INPUT_WINDOW frames are unacknowledged."""
+        return bool(self._outbox) and not (
+            len(self._sent_at) >= INPUT_WINDOW and self._outbox[0].get("type") in protocol.INPUT_TYPES)
+
+    def _writable(self):
+        return self._input_ready() or bool(self._bulk_outbox)
+
+    def _write(self, sock, session, timing=None):
+        timing = timing or self._timing
         try:
             while True:
                 with self._cond:
-                    while (not self._outbox or self._stall.is_set()
-                           or (len(self._sent_at) >= INPUT_WINDOW
-                               and self._outbox[0].get("type") in protocol.INPUT_TYPES)):
+                    while self._stall.is_set() or not self._writable():
                         if self._sock is not sock:
                             return
+                        # Queue changes, advancing ACKs and close notify this condition. Only
+                        # the test stall can clear without notification, so it retains a timeout.
+                        wait = WRITER_WAIT_SECONDS if self._stall.is_set() else None
                         waited_at = time.monotonic()
-                        self._cond.wait(0.05)
-                        self._timing.add("writer_wait_lag", time.monotonic() - waited_at - 0.05)
+                        self._cond.wait(wait)
+                        if wait is not None:
+                            timing.add("writer_wait_lag", time.monotonic() - waited_at - wait)
                     if self._sock is not sock:
                         return
-                    message = self._outbox.popleft()
+                    message = self._outbox.popleft() if self._input_ready() else self._bulk_outbox.popleft()
                     queued_at = self._queued_at.pop((message.get("data") or {}).get("seq"), None)
                     self._queued_bytes = max(0, self._queued_bytes - _weight(message))
                     self._writing = True
                     self._last_progress = self._clock()
                 seq = message.get("data", {}).get("seq")
+                if (message.get('type') == pip.MESSAGE and
+                        (session is not self._session or not self._screen_allowed()
+                         or not self._screen_view_service.may_send(session, message))):
+                    with self._cond:
+                        self._writing = False
+                    continue
+                if (message.get('type') == 'app_beam' and
+                        (session is not self._session or not self._app_beam_allowed()
+                         or not self._app_beam_service.may_send(session, message))):
+                    with self._cond:
+                        self._writing = False
+                    continue
+                if (message.get('type') == portal_wire.MESSAGE
+                        and not self._portal_may_send(message, session)):
+                    with self._cond:
+                        self._writing = False
+                    continue
+                if message.get('type') in _VIDEO_TYPES and not self._video_may_send(message, session):
+                    with self._cond:
+                        self._writing = False
+                    continue
+                if message.get('type') in _SCREEN_STREAM_TYPES and not self._screen_stream_may_send(message, session):
+                    with self._cond:
+                        self._writing = False
+                    continue
+                if (not self._book.group_payload_allowed(self.peer_id, message, outgoing=True)
+                        or ((message.get("type") in protocol.INPUT_TYPES or message.get("type") == protocol.MSG_FOCUS)
+                            and not self._group_input_allowed()
+                            and not self._book.release_payload_allowed(self.peer_id, message, outgoing=True))):
+                    with self._cond:
+                        self._writing = False
+                    continue
+                if isinstance(message.get('type'), str) and message['type'].startswith('beam_'):
+                    allowed = self._beam_allowed()
+                    if allowed and message['type'] in beam_wire.REQUEST_TYPES:
+                        allowed = self.beam_client.pending(message)
+                    elif allowed:
+                        allowed = self.beam_endpoint.response_current(self.peer_id, message)
+                    if not allowed:
+                        with self._cond:
+                            self._writing = False
+                        continue
                 write_at = time.monotonic()
                 if queued_at is not None:
-                    self._timing.add("input_queue", write_at - queued_at)
+                    timing.add("input_queue", write_at - queued_at)
                 if seq is not None and message["type"] in protocol.INPUT_TYPES:
                     # Before the write: the peer's `ack` can reach the reader before this thread
                     # runs again, and it must find the seq already counted as sent.
@@ -898,7 +1938,22 @@ class OutboundLink:
                         self._sent_at.append((seq, self._clock()))
                         self._ack_stall_credit[seq] = 0.0
                     self._check_sent_record()
+                if message.get("type") == protocol.MSG_PING and self._disk_usage_enabled:
+                    message = disk_usage.attach(message)
+                if message.get("type") == protocol.MSG_PING and self._response_time_enabled:
+                    rtt_ms = self.response_time_ms
+                    if rtt_ms is not None:
+                        data = dict(message.get("data") or {})
+                        data["rtt_ms"] = rtt_ms
+                        message = dict(message, data=data)
+                if message.get('type') in _SCREEN_STREAM_TYPES | _VIDEO_TYPES:
+                    from core.screen_view_contract import to_wire
+                    message = to_wire(message, wrapped=self.peer_platform in ('ios', 'android'))
+                message = timing.trace.prepare(message)
                 frame = memoryview(session.seal(message))
+                counter = int.from_bytes(frame[4:8], "big")
+                timing.trace.queue_depth(sock)
+                timing.trace.event("tx_begin", message, counter=counter, size=len(frame))
                 sent = 0
                 if message.get("type") == protocol.MSG_PING:
                     probe = (message.get("data") or {}).get("probe")
@@ -911,11 +1966,15 @@ class OutboundLink:
                     except socket.timeout:
                         if self._sock is not sock:
                             return
+                timing.trace.event("tx_done", message, counter=counter, size=len(frame))
+                timing.trace.queue_depth(sock)
                 if message.get("type") == protocol.MSG_PING and "echo" not in (message.get("data") or {}):
                     with self._cond:
                         self._ping_queued = False
                 self._last_tx = self._clock()
-                self._timing.add("write", time.monotonic() - write_at)
+                if idle_quiet.real(message):
+                    self._real_message(self._last_tx)
+                timing.add("write", time.monotonic() - write_at)
                 self._writing = False
         except (OSError, protocol.ProtocolError, ValueError) as exc:
             LOGGER.info("Sending to %s failed: %s", self.peer_name, exc)
@@ -952,7 +2011,8 @@ class OutboundLink:
                 self._period.append((sample, held))
             while self._samples and now - self._samples[0][0] > WINDOW_SECONDS:
                 self._samples.popleft()
-            self._cond.notify_all()
+            if advanced:
+                self._cond.notify_all()
         self._locked = ack["locked"]
 
     @property
@@ -1047,10 +2107,29 @@ class _Interruptible:
         return getattr(self._sock, name)
 
 
+def _is_outgoing_clipboard_frame(message):
+    if not isinstance(message, dict):
+        return False
+    kind = message.get("type")
+    if kind == protocol.MSG_CLIPBOARD:
+        return True
+    if kind == clipboard_sync.MESSAGE:
+        data = message.get("data")
+        return isinstance(data, dict) and data.get("kind") in ("offer", "chunk", "finish")
+    return False
+
+
 def _weight(message):
-    """About how many bytes a queued message holds: a clipboard's text and image, else nothing."""
+    """Account for payload-bearing frames in the bounded outbox."""
     if message.get("type") == protocol.MSG_MOUSEMOVE:
         return len((message.get("data") or {}).get("samples", ())) * 32
+    if message.get("type") == protocol.MSG_FILE:
+        data = message.get("data")
+        if isinstance(data, dict) and data.get("kind") == "chunk" and isinstance(data.get("bytes"), str):
+            return len(data["bytes"]) + 128
+        return len(json.dumps(message, ensure_ascii=True).encode("utf-8"))
+    if message.get("type") in (clipboard_sync.MESSAGE, portal_wire.MESSAGE, pip.MESSAGE):
+        return len(json.dumps(message, ensure_ascii=True).encode("utf-8"))
     if message.get("type") != protocol.MSG_CLIPBOARD:
         return 0
     data = message.get("data") or {}

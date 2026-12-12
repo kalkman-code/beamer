@@ -1,6 +1,6 @@
 """SIGTERM and SIGINT quit the Qt app through its own quit(), so a restart from outside (a session
 over ssh, the desktop's logout, `kill`) still restores the pointer and stops the portals and the
-injector, instead of dying mid-capture (14-10-2026, Fedora 1.5.3 to 1.5.4).
+injector, instead of dying mid-capture.
 
 Python runs a signal handler only between bytecodes on the main thread, and that thread sits in
 Qt's event loop, in C, until something wakes it. So the signal's byte goes to a socket that

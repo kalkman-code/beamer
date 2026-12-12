@@ -1,0 +1,160 @@
+{
+  "generator": "Node.js built-in crypto; independent reference for docs/spec-easy-pair-1.6.md",
+  "fixtures": [
+    {
+      "input": {
+        "name": "unicode-name",
+        "alice": {
+          "name": "Ålice 𠀀",
+          "platform": "mac",
+          "port": 24800,
+          "id": "00112233445566778899aabbccddeeff",
+          "window": "00112233445566778899aabbccddeeff",
+          "nonce": "102132435465768798a9bacbdcedfe0f2031425364758697a8b9cadbecfd0e1f"
+        },
+        "bob": {
+          "name": "Bób 中文",
+          "platform": "win",
+          "port": 24801,
+          "id": "ffeeddccbbaa99887766554433221100",
+          "window": "ffeeddccbbaa99887766554433221100",
+          "nonce": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        },
+        "scalars": {
+          "alice": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+          "bob": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"
+        }
+      },
+      "expected": {
+        "alice": {
+          "reveal": {
+            "nearby": "00112233445566778899aabbccddeeff",
+            "to": "ffeeddccbbaa99887766554433221100",
+            "id": "ABEiM0RVZneImaq7zN3u_w",
+            "name": "Ålice 𠀀",
+            "platform": "mac",
+            "port": 24800,
+            "pair_modes": [
+              "cpace_v3",
+              "sas_v2"
+            ],
+            "share": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+            "nonce": "ECEyQ1RldoeYqbrL3O3-DyAxQlNkdYaXqLnK2-z9Dh8"
+          },
+          "commitment": "-EWguX8yE1rOKor5FCqj_ZJX2onrTfTJ_5SKJ-pc470LrduvPZu2TIDBq0XzEf5eRMluQCJkUL7k0p-Pk5uEZw",
+          "proof": "7KNM_1XVqnOfgFcf8uS7EBy9-LzAYAogxIRxGErKKrcI2zVR0cM-PL8VIjscjYW6ClFuEyf867Ec4P2x2sIEIw",
+          "approval": "zNC2a8uGZgiD7MJ_rbZkOX5YFSDkHpP6tt_IzMBZzZ2UYsxmHz_hkCraSIfk0lj1-3HCIEnvSYg9JWy74yyNYQ"
+        },
+        "bob": {
+          "reveal": {
+            "nearby": "ffeeddccbbaa99887766554433221100",
+            "to": "00112233445566778899aabbccddeeff",
+            "id": "_-7dzLuqmYh3ZlVEMyIRAA",
+            "name": "Bób 中文",
+            "platform": "win",
+            "port": 24801,
+            "pair_modes": [
+              "cpace_v3",
+              "sas_v2"
+            ],
+            "share": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+            "nonce": "_-7dzLuqmYh3ZlVEMyIRAP_u3cy7qpmId2ZVRDMiEQA"
+          },
+          "commitment": "U9M68Z-qCWp-WNpa_cgYE2NjpGjJwb6iqflpSXbMfOnCYHiBV00GQmLZhhn2OEPxMfSyHUNfsoiZ1EYX-tfArw",
+          "proof": "KAvDe43XbH4FM9Y5VuZkZYmb81IOFNe9trxy94djfMISGtpuWmER2tomIFilDeYnXX0hXwEKyLN3gohsgGP0yQ",
+          "approval": "6-aMS7JuR5tcRZM8aRNAOdCWdtdpYf7EsHtvlXJtQ_XO732Fe-oSQH2ZQCIHaf5iL--8hMAn17o7MaT56IzvJw"
+        },
+        "transcript_digest": "4001475044dc1c1e8f42b257fbd8b3191221e25c99cd334ae41424fe86ba475891f0bef48affb4eb2d80e01f789ea880f98252aefe169afaa1d84e1103fd5957",
+        "token": "sE1W0vpzeLi7WqpnBXcdHFXiS8zkPFHQ0OgqH5M7mDM",
+        "sas": "9586557",
+        "samples": [
+          {
+            "counter": 0,
+            "value": 2269586557,
+            "accepted": true
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "first-sas-sample-rejected",
+        "alice": {
+          "name": "Alice",
+          "platform": "mac",
+          "port": 24800,
+          "id": "00112233445566778899aabbccddeeff",
+          "window": "102132435465768798a9bacbdcedfe0f",
+          "nonce": "0000000000000000000000000000000000000000000000000000000000000443"
+        },
+        "bob": {
+          "name": "Bob",
+          "platform": "win",
+          "port": 24801,
+          "id": "ffeeddccbbaa99887766554433221100",
+          "window": "f0e0d0c0b0a090807060504030201000",
+          "nonce": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+        },
+        "scalars": {
+          "alice": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+          "bob": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"
+        }
+      },
+      "expected": {
+        "alice": {
+          "reveal": {
+            "nearby": "102132435465768798a9bacbdcedfe0f",
+            "to": "f0e0d0c0b0a090807060504030201000",
+            "id": "ABEiM0RVZneImaq7zN3u_w",
+            "name": "Alice",
+            "platform": "mac",
+            "port": 24800,
+            "pair_modes": [
+              "cpace_v3",
+              "sas_v2"
+            ],
+            "share": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABEM"
+          },
+          "commitment": "S19v980xzRyS7zJTUJSbLcLB76W_wArtdnx6-iFYoRYo_h_YpfBZCpLKTDZhCXGR0vO1P_C-bb8xfQj2w-z9qQ",
+          "proof": "_8dniU0cX40yTw2y8yZTfaGZD24h-3abIeLRafZlKp-eQNkMKRuRNlfbdEnAiqi7gmg0eQ6MbGQkTyE-TCvZbg",
+          "approval": "nW5rE_KuHmk1PeAP9X0c3WR6Ij3fFbHdAH2IkqCb9f_JRBJeSwNouhZFi1_ZPwvVfoxwxS1Fdu3cNh7sZhd2oA"
+        },
+        "bob": {
+          "reveal": {
+            "nearby": "f0e0d0c0b0a090807060504030201000",
+            "to": "102132435465768798a9bacbdcedfe0f",
+            "id": "_-7dzLuqmYh3ZlVEMyIRAA",
+            "name": "Bob",
+            "platform": "win",
+            "port": 24801,
+            "pair_modes": [
+              "cpace_v3",
+              "sas_v2"
+            ],
+            "share": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+            "nonce": "EjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJCrze8"
+          },
+          "commitment": "kQjSYXdVcfqAwGdbFMtJPZGshb0jopGim6E89LlRJQaN6RQcCKDYOgapZFsFIaA8bYTDBVuFSwTfyWlZ8U9PMg",
+          "proof": "sYdfAddTYZZHo97UZS2Oz-d0jJRQSh3HQfbx-AXeyLLH1Qd20Adaqffl4EwmYrWFAsrXFvR-5tln-1z4uor-wg",
+          "approval": "weFwCJeW-U78wIhI9RMJgGJQa4Gnk5bzrvZdlQS1HJoko4u-RHanFStBNkMDqz4j76PB0LUgopv7A8p4XUT4gg"
+        },
+        "transcript_digest": "304782f9d6e38a0bdfed23d5107d51e4c07ab47a9b80949d9a5294ff262e620b10f58ec8191c46d5ebf6f112a0e9f37d09c0a6934522636443880eb4e2ddfdf6",
+        "token": "8oEbN_b4etw0m__uUzAIibbCQr-smTiV-ConYKECi4E",
+        "sas": "3618873",
+        "samples": [
+          {
+            "counter": 0,
+            "value": 4292116939,
+            "accepted": false
+          },
+          {
+            "counter": 1,
+            "value": 473618873,
+            "accepted": true
+          }
+        ]
+      }
+    }
+  ]
+}

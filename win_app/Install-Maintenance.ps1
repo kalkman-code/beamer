@@ -30,7 +30,9 @@ function Get-BeamerAdministratorPreference([string]$UserSid) {
 function Update-BeamerAutostart([string]$ExePath, [string]$UserSid, [switch]$Remove) {
     $expectedPath = [IO.Path]::GetFullPath($ExePath)
     $runLevel = if (-not $Remove -and (Get-BeamerAdministratorPreference -UserSid $UserSid)) { 'HighestAvailable' } else { 'LeastPrivilege' }
-    foreach ($task in @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop)) {
+    # -TaskPath throws when that folder holds no task, so a PC with an empty root folder failed
+    # maintenance with exit code 1 (GitHub #46). Every Windows has tasks somewhere.
+    foreach ($task in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' })) {
         if ($task.TaskName -ne 'Beamer' -and $task.TaskName -notlike 'Beamer-*') { continue }
         [xml]$xml = Export-ScheduledTask -TaskName $task.TaskName -TaskPath '\' -ErrorAction Stop
         $ns = New-Object Xml.XmlNamespaceManager($xml.NameTable)
@@ -63,8 +65,22 @@ function Update-BeamerAutostart([string]$ExePath, [string]$UserSid, [switch]$Rem
     }
 }
 
+# Windows' Mobile Hotspot and Internet Connection Sharing give the sharing PC 192.168.137.1 on an
+# "Unidentified network" that is always Public and has no entry in Settings to make Private, so the
+# Private rules never reached it and a hotspot client could not drive its host (GitHub #73). These
+# rules open the same ports on Public only for traffic addressed to that one sharing address from
+# its own /24. A cafe or office network does not normally give a client that address; a hostile
+# DHCP server could, and then its 192.168.137.x devices reach the authenticated receiver and the
+# pairing port, as any machine on a Private network can.
+$script:HotspotLocalAddress = '192.168.137.1'
+$script:HotspotRemoteAddress = '192.168.137.0/24'
+$script:BeamerFirewallRuleNames = @(
+    'Beamer Receiver (TCP-In)', 'Beamer Pairing (UDP-In)', 'Beamer Pairing (TCP-In)',
+    'Beamer Receiver Hotspot (TCP-In)', 'Beamer Pairing Hotspot (UDP-In)', 'Beamer Pairing Hotspot (TCP-In)'
+)
+
 function Remove-BeamerFirewall([string]$ExePath) {
-    foreach ($name in @('Beamer Receiver (TCP-In)', 'Beamer Pairing (UDP-In)', 'Beamer Pairing (TCP-In)')) {
+    foreach ($name in $script:BeamerFirewallRuleNames) {
         foreach ($rule in @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
             $filter = $rule | Get-NetFirewallApplicationFilter -ErrorAction Stop
             if ([string]::Equals($filter.Program, $ExePath, [StringComparison]::OrdinalIgnoreCase)) {
@@ -83,6 +99,14 @@ function Repair-BeamerFirewall([string]$ExePath) {
     )
     foreach ($rule in $rules) {
         New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol $rule.Protocol -LocalPort $rule.Port -Action Allow -Profile Private -Program $ExePath -ErrorAction Stop | Out-Null
+    }
+    $hotspotRules = @(
+        @{ Name = 'Beamer Receiver Hotspot (TCP-In)'; Protocol = 'TCP'; Port = 24820 },
+        @{ Name = 'Beamer Pairing Hotspot (UDP-In)'; Protocol = 'UDP'; Port = 24821 },
+        @{ Name = 'Beamer Pairing Hotspot (TCP-In)'; Protocol = 'TCP'; Port = 24821 }
+    )
+    foreach ($rule in $hotspotRules) {
+        New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol $rule.Protocol -LocalPort $rule.Port -Action Allow -Profile Public -LocalAddress $script:HotspotLocalAddress -RemoteAddress $script:HotspotRemoteAddress -Program $ExePath -ErrorAction Stop | Out-Null
     }
 }
 
@@ -155,7 +179,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         exit 0
     } catch {
-        Write-Error $_ -ErrorAction Continue
+        $failure = $_
+        try {
+            $failure | Format-List * -Force | Out-String |
+                Set-Content -LiteralPath (Join-Path $PSScriptRoot 'install-maintenance.log') -Encoding UTF8
+        } catch {
+            Write-Warning "Could not write the maintenance log: $_"
+        }
+        Write-Error $failure -ErrorAction Continue
         exit 1
     }
 }

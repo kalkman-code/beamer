@@ -6,13 +6,13 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QMouseEvent
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -117,23 +117,25 @@ class ProfilesCanvasTests(unittest.TestCase):
         self.assertFalse(self.canvas.states["peer"]["linked"])
         self.assertEqual(self.canvas.states["peer"]["detail"], "macOS")
 
-    def test_profile_word_is_drawn_on_own_and_older_tiles(self):
-        def draw(states):
-            self.canvas.set_tiles(self.tiles, {"home": "This PC", "peer": "Studio Mac"},
-                                  states, "peer", own_id="home")
-            image = QImage(self.canvas.size(), QImage.Format.Format_ARGB32)
-            image.fill(Qt.GlobalColor.transparent)
-            self.canvas.render(image)
-            return image
+    def test_screen_number_is_drawn_on_own_and_older_profile_tiles(self):
+        self.canvas.set_tiles(self.tiles, {"home": "This PC", "peer": "Studio Mac"},
+                              {"home": {"profile_word": "Own"},
+                               "peer": {"legacy": True, "profile_word": "Older"}},
+                              "peer", own_id="home")
+        labels = []
 
-        blank = draw({"home": {"profile_word": ""},
-                      "peer": {"legacy": True, "profile_word": ""}})
-        for peer, word in (("home", "Own"), ("peer", "Older")):
+        class RecordingPainter(QPainter):
+            def drawText(self, *args):
+                if args[-1] == "Screen 1":
+                    labels.append(args[0])
+                return super().drawText(*args)
+
+        with patch("diagram.QPainter", RecordingPainter):
+            self.canvas.render(QImage(self.canvas.size(), QImage.Format.Format_ARGB32))
+        for peer in self.tiles:
             with self.subTest(peer=peer):
-                states = {"home": {"profile_word": ""},
-                          "peer": {"legacy": True, "profile_word": ""}}
-                states[peer]["profile_word"] = word
-                self.assertNotEqual(draw(states), blank)
+                tile = self.canvas.tile_rect(peer)
+                self.assertEqual(sum(tile.contains(label) for label in labels), 1)
 
     def test_normal_map_click_still_selects_destination(self):
         self.canvas.profile_mode = False
@@ -219,17 +221,25 @@ class ProfilesLedgerTests(unittest.TestCase):
         self.assertTrue(self.reflect().edge_chips.isEnabled())
 
     def test_returning_to_own_ways_restores_keys_and_machine_actions(self):
-        # The wide layout, as the window lays it out; an unsized offscreen ledger lays out narrow.
-        self.ledger.resize(900, 600)
-        row = self.reflect()
-        self.remote = False
-        self.reflect()
-        for widget in (row.keys, row.rename, row.leave):
-            self.assertFalse(widget.isHidden())
-        self.assertEqual(row.grid.columnMinimumWidth(3), 128)
+        for narrow in (True, False):
+            with self.subTest(narrow=narrow):
+                self.ledger.narrow = narrow
+                self.remote = True
+                row = self.reflect()
+                for widget in (row.keys, row.rename, row.leave):
+                    self.assertTrue(widget.isHidden())
+                self.remote = False
+                self.assertIs(self.reflect(), row)
+                for widget in (row.keys, row.rename, row.leave):
+                    self.assertFalse(widget.isHidden())
+                self.assertEqual(row.narrow, narrow)
+                self.assertEqual(row.grid.getItemPosition(row.grid.indexOf(row.keys)),
+                                 (1, 1, 1, 1) if narrow else (0, 3, 1, 1))
+                self.assertEqual(row.grid.columnMinimumWidth(3), 0 if narrow else 128)
 
     def test_remote_mac_shows_notch_and_routes_both_flags_through_profile_write(self):
         self.platform = "mac"
+        self.settings["peers"][0]["notch_return"] = False
         row = self.reflect()
         self.assertFalse(row.notch_cell.isHidden())
         self.assertTrue(row.keys.isHidden())
@@ -239,6 +249,8 @@ class ProfilesLedgerTests(unittest.TestCase):
         row = self.reflect()
         self.assertTrue(row.notch.isChecked())
         self.assertFalse(row.notch_return.isHidden())
+        self.assertIs(row.notch_return.parentWidget(), row.notch_cell)
+        self.assertFalse(row.notch_return.isChecked())
         row.notch_return.click()
         self.owner._write_ways.assert_called_with(peer="home", notch_return=True)
 

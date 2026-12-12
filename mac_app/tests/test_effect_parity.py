@@ -45,6 +45,18 @@ class MacEffectParityTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.references.close()
 
+    def reference(self, name, actual):
+        # A preview geometry change (PREVIEW_GAP 40 -> 0, 91ecbb24d) once left every frame read at
+        # the wrong stride, which reported as 80 sheared pixel mismatches instead of a stale fixture.
+        expected = zlib.decompress(self.references.read(name))
+        self.assertEqual(
+            len(expected), len(actual),
+            f"{name} was rendered at another preview size; regenerate the Windows references on "
+            "Windows with core/tests/render_effect_parity.py --scale 2.0 --output DIR, then "
+            "--pack-reference DIR mac_app/tests/fixtures/effects_parity/qt_reference_frames.zip",
+        )
+        return expected
+
     def test_each_effect_matches_its_windows_reference_frame(self):
         for _direction, effect_id, pack_id in parity.catalogue():
             if effect_id == "beam":
@@ -53,9 +65,7 @@ class MacEffectParityTests(unittest.TestCase):
                 mode = "dark" if dark else "light"
                 with self.subTest(effect=effect_id, mode=mode):
                     width, height, actual = parity.frame(effect_id, pack_id, 1.78, dark=dark)
-                    expected = zlib.decompress(
-                        self.references.read(f"{effect_id}-{mode}-push85.rgba.z")
-                    )
+                    expected = self.reference(f"{effect_id}-{mode}-push85.rgba.z", actual)
                     mean, maximum, large_pixel_share = pixel_difference(
                         effect_region(actual, width, height), effect_region(expected, width, height)
                     )
@@ -75,9 +85,7 @@ class MacEffectParityTests(unittest.TestCase):
             for t, stage in zip(parity.TIMES, parity.STAGES):
                 with self.subTest(mode=mode, stage=stage):
                     _width, _height, actual = parity.frame("beam", "signal", t, dark=dark, transparent=True)
-                    expected = zlib.decompress(
-                        self.references.read(f"beam-{mode}-{stage}-alpha.rgba.z")
-                    )
+                    expected = self.reference(f"beam-{mode}-{stage}-alpha.rgba.z", actual)
                     for x in range(start, edge + 1):
                         actual_alpha = sum(actual[(y * width + x) * 4 + 3] for y in range(height)) / height
                         expected_alpha = sum(expected[(y * width + x) * 4 + 3] for y in range(height)) / height

@@ -77,7 +77,7 @@ def _load():
     try:
         lib = ctypes.CDLL(path)
     except OSError as exc:
-        raise RuntimeError("libei is not installed; Beamer needs it to capture and play input on Wayland") from exc
+        raise RuntimeError(f"Could not load libei ({path}): {exc}; Beamer needs it to capture and play input on Wayland") from exc
     p, u32, i32, dbl, b = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int32, ctypes.c_double, ctypes.c_bool
     signatures = {
         "ei_new_sender": (p, [p]),
@@ -89,7 +89,6 @@ def _load():
         "ei_dispatch": (None, [p]),
         "ei_get_event": (p, [p]),
         "ei_now": (ctypes.c_uint64, [p]),
-        "ei_disconnect": (None, [p]),
         "ei_event_unref": (p, [p]),
         "ei_event_get_type": (ctypes.c_int, [p]),
         "ei_event_get_device": (p, [p]),
@@ -144,6 +143,10 @@ def _load():
         function = getattr(lib, name)
         function.restype = restype
         function.argtypes = argtypes
+    # Since libei 1.4. Ubuntu 24.04 (Zorin 18's base) ships 1.2, whose last ei_unref disconnects.
+    if hasattr(lib, "ei_disconnect"):
+        lib.ei_disconnect.restype = None
+        lib.ei_disconnect.argtypes = [p]
     # Variadic, ended by a zero: its arguments are given types at the call, never in argtypes.
     lib.ei_seat_bind_capabilities.restype = None
     _lib = lib
@@ -362,6 +365,7 @@ class Context:
                 device.close()
             self._devices.clear()
             self._removed = []
-            self._lib.ei_disconnect(self._ei)
+            if hasattr(self._lib, "ei_disconnect"):
+                self._lib.ei_disconnect(self._ei)
             self._lib.ei_unref(self._ei)
             self._ei = None

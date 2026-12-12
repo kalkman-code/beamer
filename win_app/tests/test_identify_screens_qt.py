@@ -1,15 +1,18 @@
-"""Screen numbers with synthetic displays/settings; run from Claude, one process."""
+"""Screen numbers with synthetic displays and settings in a separate process."""
 
+import gc
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QEventLoop, QRect, QRectF, QTimer, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QRect, QRectF, QTimer, QTimerEvent, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 import identify_overlay
@@ -19,6 +22,12 @@ from core.return_edge import Rect
 from diagram import AtlasCanvas
 from sender import LinkSender
 import test_crossing_page_parity as fixture
+
+
+def layer_shell_route():
+    """IdentifyScreens' own check: a Linux Wayland session shows the numbers through the layer-shell
+    helper, never through focusable Qt windows."""
+    return sys.platform.startswith("linux") and QGuiApplication.platformName().startswith("wayland")
 
 
 class IdentifyOverlayTests(unittest.TestCase):
@@ -81,7 +90,14 @@ class IdentifyOverlayTests(unittest.TestCase):
         screen = self.app.primaryScreen()
         geometry = screen.geometry()
         display = {"0": Rect(geometry.x(), geometry.y(), geometry.width(), geometry.height())}
+        if layer_shell_route():
+            # Wayland hands the numbers to the layer-shell helper; stand in for it with the same
+            # number windows the other platforms show, so the flags and the expiry stay covered.
+            helper = self.enterContext(patch.object(controller, "_start_layer_shell",
+                                                    side_effect=lambda _assignments: controller._show_qt()))
         controller.show_numbers({"0": 1}, display)
+        if layer_shell_route():
+            helper.assert_called_once_with([(screen, 1)])
         first = controller.windows[0]
         self.assertEqual(first.geometry(), geometry)
         self.assertEqual(first.number, 1)
@@ -91,6 +107,9 @@ class IdentifyOverlayTests(unittest.TestCase):
         self.assertTrue(first.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
         self.assertTrue(first.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
         self.assertEqual(controller._expiry.interval(), 3000)
+        self.assertTrue(controller._expiry.isSingleShot())
+        self.assertTrue(controller._expiry.isActive())
+        timer_id = controller._expiry.timerId()
         clock.return_value = 2.9
         remaining = controller._expiry.remainingTime()
         for _ in range(100):
@@ -98,6 +117,8 @@ class IdentifyOverlayTests(unittest.TestCase):
         self.assertIs(controller.windows[0], first)
         self.assertTrue(first.isVisible())
         self.assertEqual(len(controller.windows), 1)
+        if layer_shell_route():
+            helper.assert_called_once()
         self.assertEqual(controller.windows[0].number, 1)
         self.assertLessEqual(controller._expiry.remainingTime(), remaining)
         # Observe expiry directly; a separate wait timer can finish before an offscreen timeout
@@ -116,6 +137,9 @@ class IdentifyOverlayTests(unittest.TestCase):
         self.assertTrue(expired, "the three-second overlay expiry timer did not fire within five seconds")
         self.assertFalse(controller.windows)
         clock.return_value = 3.0
+        self.assertTrue(QCoreApplication.sendEvent(controller._expiry, QTimerEvent(timer_id)))
+        self.assertFalse(controller._expiry.isActive())
+        self.assertFalse(controller.windows)
         controller.show_numbers({"0": 2}, display)
         self.assertEqual(controller.windows[0].number, 2)
 
@@ -147,13 +171,15 @@ class IdentifyOverlayTests(unittest.TestCase):
     def test_helper_failed_start_and_timeout_both_fall_back(self):
         controller = identify_overlay.IdentifyScreens()
         self.addCleanup(controller.stop)
+        # Wayland never falls back to focusable Qt windows; without layer-shell or XWayland it shows nothing.
+        fallbacks = 0 if QGuiApplication.platformName().startswith("wayland") else 1
         failed = Mock()
         failed.readAllStandardError.return_value = b"optional binding missing"
         controller._process = failed
         controller._pending = [("screen", 1)]
         with patch.object(controller, "_show_qt") as show:
             controller._helper_finished(failed)
-            show.assert_called_once()
+            self.assertEqual(show.call_count, fallbacks)
         timed_out = Mock()
         timed_out.readAllStandardError.return_value = b""
         controller._process = timed_out
@@ -161,7 +187,21 @@ class IdentifyOverlayTests(unittest.TestCase):
             controller._fallback()
             timed_out.kill.assert_called_once()
             timed_out.waitForFinished.assert_called_once_with(250)
-            show.assert_called_once()
+            self.assertEqual(show.call_count, fallbacks)
+
+    def test_released_helper_does_not_keep_a_parentless_controller_alive(self):
+        controller = identify_overlay.IdentifyScreens()
+        controller._pending = [(self.app.primaryScreen(), 1)]
+        with patch.object(identify_overlay.QProcess, "start"):
+            controller._start_layer_shell(controller._pending)
+        controller.stop()
+        alive = weakref.ref(controller)
+        del controller
+        gc.collect()
+        self.assertIsNone(alive(), "the helper's slots still hold the controller")
+        # Held through those slots, the controller was freed inside the helper's deferred delete,
+        # and its destructor deleted the same helper a second time.
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_helper_failure_logs_backend_and_bounded_stderr(self):
         controller = identify_overlay.IdentifyScreens()
@@ -174,6 +214,32 @@ class IdentifyOverlayTests(unittest.TestCase):
             controller._log_helper_failure(process, "exited before readiness")
         self.assertEqual(len(controller._helper_stderr), 2048)
         self.assertIn("layer-shell helper exited before readiness", recorded.output[0])
+
+    def test_each_screen_is_its_own_tile_with_name_and_number(self):
+        import theme
+        from PySide6.QtGui import QColor
+        theme.init_fonts()  # offscreen Qt ships no fonts; the name check needs real glyphs
+        tile = {"x": 0, "y": 0, "w": 320, "h": 100, "displays": {
+            "1": {"x": 160, "y": 0, "w": 160, "h": 100}, "0": {"x": 0, "y": 0, "w": 160, "h": 100}}}
+        canvas = AtlasCanvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.resize(600, 260)
+        canvas.set_tiles({"own": tile, "peer": {"x": 320, "y": 0, "w": 160, "h": 100}},
+                         {"own": "This PC", "peer": "Laptop"},
+                         {"own": {"state": "this"}, "peer": {"state": "edge"}}, "peer", own_id="own")
+        image = canvas.grab().toImage()
+        left, right = canvas.display_rect("own", "0"), canvas.display_rect("own", "1")
+        seam = round(left.right())
+        ground = QColor(theme.colour("ground")).rgb()
+        # No machine box behind the two screens: the gap between them shows the map's ground.
+        for y in (left.top() + 20, left.center().y(), left.bottom() - 20):
+            self.assertEqual(image.pixelColor(seam, round(y)).rgb(), ground)
+        badges = sorted((number, display) for peer, display, number, _ in canvas.display_number_rects if peer == "own")
+        self.assertEqual(badges, [(1, "0"), (2, "1")])
+        # The second screen shows its own Screen 2 label centred inside the screen.
+        row = [image.pixelColor(x, round(right.center().y())).rgb()
+               for x in range(round(right.left()) + 8, round(right.right()) - 8)]
+        self.assertGreater(len(set(row)), 2)
 
     def test_map_badges_and_overlay_assignments_use_same_numbers(self):
         tile = {"x": 0, "y": 0, "w": 320, "h": 100, "displays": {
@@ -192,7 +258,8 @@ class IdentifyOverlayTests(unittest.TestCase):
     def test_sender_dispatch_and_older_peer_no_op(self):
         callback = Mock()
         sender = SimpleNamespace(links=SimpleNamespace(caps=lambda peer: {"identify_screens"}),
-                                 identify_callback=callback, _call=lambda fn, *args: fn(*args))
+                                 identify_callback=callback, _call=lambda fn, *args: fn(*args),
+                                 _book=SimpleNamespace(group_payload_allowed=lambda peer, message: True))
         message = protocol.identify_screens_msg({"0": 1})
         LinkSender.on_message(sender, b"peer", message)
         callback.assert_called_once_with(b"peer", {"0": 1})
@@ -207,12 +274,18 @@ class IdentifyOverlayTests(unittest.TestCase):
         with patch.object(kvm, "parse_args", return_value=SimpleNamespace(identify_x11="[]")), \
                 patch.object(identify_overlay, "run_x11_helper", return_value=0) as child, \
                 patch.object(kvm, "_claim_instance") as claim, \
+                patch('core.node_receiver_runtime.startup_role',
+                      side_effect=AssertionError('Identify helper read the role store')) as role, \
+                patch.object(kvm.portable_runtime, 'initialise',
+                             side_effect=AssertionError('Identify helper initialised settings')) as initialise, \
                 patch.object(kvm.app_config, "load_config") as load:
             with self.assertRaises(SystemExit) as exit_result:
                 kvm.main()
             self.assertEqual(exit_result.exception.code, 0)
             child.assert_called_once_with("[]")
             claim.assert_not_called()
+            role.assert_not_called()
+            initialise.assert_not_called()
             load.assert_not_called()
 
     def test_stacked_display_badges_leave_text_rows_clear(self):
@@ -226,6 +299,7 @@ class IdentifyOverlayTests(unittest.TestCase):
         canvas = AtlasCanvas()
         self.addCleanup(canvas.deleteLater)
         canvas.resize(600, 260)
+        canvas.set_identifying(True)
         for height in (25, 28, 31, 36, 48):
             width = 40 if height < 32 else 140
             tiles = {"own": {"x": 0, "y": 0, "w": width, "h": height},
@@ -281,7 +355,10 @@ class IdentifyPageTests(unittest.TestCase):
                 patch.object(window, "_displays_changed"), \
                 patch.object(window, "_refresh_own_displays"), \
                 patch.object(window, "_own_displays", return_value=displays), \
-                patch.object(window.identify_screens, "_show_qt") as show:
+                patch.object(window.identify_screens, "_show_qt") as qt, \
+                patch.object(window.identify_screens, "_start_layer_shell") as layer_shell:
+            # Wayland shows the overlay through the layer-shell helper, everywhere else through Qt windows.
+            show = layer_shell if layer_shell_route() else qt
             window._identify_screens()
             clock.return_value = 2.9
             for callback in (window.sender.identify_callback, window.server._callbacks["identify"]):

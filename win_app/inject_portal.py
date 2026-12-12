@@ -17,7 +17,7 @@ Shift, AltGr or supported dead-accent sequence is not typed (logged once). And a
 so a key typed with Shift changed around it is let go at once and each of the peer's repeats types
 it again. The desktop reports a lock's new state only after the lock key is let go, a moment later,
 so input after a Caps Lock or Num Lock Beamer plays waits for that report (LOCK_SECONDS at most): a
-letter planned before it is typed for the old lock, Shift and all (KWin 6.7.5, 14-10-2026).
+letter planned before it is typed for the old lock, Shift and all (observed on KWin 6.7.5).
 
 The pointer is moved with libei's absolute pointer where the desktop offers one (GNOME does), at
 a position Beamer keeps in desktop_portal, since no Wayland app can ask where the pointer is."""
@@ -26,6 +26,7 @@ import logging
 import os
 import queue
 import select
+import sys
 import threading
 import time
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -65,6 +66,9 @@ LOCK_SECONDS = 0.15
 LOCK_KEYS = (58, 69)
 # Input waiting for the session beyond this is dropped, not queued without end.
 MAX_PENDING = 512
+# A move reversing the queued one cannot be summed into it (a wall absorbs each separately), so up
+# to this many such moves may wait beyond MAX_PENDING.
+MOVE_SLACK = 64
 # How long an app pasting Beamer's clipboard has to take it.
 WRITE_SECONDS = 5.0
 # libei's capabilities (libei.py), here so this module imports without libei.
@@ -76,18 +80,17 @@ BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112, "back": 0x113, "forwa
 DISCRETE_PER_CLICK = 120
 PIXELS_PER_CLICK = 40.0
 
-NO_PORTAL = ("This desktop does not let apps control the keyboard and mouse (it has no RemoteDesktop "
-             "portal with libei), so another machine cannot drive this one and the clipboard is not shared.")
-REFUSED = ("The desktop did not allow Beamer to control this PC. Choose Ask again and allow the requested "
-           "keyboard and pointer access in the desktop prompt.")
-ENDED = "The desktop stopped letting Beamer control this machine: {detail}"
-CLOSED = ("Remote control was stopped from the desktop, so another machine cannot drive this one and the "
-          "clipboard is not shared until Beamer restarts.")
-MISSING = "Beamer cannot control this machine: {detail}"
+NO_PORTAL = ('This desktop cannot give Beamer remote keyboard and mouse control. This computer cannot receive input or share its clipboard.')
+REFUSED = ('The desktop did not allow Beamer to control this computer. Choose Ask again and allow keyboard and pointer access.')
+ENDED = 'The desktop stopped letting Beamer control this computer: {detail}'
+CLOSED = ('The desktop stopped remote control. This computer cannot receive input or share its clipboard until Beamer restarts.')
+MISSING = 'Beamer cannot control this computer: {detail}'
 
 # Called with one of the sentences above when the session cannot start or ends; set by the app.
 on_problem: Optional[Callable[[str], None]] = None
 on_permission: Optional[Callable[[str, str, bool], None]] = None
+on_clipboard_state: Optional[Callable[[bool], None]] = None
+on_clipboard_stop: Optional[Callable[[], None]] = None
 
 
 def _report_permission(status: str, detail: str = "", retryable: bool = False) -> None:
@@ -96,6 +99,40 @@ def _report_permission(status: str, detail: str = "", retryable: bool = False) -
             on_permission(status, detail, retryable)
         except Exception:
             LOGGER.exception("Could not report RemoteDesktop permission state")
+
+
+def _notify_clipboard_state(enabled: bool) -> None:
+    callback = on_clipboard_state
+    if callback is not None:
+        try:
+            callback(enabled)
+        except Exception:
+            LOGGER.exception("Could not report portal clipboard state")
+        return
+    try:
+        import clipboard_portal
+    except Exception:
+        return
+    try:
+        clipboard_portal.on_portal_clipboard_state(enabled)
+    except Exception:
+        LOGGER.exception("Could not configure Wayland clipboard fallback")
+
+
+def _notify_clipboard_stop() -> None:
+    callback = on_clipboard_stop
+    if callback is not None:
+        try:
+            callback()
+        except Exception:
+            LOGGER.exception("Could not stop portal clipboard fallback")
+        return
+    clipboard_portal = sys.modules.get("clipboard_portal")
+    if clipboard_portal is not None:
+        try:
+            clipboard_portal.stop_fallback()
+        except Exception:
+            LOGGER.exception("Could not stop Wayland clipboard fallback")
 
 
 class WaylandLayout(Layout):
@@ -173,6 +210,10 @@ class _QueuedMove:
         self.dx += dx
         self.dy += dy
 
+    def can_add(self, dx: int, dy: int) -> bool:
+        return ((self.dx == 0 or dx == 0 or (self.dx > 0) == (dx > 0)) and
+                (self.dy == 0 or dy == 0 or (self.dy > 0) == (dy > 0)))
+
     def __call__(self, session) -> None:
         session.move_by(self.dx, self.dy)
 
@@ -200,6 +241,7 @@ class Remote:
         self._stopping = threading.Event()
         self._lock = threading.Lock()
         self.ready = threading.Event()
+        self._mover = lambda x, y: self.submit(lambda remote: remote.place(x, y))
         self.problem: Optional[str] = None
         self._terminal = False   # refused or impossible: never asked again this run
         self._closed = False     # stopped for good (Beamer quitting)
@@ -214,8 +256,11 @@ class Remote:
         self.ei = None
         self.handle = None
         self.clipboard_enabled = False
+        self.clipboard_requested = False
+        self.clipboard_request_error: Optional[str] = None
         self._devices: List[object] = []   # resumed, in the order they came
         self._added: List[object] = []
+        self._keyboard_device = None
         self._sequence = 0
         self._eis_at: Optional[float] = None
         self._held: List[Callable] = []    # input waiting for the devices to resume
@@ -223,6 +268,7 @@ class Remote:
         self.group = 0
         self.locks = 0
         self._locks_due: Optional[float] = None  # set while the desktop's word on a lock key is awaited
+        self._lock_prediction: Optional[int] = None
         self.state = KeyState()
         self.pressed: Set[int] = set()
         self.buttons: Dict[int, object] = {}
@@ -232,6 +278,7 @@ class Remote:
         self.offered: List[str] = []
         self.ours = False
         self.changes = 0
+        self.clipboard_write_stamp: Optional[int] = None
         self.offer: Dict[str, bytes] = {}
 
     # -- from any thread ---------------------------------------------------------
@@ -309,18 +356,22 @@ class Remote:
             return
         move = _QueuedMove(dx, dy)
         with self._enqueue_lock:
-            if self._commands.qsize() >= MAX_PENDING:
+            append = False
+            full = self._commands.qsize() >= MAX_PENDING
+            if full:
                 with self._commands.mutex:
                     queued = self._commands.queue
                     marker = queued[-1][2] if queued else None
-                    if isinstance(marker, _QueuedMove):
+                    if isinstance(marker, _QueuedMove) and marker.can_add(dx, dy):
                         marker.add(dx, dy)
                         self._said_full = False
                         return
-                if not self._said_full:
-                    self._said_full = True
-                    LOGGER.warning("Remote control is not keeping up; input from the peer is dropped until it does")
-                return
+                    append = isinstance(marker, _QueuedMove) and len(queued) < MAX_PENDING + MOVE_SLACK
+                if not append:
+                    if not self._said_full:
+                        self._said_full = True
+                        LOGGER.warning("Remote control is not keeping up; input from the peer is dropped until it does")
+                    return
             self._said_full = False
             self._commands.put((move, None, move))
         self._wake()
@@ -424,7 +475,9 @@ class Remote:
             self.handle, dict(options, handle_token=("s", handle_token))), timeout=REQUEST_SECONDS)
         try:
             portal_.call(CLIPBOARD, "RequestClipboard", "oa{sv}", (self.handle, {}))
-        except portal.PortalError:
+            self.clipboard_requested = True
+        except portal.PortalError as exc:
+            self.clipboard_request_error = str(exc)
             LOGGER.info("The desktop offers no clipboard with remote control")
         try:
             started = portal_.request(INTERFACE, "Start", "osa{sv}", lambda handle_token: (
@@ -446,9 +499,10 @@ class Remote:
         self._generation += 1
         self._eis_at = time.monotonic()
         self.problem = None
+        _notify_clipboard_state(self.clipboard_enabled)
         self.ready.set()
         _report_permission("ready")
-        desktop_portal.set_mover(lambda x, y: self.submit(lambda remote: remote.place(x, y)))
+        desktop_portal.set_mover(self._mover)
 
     def _wait(self) -> None:
         if self.portal.pending() or (not self._commands.empty() and self._input_ready()):
@@ -471,6 +525,10 @@ class Remote:
         if self._locks_due is not None:
             if time.monotonic() < self._locks_due:
                 return False
+            # Older Mutter does not report modifier changes caused by this sender's own keys.
+            if self._lock_prediction is not None:
+                self.locks = self._lock_prediction
+                self._lock_prediction = None
             self._locks_due = None
         if self._with(CAP_KEYBOARD) is not None and (self._with(CAP_POINTER_ABSOLUTE) or self._with(CAP_POINTER)):
             return True
@@ -503,8 +561,9 @@ class Remote:
                 return
 
     def _end(self) -> None:
-        desktop_portal.set_mover(None)
+        desktop_portal.clear_mover(self._mover)
         self.ready.clear()
+        _notify_clipboard_stop()
         try:
             if self.ei is not None:
                 self.release_held()
@@ -570,21 +629,27 @@ class Remote:
                     listed.remove(device)
             # Buttons it held went with it: the desktop lets go of a removed device's input.
             self.buttons = {code: held for code, held in self.buttons.items() if held is not device}
+            self._refresh_keyboard()
         elif kind == "device_resumed":
             device = event[1]
             if device not in self._devices:
                 self._devices.append(device)
             self._sequence += 1
             self.ei.start(device, self._sequence)
+            self._refresh_keyboard()
         elif kind == "device_paused":
             if event[1] in self._devices:
                 self._devices.remove(event[1])
+            self._refresh_keyboard()
         elif kind == "modifiers" and self.layout is not None:
-            _device, depressed, _latched, locked, group = event[1:6]
+            device, depressed, _latched, locked, group = event[1:6]
+            if device is not self._keyboard_device:
+                return
             self.group = group
             self.locks = self.layout.keymap.core_mods(locked) & (LOCK_MASK | NUM_LOCK_MASK)
             if not self.layout.keymap.core_mods(depressed) & (LOCK_MASK | NUM_LOCK_MASK):
                 self._locks_due = None  # the word on the lock key's release, not its press
+                self._lock_prediction = None
         elif kind == "disconnect":
             raise _Problem(ENDED.format(detail="its input connection closed"))
 
@@ -594,7 +659,20 @@ class Remote:
             regions = [Rect(x, y, width, height) for x, y, width, height, _scale in device.regions()]
             if regions:
                 desktop_portal.set_regions(regions)
-        if device.has(CAP_KEYBOARD) and self.layout is None:
+
+    def _refresh_keyboard(self) -> None:
+        device = self._with(CAP_KEYBOARD)
+        if device is self._keyboard_device:
+            return
+        self._keyboard_device = device
+        self.layout = None
+        self.group = 0
+        self.locks = 0
+        self._locks_due = None
+        self._lock_prediction = None
+        self.state = KeyState()
+        self.pressed.clear()
+        if device is not None:
             try:
                 text = device.keymap()
                 if text:
@@ -614,6 +692,9 @@ class Remote:
             return
         for code, down in presses:
             if down:
+                if code in LOCK_KEYS and code not in self.pressed:
+                    pending = self.locks if self._lock_prediction is None else self._lock_prediction
+                    self._lock_prediction = pending ^ (LOCK_MASK if code == 58 else NUM_LOCK_MASK)
                 self.pressed.add(code)
             elif code in self.pressed:
                 self.pressed.discard(code)
@@ -688,6 +769,7 @@ class Remote:
         self.portal.call(CLIPBOARD, "SetSelection", "oa{sv}", (self.handle, {"mime_types": ("as", list(offer))}))
         self.ours = True
         self.stamp += 1
+        self.clipboard_write_stamp = self.stamp
         return True
 
     def open_selection(self, mime: str) -> Optional[int]:
@@ -803,6 +885,14 @@ def start() -> None:
     remote().start()
 
 
+def can_receive_input() -> bool:
+    session = _remote
+    if session is not None and session.problem is not None:
+        # Preserve next-input recovery with a saved token; start() keeps refusals terminal.
+        session.start()
+    return session is not None and session.ready.is_set() and session.problem is None
+
+
 def request_again() -> None:
     remote().request_again()
 
@@ -810,6 +900,7 @@ def request_again() -> None:
 def stop() -> None:
     if _remote is not None:
         _remote.stop()
+    _notify_clipboard_stop()
 
 
 def _warn_once(message: str, item: str, _said: Set[str] = set()) -> None:
@@ -818,15 +909,24 @@ def _warn_once(message: str, item: str, _said: Set[str] = set()) -> None:
         LOGGER.warning(message, item)
 
 
-def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
+def inject_key(name: str, down: bool, us: Optional[str] = None, cased: bool = False) -> None:
     def go(session: Remote) -> None:
         # As input_injector's: with BEAMER_DEBUG, the key as the peer named it and the locks it is planned for.
-        LOGGER.debug("key %s %s (us %s, locks %s)", name, "down" if down else "up", us, session.locks)
+        LOGGER.debug("key %s %s (us %s, locks %s%s)", name, "down" if down else "up", us, session.locks,
+                     ", cased" if cased else "")
         if session.layout is None and len(name) == 1:
             return  # a named key needs no layout; a character does
-        session.keys(wayland_steps(plan_key(name, down, us, session.state, session.layout, session.group, session.locks)))
+        session.keys(wayland_steps(plan_key(name, down, us, session.state, session.layout, session.group, session.locks,
+                                            cased=cased)))
 
     remote().submit(go, release=not down)
+
+
+def inject_cased_key(name: str, down: bool, us: Optional[str] = None) -> None:
+    """A key from a peer with the `caps_case` capability (WIRE.md section 2): each letter is typed
+    in the case it arrived in, whatever the desktop's Caps Lock (as reported, or predicted after a
+    lock key Beamer played). The receiver calls this in place of inject_key for such a peer."""
+    inject_key(name, down, us, cased=True)
 
 
 def inject_text(text: str) -> None:

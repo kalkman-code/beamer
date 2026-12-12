@@ -578,9 +578,13 @@ class VersionTests(unittest.TestCase):
         self.assertEqual([pc["pair_id"] for pc in discovery.pcs()], [None] * 5)
 
     def test_a_beacon_whose_name_cannot_be_shown_is_dropped(self):
-        discovery = pairing.Discovery(bind_port=0)
-        discovery._note_beacon(pairing.beacon_msg("\ud800", 24820), ("127.0.0.1", 24821))
-        self.assertEqual(discovery.pcs(), [])
+        # A lone surrogate, a newline (a forged second row in the machines list) and a bidi
+        # override (a name that reads backwards) are all text no window can show as it is.
+        for name in ("\ud800", "PC\nStudio Mac", "‮cp.exe"):
+            with self.subTest(name=repr(name)):
+                discovery = pairing.Discovery(bind_port=0)
+                discovery._note_beacon(pairing.beacon_msg(name, 24820), ("127.0.0.1", 24821))
+                self.assertEqual(discovery.pcs(), [])
 
     def test_only_one_attempt_runs_at_a_time(self):
         discovery = pairing.Discovery(bind_port=0)
@@ -607,23 +611,23 @@ class VersionTests(unittest.TestCase):
             discovery._note_beacon(pairing.beacon_msg(f"PC-{number}", 24820), (f"10.1.{number // 250}.{number % 250 + 1}", 24821))
         self.assertEqual(len(discovery._seen), pairing.MAX_SEEN_HOSTS)
         # A full list lets a newcomer in, the longest quiet making way for it.
-        discovery._note_beacon(pairing.beacon_msg("REAL-PC", 24820), ("10.9.9.9", 24821))
-        self.assertIn("REAL-PC", [pc["name"] for pc in discovery.pcs()])
+        discovery._note_beacon(pairing.beacon_msg("example-pc", 24820), ("192.0.2.9", 24821))
+        self.assertIn("example-pc", [pc["name"] for pc in discovery.pcs()])
         # A flood can still crowd it off again. The way through is the PC's address, typed:
         # that one is never the one to go.
-        discovery._finding = ("10.9.9.9", 24821)
+        discovery._finding = ("192.0.2.9", 24821)
         for second in range(6):
             clock.advance(1.0)
             if second % 2 == 0:
-                discovery._note_beacon(pairing.beacon_msg("REAL-PC", 24820), ("10.9.9.9", 24821))
+                discovery._note_beacon(pairing.beacon_msg("example-pc", 24820), ("192.0.2.9", 24821))
             for number in range(200):
                 discovery._note_beacon(pairing.beacon_msg("FORGED", 24820), (f"10.3.{second}.{number + 1}", 24821))
-            self.assertIn("REAL-PC", [pc["name"] for pc in discovery.pcs()])
+            self.assertIn("example-pc", [pc["name"] for pc in discovery.pcs()])
             self.assertEqual(len(discovery._seen), pairing.MAX_SEEN_HOSTS)
         discovery._finding = None
         clock.advance(pairing.BEACON_STALE_SECONDS + 1)
-        discovery._note_beacon(pairing.beacon_msg("LATE-PC", 24820), ("10.2.0.1", 24821))
-        self.assertEqual([pc["name"] for pc in discovery.pcs()], ["LATE-PC"])
+        discovery._note_beacon(pairing.beacon_msg("example-late-pc", 24820), ("192.0.2.1", 24821))
+        self.assertEqual([pc["name"] for pc in discovery.pcs()], ["example-late-pc"])
 
     def test_a_datagram_of_nothing_but_brackets_is_just_ignored(self):
         self.assertIsNone(pairing.decode(b"[" * pairing.MAX_DATAGRAM_BYTES))

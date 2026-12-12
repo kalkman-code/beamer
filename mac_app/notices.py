@@ -2,6 +2,8 @@
 
 import secrets
 
+from core.i18n import N_, tr
+
 
 
 def user_notifications():
@@ -32,6 +34,15 @@ def _presenter_class():
             def userNotificationCenter_willPresentNotification_withCompletionHandler_(self, _centre, _note, handler):
                 handler(self.options)
 
+            def userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler_(self, _centre, response, handler):
+                try:
+                    from PyObjCTools import AppHelper
+
+                    AppHelper.callAfter(self.activate, response.notification().request().identifier(),
+                                       response.actionIdentifier())
+                finally:
+                    handler()
+
         _PRESENTER = BeamerNoticePresenter
     return _PRESENTER
 
@@ -43,6 +54,7 @@ class Notices:
         self._asked = False
         # The centre holds its delegate weakly.
         self._presenter = None
+        self._audio_action = None
 
     def _module(self):
         return self.framework() if callable(self.framework) else self.framework
@@ -58,13 +70,24 @@ class Notices:
             self._presenter.options = (framework.UNNotificationPresentationOptionBanner
                                        | framework.UNNotificationPresentationOptionList
                                        | framework.UNNotificationPresentationOptionSound)
+            self._presenter.activate = self._activate
             centre.setDelegate_(self._presenter)
             options = framework.UNAuthorizationOptionAlert | framework.UNAuthorizationOptionSound
             centre.requestAuthorizationWithOptions_completionHandler_(options, lambda *_args: None)
         except Exception:
             self.logger.info("Could not request notification authorisation", exc_info=True)
 
-    def post(self, title, body) -> bool:
+    def _activate(self, identifier, action):
+        entry = self._audio_action
+        if entry is None or identifier != entry[0]:
+            return
+        choices = {'beamer-audio-allow': True, 'beamer-audio-decline': False,
+                   'com.apple.UNNotificationDefaultActionIdentifier': None}
+        if action in choices:
+            self._audio_action = None
+            entry[1](choices[action])
+
+    def post(self, title, body, *, audio_action=None) -> bool:
         self.ask()
         try:
             framework = self._module()
@@ -73,9 +96,19 @@ class Notices:
             content.setTitle_(title)
             content.setBody_(body)
             content.setSound_(framework.UNNotificationSound.defaultSound())
-            request = framework.UNNotificationRequest.requestWithIdentifier_content_trigger_(
-                secrets.token_urlsafe(24), content, None
-            )
+            identifier = secrets.token_urlsafe(24)
+            if audio_action is not None:
+                category = 'beamer-audio-approval'
+                options = framework.UNNotificationActionOptionForeground
+                choices = (('beamer-audio-allow', N_('Allow')), ('beamer-audio-decline', N_('Decline')))
+                actions = [framework.UNNotificationAction.actionWithIdentifier_title_options_(name, tr(label), options)
+                           for name, label in choices]
+                settings = framework.UNNotificationCategory.categoryWithIdentifier_actions_intentIdentifiers_options_(
+                    category, actions, [], 0)
+                centre.setNotificationCategories_({settings})
+                content.setCategoryIdentifier_(category)
+                self._audio_action = identifier, audio_action
+            request = framework.UNNotificationRequest.requestWithIdentifier_content_trigger_(identifier, content, None)
             centre.addNotificationRequest_withCompletionHandler_(request, None)
             return True
         except Exception:

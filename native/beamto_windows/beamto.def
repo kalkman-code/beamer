@@ -1,0 +1,4 @@
+LIBRARY BeamerShell
+EXPORTS
+    DllCanUnloadNow PRIVATE
+    DllGetClassObject PRIVATE

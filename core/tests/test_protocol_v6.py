@@ -499,13 +499,32 @@ _DROP = object()
 
 
 class HelloAndWelcome(unittest.TestCase):
+    def test_optional_ping_support_does_not_consume_a_capability_slot(self):
+        for builder, reader, field in ((protocol.hello_v6, protocol.read_hello, 24820),
+                                       (protocol.welcome_v6, protocol.read_welcome, True)):
+            caps = [f"cap{i}" for i in range(16)]
+            legacy = builder(ID_A, "Peer", "macos", "1.6.0", caps, field)
+            self.assertNotIn("ping_rtt", legacy["data"])
+            upgraded = builder(ID_A, "Peer", "macos", "1.6.0", caps, field, ping_rtt=True)
+            self.assertIs(reader(upgraded)["ping_rtt"], True)
+            self.assertEqual(reader(upgraded)["caps"], caps)
+            disabled = dict(legacy, data=dict(legacy["data"], ping_rtt=False))
+            self.assertIs(reader(disabled)["ping_rtt"], False)
+            for invalid in (None, 0, 1, "true", [], {}):
+                with self.subTest(reader=reader.__name__, invalid=invalid):
+                    bad = dict(legacy, data=dict(legacy["data"], ping_rtt=invalid))
+                    with self.assertRaises(protocol.ProtocolError):
+                        reader(bad)
+                    with self.assertRaises(ValueError):
+                        builder(ID_A, "Peer", "macos", "1.6.0", caps, field, ping_rtt=invalid)
+
     def test_builders_read_back(self):
-        hello = protocol.hello_v6(ID_A, "Studio Mac", "macos", "1.5.0", ["clipboard"], 24820, hw="aa:bb:cc:dd:ee:ff")
+        hello = protocol.hello_v6(ID_A, "Studio Mac", "macos", "1.5.0", ["clipboard"], 24820, hw="00:00:5e:00:53:01")
         read = protocol.read_hello(hello)
         self.assertEqual(read["id"], ID_A)
         self.assertEqual(read["name"], "Studio Mac")
         self.assertEqual(read["port"], 24820)
-        self.assertEqual(read["hw"], "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(read["hw"], "00:00:5e:00:53:01")
         self.assertEqual(hello["data"]["version"], 6)
         welcome = protocol.welcome_v6(ID_B, "PC", "windows", "1.5.0", ["text"], accepts=True)
         read = protocol.read_welcome(welcome)
@@ -520,9 +539,13 @@ class HelloAndWelcome(unittest.TestCase):
         echo = protocol.ping_msg(echo=7)
         self.assertEqual(protocol.read_ping(probe), {"probe": 7})
         self.assertEqual(protocol.read_ping(echo), {"echo": 7})
+        self.assertEqual(protocol.read_ping(protocol.ping_msg(probe=8, rtt_ms=24)),
+                         {"probe": 8, "rtt_ms": 24})
         for data in (
             {"probe": True}, {"probe": 0}, {"probe": 2**31},
             {"echo": "7"}, {"probe": 7, "echo": 8},
+            {"rtt_ms": True}, {"rtt_ms": -1}, {"rtt_ms": 3001},
+            {"rtt_ms": "24"},
         ):
             with self.subTest(data=data):
                 self.assertIsNone(protocol.read_ping({"type": "ping", "data": data}))
@@ -545,7 +568,7 @@ class HelloAndWelcome(unittest.TestCase):
             "long platform": _hello(platform="a" * 17),
             "empty app": _hello(app=""),
             "app of 33": _hello(app="1" * 33),
-            "upper-case hw": _hello(hw="AA:BB:CC:DD:EE:FF"),
+            "upper-case hw": _hello(hw="00:00:5E:00:53:01"),
             "not a hello": {"type": "ping", "data": {}},
         }
         for label, message in cases.items():
@@ -631,7 +654,7 @@ class Focus(unittest.TestCase):
     def test_other_fields_malformed_are_flagged_for_refuse(self):
         target = protocol.id_text(ID_B)
         for extra in ({"edge": "left"}, {"offset": 0.5}, {"edge": "middle", "offset": 0.5},
-                      {"edge": "left", "offset": True}, {"resistance_px": 1001}, {"resistance_px": -1},
+                      {"edge": "left", "offset": True}, {"resistance_px": 2001}, {"resistance_px": -1},
                       {"resistance_px": 12.5}, {"reach": [protocol.id_text(ID_C)] * 2},
                       {"reach": [protocol.id_text(bytes([n]) * 16) for n in range(1, 34)]},
                       {"reach": ["bad"]}, {"reach": "x"}, {"stay": False}, {"stay": 1}):

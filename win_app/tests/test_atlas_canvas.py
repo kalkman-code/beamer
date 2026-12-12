@@ -14,6 +14,27 @@ class AtlasCanvasTests(unittest.TestCase):
 
         self.app = QApplication.instance() or QApplication([])
 
+    def test_ledger_map_fills_card_without_extending_thirds_grid_past_displays(self):
+        from PySide6.QtGui import QImage
+        from diagram import AtlasCanvas
+        import theme
+
+        canvas = AtlasCanvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.ledger_height = True
+        canvas.setFixedSize(640, 260)
+        canvas.set_tiles({"home": {"x": 0, "y": 0, "w": 160, "h": 100},
+                          "peer": {"x": 160, "y": 0, "w": 160, "h": 100}},
+                         {"home": "This PC", "peer": "Studio PC"}, {}, "peer", own_id="home")
+        canvas._geometry()
+        own, peer = canvas.tile_rect("home"), canvas.tile_rect("peer")
+        self.assertAlmostEqual(own.left(), 12, delta=1)
+        self.assertAlmostEqual(peer.right(), canvas.width() - 12, delta=1)
+        image = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+        canvas.render(image)
+        self.assertEqual(image.pixelColor(round(own.left() + own.width() / 3), 8).name(),
+                         theme.colour("ground"))
+
     def test_per_screen_desk_canvas_keeps_a0_b0_a1_and_b1_grouped_by_machine(self):
         from diagram import AtlasCanvas
         from core.tests.crossing_harness import per_screen_layout
@@ -31,6 +52,99 @@ class AtlasCanvasTests(unittest.TestCase):
         self.assertLess(a0.center().x(), b0.center().x())
         self.assertLess(b0.center().x(), a1.center().x())
         self.assertGreater(b1.top(), b0.top())
+
+    def test_every_screen_is_its_own_tile_with_its_number_and_machine_name(self):
+        from PySide6.QtGui import QImage
+        from PySide6.QtCore import QRectF
+        from unittest.mock import patch
+        import diagram
+        from diagram import AtlasCanvas
+        from core.tests.crossing_harness import per_screen_layout
+
+        canvas = AtlasCanvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.resize(720, 300)
+        canvas.set_tiles(per_screen_layout("home", "peer", a_sizes=((160, 90), (160, 90)),
+                                           b_sizes=((160, 90), (160, 90))),
+                         {"home": "This PC", "peer": "Studio Mac"},
+                         {"home": {}, "peer": {"state": "edge", "crosses": True}}, "peer", own_id="home")
+        canvas.render(QImage(canvas.size(), QImage.Format.Format_ARGB32))
+        numbers = {(peer, display): box for peer, display, _number, box in canvas.display_number_rects}
+        for peer, display in (("home", "0"), ("home", "1"), ("peer", "0"), ("peer", "1")):
+            with self.subTest(peer=peer, display=display):
+                screen = canvas.display_rect(peer, display)
+                self.assertTrue(screen.contains(canvas.screen_title_rects[peer, display]))
+                label_rect = canvas.screen_label_rects[(peer, display)]
+                self.assertTrue(screen.contains(label_rect))
+                self.assertTrue(screen.contains(numbers[(peer, display)]))
+                self.assertFalse(label_rect.intersects(numbers[(peer, display)]))
+
+    def test_b1_corner_pads_sit_where_b1_meets_a0_and_a1(self):
+        from PySide6.QtGui import QImage
+        from diagram import AtlasCanvas
+        from core import ways
+        from core.tests.crossing_harness import per_screen_layout
+
+        tiles = per_screen_layout("home", "peer")
+        settings = {"machine_id": "home", "peers": [{"id": "peer", "port": 24820, "side": ""}], "zones": []}
+        state = ways.compile_layout(settings, tiles, now=10)["tiles"]["peer"]
+        canvas = AtlasCanvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.resize(720, 300)
+        canvas.set_tiles(tiles, {"home": "This PC", "peer": "Studio Mac"},
+                         {"peer": {**state, "crosses": True}}, "peer", own_id="home")
+        canvas.render(QImage(canvas.size(), QImage.Format.Format_ARGB32))
+        self.assertEqual({corner for _peer, corner, _opacity in canvas.corner_marks}, {"bottom_left", "bottom_right"})
+        b1 = canvas.display_rect("peer", "1")
+        for corner, vertex in (("bottom_right", b1.topLeft()), ("bottom_left", b1.topRight())):
+            with self.subTest(corner=corner):
+                point = canvas._corner_point("peer", corner)
+                self.assertAlmostEqual(point.x(), vertex.x(), delta=0.5)
+                self.assertAlmostEqual(point.y(), vertex.y(), delta=0.5)
+                self.assertEqual(canvas._corner_at(point), ("peer", corner))
+
+        b0 = canvas.display_rect("peer", "0").center()
+        self.assertFalse(canvas._tile_contains("home", b0), "the gap between This PC's screens is not This PC")
+        self.assertTrue(canvas._tile_contains("home", canvas.display_rect("home", "1").center()))
+
+    def test_a_gap_between_one_machine_s_screens_is_not_drawn_as_that_machine(self):
+        from PySide6.QtGui import QImage
+        from diagram import AtlasCanvas
+        import theme
+
+        canvas = AtlasCanvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.resize(720, 300)
+        canvas.set_tiles({"home": {"x": 0, "y": 0, "w": 160, "h": 100},
+                          "peer": {"x": 160, "y": 0, "w": 480, "h": 100, "displays": {
+                              "0": {"x": 0, "y": 0, "w": 100, "h": 100},
+                              "1": {"x": 200, "y": 0, "w": 100, "h": 100}}}},
+                         {"home": "This PC", "peer": "Studio Mac"}, {"peer": {"state": "edge"}}, "peer",
+                         own_id="home")
+        image = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+        canvas.render(image)
+        gap = canvas.display_rect("peer", "0").right() + 10, canvas.display_rect("peer", "0").center().y()
+        self.assertEqual(image.pixelColor(round(gap[0]), round(gap[1])).name(), theme.colour("ground"))
+        inside = canvas.display_rect("peer", "1").center()
+        self.assertEqual(image.pixelColor(round(inside.x()), round(inside.y()) + 30).name(), theme.colour("panel"))
+
+    def test_seam_halos_follow_the_contacted_screen_instead_of_the_machine_bounds(self):
+        from diagram import AtlasCanvas
+        from core import ways
+        from core.tests.crossing_harness import per_screen_layout
+        tiles=per_screen_layout('home','peer',a_sizes=((160,90),(160,90)),b_sizes=((160,90),(160,90)))
+        settings=dict(machine_id='home',peers=[dict(id='peer',port=24820,side='')],zones=[])
+        state=ways.compile_layout(settings,tiles,now=10)['tiles']['peer']
+        canvas=AtlasCanvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.resize(720,300)
+        canvas.set_tiles(tiles,{'home':'This PC','peer':'Studio Mac'},{'peer':state},'peer',own_id='home')
+        own=canvas.tiles['home']
+        screen=ways._display_frames(own)[0]
+        one,two=canvas.seam_line(own,canvas.tile_rect('home'),('bottom',0,160),screen=screen)
+        vertex=canvas._corner_point('peer','bottom_right')
+        self.assertAlmostEqual(two.x(),vertex.x()-11)
+        self.assertAlmostEqual(two.y(),vertex.y())
 
     def test_split_b1_offset_draws_past_the_nominal_group_bounds(self):
         from diagram import AtlasCanvas
@@ -102,7 +216,7 @@ class AtlasCanvasTests(unittest.TestCase):
             for x in range(max(0, int(rect.left()) + 20), min(image.width(), int(rect.right()) - 20)))
         self.assertTrue(visible_ink)
 
-    def test_internal_display_frames_are_drawn_only_for_multiple_displays(self):
+    def test_only_a_machine_with_several_screens_draws_each_screen_as_its_own_tile(self):
         from unittest.mock import patch
         from PySide6.QtCore import Qt, QRectF
         from PySide6.QtGui import QImage
@@ -131,9 +245,11 @@ class AtlasCanvasTests(unittest.TestCase):
                 canvas.render(image)
             tile = canvas.tile_rect("home")
             badges = [box for peer, _display, _number, box in canvas.display_number_rects if peer == "home"]
-            self.assertEqual(len(badges), len(displays))
+            expected_badges = len(displays) if len(displays) > 1 or canvas.identifying else 0
+            self.assertEqual(len(badges), expected_badges)
             for badge in badges:
                 self.assertIn(badge, rounded_rects)
+            self.assertEqual(tile in rounded_rects, len(displays) == 1, "the machine's own box")
             return [rect for rect in rounded_rects
                     if rect.left() >= tile.left() + 1 and rect.top() >= tile.top() + 1
                     and rect.right() <= tile.right() - 1 and rect.bottom() <= tile.bottom() - 1
@@ -144,7 +260,8 @@ class AtlasCanvasTests(unittest.TestCase):
                "right": {"x": 1728, "y": 0, "w": 1728, "h": 1117}}
         self.assertEqual(internal_frames(one), [])
         self.assertCountEqual(internal_frames(two),
-                              [canvas.display_rect("home", display).adjusted(2, 2, -2, -2) for display in two])
+                              [canvas.display_rect("home", display).adjusted(2, 2, -2, -2)
+                               for display in two])
 
     def _wrapping_canvas(self, **states):
         from PySide6.QtCore import Qt
@@ -180,8 +297,8 @@ class AtlasCanvasTests(unittest.TestCase):
                          {("left", "wraps to MacBook Pro"), ("top", "wraps to MacBook Pro")})
 
     def test_no_wrap_label_ever_lands_on_the_name_the_detail_line_or_another_label(self):
-        """rc4 on the Mac: wrap labels over the tile's name, and three of them stacked when one machine
-        wrapped Top, Right and Bottom. Every set of sides for one machine at every height, and for two."""
+        """Wrap labels must clear the tile name and one another, even when one machine wraps Top,
+        Right and Bottom. Check every combination of sides and height with one and two machines."""
         import itertools
         from PySide6.QtCore import QRectF, Qt
         from PySide6.QtGui import QFontMetrics, QImage
@@ -250,12 +367,14 @@ class AtlasCanvasTests(unittest.TestCase):
         import theme
 
         def foot_is_signal(canvas, peer):
-            rect = canvas.tile_rect(peer)
             image = canvas.grab().toImage()
+            dpr = image.devicePixelRatio()
+            pill = canvas.footer_pill_rects[peer]
+            self.assertGreaterEqual(pill.top(), canvas.tile_rect(peer).bottom())
             signal = QColor(theme.colour("signal"))
             return any(abs(image.pixelColor(x, y).red() - signal.red()) < 20 and abs(image.pixelColor(x, y).blue() - signal.blue()) < 20
-                       for y in range(int(rect.bottom()) - 24, int(rect.bottom()) - 8)
-                       for x in range(int(rect.left()) + 40, int(rect.right()) - 40))
+                       for y in range(round(pill.top() * dpr), round(pill.bottom() * dpr))
+                       for x in range(round(pill.left() * dpr), round(pill.right() * dpr)))
         wrapped, _rect = self._wrapping_canvas(b={"crosses": True, "wraps": ["right"]})
         self.assertTrue(foot_is_signal(wrapped, "b"))
         off, _rect = self._wrapping_canvas(b={"crosses": False, "edge_off": True})
@@ -344,13 +463,13 @@ class AtlasCanvasTests(unittest.TestCase):
         canvas.set_tiles({"home": {"x": 0, "y": 0, "w": 160, "h": 100},
                           "peer": {"x": 172, "y": 0, "w": 160, "h": 100}},
                          {"home": "This PC", "peer": "Studio PC"},
-                         {"peer": {"state": "edge", "announcement": "Crosses on the right."}}, "peer")
+                         {"peer": {"state": "edge", "announcement": "Crosses on the right."}}, "peer", own_id="home")
         self.addCleanup(canvas.deleteLater)
         canvas.show()
         canvas.setFocus()
         QTest.keyClick(canvas, Qt.Key.Key_Down)
         self.assertEqual(canvas.tiles["peer"]["y"], 33)
-        self.assertIn("Studio PC, right of This PC, bottom third.", canvas.accessibleDescription())
+        self.assertIn("Studio PC, right of This computer, bottom third.", canvas.accessibleDescription())
 
     def test_rename_cancel_and_save_actions(self):
         from PySide6.QtCore import Qt

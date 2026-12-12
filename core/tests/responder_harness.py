@@ -14,6 +14,17 @@ from core import protocol, receiver
 from core.return_edge import Rect
 
 
+def reset_receiver_cursor(link):
+    link.cursor_motion = receiver.cursor_motion.Motion()
+    link.cursor_point = None
+    link.cursor_safe = False
+    link.cursor_unsettled_truth = None
+    link.cursor_disabled = False
+    link.cursor_overhead = 0.0
+    link.cursor_slow = 0
+    return link
+
+
 def token(seed):
     return base64.urlsafe_b64encode(bytes((seed + i) % 256 for i in range(32))).decode("ascii").rstrip("=")
 
@@ -35,7 +46,7 @@ def entry(peer, name, **fields):
         "name": name,
         "platform": "macos",
         "token": fields.pop("token", None) or TOKENS.get(peer),
-        "host": "192.168.77.9",
+        "host": "192.0.2.9",
         "port": 24820,
         "hw": "",
         "send": True,
@@ -121,6 +132,9 @@ class FakeDesktop:
     def monitors(self):
         return list(self._monitors)
 
+    def display_map(self):
+        return {str(index): rect for index, rect in enumerate(self.monitors())}
+
     def cursor_position(self):
         return self.cursor
 
@@ -163,13 +177,13 @@ class FakeClipboard:
         return True
 
 
-CAPS = ["clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings"]
+CAPS = ["clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings",
+        protocol.CROSSING_HOLD_CAPABILITY]
 
 
 def free_port():
-    """A port nothing listens on now. A test's own settings use it, never Beamer's 24820, which the
-    installed app on the same machine holds whenever it runs: a suite run while it was closed
-    once took that port from it (01-10-2026)."""
+    """A free port for isolated test settings. Use it instead of Beamer's usual port so the
+    installed app can keep or reclaim its listener while tests run."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
@@ -187,7 +201,7 @@ def wait_for(predicate, timeout=3.0):
 class Machine:
     """A responder listening on loopback, with fakes at every platform edge."""
 
-    def __init__(self, peers, zones=(), caps=CAPS, away=False, desktop=None, notch_span=None, own=HERE, name="Here", unlock=None, hardware=None, hw=None, identify_callback=None):
+    def __init__(self, peers, zones=(), caps=CAPS, away=False, desktop=None, notch_span=None, own=HERE, name="Here", unlock=None, hardware=None, hw=None, identify_callback=None, shortcuts=None, listener=None):
         self.own = own
         self.settings = Settings(peers, zones, own)
         self.book = receiver.PeerBook(self.settings.load, self.settings.save)
@@ -226,6 +240,8 @@ class Machine:
             paired_callback=lambda peer, ids: self.paired.append((peer, ids)),
             link_callback=lambda peer, up: self.links.append((peer, up)),
             announce=lambda peer: list(self.announcements.get(peer, [])),
+            shortcuts_provider=shortcuts,
+            listener=listener,
         )
         self.port = None
 

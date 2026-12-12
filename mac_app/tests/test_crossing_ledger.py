@@ -2,14 +2,20 @@
 
 import copy
 import itertools
+from types import SimpleNamespace
 from unittest import mock
 
 import AppKit
 
 from core import ways
 import test_part_edge_thirds as thirds
+from design_offscreen import settle
+from test_appearance_contrast import Bitmap, contrast
+from test_complayout import click
 from test_crossing_page_machines import BEE, SEA, Page, press, token
+import highlight_style
 import ledger
+import theme
 
 
 class LedgerTests(Page):
@@ -18,6 +24,75 @@ class LedgerTests(Page):
     picked = thirds.PartEdgeThirds.picked
     pick_thirds = thirds.PartEdgeThirds.pick_thirds
     whole_edge = thirds.PartEdgeThirds.whole_edge
+
+    def test_ledger_state_fill_uses_the_shared_inner_padding(self):
+        bounds = AppKit.NSMakeRect(0, 0, 80, 30)
+        content = highlight_style.content_frame(bounds)
+        self.assertEqual((content.origin.x, content.origin.y, content.size.width, content.size.height),
+                         (8, 3, 64, 24))
+
+    def test_selected_corner_glyph_contrasts_with_its_pressed_fill(self):
+        self.layout()
+        button = self.corner("top_left")
+        press(button)
+        self.assertEqual(button.kind, "on")
+        self.addCleanup(theme.set_dark, theme.is_dark())
+        for dark in (False, True):
+            theme.set_dark(dark)
+            for pressed in (False, True):
+                with self.subTest(dark=dark, pressed=pressed):
+                    button.pressed = pressed
+                    button.setNeedsDisplay_(True)
+                    bitmap = Bitmap(button)
+                    fill = bitmap.pixel(16, 14)
+                    stroke = bitmap.pixel(10.5, 14)
+                    self.assertGreaterEqual(contrast(stroke, fill), 3)
+
+    def test_active_edge_segment_contrasts_with_its_pressed_fill(self):
+        self.layout()
+        self.pick_thirds(["start"])
+        self.open_other_ways()
+        self.window.crossing_ledger.setFrameSize_((700, 700))
+        chip = self.row().contact()
+        self.assertIn("start", chip.bar)
+        self.addCleanup(theme.set_dark, theme.is_dark())
+        for dark in (False, True):
+            with self.subTest(dark=dark):
+                theme.set_dark(dark)
+                chip.pressed = True
+                chip.setNeedsDisplay_(True)
+                bitmap = Bitmap(chip)
+                fill = bitmap.pixel(chip.bar_x() + 3, 7)
+                stroke = bitmap.pixel(chip.bar_x() + 3, 13)
+                self.assertGreaterEqual(contrast(stroke, fill), 3, (chip.bounds(), stroke, fill))
+
+    def open_other_ways(self):
+        # The ledger sits in the closed Other crossing controls fold inside Advanced edges.
+        self.window._select_page("crossing")
+        self.window.crossing_page.show_advanced_edges(True)
+        if not self.window.crossing_page.grouped_other.is_open:
+            self.window.crossing_page.toggle_other_ways()
+        settle(self.window.window)
+
+    def shortcut_row(self, peer):
+        self.window.crossing_ledger.rows[peer].jump._clicked()
+        settle(self.window.window)
+        row = self.window.shortcut_customiser.rows['peer:' + peer]
+        self.assertFalse(row['recorder'].view.isHiddenOrHasHiddenAncestor())
+        return row
+
+    def test_keyboard_ring_tracks_fractional_chip_resizes(self):
+        self.layout()
+        chip = self.chip("top")
+        self.window.window.keyboard_navigation = True
+        chip._ring(True)
+        for width, height in ((101.25, 33.75), (137.6, 36.2), (108.125, 31.125)):
+            chip.setFrameSize_((width, height))
+            chip.layoutSubtreeIfNeeded()
+            expected = AppKit.NSInsetRect(chip.bounds(), chip.ring_inset, chip.ring_inset)
+            actual = chip.ring.frame()
+            for got, wanted in zip((*actual.origin, *actual.size), (*expected.origin, *expected.size)):
+                self.assertAlmostEqual(got, wanted, delta=1e-6)
 
     def rebuilt(self):
         window = self.build([(peer["id"], peer["token"], peer["name"],
@@ -224,7 +299,7 @@ class LedgerTests(Page):
         self.assertFalse(self.row().notch.isEnabled())
 
     def test_the_notch_checkbox_says_notch_and_return_through_it_shows_only_with_the_notch(self):
-        # rc4: the checkbox said only On or Off, so where the notch was chosen could not be found.
+        # The checkbox said only On or Off, and the notch choice was hard to find.
         self.layout()
         self.window.has_notch = True
         self.window._show_arrangement()
@@ -237,7 +312,8 @@ class LedgerTests(Page):
         self.assertEqual(self.row().notch.accessibilityLabel(), "Notch, on")
         returns = self.row().notch_return
         self.assertFalse(returns.isHidden())
-        self.assertEqual(returns.title(), "Return through the notch")
+        self.assertEqual(returns.title(), "Come back through the notch")
+        self.assertEqual(returns.state(), 1)
         returns.setState_(1)
         press(returns)
         zone = next(zone for zone in self.store.current()["zones"] if zone["kind"] == "notch")
@@ -252,15 +328,22 @@ class LedgerTests(Page):
     def test_cycle_tick_and_jump_chord_round_trip_without_changing_ways(self):
         self.layout()
         before = self.ways_of(BEE)
+        self.window.shortcut_goes_to.value = 'ticked'
         for on in (False, True):
-            self.row().cycle.setState_(int(on))
+            self.window.panel.refresh()
             press(self.row().cycle)
+            switch = self.window.panel._cycle_controls[token(100)]
+            self.assertFalse(switch.view.isHiddenOrHasHiddenAncestor())
+            self.assertNotEqual(switch.value, on)
+            click(switch.view)
             self.rebuilt()
-            self.assertEqual(self.row().cycle.state(), int(on))
+            self.assertIs(self.store.current()['peers'][0]['shortcut_cycle'], on)
+            self.window.shortcut_goes_to.value = 'ticked'
         import widgets
-        recorder = self.row().jump
+        recorder = self.shortcut_row(BEE)['recorder']
         event = mock.Mock()
         event.type.return_value = AppKit.NSEventTypeKeyDown
+        event.isARepeat.return_value = False
         event.modifierFlags.return_value = AppKit.NSEventModifierFlagCommand
         event.keyCode.return_value = next(code for code, name in widgets.SPECIAL_KEY_NAMES.items() if name == "f18")
         event_api = mock.Mock()
@@ -272,9 +355,12 @@ class LedgerTests(Page):
             self.assertIsNone(recorder.monitor)
         self.rebuilt()
         self.assertEqual(self.row().jump.value, "cmd+f18")
-        self.assertIn("F18", self.row().jump.view.toolTip())
+        # The map row is a link into Switching shortcuts: the chip shows the chord, the tooltip names the destination.
+        self.assertIn("F18", self.row().jump.key.text)
+        self.assertEqual(self.row().jump.view.toolTip(), "Opens Switching shortcuts for Bee.")
         self.assertEqual(self.ways_of(BEE), before)
-        press(self.row().clear)
+        self.shortcut_row(BEE)
+        self.window.shortcut_customiser.menu_for('peer:' + BEE).itemWithTitle_('Disable').target().fire_(None)
         self.assertEqual(self.row().jump.value, "")
 
     def test_offline_row_is_dimmed_but_ways_remain_live_and_saved(self):
@@ -293,7 +379,7 @@ class LedgerTests(Page):
     def test_armed_jump_survives_a_cell_refresh_and_escape_cancels(self):
         import widgets
         self.layout()
-        recorder = self.row().jump
+        recorder = self.shortcut_row(BEE)['recorder']
         event_api = mock.Mock()
         event_api.addLocalMonitorForEventsMatchingMask_handler_.return_value = object()
         with mock.patch.object(widgets.AppKit, "NSEvent", event_api):
@@ -308,13 +394,13 @@ class LedgerTests(Page):
             escape.keyCode.return_value = 53
             self.assertIsNone(recorder._recorded(escape))
             self.assertIsNone(recorder.monitor)
-            self.assertEqual(recorder.value, "")
+            self.assertEqual(recorder.value, self.row().jump.value)
 
     def test_arming_another_row_cancels_the_first_without_dropping_the_guard(self):
         import widgets
         self.layout(second=True)
-        ledger = self.window.crossing_ledger
-        first, second = ledger.rows[BEE].jump, ledger.rows[SEA].jump
+        first = self.shortcut_row(BEE)['recorder']
+        second = self.window.shortcut_customiser.rows['peer:' + SEA]['recorder']
         event_api = mock.Mock()
         event_api.addLocalMonitorForEventsMatchingMask_handler_.side_effect = [object(), object()]
         with mock.patch.object(widgets.AppKit, "NSEvent", event_api):
@@ -352,6 +438,7 @@ class LedgerTests(Page):
     def test_chips_wrap_in_lines_and_corner_grid_is_two_by_two_at_both_widths(self):
         __import__("theme").init_fonts()
         self.layout(second=True)
+        self.open_other_ways()
         for width in (687, 399):
             self.window.crossing_ledger.setFrameSize_((width, 700))
             row = self.row()
@@ -372,6 +459,7 @@ class LedgerTests(Page):
 
     def test_selected_machine_status_dot_is_inset_from_the_rule_at_both_widths(self):
         self.layout()
+        self.open_other_ways()
         for width in (687, 399):
             self.window.crossing_ledger.setFrameSize_((width, 700))
             row = self.row()
@@ -381,14 +469,17 @@ class LedgerTests(Page):
             self.assertGreaterEqual(machine.origin.x + row.name.view.frame().origin.x, 12)
             self.assertGreaterEqual(row.status.view.frame().origin.x, 12)
 
-    def test_jump_idle_is_a_text_button_or_fitted_chip_and_only_armed_is_a_field(self):
+    def test_jump_link_fits_and_opens_the_native_recorder(self):
         import widgets
         self.layout()
         row = self.row()
-        self.window.crossing_ledger.setFrameSize_((760, 700))
+        table = self.window.crossing_ledger
+        table.removeFromSuperview()
+        table.setFrameSize_((760, 700))
+        table.layoutSubtreeIfNeeded()
         self.assertGreaterEqual(row.jump_caption.view.frame().size.width - 4,
                                 row.jump_caption.view.attributedStringValue().size().width)
-        self.assertEqual(row.jump.key.text, "Set a key")
+        self.assertEqual(row.jump.key.text, "Change jump shortcut ›")
         self.assertEqual(row.jump.view.layer().borderWidth(), 0)
         row.jump.on_change("cmd+f18")
         chip = row.jump.view
@@ -397,22 +488,26 @@ class LedgerTests(Page):
         self.assertTrue(row.jump.key.mono)
         self.assertEqual(row.jump.key.size, __import__("theme").TYPE["small"])
         self.assertGreaterEqual(chip.frame().size.width, row.jump.key.view.attributedStringValue().size().width + 12)
-        self.assertFalse(row.clear.isHidden())
-        self.assertEqual(row.clear.frame().origin.y, chip.frame().origin.y)
-        idle_height = chip.frame().size.height
+        recorder = self.shortcut_row(BEE)['recorder']
+        self.assertEqual(recorder.value, 'cmd+f18')
+        self.assertFalse(recorder.caps.isHidden())
         event_api = mock.Mock()
         event_api.addLocalMonitorForEventsMatchingMask_handler_.return_value = object()
         with mock.patch.object(widgets.AppKit, "NSEvent", event_api):
-            row.jump._clicked()
-            self.assertGreater(chip.frame().size.height, idle_height)
-            self.assertFalse(row.jump.hint.view.isHidden())
-            row.jump.cancel()
-        self.assertEqual(chip.frame().size.height, idle_height)
+            recorder._clicked()
+            self.assertTrue(recorder.caps.isHidden())
+            # The chip says "Press keys…" in its own one-line label while it records.
+            self.assertFalse(recorder.live.view.isHidden())
+            recorder.cancel()
+        self.assertFalse(recorder.caps.isHidden())
 
     def test_narrow_block_insets_every_cell_from_the_selection_rule(self):
         self.layout(second=True)
         ledger = self.window.crossing_ledger
+        # These explicit cell-width checks must not inherit the page's Auto Layout width.
+        ledger.removeFromSuperview()
         ledger.setFrameSize_((399, 700))
+        ledger.layoutSubtreeIfNeeded()
         for row in ledger.rows.values():
             for key in ("edge", "corner", "notch", "keys"):
                 self.assertGreaterEqual(row.cells[key].frame().origin.x, 10)
@@ -426,7 +521,13 @@ class LedgerTests(Page):
         press(self.chip("left"))
         press(self.corner("top_left"))
         before = self.ways_of(BEE)
+        from kvm_bridge_app import TrayApp
+        app = SimpleNamespace(settings_store=self.store, controller=self.controller, control_window=self.window)
+        self.window.left_out_handler = lambda token, enabled: TrayApp._set_left_out(app, token, enabled)
         press(self.row().leave)
+        exclusion = self.window.panel._left_out_switches[token(100)]
+        self.assertFalse(exclusion.view.isHiddenOrHasHiddenAncestor())
+        click(exclusion.view)
         row = self.row()
         self.assertTrue(row.dimmed)
         self.assertEqual(row.status_text, "Windows · Left out")
@@ -442,7 +543,12 @@ class LedgerTests(Page):
         press(row.corner_buttons["top_left"])
         self.assertEqual(self.store.current(), held)
         self.assertEqual(self.ways_of(BEE), before)
-        press(row.leave)
+        self.window.panel.refresh()
+        exclusion = self.window.panel._left_out_switches[token(100)]
+        self.assertTrue(exclusion.value)
+        self.assertFalse(exclusion.view.isHiddenOrHasHiddenAncestor())
+        self.assertTrue(exclusion.view.accessibilityPerformPress())
+        self.assertFalse(self.store.current()['peers'][0].get('left_out', False))
         self.assertFalse(self.row().dimmed)
         self.assertTrue(self.row().contact().segments["start"].isEnabled())
         self.assertTrue(self.row().chips["left"].enabled)
@@ -473,13 +579,14 @@ class LedgerTests(Page):
         self.layout()
         self.row().jump.on_change("cmd+f18")
         ledger = self.window.crossing_ledger
+        ledger.removeFromSuperview()
         ledger.setFrameSize_((440, 700))
+        ledger.layoutSubtreeIfNeeded()
         self.assertTrue(all(header.view.isHidden() for header in ledger.headers))
         row = self.row()
-        self.assertEqual(row.cells["machine"].frame().origin.x + row.cells["machine"].frame().size.width, 440)
-        self.assertEqual(row.cells["edge"].frame().size.width, 440 - 24)
-        self.assertGreaterEqual(row.cells["edge"].frame().origin.y,
-                                row.cells["machine"].frame().origin.y + row.cells["machine"].frame().size.height)
+        self.assertLessEqual(row.cells["machine"].frame().origin.x + row.cells["machine"].frame().size.width,
+                             row.cells["edge"].frame().origin.x)
+        self.assertEqual(row.cells["edge"].frame().origin.y, row.cells["machine"].frame().origin.y)
         self.assertEqual(row.cells["corner"].frame().origin.y, row.cells["notch"].frame().origin.y)
         self.assertEqual(row.cells["notch"].frame().origin.y, row.cells["keys"].frame().origin.y)
         self.assertGreaterEqual(row.cells["corner"].frame().origin.y,
@@ -496,27 +603,88 @@ class LedgerTests(Page):
                     self.assertLessEqual(cell.frame().origin.y + frame.origin.y + frame.size.height,
                                          row.frame().size.height)
 
+    def test_keys_take_their_own_line_when_the_narrow_row_cannot_hold_them_beside(self):
+        # 224 is the table at the 640 window minimum zoomed to 200%; keys beside the notch need 318.
+        self.layout()
+        self.row().jump.on_change("cmd+f18")
+        ledger = self.window.crossing_ledger
+        ledger.removeFromSuperview()
+        ledger.setFrameSize_((224, 700))
+        ledger.layoutSubtreeIfNeeded()
+        row = self.row()
+        keys = row.cells["keys"].frame()
+        self.assertEqual((keys.origin.x, keys.size.width), (12, 224 - 24))
+        self.assertGreaterEqual(keys.origin.y, max(
+            row.cells[key].frame().origin.y + row.cells[key].frame().size.height for key in ("corner", "notch")))
+        self.assertFalse(row.jump.view.isHidden())
+        for cell in row.cells.values():
+            for control in cell.subviews():
+                if not control.isHidden():
+                    frame = control.frame()
+                    self.assertLessEqual(cell.frame().origin.x + frame.origin.x + frame.size.width, 224)
+                    self.assertLessEqual(cell.frame().origin.y + frame.origin.y + frame.size.height,
+                                         row.frame().size.height)
+
     def test_window_width_selects_table_or_stacked_rows_without_sideways_scroll(self):
         from mac_app.tests.design_offscreen import settle
         from mac_app.tests.settings_layout_offscreen import measure
         self.layout(second=True)
-        self.window._select_page("crossing")
-        for width, narrow in ((960, False), (640, True), (1440, False)):
+        self.open_other_ways()
+        # The table opens in the Crossing deck, which takes the page column: a table from 1040 on.
+        # The map and the edges stay stacked at every width, so a wide window gives the ledger the
+        # whole page width.
+        for width, narrow in ((1040, False), (640, True), (1040, False), (1440, False)):
             with self.subTest(width=width):
                 self.window.window.setFrame_display_(((100000, 100000), (width, 900)), False)
                 for _ in range(4):
                     settle(self.window.window)
+                self.assertEqual(self.window.crossing_page.main.orientation(),
+                                 AppKit.NSUserInterfaceLayoutOrientationVertical)
+                self.assertEqual(self.window.crossing_page.advanced_edges.orientation(),
+                                 AppKit.NSUserInterfaceLayoutOrientationVertical)
                 table = self.window.crossing_ledger
-                self.assertEqual(table.bounds().size.width < table.narrow_below(), narrow)
+                self.assertEqual(table.bounds().size.width < table.narrow_below(), narrow, (table.bounds().size.width, table.narrow_below()))
                 self.assertEqual(all(header.view.isHidden() for header in table.headers), narrow)
                 self.assertFalse(self.window.pages["crossing"].hasHorizontalScroller())
                 self.assertEqual(measure(self.window, "crossing")["overflows"], [])
+                self.assertFalse(self.window.window.isVisible())
+
+    def test_help_sits_below_the_ledger_as_fine_print_without_covering_machine_controls(self):
+        # Since 4cca7969e a details row that would hide only a sentence or two is fine print in
+        # place, so "How to edit edges" has no button to open it.
+        from mac_app.tests.design_offscreen import settle
+        from mac_app.tests.test_settings_layout_acceptance import frame_in
+        self.layout()
+        self.window._select_page("crossing")
+        page = self.window.crossing_page
+        page.show_advanced_edges(True)
+        page.toggle_other_ways()
+        help_row = page.grouped_help
+        ways_view = page.sections['ways'].view
+        for width in (640, 1300):
+            with self.subTest(width=width):
+                self.window.window.setFrame_display_(((100000, 100000), (width, 900)), False)
+                settle(self.window.window)
+                self.assertTrue(help_row.view.isDescendantOf_(ways_view))
+                self.assertTrue(page.grouped_other.view.isDescendantOf_(ways_view))
+                self.assertTrue(getattr(help_row, 'fine_print', False))
+                self.assertEqual(help_row.view.accessibilityLabel(), 'How to edit edges')
+                self.assertFalse(help_row.view.isHiddenOrHasHiddenAncestor())
+                help_frame = frame_in(help_row.view, ways_view)
+                self.assertGreater(help_frame.size.height, 0)
+                ledger_frame = frame_in(self.window.crossing_ledger, ways_view)
+                self.assertFalse(AppKit.NSIntersectsRect(help_frame, ledger_frame))
+                if ways_view.isFlipped():
+                    self.assertGreaterEqual(help_frame.origin.y, ledger_frame.origin.y + ledger_frame.size.height)
+                else:
+                    self.assertLessEqual(help_frame.origin.y + help_frame.size.height, ledger_frame.origin.y)
                 self.assertFalse(self.window.window.isVisible())
 
     def test_thirds_bar_segments_are_nine_point_hit_targets_inside_the_contact_chip(self):
         for side in ways.EDGES:
             self.layout(side)
             self.window._select_page("crossing")
+            self.open_other_ways()
             self.window.crossing_ledger.setFrameSize_((700, 700))
             chip = self.row().contact()
             for part, segment in chip.segments.items():
@@ -530,6 +698,8 @@ class LedgerTests(Page):
 
     def test_changes_keep_the_same_row_controls_and_do_not_hide_the_ledger(self):
         self.layout()
+        self.window.crossing_page.toggle_other_ways()
+        self.assertFalse(self.window.crossing_ledger.isHidden())
         row = self.row()
         controls = list(row.chips.values()) + list(row.corner_buttons.values())
         with mock.patch("motion.set_hidden", wraps=__import__("motion").set_hidden) as hidden:
@@ -547,8 +717,9 @@ class LedgerTests(Page):
         self.assertEqual(ledger.accessibilityRole(), AppKit.NSAccessibilityTableRole)
         self.assertEqual(row.accessibilityRole(), AppKit.NSAccessibilityRowRole)
         self.assertEqual(ledger.accessibilityRows(), [row])
-        self.assertEqual(len(ledger.accessibilityColumns()), 5)
-        self.assertEqual([header.text for header in ledger.headers], ["Machine", "Edges", "Corners", "Notch", "Keys"])
+        self.assertEqual(len(ledger.accessibilityColumns()), 4)
+        self.assertEqual([header.text for header in ledger.headers],
+                         ["Computer", "Edges", "Corners & notch" if ledger.has_notch else "Corners", "", "Keys"])
         self.assertEqual(row.accessibilityLabel(), "Bee")
         segment = row.contact().segments["start"]
         self.assertEqual(segment.accessibilityRole(), AppKit.NSAccessibilityButtonRole)
@@ -573,28 +744,37 @@ class LedgerTests(Page):
         press(row.contact())
         self.assertEqual(row.contact().accessibilityLabel(), "Top edge, touches Bee, off")
 
-    def test_inline_rename_cancel_and_save_use_the_same_row(self):
+    def test_rename_link_cancels_and_saves_from_the_computer_card(self):
         self.layout()
         row = self.row()
         press(row.rename)
-        self.assertTrue(row.renaming)
-        self.assertEqual(row.rename_hint.text, "Return saves, Escape cancels")
-        row.name_field.setStringValue_("Cancelled")
-        row.finish_rename(False)
+        _name, rename, box, field, _scope, delegate = self.window.panel._rename_views[token(100)]
+        self.assertEqual(self.window.page, 'computers')
+        self.assertFalse(rename.isHiddenOrHasHiddenAncestor())
+        click(rename)
+        self.assertFalse(box.isHiddenOrHasHiddenAncestor())
+        field.setStringValue_("Cancelled")
+        delegate.control_textView_doCommandBySelector_(field, None, "cancelOperation:")
         self.assertEqual(row.name.text, "Bee")
-        press(row.rename)
-        row.name_field.setStringValue_("Studio PC")
-        row.finish_rename(True)
+        click(rename)
+        field.setStringValue_("Studio PC")
+        delegate.control_textView_doCommandBySelector_(field, None, "insertNewline:")
+        self.assertEqual(self.store.current()['peers'][0]['label'], 'Studio PC')
+        self.window._select_page('crossing')
+        self.window.refresh()
         self.assertIs(self.row(), row)
         self.assertEqual(row.name.text, "Studio PC")
 
-    def test_inline_rename_scope_stays_inside_machine_cell_before_the_next_block(self):
+    def test_rename_scope_stays_with_the_native_computer_editor(self):
         self.layout()
         self.controller.cfg.same_on_both = False
-        row = self.row()
-        press(row.rename)
-        for width in (399, 687):
-            self.window.crossing_ledger.setFrameSize_((width, 700))
-            self.assertFalse(row.scope.view.isHidden())
-            scope = row.scope.view.frame()
-            self.assertLessEqual(scope.origin.y + scope.size.height, row.cells["machine"].frame().size.height)
+        press(self.row().rename)
+        _name, rename, box, _field, scope, _delegate = self.window.panel._rename_views[token(100)]
+        click(rename)
+        for width in (640, 900):
+            self.window.window.setFrame_display_(((100000, 100000), (width, 900)), False)
+            settle(self.window.window)
+            card = box.superview()
+            self.assertFalse(scope.view.isHiddenOrHasHiddenAncestor())
+            self.assertTrue(scope.view.isDescendantOf_(card))
+            self.assertLessEqual(AppKit.NSMaxY(scope.view.frame()), card.bounds().size.height + 1)

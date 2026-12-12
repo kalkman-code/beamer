@@ -202,7 +202,7 @@ class BeaconTests(unittest.TestCase):
         idle = self._next_beacon()
         self.assertEqual(idle, {"beamy": 1, "type": "beacon", "name": "Beacon PC", "port": 24820, "pairing": 3,
                                "pair_port": self.pc.service.bind_port,
-                                "platform": "windows", "pair_modes": ["cpace_v3", "sas_v1"]})
+                                "platform": "windows", "pair_modes": ["cpace_v3", "sas_v2"]})
         self.pc.service.begin_pairing()
         live = self._next_beacon()
         while "id" not in live:
@@ -252,6 +252,24 @@ class TcpTests(unittest.TestCase):
         self.assertEqual((saved["host"], saved["port"], saved["id"]), ("127.0.0.1", 24820, pairing._b64(PC_ID)))
         self.assertEqual(self.pc.book.entries[0]["host"], "127.0.0.1")
         self.assertEqual(self.pc.service.outcome, "paired")
+
+    def test_typed_address_without_a_route_fails_clearly_without_saving(self):
+        code = self.pc.service.begin_pairing()
+        for failure in (TimeoutError("timed out"), ConnectionRefusedError("refused"), OSError("no route")):
+            with self.subTest(failure=failure), \
+                    mock.patch.object(pairing.socket, "create_connection", side_effect=failure) as connect:
+                with self.assertRaisesRegex(PairingError, "no_answer"):
+                    self.mac.service.pair_by_address("192.0.2.70", code)
+                connect.assert_called_once_with(("192.0.2.70", pairing.PAIRING_PORT), timeout=pairing.TCP_CONNECT_SECONDS)
+        self.assertFalse(self.mac.book.entries)
+        self.assertEqual(self.pc.service.code, code)
+
+    def test_unresolvable_typed_address_fails_without_connecting(self):
+        with mock.patch.object(pairing.socket, "getaddrinfo", side_effect=socket.gaierror("not found")), \
+                mock.patch.object(pairing.socket, "create_connection") as connect:
+            with self.assertRaisesRegex(PairingError, "no_answer"):
+                self.mac.service.pair_by_address("missing.invalid", "123456")
+        connect.assert_not_called()
 
     def test_a_typed_pairing_address_is_pinned_before_it_is_saved(self):
         code = self.pc.service.begin_pairing()
@@ -468,24 +486,24 @@ class SlotTests(unittest.TestCase):
     def test_one_per_address_and_the_oldest_gives_way(self):
         slots = pairing._Slots(4)
         closed = []
-        keys = [slots.take(f"192.168.77.{n}", lambda n=n: closed.append(n)) for n in range(1, 5)]
+        keys = [slots.take(f"192.0.2.{n}", lambda n=n: closed.append(n)) for n in range(1, 5)]
         self.assertEqual(closed, [])
-        slots.take("192.168.77.2", lambda: closed.append("2b"))
+        slots.take("192.0.2.2", lambda: closed.append("2b"))
         self.assertEqual(closed, [2])
-        slots.take("192.168.77.9", lambda: closed.append(9))
+        slots.take("192.0.2.9", lambda: closed.append(9))
         self.assertEqual(closed, [2, 1])
         slots.release(keys[2])
-        slots.take("192.168.77.10", lambda: closed.append(10))
+        slots.take("192.0.2.10", lambda: closed.append(10))
         self.assertEqual(closed, [2, 1], "a freed slot is used before anyone is replaced")
 
     def test_the_connection_that_bound_the_code_is_never_replaced(self):
         slots = pairing._Slots(4)
         closed = []
-        bound = slots.take("192.168.77.1", lambda: closed.append("bound"))
+        bound = slots.take("192.0.2.1", lambda: closed.append("bound"))
         slots.pin(bound)
         for n in range(2, 12):
-            slots.take(f"192.168.77.{n}", lambda n=n: closed.append(n))
-        slots.take("192.168.77.1", lambda: closed.append("again"))
+            slots.take(f"192.0.2.{n}", lambda n=n: closed.append(n))
+        slots.take("192.0.2.1", lambda: closed.append("again"))
         self.assertNotIn("bound", closed)
         slots.close_all()
         self.assertIn("bound", closed)
@@ -493,16 +511,16 @@ class SlotTests(unittest.TestCase):
     def test_with_every_slot_bound_a_new_connection_is_turned_away(self):
         slots = pairing._Slots(1)
         closed = []
-        slots.pin(slots.take("192.168.77.1", lambda: closed.append("bound")))
-        self.assertIsNone(slots.take("192.168.77.2", lambda: closed.append("new")))
+        slots.pin(slots.take("192.0.2.1", lambda: closed.append("bound")))
+        self.assertIsNone(slots.take("192.0.2.2", lambda: closed.append("new")))
         self.assertEqual(closed, ["new"])
         self.assertEqual(len(slots._held), 1)
 
 
     def test_pinning_a_connection_already_replaced_says_so(self):
         slots = pairing._Slots(1)
-        first = slots.take("10.9.9.1", lambda: None)
-        second = slots.take("10.9.9.2", lambda: None)
+        first = slots.take("198.51.100.1", lambda: None)
+        second = slots.take("198.51.100.2", lambda: None)
         self.assertIs(slots.pin(first), False)
         self.assertIs(slots.pin(second), True)
 
@@ -514,7 +532,7 @@ class BoundToAGoneConnectionTests(unittest.TestCase):
         pc = Machine(self, "Gone PC", PC_ID, "windows")
         code = pc.service.begin_pairing()
         start = PairingClient(pc.service.host.pair_id, code, "Gone", bytes([7]) * 16, version=3, platform="linux", port=24820, peers=list).start()
-        reply, paired, fresh = pc.service._host_handle(start, "10.9.9.1", ("tcp", 99), lambda: False)
+        reply, paired, fresh = pc.service._host_handle(start, "198.51.100.1", ("tcp", 99), lambda: False)
         self.assertIsNone(reply)
         self.assertFalse(pc.service.host.active)
         self.assertEqual(pc.service.host.outcome, "refused")

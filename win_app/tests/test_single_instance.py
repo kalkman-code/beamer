@@ -2,11 +2,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
@@ -14,9 +15,66 @@ import kvm_bridge_win
 
 
 class SingleInstanceTests(unittest.TestCase):
+    def test_quit_cli_bypasses_settings_migration_and_instance_claim(self):
+        with mock.patch.object(sys, 'argv', ['Beamer', '--quit']), \
+                mock.patch.object(kvm_bridge_win, 'send_instance_quit', return_value=True) as quit, \
+                mock.patch.object(kvm_bridge_win, 'prepare_windows_startup', side_effect=AssertionError('migration')), \
+                mock.patch.object(kvm_bridge_win, '_claim_instance', side_effect=AssertionError('claim')):
+            with self.assertRaises(SystemExit) as stopped:
+                kvm_bridge_win.main()
+        self.assertEqual(stopped.exception.code, 0)
+        quit.assert_called_once_with(pid=None)
+
+    def test_quit_protocol_calls_quit_without_raising_the_window(self):
+        import json
+        received = []
+        class Connection:
+            bytesWritten = mock.Mock()
+            def bytesAvailable(self): return 80
+            def canReadLine(self): return True
+            def readLine(self): return json.dumps({'op': 'quit', 'pid': os.getpid()}).encode()
+            def write(self, raw):
+                self.response = json.loads(raw)
+                return len(raw)
+            def bytesToWrite(self): return 0
+            def flush(self): pass
+            def disconnectFromServer(self): pass
+        server = kvm_bridge_win.InstanceSignal(lambda *_: self.fail('activation'),
+            name='beamer-quit-test-' + str(os.getpid()), quit=lambda: received.append(True))
+        try:
+            connection = Connection()
+            server._read(connection)
+            self.app.processEvents()
+            self.assertEqual(connection.response, {'ok': True})
+            self.assertEqual(received, [True])
+        finally:
+            server.close()
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_queued_exposure_refresh_is_cancelled_when_the_window_is_deleted(self):
+        calls = []
+
+        class Window(kvm_bridge_win.WindowsApplication):
+            def __init__(self):
+                QWidget.__init__(self)
+                self._settings_window_handle = QObject(self)
+
+            def _sync_window_activity(self):
+                calls.append(True)
+
+        window = Window()
+        window.eventFilter(window._settings_window_handle, QEvent(QEvent.Type.Expose))
+        self.app.processEvents()
+        self.assertEqual(calls, [True])
+        calls.clear()
+        window.eventFilter(window._settings_window_handle, QEvent(QEvent.Type.Expose))
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        self.assertEqual(calls, [])
 
     def test_hidden_second_launch_does_not_raise_the_existing_window(self):
         with mock.patch.object(kvm_bridge_win, "send_instance_activation") as activate:
@@ -68,10 +126,15 @@ class SingleInstanceTests(unittest.TestCase):
         page = SettingsPage()
         with mock.patch.object(sys, "argv", ["beamer.exe", "--hidden", "--relaunched"]), \
                 mock.patch.object(sys, "frozen", True, create=True), \
-                mock.patch.object(kvm_bridge_win.QProcess, "startDetached", return_value=(True, 123)) as start, \
+                mock.patch.object(kvm_bridge_win, "QProcess") as process_type, \
                 mock.patch.object(kvm_bridge_win.QApplication, "quit") as app_quit:
+            process_type.return_value.startDetached.return_value = True
             page.relaunch()
-        start.assert_called_once_with(sys.executable, ["--hidden", "--relaunched"])
+        process = process_type.return_value
+        process.setProgram.assert_called_once_with(sys.executable)
+        process.setArguments.assert_called_once_with(["--hidden", "--relaunched"])
+        environment = process.setProcessEnvironment.call_args.args[0]
+        self.assertEqual(environment.value("PYINSTALLER_RESET_ENVIRONMENT"), "1")
         page.quit.assert_called_once_with()
         app_quit.assert_not_called()
 
@@ -103,7 +166,7 @@ class SingleInstanceTests(unittest.TestCase):
             'sys.exit(0 if release is None else 1)\n'
         )
         result = subprocess.run([sys.executable, '-c', code, name], timeout=30,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_visible_second_launch_still_raises_the_existing_window(self):
@@ -113,7 +176,12 @@ class SingleInstanceTests(unittest.TestCase):
 
     def test_startup_migrates_the_legacy_task_before_single_instance_handling(self):
         order = []
-        with mock.patch.object(kvm_bridge_win, "parse_args", return_value=type("Args", (), {"hidden": True, "relaunched": False, "identify_x11": None})()), \
+        directory = self.enterContext(tempfile.TemporaryDirectory(prefix="beamer-single-instance-"))
+        config = Path(directory) / "settings.json"
+        config.write_text("{}", encoding="utf-8")
+        args = type("Args", (), {"config": config, "hidden": True, "relaunched": False,
+                                 "identify_x11": None, "node_qualify": None, "node_relaunch": False})()
+        with mock.patch.object(kvm_bridge_win, "parse_args", return_value=args), \
              mock.patch.object(kvm_bridge_win, "prepare_windows_startup", side_effect=lambda: order.append("migrate")), \
              mock.patch.object(kvm_bridge_win, "_claim_instance", side_effect=lambda: order.append("claim") or None), \
              mock.patch.object(kvm_bridge_win, "activate_existing_instance") as activate:
@@ -122,7 +190,12 @@ class SingleInstanceTests(unittest.TestCase):
         activate.assert_called_once_with(True, mock.ANY)
 
     def test_failed_migration_still_reaches_instance_handling(self):
-        with mock.patch.object(kvm_bridge_win, "parse_args", return_value=type("Args", (), {"hidden": True, "relaunched": False, "identify_x11": None})()), \
+        directory = self.enterContext(tempfile.TemporaryDirectory(prefix="beamer-single-instance-"))
+        config = Path(directory) / "settings.json"
+        config.write_text("{}", encoding="utf-8")
+        args = type("Args", (), {"config": config, "hidden": True, "relaunched": False,
+                                 "identify_x11": None, "node_qualify": None, "node_relaunch": False})()
+        with mock.patch.object(kvm_bridge_win, "parse_args", return_value=args), \
              mock.patch.object(kvm_bridge_win, "prepare_windows_startup", side_effect=OSError("Access is denied")), \
              mock.patch.object(kvm_bridge_win, "_claim_instance", return_value=None) as claim, \
              mock.patch.object(kvm_bridge_win, "activate_existing_instance"), \
@@ -229,6 +302,7 @@ class SingleInstanceTests(unittest.TestCase):
     def test_escape_quits_when_no_tray_icon_is_visible(self):
         class Window(QWidget):
             keyPressEvent = kvm_bridge_win.WindowsApplication.keyPressEvent
+            _page = "features"
 
             def __init__(self):
                 super().__init__()
@@ -248,9 +322,19 @@ class SingleInstanceTests(unittest.TestCase):
     def test_wayland_activation_token_is_removed_after_the_activation_request(self):
         class Window:
             show_window = kvm_bridge_win.WindowsApplication.show_window
+            _opened_once = True
 
             def __init__(self):
                 self.calls = []
+                self._page = "crossing"
+                self._select_page = mock.Mock()
+                self._collapse_page_sections = mock.Mock()
+
+            def isVisible(self):
+                return True
+
+            def isMinimized(self):
+                return False
 
             def showNormal(self):
                 self.calls.append("show")
@@ -266,6 +350,8 @@ class SingleInstanceTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {}, clear=True):
             window = Window()
             window.show_window("one-shot-token")
+            window._select_page.assert_called_once_with("crossing")
+            window._collapse_page_sections.assert_called_once_with()
             self.assertEqual(window.calls, ["show", "raise", ("activate", "one-shot-token")])
             self.assertNotIn("XDG_ACTIVATION_TOKEN", os.environ)
 

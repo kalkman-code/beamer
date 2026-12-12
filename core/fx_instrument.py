@@ -710,28 +710,17 @@ def rangefinder_dial(ctx, s, C, c, locked, flash, alpha):
 EFFECTS = [
     Effect(
         "rule", N_("Rule"), "quiet",
-        N_("A fine ruler rises along the edge round the pointer and lights outward one division at a "
-        "time as the push builds, the three quarter detents marked long. At breakthrough it closes "
-        "on the pointer in four clicks; on the other screen a short register mark sits where you "
-        "came in and a four-arm cross steps in three clicks onto the landing point."),
+        N_("A ruler lights up as you push, then closes round the pointer. A cross marks where it lands."),
         rule_depart, rule_arrive, 0.45, 0.6,
     ),
     Effect(
         "gauge", N_("Gauge"), "medium",
-        N_("A half dial seated on the edge at the pointer, a quarter dial in the corner and a "
-        "graduated collar round the notch, whose needle clicks round sixteen detents as the push "
-        "builds. At breakthrough an iris shuts over the dial in four steps; on the other screen a "
-        "graduated ring contracts onto the landing point, turning one graduation per click, and "
-        "flashes as it locks."),
+        N_("A dial turns as you push, then closes at the crossing. A ring tightens round the arriving pointer."),
         gauge_depart, gauge_arrive, 0.6, 0.7,
     ),
     Effect(
         "rangefinder", N_("Rangefinder"), "showpiece",
-        N_("A long scale runs along the edge and a pair of caliper jaws closes on the pointer in "
-        "detents, lighting the divisions it passes, while three tally lamps light at each quarter. "
-        "At breakthrough shutter blades slide in from both ends and a bright slit at the pointer "
-        "shuts; on the far screen the jaws open outward from the entry point as a graduated "
-        "reticle with corner brackets steps in, turns and locks onto the landing point."),
+        N_("Measuring marks close round the pointer as you push. A sight turns and settles where it lands."),
         rangefinder_depart, rangefinder_arrive, 0.8, 0.8,
     ),
 ]

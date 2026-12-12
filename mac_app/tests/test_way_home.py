@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 import settings_store
 from bridge import KVMController
-from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeQuartz, quiet_logger
+from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeQuartz, quiet_logger, stop_controller
 from core import protocol, receiver, return_edge, ways
 from core.tests import responder_harness as harness
 from windows_input import WindowsInput
@@ -61,7 +61,7 @@ class WayHomeFollowsThisMacTests(unittest.TestCase):
         self.assertEqual([type(model) for model in models(["edge", "part"])], [return_edge.ReturnEdge])
 
     def test_the_notch_arms_only_the_notch(self):
-        # Reported 28-09-2026: with only the notch and the shortcut on, the PC's pointer went home
+        # With only the notch and the shortcut on, the PC's pointer went home
         # anywhere along the Mac's top edge.
         armed = models(["notch", "shortcut"], edge="top")
         self.assertEqual([type(model) for model in armed], [return_edge.SpanEdge])
@@ -123,6 +123,7 @@ class SyncRearmsTheZonesTests(unittest.TestCase):
             settings_store.editable_default_config(), logger=quiet_logger(), quartz=FakeQuartz, clipboard=FakeClipboard(),
             desktop_bounds=lambda: (0, 0, 1920, 1080),
         )
+        self.addCleanup(stop_controller, controller)
         wire = WindowsInput(controller)
         self.addCleanup(wire.server.stop)
         wire.server = mock.Mock(input_scale=None, listening=True)
@@ -150,6 +151,12 @@ class ChangesReachTheArmedZonesTests(unittest.TestCase):
         grace = mock.patch.object(return_edge, "ARRIVAL_GRACE_SECONDS", 0.0)
         grace.start()
         self.addCleanup(grace.stop)
+        # Decay runs on the wall clock and spends the 120 px budget in about 133 ms between two
+        # 80 px pushes, so a loaded host lost the first push to scheduling alone. Decay is tested
+        # with an injected clock elsewhere; these tests measure pressure carried across a sync.
+        decay = mock.patch.object(return_edge, "DECAY_PX_PER_SECOND", 0.0)
+        decay.start()
+        self.addCleanup(decay.stop)
         folder = Path(tempfile.mkdtemp())
         self.store = settings_store.SettingsStore(folder / "settings.json")
         cfg = self.store.load()
@@ -206,7 +213,7 @@ class ChangesReachTheArmedZonesTests(unittest.TestCase):
         self.assertEqual([type(model) for model in self.armed()], [return_edge.ReturnEdge])
 
     def test_a_change_to_the_ways_applies_at_the_next_sync_while_the_peer_is_here(self):
-        # Reported 28-09-2026: a change to Part of the edge applied only after crossing out and back.
+        # A change to Part of the edge applied only after crossing out and back.
         self.set_crossing(["part", "shortcut"], ("start",))
         self.wire.sync(self.cfg)
         armed = self.armed()

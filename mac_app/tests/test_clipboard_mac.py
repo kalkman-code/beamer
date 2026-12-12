@@ -45,10 +45,15 @@ class FakePasteboard:
         return self.string
 
     def dataForType_(self, kind):
+        if kind == "public.utf8-plain-text" and self.string is not None:
+            return self.string.encode("utf-8")
         return self.data.get(kind)
 
     def types(self):
-        return list(self.data) + ([clipboard_mac.AppKit.NSPasteboardTypeString] if self.string is not None else [])
+        return list(self.data) + (["public.utf8-plain-text"] if self.string is not None else [])
+
+    def pasteboardItems(self):
+        return [self]
 
     def clearContents(self):
         self.cleared += 1
@@ -84,6 +89,24 @@ class PasteboardImageTests(unittest.TestCase):
     def test_junk_tiff_gives_no_image(self):
         board = FakePasteboard({clipboard_mac.AppKit.NSPasteboardTypeTIFF: b"not a tiff"})
         self.assertIsNone(clipboard_mac._png_from_pasteboard(board))
+
+    def test_jpeg_only_has_a_png_for_old_peers(self):
+        AppKit = clipboard_mac.AppKit
+        png = tiny_png()
+        rep = AppKit.NSBitmapImageRep.imageRepWithData_(AppKit.NSData.dataWithBytes_length_(png, len(png)))
+        jpeg = rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypeJPEG, None)
+        board = FakePasteboard({"public.jpeg": jpeg})
+        fake = type("FakeAppKit", (), {"NSPasteboard": type("NSPasteboard", (), {
+            "generalPasteboard": staticmethod(lambda: board)}), "NSData": AppKit.NSData,
+            "NSBitmapImageRep": AppKit.NSBitmapImageRep,
+            "NSBitmapImageFileTypePNG": AppKit.NSBitmapImageFileTypePNG})
+        from unittest.mock import patch
+        with patch.object(clipboard_mac, "AppKit", fake):
+            text, out = clipboard_mac.get_contents()
+        self.assertIsNone(text)
+        self.assertTrue(out.startswith(protocol.PNG_SIGNATURE))
+        back = AppKit.NSBitmapImageRep.imageRepWithData_(AppKit.NSData.dataWithBytes_length_(out, len(out)))
+        self.assertEqual((back.pixelsWide(), back.pixelsHigh()), (2, 2))
 
     def test_empty_pasteboard_gives_no_image(self):
         self.assertIsNone(clipboard_mac._png_from_pasteboard(FakePasteboard()))
@@ -150,28 +173,40 @@ class ChangedContentsTests(unittest.TestCase):
         self.assertEqual(clipboard_mac.changed_contents()[0], "copied")
 
     def test_image_failure_keeps_the_text_representation(self):
+        original = self.board.dataForType_
         def failed_image(kind):
-            raise RuntimeError("image provider failed")
+            if kind == "public.png":
+                raise RuntimeError("image provider failed")
+            return original(kind)
+        self.board.data["public.png"] = b"unavailable image"
         self.board.dataForType_ = failed_image
         self.assertEqual(clipboard_mac.get_contents(), ("copied", None))
 
     def test_strict_read_distinguishes_a_provider_failure_from_empty(self):
         self.board.string = None
         self.assertEqual(clipboard_mac.read_contents(), (None, None))
-        with mock.patch.object(self.board, "stringForType_", side_effect=OSError("provider busy")):
+        self.board.string = "copied"
+        with mock.patch.object(self.board, "dataForType_", side_effect=OSError("provider busy")):
             with self.assertRaises(OSError):
                 clipboard_mac.read_contents()
             self.assertEqual(clipboard_mac.get_contents(), (None, None))
-        self.board.string = "copied"
         self.assertEqual(clipboard_mac.read_contents(), ("copied", None))
 
     def test_strict_read_preserves_valid_text_when_the_image_provider_fails(self):
-        with mock.patch.object(self.board, "dataForType_", side_effect=OSError("image busy")):
+        original = self.board.dataForType_
+        self.board.data[clipboard_mac.AppKit.NSPasteboardTypePNG] = b"unavailable image"
+
+        def read(kind):
+            if kind == clipboard_mac.AppKit.NSPasteboardTypePNG:
+                raise OSError("image busy")
+            return original(kind)
+
+        with mock.patch.object(self.board, "dataForType_", side_effect=read):
             self.assertEqual(clipboard_mac.read_contents(), ("copied", None))
 
     def test_strict_read_retries_advertised_text_returning_nil_at_a_stable_count(self):
         count = self.board.count
-        with mock.patch.object(self.board, "stringForType_", side_effect=[None, "copied"]):
+        with mock.patch.object(self.board, "dataForType_", side_effect=[None, b"copied"]):
             with self.assertRaises(OSError):
                 clipboard_mac.read_contents()
             self.assertEqual(self.board.count, count)
@@ -218,21 +253,21 @@ class ChangedContentsTests(unittest.TestCase):
     def test_strict_read_rejects_a_pasteboard_that_never_stabilises(self):
         def read(kind):
             self.board.count += 1
-            return self.board.string
-        with mock.patch.object(self.board, "stringForType_", side_effect=read):
+            return self.board.string.encode("utf-8")
+        with mock.patch.object(self.board, "dataForType_", side_effect=read):
             with self.assertRaises(OSError):
                 clipboard_mac.read_contents()
             self.assertEqual(clipboard_mac.get_contents(), (None, None))
 
     def test_copy_during_read_retries_the_newest_stable_snapshot(self):
-        original = self.board.stringForType_
+        original = self.board.dataForType_
         def read(kind):
             old = original(kind)
             self.board.count += 1
             self.board.string = "latest"
-            self.board.stringForType_ = original
+            self.board.dataForType_ = original
             return old
-        self.board.stringForType_ = read
+        self.board.dataForType_ = read
         self.assertEqual(clipboard_mac.get_contents(), ("latest", None))
 
     def test_local_copy_during_peer_write_is_not_marked_synchronised(self):
@@ -280,6 +315,10 @@ class _SlowBoard(FakePasteboard):
     def stringForType_(self, kind):
         self._visit()
         return self.string
+
+    def dataForType_(self, kind):
+        self._visit()
+        return super().dataForType_(kind)
 
     def clearContents(self):
         self._visit()

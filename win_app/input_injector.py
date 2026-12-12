@@ -12,22 +12,35 @@ import unicodedata
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from core.keytable import EVDEV_US
+from core.i18n import tr
+from core import windows_tools
 from input_blocker import foreground_blocker
+from firewall_win import is_elevated
+try:
+    from keyboard_language import (
+        current_language as current_keyboard_language,
+        select_language as sync_keyboard_language,
+    )
+except ModuleNotFoundError:
+    from win_app.keyboard_language import (
+        current_language as current_keyboard_language,
+        select_language as sync_keyboard_language,
+    )
 
 
 LOGGER = logging.getLogger(__name__)
 cursor_moved = threading.Event()
 on_problem = None
+# Called with (blocker, kind) on the input thread each time Windows proves a higher-integrity
+# foreground keeps Beamer's input out; it must hand off and return at once.
+on_blocked = None
 _problem_at = float("-inf")
 _problem_logged = None
-_problem_notified = set()
+# Blocker key: when its notice was shown. A window that stays put (Lorby's 57 refusals) is told
+# once, but the NVIDIA tray menu keeps one window for days and was silent the next time.
+_problem_notified = {}
+PROBLEM_REARM_SECONDS = 3600
 _problem_lock = threading.Lock()
-
-
-def is_elevated() -> bool:
-    # Linux borrows the pure key tables without loading Windows firewall code.
-    from firewall_win import is_elevated as elevated
-    return elevated()
 
 
 def report_input_problem(blocker=None, *, operation="input", error=None) -> None:
@@ -37,37 +50,69 @@ def report_input_problem(blocker=None, *, operation="input", error=None) -> None
         log_problem = blocker.key != _problem_logged
         _problem_logged = blocker.key
         now = time.monotonic()
-        notify = on_problem if (on_problem is not None and blocker.key not in _problem_notified
+        told = _problem_notified.get(blocker.key)
+        notify = on_problem if (on_problem is not None and (told is None or now - told >= PROBLEM_REARM_SECONDS)
                                 and now - _problem_at >= 30) else None
         if notify is not None:
             _problem_at = now
-            _problem_notified.add(blocker.key)
+            _problem_notified[blocker.key] = now
     if log_problem:
         LOGGER.warning(
             "%s refused (last_error=%s): process=%r pid=%s class=%r elevated=%s integrity=%s query_error=%s",
             operation, error, blocker.process_name, blocker.pid, blocker.window_class,
             blocker.elevated, blocker.integrity, blocker.query_error,
         )
+    elevated = is_elevated()
     if notify is not None:
-        notify(blocker.message(receiver_elevated=is_elevated()))
+        notify(blocker.message(receiver_elevated=elevated))
+    kind = blocker.blocking(receiver_elevated=elevated)
+    blocked = on_blocked
+    if kind is not None and blocked is not None:
+        try:
+            blocked(blocker, kind)
+        except Exception:
+            LOGGER.exception("Could not report the blocked input")
 
 _IS_WINDOWS = sys.platform == "win32"
 
 user32 = ctypes.WinDLL("user32", use_last_error=True) if _IS_WINDOWS else None
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if _IS_WINDOWS else None
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
 if _IS_WINDOWS:
     user32.VkKeyScanW.restype = ctypes.c_short
     user32.VkKeyScanW.argtypes = [ctypes.c_wchar]
+    user32.VkKeyScanExW.restype = ctypes.c_short
+    user32.VkKeyScanExW.argtypes = [ctypes.c_wchar, ctypes.c_void_p]
     user32.MapVirtualKeyW.restype = ctypes.c_uint
     user32.MapVirtualKeyW.argtypes = [ctypes.c_uint, ctypes.c_uint]
+    user32.MapVirtualKeyExW.restype = ctypes.c_uint
+    user32.MapVirtualKeyExW.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
     user32.GetKeyboardLayout.restype = ctypes.c_void_p
     user32.GetKeyboardLayout.argtypes = [ctypes.c_ulong]
+    user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+    user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     user32.ToUnicodeEx.restype = ctypes.c_int
     user32.ToUnicodeEx.argtypes = [
         ctypes.c_uint, ctypes.c_uint, ctypes.c_char * 256, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p,
     ]
     user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.GetKeyState.restype = ctypes.c_short
+    user32.GetKeyState.argtypes = [ctypes.c_int]
     user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user32.MonitorFromPoint.restype = ctypes.c_void_p
+    user32.MonitorFromPoint.argtypes = [_POINT, ctypes.c_uint]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_uint]
+    kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong),
+    ]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -89,6 +134,7 @@ MAPVK_VSC_TO_VK = 1
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+KEYEVENTF_SCANCODE = 0x0008
 
 MAPVK_VK_TO_VSC = 0
 
@@ -154,14 +200,25 @@ def _send_input(*inputs: INPUT) -> None:
         raise OSError(error or 0, "Windows refused Beamer's input")
 
 
+def _foreground_layout():
+    if user32 is None:
+        raise RuntimeError("GetKeyboardLayout is only available on Windows")
+    window = user32.GetForegroundWindow()
+    thread = user32.GetWindowThreadProcessId(window, None) if window else 0
+    return user32.GetKeyboardLayout(thread)
+
+
 def _vk_key_scan(ch: str) -> int:
-    """Look up the VK + shift-state byte for a character via VkKeyScanW.
+    """Look up the VK + shift-state byte for a character via VkKeyScanExW on the foreground layout.
 
     Returns the raw 16-bit result (low byte VK, high byte shift state) or
     -1 if the character can't be produced by the current keyboard layout.
     """
     if user32 is None:
         raise RuntimeError("VkKeyScanW is only available on Windows")
+    layout = _foreground_layout()
+    if layout and hasattr(user32, "VkKeyScanExW"):
+        return user32.VkKeyScanExW(ch, layout)
     return user32.VkKeyScanW(ch)
 
 
@@ -169,6 +226,9 @@ def _map_virtual_key(vk: int) -> int:
     """Look up the hardware scan code for a virtual-key code."""
     if user32 is None:
         raise RuntimeError("MapVirtualKeyW is only available on Windows")
+    layout = _foreground_layout()
+    if layout and hasattr(user32, "MapVirtualKeyExW"):
+        return user32.MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, layout)
     return user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
 
 
@@ -180,14 +240,17 @@ def _key_at(us: str) -> Optional[Tuple[int, Optional[str]]]:
     scan = US_SCAN_CODES.get(us)
     if scan is None:
         return None
-    vk = user32.MapVirtualKeyW(scan, MAPVK_VSC_TO_VK)
+    layout = _foreground_layout()
+    vk = (user32.MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout)
+          if layout and hasattr(user32, "MapVirtualKeyExW")
+          else user32.MapVirtualKeyW(scan, MAPVK_VSC_TO_VK))
     if not vk:
         return None
     # Not MapVirtualKeyW's MAPVK_VK_TO_CHAR, which answers A to Z for the letter keys on every
     # layout: on Russian the C key would read as "c" and a letter from an English Mac stay text.
     # Flag 1<<2 leaves the keyboard state alone, so a dead key here eats no accent being typed.
     buffer = ctypes.create_unicode_buffer(8)
-    count = user32.ToUnicodeEx(vk, scan, (ctypes.c_char * 256)(), buffer, len(buffer), 1 << 2, user32.GetKeyboardLayout(0))
+    count = user32.ToUnicodeEx(vk, scan, (ctypes.c_char * 256)(), buffer, len(buffer), 1 << 2, layout)
     return vk, buffer.value[:count] if count == 1 else None
 
 
@@ -319,6 +382,19 @@ def _keybd_input(vk: int, scan: int, flags: int) -> INPUT:
     return INPUT(type=INPUT_KEYBOARD, union=_INPUTUNION(ki=key_input))
 
 
+def caps_lock_on() -> bool:
+    """Caps Lock as Windows has it right now: the flip a plain letter key here would apply."""
+    if not _IS_WINDOWS or user32 is None:
+        return False
+    return bool(user32.GetKeyState(0x14) & 1)
+
+
+US_SHIFTED = {
+    "`": "~", "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+    "-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": '"', ",": "<", ".": ">", "/": "?",
+}
+
+
 def _script(character: str) -> str:
     return unicodedata.name(character, "").split(" ")[0]
 
@@ -338,8 +414,20 @@ def _by_place(ch: str, us: Optional[str], mods_down: Set[str], place_lookup: Opt
     here = place[1]
     if mods_down & CHORD_KEYS:
         return place
-    if ch.isalpha() and here and here.isalpha() and _script(ch) != _script(here):
+    if ch.isalpha() and here and (
+            here.isalpha() and _script(ch) != _script(here)
+            or not here.isalpha() and _script(ch) != "LATIN"):
         return place
+    if us in US_SHIFTED and not ch.isalpha() and here:
+        us_character = US_SHIFTED.get(us) if mods_down & SHIFT_KEYS else us
+        if ch != us_character:
+            return place
+    if here and ch == (US_SHIFTED.get(us) if mods_down & SHIFT_KEYS else us):
+        # A US keyboard's own character, on a layout of another script, types what this PC's
+        # keyboard types there: @ from an English PC is " on a Russian one (GitHub #67).
+        letter = here if here.isalpha() else (place_lookup("a") or (0, None))[1]
+        if letter and letter.isalpha() and _script(letter) != "LATIN":
+            return place
     return None
 
 
@@ -352,6 +440,7 @@ def plan_key_inputs(
     scan_lookup: ScanLookup,
     us: Optional[str] = None,
     place_lookup: Optional[PlaceLookup] = None,
+    caps_lock: Optional[bool] = None,
 ) -> List[Tuple[int, int, int]]:
     """Pure planning logic: decide which (wVk, wScan, flags) tuples to send.
 
@@ -359,7 +448,10 @@ def plan_key_inputs(
     like inject_key does, so callers (tests) can inspect the bookkeeping.
     Returns an empty list if the key should be dropped. `us` is where the
     key sits on a US keyboard, sent by a physical keyboard and absent from
-    a phone's.
+    a phone's. `caps_lock` is this PC's Caps Lock, given only for a key from
+    a peer whose letters carry their case (the `caps_case` capability): the
+    letter is then typed in the case it arrived in. None keeps 1.6's
+    receiver-owned lock behaviour for legacy peers.
     """
     keyup_flag = 0 if down else KEYEVENTF_KEYUP
     lowered = name.lower()
@@ -375,6 +467,9 @@ def plan_key_inputs(
         vk = VK_MAP[lowered]
         scan = scan_lookup(vk)
         flags = keyup_flag
+        if 0x60 <= vk <= 0x69 or vk == 0x6E:
+            # VK_NUMPADn forces digits; physical scans let this PC's Num Lock select navigation.
+            flags |= KEYEVENTF_SCANCODE
         if lowered in EXTENDED_KEYS:
             flags |= KEYEVENTF_EXTENDEDKEY
         return [(vk, scan, flags)]
@@ -397,18 +492,16 @@ def plan_key_inputs(
             return [(vk, scan_lookup(vk), keyup_flag)]
 
         result = vk_lookup(ch) if down else -1
-        place = _by_place(ch, us, mods_down, place_lookup) if result == -1 else None
-        if place is not None and ch.isupper() and not mods_down & (SHIFT_KEYS | CHORD_KEYS):
-            # A capital from caps lock: the key would type this layout's small letter. The
-            # release is worked out the same way, so it lets go of the same character.
-            return [(0, ord(place[1].upper()), KEYEVENTF_UNICODE | keyup_flag)]
+        place = (_by_place(ch, us, mods_down, place_lookup)
+                 if result == -1 or (not ch.isalpha() and not (mods_down & CHORD_KEYS))
+                 else None)
         if not down:
             return [(0, ord(ch), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
+        if place is not None:
+            vk = place[0]
+            char_vk_down[ch] = vk
+            return [(vk, scan_lookup(vk), keyup_flag)]
         if result == -1:
-            if place is not None:
-                vk = place[0]
-                char_vk_down[ch] = vk
-                return [(vk, scan_lookup(vk), keyup_flag)]
             if ch not in _warned_chars:
                 LOGGER.warning("Unsupported character for this keyboard layout: %r", ch)
                 _warned_chars.add(ch)
@@ -417,8 +510,18 @@ def plan_key_inputs(
         vk = result & 0xFF
         shift_state = (result >> 8) & 0xFF
         shift_only = shift_state == 0x01
-        # Chords need the real key; Caps Lock's character case must not imply a held Shift.
-        if mods_down & CHORD_KEYS or shift_state == 0 or (shift_only and mods_down & SHIFT_KEYS):
+        # From a peer whose letters carry their case (`caps_case`), this PC's Caps Lock must not
+        # have the last word over it: a plain key here would type capitals on a locked PC whatever
+        # was sent, and a Caps Lock that came on could not be turned off from the sender's keyboard.
+        # Chords are exempt: they have no case and must reach the app as the real key.
+        if (caps_lock is not None and ch.isalpha() and not mods_down & CHORD_KEYS
+                and (bool(mods_down & SHIFT_KEYS) ^ caps_lock) != ch.isupper()):
+            return [(0, ord(ch), KEYEVENTF_UNICODE | keyup_flag)]
+        # Legacy peers (caps_lock is None) keep 1.6's receiver-owned lock behaviour: physical
+        # letters use this PC's Caps Lock and the forwarded Shift, never the sender's case.
+        physical_letter = caps_lock is None and us is not None and ch.isalpha()
+        if (mods_down & CHORD_KEYS or shift_state == 0
+                or (shift_only and (mods_down & SHIFT_KEYS or physical_letter))):
             scan = scan_lookup(vk)
             char_vk_down[ch] = vk
             return [(vk, scan, keyup_flag)]
@@ -429,11 +532,7 @@ def plan_key_inputs(
             if ch not in _warned_chars:
                 LOGGER.warning("Combo not possible for this character on this layout: %r", ch)
                 _warned_chars.add(ch)
-        # else: shift is required but not currently held -- e.g. a capital
-        # produced by caps-lock rather than a physical shift press. Trusting
-        # the VK here would desync from the real keyboard state, so this
-        # falls back to Unicode silently (it's not a broken layout, just a
-        # state VkKeyScanW can't be told about); typing stays correct.
+        # Text without a physical place still preserves its requested case (for example, a phone).
         return [(0, ord(ch), KEYEVENTF_UNICODE | keyup_flag)]
 
     LOGGER.warning("Unknown key name ignored: %r", name)
@@ -459,7 +558,7 @@ def _locked(function):
 
 
 @_locked
-def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
+def inject_key(name: str, down: bool, us: Optional[str] = None, cased: bool = False) -> None:
     LOGGER.debug("key %s %s (mods held: %s)", name, "down" if down else "up", sorted(_mods_down))
     lowered = name.lower()
     chords = {"search": (0x5B, 0x53), "dictation": (0x5B, 0x48), "mic_mute": (0x5B, 0x12, 0x4B)}
@@ -477,18 +576,35 @@ def inject_key(name: str, down: bool, us: Optional[str] = None) -> None:
             submit(1 if lowered == "brightness_up" else -1)
         return
     held = _named_down.get(lowered) if lowered in VK_MAP and lowered not in MODIFIER_KEYS else None
+    mods = set(_mods_down)
+    chars = None
     if held is not None:
         vk, scan, flags = held
         plan = [(vk, scan, flags if down else flags | KEYEVENTF_KEYUP)]
-        if not down:
-            _named_down.pop(lowered, None)
     else:
-        plan = plan_key_inputs(name, down, _mods_down, _char_vk_down, _vk_key_scan, _map_virtual_key, us, _key_at)
-        if down and plan and lowered in VK_MAP and lowered not in MODIFIER_KEYS:
-            _named_down[lowered] = plan[0]
+        chars = dict(_char_vk_down)
+        plan = plan_key_inputs(name, down, mods, chars, _vk_key_scan, _map_virtual_key, us, _key_at,
+                               caps_lock=caps_lock_on() if cased else None)
     if not plan:
         return
     _send_input(*(_keybd_input(vk, scan, flags) for vk, scan, flags in plan))
+    _mods_down.clear()
+    _mods_down.update(mods)
+    if lowered in VK_MAP and lowered not in MODIFIER_KEYS:
+        if down:
+            _named_down[lowered] = plan[0]
+        else:
+            _named_down.pop(lowered, None)
+    if chars is not None:
+        _char_vk_down.clear()
+        _char_vk_down.update(chars)
+
+
+def inject_cased_key(name: str, down: bool, us: Optional[str] = None) -> None:
+    """A key from a peer with the `caps_case` capability (WIRE.md section 2): its letters follow the
+    Caps Lock presses it forwarded, so each is typed in the case it arrived in. The receiver calls
+    this in place of inject_key for such a peer, and inject_key for every other."""
+    inject_key(name, down, us, cased=True)
 
 
 def plan_text_inputs(text: str) -> List[Tuple[int, int, int]]:
@@ -517,13 +633,88 @@ def _mouse_input(dx: int, dy: int, data: int, flags: int) -> INPUT:
 
 
 def inject_mouse_move(dx: int, dy: int) -> None:
+    _check_moves_land(dx, dy)
     _send_input(_mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE))
     if dx or dy:
         cursor_moved.set()
     watch_foreground()
 
 
-# GameInput can leave a SYSTEM-owned window in front after another window closes.
+# Moves in a row that had room to move the cursor and left it where it was.
+DROPPED_MOVES = 12
+MONITOR_DEFAULTTONULL = 0
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def _fresh_moves() -> dict:
+    return {"at": None, "room": False, "dropped": 0, "told": False}
+
+
+_moves = _fresh_moves()
+
+
+def _check_moves_land(dx: int, dy: int) -> None:
+    """Windows can drop a SendInput move while SetCursorPos still works. If the dropped moves
+    leave the pointer at an edge, a move in the other direction can send input home without
+    warning. SendInput is asynchronous, so each move is judged by the cursor the next one
+    finds: a move that had room on a monitor and left the cursor still counts as dropped."""
+    point = _POINT()
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return
+    at = (point.x, point.y)
+    if at != _moves["at"]:
+        _moves.update(at=at, dropped=0, told=False)
+    elif _moves["room"]:
+        _moves["dropped"] += 1
+        if _moves["dropped"] >= DROPPED_MOVES and not _moves["told"]:
+            _moves["told"] = True
+            hwnd = user32.GetForegroundWindow()
+            LOGGER.warning(
+                "Windows is dropping the moves Beamer injects: the pointer stays at %s while %r (%s) has the "
+                "foreground; a click on this PC frees it",
+                at, _window_class(hwnd) if hwnd else "", _foreground_process_name(hwnd),
+            )
+            if not release_gameinput_foreground():
+                # Moves vanish in silence: SendInput still counts them sent. Only a foreground whose
+                # token outranks Beamer's is reported, since a game holding its own cursor (SDL_app,
+                # javaw.exe) drops moves the same way and must keep the visit.
+                blocker = foreground_blocker()
+                if blocker.blocking(receiver_elevated=is_elevated()) is not None:
+                    report_input_problem(blocker, operation="SendInput move")
+    step = _POINT(at[0] + (dx > 0) - (dx < 0), at[1] + (dy > 0) - (dy < 0))
+    _moves["room"] = (step.x, step.y) != at and bool(user32.MonitorFromPoint(step, MONITOR_DEFAULTTONULL))
+
+
+def _foreground_process_name(hwnd) -> str:
+    """The exe behind `hwnd`, or why it cannot be read: a process Beamer cannot open is itself the
+    tell that it runs above Beamer's integrity level."""
+    if not hwnd:
+        return "no foreground window"
+    pid = ctypes.c_ulong(0)
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not handle:
+        return "pid %d, not readable by Beamer" % pid.value
+    try:
+        size = ctypes.c_ulong(1024)
+        name = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+            return "pid %d" % pid.value
+        return "pid %d, %s" % (pid.value, name.value.rsplit("\\", 1)[-1])
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+# GameInputSvc.exe runs as SYSTEM in the console session and keeps a hidden
+# window of this class, and Windows can hand that window the foreground when
+# the foreground app closes (closing a Hyper-V VM Connection window did it).
+# While it is in front, UIPI refuses every SetCursorPos
+# and silently drops every SendInput from Beamer, which is elevated but not
+# SYSTEM, so the Mac's pointer goes dead on the PC. Nothing Beamer can call
+# takes the foreground back -- SetForegroundWindow, SwitchToThisWindow and an
+# injected Alt tap were all refused -- and moving the PC's own mouse does not
+# either; a click on the PC does, and so does restarting the service, which
+# takes the window with it and leaves Windows to activate an ordinary one.
 GAMEINPUT_WINDOW_CLASS = "GameInputServiceWindow"
 GAMEINPUT_RECOVERY_TASK = "Beamer-GameInputRecovery"
 _seen_foreground = [None]
@@ -579,7 +770,7 @@ def release_gameinput_foreground(after: Optional[Callable[[], None]] = None) -> 
         global _gameinput_running, _gameinput_afters
         finished = False
         try:
-            # Never resolve a privileged helper through the current directory or PATH.
+            # Never resolve a privileged helper through the current folder or PATH.
             system = ctypes.create_unicode_buffer(32768)
             kernel = ctypes.WinDLL("kernel32", use_last_error=True)
             if not kernel.GetSystemDirectoryW(system, len(system)):
@@ -692,9 +883,10 @@ def release_all() -> None:
         except Exception:
             LOGGER.exception("Could not release the %s mouse button", button)
     _mods_down.clear()
-    _char_vk_down.clear()
     _named_down.clear()
     _buttons_down.clear()
+    _scroll_accum[0] = 0.0
+    _scroll_accum[1] = 0.0
 
 
 # Continuous (trackpad) scroll deltas arrive in points, not wheel "clicks".
@@ -785,7 +977,8 @@ def inject_gesture(name: str, swipe=None) -> None:
             swipe = touchpad_injector.swipe
         if swipe(*touchpad):
             return
-    for key in chord:
+    pressed = [key for key in chord if key not in _mods_down]
+    for key in pressed:
         inject_key(key, down=True)
-    for key in reversed(chord):
+    for key in reversed(pressed):
         inject_key(key, down=False)

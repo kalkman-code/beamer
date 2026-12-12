@@ -41,7 +41,7 @@ def _cloth(pen, s, level, departing):
             y = (5 + (rows - 1) * 4 + 13 * tension * envelope)
             pen.moveTo(*at(x, 2))
             pen.lineTo(*at(x + math.copysign(opening * envelope, x or 1), y))
-        stroke(pen, palette[1 % len(palette)], 1.0, alpha * 0.62, s.dark)
+        stroke(pen, palette[1 % len(palette)], 1.0, alpha * 0.62, s.dark, "square")
     for pigment, colour in enumerate(palette):
         pen.beginPath()
         for row in range(rows):
@@ -71,7 +71,7 @@ def _cloth(pen, s, level, departing):
             y = (9 + (10 + level * 5) * tension * envelope) + opening * envelope
             pen.moveTo(*at(x - 2, y - 1))
             pen.lineTo(*at(x + 2, y + 1))
-        stroke(pen, palette[-1], 2.1, alpha * 0.85, s.dark)
+        stroke(pen, palette[-1], 2.1, alpha * 0.85, s.dark, "square")
 
 
 def _make(id_, name, level, blurb):

@@ -1,8 +1,9 @@
 """Saved destination choices survive discovery and authenticated reverse links."""
 
 import unittest
+from unittest import mock
 
-from core import pairing, peerlist, protocol, receiver
+from core import feature_flags, pairing, peerlist, protocol, receiver
 from core.tests.test_link import FakeClock, Side
 from core.tests.responder_harness import HERE
 
@@ -32,6 +33,26 @@ class ChosenAddressTests(unittest.TestCase):
         self.assertEqual(saved["host"], "192.0.2.10")
         self.assertEqual(saved["name"], "New name")
         self.assertEqual(changes["host"], "198.51.100.10")
+
+    @mock.patch.object(feature_flags, "PHONE_FEATURES", True)
+    def test_a_hello_cannot_change_the_entrys_role(self):
+        # A phone's hello claiming "macos, port 24820" was saved, and the entry became a desktop
+        # for every role gate in the apps; a desktop claiming "ios, port 0" stopped being dialled.
+        side = Side()
+        key = protocol.key_id(side.peer()["token"])
+        side.peer().update(port=0, platform="ios")
+        outcome, saved = side.book.admit(key, side.own, HERE, {"port": 24820, "platform": "macos", "name": "Phone"})
+        self.assertEqual(outcome, receiver.ADMITTED)
+        self.assertEqual((saved["port"], saved["platform"], saved["name"]), (0, "ios", "Phone"))
+        self.assertTrue(peerlist.is_phone(saved))
+        side = Side()
+        key = protocol.key_id(side.peer()["token"])
+        side.peer().update(port=24820, platform="windows")
+        outcome, saved = side.book.admit(key, side.own, HERE, {"port": 0, "platform": "ios"})
+        self.assertEqual(outcome, receiver.ADMITTED)
+        self.assertEqual((saved["port"], saved["platform"]), (24820, "windows"))
+        outcome, saved = side.book.admit(key, side.own, HERE, {"port": 24821, "platform": "linux"})
+        self.assertEqual((saved["port"], saved["platform"]), (24821, "linux"))
 
     def test_an_empty_address_can_be_learnt_and_followed(self):
         side = Side()

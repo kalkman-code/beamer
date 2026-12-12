@@ -11,15 +11,24 @@ evaluated at import time, before the language is installed, fails too.
 from __future__ import annotations
 
 import ast
+import json
 import re
 import subprocess
 import sys
 import unittest
+from collections import Counter
 from unittest import mock
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+REVIEWED_FALLBACKS = frozenset(
+    json.loads((ROOT / "core/tests/locale_reviewed_fallbacks.json").read_text(encoding="utf-8"))
+)
+
+from core import i18n
+
 SOURCES = ("core", "mac_app", "win_app")
 MARKERS = {"tr", "trn", "trc", "N_"}
 WORD = re.compile(r"[A-Za-z]{2,}")
@@ -33,18 +42,19 @@ EXCEPTION = re.compile(r"(Error|Exception|Refused|Abandoned|Warning)$")
 # Text that stays English in every language, wherever it appears.
 ALLOWED = {
     "Beamer",  # the product's name
+    "Built-in Glow",  # canonical saved-design name, kept as stable metadata
 }
 # Calls whose string arguments are never shown: system and library names, paths, registry keys,
 # HTTP/WMI selectors, log diagnostics, style values and in-memory list/struct-building operations.
 NOT_SHOWN = {
     "getattr", "hasattr", "setattr", "startswith", "endswith", "join", "split", "replace", "format", "encode",
     "Thread", "ArgumentParser", "add_argument", "setStyleSheet", "setObjectName", "setProperty",
-    "OpenKey", "QueryValueEx", "SetValueEx", "DeleteValue", "ExecQuery", "Dispatch", "fromData", "save",
-    "filterWithName_", "AXUIElementCopyAttributeValue", "AXUIElementSetAttributeValue", "NSClassFromString",
-    "has_extension", "get_extension_major", "request", "call", "get_dbus_method", "_signal", "dlopen", "LoadLibrary",
+    "OpenKey", "OpenService", "QueryValueEx", "SetValueEx", "DeleteValue", "ExecQuery", "Dispatch", "fromData", "save",
+    "filterWithName_", "AXUIElementCopyAttributeValue", "ax_copy_attribute_value", "AXUIElementSetAttributeValue", "NSClassFromString",
+    "has_extension", "get_extension_major", "request", "call", "get_dbus_method", "_signal", "dlopen", "LoadLibrary", "CDLL",
     "run", "Popen", "check_output", "check_call", "compile", "match", "search", "sub", "fullmatch",
-    "get", "pop", "setdefault", "environ", "Path", "open", "write", "print",
-    "_warn_once", "_fail", "drop", "_connection_failed", "set_redirecting",
+    "get", "pop", "setdefault", "environ", "Path", "open", "write", "print", "CDLL",
+    "_warn_once", "_fail", "drop", "_connection_failed", "set_redirecting", "carry",
     # Its arguments are templates matched against shown text, already in the catalogue from where
     # that text is made.
     "matches_translation",
@@ -53,15 +63,27 @@ NOT_SHOWN = {
     "dispatch", "ExecMethod_", "Methods_", "persistentDomainForName_",
     "beginActivityWithOptions_reason_", "asset_path", "CreateMutexW", "OpenMutexW", "QKeySequence",
     "_turn_off_clashes", "exception", "_force_local", "stringForKey_", "open_dbus_connection", "update",
+    "signature", "_signature", "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+    "create_unicode_buffer", "GetActiveObject", "intern_atom",
+    "setData", "loadFromData", "objectForInfoDictionaryKey_", "read", "_fourcc",
+    "convert", "mkdtemp", "rename", "_require", "_set_status", "RegisterClipboardFormat",
+    # These are exclusively Windows security descriptor arguments and sibling-file path components.
+    "ConvertStringSecurityDescriptorToSecurityDescriptor", "with_name",
+    # These labels are emitted only as native Windows file-drag trace method names.
+    "_trace",
+    # Qt date/time display syntax is a format expression, not translated prose.
+    "setDisplayFormat",
+    # Native receipt operation names are diagnostic identifiers, never UI text.
+    "_receipt",
+    "require_version",
     "require_version", "_log_helper_failure",
     "report_input_problem",  # Operation names are log diagnostics; the blocker supplies translated UI text.
     # XML paths and scheduled-task run levels are Windows data, not translated prose.
     "find", "findall", "findtext", "SubElement", "task_xml",
+    "get_header", "glob", "rglob",  # HTTP header names and filesystem selectors are protocol data.
     "_FlagAsMethod",  # COM method identifiers must retain their registered spelling.
-    # The headless secure-desktop service: Win32 export names, a security descriptor and its worker
-    # command line, and status text only its own log reads.
-    "signature", "_signature", "ConvertStringSecurityDescriptorToSecurityDescriptorW",
-    "create_unicode_buffer", "_set_status",
+    "sysconf",  # POSIX configuration names are platform identifiers, never UI text.
+    "AvSetMmThreadCharacteristicsW",  # MMCSS task names must match the Windows registry.
 }
 
 
@@ -76,6 +98,10 @@ def _name(func) -> str:
 
 def _owner(func) -> str:
     receiver = func.value if isinstance(func, ast.Attribute) else None
+    if (isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Attribute)
+            and isinstance(receiver.func.value, ast.Name)
+            and receiver.func.value.id == "logging" and receiver.func.attr == "getLogger"):
+        return "logging"
     return receiver.attr if isinstance(receiver, ast.Attribute) else receiver.id if isinstance(receiver, ast.Name) else ""
 
 
@@ -118,7 +144,7 @@ def hard_coded(path: Path) -> list[str]:
     bases = {node.name: {_name(base) for base in node.bases} for node in ast.walk(tree)
              if isinstance(node, ast.ClassDef)}
     exception_classes = {name for name, parent_names in bases.items()
-                         if parent_names & {"Exception", "BaseException"}}
+                         if parent_names & {"Exception", "BaseException", "OSError"}}
     while True:
         children = {name for name, parent_names in bases.items() if parent_names & exception_classes}
         if children <= exception_classes:
@@ -129,8 +155,44 @@ def hard_coded(path: Path) -> list[str]:
         if not isinstance(node, ast.Call) or _not_shown(node, parents.get(node), parents, exception_classes):
             continue
         for arg in list(node.args) + [keyword.value for keyword in node.keywords]:
+            if (_name(node.func) == "ThreadPoolExecutor"
+                    and any(keyword.arg == "thread_name_prefix" and arg is keyword.value for keyword in node.keywords)):
+                continue
+            if (_name(node.func) == "__init__"
+                    and any(keyword.arg == "name" and arg is keyword.value for keyword in node.keywords)):
+                ancestor = parents.get(node)
+                while ancestor is not None and not isinstance(ancestor, ast.ClassDef):
+                    ancestor = parents.get(ancestor)
+                if ancestor is not None and "Thread" in bases.get(ancestor.name, set()):
+                    continue
+            # Accessibility keys and actions must retain their system spelling.
+            if (path == ROOT / "mac_app/shell_windows_mac.py"
+                    and _name(node.func) in {"_attribute", "AXUIElementPerformAction"}
+                    and len(node.args) > 1 and arg is node.args[1]
+                    and isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                    and re.fullmatch(r"AX[A-Za-z]+", arg.value)):
+                continue
+            # Only a database receiver's SQL argument is diagnostic; execute() can also show UI.
+            if (_name(node.func) == "execute" and _owner(node.func) in {"db", "_database"}
+                    and node.args and arg is node.args[0]):
+                prefix = arg
+                while isinstance(prefix, ast.BinOp) and isinstance(prefix.op, ast.Add):
+                    prefix = prefix.left
+                if (isinstance(prefix, ast.Constant) and isinstance(prefix.value, str)
+                        and re.match(r"^(?:SELECT|INSERT|UPDATE|DELETE|CREATE|PRAGMA|BEGIN|COMMIT|ROLLBACK)\b",
+                                     prefix.value)):
+                    continue
+            # Audit offsets use the standard UTC designator, followed by numeric offset parts.
+            if (_name(node.func) == "dict"
+                    and any(keyword.arg == "timezone" and arg is keyword.value for keyword in node.keywords)
+                    and ast.unparse(arg) == "'UTC' + offset[:3] + ':' + offset[3:]"):
+                continue
             # Win32's class name is a system identifier; the following title remains visible text.
             if _name(node.func) == "CreateWindowExW" and len(node.args) > 1 and arg is node.args[1]:
+                continue
+            # The operation keyword is a diagnostic label, not displayed prose.
+            if (_name(node.func) == "report_input_problem"
+                    and any(keyword.arg == "operation" and arg is keyword.value for keyword in node.keywords)):
                 continue
             if _prose(arg):
                 found.append(f"{path.relative_to(ROOT).as_posix()}:{arg.lineno}: {_name(node.func)}({ast.unparse(arg)[:70]})")
@@ -188,12 +250,126 @@ def import_time_tr(path: Path) -> list[str]:
 
 
 class I18nCoverageTests(unittest.TestCase):
+    def test_http_header_and_glob_selectors_do_not_hide_visible_text(self):
+        path = ROOT / 'core/update_download.py'
+        source = 'request.get_header("Accept")\nfolder.rglob("Beamer.app")\nlabel("Visible update text")'
+        with mock.patch.object(Path, 'read_text', return_value=source):
+            self.assertEqual(hard_coded(path), [
+                "core/update_download.py:3: label('Visible update text')",
+            ])
+
+    def test_shell_accessibility_identifiers_do_not_hide_visible_text(self):
+        path = ROOT / "mac_app/shell_windows_mac.py"
+        source = (
+            '_attribute(window, "AXTitle")\n'
+            'AX.AXUIElementPerformAction(window, "AXRaise")\n'
+            '_attribute(window, "Visible attribute")\n'
+            'AX.AXUIElementPerformAction(window, "Visible action")\n'
+            'label("Visible label")'
+        )
+        with mock.patch.object(Path, "read_text", return_value=source):
+            self.assertEqual(hard_coded(path), [
+                "mac_app/shell_windows_mac.py:3: _attribute('Visible attribute')",
+                "mac_app/shell_windows_mac.py:4: AXUIElementPerformAction('Visible action')",
+                "mac_app/shell_windows_mac.py:5: label('Visible label')",
+            ])
+
+    def test_every_supported_language_has_every_catalogue_key_and_matching_fields(self):
+        template = i18n.parse_po((ROOT / "locales/beamer.pot").read_text(encoding="utf-8"))
+        source_entries = [entry for entry in template if entry["msgid"]]
+        source = {
+            (entry.get("msgctxt"), entry["msgid"], entry.get("msgid_plural")): entry
+            for entry in source_entries
+        }
+        languages = ("it", "es", "de", "fr", "pt_BR", "zh_Hans", "ru", "tr")
+        plural_forms = {"it": 2, "es": 2, "de": 2, "fr": 2, "pt_BR": 2, "zh_Hans": 1, "ru": 3, "tr": 2}
+        self.assertEqual(len(languages) + 1, 9)
+        self.assertEqual(set(i18n.LANGUAGES), set(languages) | {"en"})
+        self.assertEqual(len(source), len(source_entries), "beamer.pot contains duplicate keys")
+        self.assertEqual(len(REVIEWED_FALLBACKS), 414, "reviewed fallback key list changed")
+        self.assertTrue(REVIEWED_FALLBACKS <= {key[1] for key in source},
+                        "reviewed fallback key list contains a key missing from beamer.pot")
+        fields = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)")
+        shared_terms = {("it", "File"), ("it", "computer")}
+
+        for code in languages:
+            with self.subTest(language=code):
+                path = ROOT / "locales" / f"{code}.po"
+                self.assertTrue(path.is_file(), f"missing {code} catalogue")
+                entries = i18n.parse_po(path.read_text(encoding="utf-8"))
+                translated_entries = [entry for entry in entries if entry["msgid"]]
+                translated = {
+                    (entry.get("msgctxt"), entry["msgid"], entry.get("msgid_plural")): entry
+                    for entry in translated_entries
+                }
+                self.assertEqual(len(translated), len(translated_entries), f"{code} catalogue has duplicate keys")
+                self.assertEqual(set(source), set(translated), f"{code} catalogue keys differ from beamer.pot")
+                catalogue = i18n.load(code)._catalog
+                for key, entry in translated.items():
+                    runtime_key = (key[0] + "\x04" if key[0] is not None else "") + key[1]
+                    expected_fields = Counter(fields.findall(entry["msgid"]))
+                    if entry.get("msgid_plural"):
+                        self.assertEqual(expected_fields, Counter(fields.findall(entry["msgid_plural"])),
+                                         f"{code} source plural fields differ for {key[1]!r}")
+                    expected_count = plural_forms[code] if entry.get("msgid_plural") else 1
+                    self.assertEqual(len(entry["msgstr"]), expected_count,
+                                     f"{code} has the wrong number of forms for {key[1]!r}")
+                    for index, form in enumerate(entry["msgstr"]):
+                        lookup = (runtime_key, index) if entry.get("msgid_plural") else runtime_key
+                        self.assertTrue(form.strip(), f"{code} has an English fallback for {key[1]!r}")
+                        if key[1] in REVIEWED_FALLBACKS and (code, key[1]) not in shared_terms:
+                            self.assertNotIn(form, {entry["msgid"], entry.get("msgid_plural")},
+                                             f"{code} has an English fallback for reviewed key {key[1]!r}")
+                        self.assertIn(lookup, catalogue, f"{code} translation is missing for {key[1]!r}")
+                        self.assertEqual(expected_fields, Counter(fields.findall(form)),
+                                         f"{code} placeholder mismatch for {key[1]!r}")
+                        try:
+                            form.format(**{name: "x" for name in expected_fields})
+                        except (IndexError, KeyError, ValueError) as error:
+                            self.fail(f"{code} has invalid placeholders for {key[1]!r}: {error}")
+                print(f"{code}: {len(translated)} strings, English fallback for untranslated entries")
+
     def test_win32_window_class_is_an_identifier_but_its_title_is_visible(self):
         path = ROOT / "win_app/clipboard_win.py"
         source = 'win32.CreateWindowExW(0, "STATIC", "Visible title", 0)'
         with mock.patch.object(Path, "read_text", return_value=source):
             found = hard_coded(path)
         self.assertEqual(found, ["win_app/clipboard_win.py:1: CreateWindowExW('Visible title')"])
+
+    def test_input_problem_call_is_diagnostic_but_other_text_is_visible(self):
+        path = ROOT / "win_app/input_injector.py"
+        source = (
+            'report_input_problem("Visible blocker", operation="SendInput", error="Visible error")\n'
+            'other(operation="Visible operation")'
+        )
+        with mock.patch.object(Path, "read_text", return_value=source):
+            found = hard_coded(path)
+        self.assertEqual(found, [
+            "win_app/input_injector.py:2: other('Visible operation')",
+        ])
+
+    def test_logger_factory_is_diagnostic_but_other_factories_stay_visible(self):
+        path = ROOT / "core/protocol.py"
+        source = ('logging.getLogger(__name__).info("Internal diagnostic")\n'
+                  'dialog.getLogger(__name__).info("Visible message")')
+        with mock.patch.object(Path, "read_text", return_value=source):
+            self.assertEqual(hard_coded(path), ["core/protocol.py:2: info('Visible message')"])
+
+    def test_thread_names_are_diagnostic_but_other_arguments_stay_visible(self):
+        source = ('ThreadPoolExecutor(thread_name_prefix="Internal worker", label="Visible label")\n'
+                  'class Worker(threading.Thread):\n'
+                  '    def __init__(self):\n'
+                  '        super().__init__(name="Internal thread", title="Visible title")\n'
+                  'class Dialog(QWidget):\n'
+                  '    def __init__(self):\n'
+                  '        super().__init__(name="Visible name")\n')
+        path = ROOT / "core/protocol.py"
+        with mock.patch.object(Path, "read_text", return_value=source):
+            self.assertEqual(hard_coded(path), [
+                "core/protocol.py:1: ThreadPoolExecutor('Visible label')",
+                "core/protocol.py:4: __init__('Visible title')",
+                "core/protocol.py:7: __init__('Visible name')",
+            ])
 
     def test_open_mutex_name_is_internal_but_message_box_text_is_visible(self):
         path = ROOT / "win_app/portable_entry.py"
@@ -206,6 +382,47 @@ class I18nCoverageTests(unittest.TestCase):
         self.assertEqual(found, [
             "win_app/portable_entry.py:2: MessageBoxW('Visible body')",
             "win_app/portable_entry.py:2: MessageBoxW('Visible title')",
+        ])
+
+    def test_mmcss_task_name_is_internal_but_dialog_text_is_visible(self):
+        path = ROOT / "core/audio_windows.py"
+        source = (
+            'self.api.AvSetMmThreadCharacteristicsW("Pro Audio", ctypes.byref(index))\n'
+            'ctypes.windll.user32.MessageBoxW(None, "Pro Audio", "Audio settings", 0)'
+        )
+        with mock.patch.object(Path, "read_text", return_value=source):
+            found = hard_coded(path)
+        self.assertEqual(found, [
+            "core/audio_windows.py:2: MessageBoxW('Pro Audio')",
+            "core/audio_windows.py:2: MessageBoxW('Audio settings')",
+        ])
+
+    def test_sql_diagnostics_do_not_hide_other_execute_text(self):
+        path = ROOT / "core/beam_execution.py"
+        source = (
+            'db.execute("SELECT * FROM receipts")\n'
+            'self._database.execute("PRAGMA max_page_count=" + str(limit))\n'
+            'db.execute("Visible database error")\n'
+            'dialog.execute("SELECT an action")'
+        )
+        with mock.patch.object(Path, "read_text", return_value=source):
+            found = hard_coded(path)
+        self.assertEqual(found, [
+            "core/beam_execution.py:3: execute('Visible database error')",
+            "core/beam_execution.py:4: execute('SELECT an action')",
+        ])
+
+    def test_audit_timezone_offset_does_not_hide_other_dict_text(self):
+        path = ROOT / "core/beam_execution.py"
+        source = (
+            'dict(timezone="UTC" + offset[:3] + ":" + offset[3:])\n'
+            'dict(timezone="Choose a timezone", title="Visible title")'
+        )
+        with mock.patch.object(Path, "read_text", return_value=source):
+            found = hard_coded(path)
+        self.assertEqual(found, [
+            "core/beam_execution.py:2: dict('Choose a timezone')",
+            "core/beam_execution.py:2: dict('Visible title')",
         ])
 
     def test_no_hard_coded_user_visible_strings(self):
@@ -225,8 +442,10 @@ class I18nCoverageTests(unittest.TestCase):
         self.assertEqual(found, [], "mark these with N_() and call tr() where the text is shown:\n" + "\n".join(found))
 
     def test_catalogues_are_current_and_complete(self):
-        result = subprocess.run([sys.executable, str(ROOT / "tools" / "i18n_extract.py"), "--check"],
-                                capture_output=True, text=True)
+        # Application paths in the test environment can shadow Python's locale module.
+        result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8",
+                                 str(ROOT / "tools" / "i18n_extract.py"), "--check"],
+                                capture_output=True, encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

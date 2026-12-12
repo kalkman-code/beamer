@@ -1,5 +1,5 @@
-"""A selected Vernier choice is filled with the current palette's ink: black in Light, as in Dark it
-is the light ink. It took the dark palette's in both, so Light showed no fill (Linux, 06-10)."""
+"""Fill a selected Vernier choice with the current palette's ink, black in Light and light in Dark.
+Reusing the Dark ink in Light made the selection fill disappear on Linux."""
 
 import os
 import sys
@@ -66,6 +66,37 @@ class ChoiceFillTests(unittest.TestCase):
                 palette = tokens.PALETTE if dark else tokens.PALETTE_LIGHT
                 self.assert_selected_fill(choice._buttons["one"], palette["ink"])
                 self.assert_label_ink(choice._buttons["one"], palette["ground"])
+
+    def test_segments_of_one_row_touch_and_know_their_place(self):
+        # One joined bar, as on macOS: gaps made three choices read as three separate buttons.
+        choice = widgets.Choice((("a", "System"), ("b", "Light"), ("c", "Dark")), 3, "b", parent=self.host)
+        self.host.resize(400, 80)
+        self.host.show()
+        for width in (choice.view.sizeHint().width(), choice.view.sizeHint().width() + 60):
+            with self.subTest(width=width):
+                choice.view.resize(width, choice.view.heightForWidth(width))
+                self.app.processEvents()
+                first, middle, last = choice.view.buttons
+                self.assertEqual(first.geometry().left(), 0)
+                self.assertEqual(middle.geometry().left(), first.geometry().right() + 1)
+                self.assertEqual(last.geometry().left(), middle.geometry().right() + 1)
+                self.assertEqual([button.property("segment") for button in choice.view.buttons],
+                                 ["first", "middle", "last"])
+        self.assertEqual(choice.view.cap, choice.view.cell_width() * 3)
+        stacked = widgets.Choice((("a", "One"), ("b", "Two")), 1, "a", parent=self.host)
+        stacked.view.resize(stacked.view.cell_width(), stacked.view.heightForWidth(stacked.view.cell_width()))
+        stacked.view.show()
+        self.app.processEvents()
+        self.assertEqual([button.property("segment") for button in stacked.view.buttons], ["only", "only"])
+
+    def test_hidden_choices_obey_their_cell_width_before_first_layout(self):
+        for labels in (("Preset", "Custom"), ("Solid colour", "Gradient")):
+            with self.subTest(labels=labels):
+                choice = widgets.Choice(tuple((text, text) for text in labels), 2, labels[0], parent=self.host)
+                self.assertFalse(choice.view.isVisible())
+                for button in choice._buttons.values():
+                    self.assertLessEqual(button.width(), choice.view.cell_width())
+
 
 if __name__ == "__main__":
     unittest.main()

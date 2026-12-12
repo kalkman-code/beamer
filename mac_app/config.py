@@ -6,7 +6,10 @@ import json
 import os
 from dataclasses import dataclass, field
 
-from core import effects, settings_sync
+from core import crossing_designs, effects, media_key_policy, protocol, settings_sync, ways
+from core.i18n import LANGUAGES
+from core import virtual_desktops, crossing_gate
+from core.shortcut_customiser import valid_application_shortcuts
 from crossing import DEFAULT_CROSSING
 
 DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -65,6 +68,7 @@ class Config:
     reconnect_interval_s: float = 2.0
     trigger_style: str = "double_tap"
     crossing: dict = field(default_factory=lambda: dict(DEFAULT_CROSSING))
+    crossing_modifier: str = ""
     # Learned, never typed: the PC's name from its pairing beacon and its hardware address from
     # the ARP table, which is what wake-on-LAN needs.
     pc_name: str = ""
@@ -78,6 +82,12 @@ class Config:
     # Every address the window shows is hidden; see pages.redact.
     hide_addresses: bool = False
     language: str = "auto"
+    ui_font: str = "default"
+    keyboard_sync: bool = False
+    disable_awdl_while_linked: bool = False
+    local_control_enabled: bool = True
+    shared_pointer_mode: bool = False
+    crossing_excluded_apps: list = field(default_factory=list)
     # Only the machine in use shows a pointer: this Mac's after a driver lets go of it, until it
     # moves (core/idle_pointer). Its pointer always hides while it drives. This Mac's own choice.
     hide_idle_pointer: bool = True
@@ -90,7 +100,7 @@ class Config:
     # that changed it in the same second (WIRE.md section 10).
     same_by: str = ""
     # Each shared value's own (set_at, by) as `{key: [set_at, by]}`, so an edit carries only what a
-    # person changed (settings_sync.held_stamps; rc14, 10-10-2026).
+    # person changed using settings_sync.held_stamps.
     same_stamps: dict = field(default_factory=dict)
     design_set_at: int = 0
     design_by: str = ""
@@ -99,10 +109,26 @@ class Config:
     pointer_speed: float = 1.0
     scroll_speed: float = 1.0
     reverse_scroll: bool = False
+    # Pointer lead (core/cursor_motion.py) when this Mac is driven: on, from live mini traces
+    # Windows keeps it off until its async SendInput is measured live.
+    cursor_concealment: bool = True
     appearance: str = "system"
     # Keys and buttons that stay on this Mac while its input is on Windows; see ignored.py.
     ignored_inputs: list = field(default_factory=list)
+    input_mode: str = "both"
+    # Local receiver choices; an empty source follows the normal handover.
+    independent_sources: bool = False
+    keyboard_source: str = ""
+    pointer_source: str = ""
+    key_routes: dict = field(default_factory=dict)
+    key_route_sources: dict = field(default_factory=dict)
+    mouse_back_home: bool = False
+    home_pill: bool = False
+    mouse_forward_cycle: bool = False
+    escape_home: bool = False
+    virtual_desktops: dict = field(default_factory=lambda: virtual_desktops.normalise(None, platform="mac"))
     mouse_only: bool = False
+    application_shortcuts: dict = field(default_factory=dict)
 
 
 def _stamp(value) -> int:
@@ -142,6 +168,41 @@ def load_config(path: str = None) -> Config:
 
 def parse_config(raw: dict) -> Config:
     """A Config from a dict in config.json's shape, the one settings_store hands over from settings.json."""
+    if not isinstance(raw.get("crossing_modifier", ""), str) or raw.get("crossing_modifier", "") not in crossing_gate.MODIFIERS:
+        raise ConfigError("crossing_modifier must be empty, shift, ctrl, alt or cmd")
+    if type(raw.get("mouse_only", False)) is not bool:
+        raise ConfigError("mouse_only must be true or false")
+    raw_keyboard_sync = raw.get("keyboard_sync", raw.get("sync_keyboard_layout", False))
+    if type(raw_keyboard_sync) is not bool:
+        raise ConfigError("keyboard_sync must be true or false")
+    input_mode = raw.get("input_mode", "mouse" if raw.get("mouse_only", False) else "both")
+    from core.key_routes import validate_routes, validate_sources
+    try:
+        routes = validate_routes(raw.get("key_routes", {}))
+        route_sources = validate_sources(raw.get("key_route_sources", {}))
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    for key in ("mouse_back_home", "mouse_forward_cycle", "home_pill", "independent_sources", "escape_home",
+                "disable_awdl_while_linked", "shared_pointer_mode"):
+        if type(raw.get(key, False)) is not bool:
+            raise ConfigError(f"{key} must be on or off")
+    if type(raw.get("local_control_enabled", True)) is not bool:
+        raise ConfigError("local_control_enabled must be on or off")
+    raw_excluded = raw.get("crossing_excluded_apps")
+    if raw_excluded is None and isinstance(raw.get("crossing"), dict):
+        raw_excluded = raw["crossing"].get("crossing_excluded_apps", [])
+    try:
+        excluded_apps = crossing_gate.validate_exclusions([] if raw_excluded is None else raw_excluded)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    from core import ui_font as ui_font_module
+    ui_font = ui_font_module.normalise(raw.get("ui_font", ui_font_module.DEFAULT))
+    for key in ("keyboard_source", "pointer_source"):
+        source = raw.get(key, "")
+        if not isinstance(source, str) or (source not in ("", "local") and protocol.read_id(source) is None):
+            raise ConfigError(f"{key} must be automatic, local or a machine id")
+    if input_mode not in ("both", "keyboard", "mouse"):
+        raise ConfigError("input_mode must be both, keyboard or mouse")
     groups = raw.get("same_groups", ["crossing", "design", "shortcut", "names"]
                     if raw.get("same_on_both", False) else [])
     if not isinstance(groups, list) or any(group not in ("crossing", "design", "shortcut", "names") for group in groups):
@@ -174,6 +235,13 @@ def parse_config(raw: dict) -> Config:
     if not isinstance(saved_crossing, dict):
         raise ConfigError("config.json crossing must be a JSON object")
     crossing.update(saved_crossing)
+    if saved_crossing.get("media_policy") not in media_key_policy.POLICIES:
+        crossing["media_policy"] = media_key_policy.legacy_default(
+            raw.get("key_routes", {}), raw.get("key_route_sources", {}))
+    if crossing.get("home_chord") != "" and not ways.valid_jump_key(crossing.get("home_chord")):
+        crossing["home_chord"] = "ctrl+alt+shift+h"
+    if crossing.get("pause_chord") != "" and not ways.valid_jump_key(crossing.get("pause_chord")):
+        crossing["pause_chord"] = ""
     if crossing.get("shortcut_goes_to") not in ("last", "next", "ticked"):
         crossing["shortcut_goes_to"] = "last"
     (crossing["effect_pace"], crossing["effect_size_fraction"],
@@ -187,11 +255,22 @@ def parse_config(raw: dict) -> Config:
     crossing["glow_style"], crossing["glow_colour"], crossing["shortcut_arrival_style"] = effects.offered(
         crossing["glow_style"], crossing["glow_colour"], crossing["shortcut_arrival_style"])
     crossing["methods"] = list(crossing["methods"])
+    from core.settings_sync import valid_shortcut_colour
+    if not valid_shortcut_colour(crossing.get("shortcut_colour")):
+        crossing["shortcut_colour"] = "match"
+    from core.colour_catalogue import migrate as migrate_colour
+    crossing["shortcut_colour"] = migrate_colour(crossing["shortcut_colour"])
+    crossing["crossing_designs"] = crossing_designs.migrated(saved_crossing.get("crossing_designs"))
+    from core import effect_gallery
+    crossing["style_favourites"] = effect_gallery.migrated_favourites(raw)
     if isinstance(crossing["edge_parts"], list):
         crossing["edge_parts"] = list(crossing["edge_parts"])
     crossing["resistance_px"] = int(crossing["resistance_px"])
     crossing["arrangement_set_at"] = _stamp(crossing["arrangement_set_at"])
 
+    application_shortcuts = raw.get("application_shortcuts", {})
+    if not valid_application_shortcuts(application_shortcuts, "mac"):
+        raise ConfigError("application_shortcuts must contain known commands and modifier chords or empty strings")
     return Config(
         host=raw["host"],
         port=int(raw["port"]),
@@ -201,7 +280,9 @@ def parse_config(raw: dict) -> Config:
         key_map=key_map,
         reconnect_interval_s=float(raw.get("reconnect_interval_s", 2.0)),
         trigger_style=str(raw.get("trigger_style", "double_tap")),
+        application_shortcuts=dict(application_shortcuts),
         crossing=crossing,
+        crossing_modifier=raw.get("crossing_modifier", ""),
         pc_name=str(raw.get("pc_name", "") or ""),
         mac_address=str(raw.get("mac_address", "") or ""),
         send_to_windows=raw.get("send_to_windows", True) is not False,
@@ -220,8 +301,26 @@ def parse_config(raw: dict) -> Config:
         pointer_speed=raw.get("pointer_speed", 1.0),
         scroll_speed=raw.get("scroll_speed", 1.0),
         reverse_scroll=raw.get("reverse_scroll", False),
+        cursor_concealment=raw.get("cursor_concealment", True),
         appearance=raw.get("appearance") if raw.get("appearance") in APPEARANCES else "system",
-        language=raw.get("language") if raw.get("language") in ("auto", "en", "it") else "auto",
+        language=raw.get("language") if raw.get("language") in ("auto", *LANGUAGES) else "auto",
+        ui_font=ui_font,
+        keyboard_sync=raw_keyboard_sync,
+        disable_awdl_while_linked=raw.get("disable_awdl_while_linked", False),
+        local_control_enabled=raw.get("local_control_enabled", True),
+        shared_pointer_mode=raw.get("shared_pointer_mode", False),
+        crossing_excluded_apps=excluded_apps,
         ignored_inputs=raw.get("ignored_inputs", []),
-        mouse_only=raw.get("mouse_only", False),
+        input_mode=input_mode,
+        independent_sources=raw.get("independent_sources", False),
+        keyboard_source=raw.get("keyboard_source", ""),
+        pointer_source=raw.get("pointer_source", ""),
+        key_routes=routes,
+        key_route_sources=route_sources,
+        mouse_back_home=raw.get("mouse_back_home", False),
+        home_pill=raw.get("home_pill", False),
+        mouse_forward_cycle=raw.get("mouse_forward_cycle", False),
+        escape_home=raw.get("escape_home", False),
+        virtual_desktops=virtual_desktops.normalise(raw.get("virtual_desktops"), platform="mac"),
+        mouse_only=input_mode == "mouse",
     )

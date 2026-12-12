@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -22,6 +23,7 @@ from core import ways
 from core.tests import responder_harness as harness
 
 try:
+    from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication, QLabel
 
     import diagram
@@ -119,7 +121,7 @@ class ShortcutMachineTests(unittest.TestCase):
 
         rig.sender.toggle_shortcut()
 
-        self.assertEqual(rig.alerts, ["Cannot switch — on this desktop input goes to another machine only by pushing the pointer through an edge"])
+        self.assertEqual(rig.alerts, ['Cannot switch — on this desktop input goes to another computer only by pushing the pointer through an edge'])
 
     def test_push_out_refusal_falls_back_to_the_existing_wayland_alert(self):
         rig = self.rig(up=(B, C))
@@ -128,7 +130,7 @@ class ShortcutMachineTests(unittest.TestCase):
 
         rig.sender.toggle_shortcut()
 
-        self.assertEqual(rig.alerts, ["Cannot switch — on this desktop input goes to another machine only by pushing the pointer through an edge"])
+        self.assertEqual(rig.alerts, ['Cannot switch — on this desktop input goes to another computer only by pushing the pointer through an edge'])
 
     def test_models_toward_returns_only_that_peers_models_and_none_while_edges_are_held(self):
         rig = self.rig(up=(B, C))
@@ -159,7 +161,7 @@ class ShortcutMachineTests(unittest.TestCase):
         self.assertEqual(rig.sender.shortcut_target(), C)
 
     def test_with_every_machine_down_the_first_is_woken(self):
-        rig = self.rig(up=(), b={"hw": "aa:bb:cc:dd:ee:ff"})
+        rig = self.rig(up=(), b={"hw": "00:00:5e:00:53:01"})
         woken = []
         rig.sender._wake_sender = lambda address, host: woken.append(address)
         self.addCleanup(rig.sender._stop_event.set)
@@ -214,13 +216,13 @@ class SetWaysTests(unittest.TestCase):
         return {zone["kind"]: zone for zone in self.saved()["zones"] if zone["peer"] == ident}
 
     def test_reading_the_settings_gives_a_machine_with_no_zone_its_edge_and_writes_it(self):
-        # The rig's beta.3 file of 01-10-2026: the laptop paired second, its side set, no zone at all.
+        # The beta.3 file paired the laptop second, with its side set and no crossing zone.
         settings = self.saved()
         settings["peers"][1]["side"] = "right"
         app_config.write_settings(self.path, settings)
         loaded = app_config.load_settings(self.path)
-        self.assertIn({"peer": CT, "kind": "edge"}, loaded["zones"])
-        self.assertIn({"peer": CT, "kind": "edge"}, self.saved()["zones"])
+        self.assertIn({"peer": CT, "kind": "edge", "side": "right"}, loaded["zones"])
+        self.assertIn({"peer": CT, "kind": "edge", "side": "right"}, self.saved()["zones"])
 
     def test_old_peer_on_a_taken_side_keeps_intent_without_an_overlapping_zone(self):
         settings = self.saved()
@@ -240,7 +242,7 @@ class SetWaysTests(unittest.TestCase):
         self.assertEqual(self.zones(CT)["part"]["parts"], ["end"])
         self.assertNotIn("edge", self.zones(CT))
         self.assertEqual(self.zones(CT)["corner"]["edge"], "right")
-        self.assertEqual(self.zones(BT), {"edge": {"peer": BT, "kind": "edge"}})
+        self.assertEqual(self.zones(BT), {"edge": {"peer": BT, "kind": "edge", "side": "left"}})
 
     def test_an_unchanged_side_is_not_a_move(self):
         self.assertFalse(app_config.set_ways(self.path, BT, side="left", methods=["edge"], parts=["middle"], corner="top_left"))
@@ -258,10 +260,18 @@ class SetWaysTests(unittest.TestCase):
         settings = self.saved()
         settings["peers"][1]["side"] = "left"
         app_config.write_settings(self.path, settings)
+        app_config.load_settings(self.path)
+        held_zones = self.zones(BT)
+        self.assertEqual(held_zones, {"edge": {"peer": BT, "kind": "edge", "side": "left"}})
+        app_config.set_ways(self.path, CT, methods=[], parts=["middle"], corner="top_left")
+        self.assertFalse(self.peer(CT)["ways"]["edge"])
+        held_peer = self.peer(BT)
         app_config.set_ways(self.path, CT, methods=["edge"], parts=["middle"], corner="top_left")
         self.assertTrue(self.peer(CT)["ways"]["edge"])
         self.assertFalse(any(z["peer"] == CT for z in self.saved()["zones"]))
-        self.assertEqual(self.zones(BT), {"edge": {"peer": BT, "kind": "edge"}})
+        self.assertEqual(self.zones(BT), held_zones)
+        self.assertEqual(self.peer(BT)["side"], "left")
+        self.assertEqual(self.peer(BT), held_peer)
 
     def test_a_machine_that_is_not_paired_is_an_error(self):
         with self.assertRaises(app_config.ConfigError):
@@ -278,17 +288,17 @@ class SetWaysTests(unittest.TestCase):
         saved = self.saved()
         self.assertEqual((saved["peers"][0]["side"], saved["peers"][0]["side_set_at"], saved["peers"][0]["side_by"]),
                          ("top", 300, HIGH))
-        self.assertEqual(saved["zones"], [{"peer": BT, "kind": "edge"}])
+        self.assertEqual(saved["zones"], [{"peer": BT, "kind": "edge", "side": "top"}])
         self.assertFalse(saved["shortcut"])
         self.assertEqual(saved["pointer_speed"], 2.0)
 
     def test_a_flat_save_keeps_a_name_and_hardware_address_learnt_since_the_window_read(self):
         stale = app_config.load_config(self.path)
         settings = self.saved()
-        settings["peers"][0].update(name="Bee Studio", hw="aa:bb:cc:dd:ee:01")
+        settings["peers"][0].update(name="Bee Studio", hw="00:00:5e:00:53:03")
         app_config.write_settings(self.path, settings)
         app_config.save_config(self.path, app_config.replace(stale, pointer_speed=2.0))
-        self.assertEqual((self.peer(BT)["name"], self.peer(BT)["hw"]), ("Bee Studio", "aa:bb:cc:dd:ee:01"))
+        self.assertEqual((self.peer(BT)["name"], self.peer(BT)["hw"]), ("Bee Studio", "00:00:5e:00:53:03"))
         app_config.save_config(self.path, app_config.replace(stale, mac_host="192.0.2.99", paired_with="",
                                                               mac_hardware_address=""))
         self.assertEqual((self.peer(BT)["host"], self.peer(BT)["name"], self.peer(BT)["hw"]), ("192.0.2.99", "", ""))
@@ -388,8 +398,8 @@ class DiagramGeometryTests(unittest.TestCase):
             {"label": "Dee", "side": "", "methods": [], "parts": ["middle"], "corner": "top_left", "chosen": False},
         ]
         text = pages_win.diagram_description(machines, "Right Ctrl", "hold", True)
-        self.assertIn("Bee is to the right of this PC", text)
-        self.assertIn("Sea is above this PC", text)
+        self.assertIn("Bee is to the right of this computer", text)
+        self.assertIn("Sea is above this computer", text)
         self.assertIn("Not placed yet: Dee", text)
         self.assertIn("Input moves to Bee when you push through the whole right edge", text)
 
@@ -404,13 +414,13 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(pages_win.ways_summary(["edge"], "right", [], "top_left", "F13", "hold", "Sea"),
                          "Input moves to Sea when you push through the whole right edge.")
         self.assertIn("on Sea", pages_win.not_learned_edge("Sea"))
-        self.assertIn("the other machine", pages_win.not_learned_edge())
+        self.assertIn('the other computer', pages_win.not_learned_edge())
 
     def test_no_page_purpose_pictures_exactly_one_other_machine(self):
         for _key, _name, purpose in pages_win.PAGES:
-            self.assertNotIn("the other machine", purpose)
+            self.assertNotIn('the other computer', purpose)
         for line in pages_win.SCOPE.values():
-            self.assertNotIn("the other machine", line)
+            self.assertNotIn('the other computer', line)
 
 
 @unittest.skipIf(kvm_bridge_win is None, "needs PySide6")
@@ -423,6 +433,10 @@ class WindowTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         self.app = QApplication.instance() or QApplication([])
         theme.init_fonts()
+        # Native scheme notifications are outside these machine-routing assertions.
+        watcher = mock.patch.object(theme, "watch_system")
+        watcher.start()
+        self.addCleanup(watcher.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "settings.json"
@@ -434,16 +448,32 @@ class WindowTests(unittest.TestCase):
         settings["zones"] = [{"peer": BT, "kind": "edge"}]
         settings["port"] = harness.free_port()
         app_config.write_settings(self.path, settings)
+        if sys.platform == "win32":
+            self.enterContext(mock.patch("file_drag_win.NativeFileDrag", return_value=mock.Mock(
+                handing_off=False, native_running=threading.Event())))
         self.window = kvm_bridge_win.WindowsApplication(self.path)
         self.linked = {BT, CT}
         self.window._live = lambda peer: peer in self.linked
+        self.addCleanup(self.dispose_window)
         self.sent = []
         self.window._send_to = lambda peer, message: self.sent.append((peer, message)) or True
+        self.window.show()
         self.window._refresh_window()
 
-    def tearDown(self):
+    def dispose_window(self):
+        self.window._apply_serial += 1
+        self.window.quit()
+        self.window.refresh_timer.stop()
+        self.window.full_screen_timer.stop()
+        self.window.update_checker.stop()
+        if self.window.pairing is not None:
+            self.window.pairing.stop()
         self.window.server.stop()
+        self.window.sender.stop()
+        self.window.hooks.stop()
+        self.window.tray.hide()
         self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def saved(self):
         return json.loads(self.path.read_text(encoding="utf-8"))
@@ -484,7 +514,9 @@ class HeaderResponseTests(WindowTests):
             self.assertEqual(self.window._header_response_time(), ("Sea", 42, True))
 
     def test_windows_identity_advertises_ping_response_measurements(self):
-        self.assertIn("ping_rtt", self.window._identity()["caps"])
+        caps = self.window._identity()["caps"]
+        # The native file-drag adapter takes the sixteenth capability slot from ping_rtt.
+        self.assertTrue("ping_rtt" in caps or "file_drag_v1" in caps)
 
 
 class CrossingPageTests(WindowTests):
@@ -568,7 +600,7 @@ class CrossingPageTests(WindowTests):
         self.assertFalse(hasattr(window, "blocked_note"))
 
     def test_removing_a_machine_that_shared_a_side_leaves_the_zones_as_a_fresh_compile(self):
-        # rc16 bug hunt #6 suspected the PC kept stale zones until the next link-up, as it skips the
+        # The PC could keep stale zones until the next link-up if it skips the
         # Mac's compile on save; the narrowed thirds are the remaining machine's own saved choice, so
         # a compile changes nothing. This holds that.
         self.sharing_side()
@@ -611,7 +643,7 @@ class CrossingPageTests(WindowTests):
         window = self.window
         self.assertEqual(set(window.atlas_canvas.tiles), {window._config.machine_id, BT, CT})
         self.assertEqual((window.atlas_canvas.labels[BT], window.atlas_canvas.labels[CT]), ("Bee", "Sea"))
-        self.assertEqual(window.atlas_canvas.selected, BT)
+        self.assertEqual(window.atlas_canvas.selected, window._config.machine_id)
         self.assertEqual(ways.ways(window._crossing_settings(), BT)["side"], "left")
         self.assertEqual(window.crossing_ledger.rows[BT].name.full_text, "Bee")
 
@@ -743,10 +775,11 @@ class CrossingPageTests(WindowTests):
 
     def test_nonselected_picture_arrangement_keeps_its_side_and_layout(self):
         window = self.window
+        selected = window.atlas_canvas.selected
         before = self.saved()["layout"]
         side = self.peer(CT)["side"]
         window._on_arrangement(CT, "left", 500, HIGH, True)
-        self.assertEqual(window.atlas_canvas.selected, BT)
+        self.assertEqual(window.atlas_canvas.selected, selected)
         self.assertEqual(self.peer(CT)["side"], side)
         self.assertEqual(self.saved()["layout"], before)
         self.assertTrue(self.peer(CT)["way_back"])
@@ -773,9 +806,29 @@ class CrossingPageTests(WindowTests):
         self.assertTrue(window._crossing_state_args()[4])
 
     def test_granular_same_groups_name_each_shared_area(self):
-        self.assertEqual(set(self.window.same_checks), {"crossing", "design", "shortcut", "names", "everything"})
-        self.assertIn("Names shares this machine's name and paired-machine labels",
-                      self.window.same_content_note.text())
+        self.assertEqual(set(self.window.same_checks), {"crossing", "design", "ways", "shortcut", "names", "everything"})
+        self.assertIs(self.window.same_checks["ways"], self.window.same_ways_switch)
+        self.assertEqual(self.window.same_group_notes["ways"].text(), "Crossing ways and saved desk profiles")
+        self.assertFalse(hasattr(self.window, "same_content_note"))
+        self.assertEqual(self.window.same_group_notes["names"].text(),
+                         "This computer's name and paired-computer labels")
+        # Through tr: an en_US desktop shows the American spelling (core.locale.americanise).
+        from core.i18n import tr
+        self.assertEqual(self.window.same_group_notes["design"].text(),
+                         tr("Style, colour, length, size and landing animation"))
+        self.assertEqual(self.window.same_group_notes["shortcut"].text(),
+                         "Shortcut key, where it goes and how you press it, plus the Home shortcut and media keys")
+        # Grouped settings moves a switch's own text to its row title (grouped_crossing_pages._switch).
+        from grouped_settings import OptionRow
+        switch = self.window.same_checks["ways"]
+        self.assertEqual(switch.accessibleName(), "Share crossing routes across computers")
+        row = switch.parentWidget()
+        while row is not None and not isinstance(row, OptionRow):
+            row = row.parentWidget()
+        self.assertIsInstance(row, OptionRow)
+        self.assertIs(row.control, switch)
+        self.assertEqual(row.title.text(), "Share crossing routes across computers")
+        self.assertIs(self.window.same_checks["everything"], self.window.same_master_switch)
 
 
 class OneMachineTests(WindowTests):
@@ -784,13 +837,15 @@ class OneMachineTests(WindowTests):
     def test_one_machine_is_selected_on_the_canvas_with_its_existing_way(self):
         window = self.window
         self.assertEqual(set(window.atlas_canvas.tiles), {window._config.machine_id, BT})
-        self.assertEqual(window.atlas_canvas.selected, BT)
+        self.assertEqual(window.atlas_canvas.selected, window._config.machine_id)
         self.assertEqual(window.crossing_ledger.rows[BT].name.full_text, "Bee")
         self.assertEqual(ways.ways(window._crossing_settings(), BT)["side"], "left")
         self.assertEqual(ways.ways(window._crossing_settings(), BT)["methods"], ["edge"])
 
     def test_the_tray_has_no_item_per_machine_and_the_button_names_it(self):
         window = self.window
+        window._tray_input_live = lambda _ident: True
+        window._refresh_tray_machines()
         self.assertEqual(window.machine_actions, {})
         self.assertEqual(window.redirect_action.text(), "Send input to Bee")
         self.assertTrue(window.redirect_action.isVisible())
@@ -803,21 +858,30 @@ class TrayTests(WindowTests):
         patcher = mock.patch("platform_parts.WAYLAND", False)
         patcher.start()
         self.addCleanup(patcher.stop)
+        if sys.platform.startswith("linux"):
+            import capture_x11
+            self.enterContext(mock.patch.object(kvm_bridge_win, "capture_win", capture_x11))
         super().setUp()
+        self.window._tray_input_live = lambda peer: peer in self.linked
+        self.window._refresh_tray_machines()
 
     def test_tray_groups_status_version_connection_directions_and_settings(self):
         window = self.window
         actions = window.tray_menu.actions()
-        self.assertIs(actions[0], window.status_action)
-        self.assertTrue(actions[1].isSeparator())
-        self.assertIs(actions[2], window.header_action)
-        self.assertTrue(actions[3].isSeparator())
+        self.assertEqual(actions[:5], [window.connection_action, window.status_action,
+                                      window.audio_status_action, window.audio_request_action,
+                                      window.header_action])
+        self.assertFalse(window.audio_request_action.isVisible())
+        self.assertTrue(actions[5].isSeparator())
+        self.assertLess(actions.index(window.profile_menu.menuAction()), actions.index(window.input_menu.menuAction()))
+        self.assertLess(actions.index(window.profile_menu.menuAction()), actions.index(window.open_action))
+        input_actions = window.input_menu.actions()
         labels = [action.text() for action in actions if not action.isSeparator()]
-        self.assertLess(labels.index("Send input to Bee"), labels.index("Pause crossing"))
-        self.assertLess(labels.index("Pause crossing"), labels.index(window.send_action.text()))
-        self.assertLess(labels.index(window.send_action.text()), labels.index(window.drive_action.text()))
-        self.assertLess(labels.index(window.drive_action.text()), labels.index("Settings…"))
-        self.assertEqual(window.open_action.text(), "Settings…")
+        self.assertLess(labels.index("Send input"), labels.index("Pause crossing"))
+        self.assertLess(labels.index("Pause crossing"), labels.index("Input permissions"))
+        self.assertEqual(input_actions, [window.send_action, window.drive_action])
+        self.assertIs(input_actions[-1], window.drive_action)
+        self.assertIn(window.open_action.text(), ("Open Overview", "Set up Beamer…"))
 
     def test_each_machine_this_pc_sends_to_has_its_own_tray_item(self):
         window = self.window
@@ -840,55 +904,26 @@ class TrayTests(WindowTests):
         window._refresh_tray_machines()
         self.assertEqual((sea.text(), sea.isEnabled()), ("Send input to Sea", True))
 
-    def test_active_target_row_returns_input_and_owner_changes_update_existing_rows(self):
+    def test_return_is_separate_and_omits_the_current_owner_from_input_sends(self):
         window = self.window
-        returned = []
-        went = []
-        sender = SimpleNamespace(redirecting=True, owner=C,
-                                 set_redirecting=lambda enabled: returned.append(enabled),
-                                 go=lambda peer, *args: went.append(peer) or True,
-                                 shortcut_target=lambda: C)
-        with mock.patch.object(window, "sender", sender):
+        with mock.patch.object(type(window.sender), "owner", new_callable=mock.PropertyMock, return_value=C) as owner, \
+                mock.patch.object(type(window.sender), "redirecting", new_callable=mock.PropertyMock, return_value=True) as away, \
+                mock.patch.object(window.sender, "set_redirecting") as restore, \
+                mock.patch.object(window.sender, "go") as send:
             window._refresh_tray_machines()
-            sea = window.machine_actions[CT]
-            bee = window.machine_actions[BT]
-            self.assertEqual(sea.text(), "Bring input back")
-            self.assertTrue(sea.isEnabled())
-            self.assertFalse(window.redirect_action.isVisible())
-            sea.trigger()
-            self.assertEqual(returned, [False])
-
-            sender.owner = B
-            window._refresh_tray_machines()
-            self.assertIs(window.machine_actions[CT], sea)
-            self.assertIs(window.machine_actions[BT], bee)
-            self.assertEqual(sea.text(), "Send input to Sea")
-            self.assertEqual(bee.text(), "Bring input back")
-            sea.trigger()
-            self.assertEqual(went, [C])
-
-            next(entry for entry in window._peer_entries if entry["id"] == CT)["name"] = "Seaside"
-            window._labels_by_id[C] = "Seaside"
-            window._refresh_tray_machines()
-            self.assertIs(window.machine_actions[CT], sea)
-            self.assertEqual(sea.text(), "Send input to Seaside")
-
-            sender.redirecting = False
-            sender.owner = None
-            window._refresh_tray_machines()
-            self.assertEqual(sea.text(), "Send input to Seaside")
-            self.assertEqual(bee.text(), "Send input to Bee")
-
-            window._peer_entries = [entry for entry in window._peer_entries if entry.get("id") == CT]
-            window._refresh_tray_machines()
-            self.assertEqual(window.machine_actions, {})
+            self.assertTrue(window.bring_back_action.isVisible())
+            window.bring_back_action.trigger()
+            restore.assert_called_once_with(False)
             self.assertTrue(window.redirect_action.isVisible())
-            self.assertEqual(window._redirect_text(), "Send input to Seaside")
+            self.assertEqual(window.redirect_action.text(), "Send input to Bee")
+            window.redirect_action.trigger()
+            send.assert_called_once_with(B)
 
-            window._peer_entries = []
+            owner.return_value = None
+            away.return_value = False
             window._refresh_tray_machines()
-            self.assertEqual(window.machine_actions, {})
-            self.assertTrue(window.redirect_action.isVisible())
+            self.assertFalse(window.bring_back_action.isVisible())
+            self.assertEqual(list(window.machine_actions), [BT, CT])
 
     def test_direction_switches_name_every_machine_and_distinguish_mixed_none_and_all(self):
         window = self.window
@@ -903,8 +938,8 @@ class TrayTests(WindowTests):
             window._refresh_tray_directions()
 
         set_directions((True, False), (False, True))
-        self.assertEqual(window.send_action.text(), "This PC drives every machine (some enabled)")
-        self.assertEqual(window.drive_action.text(), "Every machine drives this PC (some enabled)")
+        self.assertEqual(window.send_action.text(), "Allow this computer to drive paired computers · Some computers allowed")
+        self.assertEqual(window.drive_action.text(), "Allow paired computers to drive this computer · Some computers allowed")
         self.assertFalse(window.send_action.isChecked())
         self.assertFalse(window.drive_action.isChecked())
         window._after_peers_edit = lambda: None
@@ -913,8 +948,8 @@ class TrayTests(WindowTests):
         self.assertTrue(window.send_action.isChecked())
 
         set_directions((False, False), (False, False))
-        self.assertEqual(window.send_action.text(), "This PC drives every machine")
-        self.assertEqual(window.drive_action.text(), "Every machine drives this PC")
+        self.assertEqual(window.send_action.text(), 'Allow this computer to drive paired computers · No computers allowed')
+        self.assertEqual(window.drive_action.text(), 'Allow paired computers to drive this computer · No computers allowed')
         self.assertFalse(window.send_action.isChecked())
         self.assertFalse(window.drive_action.isChecked())
 
@@ -924,7 +959,7 @@ class TrayTests(WindowTests):
         window.send_action.trigger()
         self.assertTrue(all(entry["send"] is False for entry in self.saved()["peers"]))
 
-    def test_zero_peers_leave_the_disabled_general_send_action_available(self):
+    def test_zero_peers_hide_input_sends(self):
         window = self.window
         window._peer_entries = []
         window._refresh_tray_directions()
@@ -932,12 +967,14 @@ class TrayTests(WindowTests):
         self.assertFalse(window.send_action.isEnabled())
         self.assertFalse(window.drive_action.isEnabled())
         self.assertEqual(window.machine_actions, {})
-        self.assertTrue(window.redirect_action.isVisible())
+        self.assertFalse(window.redirect_action.isVisible())
+        self.assertFalse(window.send_input_menu.menuAction().isVisible())
 
     def test_the_send_button_names_the_machine_the_shortcut_would_pick(self):
         window = self.window
         window.sender.shortcut_target = lambda: C
-        window._refresh_window()
+        with mock.patch.object(window, "_settings_window_active", return_value=True):
+            window._refresh_window()
         self.assertEqual(window.redirect_button.text(), "Send input to Sea")
 
 
@@ -947,12 +984,17 @@ class DiagramWidgetTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         self.app = QApplication.instance() or QApplication([])
 
+    def dispose_picture(self, picture):
+        picture.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def machine(self, key, label, side, methods=(), chosen=False, parts=("middle",)):
         return {"key": key, "label": label, "side": side, "methods": list(methods), "parts": list(parts),
                 "corner": "top_left", "chosen": chosen}
 
     def test_each_machines_marks_are_its_own_and_the_unplaced_are_named_underneath(self):
         picture = diagram.ArrangementDiagram()
+        self.addCleanup(self.dispose_picture, picture)
         picture.resize(500, picture.height())
         picture.set_machines([self.machine("b", "Bee", "left", ["edge"], chosen=True),
                               self.machine("c", "Sea", "right", ["part"], parts=["end"]),
@@ -966,6 +1008,7 @@ class DiagramWidgetTests(unittest.TestCase):
     def test_one_machine_with_no_side_is_drawn_on_the_right_but_no_edge_lights_until_a_side_is_held(self):
         # This PC's engine crosses no edge for a machine with no side, as the page's Not learned yet says.
         picture = diagram.ArrangementDiagram()
+        self.addCleanup(self.dispose_picture, picture)
         picture.set_machines([self.machine("b", "Bee", "", ["edge", "part"], chosen=True)], "Right Ctrl", "hold", False)
         self.assertEqual(picture._unplaced, "")
         self.assertEqual(diagram._drawn_side({"side": ""}, True), "right")
@@ -980,21 +1023,31 @@ class DiagramWidgetTests(unittest.TestCase):
 class TrayRouteTests(unittest.TestCase):
     def setUp(self):
         self.app = SimpleNamespace(
-            sender=SimpleNamespace(redirecting=False, owner=None, route_chain=(HERE, B, C)),
+            _config=SimpleNamespace(input_mode="both"),
+            sender=SimpleNamespace(redirecting=False, owner=None, input_mode="both", route_chain=(HERE, B, C)),
             server=SimpleNamespace(owner=None),
             _labels_by_id={B: "PC", C: "Linux"},
             _identity=lambda: {"id": HERE, "name": "Mac"},
-            _label_of=lambda peer: {B: "PC", C: "Linux"}.get(peer, "another machine"),
+            _label_of=lambda peer: {B: "PC", C: "Linux"}.get(peer, "another computer"),
         )
 
     def test_tray_state_names_the_machine_that_drives_this_pc(self):
-        self.assertEqual(kvm_bridge_win.WindowsApplication._drive_status(self.app), "Idle")
+        self.assertEqual(kvm_bridge_win.WindowsApplication._drive_status(self.app), "Input on this PC")
         self.app.sender.redirecting = True
         self.app.sender.owner = B
         self.assertEqual(kvm_bridge_win.WindowsApplication._drive_status(self.app), "Driving PC")
         self.app.sender.redirecting = False
         self.app.server.owner = C
         self.assertEqual(kvm_bridge_win.WindowsApplication._drive_status(self.app), "Driven by Linux")
+
+    def test_tray_state_names_the_active_device_when_saved_mode_differs(self):
+        self.app.sender.redirecting = True
+        self.app.sender.owner = B
+        for mode, expected in (("keyboard", "Keyboard on PC"), ("mouse", "Mouse on PC"),
+                               ("both", "Driving PC")):
+            with self.subTest(mode=mode):
+                self.app.sender.input_mode = mode
+                self.assertEqual(kvm_bridge_win.WindowsApplication._drive_status(self.app), expected)
 
     def test_crossing_route_shows_the_whole_chain_in_order(self):
         self.assertEqual(kvm_bridge_win.WindowsApplication._current_chain_sentence(self.app),

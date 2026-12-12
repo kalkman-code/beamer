@@ -1,0 +1,18 @@
+{
+  "format": "beamer-beam-action-vectors",
+  "version": 1,
+  "cases": [
+    {"id":"review-workspace","valid":true,"action":{"version":1,"name":"Review workspace","steps":[{"kind":"if","condition":{"kind":"machine","is":"workstation"},"then":[{"kind":"open_app","binding":"editor"},{"kind":"wait","until":{"kind":"frontmost_app","is":"editor"},"timeout_ms":2000},{"kind":"if","condition":{"kind":"last_result","is":"success"},"then":[{"kind":"chord","key":"p","modifiers":["primary","shift"],"app":"editor"}],"else":[{"kind":"beamer","action":"show_action_list"}]}],"else":[{"kind":"beamer","action":"show_action_list"}]}]}},
+    {"id":"all-local-primitives","valid":true,"action":{"version":1,"name":"Local primitives","steps":[{"kind":"key","key":"enter","app":"editor"},{"kind":"text","text":"Literal text","app":"editor"},{"kind":"open_file","binding":"report"},{"kind":"open_url","url":"https://example.org/help"},{"kind":"wait","milliseconds":20},{"kind":"move","display":"main","x":10.5,"y":20,"app":"editor"},{"kind":"click","at":"anchor","button":"left","app":"editor"},{"kind":"click","display":"main","x":10,"y":20,"button":"right","app":"editor"},{"kind":"if","condition":{"kind":"local_time","is":1320,"end":120,"spans_midnight":true},"then":[{"kind":"beamer","action":"pause_crossing_feedback"}],"else":[{"kind":"beamer","action":"resume_crossing_feedback"}]},{"kind":"switch_machine","machine":"workstation"}]}},
+    {"id":"terminal-in-branch","valid":true,"action":{"version":1,"name":"Terminal branch","steps":[{"kind":"if","condition":{"kind":"frontmost_app","is":"editor"},"then":[{"kind":"switch_machine","machine":"workstation"}],"else":[{"kind":"beamer","action":"return_home"}]}]}},
+    {"id":"switch-ancestor-continuation","valid":false,"action":{"version":1,"name":"Forbidden continuation","steps":[{"kind":"if","condition":{"kind":"machine","is":"workstation"},"then":[{"kind":"switch_machine","machine":"workstation"}],"else":[]},{"kind":"text","text":"Must not run"}]}},
+    {"id":"ambiguous-midnight","valid":false,"action":{"version":1,"name":"Ambiguous time","steps":[{"kind":"if","condition":{"kind":"local_time","is":1320,"end":120,"spans_midnight":false},"then":[],"else":[]}]}},
+    {"id":"uninitialised-result","valid":false,"action":{"version":1,"name":"Unknown result","steps":[{"kind":"if","condition":{"kind":"last_result","is":"success"},"then":[],"else":[]}]}},
+    {"id":"no-script","valid":false,"action":{"version":1,"name":"Unsupported","steps":[{"kind":"script","source":"anything"}]}},
+    {"id":"no-arguments","valid":false,"action":{"version":1,"name":"No arguments","steps":[{"kind":"open_app","binding":"editor","arguments":["anything"]}]}},
+    {"id":"no-uri-handler","valid":false,"action":{"version":1,"name":"No URI handler","steps":[{"kind":"open_url","url":"shortcuts://run-shortcut?name=anything"}]}},
+    {"id":"boolean-version","valid":false,"action":{"version":true,"name":"Wrong version","steps":[{"kind":"key","key":"z"}]}},
+    {"id":"unknown-property","valid":false,"action":{"version":1,"name":"No grant","enabled":true,"steps":[{"kind":"key","key":"z"}]}},
+    {"id":"no-hold","valid":false,"action":{"version":1,"name":"No persistent hold","steps":[{"kind":"keydown","key":"ctrl"}]}}
+  ]
+}

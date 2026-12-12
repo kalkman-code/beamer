@@ -57,7 +57,7 @@ class LengthSizeSliderTests(unittest.TestCase):
         self.assertEqual(length_readout.width(), 58)
         self.assertEqual(size_readout.width(), 58)
         self.assertEqual(effects.play_through_seconds("beam", 2.0), 1.2)
-        self.assertIn("playback time", self.length.slider.accessibleDescription())
+        self.assertIn("how long the effect plays", self.length.slider.accessibleDescription())
 
     def test_preset_only_windows_settings_migrate_and_round_trip_both_forms(self):
         config = app_config.config_from_dict({

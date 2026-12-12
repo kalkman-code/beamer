@@ -89,6 +89,114 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(inject_portal.plan_key("é", True, None, state, layout, 0, 0), [])
 
 
+class RussianKeymap(FakeKeymap):
+    """FakeKeymap with ф/Ф on the A key: no key types a Latin "a"."""
+
+    KEYS = {38: ("\u0444", "\u0424"), 10: ("1", "!")}
+
+
+def wayland_typed(presses, keymap, locks):
+    """What the desktop types for (evdev code, down) presses with the locks as they are."""
+    shift, out = False, []
+    for code, down in presses:
+        if code == 42:
+            shift = down
+        elif down:
+            out.append(keymap.text(keymap.keysym(code + 8, locks | (1 if shift else 0), 0)))
+    return "".join(out)
+
+
+class CasedKeyTest(unittest.TestCase):
+    """GitHub #64 on a Wayland receiver: from a `caps_case` peer each letter comes out in the case
+    it arrived in, whatever the desktop's Caps Lock, and Caps Lock (evdev 58) is never pressed."""
+
+    def plan(self, name, locks, keymap=None, us="a", state=None):
+        layout = inject_portal.WaylandLayout(keymap or FakeKeymap())
+        return inject_portal.wayland_steps(inject_portal.plan_key(
+            name, True, us, state or inject_portal.KeyState(), layout, 0, locks, cased=True))
+
+    def test_letters_keep_the_senders_case_with_the_desktops_lock_on_or_off(self):
+        for keymap in (FakeKeymap(), RussianKeymap()):
+            for locks in (0, 2):
+                for letter in ("a", "A"):
+                    with self.subTest(keymap=type(keymap).__name__, locks=locks, letter=letter):
+                        presses = self.plan(letter, locks, keymap)
+                        want = letter if type(keymap) is FakeKeymap else (
+                            "\u0444" if letter.islower() else "\u0424")
+                        self.assertEqual(wayland_typed(presses, keymap, locks), want)
+                        self.assertNotIn(58, [code for code, _down in presses])
+
+    def test_explicit_shift_and_the_key_let_go_at_once(self):
+        self.assertEqual(self.plan("a", 2), [(42, True), (30, True), (30, False), (42, False)])
+        self.assertEqual(self.plan("A", 2), [(30, True)])
+        self.assertEqual(self.plan("a", 2, RussianKeymap()), [(42, True), (30, True), (30, False), (42, False)])
+        # The legacy path keeps the desktop's own lock on the key at the letter's place.
+        legacy = inject_portal.wayland_steps(inject_portal.plan_key(
+            "a", True, "a", inject_portal.KeyState(), inject_portal.WaylandLayout(RussianKeymap()), 0, 2))
+        self.assertEqual(wayland_typed(legacy, RussianKeymap(), 2), "\u0424")
+
+    def test_the_receiver_takes_the_cased_path_for_a_caps_case_pair_only(self):
+        from unittest import mock
+        from core import protocol, receiver
+        both = frozenset({protocol.CAPS_CASE_CAPABILITY})
+        link = mock.Mock(caps=both, own_caps=both)
+        self.assertEqual(receiver._key_injector(link, inject_portal), inject_portal.inject_cased_key)
+        link.own_caps = frozenset()
+        self.assertEqual(receiver._key_injector(link, inject_portal), inject_portal.inject_key)
+
+
+class ReplacementKeymap:
+    min_keycode, max_keycode = 8, 60
+
+    def __init__(self, layout):
+        self.codes = {29: "y", 52: "z"} if layout == "us" else {29: "z", 52: "y"}
+
+    def keysym(self, code, mods, group):
+        value = self.codes.get(code)
+        return ord(value.upper() if mods & 1 else value) if value else 0
+
+    def text(self, symbol):
+        return chr(symbol) if symbol else None
+
+    def core_mods(self, mask):
+        return mask
+
+
+class KeyboardReplacementTest(unittest.TestCase):
+    def remote(self):
+        remote = inject_portal.Remote.__new__(inject_portal.Remote)
+        remote._reset()
+        remote._keymap = ReplacementKeymap
+        remote.ei = FakeEi()
+        return remote
+
+    def add(self, remote, name, layout):
+        device = FakeDevice(name, {inject_portal.CAP_KEYBOARD}, keymap=layout)
+        remote._ei_event(("device_added", device))
+        remote._ei_event(("device_resumed", device))
+        return device
+
+    def type_y(self, remote):
+        for down in (True, False):
+            steps = inject_portal.plan_key("y", down, "y", remote.state, remote.layout,
+                                           remote.group, remote.locks)
+            remote.keys(inject_portal.wayland_steps(steps))
+
+    def test_replaced_keyboard_uses_its_new_keymap(self):
+        remote = self.remote()
+        previous = self.add(remote, "old", "us")
+        self.type_y(remote)
+        remote.ei.sent.clear()
+        remote._ei_event(("device_paused", previous))
+        remote._ei_event(("device_removed", previous))
+        replacement = self.add(remote, "new", "de")
+        remote._ei_event(("modifiers", replacement, 0, 0, 0, 0))
+        self.type_y(remote)
+        self.assertEqual(remote.ei.sends("key"), [
+            ("key", "new", 44, True), ("key", "new", 44, False),
+        ])
+
+
 class MemoryTokens:
     def __init__(self, token=""):
         self.token = token
@@ -287,7 +395,7 @@ class RemoteTest(unittest.TestCase):
         self.ei.key = key
 
     def test_a_letter_right_after_caps_lock_waits_for_the_desktop_to_say_it_is_on(self):
-        # KWin 6.7.5, measured 14-10-2026: "A" typed as Shift+a under the new Caps Lock came out "a".
+        # KWin 6.7.5: A typed as Shift+a under the new Caps Lock came out as a.
         self.up()
         self.answer_locks(press=(2, 0, 2, 0), release=(0, 0, 2, 0))
         for down in (True, False):
@@ -314,10 +422,86 @@ class RemoteTest(unittest.TestCase):
         began = time.monotonic()
         for down in (True, False):
             inject_portal.inject_key("caps_lock", down)
-        inject_portal.inject_key("s", True, "s")
+        inject_portal.inject_key("S", True, "s")
         wait_for(lambda: len(self.ei.sends("key")) >= 3, what="the letter")
         self.assertLess(time.monotonic() - began, 1.0)
         self.assertEqual([item[2:] for item in self.ei.sends("key")], [(58, True), (58, False), (31, True)])
+
+    def test_old_compositor_without_own_modifier_reports_types_caps_case_on_and_off(self):
+        self.up()
+        for key, us in (("caps_lock", None), ("A", "a"), ("caps_lock", None), ("a", "a")):
+            inject_portal.inject_key(key, True, us)
+            inject_portal.inject_key(key, False, us)
+        wait_for(lambda: len(self.ei.sends("key")) >= 8, what="both lock transitions and letters")
+        self.assertEqual([item[2:] for item in self.ei.sends("key")],
+                         [(58, True), (58, False), (30, True), (30, False),
+                          (58, True), (58, False), (30, True), (30, False)])
+
+    def test_inject_cased_key_types_the_senders_case_under_the_desktops_caps_lock(self):
+        self.up()
+        self.ei.feed(("modifiers", self.keyboard, 0, 0, 2, 0))
+        wait_for(lambda: self.remote.locks == 2, what="Caps Lock on")
+        for letter in ("a", "A"):
+            inject_portal.inject_cased_key(letter, True, "a")
+            inject_portal.inject_cased_key(letter, False, "a")
+        wait_for(lambda: len(self.ei.sends("key")) >= 6, what="both letters")
+        presses = [item[2:] for item in self.ei.sends("key")]
+        self.assertEqual(presses, [(42, True), (30, True), (30, False), (42, False), (30, True), (30, False)])
+        self.assertEqual(wayland_typed(presses, FakeKeymap(), 2), "aA")
+
+    def test_old_compositor_without_own_modifier_reports_tracks_num_lock(self):
+        self.up()
+        for down in (True, False):
+            inject_portal.inject_key("num_lock", down)
+        inject_portal.inject_key("a", True, "a")
+        wait_for(lambda: len(self.ei.sends("key")) >= 3, what="the letter after Num Lock")
+        self.assertEqual(self.remote.locks, inject_portal.NUM_LOCK_MASK)
+
+    def test_old_compositor_without_own_modifier_reports_keeps_overlapping_lock_toggles(self):
+        self.up()
+        for key, down in (("caps_lock", True), ("num_lock", True), ("caps_lock", False), ("num_lock", False)):
+            inject_portal.inject_key(key, down)
+        inject_portal.inject_key("a", True, "a")
+        wait_for(lambda: len(self.ei.sends("key")) >= 5, what="the letter after both locks")
+        self.assertEqual(self.remote.locks, inject_portal.LOCK_MASK | inject_portal.NUM_LOCK_MASK)
+
+    def test_authoritative_modifier_reply_overrides_the_predicted_lock_toggle(self):
+        self.up()
+        self.answer_locks(press=(2, 0, 0, 0), release=(0, 0, 0, 0))
+        for key in ("caps_lock", "A"):
+            inject_portal.inject_key(key, True)
+            inject_portal.inject_key(key, False)
+        wait_for(lambda: len(self.ei.sends("key")) >= 6, what="the letter under reported locks")
+        self.assertEqual(self.remote.locks, 0)
+        self.assertEqual([item[2:] for item in self.ei.sends("key")],
+                         [(58, True), (58, False), (42, True), (30, True), (30, False), (42, False)])
+
+    def test_old_clipboard_struct_variant_preserves_privacy_markers(self):
+        self.up()
+        self.bus.emit(portal.OBJECT_PATH, inject_portal.CLIPBOARD, "SelectionOwnerChanged",
+                      (SESSION, {"mime_types": ("(as)", (["text/plain", "org.nspasteboard.ConcealedType"],)),
+                                 "session_is_owner": ("b", False)}))
+        wait_for(lambda: self.remote.offered, what="the private copy")
+        self.assertEqual(clipboard_portal.changed_contents(), (None, None))
+        self.assertEqual(self.bus.made("SelectionRead"), [])
+
+    def test_old_clipboard_struct_variant_reads_text_and_image_once(self):
+        self.up()
+        for mime, payload, expected in (("text/plain", b"external text", ("external text", None)),
+                                         ("image/png", b"synthetic png", (None, b"synthetic png"))):
+            with self.subTest(mime=mime):
+                before = self.remote.changes
+                self.bus.emit(portal.OBJECT_PATH, inject_portal.CLIPBOARD, "SelectionOwnerChanged",
+                              (SESSION, {"mime_types": ("(as)", ([mime],)), "session_is_owner": ("b", False)}))
+                wait_for(lambda: self.remote.changes != before, what="the external copy")
+                def selection(_body):
+                    read, write = os.pipe()
+                    os.write(write, payload)
+                    os.close(write)
+                    return (read,)
+                self.bus.returns["SelectionRead"] = selection
+                self.assertEqual(clipboard_portal.changed_contents(), expected)
+                self.assertEqual(clipboard_portal.changed_contents(), (None, None))
 
     def test_text_is_typed_with_the_peers_modifiers_let_go_around_it(self):
         self.up()
@@ -368,6 +552,45 @@ class RemoteTest(unittest.TestCase):
         self.assertEqual(clipboard_portal.change_stamp(), before + 1)  # its own echo is no change
         self.assertEqual(clipboard_portal.changed_contents(), (None, None))
 
+    def test_portal_write_stamp_stays_at_beamers_write_after_a_local_copy(self):
+        self.up()
+        before = clipboard_portal.change_stamp()
+        self.assertTrue(clipboard_portal.set_bundle({"representations": {"text/plain": b"remote"}}))
+        self.assertTrue(callable(getattr(clipboard_portal, "write_stamp", None)))
+        written = clipboard_portal.write_stamp()
+        self.bus.emit(portal.OBJECT_PATH, inject_portal.CLIPBOARD, "SelectionOwnerChanged",
+                      (SESSION, vardict({"mime_types": ["text/plain"], "session_is_owner": False})))
+        wait_for(lambda: clipboard_portal.change_stamp() == written + 1, what="the local copy")
+        self.assertEqual(written, before + 1)
+        self.assertEqual(clipboard_portal.write_stamp(), written)
+
+    def test_legacy_portal_write_does_not_sync_a_newer_local_copy(self):
+        self.up()
+        original_ask = self.remote.ask
+        copied = False
+
+        def interleaved_ask(work, *args, **kwargs):
+            nonlocal copied
+            result = original_ask(work, *args, **kwargs)
+            written = result is True or (isinstance(result, tuple) and bool(result) and result[0] is True)
+            if written and not copied:
+                self.bus.emit(portal.OBJECT_PATH, inject_portal.CLIPBOARD, "SelectionOwnerChanged",
+                              (SESSION, vardict({"mime_types": ["text/plain"], "session_is_owner": False})))
+                wait_for(lambda: self.remote.changes == 1, what="the local copy")
+                copied = True
+            return result
+
+        self.remote.ask = interleaved_ask
+
+        def selection(_body):
+            read, write = os.pipe()
+            threading.Thread(target=lambda: (os.write(write, b"local immediately after portal write"), os.close(write))).start()
+            return (read,)
+
+        self.bus.returns["SelectionRead"] = selection
+        self.assertTrue(clipboard_portal.set_contents("remote", None))
+        self.assertEqual(clipboard_portal.changed_contents(), ("local immediately after portal write", None))
+
     def test_another_apps_copy_is_read_once_and_moves_the_stamp(self):
         self.up()
         before = clipboard_portal.change_stamp()
@@ -385,23 +608,6 @@ class RemoteTest(unittest.TestCase):
         self.assertEqual(self.bus.made("SelectionRead")[0][1], "text/plain;charset=utf-8")
         self.assertEqual(clipboard_portal.changed_contents(), (None, None))
         self.assertEqual(clipboard_portal.get_contents(), ("from another app", None))
-
-    def test_gnome_46_clipboard_tuple_mime_offer_returns_copied_text(self):
-        self.up()
-        before = clipboard_portal.change_stamp()
-        self.bus.emit(portal.OBJECT_PATH, inject_portal.CLIPBOARD, "SelectionOwnerChanged",
-                      (SESSION, vardict({"mime_types": ([("text/plain;charset=utf-8")],), "session_is_owner": False})))
-        wait_for(lambda: clipboard_portal.change_stamp() == before + 1, what="the GNOME 46 copy")
-
-        def selection(_body):
-            read, write = os.pipe()
-            os.write(write, b"copied on GNOME 46")
-            os.close(write)
-            return (read,)
-
-        self.bus.returns["SelectionRead"] = selection
-        self.assertEqual(clipboard_portal.changed_contents(), ("copied on GNOME 46", None))
-        self.assertEqual(self.bus.made("SelectionRead")[0][1], "text/plain;charset=utf-8")
 
     def test_an_app_that_never_hands_the_clipboard_over_costs_one_read(self):
         self.up()
@@ -429,7 +635,7 @@ class RemoteTest(unittest.TestCase):
         self.assertTrue(self.ei.closed and self.bus.closed)
 
 
-    # Review fixes (Codex Sol and a cold Opus pass, 01-10-2026)
+# Review fixes
 
     def test_a_paste_the_portal_fails_costs_that_paste_and_not_the_session(self):
         self.up()
@@ -533,7 +739,6 @@ class RemoteTest(unittest.TestCase):
         self.assertFalse(self.remote._thread is not None and self.remote._thread.is_alive())
 
 
-    # Second review (Opus, 01-10-2026)
 
     def test_a_button_held_on_a_device_the_desktop_removes_is_forgotten_not_played(self):
         self.up()
@@ -587,6 +792,65 @@ class RemoteTest(unittest.TestCase):
         finally:
             self.remote._thread = None
             inject_portal.MAX_PENDING = saved
+
+    def test_a_full_queue_keeps_a_reversal_that_leaves_the_edge(self):
+        saved = inject_portal.MAX_PENDING
+        self.remote._thread = threading.current_thread()
+        inject_portal.MAX_PENDING = 1
+        try:
+            inject_portal.inject_mouse_move(-5, 0)
+            inject_portal.inject_mouse_move(5, 0)
+
+            self.assertEqual(self.remote._commands.qsize(), 2)
+            moves = [self.remote._commands.get_nowait()[0] for _ in range(2)]
+
+            class Pointer:
+                def __init__(self):
+                    self.x = 0
+
+                def move_by(self, dx, _dy):
+                    self.x = max(0, self.x + dx)
+
+            pointer = Pointer()
+            for work in moves:
+                work(pointer)
+            self.assertEqual(pointer.x, 5)
+        finally:
+            self.remote._thread = None
+            inject_portal.MAX_PENDING = saved
+
+    def test_full_queue_moves_merge_only_when_both_axes_keep_their_direction(self):
+        saved = inject_portal.MAX_PENDING
+        self.remote._thread = threading.current_thread()
+        inject_portal.MAX_PENDING = 1
+        try:
+            inject_portal.inject_mouse_move(3, 4)
+            inject_portal.inject_mouse_move(5, 6)
+            self.assertEqual(self.remote._commands.qsize(), 1)
+            work, _answer, _marker = self.remote._commands.get_nowait()
+            self.assertEqual((work.dx, work.dy), (8, 10))
+
+            inject_portal.inject_mouse_move(3, 4)
+            inject_portal.inject_mouse_move(5, -6)
+            self.assertEqual(self.remote._commands.qsize(), 2)
+        finally:
+            self.remote._thread = None
+            inject_portal.MAX_PENDING = saved
+
+    def test_move_slack_bounds_full_queue_reversals(self):
+        saved_pending = inject_portal.MAX_PENDING
+        saved_slack = inject_portal.MOVE_SLACK
+        self.remote._thread = threading.current_thread()
+        inject_portal.MAX_PENDING = 1
+        inject_portal.MOVE_SLACK = 2
+        try:
+            for dx in (1, -1, 1, -1, 1, -1):
+                inject_portal.inject_mouse_move(dx, 0)
+            self.assertEqual(self.remote._commands.qsize(), inject_portal.MAX_PENDING + inject_portal.MOVE_SLACK)
+        finally:
+            self.remote._thread = None
+            inject_portal.MAX_PENDING = saved_pending
+            inject_portal.MOVE_SLACK = saved_slack
 
     def test_a_missing_library_is_said_once_and_never_retried(self):
         def missing():

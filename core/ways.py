@@ -11,18 +11,23 @@ import math
 import re
 import sys
 import time
+from itertools import combinations
 from typing import Callable, Optional
 
 from core.i18n import N_, joined, tr, trc
+from core import drawn
 from core import peerlist
 from core import return_edge
 from core.settings_sync import next_stamp
+from core.screen_identification import label as screen_number
 
 EDGES = return_edge.EDGES
 CORNERS = return_edge.CORNERS
 PARTS = return_edge.PARTS
 DEFAULT_PARTS = ["middle"]
 DEFAULT_CORNER = "top_left"
+MAP_HELP = N_("Drag to arrange. Click an edge to change it. More tips")
+MAP_MORE_TIPS = N_("Drag screens together to link them. Click a screen for its settings. Right-click a screen to lock it.")
 EDGE_NAMES = {"left": N_("left"), "right": N_("right"), "top": N_("top"), "bottom": N_("bottom")}
 HERE_NAMES = {"this PC": N_("this PC"), "this Mac": N_("this Mac"), "this computer": N_("this computer")}
 PART_NAMES_LOWER = {"top": N_("top"), "middle": N_("middle"), "bottom": N_("bottom"),
@@ -59,6 +64,8 @@ DIAGRAM_MARGIN = 12.0
 # Machine tiles use map units; manual resizing clamps their longer side to this range.
 RESIZE_MIN = 40
 RESIZE_MAX = 480
+# Integer offsets can miss a fractionally scaled display edge by half a map unit.
+DISPLAY_CONTACT_TOLERANCE = 0.5 + 1e-9
 
 
 def resize_tile(tile, long_side):
@@ -203,6 +210,11 @@ def derive_layout(settings, width=160, height=100, gap=12):
                 result[peer]["displays"] = copy.deepcopy(tile["displays"])
                 if tile.get("display_offsets"):
                     result[peer]["display_offsets"] = copy.deepcopy(tile["display_offsets"])
+                if tile.get("display_picture"):
+                    result[peer]["display_picture"] = copy.deepcopy(tile["display_picture"])
+            from core import screen_sizes
+            if screen_sizes.valid_frames(tile.get(screen_sizes.MAP_FRAMES), tile.get("displays", {})):
+                result[peer][screen_sizes.MAP_FRAMES] = copy.deepcopy(tile[screen_sizes.MAP_FRAMES])
             if _valid_tile_name(tile):
                 result[peer]["name"] = tile["name"].strip()
     entries = [p for p in settings.get("peers", []) if p.get("id") and p.get("port", 24820) != 0]
@@ -259,17 +271,22 @@ def crossing_stretches(contact, own, thirds):
     return stretches
 
 
-def _rect_contact(a, b):
+def _rect_contact(a, b, tolerance=0):
     ax, ay, aw, ah = (a[k] for k in ("x", "y", "w", "h")); bx, by, bw, bh = (b[k] for k in ("x", "y", "w", "h"))
     ar, ab, br, bb = ax+aw, ay+ah, bx+bw, by+bh
     along_y, along_x = min(ab, bb)-max(ay, by), min(ar, br)-max(ax, bx)
-    if br == ax and along_y > 0: return "left", max(ay, by), min(ab, bb)
-    if bx == ar and along_y > 0: return "right", max(ay, by), min(ab, bb)
-    if bb == ay and along_x > 0: return "top", max(ax, bx), min(ar, br)
-    if by == ab and along_x > 0: return "bottom", max(ax, bx), min(ar, br)
-    corners = {(ax, ay): "top_left", (ar, ay): "top_right", (ax, ab): "bottom_left", (ar, ab): "bottom_right"}
-    for point, corner in corners.items():
-        if point in ((bx, by), (bx+bw, by), (bx, by+bh), (bx+bw, by+bh)):
+    if abs(br - ax) <= tolerance and along_y > tolerance: return "left", max(ay, by), min(ab, bb)
+    if abs(bx - ar) <= tolerance and along_y > tolerance: return "right", max(ay, by), min(ab, bb)
+    if abs(bb - ay) <= tolerance and along_x > tolerance: return "top", max(ax, bx), min(ar, br)
+    if abs(by - ab) <= tolerance and along_x > tolerance: return "bottom", max(ax, bx), min(ar, br)
+    corners = (
+        ("top_left", ax, ay, br, bb),
+        ("top_right", ar, ay, bx, bb),
+        ("bottom_left", ax, ab, br, by),
+        ("bottom_right", ar, ab, bx, by),
+    )
+    for corner, px, py, qx, qy in corners:
+        if abs(px - qx) <= tolerance and abs(py - qy) <= tolerance:
             return "corner", corner, ""
     return None
 
@@ -280,7 +297,7 @@ def display_contacts(own, peer):
     return [(screen, contact, target)
             for screen in _display_frames(own)
             for target in _display_frames(peer)
-            if (contact := _rect_contact(screen, target))]
+            if (contact := _rect_contact(screen, target, DISPLAY_CONTACT_TOLERANCE))]
 
 
 def side_contacts(own, peer):
@@ -301,15 +318,21 @@ def side_contacts(own, peer):
     return joined
 
 
-def _overlaps(a, b):
-    return a["x"] < b["x"]+b["w"] and b["x"] < a["x"]+a["w"] and a["y"] < b["y"]+b["h"] and b["y"] < a["y"]+a["h"]
+def _overlaps(a, b, tolerance=0):
+    return (min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"]) > tolerance
+            and min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"]) > tolerance)
 
 
-def _display_frames(tile):
+def _display_frames(tile, strict=False):
     """Map the physical display arrangement over the full bounds of its group tile."""
     screens = tile.get("displays")
     if not isinstance(screens, dict) or not screens:
         return [{"display": None, **{key: tile[key] for key in ("x", "y", "w", "h")}}]
+    from core.physical_displays import valid_picture
+    from core.screen_sizes import MAP_FRAMES
+    picture = tile.get("display_picture")
+    if valid_picture(picture, screens):
+        screens = picture
     left = min(rect["x"] for rect in screens.values())
     top = min(rect["y"] for rect in screens.values())
     right = max(rect["x"] + rect["w"] for rect in screens.values())
@@ -317,12 +340,144 @@ def _display_frames(tile):
     scale_x = tile["w"] / (right - left)
     scale_y = tile["h"] / (bottom - top)
     offset_x, offset_y = tile["x"], tile["y"]
-    offsets = tile.get("display_offsets", {})
-    return [{"display": key,
-             "x": offset_x + (rect["x"] - left) * scale_x + offsets.get(key, {}).get("x", 0),
-             "y": offset_y + (rect["y"] - top) * scale_y + offsets.get(key, {}).get("y", 0),
-             "w": rect["w"] * scale_x, "h": rect["h"] * scale_y}
-            for key, rect in sorted(screens.items(), key=lambda item: (item[1]["y"], item[1]["x"], item[0]))]
+    # A lone display is the computer itself: both maps drag it as the whole machine and draw it in
+    # the labelled frame, so an offset kept from an older layout must not pull it outside that frame.
+    offsets = tile.get("display_offsets", {}) if len(screens) > 1 else {}
+    saved_frames = tile.get(MAP_FRAMES, {})
+    ordered = sorted(screens.items(), key=lambda item: (item[1]["y"], item[1]["x"], item[0]))
+
+    def build(use_saved, use_offsets):
+        built = []
+        for key, rect in ordered:
+            dx, dy = (offsets.get(key, {}).get(axis, 0) for axis in ("x", "y")) if use_offsets else (0, 0)
+            if use_saved and key in saved_frames:
+                frame = saved_frames[key]
+                built.append(dict(display=key, x=offset_x + dx + frame["x"] * tile["w"],
+                                  y=offset_y + dy + frame["y"] * tile["h"],
+                                  w=frame["w"] * tile["w"], h=frame["h"] * tile["h"]))
+            else:
+                built.append(dict(display=key, x=offset_x + dx + (rect["x"] - left) * scale_x,
+                                  y=offset_y + dy + (rect["y"] - top) * scale_y,
+                                  w=rect["w"] * scale_x, h=rect["h"] * scale_y))
+        return built
+
+    def has_overlap(frames):
+        return any(_overlaps(frames[i], frames[j], tolerance=1.0)
+                   for i in range(len(frames)) for j in range(i + 1, len(frames)))
+
+    result = build(bool(saved_frames), bool(offsets))
+    # A drop is judged on what was dragged (strict), or an overlap would be hidden from it.
+    if not strict and len(result) > 1 and has_overlap(result):
+        if offsets:
+            without_offsets = build(bool(saved_frames), False)
+            if not has_overlap(without_offsets):
+                return without_offsets
+        if saved_frames:
+            plain = build(False, False)
+            if not has_overlap(plain):
+                return plain
+    return result
+
+
+def overlap_snap(layout, own):
+    """Find one move that takes a peer out of overlap and back to a free screen edge."""
+    if own not in layout:
+        return None
+    frames = {peer: _display_frames(tile) for peer, tile in layout.items()}
+    for peer, screens in frames.items():
+        if peer == own:
+            continue
+        others = {key: tile for key, tile in layout.items() if key != peer}
+        if not any(_overlaps(screen, other, DISPLAY_CONTACT_TOLERANCE)
+                   for screen in screens for key in others for other in frames[key]):
+            continue
+        snap = snap_position(layout[peer], own, others)
+        if any(snap[axis] != layout[peer][axis] for axis in ("x", "y")):
+            return peer, {**layout[peer], **snap}
+    return None
+
+
+def screens_overlap(layout):
+    frames = [frame for tile in layout.values() for frame in _display_frames(tile)]
+    return any(_overlaps(first, second, DISPLAY_CONTACT_TOLERANCE)
+               for first, second in combinations(frames, 2))
+
+
+def preserves_screen_placement(before, after):
+    def frames(layout):
+        return {(machine, frame["display"]): frame
+                for machine, tile in layout.items() for frame in _display_frames(tile)}
+
+    old, new = frames(before), frames(after)
+    if old.keys() != new.keys():
+        return False
+    if any(abs(old[key][axis] - new[key][axis]) > 1e-6
+           for key in old for axis in ("x", "y")):
+        return False
+
+    def contacts(layout_frames):
+        return {(first, second): contact[:2] if contact[0] == "corner" else contact[:1]
+                for first, second in combinations(sorted(layout_frames, key=str), 2)
+                if (contact := _rect_contact(layout_frames[first], layout_frames[second],
+                                             DISPLAY_CONTACT_TOLERANCE))}
+
+    return not screens_overlap(after) and contacts(old) == contacts(new)
+
+
+def can_match_screen_sizes(layout, own):
+    from core.physical_displays import match_real_sizes
+
+    updated, _unknown = match_real_sizes(layout, own)
+    return (any(_display_frames(tile) != _display_frames(updated[peer]) for peer, tile in layout.items())
+            and preserves_screen_placement(layout, updated))
+
+
+def snap_display(layout, machine, display, radius=12):
+    """Snap one monitor to a visible monitor, preserving its machine and native geometry."""
+    tile = copy.deepcopy(layout[machine])
+    frames = _display_frames(tile, strict=True)
+    moving = next((frame for frame in frames if frame["display"] == display), None)
+    if moving is None or display is None:
+        return tile
+    others = [frame for peer, other in layout.items()
+              for frame in _display_frames(other, strict=peer == machine)
+              if (peer, frame["display"]) != (machine, display)]
+    candidates = []
+    for other in others:
+        for side in EDGES:
+            across, along, breadth, length = (("x", "y", "w", "h") if side in ("left", "right")
+                                             else ("y", "x", "h", "w"))
+            coordinate = (other[across] - moving[breadth] if side in ("left", "top")
+                          else other[across] + other[breadth])
+            if abs(coordinate - moving[across]) > radius:
+                continue
+            alignments = [other[along], other[along] + other[length] - moving[length],
+                          other[along] + (other[length] - moving[length]) / 2]
+            near = [value for value in alignments if abs(value - moving[along]) <= radius]
+            position = min(near, key=lambda value: abs(value - moving[along])) if near else moving[along]
+            candidate = {**moving, across: coordinate, along: position}
+            dx, dy = round(candidate["x"] - moving["x"]), round(candidate["y"] - moving["y"])
+            candidate.update(x=moving["x"] + dx, y=moving["y"] + dy)
+            contact = _rect_contact(candidate, other, DISPLAY_CONTACT_TOLERANCE)
+            if (contact is not None and contact[0] in EDGES
+                    and not any(_overlaps(candidate, frame, DISPLAY_CONTACT_TOLERANCE) for frame in others)):
+                candidates.append((dx * dx + dy * dy, dx, dy))
+    if (not candidates and radius != math.inf
+            and any(_overlaps(moving, other, DISPLAY_CONTACT_TOLERANCE) for other in others)):
+        # Dropped on top of another screen, further than the snap reach from a free edge: it still
+        # lands on the nearest free edge instead of being refused.
+        return snap_display(layout, machine, display, radius=math.inf)
+    if candidates and len(tile["displays"]) == 1:
+        # A lone display moves its whole computer, so the frame and its display stay one box.
+        _, dx, dy = min(candidates)
+        tile["x"], tile["y"] = tile["x"] + dx, tile["y"] + dy
+        tile.pop("display_offsets", None)
+    elif candidates:
+        _, dx, dy = min(candidates)
+        offsets = tile.setdefault("display_offsets", {})
+        start = offsets.get(display, {"x": 0, "y": 0})
+        offsets[display] = {"x": start["x"] + dx, "y": start["y"] + dy}
+    return tile
 
 
 def _wrap_target(frames, side, leaving, own_tile):
@@ -361,40 +516,88 @@ def _corner_screen(screens, corner, tile):
                                           str(frame.get("display", ""))), default=None)
 
 
+def corner_vertex(tile, corner, display=None):
+    """Where `corner` of `tile` is on the map: that vertex of `display` (a tile state's
+    `corner_displays`), else of the screen a corner zone there would take."""
+    frames = _display_frames(tile)
+    screen = next((frame for frame in frames if display is not None and frame["display"] == display), None)
+    screen = screen or _corner_screen(frames, corner, tile)
+    vertical, horizontal = corner.split("_")
+    return (screen["x"] + (screen["w"] if horizontal == "right" else 0),
+            screen["y"] + (screen["h"] if vertical == "bottom" else 0))
+
+
 def snap_position(tile, own_id, layout, radius=12):
     """Nearest free snap on a side's thirds, centre, flush alignments or a corner."""
     own = layout.get(own_id, {"x": 0, "y": 0, "w": 160, "h": 100})
-    ox, oy, ow, oh = (own[k] for k in ("x", "y", "w", "h")); x, y, w, h = (tile[k] for k in ("x", "y", "w", "h"))
-    candidates = []
-    def add(cx, cy, centred=False):
-        candidates.append(({"x": round(cx), "y": round(cy), "w": w, "h": h}, centred))
+    x, y, w, h = (tile[k] for k in ("x", "y", "w", "h"))
+    own_frames = _display_frames(own)
+    tile_frames = _display_frames(tile)
+    own_targets = [(own, True)] + [
+        (frame, False) for frame in own_frames
+        if any(frame[k] != own[k] for k in ("x", "y", "w", "h"))
+    ]
+    tile_targets = [(tile, True)] + [
+        (frame, False) for frame in tile_frames
+        if any(frame[k] != tile[k] for k in ("x", "y", "w", "h"))
+    ]
+    seen = {}
 
-    for side in EDGES:
-        for i in range(4):
-            if side in ("left", "right"):
-                cx, cy = (ox-w if side == "left" else ox+ow), oy+i*oh/3-h/2
-            else:
-                cx, cy = ox+i*ow/3-w/2, (oy-h if side == "top" else oy+oh)
-            add(cx, cy)
-        if side in ("left", "right"):
-            cx = ox-w if side == "left" else ox+ow
-            add(cx, oy+(oh-h)/2, centred=True)
-            add(cx, oy)
-            add(cx, oy+oh-h)
-        else:
-            cy = oy-h if side == "top" else oy+oh
-            add(ox+(ow-w)/2, cy, centred=True)
-            add(ox, cy)
-            add(ox+ow-w, cy)
-    candidates.extend((({"x": round(ox-w), "y": round(oy-h), "w": w, "h": h}, False),
-                       ({"x": round(ox+ow), "y": round(oy-h), "w": w, "h": h}, False),
-                       ({"x": round(ox-w), "y": round(oy+oh), "w": w, "h": h}, False),
-                       ({"x": round(ox+ow), "y": round(oy+oh), "w": w, "h": h}, False)))
-    free = [(candidate, centred) for candidate, centred in candidates
-            if not any(k != own_id and _overlaps(candidate, other) for k, other in layout.items())]
-    near = [(candidate, centred) for candidate, centred in free
+    def add(cx, cy, centred=False):
+        pos = (round(cx), round(cy))
+        seen[pos] = seen.get(pos, False) or centred
+
+    for target, own_is_hull in own_targets:
+        ox, oy, ow, oh = (target[k] for k in ("x", "y", "w", "h"))
+        for moving, tile_is_hull in tile_targets:
+            rx, ry, tw, th = moving["x"] - x, moving["y"] - y, moving["w"], moving["h"]
+            can_centre = own_is_hull and tile_is_hull
+            for side in EDGES:
+                for i in range(4):
+                    if side in ("left", "right"):
+                        cx = (ox - tw if side == "left" else ox + ow) - rx
+                        cy = oy + i * oh / 3 - th / 2 - ry
+                    else:
+                        cx = ox + i * ow / 3 - tw / 2 - rx
+                        cy = (oy - th if side == "top" else oy + oh) - ry
+                    add(cx, cy)
+                if side in ("left", "right"):
+                    cx = (ox - tw if side == "left" else ox + ow) - rx
+                    add(cx, oy + (oh - th) / 2 - ry, centred=can_centre)
+                    add(cx, oy - ry)
+                    add(cx, oy + oh - th - ry)
+                else:
+                    cy = (oy - th if side == "top" else oy + oh) - ry
+                    add(ox + (ow - tw) / 2 - rx, cy, centred=can_centre)
+                    add(ox - rx, cy)
+                    add(ox + ow - tw - rx, cy)
+            add(ox - tw - rx, oy - th - ry)
+            add(ox + ow - rx, oy - th - ry)
+            add(ox - tw - rx, oy + oh - ry)
+            add(ox + ow - rx, oy + oh - ry)
+
+    blocking = list(own_frames) + [
+        frame for k, other in layout.items() if k != own_id
+        for frame in _display_frames(other)
+    ]
+    free = []
+    touching = []
+    for (cx, cy), centred in seen.items():
+        dx, dy = cx - x, cy - y
+        moved_frames = [{"x": frame["x"] + dx, "y": frame["y"] + dy, "w": frame["w"], "h": frame["h"]}
+                        for frame in tile_frames]
+        if any(_overlaps(mframe, bframe, DISPLAY_CONTACT_TOLERANCE)
+               for mframe in moved_frames for bframe in blocking):
+            continue
+        item = ({"x": cx, "y": cy, "w": w, "h": h}, centred)
+        free.append(item)
+        if any(_rect_contact(oframe, mframe, DISPLAY_CONTACT_TOLERANCE) is not None
+               for oframe in own_frames for mframe in moved_frames):
+            touching.append(item)
+    pool = touching or free
+    near = [(candidate, centred) for candidate, centred in pool
             if math.hypot(candidate["x"]-x, candidate["y"]-y) <= radius * (1.5 if centred else 1)]
-    return min(near or free,
+    return min(near or pool,
                key=lambda item: (abs(item[0]["x"]-x)+abs(item[0]["y"]-y), not item[1],
                                  abs(item[0]["x"]-x), abs(item[0]["y"]-y)),
                default=(dict(tile), False))[0]
@@ -463,7 +666,7 @@ def corner_edge(corner, side):
     """The edge a PC's corner zone crosses: its side when that is one of the corner's two edges, else
     the corner's horizontal edge, as the Mac's always is. A corner push only fires through one of its
     own edges (receiver.zone_models), so a top-left corner for a machine on the right crossing by the
-    right edge was silently never armed (Ledger harness, 10-10-2026)."""
+    right edge was silently never armed."""
     return side if side in EDGES and side in corner.split("_") else corner.split("_")[1]
 
 
@@ -475,6 +678,13 @@ def _valid_tile_displays(tile):
                                             and all(type(rect.get(name)) is int for name in ("x", "y", "w", "h"))
                                             and rect["w"] > 0 and rect["h"] > 0
                                             for key, rect in screens.items())):
+        return False
+    from core.physical_displays import valid_picture
+    if "display_picture" in tile and not valid_picture(tile["display_picture"], screens if isinstance(screens, dict) else {}):
+        return False
+    from core import screen_sizes
+    if screen_sizes.MAP_FRAMES in tile and not screen_sizes.valid_frames(
+            tile[screen_sizes.MAP_FRAMES], screens or {}):
         return False
     offsets = tile.get("display_offsets", {})
     return (isinstance(offsets, dict) and len(offsets) <= 16
@@ -490,6 +700,7 @@ def refresh_displays(settings, display_map, now=None):
     tile = (settings.get("layout") or {}).get(own)
     if not isinstance(tile, dict) or not isinstance(display_map, dict) or not display_map:
         return False
+    from core import screen_sizes
     screens = {}
     for key, rect in display_map.items():
         if not isinstance(key, str) or not key.isascii() or not 1 <= len(key) <= 64:
@@ -497,11 +708,38 @@ def refresh_displays(settings, display_map, now=None):
         if not isinstance(rect, return_edge.Rect):
             return False
         screens[key] = {"x": rect.x, "y": rect.y, "w": rect.width, "h": rect.height}
-    if tile.get("displays") == screens:
+        pixels = getattr(rect, "pixel_width", None), getattr(rect, "pixel_height", None)
+        if screen_sizes.valid_pixels(pixels):
+            screens[key].update(pixel_w=pixels[0], pixel_h=pixels[1])
+        from core.physical_displays import millimetres
+        size = millimetres(getattr(rect, "mm_width", None), getattr(rect, "mm_height", None))
+        if size is not None:
+            screens[key].update(mm_w=size[0], mm_h=size[1])
+    from core.physical_displays import valid_picture
+    invalid_picture = "display_picture" in tile and not valid_picture(tile["display_picture"], screens)
+    if tile.get("displays") == screens and not invalid_picture:
         return False
     offsets = tile.get("display_offsets")
     if isinstance(offsets, dict):
-        tile["display_offsets"] = {key: value for key, value in offsets.items() if key in screens}
+        if len(tile.get("displays") or {}) > 1 and len(screens) > 1:
+            tile["display_offsets"] = {key: value for key, value in offsets.items() if key in screens}
+        else:
+            # Single-screen offsets are ignored by _display_frames. Reusing one
+            # after a screen is added would move a display the user never dragged.
+            tile.pop("display_offsets")
+    if invalid_picture:
+        tile.pop("display_picture", None)
+    picture = tile.get(screen_sizes.MAP_FRAMES)
+    if isinstance(picture, dict):
+        old_screens = tile.get("displays", {})
+        same_count = len(old_screens) == len(screens)
+        retained = {key: value for key, value in picture.items() if same_count and key in screens}
+        if not old_screens and len(screens) == 1 and "0" in picture:
+            retained[next(iter(screens))] = picture["0"]
+        if retained:
+            tile[screen_sizes.MAP_FRAMES] = retained
+        else:
+            tile.pop(screen_sizes.MAP_FRAMES, None)
     tile["displays"] = screens
     stamp = time.time() if now is None else now
     settings["layout_set_at"] = next_stamp(settings.get("layout_set_at", 0), stamp)
@@ -575,6 +813,114 @@ def picture_capable(settings, capable=()):
     return set(capable)
 
 
+def _drawings(peers, skipped, own_frames):
+    """({peer: (own display frame, pieces)}, {(display, side): [(span, peer)]}) for every machine in
+    use with a drawn crossing (core.drawn) and Edge on, `skipped` aside. A drawing whose display has
+    gone leaves the machine its ordinary ways. Where a piece runs along a seam with another of this
+    machine's displays it is cut there, as a wrap-around side is, or crossing from one display to the
+    next would leave the machine. A piece over an earlier machine's drawing is left out, so two
+    drawings never cover one stretch (crossing_state.draw trims the older one first)."""
+    drawings, spans = {}, {}
+    for peer, entry in peers.items():
+        drawing = drawn.read(entry.get("drawn"))
+        if drawing is None or not _zoned(entry) or peer in skipped or not entry["ways"]["edge"]:
+            continue
+        screen = _drawn_screen(drawing, own_frames)
+        if screen is None:
+            continue
+        pieces = []
+        for piece in drawing["path"]:
+            for span in drawn.cut(piece["span"], _seams(screen, own_frames, piece["side"])):
+                held = spans.setdefault((screen["display"], piece["side"]), [])
+                if any(drawn.overlaps(span, other) for other, _owner in held):
+                    continue
+                held.append((span, peer))
+                pieces.append({"side": piece["side"], "span": span})
+        if pieces:
+            drawings[peer] = (screen, pieces)
+    return drawings, spans
+
+
+def _drawn_screen(drawing, own_frames):
+    screen = next((frame for frame in own_frames if frame["display"] == drawing["display"]), None)
+    if (screen is None and len(own_frames) == 1
+            and (drawing["display"] is None or own_frames[0]["display"] is None)):
+        # Unknown identity can predate display reports; a different reported key has gone.
+        screen = own_frames[0]
+    return screen
+
+
+def _seams(screen, own_frames, side):
+    """The stretches of `screen`'s `side`, as fractions along it, where another of the same
+    machine's displays sits beyond it."""
+    axis, size = ("y", "h") if side in ("left", "right") else ("x", "w")
+    found = []
+    for other in own_frames:
+        contact = _rect_contact(screen, other) if other is not screen else None
+        if contact is not None and contact[0] == side:
+            found.append([(contact[1] - screen[axis]) / screen[size], (contact[2] - screen[axis]) / screen[size]])
+    return found
+
+
+def _drawn_over(spans, key, peer):
+    """Whether another machine's drawing crosses the third `key` (display, side, part) names."""
+    display, side, part = key
+    return any(owner != peer and drawn.overlaps(span, drawn.third_span(part))
+               for span, owner in spans.get((display, side), ()))
+
+
+def _drawn_zone(peer, screen, piece, found, peer_frames, own_tile):
+    """The edge zone for one piece of a drawing. It lands as the map's ways land: through the
+    contact on that display and side when the machines touch there, mapped along it, and otherwise
+    as a wrap-around side does, on the far side of the peer's outermost display."""
+    side, (low, high) = piece["side"], piece["span"]
+    zone = {"peer": peer, "kind": "edge", "drawn": True, "side": side, "contact_span": [low, high]}
+    if screen["display"] is not None:
+        zone["display"] = screen["display"]
+    axis, size = ("y", "h") if side in ("left", "right") else ("x", "w")
+    start, end = screen[axis] + low * screen[size], screen[axis] + high * screen[size]
+    touching = [(contact, target) for contact_screen, contact, target in found
+                if contact_screen["display"] == screen["display"] and contact[0] == side
+                and min(end, contact[2]) - max(start, contact[1]) > 1e-9]
+    if touching:
+        contact, target = max(touching, key=lambda item: min(end, item[0][2]) - max(start, item[0][1]))
+        # Mapped along the contact as add_zone maps one, whether or not the peer keys its displays.
+        zone["target_span"] = [min(1.0, max(0.0, (value - target[axis]) / target[size])) for value in (start, end)]
+    else:
+        target = _wrap_target(peer_frames, side, screen, own_tile)
+    if target is not None and target["display"] is not None:
+        zone.update(target_display=target["display"], target_side=return_edge.OPPOSITE[side])
+    return zone
+
+
+def legacy_zones(settings):
+    """Keep unnamed 1.4 desktop choices locally until the link learns its machine id."""
+    peers = [entry for entry in settings.get("peers", []) if isinstance(entry, dict)
+             and entry.get("id") == "" and entry.get("from_1_4") is True
+             and type(entry.get("port")) is int and 1 <= entry["port"] <= 65535]
+    if len(peers) != 1:
+        return []
+    result = []
+    for zone in settings.get("zones", []):
+        if (not isinstance(zone, dict) or zone.get("peer") != ""
+                or zone.get("kind") not in ("edge", "part", "corner", "notch")
+                or "off" in zone and type(zone["off"]) is not bool):
+            continue
+        if zone["kind"] == "corner" and (zone.get("corner") not in CORNERS or zone.get("edge") not in EDGES):
+            continue
+        if zone["kind"] == "part" and not (isinstance(zone.get("parts"), list) and zone["parts"]
+                                           and all(part in PARTS for part in zone["parts"])):
+            continue
+        result.append(copy.deepcopy(zone))
+    return result
+
+
+def crossing_unavailable(entry, gone):
+    return (entry.get("left_out") is True or entry.get("in_use", True) is False
+            or peerlist.dormant_reason(entry) is not None
+            or (gone is not None and gone(entry.get("id"))))
+
+
 def compile_layout(settings, layout, moved=None, capable=(), now=None, platform="pc",
                    live=None, gone=None):
     """Generate zones from the picture and saved intent, without changing the caller's settings.
@@ -597,16 +943,14 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
         if _zoned(entry):
             entry["ways"] = _read_intent(settings, peer)
             entry.pop("left_out_ways", None)
-    inactive = {peer for peer, entry in peers.items()
-                if entry.get("left_out") is True or entry.get("in_use", True) is False
-                or peerlist.dormant_reason(entry) is not None or (gone is not None and gone(peer))}
+    inactive = {peer for peer, entry in peers.items() if crossing_unavailable(entry, gone)}
     active = {peer: tile for peer, tile in layout.items() if peer not in inactive}
     screens = {peer: _display_frames(tile) for peer, tile in active.items()}
     surfaces = [(peer, screen) for peer, frames in screens.items() for screen in frames]
     overlaps = {}
     for index, (one, a) in enumerate(surfaces):
         for two, b in surfaces[index + 1:]:
-            if one != two and _overlaps(a, b):
+            if one != two and _overlaps(a, b, DISPLAY_CONTACT_TOLERANCE):
                 overlaps.setdefault(one, set()).add(two)
                 overlaps.setdefault(two, set()).add(one)
     contacts = {}
@@ -635,13 +979,14 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                      layout_set_at=next_stamp(saved.get("layout_set_at"), stamp), layout_by=own_id)
     else:
         saved["layout"] = copy.deepcopy(layout)
+    drawings, drawn_spans = _drawings(peers, inactive | set(overlaps), _display_frames(layout[own_id]))
     allocations = {}
     # Thirds a wrap-around edge may not take: an old peer's picked contact, and a picture peer's contact
     # with its Edge off, which would otherwise take the side back silently when turned on.
     old_contact_blocks = set()
     for peer, found in contacts.items():
         entry = peers[peer]
-        if not _zoned(entry):
+        if not _zoned(entry) or peer in drawings:
             continue
         for index, (screen, contact, target) in enumerate(found):
             side, start, end = contact
@@ -653,6 +998,8 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                 if overlap + 1e-9 < length / 6:
                     continue
                 key = (screen["display"], side, part)
+                if _drawn_over(drawn_spans, key, peer):
+                    continue
                 if peer not in picture_peers:
                     if entry["ways"]["edge"] and part in entry["ways"]["thirds"]:
                         old_contact_blocks.add(key)
@@ -663,7 +1010,10 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                 rank =(overlap, _id_bytes(peer) or peer.encode(), -index)
                 if key not in allocations or rank > allocations[key][0]:
                     allocations[key] = (rank, peer, index)
-    zones, tiles, corners, wrap_taken = [], {}, set(), set()
+    zones, tiles, corners = legacy_zones(saved), {}, set()
+    # A drawing keeps every other way out of the thirds it crosses.
+    wrap_taken = {(display, side, part) for (display, side), held in drawn_spans.items()
+                  for span, _owner in held for part in drawn.thirds_touched(span)}
     notch_taken = False
     def add_zone(peer, kind, screen=None, side=None, target=None, contact=None, **fields):
         zone = dict(peer=peer, kind=kind, **fields)
@@ -677,10 +1027,13 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                 axis = "y" if side in ("left", "right") else "x"
                 size = "h" if axis == "y" else "w"
                 start, end = contact[1:]
-                zone["contact_span"] = [(start - screen[axis]) / screen[size],
-                                         (end - screen[axis]) / screen[size]]
-                zone["target_span"] = [(start - target[axis]) / target[size],
-                                        (end - target[axis]) / target[size]]
+                # Scaled tiles leave float hairs (1.0000000000000002) at a screen's end; an
+                # out-of-range span reads as invalid downstream and Easy mode drops the zone (#18).
+                fit = lambda value: min(1.0, max(0.0, value))
+                zone["contact_span"] = [fit((start - screen[axis]) / screen[size]),
+                                         fit((end - screen[axis]) / screen[size])]
+                zone["target_span"] = [fit((start - target[axis]) / target[size]),
+                                        fit((end - target[axis]) / target[size])]
         zones.append(zone)
     for peer, entry in peers.items():
         if not _zoned(entry):
@@ -699,14 +1052,26 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                 entry.update(side=side, side_set_at=saved.get("layout_set_at", int(stamp)),
                              side_by=saved.get("layout_by") or own_id)
         derived_side = entry.get("side", "")
-        states, touched, wraps, corner_zones = [], set(), [], []
+        states, touched, wraps, corner_zones, corner_displays = [], set(), [], [], {}
+        if peer in drawings:
+            # The drawing is the way across, exactly: it stands in for the contact's thirds and the
+            # wrap-around sides, and the corners below still apply.
+            screen, pieces = drawings[peer]
+            for piece in pieces:
+                zones.append(_drawn_zone(peer, screen, piece, found, screens.get(peer, []),
+                                         active.get(own_id, layout[own_id])))
+                if piece["side"] == derived_side:
+                    touched.update(drawn.thirds_touched(piece["span"]))
+            states.append("edge")
         if peer in picture_peers:
             for index, (screen, contact, target) in enumerate(found):
                 side, start, end = contact
                 if side == "corner":
                     corner = contact[1]
-                    if (intent["edge"] or intent["corner"]) and corner not in corners:
-                        corners.add(corner)
+                    key = (screen["display"], corner)
+                    corner_displays.setdefault(corner, screen["display"])
+                    if (intent["edge"] or intent["corner"]) and key not in corners and (None, corner) not in corners:
+                        corners.add(key)
                         edge = corner.split("_")[1]
                         add_zone(peer, "corner", screen, edge, target, corner=corner, edge=edge)
                         corner_zones.append(corner)
@@ -732,7 +1097,7 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
             side_contacts = {contact[0] for _screen, contact, _target in found if contact[0] in EDGES}
             own_tile = active.get(own_id, layout[own_id])
             peer_frames = screens.get(peer, [])
-            if intent["edge"] and peer not in overlaps:
+            if intent["edge"] and peer not in overlaps and peer not in drawings:
                 for wrap_side in intent["edges"]:
                     if wrap_side in side_contacts:
                         continue
@@ -769,10 +1134,11 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                         states.append(kind)
             if side_contacts:
                 for corner in intent["corners"]:
-                    if corner in corners:
-                        continue
                     screen = _corner_screen(screens.get(own_id, []), corner, own_tile)
                     if screen is None:
+                        continue
+                    key = (screen["display"], corner)
+                    if key in corners or (None, corner) in corners:
                         continue
                     _vertical, horizontal = corner.split("_")
                     edge = horizontal if platform == "mac" else corner_edge(corner, derived_side)
@@ -780,38 +1146,48 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                                            if contact_screen["display"] == screen["display"]
                                            and contact[0] == edge), None)
                     target = contact_target or _wrap_target(peer_frames, edge, screen, own_tile)
-                    corners.add(corner)
+                    corners.add(key)
                     add_zone(peer, "corner", screen, edge, target, corner=corner, edge=edge)
                     corner_zones.append(corner)
+                    corner_displays[corner] = screen["display"]
                     states.append("corner")
         else:
             side = entry.get("side", "")
             # Picture contacts reserve their thirds even when the local pick narrows them.
             reserved = {part for (display, edge, part) in allocations if edge == side}
+            reserved |= {part for (display, edge), held in drawn_spans.items() if edge == side
+                         for span, owner in held if owner != peer for part in drawn.thirds_touched(span)}
             occupied = {part for zone in zones if zone["kind"] in ("edge", "part")
                         and zone.get("side", peers.get(zone["peer"], {}).get("side")) == side
-                        for part in (PARTS if zone["kind"] == "edge" else zone["parts"])}
+                        for part in (drawn.thirds_touched(zone["contact_span"]) if zone.get("drawn")
+                                     else PARTS if zone["kind"] == "edge" else zone["parts"])}
             kept = [part for part in intent["thirds"] if part not in reserved | occupied]
-            if intent["edge"] and side in EDGES and kept:
+            if intent["edge"] and side in EDGES and kept and peer not in drawings:
                 kind = "edge" if len(kept) == 3 else "part"
                 add_zone(peer, kind, **({"parts": kept} if kind == "part" else {}))
                 states.append(kind)
                 touched.update(kept)
-            if intent["corner"] and intent["corner_at"] not in corners:
-                corners.add(intent["corner_at"])
+            if intent["corner"] and not any(corner == intent["corner_at"] for _, corner in corners):
+                corners.add((None, intent["corner_at"]))
                 edge = intent["corner_at"].split("_")[1] if platform == "mac" else corner_edge(intent["corner_at"], side)
                 add_zone(peer, "corner", corner=intent["corner_at"], edge=edge)
                 corner_zones.append(intent["corner_at"])
                 states.append("corner")
         if platform == "mac" and intent["notch"] and not notch_taken:
-            add_zone(peer, "notch", **({"return_here": True} if entry.get("notch_return") is True else {}))
+            add_zone(peer, "notch", **({"return_here": True} if entry.get("notch_return") is not False else {}))
             notch_taken = True
         state = next((kind for kind in ("edge", "part", "corner") if kind in states), "gap")
         tiles[peer] = {"state": state, "thirds": [part for part in PARTS if part in touched],
-                       "wraps": wraps, "corners": corner_zones,
+                       "wraps": wraps, "corners": list(dict.fromkeys(corner_zones)),
+                       # The screen whose vertex each corner is, ticked or not, which the machine's own
+                       # vertex is not when its screens are split around another machine's.
+                       "corner_displays": {corner: display for corner, display in corner_displays.items()
+                                           if display is not None},
                        "sentence_keys": ["gap"] if state == "gap" else []}
         if found and not states and intent["edge"] and touched:
             tiles[peer].update(unpicked=True, sentence_keys=["unpicked"])
+        if peer in drawings:
+            tiles[peer]["drawn"] = True
     for peer, found in contacts.items():
         if peer in inactive or found or peer not in active:
             continue
@@ -950,7 +1326,7 @@ def corner_holder(settings: dict, corner: str, exclude: Optional[str] = None) ->
             return ident
         tile = layout.get(ident)
         if (own_tile and isinstance(tile, dict) and (intent["edge"] or intent["corner"])
-                and any((contact := _rect_contact(screen, target)) is not None
+                and any((contact := _rect_contact(screen, target, DISPLAY_CONTACT_TOLERANCE)) is not None
                         and contact[0] == "corner" and contact[1] == corner
                         for screen in _display_frames(own_tile) for target in _display_frames(tile))):
             return ident
@@ -1043,7 +1419,7 @@ def check_jump_key(settings: dict, peer: str, value, trigger_key: str) -> Option
         raise ValueError(tr("that key is the trigger shortcut's: pick a chord without it"))
     for entry in settings.get("peers", []):
         if entry.get("id") != peer and jump_key(entry) == value:
-            raise ValueError(tr("that key is already assigned to another machine"))
+            raise ValueError(tr("that key is already assigned to another computer"))
     return value
 
 
@@ -1146,11 +1522,10 @@ def reach(settings: dict, peer: str, *, platform, capable=(), live=None, gone=No
                             for corner in CORNERS}}
     wrap_sides = {item["side"]: item["parts"] for item in map_entry.get("wraps", [])}
     zones = compiled.get("settings", {}).get("zones", [])
-    own_frames = _display_frames(compiled.get("settings", {}).get("layout", {}).get(
-        settings.get("machine_id", ""), derive_layout(settings).get(settings.get("machine_id", ""))))
-    peer_frames = _display_frames(tile)
-    peer_contacts = [_rect_contact(own, other) for own in own_frames for other in peer_frames]
-    contact_sides = {contact[0] for contact in peer_contacts if contact and contact[0] in EDGES}
+    own_tile = compiled["layout"][settings.get("machine_id", "")]
+    own_frames = _display_frames(own_tile)
+    contact_sides = {contact[0] for _, contact, _ in display_contacts(own_tile, tile)
+                     if contact[0] in EDGES}
     sides = {}
     for side in EDGES:
         if side in contact_sides:
@@ -1176,7 +1551,7 @@ def reach(settings: dict, peer: str, *, platform, capable=(), live=None, gone=No
                 holder = next((other for other, other_tile in layout.items()
                                if other not in (peer, settings.get("machine_id")) and other not in inactive
                                and isinstance(other_tile, dict)
-                               and any((contact := _rect_contact(own, frame)) is not None and contact[0] == side
+                               and any((contact := _rect_contact(own, frame, DISPLAY_CONTACT_TOLERANCE)) is not None and contact[0] == side
                                        for own in own_frames for frame in _display_frames(other_tile))), None)
             sides[side] = {"state": "held", "by": holder} if holder else dict(unavailable)
     corner_states = {}
@@ -1258,6 +1633,10 @@ def _stretch(zone: dict, sides: dict, peers=()) -> set:
     if kind == "corner" and zone.get("corner") in CORNERS:
         return {(('display_corner', display), zone["corner"])} if display is not None else {("corner", zone["corner"])}
     scope = ("display", display, side) if display is not None else side
+    span = drawn.read({"path": [{"side": side, "span": zone.get("contact_span")}]}) if zone.get("drawn") else None
+    if kind == "edge" and span is not None:
+        # A drawn piece covers exactly its span, which _clashing compares by overlap.
+        return {(scope, ("span",) + tuple(span["path"][0]["span"]))}
     if kind == "edge" and side in EDGES:
         return {(scope, part) for part in PARTS}
     if kind == "part" and side in EDGES and isinstance(zone.get("parts"), list):
@@ -1294,11 +1673,21 @@ def _clashing(settings: dict):
     for zone in settings["zones"]:
         if zone.get("off") is True:
             continue
-        for stretch in sorted(_stretch(zone, sides, settings["peers"])):
-            if stretch in seen:
-                return seen[stretch], zone, stretch
+        for stretch in sorted(_stretch(zone, sides, settings["peers"]), key=repr):
+            held = next((key for key in seen if key == stretch or _spans_meet(key, stretch)), None)
+            if held is not None:
+                return seen[held], zone, stretch
             seen[stretch] = zone
     return None
+
+
+def _spans_meet(one, two):
+    """Whether two stretches on one scope overlap when either is a drawn span (_stretch)."""
+    if one[0] != two[0] or not any(isinstance(part, tuple) for part in (one[1], two[1])):
+        return False
+    spans = [list(part[1:]) if isinstance(part, tuple) else drawn.third_span(part) if part in PARTS else None
+             for part in (one[1], two[1])]
+    return None not in spans and drawn.overlaps(*spans)
 
 
 def clash(settings: dict, here: str) -> Optional[str]:
@@ -1314,10 +1703,10 @@ def clash(settings: dict, here: str) -> Optional[str]:
     other = peerlist.label_for(peers, peer_id=second.get("peer")) or peerlist.UNNAMED
     scope, part = stretch
     if isinstance(scope, tuple) and scope[0] == "display":
-        where = tr("the {edge} edge of display {display}").format(edge=tr(EDGE_NAMES[scope[2]]), display=scope[1])
+        where = tr("the {edge} edge of screen {display}").format(edge=tr(EDGE_NAMES[scope[2]]), display=screen_number(scope[1]))
         kind = scope[0]
     elif isinstance(scope, tuple) and scope[0] == "display_corner":
-        where = tr("the {corner} corner of display {display}").format(corner=tr(CORNER_NAMES_LOWER[part]), display=scope[1])
+        where = tr("the {corner} corner of screen {display}").format(corner=tr(CORNER_NAMES_LOWER[part]), display=screen_number(scope[1]))
         kind = "corner"
     else:
         where = (tr("the notch") if scope == "notch" else
@@ -1426,7 +1815,7 @@ def blocked_sentence(settings: dict, peer: str, here: str, live: Optional[Callab
     name = peerlist.label_for(peers, peer_id=peer) or peerlist.UNNAMED
     other = peerlist.label_for(peers, peer_id=holder) or peerlist.UNNAMED
     # Translators: {here} is this PC or Mac; {side} is the side of its screen.
-    return tr("{name} has no way in: {other} already leads from the {side} edge of {here}. Give each its own thirds of that edge by moving the machines on the map, or move one to another side.").format(name=name, other=other, side=tr(EDGE_NAMES[side]), here=here)
+    return tr("{name} has no way in: {other} already leads from the {side} edge of {here}. Give each its own thirds of that edge by moving the computers on the map, or move one to another side.").format(name=name, other=other, side=tr(EDGE_NAMES[side]), here=here)
 
 
 def no_way_back_sentence(settings: dict, peer: str) -> str:
@@ -1439,13 +1828,13 @@ def no_way_back_sentence(settings: dict, peer: str) -> str:
     other_id = entry.get("way_back_by")
     other_bytes = _id_bytes(other_id)
     if other_bytes is not None and other_bytes != _id_bytes(settings.get("machine_id")):
-        other = peerlist.label_for(settings["peers"], peer_id=other_id) or tr("another machine")
+        other = peerlist.label_for(settings["peers"], peer_id=other_id) or tr("another computer")
         side = entry.get("side")
         facing = return_edge.OPPOSITE[side] if side in EDGES else None
         if facing:
-            return tr("{name} has {other} on its {facing} too, so none of its edges leads back here. On {name}'s Crossing page, share that side by thirds or move one of them.").format(name=name, other=other, facing=tr(EDGE_NAMES[facing]))
-        return tr("{name} has {other} too, so none of its edges leads back here. On {name}'s Crossing page, share that side by thirds or move one of them.").format(name=name, other=other)
-    return tr("{name} has no way back to this machine: none of its edges leads here. Its own Crossing page says why.").format(name=name)
+            return tr("{name} also has {other} on its {facing}, so no edge leads back here. On {name}'s Crossing page, split that side into thirds or move a computer.").format(name=name, other=other, facing=tr(EDGE_NAMES[facing]))
+        return tr("{name} also has {other}, so no edge leads back here. On {name}'s Crossing page, split that side into thirds or move a computer.").format(name=name, other=other)
+    return tr("No edge on {name} leads back here. Check its Crossing page.").format(name=name)
 
 
 def way_back_by(settings: dict, peer: str) -> Optional[str]:
@@ -1512,7 +1901,7 @@ def gone_sentence(settings: dict, peer: str, here: str, gone: Callable[[str], bo
     name = peerlist.label_for(settings["peers"], peer_id=peer) or peerlist.UNNAMED
     if has_way(settings, peer):
         # Translators: {here} is this PC or Mac.
-        return tr("{name} no longer has this pairing. If another machine takes its side, {here} gives it up. Remove {name} here and pair the two again.").format(name=name, here=here)
+        return tr("{name} no longer has this pairing. If another computer takes its side, {here} gives it up. Remove {name} here and pair the two again.").format(name=name, here=here)
     return tr("{name} no longer has this pairing, so it has no way in. Remove {name} here and pair the two again.").format(name=name)
 
 
@@ -1541,7 +1930,7 @@ def shortcut_peer(peers: list, last: Optional[str], ready: Callable[[str], bool]
     """The machine the shortcut, the Send button and the tray send this machine's input to: the one
     it was last on while that one can take it, else the first in the list that can, else the one it
     was last on, else the first this machine sends to at all, so the refusal or the wake names it: a
-    stale entry higher in the list must not take the shortcut from the machine just used (06-10-2026).
+    stale entry higher in the list must not take the shortcut from the machine just used.
     Never a machine this one does not send to, a phone, or an entry with no id yet. `ready(id)` says
     whether one can take input now."""
     candidates = [entry["id"] for entry in peers if _sendable(entry)]
@@ -1600,7 +1989,7 @@ def next_target(settings: dict, order: list, current: Optional[str], ready: Call
                 held: Optional[Callable[[str], bool]] = None):
     """Next ready peer or home, and the peer ids skipped because they are not ready. A peer `held`
     back after refusing a moment ago is passed over unnamed: the owner ignores a move there, so
-    choosing it would leave input where it is (14-10-2026)."""
+    choosing it would leave input where it is."""
     held = held or (lambda _ident: False)
     peers = [ident for ident in order if ident is not None]
     if current is None:

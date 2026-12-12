@@ -2,7 +2,9 @@
 
 import logging
 import unittest
+from unittest import mock
 
+from core import feature_flags
 from core.pairing import PairingService
 from core.tests.responder_harness import Machine, entry, ident, wait_for
 from core.tests.spec_phone import Phone, PhoneLink, b64
@@ -14,6 +16,7 @@ LOGGER.handlers = [logging.NullHandler()]
 LOGGER.propagate = False
 
 
+@mock.patch.object(feature_flags, "PHONE_FEATURES", True)
 class PhoneContractTests(unittest.TestCase):
     def desktop(self, own, name, platform, peers=(), zones=()):
         machine = Machine(peers, zones, own=own, name=name).start()
@@ -58,7 +61,7 @@ class PhoneContractTests(unittest.TestCase):
     def test_phone_pairs_drives_switches_and_is_revoked_over_real_tcp(self):
         for platform in ("ios", "android"):
             with self.subTest(platform=platform):
-                phone = Phone(PHONE, "Alex's phone", platform)
+                phone = Phone(PHONE, "Lab's phone", platform)
                 mac = self.desktop(MAC, "Loop Mac", "macos", [
                     entry(PC, "Loop PC", side="right", token=b64(bytes(range(32)))),
                 ], [{"peer": b64(PC), "kind": "edge"}])

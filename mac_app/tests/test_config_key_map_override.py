@@ -15,7 +15,7 @@ class PartialKeyMapOverrideTest(unittest.TestCase):
         positional value for that key, so `not all(...)` is False and the override is
         silently dropped in favour of the full semantic default."""
         raw = {
-            "host": "192.168.1.3",
+            "host": "192.0.2.3",
             "port": 24820,
             "auth_token": "t",
             "key_map": {"cmd": "cmd"},

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:beamer:design:2",
+  "title": "Beamer passive design preset versions 1 and 2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "version", "name", "design"],
+  "properties": {
+    "format": {"type": "string", "const": "beamer-design"},
+    "version": {"type": "integer", "enum": [1, 2]},
+    "name": {"type": "string", "minLength": 1, "maxLength": 64},
+    "author": {"type": "string", "minLength": 1, "maxLength": 80},
+    "licence": {"type": "string", "enum": ["CC0-1.0", "CC-BY-4.0", "GPL-3.0-only", "LicenseRef-Private"]},
+    "design": {
+      "type": "object", "additionalProperties": false,
+      "required": ["style", "colours", "pace", "size_fraction", "arrival"],
+      "properties": {
+        "style": {"type": "string", "enum": ["glow", "beam", "aperture", "two_portals", "ko_burst", "bubble", "skin", "film", "rupture", "pipe_pop", "flint", "filings", "discharge", "rule", "gauge", "rangefinder", "crease", "pleat", "concertina", "thread", "weave", "jacquard", "swirl_gate", "rocket_spark", "rocket", "rocket_blast", "ink-splat", "lightning_hop", "slingshot", "trapdoor", "charge_orb", "circuit_run", "shadow_handoff", "dissolve"]},
+        "arrival": {"type": "string", "enum": ["match", "locator", "random", "aperture", "two_portals", "ko_burst", "bubble", "skin", "film", "rupture", "pipe_pop", "flint", "filings", "discharge", "rule", "gauge", "rangefinder", "crease", "pleat", "concertina", "thread", "weave", "jacquard", "swirl_gate", "rocket_spark", "rocket", "rocket_blast", "ink-splat", "lightning_hop", "slingshot", "trapdoor", "charge_orb", "circuit_run", "shadow_handoff", "dissolve", "home_fold", "key_imprint"]},
+        "pace": {"type": "number", "minimum": 0.25, "maximum": 2.5},
+        "size_fraction": {"type": "number", "minimum": 0.02, "maximum": 0.08},
+        "shortcut_colour": {"type": "string", "minLength": 1, "maxLength": 256},
+        "colours": {
+          "type": "object", "additionalProperties": false, "required": ["stops", "angle"],
+          "properties": {
+            "stops": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "pattern": "#[0-9a-fA-F]{6}"}},
+            "angle": {"type": "integer", "minimum": 0, "maximum": 359}
+          }
+        }
+      }
+    }
+  }
+}

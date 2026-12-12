@@ -9,8 +9,13 @@ import json
 import unittest
 from unittest import mock
 
-from test_crossing_page_machines import BEE, SEA, Page, kvm_bridge_app, press, rumps_module, token
+from test_crossing_page_machines import BEE, SEA, Page, kvm_bridge_app, press, token
+from test_tray_native_menu import item, perform, titles
 from core import crossing_state, profiles, protocol, settings_sync, ways
+from core.tests.audio_page_fixture import AudioFixture
+from grouped_settings import OptionRow
+
+AppKit = kvm_bridge_app.AppKit
 
 
 def click(button):
@@ -19,6 +24,19 @@ def click(button):
         press(view)
     else:
         view.performClick_(None)
+
+
+def switch_profile(page, ident):
+    index = next(index for index, (key, _label) in enumerate(page.profile_choices) if key == ident)
+    button = page.profile_buttons[index]
+    if button.view.isHiddenOrHasHiddenAncestor():
+        menu, targets = page._more_profiles_menu()
+        assert not page.profile_more.view.isHiddenOrHasHiddenAncestor()
+        assert page.profile_more.view.isEnabled()
+        menu.performActionForItemAtIndex_(index - page._visible_profiles)
+    else:
+        assert button.view.isEnabled()
+        click(button)
 
 
 class ProfilePage(Page):
@@ -86,19 +104,17 @@ class ProfilePage(Page):
         tray.controller = self.controller
         tray.settings_store = self.store
         tray.control_window = self.window
-        tray.menu = rumps_module.Menu()
-        tray.toggle_item = kvm_bridge_app.rumps.MenuItem(kvm_bridge_app.TOGGLE_ITEM)
-        tray.menu.add(tray.toggle_item)
-        tray.menu.add(kvm_bridge_app.rumps.MenuItem("Pause crossing"))
-        tray._send_keys = []
-        tray._profile_menu_key = None
-        tray.profile_item = None
-        return tray
+        tray.update_notice = None
+        tray._drive_status.return_value = "Input on this Mac"
+        menu = kvm_bridge_app.AppKit.NSMenu.alloc().init()
+        adapter = kvm_bridge_app.TrayMenu.alloc().initWithOwner_menu_(tray, menu)
+        self.addCleanup(adapter.stop)
+        return adapter, menu
 
-    def test_same_ways_off_keeps_local_ledger_without_profile_tabs(self):
+    def test_same_ways_off_keeps_local_ledger_and_global_profile(self):
         window = self.desk()
         self.assertFalse(window.ways_switch.value)
-        self.assertTrue(window.profile_tabs.isHidden())
+        self.assertEqual(window.overview_page.active_profile, profiles.DESK_ID)
         self.assertEqual(set(window.crossing_ledger.rows), {BEE, SEA})
         self.assertEqual(window.atlas_canvas.own_id, self.own)
         self.assertFalse(window.crossing_ledger.rows[BEE].cells["keys"].isHidden())
@@ -108,16 +124,109 @@ class ProfilePage(Page):
         self.assertEqual(window.chosen_peer, BEE)
         self.assertEqual(self.store.current(), before)
 
-    def test_switch_enables_profile_tabs_and_desk_words_without_moving_tiles(self):
+    def test_global_profile_switch_reads_back_each_page_and_survives_reload(self):
+        from mac_app.tests.design_offscreen import settle
+        from mac_app.tests.test_overview_default import press_sidebar
+        from settings_store import SettingsStore, config_to_raw
+        from core.tests.phone_features import phone_features
+
+        self.enterContext(phone_features())
+        window = self.desk()
+        service = AudioFixture()
+        self.enterContext(mock.patch.object(window.audio_page, '_service', service))
+
+        def save_preferences(on):
+            settings = copy.deepcopy(self.store.current())
+            settings.update(clipboard_send_enabled=on, hide_addresses=on)
+            settings['crossing'].update(glow=on, block_while_dragging=on)
+            settings['phone_zone']['enabled'] = on
+            settings['audio_follow'] = dict(hear_controlled=on)
+            self.store.save_settings(settings)
+
+        def load(store):
+            config = store.load()
+            self.controller.update_config(config)
+            window._load(config_to_raw(config))
+            settle(window.window)
+
+        def select(ident):
+            press_sidebar(window, 'overview')
+            settle(window.window)
+            switch_profile(window.overview_page, ident)
+            settle(window.window)
+            self.assertEqual(profiles.active_id(self.store.current()), ident)
+
+        def check_pages(name, on):
+            controls = {
+                'crossing': window.dragging_box,
+                'design': window.glow_box,
+                'mobile': window.mobile_workbench.phone_zone_enabled,
+                'transfers': window.clipboard_send,
+                'audio': window.audio_page.automatic.toggle,
+                'computers': window.hide_switch,
+            }
+            for key, control in controls.items():
+                with self.subTest(profile=name, page=key):
+                    press_sidebar(window, key)
+                    settle(window.window)
+                    indicator = window.profile_indicators[key]
+                    self.assertFalse(indicator.view.isHiddenOrHasHiddenAncestor())
+                    self.assertTrue(AppKit.NSContainsRect(indicator.view.visibleRect(), indicator.view.bounds()))
+                    self.assertIn(name, indicator.text)
+                    self.assertEqual(control.value, on)
+
+        save_preferences(False)
+        load(self.store)
+        original_id = profiles.active_id(self.store.current())
+        self.assertTrue(window._profile_event(crossing_state.new_profile, 'Studio')['accepted'])
+        studio_id = next(entry['id'] for entry in profiles.profile_list(self.store.current())
+                         if entry['name'] == 'Studio')
+        select(studio_id)
+        save_preferences(True)
+        select(original_id)
+        check_pages('Desk', False)
+        select(studio_id)
+        check_pages('Studio', True)
+        reopened = SettingsStore(self.store.path)
+        self.assertEqual(profiles.active_id(reopened.current()), studio_id)
+        load(reopened)
+        check_pages('Studio', True)
+        select(original_id)
+        check_pages('Desk', False)
+
+    def test_unknown_waiting_peer_is_named_and_can_be_removed_from_the_profile(self):
+        window = self.desk(enabled=True)
+        settings = copy.deepcopy(self.store.current())
+        unknown = protocol.id_text(bytes([7]) * 16)
+        profile_id = settings["crossing_desk"]["active"]["value"]
+        row = settings["crossing_desk"]["profiles"][profile_id]["rows"][self.own]["value"]
+        row[unknown] = copy.deepcopy(row[BEE])
+        settings, _ = profiles.reconcile(settings, platform="mac", now=1_700_000_100)
+        register = settings["crossing_desk"]["profiles"][profile_id]["rows"][self.own]
+        settings["crossing_desk"]["status"][self.own]["value"].update(
+            in_force="desk", profile=profile_id,
+            row=[register["set_at"], register["by"]], waiting=[unknown])
+        self.store.save_settings(settings)
+        self.controller.cfg = self.store.load()
+        window._show_arrangement()
+
+        self.assertEqual(window.profile_status.text, "Saved routes refer to an unpaired computer.")
+        self.assertFalse(window.profile_remove_unknown.view.isHidden())
+        click(window.profile_remove_unknown)
+
+        saved = self.store.current()
+        self.assertNotIn(unknown, saved["crossing_desk"]["profiles"][profile_id]["rows"][self.own]["value"])
+        self.assertTrue(window.profile_remove_unknown.view.isHidden())
+
+    def test_switch_enables_shared_profile_and_desk_words_without_moving_tiles(self):
         window = self.desk()
         tiles = copy.deepcopy(window.atlas_canvas.tiles)
         with mock.patch.object(self.controller, "crossing_event", wraps=self.controller.crossing_event) as event:
             window.ways_switch._toggle()
         self.assertIs(event.call_args.args[0], crossing_state.set_same_ways)
         self.assertTrue(profiles.same_ways_on(self.store.current()))
-        self.assertFalse(window.profile_tabs.isHidden())
+        self.assertEqual(window.overview_page.active_profile, profiles.DESK_ID)
         self.assertEqual(window.atlas_canvas.tiles, tiles)
-        self.assertIn(profiles.DESK_ID, window.profile_buttons)
         for machine in (self.own, BEE, SEA):
             self.assertEqual(window.atlas_canvas.tile_words[machine], "Desk")
 
@@ -130,7 +239,7 @@ class ProfilePage(Page):
         self.assertEqual(window.viewed_machine, BEE)
         self.assertEqual(window.atlas_canvas.own_id, BEE)
         self.assertEqual(set(window.crossing_ledger.rows), {self.own, SEA})
-        self.assertEqual(window.ledger_heading.text, "Bee's ways")
+        self.assertEqual(window.ledger_heading.text, "Bee's edges")
         self.assertIn("Editing Bee's ways", window.edit_notice.text)
         self.assertIn("Jump keys and permissions are set on Bee", window.remote_permissions_note.text)
         self.assertEqual(window.remote_changes_note.text, "Changes go to Bee at once.")
@@ -198,7 +307,7 @@ class ProfilePage(Page):
         window.ways_switch._toggle()
         self.assertFalse(profiles.same_ways_on(self.store.current()))
         self.assertEqual(window.viewed_machine, self.own)
-        self.assertTrue(window.profile_tabs.isHidden())
+        self.assertEqual(window.overview_page.active_profile, profiles.DESK_ID)
         self.assertEqual(set(window.crossing_ledger.rows), {BEE, SEA})
         self.assertFalse(window.crossing_ledger.rows[BEE].cells["keys"].isHidden())
 
@@ -231,71 +340,95 @@ class ProfilePage(Page):
         self.assertEqual(window.back_ways_button.title(), "Back to This Mac")
         self.assertEqual(list(window.edit_header.arrangedSubviews()),
                          [window.edit_notice.view, window.back_ways_button])
-        body = list(window.ways_ledger_module.body.arrangedSubviews())
-        ordered = [window.edit_header, window.profile_status.view,
-                   window.remote_changes_note.view, window.remote_permissions_note.view]
-        self.assertEqual([body.index(view) for view in ordered],
-                         sorted(body.index(view) for view in ordered))
+        section = window.crossing_page.sections["ways"]
+        body = list(section.body.arrangedSubviews())
+        ordered = [window.edit_header, window.remote_changes_note.view,
+                   window.remote_permissions_note.view, window.profile_status_row]
+        rows = []
+        for view in ordered:
+            matches = [row for row in section.rows
+                       if isinstance(row, OptionRow) and row.content_only is view]
+            self.assertEqual(len(matches), 1)
+            self.assertIn(matches[0].view, body)
+            self.assertTrue(view.isDescendantOf_(matches[0].view))
+            self.assertIs(matches[0].view.window(), window.window)
+            rows.append(matches[0].view)
+        self.assertEqual([body.index(view) for view in rows],
+                         sorted(body.index(view) for view in rows))
 
-    def test_home_shortcut_opens_overviews_same_shortcut_row(self):
+    def test_home_shortcut_opens_crossing_and_focuses_its_module_switch(self):
         window = self.desk(enabled=True)
         window._atlas_selected(BEE)
+        self.assertEqual(window.home_shortcut_button.title(), "Share shortcuts")
         with mock.patch.object(window.window, "makeFirstResponder_") as focus:
             click(window.home_shortcut_button)
-        self.assertEqual(window.page, "overview")
-        focus.assert_called_with(window.same_checks["shortcut"])
+        self.assertEqual(window.page, "crossing")
+        self.assertFalse(window.shortcut_module.view.isHiddenOrHasHiddenAncestor())
+        focus.assert_called_with(window.same_checks["shortcut"].view)
 
     def test_home_shortcut_formats_only_the_key_in_mono_in_translated_order(self):
         window = self.desk(enabled=True)
+        key = kvm_bridge_app.widgets.key_title(self.controller.cfg.trigger_key)
+        self.assertFalse(window.home_shortcut_note.text.rstrip().endswith("·"))
+        self.assertEqual(window.home_shortcut_note.text, f"Shortcut: double-tap {key}")
         translate = kvm_bridge_app.tr
         def key_first(message):
-            if message == "Shortcut: {style} {key} ·":
-                return "{key} : {style} ·"
+            if message == "Shortcut: {style} {key}":
+                return "{key} : {style}"
             return translate(message)
         with mock.patch.object(kvm_bridge_app, "tr", side_effect=key_first), \
                 mock.patch.object(kvm_bridge_app.widgets, "attributed",
                                   wraps=kvm_bridge_app.widgets.attributed) as attributed:
             window._show_profiles()
-        key = kvm_bridge_app.widgets.key_title(self.controller.cfg.trigger_key)
         mono = [call for call in attributed.call_args_list if call.kwargs.get("mono")]
         self.assertEqual(len(mono), 1)
         self.assertEqual(mono[0].args[0], key)
         self.assertTrue(window.home_shortcut_note.text.startswith(key + " : "))
+        self.assertFalse(window.home_shortcut_note.text.rstrip().endswith("·"))
         self.assertEqual(window.home_shortcut_note.view.attributedStringValue().string(),
                          window.home_shortcut_note.text)
 
     def test_profiles_actions_are_visible_and_protect_active_and_last_profile(self):
-        window = self.desk(enabled=True)
-        self.assertFalse(window.profile_actions.isHidden())
-        self.assertFalse(window.delete_profile_button.isEnabled())
+        window = self.desk()
+        window._select_page("overview")
+        overview = window.overview_page
+        self.assertFalse(overview.profile_manage.view.isHiddenOrHasHiddenAncestor())
+        self.assertTrue(overview.profile_manage.view.isEnabled())
+        self.assertFalse(item(overview._profile_menu(), "Delete…").isEnabled())
         with mock.patch.object(window, "_profile_name") as prompt:
-            click(window.new_profile_button)
+            perform(overview._profile_menu(), "New profile…")
             prompt.assert_called_once_with()
         with mock.patch.object(window, "_profile_name") as prompt:
-            click(window.rename_profile_button)
+            perform(overview._profile_menu(), "Rename “Desk”…")
             prompt.assert_called_once_with(profiles.DESK_ID)
         window._profile_event(crossing_state.new_profile, "Sofa")
-        self.assertFalse(window.profile_switch_note.view.isHidden())
-        # Delete… offers every profile but the active one; the menu is built, not popped up.
-        self.assertTrue(window.delete_profile_button.isEnabled())
-        offered = [item.title() for item in window._delete_profile_menu().itemArray()]
-        self.assertEqual(offered, ["Sofa"])
+        delete = item(overview._profile_menu(), "Delete…")
+        self.assertTrue(delete.isEnabled())
+        self.assertEqual(titles(delete.submenu()), ["Sofa"])
+        menu = mock.Mock()
+        with mock.patch.object(overview, "_profile_menu", return_value=menu):
+            overview._show_profile_menu()
+        self.assertIs(menu.popUpMenuPositioningItem_atLocation_inView_.call_args.args[2],
+                      overview.profile_manage.view)
         window.ways_switch._toggle()
-        self.assertTrue(window.profile_actions.isHidden())
-        self.assertTrue(window.profile_switch_note.view.isHidden())
+        self.assertTrue(overview.profile_manage.view.isEnabled())
 
     def test_off_intro_and_on_hint_use_their_own_instructions(self):
         window = self.desk()
-        self.assertTrue(window.crossing_intro.text.startswith("Drag a machine on the map"))
+        self.assertTrue(window.crossing_intro.text.startswith("This Mac keeps its own crossing ways"))
+        self.assertIn("Use Arrange screens", window.crossing_intro.text)
+        self.assertIn("Crossing ways", window.crossing_intro.text)
         self.assertEqual(window.ways_off_note.text,
-                         "Set every machine's ways from this screen. Turning it on changes nothing until you do; each machine's own ways are kept.")
+                         "Use Crossing ways to set each computer’s ways. Turning on shared desk profiles keeps each computer’s own ways.")
         window.ways_switch._toggle()
-        self.assertTrue(window.crossing_intro.text.startswith("Click a machine on the map"))
-        self.assertFalse(window.atlas_canvas_hint.view.isHidden())
+        self.assertIn("Click a computer on the map", window.crossing_intro.text)
+        self.assertIn("ledger", window.crossing_intro.text)
+        self.assertTrue(window.crossing_page.arranging)
+        self.assertFalse(window.atlas_canvas_hint.view.isHiddenOrHasHiddenAncestor())
         self.assertEqual(window.atlas_canvas_hint.text,
-                         "Click a machine to set its ways · Tab and Return pick one from the keyboard")
+                         "Drag to arrange. Click an edge to change it. More tips")
 
-    def test_empty_archive_hides_toggle_and_own_band_matches_ledger_width(self):
+    def test_empty_archive_hides_toggle_and_own_band_fills_profile_panel(self):
         window = self.desk(enabled=True)
         settings = copy.deepcopy(self.store.current())
         settings["crossing_own"]["saved"] = []
@@ -303,22 +436,27 @@ class ProfilePage(Page):
         window._show_profiles()
         self.assertTrue(window.saved_toggle.isHidden())
         window._select_page("crossing")
+        window.crossing_page.show_extras(True)
         window.window.contentView().layoutSubtreeIfNeeded()
-        self.assertGreater(window.ways_ledger_module.view.frame().size.width, 0)
+        self.assertGreater(window.own_ways_module.view.frame().size.width, 0)
         self.assertAlmostEqual(window.own_ways_module.view.frame().size.width,
-                               window.ways_ledger_module.view.frame().size.width, delta=1)
+                               window.crossing_profile_module.view.frame().size.width, delta=1)
 
     def test_open_archive_fills_own_band_and_actions_align_at_the_right(self):
         window = self.desk(enabled=True)
-        click(window.own_ways_button)
-        self.assertTrue(profiles.saved_list(self.store.current()))
+        settings = copy.deepcopy(self.store.current())
+        profiles.archive(settings, settings["crossing_own"]["row"], "edited", 1_700_000_010)
+        self.store.save_settings(settings)
+        window.refresh()
+        window._show_profiles()
         click(window.saved_toggle)
         window._select_page("crossing")
+        window.crossing_page.show_extras(True)
         window.window.contentView().layoutSubtreeIfNeeded()
         for pair in window._earlier_pairs:
             pair.update_orientation(700)
         window.window.contentView().layoutSubtreeIfNeeded()
-        ledger_width = window.ways_ledger_module.view.frame().size.width
+        ledger_width = window.crossing_profile_module.view.frame().size.width
         self.assertGreater(ledger_width, 0)
         self.assertAlmostEqual(window.own_ways_module.view.frame().size.width, ledger_width, delta=1)
         for pair in window._earlier_pairs:
@@ -328,34 +466,78 @@ class ProfilePage(Page):
             self.assertFalse(restore.isBordered())
             self.assertFalse(delete.isBordered())
 
-    def test_profile_switch_hugs_and_tabs_mark_active_without_a_filled_add_button(self):
+    def test_same_ways_switch_hugs_its_label(self):
         window = self.desk(enabled=True)
         window._profile_event(crossing_state.new_profile, "Sofa")
         window._select_page("crossing")
-        window.profile_top.update_orientation(700)
+        window.crossing_page.show_extras(True)
         window.window.contentView().layoutSubtreeIfNeeded()
         switch = window.ways_switch
         words, track = switch.words.view.frame(), switch.track.frame()
         # Label and toggle sit together (the Switch's own spacing), not split across the header.
         self.assertLessEqual(track.origin.x - words.origin.x - words.size.width, 16)
-        self.assertFalse(window.add_profile_button.isBordered())
-        self.assertLessEqual(window.add_profile_button.frame().size.width, 24)
-        for button in window.profile_buttons.values():
-            self.assertEqual(button.view.layer().borderWidth(), 1)
 
-    def test_own_override_band_routes_keep_use_and_share_to_their_events(self):
+    def test_three_short_profiles_use_chips_with_natural_width_actions(self):
+        from mac_app.tests.design_offscreen import settle
+
         window = self.desk(enabled=True)
-        self.assertFalse(window.own_ways_button.view.isHidden())
-        click(window.own_ways_button)
-        self.assertTrue(self.store.current()["crossing_own"]["use_own"])
-        self.assertFalse(window.use_desk_button.view.isHidden())
-        window._write_ways(BEE, edge=False)
-        self.assertFalse(window.share_ways_button.view.isHidden())
-        own_row = copy.deepcopy(self.store.current()["crossing_own"]["row"])
-        click(window.share_ways_button)
-        self.assertEqual(self.row_registers()[self.own]["value"], own_row)
-        click(window.use_desk_button)
-        self.assertFalse(self.store.current()["crossing_own"]["use_own"])
+        window._profile_event(crossing_state.new_profile, "k")
+        window._profile_event(crossing_state.new_profile, "jj")
+        overview = window.overview_page
+        chips = overview.profile_chips
+        for width in (900, 1300, 1728, 900):
+            window.window.setFrame_display_(((100000, 100000), (width, 640)), False)
+            window._select_page("overview")
+            settle(window.window)
+            with self.subTest(width=width):
+                self.assertFalse(chips.isHiddenOrHasHiddenAncestor())
+                self.assertEqual([button.view.accessibilityLabel() for button in overview.profile_buttons
+                                  if not button.view.isHidden()], ["Desk", "k", "jj"])
+                self.assertTrue(overview.profile_more.view.isHidden())
+                frame = chips.frame()
+                self.assertGreater(frame.size.width, 0)
+                self.assertLessEqual(frame.origin.x + frame.size.width,
+                                     chips.superview().bounds().size.width + 1)
+                button = overview.profile_manage
+                self.assertLessEqual(button.view.bounds().size.height, 31)
+                self.assertGreaterEqual(button.view.bounds().size.width, button.width.constant() - 1)
+
+    def test_many_long_profiles_use_overflow_without_horizontal_scrolling(self):
+        from mac_app.tests.design_offscreen import settle
+
+        window = self.desk(enabled=True)
+        for number in range(7):
+            window._profile_event(crossing_state.new_profile, f"Long desk profile number {number}")
+        window._select_page("overview")
+        page = window.overview_page
+        for width in (640, 1300):
+            with self.subTest(width=width):
+                window.window.setFrame_display_(((100000, 100000), (width, 640)), False)
+                settle(window.window)
+                self.assertFalse(page.profile_more.view.isHidden())
+                self.assertEqual(len(page.profile_choices), 8)
+                self.assertEqual(page.active_profile, self.store.current()["crossing_desk"]["active"]["value"])
+                self.assertLessEqual(page.rows['profile'].bounds().size.height, 34)
+                menu, targets = page._more_profiles_menu()
+                inline = [button.view.accessibilityLabel() for button in page.profile_buttons
+                          if not button.view.isHidden()]
+                self.assertEqual(inline + titles(menu), [label for _key, label in page.profile_choices])
+                before = {pid: copy.deepcopy(profile["rows"]) for pid, profile in
+                          self.store.current()["crossing_desk"]["profiles"].items()}
+                target = next(key for key, _label in reversed(page.profile_choices[page._visible_profiles:])
+                              if key != page.active_profile)
+                switch_profile(page, target)
+                settle(window.window)
+                self.assertEqual(page.active_profile, target)
+                self.assertEqual(self.store.current()["crossing_desk"]["active"]["value"], target)
+                self.assertEqual({pid: profile["rows"] for pid, profile in
+                                  self.store.current()["crossing_desk"]["profiles"].items()}, before)
+                self.assertFalse(window.pages["crossing"].hasHorizontalScroller())
+
+    def test_keep_own_controls_are_removed_and_earlier_ways_remain_available(self):
+        window = self.desk(enabled=True)
+        self.assertFalse(window.saved_toggle.isHidden())
+        self.assertFalse(hasattr(window, "own_ways_button"))
 
     def test_earlier_ways_restore_preserves_saved_choices_and_delete_removes_one(self):
         window = self.desk(enabled=True)
@@ -368,12 +550,12 @@ class ProfilePage(Page):
         window._show_profiles()
         click(window.saved_toggle)
         self.assertFalse(window.earlier_host.isHidden())
-        self.assertEqual(window.saved_toggle.title(), "Earlier ways ▴")
+        self.assertEqual(window.saved_toggle.title(), "Earlier crossing routes ▴")
         self.assertIn("From an older Beamer", " ".join(self.texts(window.earlier_host)))
         restore, _delete = window.earlier_buttons[saved_id]
         click(restore)
-        self.assertTrue(self.store.current()["crossing_own"]["use_own"])
-        self.assertEqual(self.store.current()["crossing_own"]["row"], profiles.canonical_row(earlier))
+        self.assertFalse(self.store.current()["crossing_own"]["use_own"])
+        self.assertEqual(profiles.in_force(self.store.current()), (profiles.canonical_row(earlier), True))
         self.assertIn(saved_id, [item["id"] for item in profiles.saved_list(self.store.current())])
         _restore, delete = window.earlier_buttons[saved_id]
         click(delete)
@@ -391,18 +573,42 @@ class ProfilePage(Page):
     def test_way_home_sensitivity_calls_the_profile_event_and_shows_its_value(self):
         window = self.desk(enabled=True)
         with mock.patch.object(self.controller, "crossing_event", wraps=self.controller.crossing_event) as event:
-            window._shake_sensitivity_changed(150)
+            window.shake_sensitivity.value = 150
+            window.shake_sensitivity._changed(window.shake_sensitivity.popup)
         self.assertIs(event.call_args.args[0], crossing_state.set_shake_sensitivity)
         self.assertEqual(profiles.shake_sensitivity(self.store.current()), 150)
-        self.assertEqual(window.shake_sensitivity_figure.text, "150")
+        self.assertEqual(window.shake_sensitivity.popup.titleOfSelectedItem(), "High")
 
-    def test_way_home_sensitivity_arrows_save_ten_percent_or_one_with_option(self):
+    def test_home_gestures_refresh_values_without_rebuilding_unchanged_map(self):
         window = self.desk(enabled=True)
-        window.shake_sensitivity.nudge(1)
-        self.assertEqual(profiles.shake_sensitivity(self.store.current()), 110)
-        window.shake_sensitivity.nudge(1, fine=True)
+        before = copy.deepcopy(self.store.current())
+        chosen = window.chosen_peer
+        with mock.patch.object(window, "_show_arrangement", wraps=window._show_arrangement) as redraw, \
+             mock.patch.object(window, "_load_ways", wraps=window._load_ways) as machines, \
+             mock.patch.object(window, "_show_profiles", wraps=window._show_profiles) as controls:
+            window._profile_event(crossing_state.set_shake, False)
+            self.assertFalse(window.shake_switch.value)
+            self.assertFalse(window.shake_sensitivity.popup.isEnabled())
+            window._profile_event(crossing_state.set_shake_sensitivity, 150)
+            self.assertFalse(window.shake_sensitivity.popup.isEnabled())
+            window._profile_event(crossing_state.set_shake, True)
+        redraw.assert_not_called()
+        machines.assert_not_called()
+        self.assertEqual(controls.call_count, 3)
+        self.assertTrue(window.shake_switch.value)
+        self.assertTrue(window.shake_sensitivity.popup.isEnabled())
+        self.assertEqual(window.shake_sensitivity.value, 150)
+        self.assertEqual(window.shake_sensitivity.popup.titleOfSelectedItem(), "High")
+        self.assertTrue(profiles.shake_on(self.store.current()))
+        self.assertEqual(window.chosen_peer, chosen)
+        for key in ("peers", "layout", "zones"):
+            self.assertEqual(self.store.current().get(key), before.get(key))
+
+    def test_way_home_preserves_a_saved_slider_value(self):
+        window = self.desk(enabled=True)
+        window._profile_event(crossing_state.set_shake_sensitivity, 111)
+        self.assertEqual(window.shake_sensitivity.value, 100)
         self.assertEqual(profiles.shake_sensitivity(self.store.current()), 111)
-        self.assertEqual(window.shake_sensitivity_figure.text, "111")
 
     def test_no_way_back_warning_names_every_machine_without_an_edge_home(self):
         window = self.desk(enabled=True)
@@ -455,24 +661,27 @@ class ProfilePage(Page):
         window._write_ways(self.own, edge=False)
         self.assertEqual(self.store.current(), before)
 
-    def test_named_profile_tabs_switch_and_removal_preserves_the_active_profile(self):
+    def test_profile_switch_and_removal_preserves_the_active_profile(self):
         window = self.desk(enabled=True)
         window._profile_event(crossing_state.new_profile, "Sofa")
         sofa = next(item["id"] for item in profiles.profile_list(self.store.current()) if item["name"] == "Sofa")
-        self.assertIn(sofa, window.profile_buttons)
-        self.assertFalse(window.profile_buttons[profiles.DESK_ID].view.menu().itemAtIndex_(1).isEnabled())
-        self.assertTrue(window.profile_buttons[sofa].view.menu().itemAtIndex_(1).isEnabled())
-        click(window.profile_buttons[sofa])
+        window._select_page("overview")
+        overview = window.overview_page
+        def delete_choices():
+            return titles(item(overview._profile_menu(), "Delete…").submenu())
+
+        self.assertEqual(delete_choices(), ["Sofa"])
+        switch_profile(overview, sofa)
         self.assertEqual(self.store.current()["crossing_desk"]["active"]["value"], sofa)
-        self.assertFalse(window.profile_buttons[sofa].view.menu().itemAtIndex_(1).isEnabled())
+        self.assertEqual(delete_choices(), ["Desk"])
         window._profile_event(crossing_state.remove_profile, sofa)
-        self.assertIn(sofa, window.profile_buttons)
-        click(window.profile_buttons[profiles.DESK_ID])
+        self.assertIn(sofa, dict(overview.profile_choices))
+        switch_profile(overview, profiles.DESK_ID)
         window._profile_event(crossing_state.rename_profile, sofa, "Reading")
         self.assertEqual(next(item["name"] for item in profiles.profile_list(self.store.current())
                               if item["id"] == sofa), "Reading")
         window._profile_event(crossing_state.remove_profile, sofa)
-        self.assertNotIn(sofa, window.profile_buttons)
+        self.assertNotIn(sofa, dict(overview.profile_choices))
         self.assertEqual([item["id"] for item in profiles.profile_list(self.store.current())], [profiles.DESK_ID])
 
     def test_older_version_load_notice_is_shown_and_consumed_once(self):
@@ -485,7 +694,7 @@ class ProfilePage(Page):
         self.assertIn("older_version", self.store.profile_load_notes)
         window._ways_module()
         self.assertEqual(window.older_ways_notice.text,
-                         "This machine kept the ways set while it ran an older Beamer.")
+                         "This computer kept its crossing settings from an older Beamer.")
         self.assertFalse(window.older_ways_notice.view.isHidden())
         self.assertFalse(self.store.take_profile_load_note("older_version"))
         self.store.load_settings()
@@ -495,36 +704,33 @@ class ProfilePage(Page):
         window = self.desk(enabled=True)
         window._profile_event(crossing_state.new_profile, "Sofa")
         sofa = next(item["id"] for item in profiles.profile_list(self.store.current()) if item["name"] == "Sofa")
-        tray = self.menu_tray()
-        kvm_bridge_app.TrayApp._profile_items(tray)
-        self.assertIn("Profile", tray.menu)
-        children = tray.profile_item
-        # Keyed by profile id, so two profiles with one name never share an item; titled by name.
-        self.assertEqual({child.title for child in children.values()}, {"Desk", "Sofa"})
-        self.assertEqual(children[profiles.DESK_ID].state, 1)
-        self.assertEqual(children[sofa].state, 0)
+        tray, menu = self.menu_tray()
+        tray.menuNeedsUpdate_(menu)
+        children = item(menu, "Active profile: Desk").submenu()
+        self.assertEqual(titles(children), ["Desk", "Sofa"])
+        self.assertEqual(item(children, "Desk").state(), 1)
+        self.assertEqual(item(children, "Sofa").state(), 0)
         with mock.patch.object(self.controller, "crossing_event", wraps=self.controller.crossing_event) as event:
-            children[sofa].callback(children[sofa])
+            perform(children, "Sofa")
         self.assertIs(event.call_args.args[0], crossing_state.switch_profile)
         self.assertEqual(event.call_args.args[1], sofa)
         self.assertEqual(self.store.current()["crossing_desk"]["active"]["value"], sofa)
-        kvm_bridge_app.TrayApp._profile_items(tray)
-        self.assertEqual(tray.profile_item[profiles.DESK_ID].state, 0)
-        self.assertEqual(tray.profile_item[sofa].state, 1)
+        tray.menuNeedsUpdate_(menu)
+        self.assertEqual(item(children, "Desk").state(), 0)
+        self.assertEqual(item(children, "Sofa").state(), 1)
+        self.assertEqual(titles(menu)[-1], "Quit Beamer")
 
-    def test_menu_profile_submenu_is_absent_with_one_profile_or_same_ways_off(self):
+    def test_menu_switches_when_two_profiles_exist_with_same_ways_off(self):
         window = self.desk(enabled=True)
-        tray = self.menu_tray()
-        kvm_bridge_app.TrayApp._profile_items(tray)
-        self.assertIsNone(tray.profile_item)
-        self.assertNotIn("Profile", tray.menu)
+        tray, menu = self.menu_tray()
+        tray.menuNeedsUpdate_(menu)
+        self.assertNotIn("Active profile: Desk", titles(menu))
         window._profile_event(crossing_state.new_profile, "Sofa")
-        kvm_bridge_app.TrayApp._profile_items(tray)
-        self.assertIn("Profile", tray.menu)
+        tray.menuNeedsUpdate_(menu)
+        self.assertIn("Active profile: Desk", titles(menu))
         window.ways_switch._toggle()
-        kvm_bridge_app.TrayApp._profile_items(tray)
-        self.assertIsNone(tray.profile_item)
-        self.assertNotIn("Profile", tray.menu)
+        tray.menuNeedsUpdate_(menu)
+        self.assertIn("Active profile: Desk", titles(menu))
 
     def test_desk_frame_dispatches_once_without_echoing_same_settings_or_layout(self):
         window = self.desk(enabled=True)
@@ -550,8 +756,12 @@ class ProfilePage(Page):
         with mock.patch.object(self.controller, "crossing_event", return_value=outcome):
             result = window._profile_event(crossing_state.new_profile, "Sofa")
         self.assertEqual(result["reason"], "desk_full")
-        self.assertEqual(window.message_label.text,
-                         "The desk is full. Remove an unused profile before adding more ways.")
+        expected = "The desk is full. Remove an unused profile before adding more ways."
+        self.assertEqual(window.message_label.text, expected)
+        window._select_page("overview")
+        with mock.patch.object(self.controller, "crossing_event", return_value=outcome):
+            window._profile_event(crossing_state.new_profile, "Sofa")
+        self.assertEqual(window.overview_page.profile_note.text, expected)
 
 
 if __name__ == "__main__":

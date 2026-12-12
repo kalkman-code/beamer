@@ -1,9 +1,7 @@
-"""The Mac app is never napped.
+"""The Mac app stays available to other computers by holding an activity while it runs.
 
-On 01-10-2026 macOS napped Beamer from 12:20:18 to 12:43:37 (runningboardd: "Set AppNap state ...
-socket:Y cpu:Y timer:Tier5"), and in that window its links to the PC dropped 42 times: a napped
-process sends its pings and acks seconds late, and the far side gives each link up after two. A
-machine that may be taken at any moment by another holds an activity for as long as it runs."""
+App Nap can delay pings and acknowledgements by seconds. In a 23-minute period of napping,
+42 links dropped because the peer gave them up after two seconds without a reply."""
 
 import os
 import sys

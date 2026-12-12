@@ -20,6 +20,7 @@ PALETTE = {
     "panel": "#161714",
     "well": "#1f201c",
     "rule": "#2a2b26",
+    "inspector_edge": "#2a2b26",
     "edge": "#6e6f66",
     "ink": "#efeee6",
     "ink_2": "#b3b2a7",
@@ -41,19 +42,20 @@ PALETTE = {
 # signal keeps its hue but drops to a depth that carries text on paper and a ground-coloured glyph on
 # itself. Measured WCAG ratios: ink on panel 16.4, ink_2 on panel 9.1 and on well 7.5, ink_3 on
 # panel 5.6 and on well 4.6, edge on panel 3.9 and on well 3.2, signal on panel 5.9 and on ground 5.4,
-# ground on signal 5.4, ink on signal_dim 12.3, amber on panel 5.4, fault on panel 5.8.
+# ground on signal 5.4, ink on signal_dim 12.3, amber on panel 6.0 and on well 4.9, fault on panel 5.8.
 PALETTE_LIGHT = {
     "ground": "#f1f0ea",
     "panel": "#fbfaf6",
     "well": "#e5e4dc",
     "rule": "#dcdbd3",
+    "inspector_edge": "#7f7e74",
     "edge": "#7f7e74",
     "ink": "#1b1c18",
     "ink_2": "#46463f",
     "ink_3": "#66655c",
     "signal": "#006a88",
     "signal_dim": "#bfe0ea",
-    "amber": "#8f5c00",
+    "amber": "#865600",
     "resistance_flash": "#b55f00",
     "fault": "#b53522",
     "off": "#aeada3",
@@ -62,8 +64,17 @@ PALETTE_LIGHT = {
 # The `appearance` setting on both apps: follow the system, or keep one palette.
 APPEARANCES = ("system", "light", "dark")
 
+# The local `ui_font` setting on both apps: bundled Vernier faces, OS system UI faces,
+# or a high-legibility face.
+UI_FONTS = ("default", "system", "readable")
+
 UI_FAMILY = "Hanken Grotesk"
 MONO_FAMILY = "B612 Mono"
+# Bundled variable TrueType families carry no TrueType hinting tables (fpgm/cvt) while still
+# advertising gridfit in their gasp table; Windows Qt renders them with PreferNoHinting and
+# ClearType-safe weight stops so strokes stay crisp at 100%/125% display scaling.
+VARIABLE_FAMILIES = (UI_FAMILY,)
+FONT_WEIGHTS = (400, 500, 600, 700)
 FONT_FILES = (
     "HankenGrotesk-Variable.ttf",
     "B612Mono-Regular.ttf",
@@ -72,6 +83,10 @@ FONT_FILES = (
 
 # Points on the Mac, logical pixels on Windows. The `_narrow` sizes apply at the 640 minimum width.
 TYPE = {
+    "page_title": 24.0,
+    "section": 15.0,
+    "option": 13.0,
+    "child": 12.5,
     "eyebrow": 10.5,
     "readout_key": 9.5,
     "small": 11.5,
@@ -84,6 +99,8 @@ TYPE = {
     "readout_narrow": 26.0,
     "numeral": 52.0,
     "numeral_narrow": 42.0,
+    # A value beside a row heading uses body type; it never dwarfs the heading.
+    "numeral_row": 13.0,
     "keycap": 20.0,
     "field_mono": 13.0,
     "code": 92.0,
@@ -109,27 +126,66 @@ TRACKING = {
 }
 
 RADIUS = {
+    "section": 10.0,
+    "settings_card": 4.0,
+    "well": 7.0,
     "field": 4.0,
     "button": 5.0,
     "segment": 5.0,
     "keycap": 6.0,
 }
 
-MODULE_PADDING = (14.0, 16.0)
+# Every hover, pressed, focus and selected fill keeps this inner padding (horizontal, vertical)
+# between its edge and the control's content, so a highlight never hugs the words it marks.
+STATE_PADDING = (8, 3)
+
+# Cards own this inset; nested rows and control chrome do not add it again.
+CARD_PADDING = 16.0
+CONTROL_EDGE_CLEARANCE = 12.0
+MODULE_PADDING = (CARD_PADDING, CARD_PADDING)
+MODULE_CONTENT_GAP = 8.0
+PAGE_INSET = 24.0
+PAGE_SECTION_GAP = 20.0
+PAGE_NARROW_INSET = 12.0
+PAGE_NARROW_SECTION_GAP = 8.0
+PAGE_PURPOSE_LINES = 1
 RACK_GAP = 1.0
-MIN_WINDOW = {"mac": (640, 540), "windows": (640, 600)}
+MIN_WINDOW = {"mac": (640, 540), "windows": (640, 540)}
 READING_WIDTH = 560.0
-PAGE_CONTENT_WIDTH = 960.0
-# The page column is this share of the free width (window minus sidebar), clamped between the
-# minimum and the maximum, centred, and never wider than the free width itself.
-PAGE_CONTENT_MIN = 960.0
-PAGE_CONTENT_MAX = 1600.0
+# Settings stay centred at this width when the window grows: full screen, 960 put a row's label and
+# its control a screen apart and ran descriptions 140 characters a line.
+PAGE_CONTENT_MAX = 760.0
+CROSSING_CONTENT_MAX = 1200.0
+CROSSING_COLUMN_MIN = 480.0
 PAGE_CONTENT_SHARE = 0.75
 SIDE_BY_SIDE_GAP = 24.0
+GROUPED = {
+    "page_top": 26.0,
+    "subtitle_gap": 4.0,
+    "column_inset": 28.0,
+    "section_gap": 30.0,
+    "title_gap": 8.0,
+    "option_inset": 16.0,
+    "option_padding_mac": 12.0,
+    "option_padding_win": 13.0,
+    "option_height_win": 62.0,
+    "description_gap": 2.0,
+    "card_gap_win": 3.0,
+    "child_inset_mac": 12.0,
+    "child_inset_win": 24.0,
+    "child_padding_mac": 9.0,
+    "child_padding_win": 11.0,
+    "child_height_win": 48.0,
+    "well_gap": 10.0,
+    "caption_gap": 18.0,
+}
 CROSSING_ARRANGEMENT_MIN_WIDTH = 254.0
 CROSSING_WAYS_MIN_WIDTH = 354.0
 DESIGN_TILE_SETS_MIN_WIDTH = 258.0
-DESIGN_STYLE_CONTROLS_MIN_WIDTH = 240.0
+DESIGN_STYLE_CONTROLS_MIN_WIDTH = 224.0
+DESIGN_EDITOR_PREVIEW_ASPECT = 16 / 9
+DESIGN_EDITOR_LABEL_WIDTH = 132
+DESIGN_EDITOR_COLUMNS_MIN_WIDTH = 568
 
 # Mass-spring parameters (mass 1) for everything that moves. The notch island integrates two of
 # these, width and depth; a trackpad tick adds `tick_velocity` points per second to the width.

@@ -36,10 +36,10 @@ class GlobalShortcutPortalTest(unittest.TestCase):
         self.assertEqual(dict(bus.signatures)["BindShortcuts"], "oa(sa{sv})sa{sv}")
         self.assertEqual(call[2][0], SESSION)
         self.assertEqual(call[2][1][0][0], global_shortcut_portal.SHORTCUT_ID)
-        self.assertEqual(call[2][1][0][1]["description"], ("s", "Send input to another machine"))
+        self.assertEqual(call[2][1][0][1]["description"], ("s", 'Send input to another computer'))
         self.assertEqual(call[2][1][0][1]["preferred_trigger"], ("s", global_shortcut_portal.PREFERRED_TRIGGER))
         self.assertEqual(bus.made("BindShortcuts")[0], (SESSION, [(global_shortcut_portal.SHORTCUT_ID, {
-            "description": ("s", "Send input to another machine"),
+            "description": ("s", 'Send input to another computer'),
             "preferred_trigger": ("s", global_shortcut_portal.PREFERRED_TRIGGER),
         })], "", {"handle_token": ("s", "beamer3")}))
         self.assertTrue(shortcut.available)

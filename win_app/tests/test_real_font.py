@@ -49,12 +49,13 @@ def _run_real_font_window():
             self.drive_action = NullAction()
             self.send_action = NullAction()
             self.tray_menu = NullTray()
+            self.input_menu = NullTray()
 
     app = QApplication.instance() or QApplication([])
     theme.init_fonts()
     app.setFont(theme.font(theme.TYPE["body"]))
     assert theme.sans() == tokens.UI_FAMILY
-    work_root = Path(__file__).resolve().parents[1] / "renders" / "test-working"
+    work_root = Path(os.environ.get("BEAMER_PAIRUI_RENDERS", Path(__file__).resolve().parents[1] / "renders")) / "test-working"
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=work_root) as directory:
         config_path = Path(directory) / "settings.json"

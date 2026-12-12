@@ -1,7 +1,7 @@
 """Every page of the settings window, rendered offscreen in Light and in Dark, read back as pixels:
 each piece of text against what is behind it, the cards against the palette, and both after the
-appearance changes with the window already built (05-10-2026: Light chosen on Design left the
-Crossing page's cards dark, because the page was out of the window when the palette switched).
+appearance changes with the window already built. Changing to Light on Design used to leave
+the hidden Crossing page's cards dark.
 
 Never put on screen. BEAMER_RENDERS=<folder> also writes each page at 900 pt in both appearances."""
 
@@ -32,7 +32,7 @@ import pages  # noqa: E402
 import settings_store  # noqa: E402
 import theme  # noqa: E402
 import tokens  # noqa: E402
-from bridge_fakes import PAIRED_TOKEN  # noqa: E402
+from bridge_fakes import FakeClipboard, FakeQuartz, PAIRED_TOKEN, stop_controller  # noqa: E402
 from core import protocol  # noqa: E402
 from fake_link import FakeLink  # noqa: E402
 from wake import WakingController  # noqa: E402
@@ -144,6 +144,7 @@ class AppearanceContrast(unittest.TestCase):
     def setUpClass(cls):
         theme.init_fonts()
         cls.directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.directory.cleanup)
         path = Path(cls.directory.name) / "config.json"
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
         raw.update(host="192.0.2.20", auth_token=PAIRED_TOKEN, appearance="dark")
@@ -159,15 +160,23 @@ class AppearanceContrast(unittest.TestCase):
         store.save_settings(settings)
         logger = logging.getLogger("test-appearance-contrast")
         book, identity = bridge.links_from_store(store, "1.5.0")
-        controller = WakingController(store.load(), logger=logger, book=book, identity=identity, link_factory=FakeLink)
+        controller = WakingController(store.load(), logger=logger, book=book, identity=identity,
+                                      link_factory=FakeLink, quartz=FakeQuartz, clipboard=FakeClipboard(),
+                                      desktop_bounds=lambda: (0, 0, 1920, 1080))
+        cls.addClassCleanup(stop_controller, controller)
+        controller.start_input_capture = mock.Mock()
         cls.later = mock.patch.object(kvm_bridge_app.AppHelper, "callLater", lambda _delay, _call: None)
         cls.later.start()
         with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
                 mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
             cls.control = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
                 controller, store, logger)
+            from test_window_geometry import preload_pages
+            preload_pages(cls.control)
         cls.control.windows_input = mock.Mock()
         cls.control.windows_input.server.links.return_value = []
+        cls.control.windows_input.server.owner = None
+        cls.control.windows_input.server.reverse_offers.return_value = []
         cls.control.window.setFrame_display_(((100000, 100000), (WIDTH, 900)), False)
         cls.renders = os.environ.get("BEAMER_RENDERS")
 
@@ -182,10 +191,14 @@ class AppearanceContrast(unittest.TestCase):
         self.control.appearance_select.value = choice
         self.control._apply_appearance(choice)
 
-    def _show(self, key):
+    def _show(self, key, capability=None):
         """The page at 900 pt, the window tall enough that the whole page is in view."""
         control = self.control
         control._select_page(key)
+        # Stale order: _select_page collapses every ledger section, so a capability opened
+        # before it is closed again and the cards under test are hidden. Open it afterwards.
+        if capability is not None and key in control.capability_ledgers:
+            control.capability_ledgers[key].select(capability)
         window = control.window
         _settle(window)
         page = control.pages[key].documentView()
@@ -236,7 +249,9 @@ class AppearanceContrast(unittest.TestCase):
         palette in use, and the cards in view measure as `panel` on screen."""
         failures = []
         palette = tokens.PALETTE if theme.is_dark() else tokens.PALETTE_LIGHT
-        roots = [self.control.window.contentView(), *self.control.pages.values()]
+        roots = [self.control.window.contentView(), *self.control.pages.values(),
+                 *(module for ledger in self.control.capability_ledgers.values()
+                   for module in ledger.module_views.values())]
         for root in roots:
             for view in _walk(root):
                 layer = view.layer()
@@ -262,48 +277,89 @@ class AppearanceContrast(unittest.TestCase):
             if width < 40 or height < 40:
                 continue
             cards += 1
-            measured = bitmap.pixel(x + 4, y + height - 4)
+            # Compact Mobile puts its button on the left; keep the probe in exposed right padding.
+            visible = AppKit.NSIntersectionRect(view.bounds(), view.visibleRect())
+            # Sample the exposed side below the rounded corner, outside the rule stroke.
+            point = (AppKit.NSMaxX(visible) - 4,
+                     visible.origin.y + min(max(4, layer.cornerRadius() + 2), visible.size.height / 2))
+            self.assertTrue(AppKit.NSPointInRect(point, visible))
+            covered, full_bleed = [], False
+            for child in _walk(view):
+                if child == view or _shown(child, view) is None:
+                    continue
+                local = view.convertPoint_toView_(point, child)
+                if not AppKit.NSPointInRect(local, child.bounds()):
+                    continue
+                child_layer = child.layer()
+                role = child_layer.valueForKey_(theme._KEY + "background") if child_layer is not None else None
+                if role and str(role).partition("@")[0] != "panel":
+                    covered.append(f"{type(child).__name__}: {role}")
+                    span = view.convertRect_fromView_(child.bounds(), child)
+                    full_bleed |= (AppKit.NSMinX(span) <= AppKit.NSMinX(visible) + 1
+                                   and AppKit.NSMaxX(span) >= AppKit.NSMaxX(visible) - 1)
+            # An embedded card (embed_card: no border, square, no padding) may hold full-bleed
+            # content, as the Crossing map frame has done since Easy mode showed it by default
+            # (52b7ea120). It has no exposed panel to sample. Bordered or rounded cards are
+            # always measured.
+            if full_bleed and layer.borderWidth() == 0 and layer.cornerRadius() == 0:
+                cards -= 1
+                continue
+            self.assertEqual(covered, [], f"{label}: panel probe is covered")
+            sample = view.convertPoint_toView_(point, content)
+            measured = bitmap.pixel(sample.x, sample.y)
             if max(abs(a - b) for a, b in zip(measured, panel)) > 3 / 255:
-                failures.append(f"{label}: card at {round(x)},{round(y)} measures {tuple(round(v * 255) for v in measured)}")
+                failures.append(f"{label}: {type(view).__name__} card at {round(x)},{round(y)} "
+                                f"size={round(width)},{round(height)} radius={layer.cornerRadius()} "
+                                f"visible={view.visibleRect()} measures {tuple(round(v * 255) for v in measured)}")
         return cards, failures
 
     def _sweep(self, appearance):
         checked = cards = 0
         failures = []
-        for key in pages.KEYS:
-            bitmap = self._show(key)
-            label = f"{appearance}/{key}"
-            count, text_failures = self._check_text(bitmap, label)
-            panels, card_failures = self._check_cards(bitmap, label)
-            checked += count
-            cards += panels
-            failures += text_failures + card_failures
-            if self.renders:
-                folder = Path(self.renders)
-                folder.mkdir(parents=True, exist_ok=True)
-                png = bitmap.rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {})
-                png.writeToFile_atomically_(str(folder / f"{key}-{appearance}-{WIDTH}.png"), True)
+        for page in self.control.pages:
+            self.control._select_page(page)
+            ledger = self.control.capability_ledgers.get(page)
+            capabilities = [item[0] for item in ledger.capabilities] if ledger is not None else [None]
+            for key in capabilities:
+                bitmap = self._show(page, key)
+                label = f"{appearance}/{page}/{key}"
+                count, text_failures = self._check_text(bitmap, label)
+                panels, card_failures = self._check_cards(bitmap, label)
+                checked += count
+                cards += panels
+                failures += text_failures + card_failures
+                if self.renders:
+                    folder = Path(self.renders)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    png = bitmap.rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {})
+                    png.writeToFile_atomically_(str(folder / f"{page}-{key}-{appearance}-{WIDTH}.png"), True)
         return checked, cards, failures
 
     def test_every_page_reads_in_dark_and_in_light_chosen_from_another_page(self):
-        # A user's path: the window built dark, Light chosen on the Design page, then every other page.
+        # The Grouped App page owns the appearance control for the whole window.
         self._choose("dark")
-        self.control._select_page("design")
-        self._choose("light")
-        self.assertFalse(theme.is_dark())
-        checked, cards, failures = self._sweep("light")
-        self.assertGreater(checked, 150)
-        self.assertGreater(cards, 10)
-        self.assertEqual(failures, [])
-        self.control._select_page("crossing")
-        self._choose("dark")
-        checked, cards, failures = self._sweep("dark")
-        self.assertGreater(checked, 150)
-        self.assertGreater(cards, 10)
-        self.assertEqual(failures, [])
+        self.control._select_page("app")
+        appearance = next(section for section in self.control.page_sections['app']
+                          if section.key == 'appearance')
+        self.assertFalse(appearance.view.isHiddenOrHasHiddenAncestor())
+        self.assertTrue(self.control.appearance_select.view.isDescendantOf_(appearance.panel.body))
+        self.assertFalse(self.control.appearance_select.view.isHiddenOrHasHiddenAncestor())
+        results = []
+        for appearance in ("light", "dark"):
+            if appearance == "dark":
+                self.control._select_page("features")
+            self._choose(appearance)
+            self.assertEqual(theme.is_dark(), appearance == "dark")
+            results.append((appearance, *self._sweep(appearance)))
+        for appearance, checked, cards, failures in results:
+            with self.subTest(appearance=appearance):
+                self.assertGreater(checked, 150)
+                self.assertGreater(cards, 10)
+                self.assertEqual(failures, [])
 
     def test_an_odd_way_out_fills_its_row_instead_of_leaving_a_grey_slot(self):
-        self._show("crossing")
+        self.control._select_page("crossing")
+        self._show("features")
         tiles = list(self.control.method_boxes.values())
         last, frame = tiles[-1].view, tiles[-1].view.superview()
         self.assertEqual(len(tiles) % 2, 1)
@@ -312,10 +368,11 @@ class AppearanceContrast(unittest.TestCase):
     def test_system_switching_while_the_window_exists_repaints_pages_out_of_view(self):
         self._choose("system")
         for dark in (False, True, False):
-            self.control._select_page("overview" if dark else "keyboard")
+            self.control._select_page("readiness" if dark else "app")
             with mock.patch.object(theme, "system_dark", return_value=dark):
                 self.control.appearance_watch.callback()
             self.assertEqual(theme.is_dark(), dark)
+            self.control._select_page("crossing")
             bitmap = self._show("crossing")
             _count, text_failures = self._check_text(bitmap, f"system-{dark}/crossing")
             _cards, card_failures = self._check_cards(bitmap, f"system-{dark}/crossing")

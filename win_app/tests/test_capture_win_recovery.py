@@ -9,6 +9,9 @@ import desktop_win
 
 
 class ModifierRecoveryTests(unittest.TestCase):
+    class Point(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
     class HookData(ctypes.Structure):
         _fields_ = [
             ("vkCode", ctypes.c_ulong),
@@ -46,6 +49,7 @@ class ModifierRecoveryTests(unittest.TestCase):
                 patch.object(capture_win, "_LL_HOOK_PROC", side_effect=lambda callback: callback), \
                 patch.object(capture_win, "_WNDPROC", side_effect=lambda callback: callback), \
                 patch.object(capture_win, "_WINEVENTPROC", side_effect=lambda callback: callback, create=True), \
+                patch.object(capture_win, "POINT", self.Point), \
                 patch.object(capture_win, "MSG", ctypes.c_long), \
                 patch.object(capture_win, "_create_message_window", return_value=10), \
                 patch.object(capture_win, "_register_raw_mouse"), \
@@ -112,6 +116,41 @@ class ModifierRecoveryTests(unittest.TestCase):
         self.assertFalse(self.hooks._state.altgr_down)
         self.assertEqual(self.events, before)
 
+    def test_return_repairs_lost_shift_release_before_translating_text(self):
+        for vk, scan in ((0xA0, 0x2A), (0xA1, 0x36)):
+            with self.subTest(vk=vk):
+                self.events.clear()
+                self.key(vk, scan)
+                before = list(self.events)
+                self.tick(False)
+                self.tick(True)
+                self.assertFalse(self.hooks._state.shift_down)
+                self.assertEqual(self.hooks._state.shift_keys_down, set())
+                self.assertEqual(self.events, before)
+                self.events.clear()
+                with patch.object(capture_win, "_to_unicode", side_effect=lambda _vk, _scan, state:
+                                  "A" if state.get(0x10) else "a"):
+                    self.key(0x41, 0x1E)
+                    self.key(0x41, 0x1E, False)
+                self.assertEqual([event[0] for event in self.events], ["a", "a"])
+
+    def test_secure_desktop_keeps_both_shifts_until_default_desktop_return(self):
+        self.key(0xA0, 0x2A)
+        self.key(0xA1, 0x36)
+        before = list(self.events)
+        self.tick(False)
+        self.assertEqual(self.hooks._state.shift_keys_down, {0xA0, 0xA1})
+        self.assertTrue(self.hooks._state.shift_down)
+        self.user32.GetAsyncKeyState.assert_not_called()
+        self.held = {0xA1}
+        self.tick(True)
+        self.assertEqual(self.hooks._state.shift_keys_down, {0xA1})
+        self.assertTrue(self.hooks._state.shift_down)
+        self.assertEqual(self.events, before)
+        self.key(0xA1, 0x36, False)
+        self.assertFalse(self.hooks._state.shift_down)
+        self.assertEqual(self.hooks._state.shift_keys_down, set())
+
     def test_secure_desktop_zeroes_do_not_release_genuinely_held_modifiers(self):
         self.key(0xA2, 0x1D)
         self.key(0xA3, 0x1D)
@@ -170,7 +209,8 @@ class ModifierRecoveryTests(unittest.TestCase):
             self.key(0x45, 0x12, False)
 
         self.assertIsInstance(self.events[0][0], capture_win.DeadKey)
-        self.assertEqual(self.events[2:], [("ê", True, 0x45, "e"), ("ê", False, 0x45, "e")])
+        self.assertEqual([(value.text, down, vk, us) for value, down, vk, us in self.events[2:]],
+                         [("ê", True, 0x45, None), ("", False, 0x45, None)])
 
     def test_return_restores_plain_text_after_a_lost_altgr_release(self):
         self.key(0xA5, 0x38)
@@ -274,6 +314,201 @@ class ModifierRecoveryTests(unittest.TestCase):
         self.user32.UnhookWinEvent.assert_called_once_with(30)
         self.user32.DestroyWindow.assert_called_once_with(10)
         self.assertEqual(self.hooks._callbacks, [])
+
+    def test_rearm_reinstalls_hooks_and_unhooks_previous_handles(self):
+        def dispatch(_message, _window, _first, _last):
+            self.hooks.rearm()
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 30, 31)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: self.hooks._window_proc(*args) or 1
+        self.run_hooks()
+
+        self.assertEqual(
+            [call.args[0] for call in self.user32.SetWindowsHookExW.call_args_list],
+            [
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_MOUSE_LL,
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_MOUSE_LL,
+            ],
+        )
+        self.assertEqual(
+            [call.args for call in self.user32.UnhookWindowsHookEx.call_args_list],
+            [(20,), (21,), (30,), (31,)],
+        )
+        self.assertEqual(self.hooks._handles, [])
+        self.assertEqual(self.hooks._hook_procs, [])
+
+    def test_rearm_keeps_existing_hook_when_reinstall_fails(self):
+        def dispatch(_message, _window, _first, _last):
+            self.hooks.rearm()
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 0, 31)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: self.hooks._window_proc(*args) or 1
+
+        with self.assertLogs(capture_win.LOGGER, level="WARNING"):
+            self.run_hooks()
+
+        self.assertEqual(
+            [call.args for call in self.user32.UnhookWindowsHookEx.call_args_list],
+            [(21,), (20,), (31,)],
+        )
+
+    def test_rearm_before_start_is_noop(self):
+        self.assertFalse(self.hooks.rearm())
+        self.user32.PostMessageW.assert_not_called()
+
+    def test_rearm_coalesces_pending_bitmask_into_one_message(self):
+        posted = []
+
+        def dispatch(_message, _window, _first, _last):
+            self.assertTrue(self.hooks.rearm(keyboard=True, mouse=False))
+            self.assertTrue(self.hooks.rearm(keyboard=False, mouse=True))
+            self.assertTrue(self.hooks.rearm())
+            self.assertEqual(len(posted), 1)
+            self.hooks._window_proc(*posted[0])
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 30, 31)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: posted.append(args) or 1
+        self.run_hooks()
+
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(
+            [call.args[0] for call in self.user32.SetWindowsHookExW.call_args_list],
+            [
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_MOUSE_LL,
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_MOUSE_LL,
+            ],
+        )
+
+    def test_rearm_for_mode_upgrades_split_input_without_rearming_every_hop(self):
+        def dispatch(_message, _window, _first, _last):
+            # Entering redirection in mouse-only mode hoists only WH_MOUSE_LL.
+            self.assertTrue(self.hooks.rearm_for_mode(True, "mouse"))
+            # Hopping to another peer in the same mode does not reinstall again.
+            self.assertFalse(self.hooks.rearm_for_mode(True, "mouse"))
+            # Upgrading live to "both" hoists only the newly needed WH_KEYBOARD_LL.
+            self.assertTrue(self.hooks.rearm_for_mode(True, "both"))
+            self.assertFalse(self.hooks.rearm_for_mode(True, "both"))
+            # Coming home clears the mask so the next redirection rearms again.
+            self.assertFalse(self.hooks.rearm_for_mode(False, "both"))
+            self.assertTrue(self.hooks.rearm_for_mode(True, "keyboard"))
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 31, 30, 40)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: self.hooks._window_proc(*args) or 1
+        self.run_hooks()
+
+        self.assertEqual(
+            [call.args[0] for call in self.user32.SetWindowsHookExW.call_args_list],
+            [
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_MOUSE_LL,
+                capture_win.WH_MOUSE_LL,
+                capture_win.WH_KEYBOARD_LL,
+                capture_win.WH_KEYBOARD_LL,
+            ],
+        )
+        self.assertEqual(
+            [call.args for call in self.user32.UnhookWindowsHookEx.call_args_list],
+            [(21,), (20,), (30,), (40,), (31,)],
+        )
+
+    def test_unmatched_modifier_keyup_after_rearm_passes_downstream(self):
+        for wparam in (capture_win.WM_KEYUP, capture_win.WM_SYSKEYUP):
+            for vk, scan in ((0xA4, 0x38), (0xA0, 0x2A), (0xA2, 0x1D), (0x5B, 0x5B), (0x41, 0x1E)):
+                with self.subTest(wparam=wparam, vk=vk):
+                    self.events.clear()
+                    self.user32.CallNextHookEx.reset_mock()
+                    data = self.HookData(vk, scan, 0, 0, 0)
+                    result = self.hooks._keyboard_proc(capture_win.HC_ACTION, wparam, ctypes.byref(data))
+                    self.assertEqual(result, 99)
+                    self.user32.CallNextHookEx.assert_called_once()
+                    self.assertEqual(self.events, [])
+
+    def test_rearm_after_higher_hook_ate_left_alt_forwards_release_without_remote_keyup(self):
+        from links_rig import B, Rig
+
+        rig = Rig()
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.flush()
+        rig.links.sent.clear()
+        hooks = capture_win.Hooks(rig.sender.on_key, Mock(), Mock())
+
+        def dispatch(_message, _window, _first, _last):
+            hooks.rearm()
+            unmatched = self.HookData(0xA4, 0x38, 0, 0, 0)
+            unmatched_result = hooks._keyboard_proc(
+                capture_win.HC_ACTION, capture_win.WM_SYSKEYUP, ctypes.byref(unmatched),
+            )
+            self.assertEqual(unmatched_result, 99)
+
+            pressed = self.HookData(0xA4, 0x38, 0, 0, 0)
+            down_result = hooks._keyboard_proc(
+                capture_win.HC_ACTION, capture_win.WM_SYSKEYDOWN, ctypes.byref(pressed),
+            )
+            up_result = hooks._keyboard_proc(
+                capture_win.HC_ACTION, capture_win.WM_SYSKEYUP, ctypes.byref(pressed),
+            )
+            self.assertEqual((down_result, up_result), (1, 1))
+            return 0
+
+        self.user32.SetWindowsHookExW.side_effect = (20, 21, 30, 31)
+        self.user32.SetWinEventHook.return_value = 40
+        self.user32.GetMessageW.side_effect = dispatch
+        self.user32.PostMessageW.side_effect = lambda *args: hooks._window_proc(*args) or 1
+
+        with patch.object(capture_win, "kernel32", Mock()), \
+                patch.object(capture_win, "_LL_HOOK_PROC", side_effect=lambda callback: callback), \
+                patch.object(capture_win, "_WNDPROC", side_effect=lambda callback: callback), \
+                patch.object(capture_win, "_WINEVENTPROC", side_effect=lambda callback: callback, create=True), \
+                patch.object(capture_win, "POINT", self.Point), \
+                patch.object(capture_win, "MSG", ctypes.c_long), \
+                patch.object(capture_win, "_create_message_window", return_value=10), \
+                patch.object(capture_win, "_register_raw_mouse"), \
+                patch.object(capture_win, "_unregister_window_class"):
+            hooks._run()
+
+        self.user32.CallNextHookEx.assert_called_once()
+        keys = [(m["type"], m["data"].get("key")) for m in rig.sent(B) if m["type"] in ("keydown", "keyup")]
+        self.assertEqual(keys, [("keydown", "alt"), ("keyup", "alt")])
+
+    def test_modifier_keyup_passes_downstream_when_kernel_still_holds_modifier(self):
+        self.key(0xA4, 0x38, down=True)
+        self.held = {0xA4}
+        self.user32.CallNextHookEx.reset_mock()
+
+        result = self.key(0xA4, 0x38, down=False)
+
+        self.assertEqual(result, 99)
+        self.user32.CallNextHookEx.assert_called_once()
+        self.assertEqual(self.hooks._seen_down_vks, set())
+        self.assertEqual(self.hooks._physical_vks, {})
+        self.assertEqual(self.hooks._key_names, {})
+
+    def test_stopping_hooks_clears_seen_down_vks(self):
+        self.key(0xA4, 0x38, down=True)
+        self.assertEqual(self.hooks._seen_down_vks, {0xA4})
+
+        self.hooks.stop()
+
+        self.assertEqual(self.hooks._seen_down_vks, set())
+        self.assertEqual(self.hooks._physical_vks, {})
+        self.assertEqual(self.key(0xA4, 0x38, down=False), 99)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,59 @@
 # Builds dist\Beamer.exe. With -Release it also builds Beamer-Setup-<version>.exe with Inno Setup
 # into ..\..\docs\beamer-releases\<version>\, from a clean commit.
-param([switch]$Release, [switch]$ExperimentalSecureDesktop)
+#
+# Release route (G7): the full module loop takes hours, so it never runs inside the signing window.
+#   1. Unsigned, on the frozen build SHA in a clean worktree, before anyone signs in to SimplySign:
+#        pwsh -File win_app\build_win_app.ps1 -Qualify <fresh dir>
+#      It prepares .venv and the dependencies exactly as -Release does, runs every module through
+#      tools\fast_beta_windows_qualify.ps1, writes <fresh dir>\qualification.json only when all pass, and
+#      builds and signs nothing. The receipt records the SHA, interpreter and pip freeze, so only the
+#      same worktree and venv accept it.
+#   2. Signing window: pwsh -File win_app\build_win_app.ps1 -Release -QualificationReceipt <fresh dir>\qualification.json
+#      This skips the loop (Assert-BeamerQualificationReceipt re-checks SHA, venv and every module log)
+#      and goes straight to building and signing.
+# -PrivateTest -Unsigned -PrivateSetup builds an unsigned Setup named Beamer-Setup-<version>-private.exe
+# into win_app\dist\private-setup\ (Inno /DPrivateTest) for install and upgrade checks before go-day
+# (G8). It is never a release asset: the stage script refuses any -private file and any unsigned Setup.
+param([switch]$Release, [switch]$PrivateSetup, [string]$Qualify, [switch]$ExperimentalSecureDesktop, [switch]$WithoutSecureDesktop, [switch]$Unsigned, [switch]$PrivateTest, [string]$KnownFailingModules, [string]$WinRTWheelhouse, [string]$QualificationReceipt, [switch]$CheckPython, [string]$ModulesFile, [string]$Since, [switch]$CoreFlow)
 
 $ErrorActionPreference = 'Stop'
+if ($Qualify -and ($Release -or $PrivateSetup -or $PrivateTest -or $Unsigned -or $QualificationReceipt -or $KnownFailingModules -or $ModulesFile -or $Since -or $CoreFlow -or $CheckPython)) {
+    throw '-Qualify runs the full unsigned module loop on its own; give it no other mode'
+}
+# Published installers carry the secure desktop service.
+if ($Release -and -not $WithoutSecureDesktop) { $ExperimentalSecureDesktop = [switch]$true }
+if ($WithoutSecureDesktop) { $ExperimentalSecureDesktop = [switch]$false }
+if ($PrivateTest -and $Release) {
+    throw 'Private test mode cannot build a release installer'
+}
+if ($PrivateTest -and -not $Unsigned) {
+    throw 'Private test mode requires -Unsigned'
+}
+if ($PrivateSetup -and -not ($PrivateTest -and $Unsigned)) {
+    throw '-PrivateSetup builds only an unsigned private Setup: add -PrivateTest -Unsigned'
+}
+# The private Setup is for install, upgrade and service checks, so it carries the service as releases do.
+if ($PrivateSetup -and -not $WithoutSecureDesktop) { $ExperimentalSecureDesktop = [switch]$true }
+if ($KnownFailingModules -and $QualificationReceipt) {
+    throw 'Qualification receipts cannot be combined with known failing modules'
+}
+if ($KnownFailingModules -and -not ($PrivateTest -and $Unsigned)) {
+    throw 'Known failing modules are accepted only for an unsigned private build'
+}
+if ($Release -and ($ModulesFile -or $Since -or $CoreFlow)) {
+    throw '-Release runs all test modules and cannot use -ModulesFile, -Since or -CoreFlow'
+}
+if ($QualificationReceipt -and ($ModulesFile -or $Since -or $CoreFlow)) {
+    throw 'A qualification receipt replaces the whole test loop and cannot be combined with -ModulesFile, -Since or -CoreFlow'
+}
+if ($CoreFlow -and ($ModulesFile -or $Since)) {
+    throw '-CoreFlow cannot be combined with -ModulesFile or -Since'
+}
+if (-not ($CheckPython -or $Qualify -or $Release -or $ModulesFile -or $Since -or $CoreFlow -or $QualificationReceipt)) {
+    throw 'Non-release Windows builds require -Since or -ModulesFile'
+}
+if ($ModulesFile) { $ModulesFile = (Resolve-Path -LiteralPath $ModulesFile).Path }
+if ($KnownFailingModules) { $KnownFailingModules = (Resolve-Path -LiteralPath $KnownFailingModules).Path }
 
 # Windows PowerShell 5.1 turns a native command's stderr into an error record, and with the
 # preference above a pip upgrade notice or unittest's own progress -- both ordinary stderr --
@@ -11,55 +62,66 @@ $ErrorActionPreference = 'Stop'
 # call checks $LASTEXITCODE afterwards, which survives the function, so nothing is lost.
 function Invoke-Native {
     param([Parameter(Mandatory = $true)][scriptblock]$Command)
+    while (($freeGiB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB) -lt 3) {
+        Write-Output ('MEMORY_WAIT free={0:N2} GiB required=3 GiB' -f $freeGiB)
+        Start-Sleep -Seconds 15
+    }
     $ErrorActionPreference = 'Continue'
     & $Command
 }
 
-function Get-BeamerSignTool {
-    $Certificate = Get-ChildItem Cert:\CurrentUser\My |
-        Where-Object Thumbprint -eq 'EA6F2A81A84E49D31FF7965A50D7DE771601DA0A' |
-        Select-Object -First 1
-    if (-not $Certificate) {
-        Write-Host 'Windows signing: unsigned (Certum certificate absent from CurrentUser\My).'
-        return $null
-    }
-
-    $Tool = Get-Command signtool.exe -ErrorAction SilentlyContinue |
-        Select-Object -First 1 -ExpandProperty Source
-    if (-not $Tool) {
-        $SdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-        $Tool = Get-ChildItem "$SdkBin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
-            Select-Object -First 1 -ExpandProperty FullName
-    }
-    if (-not $Tool) { throw 'Certum certificate is present, but Windows SDK SignTool is missing' }
-    return $Tool
+function Invoke-TestModule {
+    param([string]$Name, [string[]]$TestArguments)
+    Invoke-BeamerTestModule -Source $ProjectDir -Python (Join-Path $ScriptDir '.venv/Scripts/python.exe') -Output (Join-Path $ScriptDir 'build') -Name $Name -TestArguments $TestArguments
+    $script:TestExitCode = $script:BeamerTestExitCode
 }
 
-function Sign-BeamerArtifact {
-    param([Parameter(Mandatory = $true)][string]$Path)
-    if (-not $SignTool) { return }
-    Invoke-Native { & $SignTool sign /sha1 EA6F2A81A84E49D31FF7965A50D7DE771601DA0A /tr http://time.certum.pl /td sha256 /fd sha256 $Path }
-    if ($LASTEXITCODE -ne 0) { throw "Certum signing failed: $Path" }
-    Invoke-Native { & $SignTool verify /pa /v /tw $Path }
-    if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed: $Path" }
-}
+. "$PSScriptRoot/build_signing.ps1"
+. "$PSScriptRoot/python_pin.ps1"
+. "$PSScriptRoot/../tools/fast_beta_windows_tests.ps1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 if (-not $ScriptDir) { $ScriptDir = Get-Location }
 Set-Location $ScriptDir
 $ProjectDir = Split-Path -Parent $ScriptDir
+$env:PYTHONPATH = @($ScriptDir, $ProjectDir, (Join-Path $ScriptDir 'tests')) -join [IO.Path]::PathSeparator
+
+# -CheckPython proves the pin without signing, installing or building.
+if ($CheckPython) {
+    Assert-BeamerBuildPython (Join-Path $ScriptDir '.venv\Scripts\python.exe')
+    return
+}
+
+$TestModules = @(if ($QualificationReceipt -or $Qualify) {
+    # The final candidate's one full run, already recorded: its receipt stands in for the loop.
+} elseif ($Release) {
+    Get-BeamerTestModules $ProjectDir
+} else {
+    Get-BeamerSelectedTestModules -Source $ProjectDir -ModulesFile $ModulesFile -Since $Since
+})
+if (-not ($QualificationReceipt -or $Qualify)) {
+    Write-Output 'Selected Windows test modules:'
+    $TestModules | ForEach-Object { Write-Output $_.name }
+}
+Assert-BeamerBuildPython (Join-Path $ScriptDir '.venv\Scripts\python.exe')
+
+$BuildCommit = Resolve-BeamerCommit -Source $ProjectDir -Ref HEAD
+if (-not $BuildCommit) { throw 'Cannot identify the Windows build commit' }
 
 if ($Release) {
     # docs\ is not part of the build and changes independently of it; anything else uncommitted
     # would ship code that no commit records.
     $Dirty = git -C $ProjectDir status --porcelain -- . ':(exclude)docs'
     if ($Dirty) { throw 'Uncommitted changes outside docs\ - commit them so the release matches a commit' }
+}
+if ($Release -or $PrivateSetup) {
     $Iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'
     if (-not (Test-Path $Iscc)) { throw "Inno Setup 6 is not installed at $Iscc" }
 }
 
-$SignTool = Get-BeamerSignTool
+$Version = (Get-Content (Join-Path $ProjectDir 'VERSION') -Raw).Trim()
+# -Qualify builds nothing, so it selects no signer.
+$SignTool = if ($Qualify) { $null } else { Get-BeamerSignTool -Version $Version -Unsigned:$Unsigned -PrivateTest:$PrivateTest }
 
 $Python = Get-Command python -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 if (-not $Python) { throw 'Python was not found on PATH' }
@@ -69,29 +131,127 @@ if (-not (Test-Path .venv\Scripts\python.exe)) {
     if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed' }
 }
 
-Invoke-Native { & .\.venv\Scripts\python.exe -m pip install -r requirements-win.txt }
+$PipArguments = @('install', '-r', 'requirements-win.txt')
+if (-not $WinRTWheelhouse) { $WinRTWheelhouse = $env:BEAMER_WINRT_WHEELHOUSE }
+if ($WinRTWheelhouse) {
+    if (-not (Test-Path -LiteralPath $WinRTWheelhouse -PathType Container)) {
+        throw "WinRT wheelhouse not found: $WinRTWheelhouse"
+    }
+    $WheelRoot = (Resolve-Path -LiteralPath $WinRTWheelhouse).Path
+    $WheelPaths = @(
+        "winrt_runtime-3.2.1-$BeamerPythonTag-$BeamerPythonTag-win_amd64.whl",
+        "winrt_windows_foundation-3.2.1-$BeamerPythonTag-$BeamerPythonTag-win_amd64.whl",
+        "winrt_windows_media_control-3.2.1-$BeamerPythonTag-$BeamerPythonTag-win_amd64.whl"
+    ) | ForEach-Object { Join-Path $WheelRoot $_ }
+    $MissingWheels = @($WheelPaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($MissingWheels) { throw "Required CPython $BeamerPythonPin ($BeamerPythonTag) WinRT wheel missing: $($MissingWheels -join ', ')" }
+    $WheelInstallArguments = @('install', '--no-index', '--no-deps', '--force-reinstall') + $WheelPaths
+    Invoke-Native { & .\.venv\Scripts\python.exe -m pip @WheelInstallArguments }
+    if ($LASTEXITCODE -ne 0) { throw 'WinRT wheel installation failed' }
+}
+Invoke-Native { & .\.venv\Scripts\python.exe -m pip @PipArguments }
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+# The per-module loop below runs core's server tests too; build.spec excludes these from Beamer.exe.
+Invoke-Native { & .\.venv\Scripts\python.exe -m pip install -r (Join-Path $ProjectDir 'core\tests\requirements.txt') }
+if ($LASTEXITCODE -ne 0) { throw 'Test dependency installation failed' }
 
-Invoke-Native { & .\.venv\Scripts\python.exe -m unittest discover -s tests -v }
-if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
+if ($Qualify) {
+    $QualifyOutput = [IO.Path]::GetFullPath($Qualify)
+    Invoke-Native { & (Join-Path $ProjectDir 'tools\fast_beta_windows_qualify.ps1') -Source $ProjectDir -Python (Join-Path $ScriptDir '.venv\Scripts\python.exe') -Output $QualifyOutput }
+    if ($LASTEXITCODE -ne 0) { throw "Qualification failed; see $QualifyOutput" }
+    Write-Output "QUALIFIED $BuildCommit receipt $(Join-Path $QualifyOutput 'qualification.json')"
+    Write-Output "Next, in the signing window: pwsh -File win_app\build_win_app.ps1 -Release -QualificationReceipt $(Join-Path $QualifyOutput 'qualification.json')"
+    return
+}
+
+$FailedModules = @()
+# Native adapters retain process-global GUI state, so each module needs a fresh interpreter.
+if ($QualificationReceipt) {
+    Assert-BeamerQualificationReceipt -Source $ProjectDir -Python (Join-Path $ScriptDir '.venv/Scripts/python.exe') -Receipt $QualificationReceipt
+    Write-Output "QUALIFICATION_REUSED $QualificationReceipt"
+} else {
+    foreach ($TestModule in $TestModules) {
+        Invoke-TestModule $TestModule.name $TestModule.arguments
+        if ($TestExitCode -ne 0) { $FailedModules += $TestModule.name }
+    }
+}
+# A private unsigned build may name the modules its line already fails (one per line, as this loop
+# names them); any other failure still stops the build. A listed module that passes is only reported,
+# since some of them fail on a busy clipboard or a missing desktop session rather than on the code.
+if ($KnownFailingModules) {
+    $Known = @(Get-Content -LiteralPath $KnownFailingModules | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    $Unexpected = @($FailedModules | Where-Object { $Known -notcontains $_ })
+    if ($Unexpected.Count) { throw "Windows tests failed outside the known failures: $($Unexpected -join ', ')" }
+    $Passing = @($TestModules.name | Where-Object { $_ -in $Known -and $_ -notin $FailedModules })
+    if ($Passing.Count) { Write-Warning "Known failing modules that passed this time: $($Passing -join ', ')" }
+    if ($FailedModules.Count) { Write-Warning "Private build over known failing modules: $($FailedModules -join ', ')" }
+} elseif ($FailedModules.Count) { throw "Windows tests failed: $($FailedModules -join ', ')" }
+
+Invoke-Native { & (Join-Path $ProjectDir 'native\beamto_windows\build.ps1') -OutputDir (Join-Path $ScriptDir 'dist') }
+if ($LASTEXITCODE -ne 0) { throw 'Beam to shell extension build failed' }
+if (-not (Test-Path (Join-Path $ScriptDir 'dist\BeamerShell.dll'))) { throw 'Beam to shell extension was not built.' }
+Sign-BeamerArtifact (Join-Path $ScriptDir 'dist\BeamerShell.dll')
+
+$OpusOutput = Join-Path $ScriptDir 'build\opus'
+Invoke-Native { & (Join-Path $ProjectDir 'tools\audio_follow\build_windows_opus.ps1') -OutputDirectory $OpusOutput -Python (Join-Path $ScriptDir '.venv\Scripts\python.exe') }
+if ($LASTEXITCODE -ne 0) { throw 'Path-mapped Opus build failed' }
+$env:BEAMER_AUDIO_OPUS_LIBRARY = Join-Path $OpusOutput 'opus.dll'
+
+# build.spec refuses to package without the native audio helper while audio follow is enabled, and
+# a helper left over from another build would ship code no commit records, so it is built here.
+$AudioHelper = Join-Path $ScriptDir 'build\audio\windows_audio.exe'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AudioHelper) | Out-Null
+Invoke-Native { & cmd.exe /d /c (Join-Path $ProjectDir 'tools\audio_follow\build_windows_audio.cmd') $AudioHelper }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $AudioHelper)) { throw 'Native audio helper build failed' }
+Sign-BeamerArtifact $AudioHelper
+$env:BEAMER_AUDIO_WINDOWS_HELPER = $AudioHelper
+
+$RuntimeOutput = Join-Path $ScriptDir 'build\headless-viewer-runtime'
+$RuntimeBuilder = Join-Path $ProjectDir 'native\headless_viewer_win\qualification\build-runtime.ps1'
+Invoke-Native { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RuntimeBuilder -OutputDirectory $RuntimeOutput }
+if ($LASTEXITCODE -ne 0) { throw 'The native headless viewer runtime failed to build or stage' }
+$env:BEAMER_HEADLESS_RUNTIME_DIR = $RuntimeOutput
+
+# The commit count, as on the Mac; build.spec writes it into each executable's file version.
+Set-BeamerBuildNumber $ProjectDir
+Write-BeamerSourceReceipt -ProjectDir $ProjectDir -Directory (Join-Path $ScriptDir 'build\receipt')
 
 Invoke-Native { & .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --distpath dist --workpath build build.spec }
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 
 $Output = Join-Path $ScriptDir 'dist\Beamer.exe'
-if (-not (Test-Path $Output)) { throw 'PyInstaller did not create Beamer.exe' }
+Assert-BeamerVersionResource $Output $Version
+Assert-BeamerVersionResource (Join-Path $ScriptDir 'dist\BeamerDropHelper.exe') $Version
 Sign-BeamerArtifact $Output
+Sign-BeamerArtifact (Join-Path $ScriptDir 'dist\BeamerDropHelper.exe')
 Write-Output "Built $Output"
 
 if ($ExperimentalSecureDesktop) {
     Invoke-Native { & .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --distpath dist --workpath build-secure secure_build.spec }
     if ($LASTEXITCODE -ne 0) { throw 'Secure desktop PyInstaller build failed' }
+    Assert-BeamerVersionResource (Join-Path $ScriptDir 'dist\BeamerSecure\BeamerSecure.exe') $Version
+    $SecureVersionFile = Join-Path $ScriptDir 'dist\BeamerSecure\_internal\VERSION'
+    if (-not (Test-Path -LiteralPath $SecureVersionFile -PathType Leaf) -or
+        ([string](Get-Content -LiteralPath $SecureVersionFile -Raw -ErrorAction Stop)).Trim() -cne $Version) {
+        throw "BeamerSecure must bundle VERSION with the value $Version"
+    }
+    # A SYSTEM service loads every one of these; none may ship unsigned (no-op for private unsigned builds).
+    foreach ($Binary in Get-ChildItem (Join-Path $ScriptDir 'dist\BeamerSecure') -Recurse -File -Include *.exe, *.dll, *.pyd) {
+        Sign-BeamerArtifact $Binary.FullName
+    }
 }
 
-if ($Release) {
+if ($Release -or $PrivateSetup) {
     $Version = (Get-Content (Join-Path $ProjectDir 'VERSION') -Raw).Trim()
-    $ReleaseDir = [IO.Path]::GetFullPath((Join-Path $ProjectDir "..\docs\beamer-releases\$Version"))
+    if ($PrivateSetup) {
+        $ReleaseDir = Join-Path $ScriptDir 'dist\private-setup'
+        $SetupName = "Beamer-Setup-$Version-private.exe"
+    } else {
+        $ReleaseDir = [IO.Path]::GetFullPath((Join-Path $ProjectDir "..\docs\beamer-releases\$Version"))
+        $SetupName = "Beamer-Setup-$Version.exe"
+    }
     $IsccArgs = @("/O$ReleaseDir")
+    if ($PrivateSetup) { $IsccArgs += '/DPrivateTest' }
     if ($SignTool) {
         # Same signtool line as Sign-BeamerArtifact. Inno Setup turns $q into a quote and $f into the
         # quoted file it signs; literal quotes here would be re-quoted on the way to ISCC.
@@ -102,8 +262,28 @@ if ($Release) {
     $IsccArgs += 'Beamer-Setup.iss'
     & $Iscc @IsccArgs
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
-    $Setup = Join-Path $ReleaseDir "Beamer-Setup-$Version.exe"
-    Sign-BeamerArtifact $Setup
-    $Commit = git -C $ProjectDir rev-parse --short HEAD
-    Write-Output "Released $Setup from $Commit"
+    $Setup = Join-Path $ReleaseDir $SetupName
+    if (-not (Test-Path -LiteralPath $Setup -PathType Leaf)) { throw "Inno Setup did not write $Setup" }
+    # ISCC already signed Setup and its uninstaller through /Sbeamer: verify, never sign twice (G6).
+    Assert-BeamerSignedArtifact $Setup
+    if ($PrivateSetup) { Write-Output "Built unsigned private Setup $Setup from $BuildCommit (not a release asset)" }
+    else { Write-Output "Released $Setup from $BuildCommit" }
+}
+
+if ((Resolve-BeamerCommit -Source $ProjectDir -Ref HEAD) -cne $BuildCommit) {
+    throw 'HEAD changed during the Windows build'
+}
+$BuildDirectory = Join-Path $ScriptDir 'build'
+New-Item -ItemType Directory -Force -Path $BuildDirectory | Out-Null
+$LastBuilt = Join-Path $BuildDirectory 'last-built.txt'
+$TemporaryStamp = Join-Path $BuildDirectory ("last-built.$([guid]::NewGuid()).tmp")
+try {
+    [IO.File]::WriteAllText($TemporaryStamp, $BuildCommit)
+    if ([IO.File]::Exists($LastBuilt)) {
+        [IO.File]::Replace($TemporaryStamp, $LastBuilt, [NullString]::Value)
+    } else {
+        [IO.File]::Move($TemporaryStamp, $LastBuilt)
+    }
+} finally {
+    if ([IO.File]::Exists($TemporaryStamp)) { [IO.File]::Delete($TemporaryStamp) }
 }

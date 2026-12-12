@@ -113,7 +113,7 @@ A peer entry:
 | `host` | string | the IPv4 address to open a link to the peer at; `""` for a phone |
 | `host_pinned` | boolean, optional | absent or true preserves the chosen host; false for an address pairing or an incoming link learnt, which may follow discovery |
 | `port` | integer | the peer's own link port; 0 for a phone, which is never dialled |
-| `hw` | string | the peer's hardware address for wake-on-LAN, `aa:bb:cc:dd:ee:ff`, or `""` |
+| `hw` | string | the peer's hardware address for wake-on-LAN, `00:00:5e:00:53:01`, or `""` |
 | `send` | boolean | this machine's input may go to the peer |
 | `allow_drive` | boolean | the peer may drive this machine |
 | `side` | string | which edge of this machine faces the peer (`left`, `right`, `top`, `bottom`), or `""` |
@@ -435,11 +435,12 @@ AEAD   = ChaCha20-Poly1305 (RFC 8439), no associated data
 - **A frame begins** when its first length byte arrives, by a monotonic clock, and must arrive
   whole within **30 seconds** of that byte, whatever its size; one still arriving after that
   ends the link. Between its bytes the link's liveness still holds (section 3).
-- Only a `clipboard` is ever larger than 64 KiB of plaintext, and a receiver parses such a frame
-  only where it would take that clipboard: a responder from its owner, an initiator from a peer
-  it let go of no more than 10 seconds before the frame began (section 5, the clipboard). Any
-  other plaintext over 64 KiB is authenticated, so its counter is spent, and dropped unparsed;
-  the link stays up.
+- Only a `clipboard` (or a `file` chunk when both ends advertise `files_v2`, up to 256 KiB on the
+  wire; section 11) is ever larger than 64 KiB of plaintext, and a receiver parses a large
+  `clipboard` frame only where it would take that clipboard: a responder from its owner, an
+  initiator from a peer it let go of no more than 10 seconds before the frame began (section 5, the
+  clipboard). Any other plaintext over 64 KiB is authenticated, so its counter is spent, and dropped
+  unparsed; the link stays up.
 - Anything that fails (the tag, the counter, a length out of range, a frame past its 30 seconds,
   a plaintext that is not a message: Encodings) ends the link.
 
@@ -455,11 +456,15 @@ AEAD   = ChaCha20-Poly1305 (RFC 8439), no associated data
 | `platform` | the initiator's platform |
 | `app` | its app version, such as `"1.5.0"`: 1 to 32 printable ASCII characters (0x20 to 0x7E); shown, never compared |
 | `caps` | capabilities, below: a list of at most 16 strings of 1 to 32 printable ASCII characters; one this machine does not know is ignored, and a repeat means the same as one |
+| `caps_extra` | optional list of at most 48 further capabilities with the same string rules; an empty list also signals extension support; upgraded readers combine it with `caps`, deduplicating in order |
 | `port` | integer 0 to 65535: the port the initiator accepts links on, 0 when it accepts none |
 | `hw` | optional: its hardware address on the interface this link leaves from, six two-digit lower-case hex groups joined by colons |
+| `ping_rtt` | optional boolean: `true` explicitly supports response-time probes independently of the capped feature list; absent or `false` uses legacy mutual-capability negotiation |
+| `idle_quiet_v1` | optional boolean, desktops only: `true` offers quiet idle links (section 9). Readers before 1.6.0-beta.22 ignore it |
 
 `welcome`, the responder's first frame, has `version`, `id` (the responder's machine id),
-`name`, `platform`, `app`, `caps`, optionally `hw`, and:
+`name`, `platform`, `app`, `caps`, optionally `caps_extra`, `hw`, `ping_rtt` and
+`idle_quiet_v1` (sent only when the `hello` had it and both ends are desktops), and:
 
 | Field | |
 |---|---|
@@ -479,6 +484,7 @@ Capabilities say what a machine does with a message it receives:
 |---|---|
 | `clipboard` | it takes clipboard text |
 | `clipboard_image` | it takes clipboard images |
+| `clipboard_v2` | bounded rich-format clipboard bundles, with progress and local privacy policy |
 | `gestures` | it acts on `gesture` |
 | `media_keys` | it acts on the media key names (section 7) |
 | `text` | it types `text` |
@@ -486,7 +492,23 @@ Capabilities say what a machine does with a message it receives:
 | `design_sync` | with `settings`, it sends and receives direct Design states (`settings.data.design_sync`) and can be followed |
 | `layout` | with `settings`, it sends and receives the shared tile picture (`settings.data.layout`) |
 | `displays` | with `layout`, it sends and receives each machine's logical display rectangles and display-targeted edges |
+| `desk_zone_registers_v1` | with `profiles`, it sends and receives independently stamped painted zones and notch jobs (section 10) |
 | `ping_rtt` | it sends and answers response-time probes on `ping` in both directions |
+| `files_v1` | it understands the acceptance-gated file-transfer messages in section 11; receiving remains a separate local opt-in |
+| `files_v2` | with `files_v1`, it sends and accepts sliding-window file chunks (up to 128 KiB raw chunk, 256 KiB wire frame cap, 256 KiB in-flight window, cumulative `ack`s; section 11) |
+| `file_drag_v1` | with `files_v1`, it bridges native desktop file drags using the controls in section 11A |
+| `desktop_context_v1` | it supports the read-only desktop-to-phone context snapshots in section 13; the desktop's per-peer sharing grant remains a separate local opt-in |
+| `pointer_style` | it renders the phone pointer-style overlay (`pointer_style`, and the presenter laser shortcut `l`) while the phone owns the pointer |
+| `caps_case` | (`caps_extra`) it types a letter in the case it arrives in whatever its own Caps Lock, and the letters it sends follow the Caps Lock presses it sends (section 7) |
+| `input_language` | (`caps_extra`) it sends and receives opt-in OS keyboard input-source language codes (`input_language` messages and optional `input_language` fields on `focus`/`keydown`/`keyup`) |
+| `clipboard_file_paste` | (`caps_extra`) it supports staged cross-computer file copy-paste (`files_v1` + native clipboard file population) |
+| `shared_pointer_v1` | (`caps_extra`) it supports opt-in desk-wide collaborative shared-pointer mode (`shared_focus`, `focus.data.shared_pointer`, and `origin` loop-prevention IDs; section 4) |
+
+The `caps` prefix retains the established legacy offer. Old readers ignore `caps_extra`.
+When a peer omits `caps_extra`, the upgraded side uses only its own 16-entry prefix for mutual
+negotiation and records any unavailable overflow in its log. With extension support on both
+sides, all relevant offers survive without evicting input, file or enabled optional capabilities.
+The combined logical offer is bounded at 64 entries; an oversized local offer fails explicitly.
 
 A sender does not send a message its peer's capabilities do not cover. A receiver that gets one
 anyway drops it, and still acknowledges it when it carries a `seq`.
@@ -521,7 +543,9 @@ Initiator to responder:
 | `hello` | section 2 | no |
 | `ping` | `{}`, or `probe` or `echo` (one positive integer identifier, at most 2^31 - 1) | no |
 | `focus` | section 5 | no |
-| `keydown`, `keyup` | `key`, optional `us` (section 7) | yes |
+| `keydown`, `keyup` | `key`, optional `us` (section 7), optional `input_language` (`input_language`), optional `origin` (`shared_pointer_v1`) | yes |
+| `input_language` | `language` (ISO 639-1 lowercase code, `input_language` capability) | yes |
+| `shared_focus` | `target`, `origin`, `seq` (`shared_pointer_v1` capability; either direction) | no |
 | `mousemove` | `dx`, `dy` | yes |
 | `mousedown`, `mouseup` | `button`: `left`, `right`, `middle`, `back` or `forward` | yes |
 | `scroll` | `dy`, `dx`, `mode` | yes |
@@ -571,6 +595,12 @@ Either way:
   before sending. Any other sender, a phone included, sends what a Mac would for the same
   movement. A sender always sends all three; a receiver takes a
   missing `dx` as 0 and a missing `mode` as `"line"`, as version 5 did.
+  With mutually negotiated `scroll_phases_v1`, pixel scrolls may also carry integer `phase`
+  (0 none, 1 began, 2 changed, 4 ended, 8 cancelled, 128 may begin) and `momentum`
+  (0 none, 1 began, 2 continuing, 3 ended). They cannot both be nonzero. Zero-motion boundaries
+  are delivered; a backlog may merge only matching changed or continuing frames, never boundaries.
+  Legacy peers keep unphased messages. Mac native events supply these fields; Windows wheel
+  messages do not identify touchpad contact or inertia and do not manufacture them.
 - **Clipboard limits**: text at most 256 KiB as UTF-8. An image at most 8 MiB before base64,
   and a PNG a receiver can decode without the file deciding how much memory that takes, checked
   from its bytes before anything decodes it:
@@ -591,17 +621,44 @@ Either way:
   that part is dropped and the rest of the message stands.
 - **Liveness.** An initiator sends `ping` when it has sent nothing for a second; a responder's
   `ack` heartbeat does the same the other way (section 9). A side that receives no byte at all for
-  2.5 seconds (a responder) or 2 seconds (an initiator) ends the link. Any byte counts, so a large
+  2.5 seconds (a responder) or 2 seconds (an initiator) ends the link. On a quiet idle link
+  (section 9) these become 3 seconds, 5 seconds and 4 seconds. Any byte counts, so a large
   clipboard frame arriving slowly keeps the link alive while it comes. An initiator also ends a
   link when its oldest unacknowledged input is older than 1.5 seconds, even if heartbeat `ack`s
   continue to arrive; phone ports must keep this input-acknowledgement rule in parity.
-- **Response time.** Only when both identities announce `ping_rtt`, each end sends a `ping` with a
+- **Response time.** Each updated transport announces the optional boolean `ping_rtt: true` in
+  its authenticated `hello` or `welcome`, outside the sixteen-entry feature list. A transport
+  enables probes when the peer explicitly announces this support, or when both identities retain
+  the legacy `ping_rtt` capability. Old first-frame readers ignore the optional field; peers
+  offering neither form of support keep empty pings and receive no probes. Each enabled end sends a `ping` with a
   fresh `probe` about once a second, including during input, and answers a `probe` with one `ping`
   carrying its `echo`. A ping has at most one of these fields; an echo is never echoed. Empty pings
   remain valid and compatible with older peers. The sender starts its local monotonic timer when
   the writer begins sending the probe and accepts only the matching echo on that link. The most
   recent round trip is available for three seconds; no peer clock is used. This measurement does
-  not change the input `ack` samples or watchdog.
+  not change the input `ack` samples or watchdog. An enabled sender may also include `rtt_ms`, its
+  latest local round-trip sample as an integer from 0 to 3000 milliseconds. The receiver stores it
+  separately as the peer's reported round trip and expires it three seconds after receipt. Invalid
+  type or range makes the ping invalid. This report does not change input acknowledgement.
+- **Stall timing metadata.** Updated desktops can add `link_clock` to an existing ping: a probe
+  carries `[t1]`, its matching echo carries `[t1,t2,t3]`. Values are monotonic nanoseconds below
+  2^63: probe preparation, peer receipt and peer echo preparation. The initiator records receipt
+  as `t4`, estimates peer-minus-local offset as `((t2-t1)+(t3-t4))/2`, and records uncertainty
+  `((t4-t1)-(t3-t2))/2` plus sample age. A probe carries this field at most once per 30 seconds;
+  it adds no packet or wake-up. Old readers ignore it; invalid diagnostic metadata is ignored
+  without invalidating an otherwise valid ping. No offset or fault notice changes input ACKs,
+  safety deadlines or quiet-mode classification.
+  After a `no_answer` or `link_lost` return, an unexpected outbound transport loss (deadline,
+  socket error or EOF) even while input is home, or a local `tap_unresponsive` safety return,
+  an existing probe or echo may carry
+  `link_fault: [id,reason]`: a 16-character lowercase hexadecimal incident id and one of those
+  three reasons. Transport failures use `link_lost`. Empty legacy pings stay empty.
+  The peer dumps its bounded local recorder once for the incident, including recent
+  closed connections after reconnect. Notices expire after 120 seconds and do not echo. Dumps
+  contain frame counters and message types, never input contents. Receive syscall completion
+  is userspace evidence; missing kernel TCP arrival time is explicitly unavailable. Clock
+  uncertainty, sample age and ring overflow must be checked before comparing endpoints.
+  If no connection ring remains, an explicit unavailable record retains the incident id.
 - **`paired`** lists the ids of every desktop peer the sender has in use and not dormant, less the
   receiver's. A machine sends it only to peers it may send input to (`send` true), since those are
   the ones whose Crossing page needs it: after the handshake and again whenever its list changes.
@@ -694,6 +751,15 @@ be taken (`busy`), counting from the moment it sends a taking `focus` until that
 times out or is let go. Two desktops that try to take each other at the same moment are both refused
 and both stay at home, and the next try works.
 
+**Collaborative exception (`shared_pointer_v1`).** When both desktops negotiate `shared_pointer_v1`
+in `caps_extra` and enable shared-pointer mode, a taking `focus` with `shared_pointer: true` and
+`origin` lifts the `busy`/`owned` exclusivity so multiple desk machines can collaboratively drive
+whichever machine holds the shared pointer. Every forwarded input message carries its originating
+machine's `origin` id, and receivers drop any input whose `origin` matches their own id so
+multi-machine forwarding cannot loop. Desk-wide target transitions propagate via `shared_focus`
+(`target`, `origin`, Lamport `seq`) with deterministic `(seq, origin)` ordering and `(origin, seq)`
+deduplication.
+
 ## 5. Routing
 
 ### `focus`, `accept`, `refuse` and `switch`
@@ -706,9 +772,15 @@ and both stay at home, and the next try works.
 | `target` | `b64`: where input is going. The responder's own id means here; any other id means the responder is being let go |
 | `edge`, `offset` | where to land the pointer: `left`, `right`, `top` or `bottom`, and how far along that edge of the responder, any number, which the receiver clamps to 0.0 to 1.0 (never malformed for its range) |
 | `display`, `side` | optional pair naming the responder's display key and the side to land on; an unknown display falls back to `edge` and `offset` |
-| `resistance_px` | integer 0 to 1000: how far the owner's hand must push through a zone on the responder |
+| `resistance_px` | integer 0 to 2000: how far the owner's hand must push through a zone on the responder |
+| `resume` | optional `true` (only with `edge` omitted and `stay` false): re-takes ownership after a desktop switch or transient network reconnect without moving the cursor |
+| `input_language` | optional ISO 639-1 lowercase language code (`input_language` capability): requests a non-blocking OS input-source switch on arrival |
+| `shared_pointer` | optional `true` (`shared_pointer_v1` capability): joins the responder collaboratively under shared-pointer mode without displacing other `shared_pointer_v1` drivers |
+| `origin` | optional `b64` machine id (`shared_pointer_v1` capability): identifies the physical originating machine for echo and loop prevention |
 | `reach` | list of `b64`, at most 32, no repeats: the peers the owner can send input to now, less the owner and the responder |
 | `stay` | `true`: re-arm in place; land nothing, play nothing |
+| `inputs` | optional `keyboard` or `mouse`: take only that device category; absent means both |
+| `notch_return` | optional `[start, end]` notch-width fractions, 0 to 1 with start less than end; only on a bottom-edge mouse/both take after a notch crossing. Arms a visit-only stretch centred on the actual landing, alongside the layout-facing return |
 
 Which fields each kind of `focus` has:
 
@@ -726,7 +798,34 @@ anything but `true`, is malformed; on a re-arm `edge` and `offset` do not belong
 `display` and `side` must appear together; `display` is 1 to 64 ASCII letters, digits, `_`, `.`, `:`
 or `-`, and `side` is one of the four edge names. Older peers ignore both optional members.
 
+`notch_return` does not belong on a shortcut, re-arm, keyboard-only or display-peer take. Older
+peers ignore it. A return through that visit's stretch carries `notch_return: true` on its `switch`,
+with `edge: top`; the owner honours the marker only if that visit began with a notch-return span.
+Other return routes omit the marker and use their normal landing.
+
 `accept`, responder to the initiator whose taking `focus` it accepted: `route`.
+
+A split take or re-arm carries `inputs`; its `accept` echoes the same value. The initiator
+lets go and returns home if a split take's answer omits or changes it, including when talking
+to an older peer. Default takes and answers remain unchanged. The category cannot change
+within an ownership: let go first. Split owners advertise empty `reach`; keyboard-only owners
+omit pointer landing fields, and receivers neither land nor arm the pointer for those takes.
+Local pointer crossing cannot take over a split session. Explicit return still ends the session.
+Receivers default to one remote owner alongside local hardware. With the receiver's local
+independent-sources setting enabled, keyboard and mouse have separate ownership slots, so two
+remote peers can own different categories concurrently. The receiver may restrict either slot
+to local hardware or a chosen paired peer; an incompatible take is refused as `not_allowed`.
+A combined take requires both slots. Each focus still owns a whole link lease: changing either
+category of a combined lease ends that whole lease, releasing its presses before replacement.
+Pointer crossing affects the pointer lease only. A source leaving releases only its own held
+input; overlapping keyboard and pointer-gesture modifiers remain down until their last source
+lets go. Disabling independent sources ends all leases before ordinary handover resumes.
+
+Mouse-only trackpad gestures expanded into key chords carry `pointer_gesture: true` in their
+generated `keydown` and `keyup` data. Any other value is malformed. Receivers classify those
+generated keys as mouse input; ordinary keys remain keyboard input. The field is absent from
+ordinary key events and from default-mode gesture chords. Held generated keys use the same
+disconnect and ownership-end release handling as other injected keys.
 
 `refuse`, responder to an initiator whose taking `focus` it did not accept: `route`, and `why`,
 one of `"owned"`, `"not_allowed"`, `"busy"`, `"sent_home"` and `"malformed"`. A valid `route` is
@@ -875,6 +974,12 @@ a zone only when every one of them is. That is open question 3, built as its rec
 offered, and the page names each machine that may drive M, has linked, and is not paired with P.
 A zone never leads to a phone.
 
+The proposed Android receiver extension is specified separately in
+[`docs/reverse-input-v1.md`](docs/reverse-input-v1.md). It uses distinct,
+capability-gated reverse messages. Until its authenticated adapter and map
+eligibility land, the rule above remains in force; existing input/focus packets
+do not authorise control of a phone.
+
 ### Which machine the shortcut picks
 
 The shortcut, a Send button and a menu's own item with no machine named send input to the machine
@@ -884,6 +989,48 @@ refusal or the wake names it. Never to a phone, or to an entry with no id yet. A
 names a machine sends input there, from home or straight from the machine it is on.
 
 ### The clipboard follows the input
+
+#### Rich clipboard extension (`clipboard_v2`)
+
+Both ends must advertise `clipboard_v2` before sending a message of that type. The link version
+stays 6. A 1.5.x peer receives only the existing `clipboard` message: UTF-8 text up to 256 KiB and
+PNG up to 8 MiB, within the existing PNG dimension and metadata limits. Native image conversion
+supplies a PNG fallback where supported; rich-only content is omitted for an old peer.
+
+Every rich message has `data.kind` and a random 32-character lowercase hexadecimal `data.id`.
+The kinds are `offer`, `ack`, `chunk`, `finish` and `cancel`; each frame is at most 48 KiB of JSON.
+An offer contains `formats`, a list of unique `{mime, size, sha256}` records. Supported MIME types
+are `text/plain` and `text/html` (UTF-8), `text/rtf`, `image/png`, `image/jpeg`, `image/tiff`,
+`image/bmp` and `image/webp`. Each representation is at most 32 MiB, their total at most 64 MiB.
+Representations are concatenated in manifest order. The receiver acknowledges offset 0; each
+`chunk` contains its byte `offset` and up to 16 KiB in padded standard-base64 `bytes`. Only one
+chunk is outstanding. Each `ack.offset` is the exact next offset, so input and control frames
+can run between chunks. After the last data acknowledgement, `finish` verifies all SHA-256
+digests and applies the representations together. Its final acknowledgement confirms acceptance.
+`cancel` discards partial state. Disconnection, policy changes, ownership changes, newer local
+copies or 60 seconds without progress invalidate a transfer; reconnecting never resumes a
+stale clipboard. No partial representation is published and no clipboard data is saved to disk.
+
+The responder accepts an offer only from the actual current owner connection and visit. The
+initiator accepts a return only when its offer began in that peer's existing 10-second let-go
+window; subsequent chunks retain that original authorisation. Both check the local clipboard
+generation before applying, so a newer copy wins. Only one pending inbound and outbound bundle
+is retained per channel. Relaying to the next machine negotiates that machine's capability again.
+
+Send and receive switches and app exclusions are local settings, never settings-sync fields.
+Password managers are excluded by default and cannot be enabled by a peer. Native concealed,
+transient, generated-content and password hints are checked before payload reads; Windows
+monitor/history/cloud opt-outs are honoured. Windows uses the clipboard owner's process, X11
+uses the selection owner where available, and macOS uses source markers plus a conservative
+frontmost-app fallback. Wayland's portal exposes no source app identity: its privacy markers
+are enforced, but app-name exclusions cannot be promised for unmarked Wayland content.
+
+Native file URLs/CF_HDROP are local file references, never rich representations or remote paths.
+On a crossing they create a W4 `files_v1` offer, subject to its separate capability, receive
+setting, size limits and explicit acceptance. Files retains its transfer progress and Copy for
+paste action; incoming files never replace the clipboard automatically. The clipboard controls
+show direction, blocked state and progress without displaying clipboard contents.
+
 
 - When an owner takes a machine, it sends its own clipboard after the taking `focus` (in a
   chain, after the `accept`) and before any input, unless that machine is known to hold it
@@ -920,6 +1067,13 @@ names a machine sends input there, from home or straight from the machine it is 
 - A phone may leave `resistance_px` out; the desktop's zones then push at 120.
 - A phone that cannot hear beacons finds a desktop whose address changed by scanning its QR
   again (section 6).
+
+Explicit attached-keyboard/mouse mode uses these same v6 messages. Its additional local
+authority, actual-capture, interruption and non-replay rules are specified in
+[D1 mobile source](docs/spec-d1-mobile-source-20-10-2026.md). It adds no capability,
+listening phone port or receiving phone zone. Ordinary bounded phone input keeps its existing
+switch/chain behaviour; attached mode advertises an empty `reach` and stops on a matching
+`switch`, requiring a fresh deliberate activation before another destination is controlled.
 
 ## 6. Pairing in 1.5.0 (pairing version 3)
 
@@ -1112,9 +1266,10 @@ A key travels as `key`, a name, in `keydown` and `keyup`:
   point, with Shift applied: `"A"` with Shift down, `"a"` without. While Command, Control or Alt
   (not Shift) is held, it sends the key's own unshifted character from its layout instead, so
   Option-V on a Mac is `"v"` and not `"√"`, and a German keyboard's Command-Z is `"z"`. Numpad
-  keys use the separate keypad names below. When Windows cannot compose a dead key and the next
-  character into one code point, it sends the visible sequence through `text` instead; a held base
-  key repeats its character as `text` and its physical key-up remains swallowed.
+  keys use the separate keypad names below. Windows commits dead-key compositions through
+  `text`, without a physical base key. A held base key repeats its own character and the hook
+  swallows its release. For peers without `text`, a single printable character travels as
+  `keydown` and `keyup` without `us`.
 - **`us`** is sent beside a character: the unshifted, lower-case character the same key position
   types on a US layout, for a receiver whose layout cannot type `key`. A key with no US
   character (on a JIS keyboard, say) sends none.
@@ -1147,6 +1302,18 @@ A key travels as `key`, a name, in `keydown` and `keyup`:
   releasing Shift around it as its own layout needs, and falls back to `us` when its layout has no
   key for the character. A name it cannot press is dropped; a receiver without `hangul` or `hanja`
   drops them in the same way as any unknown name.
+- **Caps Lock** is each machine's own, and a `caps_lock` press turns over the lock of the machine
+  it is typed on. What that does to a letter depends on the `caps_case` capability:
+  - **Both ends say `caps_case`.** The sender works out each letter's case from the lock its
+    Caps Lock presses ask for: its own lock as its input leaves, turned over once by each
+    `caps_lock` press it sends (a held key is one press), until its input comes home or moves to
+    a peer without the capability. The receiver types the letter in the case it arrives in,
+    whatever its own lock. So Caps Lock pressed on the sender's keyboard changes the case typed,
+    on whichever machine the input is.
+  - **Either end does not.** As before the capability: the sender names a letter with its own
+    lock, which on a Mac or a Windows PC the presses it sends on do not move, and a receiver may
+    type a plain key with its own lock applied on top. Neither end then acts on the other's
+    `caps_case`.
 - **A phone** has no physical keys to map. It shows a modifier row named for the platform it is
   driving and sends names directly: Command-C to a Mac is `keydown cmd`, `keydown "c"` with `us`
   `"c"`, `keyup "c"`, `keyup cmd`.
@@ -1193,6 +1360,9 @@ as itself. Between the two families, the sender applies its user's saved style:
 ## 8. Zones
 
 A zone is part of this machine's screen that leads to one peer:
+
+The local `ssh` action opens an SSH terminal from an edge, corner or shortcut on this computer.
+It is local-only and is never sent in `arrangement`.
 
 ```json
 {"peer": "<b64>", "kind": "edge"}
@@ -1255,6 +1425,17 @@ only for the entry migrated from 1.4.x, which never links. A zone never names a 
   An `edge` zone whose side another zone in use already covers is written `off`, so the file
   stays one the settings accept. A machine with a side and no way in, because another machine
   holds that side, is named on the Crossing page with the machine that holds it.
+- **A drawn crossing.** The Crossing page may keep, on a peer's own entry, a path the user drew
+  on one of this machine's displays: `"drawn": {"display": <key or null>, "path": [{"side",
+  "span": [low, high]}, ...]}`, each piece a stretch of one edge as a fraction along it, top to
+  bottom or left to right, so one path may wrap a corner (`core/drawn.py`). While Edge is on it
+  stands in for the contact's thirds and the wrap-around sides: compilation writes one `edge` zone
+  per piece with that `side`, `display` and `contact_span`, marked `"drawn": true`, landing through
+  the contact on that edge when there is one and otherwise as a wrap-around side lands. Its stretch
+  is exactly its span: another machine's thirds and wraps keep out of the thirds it crosses, and a
+  second drawing gives way where the first lies. Picking other thirds or sides, or Clear, removes
+  it; a display that has gone leaves the page's ways. It is local like every zone: not in the shared
+  ways (section 10) and in no message, and a machine without it ignores the key.
 - **A peer with no zones** can still be reached by the shortcut and the menus.
 - **The same list, both ways.** A machine's zones are where its own pointer crosses when its own
   hardware drives, and where a driven pointer is sent onward or home (section 5).
@@ -1319,8 +1500,30 @@ Every `ack` says how long the responder held it:
 - **When the responder acknowledges**, timed from the last `ack` it sent on that link: input dealt
   with 15 ms or more after it is acknowledged at once; input dealt with sooner is acknowledged 15
   ms after it, in one `ack` for everything up to then; and with no input, an `ack` goes 0.4
-  seconds after the last, as a heartbeat. 1.4.x held every `ack` 15 ms, so its figure read up to
-  15 ms high; with `held_us` the figure is the network and the injection, whatever the timer.
+  seconds after the last, as a heartbeat (2 seconds on a quiet idle link, below). 1.4.x held every
+  `ack` 15 ms, so its figure read up to 15 ms high; with `held_us` the figure is the network and
+  the injection, whatever the timer.
+
+**Quiet idle links** (`idle_quiet_v1`, 1.6.0-beta.22). Every idle message wakes a reader and a
+writer on both machines, and an idle desktop pair used to exchange about 13 a second. When both
+first frames carry `idle_quiet_v1: true` (desktops only; phones never send it), a link turns quiet
+once 10 seconds pass with no message but `ping` and `ack` in either direction. Quiet, the
+responder's heartbeat `ack` goes every 2 seconds, and each end sends its `ping` and response probe
+every 3 seconds; an echo still answers each probe at once. The first other message either way
+(input, clipboard, settings, anything) ends quiet at once on the end that sends or receives it:
+the full rates return, and a probe already scheduled further off comes forward to a second away.
+No message type is new, and a peer that did not send the field gets the full rates and the old
+limits both ways, so 1.5.x and earlier 1.6.0 betas see no change.
+
+A reader cannot see exactly when its peer turned quiet, so the silence it allows depends on when
+that silence began. A silence that would end more than one second before the link could turn quiet
+(10 seconds after the last real message either end saw) keeps the full limit, 2 seconds for an
+initiator and 2.5 seconds for a responder; any later one gets the quiet limit, 4 seconds for an
+initiator and 5 seconds for a responder. A real message during a silence starts the full limit
+again from that message. So while a link carries input, and for the 6.5 seconds after it, loss is
+detected exactly as before, the 1.5-second unacknowledged-input rule included; only a link idle for
+10 seconds or more takes up to 4 or 5 seconds to notice a peer that went silent. A peer that
+closes or resets the connection is noticed at once either way.
 
 **The jitter window's inputs.** Each initiator link keeps its samples, with the time each was
 taken, for the last 30 seconds while it carries input. From them the app shows the median and
@@ -1356,6 +1559,15 @@ text.
 - It is typed as characters, not keys, so the receiver's layout and any modifier the sender has
   down play no part. A sender does not send `text` while it holds a modifier on that link.
 - It carries a `seq` and is acknowledged like any input.
+
+There is no preedit/composition, selection, range replacement or grapheme-deletion operation.
+Senders keep provisional composition local and send committed text. Backspace and cursor keys
+are interpreted by the target application; one key event need not delete or move over one
+extended grapheme cluster. Receivers do not normalise text or infer a target document's ranges.
+
+The current Wayland EIS injector can only type characters in the desktop's keymap, so it does
+not advertise `text`. Windows, macOS and X11 retain it. Ordinary key input and shared clipboard
+capabilities are independent of `text`.
 
 **`settings`** is Same on all machines: 1.5.0's Same on both machines, extended from one peer to
 every peer.
@@ -1411,7 +1623,7 @@ every peer.
 
   | Key | Allowed |
   |---|---|
-  | `resistance_px` | integer 0 to 500 |
+  | `resistance_px` | integer 0 to 2000 |
   | `block_while_dragging`, `shortcut`, `shortcut_arrival` | boolean |
   | `trigger_key` | a key name from section 7 that is not a character, a media key, `browser_back`, `browser_forward`, `backspace`, `tab`, `enter`, `esc`, `space` or `print_screen` |
   | `shortcut_goes_to` | `"last"`, `"next"` or `"ticked"`; absent means `"last"` |
@@ -1436,6 +1648,18 @@ every peer.
   haptics, and appearance. Version 5's `methods`, `edge_parts` and `corner` are zones now and
   leave the message, and with them goes 1.5.0's mirroring of the corner.
 - `shortcut_goes_to` is optional. Beamer 1.5.0 to 1.5.2 ignore it and keep Last machine.
+- **Painted zone registers** are an optional desktop extension negotiated by
+  `desk_zone_registers_v1`, in addition to `profiles`. A capable sender puts each profile's
+  `zone_registers` and `notch_registers` in its desk state and omits the aggregate `zones` value.
+  Each zone id has its own `{value, set_at, by}` register; a removed zone is retained as
+  `{value: null, set_at, by}`. Each `(computer, display)` notch has the same independent register;
+  an off notch is a live value with `job: null`. A receiver validates each register on its own and
+  merges by the existing desk order: higher `set_at`, then greater `by` bytes. Equal stamps use a
+  canonical value tie-break, with a tombstone greater than a live value. The visible zone document
+  is projected from live values, then applies the usual bounds and overlap validation. Peers without
+  this capability receive the legacy aggregate `zones` snapshot and no object registers. A receiver
+  migrates a legacy snapshot into object registers at that snapshot's stamp; missing ids become
+  tombstones against ids already held. Versions without this capability ignore both new members.
 - **Newer wins**: a higher `set_at`, or the same `set_at` and the larger `by` as bytes. This
   replaces the Mac winning a tie, since there may be no Mac. A `set_at` more than a day ahead of
   the receiver's clock, or above 2^53 - 2, is ignored. The outer stamp decides `on` and `groups`.
@@ -1511,6 +1735,21 @@ when their initial announcements cross in flight. If applying a state leaves eve
 identical, it is not a change and nothing is announced; the newer stamp is still kept locally, so an
 older state cannot replace it.
 
+In 1.6, Match design with also carries the validated Crossing resistance and drag-protection values in
+`design_sync.values`. Optional `design_sync.crossing` maps up to 32 paired desktop IDs to
+`{side, edge, thirds, edges, corners}`: a facing side or empty string, an edge boolean, a
+non-empty list of selected thirds, and lists of explicit edges and corners. Lists contain unique
+known values. Invalid snapshots are ignored without discarding valid visual settings. No peer
+permissions, connection details, drawings or device-local notch choices enter this snapshot.
+The follower takes only the row addressed to its own ID and applies it to the selected leader:
+facing side, explicit edges and corners become their opposites; thirds keep their order. It
+adopts reciprocal placement even when its previous local picture had a newer stamp. Other peer
+rows and the Come back through the notch choice remain local. Crossing edits advance the direct
+follow-state stamp and are announced after saving and rearming. Old peers without this optional
+snapshot retain their own crossing setup. Each hop advertises its own effective crossing row.
+Same-on Design precedence still keeps the shared visual/control values; it does not pause this
+optional reciprocal crossing projection. Follow paths continue to detect cycles in that mode.
+
 While a machine follows another, its followed Design controls (style, landing animation, colour,
 length and size) are locked, dimmed under a “Following <name>'s design” banner whose Stop
 following button ends it and keeps the design shown; local controls stay live. Turning off
@@ -1550,6 +1789,275 @@ keep the display grouped, and dragging the machine moves the group together. A r
 malformed `layout` as a whole. Peers without `displays` receive the same machine tiles without the
 nested display map or its offsets.
 Beamer 1.5.0 to 1.5.2 ignore this unknown optional member and keep their existing Crossing page.
+
+## 11. Files (`files_v1` and `files_v2`)
+
+Files use the existing authenticated, encrypted version-6 channel in both directions, independently
+of input focus. No additional socket, port, pairing token, clipboard message or wire-version change
+is involved. Only directly paired peers advertising `files_v1` may exchange `file` messages.
+A phone (`ios` or `android`, port 0) receives on the encrypted link it initiated;
+the desktop sends through its responder on that same link. Files do not require
+input ownership, `allow_drive`, a desktop listening port on the phone or a second
+connection. Both endpoints must advertise `files_v1`; v2 framing requires both
+endpoints also to advertise `files_v2`. Unknown/absent capabilities receive no
+file messages. An old phone receives none; a v1-only peer keeps the v1 bounds.
+Unknown capabilities are ignored; older peers receive no file message. An authenticated peer is
+still untrusted with respect to file names, sizes and content.
+
+Receiving is off by default (`files_receive: false`). Turning it on permits offers, never automatic
+acceptance. Every transfer needs an explicit local Accept. `files_max_mib` defaults to 1024 MiB,
+with a hard 65536 MiB bound. `files_destination` defaults to `Downloads/Beamer` and is local only.
+Changing the destination or lowering the limit below an offered/accepted transfer's total cancels
+that incoming transfer; turning receiving off cancels incoming transfers. Unpairing cancels the
+peer's transfers. A transient disconnect pauses them.
+
+Every message has this envelope, without an input `seq`:
+
+```json
+{"type":"file","data":{"kind":"cancel","id":"<32 lowercase hexadecimal digits>"}}
+```
+
+The transfer id is a fresh random 128-bit value chosen by the sender. State is bound to both this
+id and the authenticated 16-byte peer id, never a display name, address or new channel.
+
+- **Under `files_v1`** (when either end advertises only `files_v1`): each file frame, including the
+  length, counter and AEAD tag, is at most 48 KiB. Raw chunks are at most 16 KiB (base64 on the
+  wire). There is at most one unacknowledged data chunk per transfer and four active transfers per
+  endpoint. A chunk is sent only after the previous chunk's acknowledgement.
+- **Under `files_v2`** (when both ends advertise `files_v1` and `files_v2`): each file frame,
+  including the length, counter and AEAD tag, is at most 256 KiB. Receivers accept raw chunks up to
+  128 KiB (base64 on the wire), and senders emit 64 KiB raw chunks. The sender maintains a sliding
+  window of up to 256 KiB of unacknowledged raw chunk bytes per transfer (`next_offset - done <=
+  256 KiB`, four 64 KiB chunks in flight).
+- **Input priority**: outgoing `file` frames are placed in a separate lower-priority bulk queue on
+  the link writer. High-priority frames (`mousemove`, `keydown`/`keyup`, `mousedown`/`mouseup`,
+  `scroll`, `gesture`, `text`, `focus`/`accept`/`refuse`/`switch`, `ping`, and due input `ack`s)
+  are always drained ahead of queued `file` frames so live input and crossing frames never wait
+  behind queued bulk file data. A caller's send callback accepts only frames for its current
+  encrypted link within a bounded queue budget and never queues an entire transfer.
+
+### Offer and manifest
+
+Preparation is asynchronous: scan and hash regular files before offering; include directory entries
+even when empty. No absolute source path or source metadata is sent. The sender sends `offer`:
+
+```json
+{"type":"file","data":{"kind":"offer","id":"<id>","manifest":"<sha256>",
+ "count":2,"total":3,"name":"Project"}}
+```
+
+`count` is the number of entries (1–4096), `total` the sum of file sizes in bytes (including zero-byte
+files), and `name` a display label. `manifest` is lowercase SHA-256 of the complete entries array
+encoded as ASCII JSON with keys sorted, `,` and `:` separators, no whitespace, and non-ASCII
+characters escaped (Python `json.dumps(entries, sort_keys=True, separators=(',', ':'),
+ensure_ascii=True)`). Array order is retained and defines the byte stream order.
+
+The sender then sends pages of 1–16 entries, awaiting `manifest_ack` before each next page. It
+reduces the entry count when JSON escaping would otherwise exceed the 48 KiB frame budget:
+
+```json
+{"type":"file","data":{"kind":"manifest","id":"<id>","manifest":"<sha256>",
+ "start":0,"entries":[{"path":"Project","kind":"dir"},
+ {"path":"Project/a.txt","kind":"file","size":3,"sha256":"<sha256 of file>"}]}}
+{"type":"file","data":{"kind":"manifest_ack","id":"<id>","next":2}}
+```
+
+`start` and `next` count entries. Repeated identical pages are acknowledged; changed or out-of-order
+pages fail. Accumulated manifest JSON is bounded to 2 MiB. A fully received manifest is validated
+against its digest, total and local size limit before the offer can be accepted. Until acceptance,
+no destination folder or file is created. Unsupported, disabled or over-capacity receivers answer
+`reject` with a short `reason`.
+
+Paths are relative forward-slash paths, at most 1024 UTF-8 bytes and 32 components; each component
+is at most 240 UTF-8 bytes. Empty, dot, parent, absolute, drive-qualified and backslash paths,
+control/format/surrogate characters, Windows-forbidden punctuation, trailing dots/spaces and Windows
+device names (including console and superscript-number variants) are rejected. NFC/case-folded
+duplicates are rejected. Every ancestor must have its own `dir` entry. Entries describe only
+`dir` (exactly `path`, `kind`) or `file` (exactly `path`, `kind`, integer `size`, lowercase SHA-256
+`sha256`). Links, special files and Windows reparse points are refused while preparing sources.
+
+### Acceptance, chunks and completion
+
+Accepting creates a fresh private staging directory inside the selected destination (0700 on
+POSIX; a protected owner/System DACL on Windows), checks available space and creates only the
+validated tree. A new transfer starts with:
+
+```json
+{"type":"file","data":{"kind":"ready","id":"<id>","manifest":"<sha256>","offset":0}}
+{"type":"file","data":{"kind":"chunk","id":"<id>","offset":0,"bytes":"YWJj"}}
+{"type":"file","data":{"kind":"ack","id":"<id>","offset":3}}
+{"type":"file","data":{"kind":"finish","id":"<id>","manifest":"<sha256>"}}
+{"type":"file","data":{"kind":"complete","id":"<id>","manifest":"<sha256>"}}
+```
+
+Offsets count bytes in the concatenation of all `file` entries in manifest order; directories and
+empty files contribute no bytes. A chunk cannot cross a file boundary. Only the next contiguous
+offset is written and acknowledged after a successful write; fully repeated chunks are acknowledged
+without writing. Overlapping, forward or oversized chunks fail. Under `files_v1`, the sender
+accepts only an acknowledgement for its one outstanding chunk, or an offset already acknowledged.
+Under `files_v2`, acknowledgements are cumulative: the sender accepts any acknowledgement with
+`offset <= next_offset`, advances `done` when `done < offset <= next_offset`, and sends additional
+chunks while `next_offset < total` and `next_offset - done < 256 KiB` (or sends `finish` once
+`done == total`). A receiver may not resume or acknowledge beyond bytes actually sent. Duplicate
+`ready` messages do not open additional send windows. Neither end acknowledges input `seq` for
+these messages.
+
+The sender checks the original device/inode, size and nanosecond modification/change stamps while
+hashing, before/after each chunk read, and again for every source at completion. Windows initial
+path-to-handle comparison omits `ctime` because CPython reports different creation/change-time
+semantics there; the full descriptor stamp, including change time, is then retained and checked
+throughout the transfer. Source changes fail the transfer. POSIX source opens traverse parents through no-follow directory descriptors;
+Windows checks attributes and the opened handle's final path, refusing reparse redirection.
+
+On `finish`, the receiver checks every final file size and SHA-256, synchronises file content,
+and removes execute permissions. Source permissions, extended attributes, ACLs, resource forks and
+trust metadata are never copied. Before publication, macOS files receive a fresh, read-back-verified
+`com.apple.quarantine` marker through libc descriptor APIs (no GUI bindings). Windows files receive
+a read-back-verified `Zone.Identifier` with `ZoneId=3`; unsupported marker storage fails closed.
+Linux has no universal download marker: regular files remain 0600. These markers are metadata
+defence in depth; this protocol does not promise malware scanning or OS launch-policy enforcement.
+
+POSIX staging writes, tree traversal and publication use directory descriptors and `O_NOFOLLOW`.
+The destination's identity is rechecked before publication. Windows pins accepted destination
+ancestors and the staging root against rename/delete while in use, refuses reparse attributes and
+checks opened file paths. Local processes running as the same user remain outside the remote-peer
+threat model; they can alter the app and any delivered file after completion.
+
+Only after validation does the receiver rename the staged tree into a fresh private
+`Beamer-<unique>/Files` directory, never replacing an existing path, and send `complete`. The local
+snapshot includes that directory as `path` and the selected root paths as `paths`. Originals are
+never deleted; received files are never launched or opened automatically. Hash, write, permission,
+trust-marking and publication failures send `error` with a short `reason` and remove staging.
+
+### Disconnect, resume and cancellation
+
+Disconnect pauses; staging and the last successfully written offset remain in memory. When the
+same authenticated peer reconnects advertising `files_v1`, an accepted sender sends:
+
+```json
+{"type":"file","data":{"kind":"resume","id":"<id>","manifest":"<sha256>"}}
+```
+
+The receiver requires the same peer, transfer id and manifest digest, then answers `ready` with its
+contiguous written offset. This also recovers a lost acknowledgement: received bytes can exceed
+the sender's last acknowledged offset, but never its highest sent offset. Before acceptance the
+sender repeats the offer, and the receiver acknowledges its last complete manifest page. A completed
+receiver repeats `complete` after a repeated offer, `resume` or `finish`. Unanswered active exchanges
+retry their resume/offer control after approximately ten seconds; no additional bulk data is queued
+while awaiting an acknowledgement. Paused transfers may also be resumed deliberately in the UI.
+
+`cancel` is terminal in either direction and removes partial staging. A cancelled/rejected/failed
+id cannot be resumed or silently accepted again. At most 64 history records, four active/pending
+offers, 32 peers, two concurrent source scanners and 1024 queued incoming frames are retained.
+Reliable local actions and preparation completions are coalesced separately by the bounded peer
+and transfer ids; incoming frame pressure cannot discard them. Revocation and cancellation take
+priority over incoming frames. Cancellation, policy revocation and unpairing signal affected
+workers immediately, including during final hash/trust validation. Publication checks the signal
+again directly before rename. Directory scanning iterates lazily and stops at the entry limit;
+disk and scan work never runs on the GUI thread.
+
+Resume is in-process only. App shutdown releases partial staging and discards transfer state;
+after a process restart a new explicit offer and acceptance are required. A hard process/OS crash
+can leave an unadvertised private `.beamer-*` staging directory; it is never automatically resumed,
+opened or treated as completed. There is no durable journal and no promise of power-loss recovery.
+
+### Phone receipt and local drop zones
+
+A desktop phone drop zone is only a local source-selection action. It sends the
+ordinary `file` offer/manifest/ready/chunk/ack/finish/complete sequence and never
+sends `file_drag` controls. The authenticated link supplies the peer identity;
+the transfer remains bound to that identity and its random 128-bit transfer id.
+
+Phone receiving is a separate local opt-in, off by default, followed by explicit
+local acceptance of every validated offer. Pairing, a desktop drop, and layout
+import permission are not file acceptance. Disabled receipt rejects the offer.
+The phone's receipt policy is not advertised. The sender must tolerate refusal.
+
+The initial phone receiver supports manifests containing only regular files at
+the manifest root. It rejects any directory or nested path before acceptance,
+with reason `Zip folders before sending to a phone`. It retains all section 11
+path, entry, size, digest and frame validation; filenames are never rewritten
+to make an invalid manifest acceptable. This is a local receiver restriction,
+not a new wire dialect. Desktop folder support is unchanged.
+
+Phones implement v1 and v2 receiver controls, including repeated manifest-page
+acknowledgements, duplicate contiguous-chunk acknowledgement, in-process resume,
+and idempotent completed-transfer receipts. v1 raw chunks are at most 16 KiB;
+v2 receivers accept up to 128 KiB, with desktop senders using 64 KiB chunks and
+a 256 KiB window. Every file frame's size includes the 24-byte framing overhead;
+the v1/v2 caps remain 48/256 KiB. Control and manifest pages retain the 48 KiB
+budget. Unnegotiated larger file frames are rejected before storage operations.
+
+Before acceptance, manifests exist only in bounded memory. No payload or public
+download is created. After acceptance, write into app-private staging. On finish,
+verify every size and SHA-256, flush/close successfully, then publish without
+overwriting existing files. iOS publishes a unique batch under Documents/Received;
+Android publishes verified files through MediaStore.Downloads pending rows. OS
+download provenance metadata described above is desktop-specific; phones never
+execute/open received content automatically or copy source permissions/metadata.
+
+Send `complete` only after the local download is published successfully. Failed
+verification, storage or publication sends `error` and cleans this transfer's
+staging and newly created outputs; cancellation before commit does the same.
+No other transfer's or pre-existing file may be removed. Publication of several
+Android rows is not a power-loss-atomic batch; no restart recovery is promised.
+No partial file may be published. App restart requires a fresh offer/acceptance;
+temporary artefacts are never silently resumed or represented as completed.
+
+## 11A. Native cross-edge file dragging (`file_drag_v1`)
+
+Both identities must advertise `files_v1` and `file_drag_v1` before either end sends or dispatches
+these controls. `files_v2` is an optional faster transport; dragging also works over `files_v1`.
+The handshake remains limited to 16 capabilities;
+native-enabled Mac and Windows desktops substitute `file_drag_v1` for the legacy `ping_rtt`
+capability. Updated transports retain RTT probes through the optional authenticated identity
+boolean described above. Older peers keep Send/Paste and normal pointer crossing; when their
+feature offer cannot retain mutual `ping_rtt`, RTT probes remain unavailable. Linux X11 and
+Wayland do not advertise native dragging in this revision.
+
+Control frames share the existing authenticated channel and input-priority queue. They carry no
+paths, file bytes or input sequence number. Their exact schema is:
+
+```json
+{"type":"file_drag","data":{"kind":"begin","id":"<32 lowercase hexadecimal digits>"}}
+```
+
+`kind` is `begin`, `ready`, `drop` or `cancel`; extra envelope or data fields are invalid. The
+complete encrypted frame, including its 24-byte framing/authentication overhead, is at most 512
+bytes. The id is the existing file transfer id; every session is also bound to the authenticated
+peer id. One native drag is active at an endpoint. Duplicate begin controls do not replace it;
+the last 64 peer/id pairs prevent replay after cancellation or completion.
+
+1. The source obtains local file URLs from the current native drag at an edge drop target. It
+   cancels that local OS drag, switches input ownership, creates the ordinary asynchronous file
+   offer and sends `begin` after the remote focus acceptance. Only the current input owner may
+   begin a receiving drag; waiting for acceptance prevents begin overtaking the focus writer.
+2. The target waits for the complete validated file manifest, then starts a copy-only native
+   promise drag and sends `ready`. Mac supplies root `NSFilePromiseProvider` items; Windows
+   supplies `FileGroupDescriptorW` and indexed `FileContents` streams through OLE `IDataObject`.
+   Manifest preparation and native startup have a 30-second timeout.
+3. The physical left-button release remains owned by the remote peer. Releasing before ready
+   cancels. After ready, the source waits up to five seconds for `drop`; returning home during
+   this acknowledgement wait does not cancel a destination already selected by the release.
+   The target sends `drop` when the native destination commits the copy gesture. This control
+   acknowledges the gesture only, never successful file delivery.
+4. W4 consent is unchanged: Receive files must be enabled and each offer explicitly accepted in
+   Files. Neither the native drop nor a promise request accepts an offer. The existing Files
+   page shows progress, errors and cancellation. Promises wait off the input/UI thread for
+   verified completion in the normal receive staging directory (up to ten minutes), then expose
+   those verified bytes to the chosen native destination. They never expose partial bytes.
+5. Escape, returning home before release, native cancellation, capability loss or link loss
+   terminates the drag and cancels its underlying file transfer. Native drag sessions are not
+   resumed after reconnect. A bounded cancellation record also rejects a bulk file offer that
+   arrives after its higher-priority drag cancellation.
+
+The native operation is always a copy: originals are never removed and clipboard content is not
+replaced. Mac destination writes refuse replacement and retain the staging file's quarantine
+metadata. Windows virtual streams contain file content only; the Shell drop target owns writing
+the final destination and its metadata. The normal verified staging copy remains available in
+Files. Destination write failures surface through the native promise error as well as cancellation
+while its transfer is active; Files completion denotes verified staging, not a guarantee that an
+arbitrary third-party drop target successfully saved its own copy.
 
 ## Versions
 
@@ -1593,6 +2101,14 @@ one against the code and against the primitives written out by hand.
   peers without the `layout` capability do not receive it.
 - `focus` and `switch` may carry the optional `display` and `side` pair for landing on a named
   display edge; peers without the `displays` capability receive neither field.
+- The `caps_case` capability (carried in `caps_extra`): between two machines that say it, a
+  letter's case follows the Caps Lock presses its sender forwards (section 7). No message changes,
+  and a pair where either end lacks it behaves as before.
+- `input_language`, `clipboard_file_paste` and `shared_pointer_v1` travel in `caps_extra`:
+  `input_language` adds opt-in OS keyboard layout synchronisation, `clipboard_file_paste` advertises
+  staged cross-computer file copy-paste, and `shared_pointer_v1` adds opt-in collaborative
+  shared-pointer driving with `shared_focus` and `origin` loop prevention.
+- `focus` gains optional `resume: true` for reconnect re-takes that keep the remote cursor in place.
 
 ## Changes from the first design
 
@@ -1639,6 +2155,426 @@ Decided on 30-09-2026, 6 on 01-10-2026, and 8 on 02-10-2026. The text above alre
    never goes on the wire. Machines send their own stamped Design to direct capable peers; a
    follower that changes applies and announces its own resulting state. Identical values announce
    nothing, so a mutual follow converges. Same on all machines takes precedence (section 10).
+
+## 12. Phone layout editing (`phone_layout_v1`)
+
+17-10-2026. Optional extension of wire v6; authentication, framing and input messages are
+unchanged. The phone initiates the connection with `platform:ios|android`, `port:0`. Both
+`hello.caps` and `welcome.caps` must contain `phone_layout_v1`. A phone supporting macro layouts
+also advertises `phone_layout_macros_v1` in `hello.caps`; the responder offers it in `welcome.caps`
+only for a port-0 iOS/Android phone handshake that requested both phone-layout capabilities. On
+that scoped welcome, the phone-layout offer replaces the desktop-only `profiles` capability, so
+the existing 16-capability limit and desktop-to-desktop capability sets stay unchanged. The
+macro capability gates macro tiles and logical `primary` chords in custom and macro chords. A
+profile needing that feature remains stored but read-only/unsyncable with a peer that does not
+negotiate it. Never dial a phone, relay a layout through another desktop, or use `settings`,
+desktop `layout`, input `seq` or transport `ack` as a layout transaction. Peers without
+`phone_layout_v1` receive no layout messages and retain normal pairing/input behaviour.
+
+The phone owns its profiles and a separate permission, **Allow layout editing from paired
+computers**. Migrated installations start with that permission off; a new pairing may enable
+it explicitly. Capability is support, not permission. Denied requests return
+`permission_denied`, without profile contents. `welcome.accepts` governs input independently.
+Layout messages never take input, switch desktop, or run a shortcut.
+
+### Records and bounds
+
+The normative profile and action model, including optional trackpad `type_top`, macro tiles and
+logical `primary` chords, is in
+`tools/phone_layout_schema.md`; machine-readable structure and cross-language examples are
+`tools/phone_layout_schema.json` and `tools/phone_layout_vectors.json`. Paid phone apps implement
+these language-neutral contracts independently; desktop GPL source is not copied into them.
+
+`type_top` is an optional trackpad zone for Type mode and does not change the screen's schema
+version. Macro tiles use 1–16 ordered chord, text or delay steps; each delay is at most 5000 ms,
+the sum of delays at most 10000 ms, and combined text at most 4096 UTF-8 bytes. `primary` resolves
+to `cmd` on macOS and `ctrl` on Windows/Linux. A profile needs `phone_layout_macros_v1` if it
+contains a macro tile or a custom/macro chord containing `primary` as a modifier or key.
+
+A profile envelope is `{profile_id, revision, schema, profile}`. `profile_id`, `request_id`
+and `operation_id` are lowercase UUID strings. Machine ids retain the canonical `b64` format.
+`revision` and `collection_revision` are integers 1 through 2^53−1. `base_revision:0` creates
+a new profile only. The phone persists per-profile monotonic revisions and deletion tombstones;
+collection revision increases on any profile or default-map change. No wall-clock ordering.
+Profile ids, revisions, default flags and editor selection never enter the strict v1 profile.
+
+Sync maxima: 64 desktop-created profiles, 16 pages per drawer, eight tiles per page, eight
+non-folder children per folder, 48 KiB UTF-8 JSON per profile, 64 KiB per complete message.
+Existing larger phone collections/profiles are retained. Oversized profiles are listed with
+`syncable:false`; no truncation or destructive migration. Manifests page at 64 summaries with
+an opaque cursor of at most 128 characters, bound to the collection revision. A stale cursor
+returns `snapshot_changed`; discard incomplete pages and restart. Deny additional desktop
+creation above the negotiated collection limit. Unknown schemas/actions are retained whole
+and read-only, never filtered into a writable partial profile.
+
+### Messages
+
+Every row is a normal `{type,data}` frame. D→P is responder→initiator. P→D is
+initiator→responder. All data include `phone_id`, equal to the authenticated phone identity.
+All except `phone_layout_changed` include `request_id`; every mutation and mutation result
+includes `operation_id`. Every P→D message includes `collection_revision`.
+
+| Type | Direction | Other data |
+| --- | --- | --- |
+| `phone_layout_get` | D→P | `resource:"manifest"|"profile"`; `profile_id` for a profile; manifest continuation includes both `cursor` and `collection_revision`, a fresh request neither |
+| `phone_layout_manifest` | P→D | `editable`, `profiles` summaries, `next_cursor` (string or null). First page also `defaults`, `pairings`, `envelope_versions:[1]`, `schema_versions:[1]`, `limits` |
+| `phone_layout_profile` | P→D | Flattened envelope: `profile_id`, `revision`, `schema`, `profile` |
+| `phone_layout_put` | D→P | `profile_id`, `base_revision`, `schema:1`, complete `profile`; optional `make_default:{screen,desktop_id}` requires `base_collection_revision` and commits atomically with the profile |
+| `phone_layout_delete` | D→P | `profile_id`, `base_revision`, `base_collection_revision`; `replacement_default_id` required when removing any current default |
+| `phone_layout_defaults` | D→P | `base_collection_revision`, complete `defaults` array, committed atomically |
+| `phone_layout_result` | P→D | `status`; `profile_id` and `revision` when applicable; safe optional `path` (max 256 characters), `reason` (max 240 characters) |
+| `phone_layout_changed` | P→D | `changed:[{profile_id,revision}]`, `deleted:[profile_id]`, each at most 64; coalesce and reconcile from the manifest |
+
+A summary is `{profile_id,revision,schema,screen,name,desktop_id,syncable}` with an optional
+safe `reason`. A pairing summary is exactly `{id,name,platform}` for a paired desktop, without
+host addresses or tokens. `limits` is
+`{max_profiles:64,max_pages:16,max_tiles:8,max_folder_tiles:8,max_profile_bytes:49152}`;
+peers may advertise lower positive limits. Continuation pages omit first-page metadata.
+Each page echoes its own request id. An empty or missing default array never means permission.
+
+`defaults` is an array of `{screen,desktop_id,profile_id}`, at most one per screen/pin pair;
+`desktop_id:null` is the general fallback. References must match the profile screen and pin.
+Deleting the final profile of a screen is refused. A replacement default must match the same
+scope. Explicit manual profile choice wins for that session; after a desktop change use the
+screen's pinned default, then its unpinned default. Saved profile pins are changed explicitly,
+never by previewing a platform. A removed desktop pin remains unavailable until reassigned.
+
+Results are `applied`, `conflict`, `invalid_profile`, `unsupported_schema`, `permission_denied`,
+`not_found`, `too_large`, `busy`, `invalid_operation`, `invalid_defaults`, `snapshot_changed`.
+Conflicts name current revision and require an explicit fetch; no force-write flag exists.
+An error reason must never echo a text tile, chord input, token or arbitrary incoming payload.
+
+### Atomicity, receipts and reconnect
+
+The phone serialises local and remote edits through the same durable store. Validate permission,
+whole-profile schema, pairing references, capacity and exact base revisions before committing.
+Release held keys/buttons before replacing an active layout at a safe UI boundary. Persist the
+profile/default change and its receipt atomically, then send `applied`. A transport acknowledgement
+proves neither validation nor persistence.
+
+Persist the last 256 operations per authorised desktop for seven days, with payload hash and
+original result. Retrying an identical operation id and payload returns the original receipt;
+the same id with different payload is `invalid_operation`. Beyond receipt retention, fetch
+and compare first; ambiguous delivery requires explicit review before issuing a new id.
+
+Desktop caches keep confirmed, draft and at most one immutable queued/pending write per profile
+separate. Apply is one complete profile (and optional default change), never all profiles. Local
+edits after send form a newer draft; an earlier receipt cannot clear it. Five seconds without a
+receipt means **Delivery unconfirmed**, not failure or success. Unsent offline writes coalesce,
+remain durable and bounded, and are reconciled against a fresh manifest before sending. Changed
+base revision means conflict, not overwrite. Pending writes retry the identical operation.
+
+Cancel restores the confirmed baseline before submission, or the queued/pending payload after
+submission. Cancel queued change is separate and only valid before send. After send, query and
+offer a compensating edit. Conflict choices are Use phone version, Keep as a new profile, and
+Review and replace; review fetches the latest revision before another normal compare-and-swap.
+Delayed events never roll a cache backwards. Permission revocation or unpairing drops queued
+writes and marks cached data unavailable. Diagnostic logs contain ids, sizes, revisions and
+status codes only, never profile bodies.
+
+## 13. Desktop context (`desktop_context_v1`)
+
+Added 17-10-2026, without changing wire version 6. This is a read-only, desktop-to-phone
+extension on the authenticated phone-initiated link. Both `hello.caps` and `welcome.caps`
+must contain `desktop_context_v1`; the initiator must have `platform:ios|android`, `port:0`.
+It does not use input ownership, a second listener, discovery broadcasts or relaying. Desktop
+initiators never send this message. Peers without the capability receive no context frames.
+
+### Consent and collection
+
+Each desktop stores `desktop_context:{enabled,window_titles,media,presentation,notes}` on its
+local paired-peer entry. Every value is a strict boolean and defaults false, including after
+repairing malformed settings or pairing again. These grants never join synced settings.
+The desktop's Machines view shows the grant and its scopes beside that phone's direction
+switches. Turning off sharing invalidates pending samples and sends an empty disabled snapshot;
+removal closes the link and removes the grant. Changing a grant invalidates work already in flight.
+
+With `enabled:true`, only foreground application identity and output volume/mute are shared.
+`window_titles` additionally allows a foreground window title; `media` allows track/artist and
+playback state; `presentation` allows presentation application and slide/count; `notes` additionally
+allows current-slide speaker notes and requires `presentation`. No title, media metadata or notes
+are collected for a scope no connected, consenting phone has enabled. Collected content is never
+logged or persisted. Each phone's outgoing snapshot is filtered again at the writer against its
+current grant; one phone's broader grant cannot widen another's.
+
+Native reads run on a background worker with bounded operations, independently of input and UI.
+No application is launched and no system permission prompt is raised by background collection.
+Unavailable, denied, inactive or unsupported sources produce null and clear previous content.
+Mac adapters use NSWorkspace/Accessibility, system output volume, Music/Spotify dictionaries and
+Keynote/PowerPoint dictionaries. Windows uses foreground-process identity, Core Audio, GSMTC and
+an already running PowerPoint slideshow. Mac Automation permission is requested only by the
+desktop's explicit **Allow app access…** action, for supported apps already running, never by
+the background worker. OS/application availability can leave individual sections null. Linux does not
+advertise this capability in this implementation.
+
+### Message and bounds
+
+`{"type":"desktop_context","data":{...}}` is a full replacement snapshot, not a patch.
+All data fields below are required. Unknown fields or versions are rejected for version 1.
+Maximum encoded UTF-8 JSON size: 32,768 bytes. There is no acknowledgement or command response.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer `1` |
+| `seq` | Integer 1 through 9,007,199,254,740,991, increasing on this connection; reset on reconnect |
+| `expires_in_ms` | Integer `15000` |
+| `enabled` | Boolean, equals `permissions.enabled` |
+| `permissions` | Exactly the five consent booleans above; notes implies presentation; all false when disabled |
+| `app` | Null or `{id,name}`; optional `window_title` only with its permission |
+| `audio` | Null or `{volume,muted}`; finite volume in `[0,1]`, strict boolean mute |
+| `media` | Null or `{app_id,title,artist,state}`; state `playing`, `paused` or `stopped` |
+| `presentation` | Null or `{app_id,slide,total}`; optional `notes` only with its permission |
+
+Application ids and names have a 256-byte UTF-8 limit; titles and artist names 1,024 bytes;
+notes 8,192 bytes. Strings are truncated at UTF-8 boundaries. Control characters below U+0020
+except LF and TAB are removed. Application id/name must be non-empty. Slide and total are strict
+integers, `1 <= slide <= total <= 100000`; boolean values are not integers. All four sections
+must be null when disabled. Media/presentation must be null without the corresponding grant.
+Omitting optional title/notes means unavailable; an empty string means available and empty.
+Mac app ids are bundle identifiers; Windows foreground ids are lower-case executable basenames,
+and GSMTC media ids are source AppUserModelIDs. Never interpret an id as a path to open or execute.
+Slide numbers refer to the document's slide index/count, not hidden-slide/custom-show ordinals.
+
+The producer samples no faster than once per second, sends changed snapshots and a refresh at
+least every five seconds while the worker is healthy. A slow reader retains only the newest
+queued context snapshot, without delaying input acknowledgements behind a context backlog.
+No eligible opted-in phone means no native collection. A new connection receives a fresh
+snapshot (including the all-null off state). Receivers clear content immediately on disabled,
+disconnect, unpair, or after 15 seconds without a fresh snapshot measured with their monotonic
+clock. Reject repeated/decreasing sequence numbers on the same connection; never compare them
+across connections or use a wall-clock timestamp to extend freshness.
+
+### Phone consumer contract
+
+The later phone implementation must show which desktop the readout describes. Application
+identity is a profile-selection hint, never an instruction to switch, issue a chord or execute
+text. Automatic profile switching itself defaults off on the phone. Before enabling it, provide
+an explicit app-to-profile mapping and a visible **Automatic / Manual** override; choosing a
+profile manually holds it until the user explicitly resumes automatic switching. Reconnect,
+foreground changes and new snapshots must not clear that manual choice. Unknown apps and stale
+or unavailable context retain the selected profile and display an unavailable readout. Notes
+are read-only text. Permission grants can only be changed at the desktop.
+
+The independent phone implementations can replay `tools/desktop_context_vectors.json`, which
+contains accepted snapshots and required rejections. `core/tests/test_desktop_context.py` also
+exercises capability/role gates, no-collection defaults, native failure clearing, encrypted
+delivery and consent changes during an in-flight sample.
+
+## 14. Desktop shortcuts (`desktop_shortcuts_v1`)
+
+Added 27-10-2026, without changing wire version 6. This is a one-way, desktop-to-phone
+extension on the authenticated phone-initiated link, and it replaces the retired desktop editing of
+phone layouts for Pocket. Both `hello.caps` and `welcome.caps` must contain `desktop_shortcuts_v1`;
+the initiator must have `platform:ios|android`, `port:0`. The phone asks by listing the capability
+in its hello. To stay inside the 16-capability limit the desktop evicts one slot phones never use
+(`profiles`, then `design_sync`, then `settings`, then `node_mode_v1`) when it offers it. Desktop initiators never
+send or receive this message, and a phone sends nothing in reply.
+
+The desktop owns one ordered list of up to 32 shortcuts, edited on its Mobile page and stored in
+its own settings as `mobile_shortcuts:{revision,shortcuts}`. It is the same list for every paired
+phone; it never joins synced settings.
+
+`{"type":"desktop_shortcuts_sync","data":{...}}` is a full replacement, not a patch. All fields
+are required and unknown fields or versions are rejected for version 1. Maximum encoded UTF-8
+JSON size: 32,768 bytes.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer `1` |
+| `peer_id` | The sending desktop's machine id (22-character `b64`), the phone's cache key |
+| `revision` | Integer 0 through 2^53−1. Rises by one on every save that changes the list, and survives restarts. `0` with an empty list means nothing was ever saved |
+| `shortcuts` | Array of at most 32, in the order the user set. Each is exactly `{id,name,icon,chord}` |
+
+A shortcut: `id` a lowercase UUID, stable across edits; `name` 1 to 48 characters with no control
+characters; `icon` one of the 16 symbol ids `app browser copy paste cut undo redo keyboard text
+folder media window arrow star code terminal`; `chord` is `{key,modifiers}`. `modifiers` holds
+distinct values from `primary cmd ctrl alt shift` in that order (`primary` is `cmd` on macOS and
+`ctrl` on Windows and Linux, resolved by the desktop being driven, as in section 12). `key` is a
+single lower-case character, or one of `enter esc tab space backspace delete insert home end
+page_up page_down left right up down` or `f1` to `f24`. An empty modifier list is valid (`f5`).
+
+The desktop sends the current list when a capable phone's link comes up and again after every
+save that changes it. A phone replaces its cache for that `peer_id` only when `revision` is
+greater than the cached one, or the cache is empty. It keeps the cache while offline, and re-renders
+a placed block at once. Deleting every shortcut sends an empty list with a higher revision; a
+placed block stays and shows its empty state. Receivers run a chord by sending the ordinary input
+frames of section 7 to the desktop that is controlled, never by anything in this message.
+
+`tools/desktop_shortcuts_vectors.json` holds accepted messages and required rejections for the
+independent phone implementations; `core/tests/test_desktop_shortcuts_wire.py` replays them.
+
+## Desktop actions (`desktop_actions_v1`)
+
+Paired desktops may negotiate `desktop_actions_v1` to send a symbolic desktop switch without
+changing input ownership. The encrypted message is exactly `{"type":"desktop_action","data":{"action":"next"}}`,
+the same with `"previous"`, or `{"type":"desktop_action","data":{"action":"desktop","desktop":N}}` where N is
+a strict integer from 1 through 16. Extra data fields, booleans, chords and forwarding destinations
+are rejected. Both ends must advertise the capability. Phones cannot send or receive it.
+
+Each handshake keeps the existing sixteen-capability wire limit: desktop peers omit the
+phone-only `desktop_context_v1`; phone peers omit `desktop_actions_v1`. The internal identity
+may hold both capabilities. This does not change the v6 hello schema or its limit.
+
+The sending app requires an active paired desktop with sending enabled. The receiving app
+requires an active paired desktop allowed to drive it, plus local `virtual_desktops.accept_remote`
+consent (default false). Permission and connection freshness are checked on receipt and again
+before dispatch. Local lock, pause, held-input, platform and configured-shortcut checks still
+apply. The receiver resolves the symbolic action using its own settings; a remote action cannot
+forward to another peer or cross machines. There is no arrival acknowledgement: successful
+queueing or input injection must not be reported as an observed desktop switch. Wayland does
+not advertise or execute this capability.
+
+## Selected key routes (media-key extension)
+
+Selected-key support uses the existing `media_keys` capability and an explicit grant exchange,
+so the sixteen-capability handshake budget and existing Beam/audio offers are unchanged. A
+receiving desktop sends `{"type":"key_route_grants","data":{"keys":["media_next","f8"]}}`
+on an authenticated incoming link. This is the exact set of keys that desktop locally permits
+from that peer; it grants no keyboard or pointer lease. An empty list revokes all grants.
+Legacy peers ignore the unknown control and never emit grants, so a new source keeps its keys
+local. A source cannot treat the `media_keys` capability alone as permission.
+
+The source then sends `{"type":"key_route","data":{"key":"f8","down":true}}`, followed
+by the same key with `down:false`. These are bounded control messages, without input sequence
+numbers or focus acknowledgements. Only the six media/volume keys and the function/navigation
+catalogue in `core/key_routes.py` are valid. Extra fields, modifiers, printable strings and
+non-boolean states are rejected. Both maps and wire lists are limited to 32 keys; a local
+source grant lists at most 32 canonical machine IDs for each key.
+
+The receiver checks the current authenticated desktop link, `allow_drive`, capability and its
+local exact key/source grant on every frame. The source suppresses only after receiving an
+explicit grant on its live outbound link. Each physical press pins its normal, local or remote
+decision until release. Revocation, disconnect and capture failure release held keys; later
+physical releases stay consumed. Normal input and routed input retain separate ownership, so
+one source cannot release another source's held key. No route is relayed to another machine.
+No new routed presses are accepted during unlocking or when input authority is unavailable.
+Secure-desktop and tunnel links cannot send selected-key routes. These settings and grants are
+local, off by default and excluded from shared settings and profiles.
+
+## Display peers (`display_peer_v1`)
+
+This desktop-only v6 extension binds one reciprocal return edge to a single ownership visit.
+Both authenticated link identities must advertise `display_peer_v1` and `displays`. It grants
+no input permission: the receiver's existing `allow_drive` consent and all ordinary focus
+refusals still apply. The sender must refuse unsupported transmission, never strip the
+extension and take ownership without the negotiated return.
+
+A taking `focus.data` may add `display_peer`, an ordinary edge-shaped object with exactly
+`peer`, `kind`, `display`, `side`, `target_display`, `target_side`, `contact_span`, and
+`target_span`. `peer` is the authenticated owner's machine ID; `kind` is `edge`; `display` and
+`side` must equal the focus landing display and side. Both display keys use the existing
+1–64-character display-key grammar. `target_side` is opposite `side`. Each span is a pair of
+finite numbers within `[0,1]`, strictly increasing. The focus offset must lie in
+`contact_span`. A stay, keyboard-only or mouse-only focus cannot introduce this object.
+
+The receiver validates the locally present guest display, installs this exact return edge
+before replying `accept.data.display_peer: true`, and gives it priority over ordinary zones
+and local monitor resistance. Acknowledgement does not assert that a hypervisor viewer has
+been tested. The owner buffers physical input until the acknowledgement; missing support,
+refusal or timeout returns input home without replaying held presses locally. A normal stay
+preserves the existing reciprocal edge; only a new visit can install another one.
+
+The geometry is neither persisted nor copied into shared layout/zones. Let-go, disconnect,
+permission loss, escape and lock use the ordinary ownership release path, which clears it.
+Local guest display-map changes also end the visit, asking the owner to recover on the original
+host source display. Re-arm and incoming input both recheck that map. Arrival grace is retained.
+The native host must additionally confirm viewer/input ownership each session, recheck live
+negotiated capabilities immediately before takeover, reserve the seam ahead of local movement,
+and cancel on viewer exit, topology changes or reconnect. Saved assignments alone never arm it.
+
+The sixteen-capability limit is unchanged. For a VM-capable desktop offer, phone layout and
+desktop phone-context tags are omitted. Optional `ping_rtt` is omitted when needed for VM or
+Beam capacity; input and media capabilities keep their slots. If a VM offer still does not fit,
+`display_peer_v1` is omitted and the host assignment stays inactive. With simultaneous VM,
+audio and Beam there may be no Beam slot; the existing Beam offer policy retains the base
+offer rather than evicting a useful capability. Mobile and unknown peer roles receive no VM
+capability. These are link offers; a larger internal identity is not sent unfiltered.
+
+## Headless display media (`headless_display_v1`)
+
+This private v6 extension is a separate encrypted media path for a Beamer-owned headless
+display. It is not the PiP `video-v1` mode. No app advertises it by default. `LinkSession` only
+creates a session when both admitted desktop identities advertise `headless_display_v1`,
+`display_peer_v1` and `displays`. The v6 limit remains 16 capabilities: phone layout tags are
+omitted for a headless-capable desktop, `ping_rtt` is omitted when needed, and
+`headless_display_v1` is removed if the offer still cannot fit or its required display tags are
+missing. The wire limit is never raised.
+
+`headless_offer` and `headless_accept` are closed-schema control objects. Both contain version
+1, stream/source/destination, grant, epoch, visit, viewer output, session, mode generation,
+display identity and configuration ID. Offers additionally contain one exact mode and UDP
+port. Acceptances must echo every binding and the full mode unchanged; only the port may differ.
+Source and destination are distinct authenticated 16-byte machine IDs represented as lowercase
+hex. The visit, output, session, grant and config values are fresh non-zero 16-byte identities.
+Generation and epoch are positive integers, not booleans.
+
+An input takeover for this media path carries optional `focus.data.headless_binding`, alongside
+`display_peer`, only when both desktop identities advertise `headless_display_v1`,
+`display_peer_v1` and `displays`. The object has exactly `visit_id`, `output_id`, `display_id`,
+`mode` and `generation`: the first two are the offer's non-zero lowercase 32-digit hex IDs,
+`display_id` is the offer's native source display ID as a display-key string, `mode` is the
+exact validated media mode, and `generation` is the offer's mode generation. The focus
+`display` and reciprocal `display_peer.display` equal that raw ID on the wire. A headless
+binding on a stay or without `display_peer` is malformed.
+
+The source accepts that focus only for its locally approved, currently safe capture, the
+configured authenticated viewer identity and the exact current visit, output, mode and owned
+display. The media TCP leg and input TCP leg may differ, but both must authenticate as that
+same paired peer. Only at the receiver does the raw native ID resolve to the current desktop
+display-map index; absence or ambiguity refuses takeover rather than landing on a physical
+index with the same spelling. The receiver checks the binding again before deferred landing,
+on subsequent input and during re-arm, ending ownership and releasing held input when source
+approval, capture, media or display mapping is lost. A same-scope epoch renewal may retain the
+previously accepted input grant for at most three seconds while its replacement media offer is
+pending; a changed visit, output, mode, generation, display or authenticated peer gets no grace.
+On the viewer, a source-side reciprocal return is observed through the owner and closes the
+overlay before restoring the local pointer lease.
+
+The mode object is exactly `width`, `height`, `visible`, `scale`, `codec`, `profile`, `level`,
+`cadence`, `rate_bps`, `max_access_unit` and `colour`. Width and height are coded pixel
+dimensions, each at most 8192 and at most 40 million pixels total. `visible` is an explicit
+positive rectangle contained in those coded dimensions; it is the sole displayed and input-mapped
+rectangle, so coded padding is outside it and never presented. Visible width and height must divide
+exactly by scale. Scale is exactly 1 or 2. The first
+format is SDR BT.709 8-bit 4:2:0 (`bt709-sdr420-8`). H.264 uses High profile and levels 4.2 or
+5.1 at 30 fps. HEVC uses Main profile and levels 4.1, 5.1, 5.2, 6.1 or 6.2 at 30 or 60 fps.
+60 fps requires HEVC. The level must bound both picture samples and samples per second; H.264 also
+observes macroblock picture and macroblock-per-second limits. An unsupported tuple is rejected
+instead of silently reducing resolution. `rate_bps` is a positive
+ceiling up to 100 Mbit/s (at least 1 Mbit/s for 30 fps and 12 Mbit/s for 60 fps). The AU limit
+is positive and at most 4 MiB. A 30 fps mode names its actual cadence; it cannot be described as
+the 60 fps target.
+
+Only a trusted local controller may create a source offer, and it must pass fresh approval and a
+safe source state. A decoded frame, remote request, pairing, or hello cannot create that grant.
+The accepted mode, visit, output, generation, display, stream and grant are included in the key
+derivation context. Directional keys are derived from the current authenticated link key using
+HKDF-SHA256 and the separate `beamer-headless-media-v1\0` domain; PiP, audio and control keys are
+not reused. Session, grant, epoch and configuration changes invalidate the old channel. Safety
+states and feedback carry the same grant and configuration binding. Unsafe state, stale heartbeat,
+link revoke, stop or lock clears channel keys and in-flight fragments. A new visit needs a fresh
+grant and decoded IDR.
+
+Media datagrams use ChaCha20-Poly1305 and a distinct `HMD1` packet marker. Each authenticated
+fragment binds stream, source, destination, grant, config, epoch, packet sequence, frame number,
+capture timestamp, total AU length, fragment index/count and keyframe flag. Datagrams are at
+most 1200 bytes. The hard AU maximum is 4 MiB, further clamped to the negotiated mode; the
+resulting fragments are bounded to 3961 at the current header size. Replay memory is 8192 packet
+sequences. Reassembly retains at most two incomplete frames for 150 ms, drops expired/delivered
+frames, and enforces the mode's rate and cadence ceilings. The UDP endpoint comes from the
+authenticated control peer plus the negotiated port, never from a host field in the offer.
+
+`ready_for(visit, output, display, mode, generation, *, decoded_idr, reciprocal_accepted,
+direction)` is a controller gate, not a native readiness probe. Callers must pass
+`direction='receive'`; the sending direction always fails readiness. It checks the receiving
+slot only, where `output` is the local viewer's session output identity and `display` is the remote
+source's native display identity. It requires the accepted grant, a fresh safe heartbeat, an exact
+binding match, a complete authenticated keyframe access unit received on that channel, and
+strict-boolean decoded-IDR and reciprocal-return facts from trusted native/route owners. The
+received keyframe marker does not prove that a decoder or presentation surface accepted the frame.
+No native encoder, decoder, capture source, or packet scheduler is implied by the wire contract.
+Until those owners are qualified, callers must leave the capability unadvertised and the headless
+route unavailable.
 
 ## Open questions
 

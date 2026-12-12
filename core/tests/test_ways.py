@@ -15,7 +15,7 @@ PHONE = protocol.id_text(bytes(range(80, 96)))
 
 
 def peer(ident, name, **fields):
-    data = {"id": ident, "name": name, "platform": "windows", "host": "10.9.9.9", "port": 24820, "hw": "",
+    data = {"id": ident, "name": name, "platform": "windows", "host": "192.0.2.9", "port": 24820, "hw": "",
             "send": True, "allow_drive": True, "side": "", "side_set_at": 0, "side_by": "", "paired_with": [],
             "paired_at": 1, "linked": True, "from_1_4": False, "token": "k" + ident}
     data.update(fields)
@@ -356,6 +356,19 @@ class WrapAroundWays(unittest.TestCase):
         reach = ways.reach(held, A, platform="mac", capable={HERE, A},
                            live=lambda _peer: True, gone=lambda _peer: False)
         self.assertEqual(reach["sides"]["left"], {"state": "kept", "by": None})
+
+    def test_reach_keeps_a_corner_available_when_display_scaling_rounds_the_contact(self):
+        held = settings(peer(A, "Ay", side="right"))
+        held["layout"] = {
+            HERE: {"x": 0, "y": 0, "w": 160, "h": 100,
+                   "displays": {"0": {"x": 0, "y": 0, "w": 533, "h": 533}}},
+            A: {"x": 160, "y": 0, "w": 160, "h": 100},
+        }
+        self.assertIn("right", [contact[0] for _, contact, _ in
+                               ways.display_contacts(held["layout"][HERE], held["layout"][A])])
+        reach = ways.reach(held, A, platform="linux", capable={HERE, A})
+        self.assertEqual(reach["sides"]["right"], {"state": "contact", "by": A})
+        self.assertEqual(reach["corners"]["top_right"], {"state": "free", "by": None})
 
     def test_a_contact_holds_its_side_against_wraps_even_with_its_edge_off(self):
         held = settings(peer(A, "Ay", side="right", ways={
@@ -793,7 +806,7 @@ class Clashes(unittest.TestCase):
 
 class EveryMachineHasAWayIn(unittest.TestCase):
     """A machine paired, or one whose side arrives, crosses by its whole edge unless that edge is
-    another machine's already (the rig's beta.3 file of 01-10: the laptop's side set, no zone)."""
+    already assigned to another machine. A peer with a side and no zone still needs a way in."""
 
     def test_a_machine_with_no_zone_gets_its_whole_edge(self):
         held = settings(peer(A, "Ay", side="left"), peer(B, "Bee", side="right"), zones=[{"peer": A, "kind": "edge"}])
@@ -840,7 +853,7 @@ class Blocked(unittest.TestCase):
                         zones=[{"peer": A, "kind": "edge"}, {"peer": B, "kind": "edge", "off": True}])
         self.assertEqual(ways.blocked_sentence(held, B, "this PC"),
                          "Laptop has no way in: MacBook Pro already leads from the left edge of this PC. "
-                         "Give each its own thirds of that edge by moving the machines on the map, or move one to another side.")
+                         "Give each its own thirds of that edge by moving the computers on the map, or move one to another side.")
         self.assertEqual(ways.blocked_sentence(held, A, "this PC"), "")
 
     def test_thirds_left_free_by_another_machine_are_no_block(self):
@@ -881,15 +894,14 @@ class WayBack(unittest.TestCase):
     def test_the_sentence_names_the_machine_with_no_way_back(self):
         held = settings(peer(A, "Desk-PC", way_back=False), peer(B, "Bee", way_back=True), peer(C, "Sea"))
         self.assertEqual(ways.no_way_back_sentence(held, A),
-                         "Desk-PC has no way back to this machine: none of its edges leads here. Its own "
-                         "Crossing page says why.")
+                         "No edge on Desk-PC leads back here. Check its Crossing page.")
         self.assertEqual(ways.no_way_back_sentence(held, B), "")
         self.assertEqual(ways.no_way_back_sentence(held, C), "")
 
 
     def test_with_no_way_back_the_sender_names_the_machine_whose_zone_holds_that_side(self):
-        # The laptop on 02-10-2026: the Mac and the rig both on its left, the rig's edge in use.
-        held = settings(peer(A, "Mac", side="left"), peer(B, "Rig", side="left"),
+        # The laptop has the Mac and the PC both on its left, with the PC's edge in use.
+        held = settings(peer(A, "Mac", side="left"), peer(B, "Desk", side="left"),
                         zones=[{"peer": A, "kind": "edge", "off": True}, {"peer": B, "kind": "edge"}])
         self.assertEqual(ways.way_back_by(held, A), B)
         self.assertIsNone(ways.way_back_by(held, B))
@@ -901,8 +913,8 @@ class WayBack(unittest.TestCase):
         self.assertIsNone(ways.way_back_by(held, A))
 
     def test_what_each_machine_is_told_of_its_way_back_so_a_change_reaches_every_machine_it_touches(self):
-        # Moving one machine can open or close another's way back: Sol's review, 02-10-2026.
-        held = settings(peer(A, "Mac", side="left"), peer(B, "Rig", side="left"),
+        # Moving one machine can open or close another machine's way back.
+        held = settings(peer(A, "Mac", side="left"), peer(B, "Desk", side="left"),
                         zones=[{"peer": A, "kind": "edge", "off": True}, {"peer": B, "kind": "edge"}])
         before = ways.way_back_state(held)
         self.assertEqual(before, {A: (False, B), B: (True, None)})
@@ -928,12 +940,12 @@ class WayBack(unittest.TestCase):
     def test_the_sentence_names_the_machine_in_the_way_and_where_to_change_it(self):
         held = settings(peer(A, "Laptop-PC", side="right", way_back=False, way_back_by=B), peer(B, "Desk-PC"))
         self.assertEqual(ways.no_way_back_sentence(held, A),
-                         "Laptop-PC has Desk-PC on its left too, so none of its edges leads back here. On "
-                         "Laptop-PC's Crossing page, share that side by thirds or move one of them.")
+                         "Laptop-PC also has Desk-PC on its left, so no edge leads back here. On "
+                         "Laptop-PC's Crossing page, split that side into thirds or move a computer.")
         held["peers"][0]["way_back_by"] = C
         self.assertEqual(ways.no_way_back_sentence(held, A),
-                         "Laptop-PC has another machine on its left too, so none of its edges leads back here. On "
-                         "Laptop-PC's Crossing page, share that side by thirds or move one of them.")
+                         "Laptop-PC also has another computer on its left, so no edge leads back here. On "
+                         "Laptop-PC's Crossing page, split that side into thirds or move a computer.")
 
 
 class Arrangement(unittest.TestCase):
@@ -1178,7 +1190,7 @@ class SharingASide(unittest.TestCase):
         self.assertEqual(ways.ways(held, A)["parts"], list(ways.PARTS))
 
     def test_a_machine_left_with_no_third_keeps_a_part_zone_the_settings_accept(self):
-        # Sol's review: an empty `parts` made the Mac's store refuse the whole share.
+        # An empty `parts` made the Mac's store refuse the whole share.
         held = settings(peer(A, "Ay", side="right"), peer(B, "Bee", side="right"), peer(C, "Sea", side="right"),
                         zones=[{"peer": A, "kind": "part", "parts": ["start", "middle"]},
                                {"peer": C, "kind": "part", "parts": ["end"]},
@@ -1189,7 +1201,7 @@ class SharingASide(unittest.TestCase):
         self.assertNotIn("off", sea)
 
     def test_sharing_reports_every_machine_whose_way_back_it_changed_not_only_whose_zones(self):
-        # Sol's review: Sea's blocker moved from Ay to Bee, and only Ay and Bee were told.
+        # Sea's blocker moved from Ay to Bee, and only Ay and Bee were told.
         held = settings(peer(A, "Ay", side="right"), peer(B, "Bee", side="right"), peer(C, "Sea", side="right"),
                         zones=[{"peer": B, "kind": "part", "parts": ["middle"], "off": True},
                                {"peer": A, "kind": "edge"},
@@ -1419,7 +1431,7 @@ class PartOfTheEdgeIsOneChoiceWithTheEdge(unittest.TestCase):
         self.assertEqual(ways.pick_thirds(["edge", "notch"], []), (["notch"], ["middle"]))
 
     def test_a_click_on_a_third_toggles_it_the_last_turns_edge_off_and_one_while_off_lights_it_alone(self):
-        # The Ledger spec (docs/spec-crossing-page-a-ledger-10-10-2026.md section 3.3), map and ledger alike.
+        # The map and ledger must show the same way back.
         self.assertEqual(ways.toggle_third(["edge"], [], "middle"), (["part"], ["start", "end"]))
         self.assertEqual(ways.toggle_third(["part"], ["start", "end"], "middle"), (["edge"], list(ways.PARTS)))
         self.assertEqual(ways.toggle_third(["part"], ["middle"], "middle"), ([], ["middle"]))
@@ -1595,6 +1607,153 @@ class PartOfTheEdgeIsOneChoiceWithTheEdge(unittest.TestCase):
         self.assertEqual(ways.third_stretches(("right", 0, 50), own),
                          [("start", "right", 0, 33.0), ("middle", "right", 33.0, 50)])
         self.assertEqual(ways.third_stretches(("corner", "top_right", ""), own), [])
+
+
+class InnerDisplaySnapAndCornerTolerance(unittest.TestCase):
+    @staticmethod
+    def tall_and_short_tile(x=0, y=0):
+        # 2560x1440 beside 1920x1080 in a 240x77 tile:
+        # display "0" -> x=0..137.1429, y=0..77.0; display "1" -> x=137.1429..240.0, y=0..57.75.
+        return {
+            "x": x, "y": y, "w": 240, "h": 77,
+            "displays": {
+                "0": {"x": 0, "y": 0, "w": 2560, "h": 1440},
+                "1": {"x": 2560, "y": 0, "w": 1920, "h": 1080},
+            },
+        }
+
+    def test_snap_position_snaps_peer_flush_under_shorter_inner_display(self):
+        own = self.tall_and_short_tile()
+        dropped = {"x": 140, "y": 60, "w": 100, "h": 60}
+        layout = {HERE: own}
+
+        snapped = ways.snap_position(dropped, HERE, layout, radius=12)
+
+        self.assertEqual(snapped, {"x": 140, "y": 58, "w": 100, "h": 60})
+        self.assertTrue(ways.within_snap_radius(dropped, snapped, HERE, layout, 12))
+        contacts = ways.display_contacts(own, snapped)
+        self.assertEqual([(screen["display"], contact[0]) for screen, contact, _ in contacts], [("1", "bottom")])
+
+        held = settings(peer(A, "Ay"))
+        held["layout"] = {HERE: own, A: dropped}
+        out = crossing_state.drop(held, held["layout"], A, platform="pc", capable={HERE, A},
+                                  live=lambda _: True, gone=lambda _: False, now=100, snap_radius=12)
+        self.assertTrue(out["accepted"])
+        self.assertEqual(out["settings"]["layout"][A], snapped)
+        edge_zones = [z for z in out["settings"]["zones"] if z["peer"] == A and z["kind"] in ("edge", "part")]
+        self.assertEqual([(z["display"], z["side"]) for z in edge_zones], [("1", "bottom")])
+
+    def test_snap_position_snaps_multi_display_peer_shorter_monitor_onto_own(self):
+        own = {"x": 0, "y": 0, "w": 100, "h": 60}
+        dropped = self.tall_and_short_tile(x=-140, y=-60)
+        layout = {HERE: own}
+
+        snapped = ways.snap_position(dropped, HERE, layout, radius=12)
+
+        self.assertEqual(snapped, {"x": -140, "y": -58, "w": 240, "h": 77})
+        self.assertTrue(ways.within_snap_radius(dropped, snapped, HERE, layout, 12))
+        placed = {**dropped, **snapped}
+        held = settings(peer(A, "Ay"))
+        out = ways.compile_layout(held, {HERE: own, A: placed}, capable={HERE, A}, platform="pc", now=100)
+        self.assertTrue(out["accepted"])
+        edge_zones = [z for z in out["settings"]["zones"] if z["peer"] == A and z["kind"] in ("edge", "part")]
+        self.assertEqual([(z["side"], z["target_display"]) for z in edge_zones], [("top", "1")])
+
+    def test_snap_position_rounds_subpixel_display_edges_without_off_by_one_drift(self):
+        # Display "0" (1920x1080) ends at x=102.8571, y=57.75; int() would give (102, 57) with >0.5 drift.
+        own = {
+            "x": 0, "y": 0, "w": 240, "h": 77,
+            "displays": {
+                "0": {"x": 0, "y": 0, "w": 1920, "h": 1080},
+                "1": {"x": 1920, "y": 0, "w": 2560, "h": 1440},
+            },
+        }
+        # Snap a legacy tile below display "0" (y=57.75 -> 58) and aligned to its right seam (x=102.8571 -> 103).
+        dropped = {"x": 1, "y": 60, "w": 100, "h": 60}
+        snapped = ways.snap_position(dropped, HERE, {HERE: own}, radius=12)
+        self.assertEqual(snapped["y"], 58)
+        self.assertLessEqual(abs(snapped["y"] - 57.75), ways.DISPLAY_CONTACT_TOLERANCE)
+        contacts = ways.display_contacts(own, snapped)
+        self.assertIn(("0", "bottom"), [(screen["display"], contact[0]) for screen, contact, _ in contacts])
+
+        # Wide tile flush to display "1"'s right inner seam of tall_and_short (x=137.1429 -> 137, y=57.75 -> 58).
+        own_right = self.tall_and_short_tile()
+        wide = {"x": 139, "y": 60, "w": 160, "h": 80}
+        snapped_wide = ways.snap_position(wide, HERE, {HERE: own_right}, radius=12)
+        self.assertEqual((snapped_wide["x"], snapped_wide["y"]), (137, 58))
+        held = settings(peer(A, "Ay"))
+        out = ways.compile_layout(held, {HERE: own_right, A: snapped_wide}, capable={HERE, A}, now=100)
+        self.assertTrue(out["accepted"])
+        self.assertEqual({(screen["display"], contact[0]) for screen, contact, _ in
+                          ways.display_contacts(own_right, snapped_wide)},
+                         {("0", "right"), ("1", "bottom")})
+
+    def test_snap_position_rejects_floating_hull_snaps_that_do_not_touch_any_display(self):
+        own = self.tall_and_short_tile()
+        # Clear of display "0"'s bottom-right corner (137.14, 77): must not snap to floating hull y=77.
+        dropped = {"x": 160, "y": 75, "w": 100, "h": 60}
+        snapped = ways.snap_position(dropped, HERE, {HERE: own}, radius=12)
+        self.assertTrue(ways.display_contacts(own, snapped))
+        self.assertEqual(snapped["y"], 58)
+        self.assertFalse(ways.within_snap_radius(dropped, snapped, HERE, {HERE: own}, 12))
+
+        # Near display "0"'s bottom-right corner: floating (140, 77) is skipped in favour of corner (137, 77).
+        near_corner = {"x": 140, "y": 75, "w": 100, "h": 60}
+        snapped_corner = ways.snap_position(near_corner, HERE, {HERE: own}, radius=12)
+        self.assertEqual((snapped_corner["x"], snapped_corner["y"]), (137, 77))
+        self.assertEqual([(screen["display"], contact) for screen, contact, _ in
+                          ways.display_contacts(own, snapped_corner)],
+                         [("0", ("corner", "bottom_right", ""))])
+
+    def test_rect_contact_matches_touching_corners_within_display_tolerance(self):
+        tol = ways.DISPLAY_CONTACT_TOLERANCE
+        base = {"x": 0.0, "y": 0.0, "w": 100.5, "h": 57.75}
+        cases = (
+            ("top_left", {"x": -80, "y": -60, "w": 80, "h": 60}),
+            ("top_left", {"x": -80.5, "y": -60.5, "w": 80, "h": 60}),
+            ("top_right", {"x": 101, "y": -60, "w": 80, "h": 60}),
+            ("bottom_left", {"x": -80, "y": 58, "w": 80, "h": 60}),
+            ("bottom_right", {"x": 101, "y": 58, "w": 80, "h": 60}),
+            ("bottom_right", {"x": 100, "y": 58, "w": 80, "h": 60}),
+        )
+        for expected, other in cases:
+            with self.subTest(expected=expected, other=other):
+                self.assertEqual(ways._rect_contact(base, other, tol), ("corner", expected, ""))
+
+        # Scaled display corner contact compiles into a corner zone and is reported by corner_holder.
+        own = self.tall_and_short_tile()
+        diagonal = {"x": 240, "y": 58, "w": 100, "h": 60}
+        contacts = ways.display_contacts(own, diagonal)
+        self.assertEqual([(screen["display"], contact) for screen, contact, _ in contacts],
+                         [("1", ("corner", "bottom_right", ""))])
+        held = settings(peer(A, "Ay"), peer(B, "Bee"))
+        held["layout"] = {HERE: own, A: diagonal, B: {"x": -100, "y": 0, "w": 100, "h": 60}}
+        out = ways.compile_layout(held, held["layout"], capable={HERE, A, B}, platform="mac", now=100)
+        self.assertTrue(out["accepted"])
+        self.assertEqual(out["tiles"][A]["corners"], ["bottom_right"])
+        self.assertEqual(ways.corner_holder(out["settings"], "bottom_right", exclude=B), A)
+
+    def test_rect_contact_and_display_contacts_reject_gaps_over_half_map_unit(self):
+        tol = ways.DISPLAY_CONTACT_TOLERANCE
+        base = {"x": 0.0, "y": 0.0, "w": 100.0, "h": 57.0}
+        gapped = (
+            {"x": 100.51, "y": 0.0, "w": 80, "h": 60},
+            {"x": 101.0, "y": 0.0, "w": 80, "h": 60},
+            {"x": 0.0, "y": 57.6, "w": 80, "h": 60},
+            {"x": 100.0, "y": 57.51, "w": 80, "h": 60},
+            {"x": 100.6, "y": 57.0, "w": 80, "h": 60},
+            {"x": 101.0, "y": 58.0, "w": 80, "h": 60},
+            {"x": -80.6, "y": -60.0, "w": 80, "h": 60},
+            {"x": 0.0, "y": 0.0, "w": 100.0, "h": 57.0},
+        )
+        for other in gapped:
+            with self.subTest(other=other):
+                self.assertIsNone(ways._rect_contact(base, other, tol))
+
+        own = self.tall_and_short_tile()
+        self.assertEqual(ways.display_contacts(own, {"x": 140, "y": 59, "w": 100, "h": 60}), [])
+        self.assertEqual(ways.display_contacts(own, {"x": 240, "y": 59, "w": 100, "h": 60}), [])
+        self.assertEqual(ways.display_contacts(own, {"x": 241, "y": 58, "w": 100, "h": 60}), [])
 
 
 if __name__ == "__main__":

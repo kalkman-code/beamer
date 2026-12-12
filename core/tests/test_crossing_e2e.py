@@ -4,13 +4,13 @@ driven as the apps drive them, and every way across pushed through, asserting wh
 Every case asserts twice where a change travels: at once, on the machine where it was made, and once
 the desks have exchanged what they send, on both. `SETTLE_LIMIT` bounds how long that may take.
 
-On release/1.5.3 40a0f29 (rc12) 19 of these fail, among them an rc12 report from both machines'
-logs (switch_v6 raising "display and side go together" on the first push back, which disarms the
-way home), display metadata lost from the shared picture, and an endless `arrangement` exchange
-between two PCs diagonal to each other. docs/crossing-model-1.5.2.md has the list."""
+Regressions include a switch_v6 display-and-side validation failure that disarmed the way home,
+display metadata missing from the shared picture, and an endless `arrangement` exchange between
+two PCs diagonal to each other."""
 
 import copy
 import itertools
+import math
 import time
 import unittest
 from unittest import mock
@@ -171,6 +171,13 @@ class PerScreenPair(Pair):
                 self.assertEqual(self.net.landed(self.mac)[0], target_display)
                 self.net.shortcut(self.pc)
 
+    def test_a0_and_a1_corners_over_b1_route_to_b1(self):
+        for corner, display in (("bottom_right", "0"), ("bottom_left", "1")):
+            with self.subTest(corner=corner):
+                self.assertIs(self.net.push_corner(self.mac, corner, display=display), self.pc)
+                self.assertEqual(self.net.landed(self.pc)[0], "1")
+                self.net.shortcut(self.mac)
+
 
 class UnevenContactABA(Pair):
     DESKS = (("This Mac", "mac", {"0": Rect(0, 0, 100, 80), "1": Rect(100, 0, 100, 120)}, 90),
@@ -200,11 +207,58 @@ class UnevenContactABA(Pair):
         self.assertEqual(self.mac.screen.placed[-1][1], 40)
 
 
+class DriesDesk(PerScreenPair):
+    """Four 1920x1080 screens at full size: A's two are
+    side by side in its own arrangement with B's between them on the desk, and B's second screen below
+    its first. Every edge of every screen is pushed from both machines: the seam between A's own
+    screens leads to B, B's own seam stays on B, and every other edge is a wall."""
+
+    HD = (160, 90)
+    LAYOUT_OPTIONS = {"a_sizes": (HD, HD), "b_sizes": (HD, HD)}
+    DESKS = (("This Mac", "mac", {"0": Rect(0, 0, 1920, 1080), "1": Rect(1920, 0, 1920, 1080)}, 90),
+             ("DESK-WIN11", "pc", {"0": Rect(0, 0, 1920, 1080), "1": Rect(0, 1080, 1920, 1080)}, 60))
+
+    def test_every_edge_of_every_screen_from_both_machines(self):
+        routes = (
+            ("mac", "0", "right", "pc", ("0", "left")),
+            ("mac", "1", "left", "pc", ("0", "right")),
+            ("mac", "0", "left", "mac", None), ("mac", "0", "top", "mac", None),
+            ("mac", "0", "bottom", "mac", None), ("mac", "1", "right", "mac", None),
+            ("mac", "1", "top", "mac", None), ("mac", "1", "bottom", "mac", None),
+            ("pc", "0", "left", "mac", ("0", "right")),
+            ("pc", "0", "right", "mac", ("1", "left")),
+            ("pc", "0", "top", "pc", None), ("pc", "0", "bottom", "pc", None),
+            ("pc", "1", "left", "pc", None), ("pc", "1", "right", "pc", None),
+            ("pc", "1", "bottom", "pc", None), ("pc", "1", "top", "pc", None),
+        )
+        desks = {"mac": self.mac, "pc": self.pc}
+        for start, display, side, to, landing in routes:
+            with self.subTest(start=start, display=display, side=side):
+                holder = desks[start]
+                self.assertIs(self.net.at(holder), holder)
+                self.assertIs(self.net.push(holder, side, display=display), desks[to])
+                if landing is not None:
+                    self.assertEqual(self.net.landed(desks[to]), landing)
+                    self.assertIs(self.net.shortcut(holder), holder)
+
+    def test_landing_keeps_the_height_along_the_seam_both_ways(self):
+        for along in (0.2, 0.5, 0.8):
+            with self.subTest(along=along):
+                self.assertIs(self.net.push(self.mac, "right", along, display="0"), self.pc)
+                self.assertAlmostEqual(self.pc.screen.placed[-1][1] / 1080, along, delta=0.01)
+                self.assertIs(self.net.push(self.mac, "left", along, display="0"), self.mac)
+                self.assertEqual(self.net.landed(self.mac), ("0", "right"))
+                self.assertAlmostEqual(self.mac.screen.placed[-1][1] / 1080, along, delta=0.01)
+
+    def test_a_round_trip_through_b_goes_from_a0_to_a1(self):
+        self.assertIs(self.net.push(self.mac, "right", display="0"), self.pc)
+        self.assertIs(self.net.push(self.mac, "right", display="0"), self.mac)
+        self.assertEqual(self.net.landed(self.mac), ("1", "left"))
+
+
 class Rc12Report(Pair):
-    """10-10, rc12, from both machines' logs: the Mac crossed up to the rig and the rig's first push back
-    raised in switch_v6 ("display and side go together"), leaving its zones disarmed; the user then moved
-    This Mac to the rig's right and back below on the rig's map, and neither crossed until a shortcut
-    re-armed it."""
+    """A failed push back through a zone with mismatched display and side left its zones disarmed.
+    Map edits did not restore crossings until a shortcut re-armed them."""
 
     def test_the_first_crossing_back_after_pairing_lands_home(self):
         self.assert_round_trip(self.mac, self.pc, "right", "default side")
@@ -212,18 +266,18 @@ class Rc12Report(Pair):
     def test_moved_on_the_driven_rigs_map_and_back_every_way_still_crosses(self):
         self.assertTrue(self.place(self.mac, self.pc, "top"))
         self.settled()
-        self.assert_cross(self.mac, "top", self.pc, "Mac up to the rig")
-        self.assert_cross(self.mac, "bottom", self.mac, "rig's first push back")
+        self.assert_cross(self.mac, "top", self.pc, "Mac up to the PC")
+        self.assert_cross(self.mac, "bottom", self.mac, "PC's first push back")
         self.assert_cross(self.mac, "top", self.pc, "Mac up again")
-        self.assertTrue(self.place(self.pc, self.mac, "right"), "rig's map: Mac to its right")
+        self.assertTrue(self.place(self.pc, self.mac, "right"), "PC's map: Mac to its right")
         self.assert_cross(self.mac, "right", self.mac, "rig: pushed right at once")
         self.assert_cross(self.mac, "left", self.pc, "Mac: rig now on its left")
-        self.assertTrue(self.place(self.pc, self.mac, "bottom"), "rig's map: Mac back below")
+        self.assertTrue(self.place(self.pc, self.mac, "bottom"), "PC's map: Mac back below")
         self.assert_cross(self.mac, "bottom", self.mac, "rig: pushed down at once")
         self.settled()
         self.assert_agree()
         self.assert_round_trip(self.mac, self.pc, "top", "after settling")
-        self.assert_round_trip(self.pc, self.mac, "bottom", "the rig's own pointer")
+        self.assert_round_trip(self.pc, self.mac, "bottom", "the PC's own pointer")
 
 
 class Sides(Pair):
@@ -284,7 +338,7 @@ class Moves(Pair):
 
 class Thirds(Pair):
     """Whole edge and every combination of thirds, picked on the page; a third crosses only when
-    picked, and the pick survives drops on either machine's map (rc12: thirds lost on drop)."""
+    picked, and the pick survives drops on either machine's map."""
 
     def test_every_combination_of_thirds(self):
         self.assertTrue(self.place(self.mac, self.pc, "right"))
@@ -337,7 +391,9 @@ class Corners(Pair):
 class Ledger(Pair):
     """Ledger clicks update both the local engine and a visiting pointer's responder."""
 
-    def assert_ledger_thirds(self, on, other, side, picked, label):
+    def assert_ledger_thirds(self, on, other, side, picked, label, *, left_out=False):
+        # Shortcut visits fall back to the whole layout edge, including left-out drivers (#84).
+        visiting_thirds = THIRD_AT if not picked else picked
         for third, along in THIRD_AT.items():
             with self.subTest(third=third, pointer="own", label=label):
                 self.assertIs(self.net.at(on), on)
@@ -347,7 +403,7 @@ class Ledger(Pair):
                     self.assertIs(self.net.push(on, side, along), on, f"{label}: {third} is a wall")
             with self.subTest(third=third, pointer="visiting", label=label):
                 self.assertIs(self.net.shortcut(other, on), on)
-                self.assertIs(self.net.push(other, side, along), other if third in picked else on,
+                self.assertIs(self.net.push(other, side, along), other if third in visiting_thirds else on,
                               f"{label}: visiting pointer, {third}")
                 self.assertIs(self.net.shortcut(other), other)
 
@@ -461,7 +517,7 @@ class Ledger(Pair):
                     self.assertEqual(on.settings, before)
                     self.assertEqual(on.shell.sent_count, sent)
                     self.assertEqual(on.machine.settings.saves, saves)
-                self.assert_ledger_thirds(on, other, "right", [], "left out")
+                self.assert_ledger_thirds(on, other, "right", [], "left out", left_out=True)
                 on.shell.put_back(other)
                 self.assert_ledger_thirds(on, other, "right", ["middle", "end"], "put back")
                 self.assertIs(self.net.push_corner(on, "top_left"), other, "put back keeps Corner")
@@ -478,26 +534,29 @@ class Ledger(Pair):
                         self.settled()
                     for third in ("start", "end", "middle"):
                         self.assertTrue(on.shell.click_third(other, third))
-                        self.assertIs(self.net.push(other, "right", THIRD_AT[third]), on,
-                                      f"{phase}: clicked third must become a wall while driven")
+                        self.assertIs(self.net.push(other, "right", THIRD_AT[third]),
+                                      other if third == "middle" else on,
+                                      f"{phase}: last third off retains the driver's layout return")
+                    self.assertIs(self.net.shortcut(other, on), on)
                     self.assertTrue(on.shell.click_edge_text(other))
                     self.assertIs(self.net.push(other, "right"), other, "Edge text re-arms while driven")
                     self.assertIs(self.net.shortcut(other, on), on)
                     self.assertTrue(on.shell.click_corner(other, "top_right"))
                     self.assertTrue(on.shell.click_edge_text(other))
-                    self.assertIs(self.net.push(other, "right"), on, "Edge off applies while driven")
+                    self.assertIs(self.net.push(other, "right"), other, "Edge off retains the layout return")
+                    self.assertIs(self.net.shortcut(other, on), on)
                     self.assertIs(self.net.push_corner(other, "top_right"), other,
                                   "Corner on applies while driven and survives Edge off")
                     self.assertIs(self.net.shortcut(other, on), on)
                     self.assertTrue(on.shell.click_corner(other, "top_right"))
-                    self.assertIs(self.net.push_corner(other, "top_right"), on,
-                                  "lit dot off applies while driven")
+                    self.assertIs(self.net.push_corner(other, "top_right"), other,
+                                  "lit dot off retains the layout return")
                     self.assertTrue(on.shell.click_edge_text(other))
                     self.assertIs(self.net.shortcut(other), other)
 
 
 class EdgeOff(Pair):
-    """Edge off and on again, with a drop in place between (rc11: Edge off did not reach the map)."""
+    """An edge disabled on the page stays disabled through a map drop and can be turned back on."""
 
     def test_off_holds_through_a_drop_and_on_again_crosses(self):
         self.assertTrue(self.place(self.mac, self.pc, "right"))
@@ -602,9 +661,51 @@ class TwoDisplays(Desks):
         self.assertIs(self.net.push(mac, "top", display="0"), mac, "the built-in display's top is a wall")
 
 
+class BesideAndBelow(Desks):
+    """The usual two-screen desk: a Mac's built-in screen with an external one to its right, and the
+    PC dropped beside the external one, then below the built-in one. Only the screen that touches the
+    PC crosses; the seam between the Mac's own screens stays the Mac's."""
+
+    DESKS = (("This Mac", "mac", {"0": Rect(0, 0, 1728, 1117), "1": Rect(1728, 0, 2560, 1440)}, 90),
+             ("DESK-WIN11", "pc", PC_DISPLAYS, 60))
+
+    def setUp(self):
+        super().setUp()
+        self.mac, self.pc = self.desk["This Mac"], self.desk["DESK-WIN11"]
+        self.settled()
+
+    def test_beside_the_external_screen(self):
+        own = self.mac.settings["layout"][self.mac.id]
+        self.assertTrue(self.mac.shell.drop(self.pc, own["x"] + own["w"], own["y"]))
+        self.settled()
+        self.assertIs(self.net.push(self.mac, "right", display="0"), self.mac, "own seam")
+        self.assertIs(self.net.push(self.mac, "right", display="1"), self.pc)
+        self.assertEqual(self.net.landed(self.pc)[1], "left")
+        self.assertIs(self.net.push(self.mac, "left"), self.mac)
+        self.assertEqual(self.net.landed(self.mac), ("1", "right"))
+
+    def test_below_the_built_in_screen(self):
+        own = self.mac.settings["layout"][self.mac.id]
+        tile = self.mac.settings["layout"][self.pc.id]
+        frame = next(frame for frame in ways._display_frames(own) if frame["display"] == "0")
+        # The PC is as wide as the whole Mac, so it hangs off to the left to stay clear of the taller
+        # external screen.
+        x = math.floor(frame["x"] + frame["w"]) - tile["w"]
+        self.assertTrue(self.mac.shell.drop(self.pc, x, math.ceil(frame["y"] + frame["h"])))
+        self.settled()
+        placed = self.mac.settings["layout"][self.pc.id]
+        self.assertLess(placed["y"], own["y"] + own["h"], "snapped below the external screen instead")
+        self.assertIs(self.net.push(self.mac, "bottom", display="1"), self.mac, "the external screen's bottom")
+        self.assertIs(self.net.push(self.mac, "bottom", 0.3, display="0"), self.pc)
+        self.assertEqual(self.net.landed(self.pc)[1], "top")
+        self.assertIs(self.net.push(self.mac, "top", 0.3), self.pc, "past the built-in screen's left end")
+        self.assertIs(self.net.push(self.mac, "top", 0.8), self.mac)
+        self.assertEqual(self.net.landed(self.mac), ("0", "bottom"))
+
+
 class Three(Desks):
-    """This Mac, the rig and a Linux PC: two peers sharing one side by thirds, chains, and a third
-    machine dropped and moved (rc12: the split undone by a compile)."""
+    """This Mac, the PC and a Linux PC: two peers sharing one side by thirds, chains, and a third
+    machine dropped and moved without recompiling away the split."""
 
     DESKS = (("This Mac", "mac", MAC_DISPLAYS, 90), ("DESK-WIN11", "pc", PC_DISPLAYS, 60),
              ("Fedora", "pc", {"0": Rect(0, 0, 2560, 1600)}, 120))
@@ -620,7 +721,7 @@ class Three(Desks):
         self.assert_agree()
         self.assert_round_trip(self.mac, self.pc, "top", "rig above", along=0.25, back=0.75)
         self.assert_round_trip(self.mac, self.linux, "left", "Fedora left")
-        self.assert_round_trip(self.pc, self.mac, "bottom", "the rig's own pointer")
+        self.assert_round_trip(self.pc, self.mac, "bottom", "the PC's own pointer")
         self.assert_round_trip(self.linux, self.mac, "right", "Fedora's own pointer")
 
     def test_two_on_one_side_split_by_the_map_and_kept_through_a_drop(self):
@@ -669,14 +770,13 @@ class Three(Desks):
 
 
 class Rc14Corner(Three):
-    """10-10, rc14, from the Mac's and the rig's logs: the rig's corner for the Mac (top left, edges
-    off) sent input home onto the very end of the Mac's bottom edge, which is also its left edge, and
-    the hand still moving left crossed the Mac's left zone to the machine there 14 ms later."""
+    """A corner sends input home to the end of the Mac's bottom edge, which is also its left edge.
+    Without arrival grace, the same leftward push triggered the Mac's left zone 14 ms later."""
 
     def test_a_corner_crossing_home_lands_clear_of_the_edge_beside_it(self):
-        # The rig half a tile left of centre, so Fedora shares part of its top edge. Placed before the
-        # tiles were exchanged, the rig sometimes went exactly below the Mac instead; Fedora then
-        # touched the rig's top left corner and, since 1.5.3, holds it, so the Mac's corner was refused.
+        # The PC half a tile left of centre, so Fedora shares part of its top edge. Placed before the
+        # tiles were exchanged, the PC sometimes went exactly below the Mac instead; Fedora then
+        # touched the PC's top left corner and, since 1.5.3, holds it, so the Mac's corner was refused.
         self.settled()
         self.assertTrue(self.place(self.mac, self.pc, "bottom", shift=-self.mac.settings["layout"][self.mac.id]["w"] // 2))
         self.assertTrue(self.place(self.mac, self.linux, "left"))
@@ -684,8 +784,8 @@ class Rc14Corner(Three):
         for corner in ("top_left", "top_right"):
             with self.subTest(corner=corner):
                 self.assertTrue(self.pc.shell.edit(self.mac, ["corner"], corner=corner))
-                self.assert_cross(self.mac, "bottom", self.pc, "Mac down to the rig", along=0.25)
-                self.assertIs(self.net.push_corner(self.mac, corner), self.mac, f"the rig's {corner} corner home")
+                self.assert_cross(self.mac, "bottom", self.pc, "Mac down to the PC", along=0.25)
+                self.assertIs(self.net.push_corner(self.mac, corner), self.mac, f"the PC's {corner} corner home")
                 display, side = self.net.landed(self.mac)
                 self.assertEqual(side, "bottom", "landed on the Mac's bottom edge")
                 x, y = self.mac.screen.placed[-1]

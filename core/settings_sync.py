@@ -16,10 +16,12 @@ some, so each end has an adapter here: `mac_values`/`apply_mac` read and write t
 settings dict, `pc_values`/`apply_pc` the PC's Config. The shortcut is a way in the 1.4.x
 settings, so the adapters read and write it there.
 
-Never shared, whatever the switch says: zones (the ways, thirds and corner), `side`, the direction
+Never shared by Same on all machines: zones (the ways, thirds and corner), `side`, the direction
 switches, the Mac's notch way in and notch look, the haptics, whether crossings animate on each
 screen, whether a full-screen app holds the edges, appearance, and per-system keyboard mapping.
 Windows administrator mode is a per-PC registry preference, outside settings and this protocol.
+Match design with additionally adopts the selected peer's reciprocal crossing ways; its optional
+snapshot excludes device-local notch choices, permissions and connection details.
 """
 
 import base64
@@ -28,28 +30,39 @@ import binascii
 import re
 import time
 
-from . import effects
+from . import crossing_designs, custom_colours, effects, effect_gallery
+from . import media_key_policy
 from .i18n import N_, tr, trc
-from .protocol import MACHINE_ID_SIZE, MAX_PEERS
+from .protocol import MACHINE_ID_SIZE, MAX_PEERS, MAX_RESISTANCE_PX
+from .return_edge import CURSOR_CENTERING_DEFAULT, CURSOR_CENTERING_MODES
 
 TRIGGER_STYLES = ("double_tap", "hold")
 GLOW_STYLES = ("glow", "beam") + effects.EFFECT_IDS
 GLOW_COLOURS = ("signal", "colourful", "ocean", "sunset", "mono", "aurora") + effects.PACK_IDS
+
+
+def valid_shortcut_colour(value):
+    return isinstance(value, str) and (value == "match" or value in GLOW_COLOURS or custom_colours.valid(value))
+
+
 LENGTHS = tuple(value for value, _name in effects.LENGTHS)
 # Keys a trigger cannot be, beside characters and media keys, which the receiver's own table rejects.
 NOT_TRIGGERS = ("browser_back", "browser_forward", "backspace", "tab", "enter", "esc", "space", "print_screen")
 
-CROSSING_KEYS = ("resistance_px", "block_while_dragging", "shortcut", "trigger_key", "shortcut_goes_to", "trigger_style", "double_tap_ms")
-SHORTCUT_KEYS = ("shortcut", "trigger_key", "shortcut_goes_to", "trigger_style", "double_tap_ms")
-CROSSING_GROUP_KEYS = ("resistance_px", "block_while_dragging")
-DESIGN_KEYS = ("glow_style", "glow_colour", "effect_length", "effect_size", "effect_pace",
-               "effect_size_fraction", "frame_rate", "shortcut_arrival", "shortcut_arrival_style")
+CROSSING_KEYS = ("resistance_px", "block_while_dragging", "cursor_centering", "shortcut", "trigger_key", "shortcut_goes_to", "trigger_style", "double_tap_ms", "media_policy", "home_chord", "pause_chord")
+SHORTCUT_KEYS = ("shortcut", "trigger_key", "shortcut_goes_to", "trigger_style", "double_tap_ms", "media_policy", "home_chord", "pause_chord")
+CROSSING_GROUP_KEYS = ("resistance_px", "block_while_dragging", "cursor_centering")
+DESIGN_KEYS = ("glow_style", "glow_colour", "shortcut_colour", "effect_length", "effect_size", "effect_pace",
+               "effect_size_fraction", "frame_rate", "shortcut_arrival", "shortcut_arrival_style",
+               "surprise_style", "surprise_style_pool", "surprise_styles", "surprise_colour",
+               "surprise_size", "surprise_length", "crossing_designs", "style_favourites")
+FOLLOW_KEYS = DESIGN_KEYS + CROSSING_GROUP_KEYS
 GROUP_KEYS = {"crossing": CROSSING_GROUP_KEYS, "design": DESIGN_KEYS, "shortcut": SHORTCUT_KEYS, "names": ()}
 ALL_GROUPS = tuple(GROUP_KEYS)
-DESIGN_UNAVAILABLE = N_("Design not available yet: connect to this machine with Beamer 1.5.0 beta.6 or later.")
-NEEDS_DESIGN_SYNC = N_("Needs beta.6 or later")
-OLD_PEER_NOTE = N_("A connected machine is unavailable until it has beta.6 or later.")
-NO_MACHINE_CONNECTED = N_("No paired machine is connected.")
+DESIGN_UNAVAILABLE = N_("Design unavailable. Connect this computer and update Beamer on it.")
+NEEDS_DESIGN_SYNC = N_("Update Beamer")
+OLD_PEER_NOTE = N_("Update Beamer on the connected computer to use this.")
+NO_MACHINE_CONNECTED = N_("No paired computer is connected.")
 GROUP_LABELS = {"crossing": N_("Crossing"), "design": N_("Design"), "shortcut": N_("Shortcut"), "names": N_("Names")}
 SHARED_LABELS = {"Resistance": N_("Resistance"), "drag protection": N_("drag protection"),
                  "Shortcut": N_("Shortcut")}
@@ -173,12 +186,20 @@ def revert_groups(snapshot, current_groups):
 # `crossing_methods`.
 PC_FIELDS = {
     "resistance_px": "crossing_resistance_px", "block_while_dragging": "block_while_dragging",
+    "cursor_centering": "cursor_centering",
     "trigger_key": "trigger_key", "shortcut_goes_to": "shortcut_goes_to",
     "trigger_style": "trigger_style", "double_tap_ms": "double_tap_ms",
+    "media_policy": "media_policy", "home_chord": "home_chord",
+    "pause_chord": "pause_chord",
     "glow_style": "glow_style", "glow_colour": "glow_colour", "effect_length": "effect_length",
     "effect_size": "effect_size", "effect_pace": "effect_pace", "effect_size_fraction": "effect_size_fraction",
     "frame_rate": "frame_rate",
     "shortcut_arrival": "shortcut_arrival", "shortcut_arrival_style": "shortcut_arrival_style",
+    "surprise_style": "surprise_style", "surprise_style_pool": "surprise_style_pool",
+    "surprise_styles": "surprise_styles", "surprise_colour": "surprise_colour",
+    "surprise_size": "surprise_size", "surprise_length": "surprise_length",
+    "crossing_designs": "crossing_designs",
+    "style_favourites": "style_favourites",
 }
 # The Mac keeps the shortcut's key at the top of its settings and the rest in `crossing`.
 MAC_TOP_LEVEL = ("trigger_key", "trigger_style", "double_tap_ms")
@@ -189,12 +210,29 @@ def _whole(value, low, high):
 
 
 def _valid(key, value, trigger_keys):
+    if key == "style_favourites":
+        return effect_gallery.valid_favourites(value)
     if key == "resistance_px":
-        return _whole(value, 0, 500)
-    if key in ("block_while_dragging", "shortcut", "shortcut_arrival"):
+        return _whole(value, 0, MAX_RESISTANCE_PX)
+    if key in ("block_while_dragging", "shortcut", "shortcut_arrival", "surprise_style", "surprise_colour",
+               "surprise_size", "surprise_length"):
         return isinstance(value, bool)
+    if key == "cursor_centering":
+        return isinstance(value, str) and value in CURSOR_CENTERING_MODES
+    if key == "surprise_style_pool":
+        return value in ("all", "selected")
+    if key == "surprise_styles":
+        from . import surprise
+        return (isinstance(value, (list, tuple))
+                and all(isinstance(style, str) and style in surprise.ALL_STYLES for style in value)
+                and len(value) == len(set(value)))
     if key == "shortcut_goes_to":
         return value in ("last", "next", "ticked")
+    if key == "media_policy":
+        return value in media_key_policy.POLICIES
+    if key in ("home_chord", "pause_chord"):
+        from .ways import valid_jump_key
+        return value == "" or valid_jump_key(value)
     if key == "trigger_key":
         return isinstance(value, str) and value in trigger_keys and value not in NOT_TRIGGERS
     if key == "trigger_style":
@@ -204,7 +242,9 @@ def _valid(key, value, trigger_keys):
     if key == "glow_style":
         return value in GLOW_STYLES
     if key == "glow_colour":
-        return value in GLOW_COLOURS
+        return value in GLOW_COLOURS or custom_colours.valid(value)
+    if key == "shortcut_colour":
+        return valid_shortcut_colour(value)
     if key == "effect_length":
         return value in LENGTHS
     if key == "effect_size":
@@ -217,6 +257,8 @@ def _valid(key, value, trigger_keys):
         return value in tuple(value for value, _name, _divisor in effects.FRAME_RATES)
     if key == "shortcut_arrival_style":
         return value in effects.SWITCH_STYLES
+    if key == "crossing_designs":
+        return isinstance(value, dict)
     return False
 
 
@@ -378,7 +420,22 @@ def read_layout_state(data, now=None):
                         or rect["w"] < 1 or rect["h"] < 1):
                     return None
                 accepted_screens[key] = {name: rect[name] for name in ("x", "y", "w", "h")}
+                from core import screen_sizes
+                pixels = rect.get("pixel_w"), rect.get("pixel_h")
+                if screen_sizes.valid_pixels(pixels):
+                    accepted_screens[key].update(pixel_w=pixels[0], pixel_h=pixels[1])
+                if "mm_w" in rect or "mm_h" in rect:
+                    from core.physical_displays import millimetres
+                    size = millimetres(rect.get("mm_w"), rect.get("mm_h"))
+                    if size is None or any(type(rect.get(name)) is not int for name in ("mm_w", "mm_h")):
+                        return None
+                    accepted_screens[key].update(mm_w=size[0], mm_h=size[1])
             accepted_tile["displays"] = accepted_screens
+            if "display_picture" in tile:
+                from core.physical_displays import valid_picture
+                if not valid_picture(tile["display_picture"], accepted_screens):
+                    return None
+                accepted_tile["display_picture"] = copy.deepcopy(tile["display_picture"])
             offsets = tile.get("display_offsets", {})
             if (not isinstance(offsets, dict) or len(offsets) > 16
                     or any(key not in accepted_screens or not isinstance(offset, dict)
@@ -389,8 +446,14 @@ def read_layout_state(data, now=None):
                 accepted_tile["display_offsets"] = {
                     key: {"x": offset["x"], "y": offset["y"]} for key, offset in offsets.items()
                 }
-        elif tile.get("display_offsets"):
+        elif tile.get("display_offsets") or "display_picture" in tile:
             return None
+        from core import screen_sizes
+        if screen_sizes.MAP_FRAMES in tile:
+            picture = tile[screen_sizes.MAP_FRAMES]
+            if not screen_sizes.valid_frames(picture, accepted_tile.get("displays", {})):
+                return None
+            accepted_tile[screen_sizes.MAP_FRAMES] = copy.deepcopy(picture)
         accepted[machine] = accepted_tile
     return {"set_at": stamp, "by": state.get("by", ""), "tiles": accepted}
 
@@ -409,11 +472,35 @@ def layout_recipients(peers, source=None):
             if peer != source and "settings" in capabilities and "layout" in capabilities]
 
 
-def for_capabilities(data, capabilities):
+def for_capabilities(data, capabilities, own_id=None):
     """Drop optional settings members a peer did not advertise support for."""
     result = dict(data)
+    crossing = result.get("crossing")
+    if isinstance(crossing, dict) and "media_policy" in crossing:
+        stamps = data.get("stamps") if isinstance(data.get("stamps"), dict) else {}
+        policy_stamp = _stamp_pair(stamps.get("media_policy"), MAX_STAMP)
+        author = policy_stamp[1] if policy_stamp is not None else data.get("by")
+        if own_id and author == own_id:
+            # The authored direction is local to its author. A relayed value already describes
+            # the direction for every peer, so mirror it only on the first hop.
+            crossing = dict(crossing)
+            crossing["media_policy"] = media_key_policy.for_peer(crossing["media_policy"])
+            result["crossing"] = crossing
     if "profiles" not in capabilities:
         result.pop("desk", None)
+    elif isinstance(result.get("desk"), dict):
+        desk = copy.deepcopy(result["desk"])
+        profiles = desk.get("profiles")
+        if isinstance(profiles, dict):
+            for profile in profiles.values():
+                if not isinstance(profile, dict):
+                    continue
+                if "desk_zone_registers_v1" in capabilities:
+                    profile.pop("zones", None)
+                else:
+                    profile.pop("zone_registers", None)
+                    profile.pop("notch_registers", None)
+        result["desk"] = desk
     if "layout" not in capabilities:
         result.pop("layout", None)
     elif "displays" not in capabilities and isinstance(result.get("layout"), dict):
@@ -421,9 +508,21 @@ def for_capabilities(data, capabilities):
         tiles = layout.get("tiles")
         if isinstance(tiles, dict):
             layout["tiles"] = {machine: {key: value for key, value in tile.items()
-                                         if key not in ("displays", "display_offsets")}
+                                         if key not in ("displays", "display_offsets", "display_picture", "display_map_frames")}
                                if isinstance(tile, dict) else tile for machine, tile in tiles.items()}
         result["layout"] = layout
+    if "physical_display_v1" not in capabilities and isinstance(result.get("layout"), dict):
+        result["layout"] = copy.deepcopy(result["layout"])
+        for tile in result["layout"].get("tiles", {}).values():
+            tile.pop("display_picture", None)
+            for screen in tile.get("displays", {}).values():
+                screen.pop("mm_w", None)
+                screen.pop("mm_h", None)
+    if "physical_display_v1" not in capabilities and isinstance(result.get("desk"), dict):
+        result["desk"] = copy.deepcopy(result["desk"])
+        for profile in result["desk"].get("profiles", {}).values():
+            for tile in profile.get("picture", {}).get("tiles", {}).values():
+                tile.pop("display_picture", None)
     return result
 
 
@@ -453,10 +552,14 @@ def read_design_state(data, trigger_keys, now=None):
     values = state.get("values")
     if not isinstance(values, dict):
         return None
-    accepted = {key: values[key] for key in DESIGN_KEYS
+    accepted = {key: values[key] for key in FOLLOW_KEYS
                 if key in values and _valid(key, values[key], trigger_keys)}
     _normalise_design(accepted, default_size="effect_size" not in values)
     result = {"set_at": set_at, "by": by, "values": accepted}
+    from . import crossing_follow
+    crossing = crossing_follow.read(state.get("crossing"))
+    if crossing is not None:
+        result["crossing"] = crossing
     if "path" in state:
         path = state["path"]
         if (not isinstance(path, list) or not 1 <= len(path) <= MAX_PEERS + 1
@@ -484,7 +587,7 @@ def followed_design(current, state, source, follower, same_on, set_at_here, by_h
                     own_id="", force=False):
     """Adopt a selected leader, then compare versions against that leader's last adopted state.
     The returned stamp is the adoption cursor, never this machine's advertisement version."""
-    if state is None or source != follower or same_on:
+    if state is None or source != follower or (same_on and "crossing" not in state):
         return None
     path = list(state.get("path", []))
     if not path:
@@ -494,9 +597,12 @@ def followed_design(current, state, source, follower, same_on, set_at_here, by_h
     if not force and not design_arrived(state, set_at_here, by_here):
         return None
     values = dict(current)
-    values.update(_with_continuous({key: value for key, value in state["values"].items() if key in DESIGN_KEYS}))
-    changed = any(current.get(key) != values.get(key) for key in DESIGN_KEYS)
+    if not same_on:
+        values.update(_with_continuous({key: value for key, value in state["values"].items() if key in FOLLOW_KEYS}))
+    changed = any(current.get(key) != values.get(key) for key in FOLLOW_KEYS)
     result = {"changed": changed, "values": values, "set_at": state["set_at"], "by": state["by"]}
+    if "crossing" in state:
+        result["crossing"] = copy.deepcopy(state["crossing"])
     if own_id:
         result["path"] = path + [own_id]
     return result
@@ -546,14 +652,15 @@ def follow_lock(following, same_on, desktops):
 
 
 def following_banner(name):
-    return tr("Following {name}'s design").format(name=name)
+    """Kept for callers; Match design with now says "Matching" (see matching_banner)."""
+    return matching_banner(name)
 
 
 def design_change_stamp(current, incoming, set_at_here, source_state, own_id, now=None):
     """A Same-on Design change announced as this machine's direct state, or None if unchanged."""
     if not isinstance(current, dict) or not isinstance(incoming, dict):
         return None
-    if not any(key in incoming and current.get(key) != incoming[key] for key in DESIGN_KEYS):
+    if not any(key in incoming and current.get(key) != incoming[key] for key in FOLLOW_KEYS):
         return None
     held = int(set_at_here or 0)
     if isinstance(source_state, dict) and type(source_state.get("set_at")) is int:
@@ -615,6 +722,10 @@ def _valid_envelope(data, now=None):
 
 
 def _normalise_design(values, default_size=False):
+    from core.colour_catalogue import migrate
+    for key in ("glow_colour", "shortcut_colour"):
+        if key in values:
+            values[key] = migrate(values[key])
     if "effect_pace" in values or "effect_length" in values:
         pace_value, _fraction, length, _size = effects.design_values(
             values.get("effect_pace"), None, values.get("effect_length"))
@@ -663,7 +774,7 @@ def arrived(data, set_at_here, trigger_keys, by_here="", now=None, current_group
 
 # Each shared value's own stamp, (set_at, by), since 1.5.2 (WIRE.md section 10, "stamps"): an edit
 # carries only what a person changed, so values a machine missed or never set no longer ride along
-# with someone's edit and overwrite real choices everywhere (rc14, 10-10-2026).
+# with someone's edit and overwrite real choices everywhere.
 STAMPED_KEYS = CROSSING_KEYS + DESIGN_KEYS
 
 
@@ -720,7 +831,8 @@ def _value_group(key):
     return "crossing" if key in CROSSING_GROUP_KEYS else "shortcut" if key in SHORTCUT_KEYS else "design"
 
 
-def merge(data, stamps_here, set_at_here, trigger_keys, by_here="", on_here=False, now=None, current_groups=None):
+def merge(data, stamps_here, set_at_here, trigger_keys, by_here="", on_here=False, now=None, current_groups=None,
+          designs_here=None, own_id=""):
     """What a `settings` message brings, key by key: None when it is not one, else a dict of
     `policy` -- (on, set_at, values) as `arrived` gives it when the whole state is newer, which
     decides on, off and the groups, else None -- `on` and `groups` as they stand after it,
@@ -753,6 +865,16 @@ def merge(data, stamps_here, set_at_here, trigger_keys, by_here="", on_here=Fals
             stamp = _stamp_pair(sent.get(key), now) if "stamps" in data else whole
             if stamp is None:
                 continue
+            if (key == "crossing_designs" and designs_here is not None
+                    and any("_revision" in entry for entry in crossing_designs.clean(value).values())):
+                merged_designs = crossing_designs.merge_incoming(designs_here, value, own_id)
+                if merged_designs != crossing_designs.clean(designs_here):
+                    taken[key] = value
+                    taken_stamps[key] = stamp if _newer(stamp, held[key]) else held[key]
+                if (crossing_designs.sync_fits(value)
+                        and crossing_designs.needs_answer(merged_designs, value, own_id)):
+                    answer = True
+                continue
             if _newer(stamp, held[key]):
                 taken[key], taken_stamps[key] = value, stamp
             elif _newer(held[key], stamp):
@@ -781,8 +903,9 @@ def _with_shortcut(methods, on):
     return ways + ["shortcut"] if on else ways
 
 
-def mac_values(raw):
-    """The shared values in the Mac's raw settings dict (settings_store.config_to_raw)."""
+def mac_values(raw, own_id=None):
+    """The shared values in the Mac's raw settings dict (settings_store.config_to_raw), which has no
+    machine id of its own: a caller holding only that dict passes `own_id`."""
     crossing = raw.get("crossing", {})
     values = {key: raw[key] if key in MAC_TOP_LEVEL else crossing.get(key)
               for key in CROSSING_KEYS + DESIGN_KEYS if key != "shortcut"}
@@ -792,6 +915,11 @@ def mac_values(raw):
     values.update(effect_pace=pace_value, effect_size_fraction=fraction,
                   effect_length=length, effect_size=size)
     values["shortcut"] = "shortcut" in crossing.get("methods", [])
+    values["cursor_centering"] = crossing.get("cursor_centering", CURSOR_CENTERING_DEFAULT)
+    values["shortcut_colour"] = crossing.get("shortcut_colour", "match")
+    values["style_favourites"] = effect_gallery.migrated_favourites(raw)
+    values["crossing_designs"] = crossing_designs.export(crossing.get("crossing_designs"),
+                                                          raw.get("machine_id", "") if own_id is None else own_id)
     return _in_order(values)
 
 
@@ -807,7 +935,7 @@ def _with_continuous(values):
     return values
 
 
-def apply_mac(raw, values):
+def apply_mac(raw, values, own_id=None):
     """A copy of the Mac's raw settings with `values` in place. The other ways, the notch among
     them, stay as they were: they are this Mac's own zones."""
     raw = dict(raw)
@@ -819,8 +947,13 @@ def apply_mac(raw, values):
             raw[key] = value
         elif key == "shortcut":
             crossing["methods"] = _with_shortcut(crossing.get("methods", []), value)
+        elif key == "crossing_designs":
+            crossing[key] = crossing_designs.merge_incoming(
+                crossing.get(key), value, raw.get("machine_id", "") if own_id is None else own_id)
         else:
             crossing[key] = value
+            if key == "resistance_px":
+                crossing["own_screens_resistance_px"] = value
     raw["crossing"] = crossing
     return raw
 
@@ -828,7 +961,13 @@ def apply_mac(raw, values):
 def pc_values(config):
     """The shared values in the PC's Config."""
     values = {key: getattr(config, field) for key, field in PC_FIELDS.items()
-              if key not in ("effect_pace", "effect_size_fraction")}
+              if key not in ("effect_pace", "effect_size_fraction", "crossing_designs", "style_favourites",
+                             "cursor_centering")}
+    values["cursor_centering"] = getattr(config, "cursor_centering", CURSOR_CENTERING_DEFAULT)
+    values["style_favourites"] = effect_gallery.clean_favourites(getattr(config, "style_favourites", None))
+    values["shortcut_colour"] = getattr(config, "shortcut_colour", "match")
+    values["crossing_designs"] = crossing_designs.export(getattr(config, "crossing_designs", None),
+                                                         getattr(config, "machine_id", ""))
     values["effect_pace"] = getattr(config, "effect_pace", None)
     values["effect_size_fraction"] = getattr(config, "effect_size_fraction", None)
     pace_value, fraction, length, size = effects.design_values(
@@ -847,8 +986,15 @@ def apply_pc(config, values):
             continue
         if key == "shortcut":
             config.crossing_methods = _with_shortcut(config.crossing_methods, value)
+        elif key == "crossing_designs":
+            config.crossing_designs = crossing_designs.merge_incoming(
+                getattr(config, "crossing_designs", None), value, getattr(config, "machine_id", ""))
+        elif key == "shortcut_colour":
+            config.shortcut_colour = value
         else:
             setattr(config, PC_FIELDS[key], value)
+            if key == "resistance_px" and hasattr(config, "own_screens_resistance_px"):
+                config.own_screens_resistance_px = value
 
 
 def changed(before, after, groups=None):
@@ -863,16 +1009,18 @@ SHARED_PAGES = ("crossing", "design")
 
 def group_note(groups, on):
     if not on:
-        return tr("Off: each machine keeps its current values.")
+        return tr("Off: each computer keeps its current values.")
     selected = normalise_groups(groups)
-    names = trc("list", ", ").join(tr(GROUP_LABELS[group]) for group in selected)
-    return tr("Shares {groups} with compatible paired machines.").format(groups=names)
+    names = trc("list", ", ").join(
+        tr(GROUP_LABELS[group]).lower() if group == "names" else tr(GROUP_LABELS[group])
+        for group in selected)
+    return tr("Shares {groups} with compatible paired computers.").format(groups=names)
 
 
 def who(labels):
     """How the notes name the machines the pages are kept in step with: the one paired machine by its
     label, else every paired machine."""
-    return labels[0] if len(labels) == 1 else "every paired machine"
+    return labels[0] if len(labels) == 1 else "every paired computer"
 
 
 def scope(page, who, on, own, platform="", groups=None):
@@ -889,9 +1037,9 @@ def scope(page, who, on, own, platform="", groups=None):
                     shared.append("Shortcut")
                 if not shared:
                     return tr(own)
-                return tr("{shared} stay in step. Ways and jump keys below are local; each side is shared with its paired machine.").format(
+                return tr("{shared} stay in step. Ways and other jump keys below are local; each side is shared with its paired computer.").format(
                     shared=trc("list", ", ").join(tr(SHARED_LABELS[item]) for item in shared))
-            return tr("Resistance, drag protection and Shortcut stay in step. Ways and jump keys below are local; each side is shared with its paired machine.")
+            return tr("Resistance, drag protection and Shortcut stay in step. Ways and other jump keys below are local; each side is shared with its paired computer.")
         if "design" not in selected:
             return tr(own)
         if platform == "mac":
@@ -900,17 +1048,234 @@ def scope(page, who, on, own, platform="", groups=None):
     return tr(own)
 
 
-def switch_note(who, on, peer_too_old):
-    """The note under Overview's Same on all machines switch; `who` names the machines it keeps in step with."""
-    if peer_too_old:
-        return tr("{name}'s Beamer is too old to keep settings in step. Update it to turn this on.").format(name=who)
-    if not on:
-        return tr("Off: each machine keeps its current values; previous separate values are not restored.")
-    with_machines = tr("compatible paired machines") if who == "every paired machine" else tr("compatible versions of {name}").format(name=who)
-    return tr("Shares resistance, drag protection, Shortcut and six animation settings with {machines}.").format(machines=with_machines)
-
-
 def switch_detail(platform=""):
     if platform == "mac":
-        return tr("Connected machines with compatible Beamer versions update now; others catch up when they reconnect. Zones, sides, jump keys, full-screen hold, animation enable and appearance stay on each machine. Notch and trackpad controls stay on this Mac.")
-    return tr("Connected machines with compatible Beamer versions update now; others catch up when they reconnect. Zones, sides, jump keys, full-screen hold, animation enable and appearance stay on each machine.")
+        return tr("Connected computers with compatible Beamer versions update now; others catch up when they reconnect. Zones, sides, other jump keys, full-screen hold, animation enable and appearance stay on each computer. Notch and trackpad controls stay on this Mac.")
+    return tr("Connected computers with compatible Beamer versions update now; others catch up when they reconnect. Zones, sides, other jump keys, full-screen hold, animation enable and appearance stay on each computer.")
+
+
+# Same on all machines where it acts, built as the recommended mix of designs: each group's switch
+# sits on the module it governs, a marker
+# under it names the machine whose value stands, a change there takes over and sends at once with
+# Undo for UNDO_SECONDS, and the Settings sharing module keeps the master switch and its warning.
+# No wire change: whose value stands is read from the per-key stamps that already travel with each
+# value (a forward keeps the originator's `by`), and Names from each entry's own `by`.
+
+SAME_SWITCH = N_("Same on all computers")
+NAMES_SWITCH = N_("Same names on all computers")
+UNDO_SECONDS = 30
+# The master counts Ways too: today's Everything turned the shared desk's ways on with the groups.
+MASTER_GROUPS = ALL_GROUPS + ("ways",)
+MASTER_LABELS = dict(GROUP_LABELS, ways=N_("Ways"))
+MASTER_DETAILS = {
+    "crossing": N_("Resistance and drag protection"),
+    "shortcut": N_("Shortcut key, where it goes and how you press it, plus the Home shortcut and media keys"),
+    "design": N_("Style, colour, length, size and landing animation"),
+    "names": N_("This computer's name and paired-computer labels"),
+    "ways": N_("Crossing ways and saved desk profiles"),
+}
+# Where each group's own switch now lives, as the master's table says it and links to it.
+GROUP_HOMES = {
+    "crossing": ("crossing", N_("Share crossing resistance and drag protection in Crossing")),
+    "shortcut": ("crossing", N_("Share switching shortcuts in Crossing")),
+    "design": ("design", N_("Share design settings in Design")),
+    "names": ("computers", N_("Share computer names in Computers")),
+    "ways": ("crossing", N_("Share crossing ways and profiles in Crossing")),
+}
+
+
+def group_source(stamps, set_at, by, group, names=None):
+    """(by, set_at) of the change that stands for `group`: the newest stamp among its keys, or for
+    Names the newest entry of `names` (names_from_settings). `by` is "" when nobody has set it."""
+    if group == "names":
+        entries = [entry for entry in (names or {}).values()
+                   if isinstance(entry, dict) and type(entry.get("set_at")) is int and entry["set_at"] > 0]
+        if not entries:
+            return "", 0
+        newest = max(entries, key=lambda entry: (entry["set_at"], _id(entry.get("by")) or b""))
+        return (newest.get("by") if isinstance(newest.get("by"), str) else ""), newest["set_at"]
+    held = held_stamps(stamps, set_at, by)
+    pairs = [held[key] for key in GROUP_KEYS.get(group, ()) if key in held]
+    if not pairs:
+        return "", 0
+    newest = pairs[0]
+    for pair in pairs[1:]:
+        if _newer(pair, newest):
+            newest = pair
+    return newest[1], newest[0]
+
+
+def group_state(on, groups, group, source_by, own_id):
+    """"off" while the group is not shared, "here" while the value that stands was set on this
+    machine (or nobody has set one), else "following"."""
+    if not on or group not in normalise_groups(groups):
+        return "off"
+    if not source_by or _id(source_by) is None or _id(source_by) == _id(own_id):
+        return "here"
+    return "following"
+
+
+def source_name(source_by, labels):
+    """The paired machine's label for `source_by`; an id this machine does not know reads as
+    "another computer"."""
+    name = labels.get(source_by, "") if isinstance(labels, dict) else ""
+    return name if isinstance(name, str) and name.strip() else tr("another computer")
+
+
+def machine_list(labels):
+    """The paired machines by name for the markers and the warning: "Desktop PC and Fedora laptop",
+    or "the paired computers" while none has a name."""
+    names = [label for label in labels if isinstance(label, str) and label.strip()]
+    if not names:
+        return tr("the paired computers")
+    if len(names) == 1:
+        return names[0]
+    return tr("{items} and {last}").format(items=trc("list", ", ").join(names[:-1]), last=names[-1])
+
+
+def _own_word(platform):
+    return "mac" if platform == "mac" else "pc"
+
+
+def marker(state, group, name="", machines="", platform="", just_now=False):
+    """(chip, detail) under a governed module's header. `chip` is "" when no chip is drawn (the
+    group is off); `detail` then says what turning it on copies."""
+    if state == "following":
+        return tr("Following {name}").format(name=name), tr("Shared value comes from this paired computer")
+    if state == "here":
+        if just_now:
+            return tr("Set here just now"), tr("Sent to {machines}. Undo puts the previous value back.").format(
+                machines=machines)
+        if _own_word(platform) == "mac":
+            return tr("Set here"), tr("Shared from this Mac with {machines}.").format(machines=machines)
+        return tr("Set here"), tr("Shared from this PC with {machines}.").format(machines=machines)
+    label = tr(MASTER_LABELS.get(group, group))
+    label = label[:1].lower() + label[1:]
+    if _own_word(platform) == "mac":
+        return "", tr("Turning on copies this Mac's {group} to {machines}.").format(group=label, machines=machines)
+    return "", tr("Turning on copies this PC's {group} to {machines}.").format(group=label, machines=machines)
+
+
+def switch_tooltip():
+    return tr("The choice is shared: switching it off stops it on every computer, and each keeps what it has.")
+
+
+def table_state(state, name=""):
+    """The master table's state cell."""
+    if state == "following":
+        return tr("Following {name}").format(name=name)
+    return tr("Set here") if state == "here" else tr("Off")
+
+
+def master_level(selected):
+    """"off", "some" or "all" for the master switch, `selected` being the MASTER_GROUPS on."""
+    count = sum(1 for group in MASTER_GROUPS if group in set(selected))
+    return "off" if count == 0 else "all" if count == len(MASTER_GROUPS) else "some"
+
+
+def master_target(selected):
+    """What a tap on the master selects: everything from off or some, nothing from all."""
+    return () if master_level(selected) == "all" else MASTER_GROUPS
+
+
+def master_count(selected):
+    count = sum(1 for group in MASTER_GROUPS if group in set(selected))
+    return tr("{count} of {total} groups shared.").format(count=count, total=len(MASTER_GROUPS))
+
+
+def _listed(groups):
+    names = [tr(MASTER_LABELS[group]) for group in MASTER_GROUPS if group in set(groups)]
+    if len(names) < 2:
+        return "".join(names)
+    return tr("{items} and {last}").format(items=trc("list", ", ").join(names[:-1]), last=names[-1])
+
+
+def master_warning(selected, machines, platform=""):
+    """The amber warning under the master switch: it overrides every page's own choice, and what a
+    tap does from where it stands, naming the groups actually on."""
+    level = master_level(selected)
+    missing = [group for group in MASTER_GROUPS if group not in set(selected)]
+    mac = _own_word(platform) == "mac"
+    if level == "all":
+        return tr("Overrides every page's own choice. Everything is on. Turning it off stops all sharing on every computer, and each keeps what it has.")
+    if level == "off":
+        text = (tr("Overrides every page's own choice. Turning it on copies this Mac's {groups} to {machines}; they can Revert.") if mac
+                else tr("Overrides every page's own choice. Turning it on copies this PC's {groups} to {machines}; they can Revert."))
+        return text.format(groups=_listed(missing), machines=machines)
+    text = (tr("Overrides every page's own choice. On now: {on}. Turning it on copies this Mac's {groups} to {machines} as well; they can Revert. Turning it off after that stops all sharing on every computer, and each keeps what it has.") if mac
+            else tr("Overrides every page's own choice. On now: {on}. Turning it on copies this PC's {groups} to {machines} as well; they can Revert. Turning it off after that stops all sharing on every computer, and each keeps what it has."))
+    return text.format(on=_listed(selected), groups=_listed(missing), machines=machines)
+
+
+# Per-crossing design overrides merge by their own revisions (crossing_designs.merge_incoming), so
+# putting an old copy back through the adapters would not restore them: Undo leaves them out, and a
+# change to them alone offers none.
+UNDO_EXCLUDED = ("crossing_designs",)
+
+
+def _undo_keys(group):
+    return tuple(key for key in GROUP_KEYS.get(group, ()) if key not in UNDO_EXCLUDED)
+
+
+class UndoSlot:
+    """Undo for a take-over: a change made here to a group that was following another machine.
+    Holds that group's previous values in memory only (never saved, never the Revert snapshot) for
+    UNDO_SECONDS or until the page is left. `clock` is injectable for tests."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.group, self.values, self.until = None, None, 0.0
+
+    def offer(self, group, previous_values):
+        self.group = group
+        self.values = (copy.deepcopy(previous_values.get("names", {})) if group == "names" else
+                       {key: copy.deepcopy(previous_values[key]) for key in _undo_keys(group)
+                        if key in previous_values})
+        self.until = self.clock() + UNDO_SECONDS
+
+    def live(self, group=None):
+        if self.group is None or self.clock() >= self.until:
+            self.clear()
+            return False
+        return group is None or group == self.group
+
+    def take(self):
+        """The previous values to put back, once; None when nothing is offered."""
+        if not self.live():
+            return None
+        values = self.values
+        self.clear()
+        return values
+
+    def clear(self):
+        self.group, self.values, self.until = None, None, 0.0
+
+
+def taken_over(before_states, after_values, before_values, groups):
+    """The groups a local change took over: those that were "following" before it and whose
+    values the change altered. `before_states` is {group: state} as shown before the change."""
+    return tuple(group for group in normalise_groups(groups)
+                 if before_states.get(group) == "following"
+                 and ((before_values.get("names") != after_values.get("names")) if group == "names" else
+                      any(before_values.get(key) != after_values.get(key) for key in _undo_keys(group))))
+
+
+def undo_ended_by(group, merged, names_changed=False):
+    """Whether an accepted `settings` message ends the Undo offered for `group`: it took a newer
+    stamp on any of the group's keys, even with the same value, or its policy stopped the group.
+    Undo then would overwrite a choice made since."""
+    if group is None:
+        return False
+    if group == "names":
+        return bool(names_changed) or bool(merged and merged["policy"] is not None
+                                           and "names" not in merged["groups"])
+    if not merged:
+        return False
+    if any(key in merged["stamps"] for key in GROUP_KEYS.get(group, ())):
+        return True
+    return merged["policy"] is not None and (not merged["on"] or group not in merged["groups"])
+
+
+def matching_banner(name):
+    """Match design with's banner. "Following" is kept for Same on all machines alone."""
+    return tr("Matching {name}'s design").format(name=name)

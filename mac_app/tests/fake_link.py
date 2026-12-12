@@ -10,6 +10,7 @@ owner, the pointer, the alerts, the clipboard) is tested without a socket.
 The wire itself (handshake, framing, acks, liveness) is core/tests/test_link.py's; the two ends
 together are test_mac_links.py's."""
 
+import copy
 import threading
 
 from bridge_fakes import settle
@@ -22,10 +23,17 @@ CAPS = ("clipboard", "clipboard_image", "gestures", "media_keys", "text", "setti
 
 class FakeLink:
     def __init__(self, token, book, identity, *, state=None, up=None, message=None, socket_factory=None,
-                 tunnel=None, clock=None, reconnect_seconds=2.0, hardware=None, large=None):
+                 tunnel=None, clock=None, reconnect_seconds=2.0, hardware=None, large=None,
+                 key_route_changed=None, audio_service=None, headless_service=None, beam_endpoint=None,
+                 portal_peek_service=None, screen_stream_service=None):
         self.token = token
+        self.audio_service = audio_service
+        self.headless_service = headless_service
+        self.beam_endpoint = beam_endpoint
+        self.portal_peek_service = portal_peek_service
         self.hardware = hardware
         self.large = large
+        self.key_route_changed = key_route_changed
         self.book = book
         self.callbacks = {"state": state, "up": up, "message": message}
         self.tunnel = tunnel
@@ -66,8 +74,14 @@ class FakeLink:
         if self._controller is not None and threading.current_thread().name != "Beamer-clipboard":
             settle(self._controller)
 
+    @property
+    def running(self):
+        return self.started and not self.stopped
+
     def start(self):
         self.started = True
+        self.stopped = False
+        self.start_count = getattr(self, "start_count", 0) + 1
 
     def stop(self, wait=True):
         self.stopped = True
@@ -87,7 +101,7 @@ class FakeLink:
         return self._live
 
     def entry(self):
-        for peer in self.book.peers():
+        for peer in self.book.read():
             if peer.get("token") == self.token:
                 return peer
         return None
@@ -114,6 +128,17 @@ class FakeLink:
 
     def up(self, controller, ident=PEER_ID, name="Office PC", platform="windows", caps=CAPS, accepts=True, hw=None):
         """The handshake done, as the link would report it."""
+        with self.book.lock:
+            settings = copy.deepcopy(self.book._load())
+            entry = next(peer for peer in settings["peers"] if peer.get("token") == self.token)
+            before = copy.deepcopy(entry)
+            if not entry.get("id"):
+                entry["id"] = protocol.id_text(ident)
+            entry.update(name=name, platform=platform, linked=True)
+            if hw is not None:
+                entry["hw"] = hw
+            if entry != before:
+                self.book._save(settings)
         self._live = True
         self._controller = controller
         self.peer_id = protocol.id_text(ident)
@@ -144,8 +169,10 @@ class FakeLink:
         return [message["type"] for message in self.posted]
 
 
-def bring_up(controller, **fields):
-    """The controller's primary link, up."""
+def bring_up(controller, ident=None, **fields):
+    """The controller's primary link, up (optionally as peer ``ident``)."""
+    if ident is not None:
+        fields["ident"] = ident
     link = controller._primary_link
     link.up(controller, **fields)
     return link

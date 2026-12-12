@@ -32,7 +32,7 @@
   "trigger_style": "double_tap",
   "double_tap_ms": 300,
   "modifier_style": "positional",
-  "mac_hardware_address": "aa:bb:cc:dd:ee:ff",
+  "mac_hardware_address": "00:00:5e:00:53:01",
   "mac_host": "192.0.2.10",
   "mac_return_edge": "left",
   "arrangement_set_at": 1790000000,

@@ -19,7 +19,7 @@ AppKit.NSApplication.sharedApplication()
 
 import bridge
 from bridge import KVMController, links_from_store
-from bridge_fakes import FakeQuartz, PAIRED_TOKEN, make_config
+from bridge_fakes import FakeQuartz, PAIRED_TOKEN, make_config, stop_controller
 from core import crossing_state, protocol, receiver, ways as core_ways
 import kvm_bridge_app
 import settings_store
@@ -33,6 +33,7 @@ class CrossingOutcomeTests(unittest.TestCase):
     def controller(self):
         controller = KVMController(make_config(), quartz=FakeQuartz,
                                    logger=logging.getLogger("crossing-outcome-test"))
+        self.addCleanup(stop_controller, controller)
         own = protocol.id_text(controller.identity()["id"])
         self.events = []
         self.held = dict(machine_id=own, peers=[dict(id=PEER, side="right", side_set_at=100,
@@ -199,6 +200,7 @@ class CrossingHandlerTests(unittest.TestCase):
         store.save_settings(settings)
         book, identity = links_from_store(store, "1.5.2")
         controller = KVMController(store.load(), quartz=FakeQuartz, book=book, identity=identity)
+        self.addCleanup(stop_controller, controller)
         return store, controller
 
     def test_crossing_save_keeps_the_immediate_full_screen_hold_before_debounce(self):

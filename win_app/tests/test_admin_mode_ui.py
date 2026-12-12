@@ -23,7 +23,7 @@ class AdminControlTests(unittest.TestCase):
     def make_control(self, enabled=False, reason=""):
         import admin_mode
         page = SimpleNamespace(
-            _set_admin_mode=Mock(),
+            _set_admin_mode=Mock(), _refresh_setup_card=Mock(),
             _refresh_admin_mode=lambda: kvm.WindowsApplication._refresh_admin_mode(page),
         )
         host = QWidget()
@@ -39,11 +39,35 @@ class AdminControlTests(unittest.TestCase):
         self.assertIsInstance(page.admin_switch, widgets.Switch)
         self.assertFalse(page.admin_switch.isChecked())
         self.assertTrue(page.admin_switch.isEnabled())
-        self.assertEqual(page.admin_switch.text(), "Control administrator windows")
-        self.assertIn("this PC", page.admin_note.text())
+        self.assertEqual(page.admin_switch.text(), "Run Beamer as administrator")
+        self.assertIn("administrator windows", page.admin_note.text())
         host.resize(340, 200)
         host.layout().activate()
         self.assertLessEqual(page.admin_switch.geometry().right(), host.width())
+
+    def test_standard_account_offers_a_session_with_separate_settings(self):
+        with patch("admin_mode.session_only", return_value=True):
+            page, _ = self.make_control()
+        self.assertTrue(page.admin_switch.isEnabled())
+        self.assertTrue(kvm.WindowsApplication._admin_setup_needed(page))
+        self.assertIn("administrator credentials", page.admin_note.text())
+        self.assertIn("pair again", page.admin_note.text())
+
+    def test_another_accounts_launch_never_migrates_sign_in_tasks(self):
+        with patch.object(kvm.sys, "platform", "win32"), \
+                patch.object(kvm.portable_runtime, "enabled", return_value=False), \
+                patch.object(kvm.autostart_win, "can_run_for_current_user", return_value=False), \
+                patch.object(kvm.autostart_win, "migrate_legacy_task") as migrate:
+            kvm.prepare_windows_startup()
+        migrate.assert_not_called()
+
+    def test_elevated_session_shows_active_without_offering_persistent_changes(self):
+        with patch("admin_mode.running_as_another_administrator", return_value=True):
+            page, _ = self.make_control(reason="Other account")
+        self.assertTrue(page.admin_switch.isChecked())
+        self.assertFalse(page.admin_switch.isEnabled())
+        self.assertFalse(kvm.WindowsApplication._admin_setup_needed(page))
+        self.assertIn("Quit and reopen", page.admin_note.text())
 
     def test_unavailable_account_or_portable_has_visible_reason(self):
         for reason in ("Use an administrator account on this PC.", "Install Beamer to use this setting."):
@@ -97,7 +121,7 @@ class ElevatedDiagnosticTests(unittest.TestCase):
         with patch.object(input_injector, "is_elevated", return_value=True, create=True), \
                 patch.object(input_injector, "on_problem", notices.append), \
                 patch.object(input_injector, "_problem_at", float("-inf")), \
-                patch.object(input_injector, "_problem_notified", set()):
+                patch.object(input_injector, "_problem_notified", {}):
             input_injector.report_input_problem(blocker)
         self.assertEqual(len(notices), 1)
         self.assertNotIn("running as administrator", notices[0])
@@ -127,12 +151,11 @@ class SignInHintTests(unittest.TestCase):
 
     def hint(self, *, admin_on, enabled):
         import admin_mode
-        import autostart_win
         page = SimpleNamespace(_set_start_at_logon=Mock())
         with patch.object(admin_mode, "enabled", return_value=admin_on), \
-                patch.object(autostart_win, "installed_exe", return_value=r"C:\Synthetic\Beamer.exe"), \
-                patch.object(autostart_win, "can_run_for_current_user", return_value=True), \
-                patch.object(autostart_win, "is_enabled", return_value=enabled):
+                patch.object(kvm.autostart_win, "installed_exe", return_value=r"C:\Synthetic\Beamer.exe"), \
+                patch.object(kvm.autostart_win, "can_run_for_current_user", return_value=True), \
+                patch.object(kvm.autostart_win, "is_enabled", return_value=enabled):
             module = kvm.WindowsApplication._sign_in_module(page)
         return page.logon_hint.text()
 
@@ -142,3 +165,24 @@ class SignInHintTests(unittest.TestCase):
                 self.assertIn("as administrator", self.hint(admin_on=True, enabled=enabled))
                 self.assertNotIn("without an administrator prompt", self.hint(admin_on=True, enabled=enabled))
                 self.assertNotIn("as administrator", self.hint(admin_on=False, enabled=enabled))
+
+    def test_toggle_keeps_the_administrator_hint(self):
+        import admin_mode
+        for admin_on in (True, False):
+            with self.subTest(admin_on=admin_on):
+                page = SimpleNamespace()
+                page._set_start_at_logon = lambda value: kvm.WindowsApplication._set_start_at_logon(page, value)
+                with patch.object(admin_mode, "enabled", return_value=admin_on), \
+                        patch.object(kvm.autostart_win, "installed_exe", return_value=r"C:\Synthetic\Beamer.exe"), \
+                        patch.object(kvm.autostart_win, "can_run_for_current_user", return_value=True), \
+                        patch.object(kvm.autostart_win, "is_enabled", return_value=False), \
+                        patch.object(kvm.autostart_win, "set_enabled"):
+                    module = kvm.WindowsApplication._sign_in_module(page)
+                    self.addCleanup(module.deleteLater)
+                    for enabled in (True, False):
+                        page.logon_switch.setChecked(enabled)
+                        self.assertEqual(page.logon_switch.isChecked(), enabled)
+                        hint = page.logon_hint.text()
+                        self.assertIn("as administrator" if admin_on else "normal permissions" if not enabled
+                                      else "without an administrator prompt", hint)
+                        self.assertNotIn("In the tray, with no window.", hint)

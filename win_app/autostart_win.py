@@ -17,13 +17,16 @@ import subprocess
 import sys
 import tempfile
 from typing import Callable, Optional
-from xml.sax.saxutils import escape
+from html import escape as _html_escape
 import xml.etree.ElementTree as ET
 
 from core import windows_tools
 from core import portable_runtime
 
 TASK_PREFIX = "Beamer-"
+# Task Scheduler's default, 7, starts a program as a background job with low memory and disk
+# priority (core/process_priority.py has what that cost). 4 is its "normal" for interactive work.
+TASK_PRIORITY = 4
 CREATE_NO_WINDOW = 0x08000000
 NAME_SAM_COMPATIBLE = 2
 WTS_CURRENT_SESSION = 0xFFFFFFFF
@@ -31,6 +34,11 @@ WTS_USER_NAME = 5
 WTS_DOMAIN_NAME = 7
 
 Runner = Callable[[list], "subprocess.CompletedProcess"]
+
+
+def _escape(text):
+    """`&`, `<` and `>` for task XML; `html.escape` so startup skips xml.sax's urllib import."""
+    return _html_escape(text, quote=False)
 
 
 def _run(args: list) -> subprocess.CompletedProcess:
@@ -111,12 +119,12 @@ def task_xml(exe: str, user: str, arguments: str = "--hidden", *, run_level: Opt
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
-      <UserId>{escape(user)}</UserId>
+      <UserId>{_escape(user)}</UserId>
     </LogonTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
-      <UserId>{escape(user)}</UserId>
+      <UserId>{_escape(user)}</UserId>
       <LogonType>InteractiveToken</LogonType>
       <RunLevel>{run_level}</RunLevel>
     </Principal>
@@ -127,12 +135,13 @@ def task_xml(exe: str, user: str, arguments: str = "--hidden", *, run_level: Opt
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Enabled>true</Enabled>
+    <Priority>{TASK_PRIORITY}</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>{escape(exe)}</Command>
-      <Arguments>{escape(arguments)}</Arguments>
-      <WorkingDirectory>{escape(os.path.dirname(exe))}</WorkingDirectory>
+      <Command>{_escape(exe)}</Command>
+      <Arguments>{_escape(arguments)}</Arguments>
+      <WorkingDirectory>{_escape(ntpath.dirname(exe))}</WorkingDirectory>
     </Exec>
   </Actions>
 </Task>
@@ -166,19 +175,39 @@ def _task_enabled(name: str, run: Runner) -> bool:
                     for trigger in root.findall("t:Triggers/t:LogonTrigger", ns)))
 
 
-def _replacement_ready(root, exe: str, arguments: str) -> bool:
+def _same_user(actual: str, expected: str) -> bool:
+    if not actual or not expected:
+        return False
+    if actual.casefold() == expected.casefold():
+        return True
+    if not (actual.casefold().startswith("s-1-") or expected.casefold().startswith("s-1-")):
+        return False
+    try:
+        actual_sid = actual if actual.casefold().startswith("s-1-") else _user_sid(actual)
+        expected_sid = expected if expected.casefold().startswith("s-1-") else _user_sid(expected)
+    except OSError:
+        return False
+    return actual_sid.casefold() == expected_sid.casefold()
+
+
+def _replacement_ready(root, exe: str, arguments: str, user: Optional[str] = None) -> bool:
     if root is None:
         return False
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     command = root.findtext("t:Actions/t:Exec/t:Command", "", ns).strip('"')
+    directory = root.findtext("t:Actions/t:Exec/t:WorkingDirectory", "", ns).strip('"')
     return (
         root.findtext("t:Settings/t:Enabled", "true", ns).lower() == "true"
+        and root.findtext("t:Settings/t:ExecutionTimeLimit", "", ns) == "PT0S"
         and any(trigger.findtext("t:Enabled", "true", ns).lower() == "true"
+                and (user is None or _same_user(trigger.findtext("t:UserId", "", ns), user))
                 for trigger in root.findall("t:Triggers/t:LogonTrigger", ns))
         and ntpath.normcase(command) == ntpath.normcase(exe)
+        and ntpath.normcase(ntpath.normpath(directory)) == ntpath.normcase(ntpath.normpath(ntpath.dirname(exe)))
         and root.findtext("t:Actions/t:Exec/t:Arguments", "", ns) == arguments
         and root.findtext("t:Principals/t:Principal/t:RunLevel", "LeastPrivilege", ns) == preferred_run_level()
         and root.findtext("t:Principals/t:Principal/t:LogonType", "", ns) == "InteractiveToken"
+        and (user is None or _same_user(root.findtext("t:Principals/t:Principal/t:UserId", "", ns), user))
     )
 
 
@@ -193,21 +222,15 @@ def migrate_legacy_task(run: Runner = _run, user: Optional[str] = None) -> None:
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     owner = root.findtext("t:Principals/t:Principal/t:UserId", "", ns)
     # schtasks can export the principal as a SID rather than its account name.
-    if owner.casefold() != user.casefold():
-        if not owner.casefold().startswith("s-1-"):
-            return
-        try:
-            if owner.casefold() != _user_sid(user).casefold():
-                return
-        except OSError:
-            return
+    if not _same_user(owner, user):
+        return
     exe = installed_exe()
     command = root.findtext("t:Actions/t:Exec/t:Command", "", ns).strip('"')
     if exe is None or ntpath.normcase(command) != ntpath.normcase(exe):
         return
     name = task_name(user)
     arguments = root.findtext("t:Actions/t:Exec/t:Arguments", "", ns)
-    if _replacement_ready(_task_root(name, run), exe, arguments):
+    if _replacement_ready(_task_root(name, run), exe, arguments, user):
         remove_legacy_task(run, disable_first=True)
     elif root.findtext("t:Settings/t:Enabled", "true", ns).lower() != "true":
         remove_legacy_task(run)
@@ -236,7 +259,7 @@ def set_enabled(enabled: bool, exe: str, user: Optional[str] = None, run: Runner
     if preferred_run_level() == "HighestAvailable":
         import admin_mode
         if not admin_mode._is_elevated():
-            if enabled and _replacement_ready(_task_root(name, run), exe, arguments):
+            if enabled and _replacement_ready(_task_root(name, run), exe, arguments, user):
                 return
             admin_mode.change_startup(enabled)
             return
@@ -248,7 +271,7 @@ def set_enabled(enabled: bool, exe: str, user: Optional[str] = None, run: Runner
     else:
         if not can_run_for_current_user():
             raise OSError("Start at sign-in needs Beamer to run as the signed-in account")
-        if _replacement_ready(_task_root(name, run), exe, arguments):
+        if _replacement_ready(_task_root(name, run), exe, arguments, user):
             remove_legacy_task(run, disable_first=True)
             return
         fd, path = tempfile.mkstemp(suffix=".xml")

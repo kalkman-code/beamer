@@ -71,7 +71,7 @@ class DibCodecTests(unittest.TestCase):
         self.assertEqual(dib_to_bgra(header(2, -2, 32, BI_BITFIELDS) + masks + BGRA), (2, 2, BGRA))
 
     def test_v2_header_mask_overread_does_not_produce_transparent_output(self):
-        # clipboard-injection-2: a 52-byte BITMAPV2INFOHEADER carries only 3
+        # A 52-byte BITMAPV2INFOHEADER carries only 3
         # BI_BITFIELDS masks (ending at offset 52), but dib_to_bgra always
         # unpacks 4 (through offset 56) whenever size > BITMAPINFOHEADER_SIZE,
         # so masks[3] is actually the DIB's first 4 pixel bytes. The only way
@@ -220,6 +220,15 @@ class FakeWin32:
     def IsClipboardFormatAvailable(self, clipboard_format):
         return clipboard_format in self.formats
 
+    def GetClipboardSequenceNumber(self):
+        return 1
+
+    def RegisterClipboardFormatW(self, name):
+        return 0
+
+    def GetClipboardOwner(self):
+        return 0
+
     def SetClipboardData(self, clipboard_format, handle):
         self.formats[clipboard_format] = handle
         return handle
@@ -248,11 +257,16 @@ class ClipboardOrchestrationTests(unittest.TestCase):
         self.mem32 = FakeMem32()
 
     def test_strict_read_retries_native_contention_without_another_copy(self):
-        win32 = FakeWin32(self.mem32, {CF_UNICODETEXT: self.mem32.handle_for("copied")})
+        win32 = FakeWin32(self.mem32, {CF_UNICODETEXT: self.mem32.handle_for("copied\0".encode("utf-16-le"))})
         with mock.patch.multiple(clipboard_win, _IS_WINDOWS=True, user32=win32, kernel32=self.mem32), \
                 mock.patch.object(clipboard_win, "_open_clipboard", return_value=False):
-            with self.assertRaises(OSError):
-                clipboard_win.read_contents()
+            with self.assertLogs(clipboard_win.LOGGER, level="ERROR") as logged:
+                with self.assertRaises(OSError):
+                    clipboard_win.read_contents()
+            self.assertEqual(len(logged.records), 1)
+            self.assertEqual(logged.records[0].getMessage(), "failed to read the Windows clipboard")
+            self.assertIsInstance(logged.records[0].exc_info[1], OSError)
+            self.assertEqual(str(logged.records[0].exc_info[1]), "the clipboard could not be opened")
             self.assertEqual(clipboard_win.get_contents(), (None, None))
         with mock.patch.multiple(clipboard_win, _IS_WINDOWS=True, user32=win32, kernel32=self.mem32):
             self.assertEqual(clipboard_win.read_contents(), ("copied", None))
@@ -262,12 +276,18 @@ class ClipboardOrchestrationTests(unittest.TestCase):
         with mock.patch.multiple(clipboard_win, _IS_WINDOWS=True, user32=win32, kernel32=self.mem32):
             self.assertEqual(clipboard_win.read_contents(), (None, None))
             with mock.patch.object(win32, "GetClipboardData", side_effect=OSError("provider busy")):
-                with self.assertRaises(OSError):
-                    clipboard_win.read_contents()
+                with self.assertLogs(clipboard_win.LOGGER, level="ERROR") as logged:
+                    with self.assertRaises(OSError):
+                        clipboard_win.read_contents()
                 self.assertEqual(clipboard_win.get_contents(), (None, None))
+            self.assertEqual(len(logged.records), 1)
+            self.assertEqual(logged.records[0].getMessage(), "failed to read the Windows clipboard")
+            self.assertIsInstance(logged.records[0].exc_info[1], OSError)
+            self.assertEqual(str(logged.records[0].exc_info[1]),
+                             "the advertised clipboard provider could not be read")
 
     def test_strict_read_preserves_valid_text_when_the_image_provider_fails(self):
-        win32 = FakeWin32(self.mem32, {CF_UNICODETEXT: self.mem32.handle_for("copied")})
+        win32 = FakeWin32(self.mem32, {CF_UNICODETEXT: self.mem32.handle_for("copied\0".encode("utf-16-le"))})
         original = win32.GetClipboardData
         def read(kind):
             if kind == CF_DIB:
@@ -278,14 +298,23 @@ class ClipboardOrchestrationTests(unittest.TestCase):
             self.assertEqual(clipboard_win.read_contents(), ("copied", None))
 
     def test_strict_read_reports_an_offered_format_that_cannot_be_read(self):
-        win32 = FakeWin32(self.mem32, {CF_UNICODETEXT: self.mem32.handle_for("copied")})
+        win32 = FakeWin32(self.mem32, {CF_UNICODETEXT: self.mem32.handle_for("copied\0".encode("utf-16-le"))})
         with mock.patch.multiple(clipboard_win, _IS_WINDOWS=True, user32=win32, kernel32=self.mem32):
             with mock.patch.object(win32, "GetClipboardData", return_value=0):
-                with self.assertRaises(OSError):
-                    clipboard_win.read_contents()
+                with self.assertLogs(clipboard_win.LOGGER, level="ERROR") as first:
+                    with self.assertRaises(OSError):
+                        clipboard_win.read_contents()
             with mock.patch.object(self.mem32, "GlobalLock", return_value=0):
-                with self.assertRaises(OSError):
-                    clipboard_win.read_contents()
+                with self.assertLogs(clipboard_win.LOGGER, level="ERROR") as second:
+                    with self.assertRaises(OSError):
+                        clipboard_win.read_contents()
+        logs = first.records + second.records
+        self.assertEqual(len(logs), 2)
+        self.assertEqual([record.getMessage() for record in logs],
+                         ["failed to read the Windows clipboard"] * 2)
+        self.assertTrue(all(record.exc_info[0] is OSError for record in logs))
+        self.assertEqual([str(record.exc_info[1]) for record in logs],
+                         ["the advertised clipboard provider could not be read"] * 2)
 
     def test_get_contents_reads_text_and_converts_the_dib(self):
         win32 = FakeWin32(
@@ -331,12 +360,17 @@ class ClipboardOrchestrationTests(unittest.TestCase):
     def test_image_read_failure_does_not_drop_valid_text(self):
         win32 = FakeWin32(self.mem32, {CF_UNICODETEXT: self.mem32.handle_for("copied")})
         original = win32.GetClipboardData
+        failure = OSError("image provider failed")
         def read(kind):
             if kind == CF_DIB:
-                raise OSError("image provider failed")
+                raise failure
             return original(kind)
         win32.GetClipboardData = read
-        self.assertEqual(clipboard_win._get_contents(win32, self.mem32), ("copied", None))
+        with self.assertLogs(clipboard_win.LOGGER, level="ERROR") as logged:
+            self.assertEqual(clipboard_win._get_contents(win32, self.mem32), ("copied", None))
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].getMessage(), "failed to read the clipboard image")
+        self.assertIs(logged.records[0].exc_info[1], failure)
 
     def test_copy_after_close_is_not_marked_as_written_from_peer(self):
         win32 = FakeWin32(self.mem32)

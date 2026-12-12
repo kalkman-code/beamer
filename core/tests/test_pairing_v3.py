@@ -518,7 +518,7 @@ class StoreTests(unittest.TestCase):
     def test_a_phone_requester_is_saved_undialled(self):
         rig = Rig()
         rig.begin()
-        rig.exchange(rig.client(name="Alex's iPhone", platform="ios", port=0), address="192.168.77.9")
+        rig.exchange(rig.client(name="Lab's iPhone", platform="ios", port=0), address="192.168.77.9")
         saved = rig.host_book.entries[0]
         self.assertEqual((saved["host"], saved["port"], saved["send"], saved["allow_drive"]), ("", 0, False, True))
 

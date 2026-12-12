@@ -3,6 +3,7 @@ until it tears, and the same skin on the other screen rippling out from where yo
 healing behind you.
 """
 
+import collections
 import math
 from types import SimpleNamespace
 from core.i18n import N_
@@ -20,7 +21,9 @@ POINT_RING = 14
 
 
 def smooth(a, b, x):
-    u = clamp((x - a) / (b - a))
+    u = (x - a) / (b - a)
+    u = u if u < 1.0 else 1.0
+    u = u if u > 0.0 else 0.0
     return u * u * (3 - 2 * u)
 
 
@@ -42,11 +45,18 @@ def hue(pal, u):
 
 
 def rgba(c, a):
-    return f"rgba({math.trunc(c[0])},{math.trunc(c[1])},{math.trunc(c[2])},{clamp(a):.3f})"
+    """What effects.parse_colour reads from "rgba(r,g,b,a)" with whole channels and the alpha to
+    three places, made directly: the text cost a format and a parse per gradient stop."""
+    r, g, b = math.trunc(c[0]) / 255.0, math.trunc(c[1]) / 255.0, math.trunc(c[2]) / 255.0
+    a = a if a < 1.0 else 1.0
+    a = round(a if a > 0.0 else 0.0, 3)
+    return (r if 0.0 <= r <= 1.0 else clamp(r), g if 0.0 <= g <= 1.0 else clamp(g),
+            b if 0.0 <= b <= 1.0 else clamp(b), a)
 
 
 def ink(a):
-    return f"rgba(0,0,0,{clamp(a):.3f})"
+    a = a if a < 1.0 else 1.0
+    return (0.0, 0.0, 0.0, round(a if a > 0.0 else 0.0, 3))
 
 
 def line(a, b):
@@ -118,7 +128,7 @@ def edge_geo(s, edge):
         return (u, H - v)
 
     u0 = s.point.y if side else s.point.x
-    return SimpleNamespace(kind="edge", map=mapper, u0=u0, centre=mapper(u0, 0))
+    return SimpleNamespace(kind="edge", edge=edge, map=mapper, u0=u0, centre=mapper(u0, 0))
 
 
 def geo_of(s, leaving):
@@ -146,7 +156,29 @@ def geo_of(s, leaving):
     return edge_geo(s, s.edge)
 
 
+_CONTOURS = collections.OrderedDict()
+_CONTOUR_CACHE = 64
+
+
 def contour(s, geo, g, L, o):
+    """The skin's sampled line. Kept by everything it is made from: a push or a tear samples the
+    same lines every frame. Nothing changes a sample once made."""
+    n = getattr(s, "notch", None)
+    key = (geo.kind, getattr(geo, "edge", None), getattr(geo, "u0", None), geo.centre, getattr(geo, "anchor", None),
+           getattr(geo, "cx", None), getattr(geo, "cy", None), s.screen.w, s.screen.h,
+           None if n is None else tuple(getattr(n, name, None) for name in ("x", "y", "w", "h", "r")),
+           g, L, o.get("rho"), o.get("arm"))
+    held = _CONTOURS.get(key)
+    if held is not None:
+        _CONTOURS.move_to_end(key)
+        return held
+    held = _CONTOURS[key] = _contour(s, geo, g, L, o)
+    if len(_CONTOURS) > _CONTOUR_CACHE:
+        _CONTOURS.popitem(last=False)
+    return held
+
+
+def _contour(s, geo, g, L, o):
     if geo.kind == "edge":
         mapper, u0 = geo.map, geo.u0
         return sample([line(mapper(u0 - L, g), mapper(u0 + L, g))], mapper(u0, g), geo.centre)
@@ -195,39 +227,60 @@ def contour(s, geo, g, L, o):
 
 def trace(ctx, C, off, keep):
     ctx.beginPath()
-    pen = False
+    run = []
     for p in C.pts:
         if keep and not keep(p):
-            pen = False
+            if run:
+                ctx.polyline(run)
+                run = []
             continue
         o = off(p)
-        x, y = p.x + p.nx * o, p.y + p.ny * o
-        if pen:
-            ctx.lineTo(x, y)
-        else:
-            ctx.moveTo(x, y)
-            pen = True
+        run.append((p.x + p.nx * o, p.y + p.ny * o))
+    if run:
+        ctx.polyline(run)
 
 
-def along(ctx, C, stop):
+def _stops_at(C):
+    """The points a contour's gradient takes a stop at, and where along it each falls."""
     P = C.pts
     A, Z = P[0], P[-1]
     dx, dy = Z.x - A.x, Z.y - A.y
     l2 = (dx * dx + dy * dy) or 1.0
-    g = ctx.createLinearGradient(A.x, A.y, Z.x, Z.y)
     every = max(1, math.ceil(len(P) / 30))
     idx = list(range(0, len(P), every))
     if idx[-1] != len(P) - 1:
         idx.append(len(P) - 1)
     last = 0.0
+    at = []
     for i in idx:
         p = P[i]
         q = clamp(((p.x - A.x) * dx + (p.y - A.y) * dy) / l2)
         if q < last:
             q = last
         last = q
+        at.append((q, p))
+    return A, Z, at
+
+
+def along(ctx, C, stop):
+    A, Z, at = _stops_at(C)
+    g = ctx.createLinearGradient(A.x, A.y, Z.x, Z.y)
+    for q, p in at:
         g.addColorStop(q, stop(p))
     return g
+
+
+def along_pair(ctx, C, alpha, colour, U):
+    """`along` for ink(alpha * U) and for rgba(colour, alpha) together: both read the same points,
+    so each point's alpha is worked out once."""
+    A, Z, at = _stops_at(C)
+    halo = ctx.createLinearGradient(A.x, A.y, Z.x, Z.y)
+    body = ctx.createLinearGradient(A.x, A.y, Z.x, Z.y)
+    for q, p in at:
+        a = alpha(p)
+        halo.addColorStop(q, ink(a * U))
+        body.addColorStop(q, rgba(colour(p), a))
+    return halo, body
 
 
 def film_layer(C, off, keep, lw, alpha, colour, halo=1):
@@ -239,7 +292,10 @@ def film_layer(C, off, keep, lw, alpha, colour, halo=1):
             return along(ctx, C, lambda p: ink(alpha(p) * U))
         return along(ctx, C, lambda p: rgba(colour(p), alpha(p)))
 
-    return SimpleNamespace(lw=lw, halo=halo, path=path, paint=paint)
+    def pair(ctx, U):
+        return along_pair(ctx, C, alpha, colour, U)
+
+    return SimpleNamespace(lw=lw, halo=halo, path=path, paint=paint, pair=pair)
 
 
 def ring_layer(c, r, lw, a, pal, phase):
@@ -264,17 +320,26 @@ def render(ctx, s, layers):
     U = 0.32 if s.dark else 0.58
     pad = 1.6 if s.dark else 2.4
     ctx.globalCompositeOperation = "source-over"
+    paths = []
+    bodies = []
     for l in layers:
         h = l.halo
         l.path(ctx)
+        # Both passes use the same transform and geometry; only their paint changes.
+        paths.append((ctx._path, ctx._start, ctx._current))
         ctx.lineWidth = l.lw + pad * h
-        ctx.strokeStyle = l.paint(ctx, U * h)
+        pair = getattr(l, "pair", None)
+        if pair is not None:
+            ctx.strokeStyle, body = pair(ctx, U * h)
+        else:
+            ctx.strokeStyle, body = l.paint(ctx, U * h), None
+        bodies.append(body)
         ctx.stroke()
     ctx.globalCompositeOperation = "lighter" if s.dark else "source-over"
-    for l in layers:
-        l.path(ctx)
+    for l, path, body in zip(layers, paths, bodies):
+        ctx._path, ctx._start, ctx._current = path
         ctx.lineWidth = l.lw
-        ctx.strokeStyle = l.paint(ctx, 0)
+        ctx.strokeStyle = body if body is not None else l.paint(ctx, 0)
         ctx.stroke()
 
 
@@ -509,30 +574,21 @@ def _make(id_, name, intensity, blurb, depart_seconds, arrive_seconds, P):
 
 EFFECTS = [
     _make("skin", N_("Skin"), "quiet",
-          N_("A single iridescent hairline sits just inside the edge and dimples under the pointer as "
-          "you push, thinning and shifting colour. It parts at the pointer and the two ends pull "
-          "back; on the other screen the same hairline closes behind the pointer and one ripple "
-          "spreads out."),
+          N_("A fine coloured line bends as you push, parts at the crossing, then closes with a ripple."),
           0.45, 0.6,
           {"departSeconds": 0.45, "arriveSeconds": 0.6, "g": 6, "L": 110, "lw": 2.0, "fringes": 1,
            "sp": 0, "retract": 300, "curl": 3, "sheen": False, "beads": False, "waves": False,
            "aL": 84, "gap0": 16, "bulge": 9, "rings": [58], "still": [40], "stagger": 0,
            "ringDur": 0.5, "disc": False, "aWave": False}),
     _make("film", N_("Film"), "medium",
-          N_("A band of interference fringes, one added at each quarter tick, crowds and thins into the "
-          "dent under the pointer, so the band itself is the pressure meter. At breakthrough the film "
-          "tears and each fringe peels back with a curled rim; on the other side the skin bulges in "
-          "around the arriving pointer, springs back, heals, and throws two ripples."),
+          N_("Coloured bands gather as you push, then peel back. The arriving pointer leaves two ripples."),
           0.55, 0.7,
           {"departSeconds": 0.55, "arriveSeconds": 0.7, "g": 7, "L": 150, "lw": 2.2, "fringes": 4,
            "sp": 3.6, "retract": 330, "curl": 5, "sheen": False, "beads": False, "waves": False,
            "aL": 110, "gap0": 26, "bulge": 14, "rings": [74, 104], "still": [44, 80],
            "stagger": 0.09, "ringDur": 0.55, "disc": False, "aWave": False}),
     _make("rupture", N_("Rupture"), "showpiece",
-          N_("The whole edge becomes a visible soap film with a sheen behind its fringes; every tick "
-          "sends a shudder along it, and at breakthrough it bursts, the torn rims racing away along "
-          "the edge carrying beads of film. The arrival opens a set of Newton's rings around the "
-          "entry point while the skin bulges in, heals and sends a surface wave along the edge."),
+          N_("A soap film ripples as you push, then bursts. Coloured rings spread round the arriving pointer."),
           0.7, 0.8,
           {"departSeconds": 0.7, "arriveSeconds": 0.8, "g": 8, "L": 220, "lw": 2.6, "fringes": 4,
            "sp": 4, "retract": 420, "curl": 6, "sheen": True, "beads": True, "waves": True,

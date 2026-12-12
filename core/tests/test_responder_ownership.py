@@ -15,7 +15,7 @@ ACCEPT, REFUSE = protocol.MSG_ACCEPT, protocol.MSG_REFUSE
 
 class IdleTakeover(unittest.TestCase):
     def setUp(self):
-        self.machine = Machine([])
+        self.machine = Machine([entry(B, "Bee"), entry(C, "Sea")])
         self.responder = self.machine.responder
         self.now = 100.0
         clock = mock.patch.object(receiver.time, "monotonic", side_effect=lambda: self.now)
@@ -26,7 +26,16 @@ class IdleTakeover(unittest.TestCase):
         self.take(self.b, 1)
 
     def make_link(self, peer):
-        link = mock.Mock(peer_id=peer, own_id=HERE, route=0, allow_drive=True, held={})
+        link = mock.Mock(peer_id=peer, own_id=HERE, route=0, allow_drive=True, held={},
+                         key_route_held=set(), pointer_gesture=[], swallowed_keys=set(),
+                         caps=frozenset(), own_caps=frozenset())
+        link.cursor_motion = receiver.cursor_motion.Motion()
+        link.cursor_point = None
+        link.cursor_safe = False
+        link.cursor_unsettled_truth = None
+        link.cursor_disabled = False
+        link.cursor_overhead = 0.0
+        link.cursor_slow = 0
         link.closed.is_set.return_value = False
         return link
 
@@ -47,6 +56,17 @@ class IdleTakeover(unittest.TestCase):
         self.assertEqual(self.responder.owner, B)
         self.c.post.assert_called_with(protocol.refuse_msg(1, "owned", other=B))
 
+    def test_accepted_audio_visit_uses_the_owner_link_and_original_take_route(self):
+        audio = self.responder._audio_service = mock.Mock()
+        self.take(self.b, 2, stay=True)
+        audio.confirm_control.assert_called_once_with(self.b, self.b.session, 1, role='controlled')
+        self.take(self.c, 1)
+        audio.confirm_control.assert_called_once()
+        self.responder._on_focus(self.b, protocol.focus_v6(3, B))
+        audio.end_control.assert_called_once_with(self.b, self.b.session)
+        self.take(self.c, 2)
+        audio.confirm_control.assert_called_with(self.c, self.c.session, 2, role='controlled')
+
     def test_valid_owner_input_refreshes_activity_but_non_owner_input_does_not(self):
         self.now += 2.0
         message = protocol.key_msg(protocol.MSG_KEYDOWN, "a")
@@ -65,7 +85,7 @@ class IdleTakeover(unittest.TestCase):
         self.assertEqual(self.machine.injected(), injected)
         self.responder._on_focus(self.b, protocol.focus_v6(2, B))
         self.assertEqual(self.responder.owner, C)
-        self.take(self.b, 3)
+        self.take(self.b, 3, edge="left", offset=0.5)
         self.b.post.assert_called_with(protocol.refuse_msg(3, "sent_home"))
         new_input = protocol.key_msg(protocol.MSG_KEYDOWN, "b")
         new_input["data"]["seq"] = 2
@@ -125,7 +145,7 @@ class Case(unittest.TestCase):
 
     def own(self, link, **fields):
         route = link.take(**fields)
-        self.assertEqual(link.answer(route), (ACCEPT, {"route": route}))
+        self.assertEqual(link.answer(route), (ACCEPT, {"route": route, "crossing_local_held": False}))
         self.assertTrue(wait_for(lambda: self.machine.responder.owner == link.peer))
         return route
 
@@ -184,7 +204,7 @@ class Taking(Case):
             self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
             self.own(c)
             # Sent home before owned.
-            self.refused(b, "sent_home")
+            self.refused(b, "sent_home", edge="left", offset=0.5)
             time.sleep(0.7)
             self.refused(b, "owned")
 
@@ -370,6 +390,26 @@ class Ending(Case):
         self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
         self.assertEqual(self.machine.owners, [B, None])
 
+    def test_a_let_go_leaves_a_kept_drag_press_to_the_native_adapter(self):
+        kept = []
+        self.machine.injector.keep_drag = lambda peer: kept.append(peer) or True
+        b = self.link(B)
+        self.own(b)
+        self.hold(b)
+        b.let_go(target=C)
+        self.assertTrue(wait_for(lambda: ("key", "shift", False) in self.machine.injected()))
+        self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
+        self.assertNotIn(("button", "left", False), self.machine.injected())
+        self.assertEqual([B], kept)
+
+    def test_a_link_closing_never_keeps_the_drag_press(self):
+        self.machine.injector.keep_drag = lambda peer: self.fail("only a let-go leaves the press")
+        b = self.link(B)
+        self.own(b)
+        self.hold(b)
+        b.close()
+        self.assertTrue(wait_for(self.released))
+
     def test_the_link_closing_releases(self):
         b = self.link(B)
         self.own(b)
@@ -440,7 +480,7 @@ class Ending(Case):
             seq = b.key("keydown", "z")
             self.assertIsNotNone(b.acked(seq))
             self.assertEqual(len(self.machine.injected()), before)
-            self.refused(b, "sent_home")
+            self.refused(b, "sent_home", edge="left", offset=0.5)
             time.sleep(1.0)
             self.own(b)
 
@@ -452,9 +492,23 @@ class Ending(Case):
             b.expect(protocol.MSG_SWITCH)
             b.let_go()
             self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
-            self.refused(b, "sent_home")
+            self.refused(b, "sent_home", edge="left", offset=0.5)
             time.sleep(0.6)
+            self.own(b, edge="left", offset=0.5)
+
+    def test_an_explicit_shortcut_take_after_send_home_is_accepted_immediately(self):
+        with mock.patch.object(receiver, "SENT_HOME_SECONDS", 5.0):
+            b = self.link(B)
             self.own(b)
+            self.machine.responder.send_home()
+            b.expect(protocol.MSG_SWITCH)
+            b.let_go()
+            self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
+            self.refused(b, "sent_home", edge="left", offset=0.5)
+            self.own(b)
+            b.let_go()
+            self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
+            self.own(b, edge="left", offset=0.5)
 
     def test_nothing_to_send_home(self):
         self.assertFalse(self.machine.responder.send_home())
@@ -547,7 +601,7 @@ class Zones(Case):
 
 
     def test_resistance_out_of_range_is_malformed(self):
-        self.refused(self.link(B), "malformed", resistance_px=1001)
+        self.refused(self.link(B), "malformed", resistance_px=protocol.MAX_RESISTANCE_PX + 1)
 
     def test_after_a_switch_the_zones_are_disarmed_until_a_stay(self):
         b = self.link(B)
@@ -604,17 +658,20 @@ class WrapWayBack(Case):
         self.assertTrue(wait_for(lambda: self.machine.responder.owner is None))
         self.assertEqual(self.machine.responder._armed, [])
 
-    def test_edge_off_does_not_add_a_way_back(self):
+    def test_edge_off_keeps_only_the_layout_facing_way_home(self):
         self.machine.responder._zones = lambda: []
         b = self.link(B)
         self.own(b, edge="right", offset=0.5, display="main", side="left")
-        self.assertEqual(self.machine.responder._armed, [])
+        self.machine.desktop.cursor = (1919, 500)
+        with mock.patch("core.return_edge.ARRIVAL_GRACE_SECONDS", 0.0):
+            self.assertIsNotNone(b.acked(b.move(200, 0)))
+        switch = b.expect(protocol.MSG_SWITCH)
+        self.assertEqual((switch["next"], switch["edge"]), (protocol.id_text(B), "left"))
 
 
 class LeftOutDriverWayHome(Case):
-    """The Mac on 14-10-2026, compiled from its real settings: Fedora (B here) left out but driving
-    it, and its only edges leading to the rig (C) on the right, top and bottom. A left-out driver
-    had no way home, so every push went on to the rig and back."""
+    """A left-out Fedora peer (B) drives the Mac, whose right, top and bottom edges lead to PC C.
+    With no way home for the left-out driver, pushes went on to PC C and back."""
     zones = [{"peer": protocol.id_text(C), "kind": "edge", "display": "main", "side": side,
               "target_side": opposite}
              for side, opposite in (("right", "left"), ("top", "bottom"), ("bottom", "top"))]
@@ -630,6 +687,31 @@ class LeftOutDriverWayHome(Case):
         self.assertIn((B, "left", "main", "right"),
                       [(peer, model.edge, model.display, model.target_side)
                        for peer, model in self.machine.responder._armed])
+
+    def test_the_way_home_is_armed_after_shortcut_arrival_from_a_left_out_driver(self):
+        peers = [entry(B, "Bee", side="left", left_out=True, way_back=True), entry(C, "Sea"), entry(D, "Dee")]
+        self.machine.stop()
+        self.machine = Machine(peers, self.zones).start()
+        b = self.link(B)
+        self.own(b, reach=[C])
+        self.assertIn((B, "left", None, "right"),
+                      [(peer, model.edge, model.display, model.target_side)
+                       for peer, model in self.machine.responder._armed])
+
+    def test_a_left_out_driver_without_way_back_still_arms_layout_return_after_shortcut(self):
+        for way_back in (False, None):
+            with self.subTest(way_back=way_back):
+                driver = entry(B, "Bee", side="left", left_out=True)
+                if way_back is not None:
+                    driver["way_back"] = way_back
+                peers = [driver, entry(C, "Sea"), entry(D, "Dee")]
+                self.machine.stop()
+                self.machine = Machine(peers, self.zones).start()
+                b = self.link(B)
+                self.own(b, reach=[C])
+                self.assertIn((B, "left", None, "right"),
+                              [(peer, model.edge, model.display, model.target_side)
+                               for peer, model in self.machine.responder._armed])
 
 
 class ZoneModels(unittest.TestCase):
@@ -678,8 +760,20 @@ class ZoneModels(unittest.TestCase):
 
     def test_a_peers_zones_are_not_armed_when_it_is_not_in_use(self):
         peers = [entry(B, "Bee", side="left", in_use=False)]
-        zones = [{"peer": protocol.id_text(B), "kind": "edge"}]
-        self.assertEqual(receiver.zone_models(zones, peers, {B}, 120), [])
+        zones = [
+            {"peer": protocol.id_text(B), "kind": "edge"},
+            {"peer": protocol.id_text(B), "kind": "part", "parts": ["middle"]},
+            {"peer": protocol.id_text(B), "kind": "corner", "corner": "top_left", "edge": "left"},
+            {"peer": protocol.id_text(B), "kind": "notch"},
+        ]
+        self.assertEqual(receiver.zone_models(zones, peers, {B}, 120, lambda: (100, 200)), [])
+
+    def test_removed_peers_have_no_zones_even_when_the_previous_reach_names_them(self):
+        zones = [
+            {"peer": protocol.id_text(B), "kind": "corner", "corner": "top_left", "edge": "left"},
+            {"peer": protocol.id_text(B), "kind": "notch"},
+        ]
+        self.assertEqual(receiver.zone_models(zones, [], {B}, 120, lambda: (100, 200)), [])
 
     def test_a_corner_lands_at_the_end_nearest_it(self):
         self.assertEqual(receiver.corner_offset("top_right", "right"), 0.0)

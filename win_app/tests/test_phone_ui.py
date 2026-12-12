@@ -10,7 +10,8 @@ from typing import Optional
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
-from core import peerlist, protocol, settings_sync
+from core import desk_power, peerlist, protocol, settings_sync
+from core.desktop_context_wire import permissions as context_permissions
 from core.tests.app_methods import load_methods
 import pages_win
 import peers_view
@@ -28,10 +29,11 @@ def entries():
 
 
 def application(*methods, **extra):
-    namespace = dict(Optional=Optional, Config=SimpleNamespace, peerlist=peerlist,
+    namespace = dict(Optional=Optional, Config=SimpleNamespace, peerlist=peerlist, tr=lambda text: text,
                      protocol=protocol, settings_sync=settings_sync, pages_win=pages_win,
                      platform_parts=SimpleNamespace(WAYLAND=False),
-                     Qt=SimpleNamespace(ItemDataRole=SimpleNamespace(UserRole=1)), **extra)
+                     Qt=SimpleNamespace(ItemDataRole=SimpleNamespace(UserRole=1)),
+                     set_menu_caption=lambda _menu, action, text: action.setText(text), **extra)
     namespace["TRIGGER_KEYS"] = ()
     return load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", methods, namespace)()
 
@@ -52,6 +54,8 @@ class Control:
     def setEnabled(self, value): self.enabled = value
     def setToolTip(self, value): self.tooltip = value
     def setAccessibleName(self, value): self.accessible = value
+    def property(self, _name): return None
+    def setAccessibleDescription(self, value): self.accessible_description = value
     def isVisibleTo(self, parent): return self.visible
 
 
@@ -62,7 +66,7 @@ class PhoneUiTests(unittest.TestCase):
         link = load_methods("win_app/sender.py", "LinkSender", ["wake"],
                             dict(Optional=Optional, threading=threads))()
         peer = protocol.read_id(PHONE)
-        link._peers = {peer: dict(entries()[0], hw="aa:bb:cc:dd:ee:ff")}
+        link._peers = {peer: dict(entries()[0], hw="00:00:5e:00:53:01")}
         link.links = SimpleNamespace(up=lambda peer: False, refused=lambda peer: False)
         link._wake_lock, link._waking = nullcontext(), set()
         link._wake_worker = lambda *args: None
@@ -82,7 +86,7 @@ class PhoneUiTests(unittest.TestCase):
         made = []
         class Link:
             def __init__(self, token, *args, **kwargs): made.append(token)
-        links = sender.LinkSet(SimpleNamespace(_hardware=None, _book=None, _identity=None),
+        links = sender.LinkSet(SimpleNamespace(_hardware=None, _book=None, _identity=None, beam_endpoint=None),
                                is_local=lambda host: False, link_class=Link)
         peers = entries()
         peers[0]["host"] = "192.0.2.1"
@@ -91,11 +95,12 @@ class PhoneUiTests(unittest.TestCase):
         self.assertEqual(made, [peers[1]["token"]])
 
     def test_crossing_choice_and_settings_exclude_phone_even_with_stale_zone(self):
-        app = application("_crossing_machines", "_crossing_settings")
+        app = application("_crossing_machines", "_crossing_settings", "_crossing_peers")
         app._peer_entries = entries()
         app._zone_entries = [dict(peer=PHONE), dict(peer=DESKTOP)]
         app._config = SimpleNamespace(machine_id="own", layout={}, layout_set_at=0, layout_by="")
         app._shown = lambda text: text
+        app._hide_addresses = lambda: False
         self.assertEqual(app._crossing_machines(), [(DESKTOP, "Desktop")])
         self.assertEqual(app._crossing_settings()["peers"], [entries()[1]])
         self.assertEqual(app._crossing_settings()["zones"], [dict(peer=DESKTOP)])
@@ -164,8 +169,10 @@ class PhoneUiTests(unittest.TestCase):
 
     def test_phone_only_tray_has_no_send_direction(self):
         app = application("_refresh_tray_directions")
+        app._closing = False
         app._peer_entries = entries()[:1]
         app._shown = lambda text: text
+        app.input_menu = object()
         app.drive_action, app.send_action = Control(), Control()
         app._refresh_tray_directions()
         self.assertTrue(app.drive_action.enabled)
@@ -173,25 +180,16 @@ class PhoneUiTests(unittest.TestCase):
         self.assertFalse(app.send_action.checked)
 
     def test_tray_send_input_targets_never_offer_a_phone(self):
-        class Action(Control):
-            def __init__(self, text, parent):
-                super().__init__(text)
-                self.triggered = SimpleNamespace(connect=lambda callback: None)
-        app = application("_refresh_tray_machines", QAction=Action)
-        app._peer_entries = entries()
+        from core.tray_menu import desktop_labels
+
+        app = application("_tray_input_targets")
         other = dict(entries()[1], id=protocol.id_text(bytes(range(32, 48))),
-                     token="another-desktop", name="Another desktop")
-        app._peer_entries.append(other)
-        app._shown = lambda text: text
-        app.machine_actions = {}
-        app.tray_menu = SimpleNamespace(insertAction=lambda before, action: None)
-        app.pause_action = object()
-        app.redirect_action = Control()
+                     token=protocol.id_text(bytes(range(64, 96))), name="Another desktop")
+        settings = dict(peers=entries() + [other])
         app.sender = SimpleNamespace(owner=None, redirecting=False)
-        app._live = lambda peer: True
-        app._refresh_tray_machines()
-        self.assertEqual(set(app.machine_actions), {DESKTOP, other["id"]})
-        self.assertTrue(all("phone" not in action.text() for action in app.machine_actions.values()))
+        self.assertEqual(app._tray_input_targets(settings, desktop_labels(settings)), {
+            DESKTOP: "Desktop", other["id"]: "Another desktop",
+        })
 
     def test_same_announcements_ignore_phone_even_with_advertised_capabilities_and_side(self):
         from core import return_edge
@@ -202,12 +200,21 @@ class PhoneUiTests(unittest.TestCase):
         app._peer_caps = lambda: {protocol.read_id(PHONE): {"settings", "design_sync"}}
         self.assertEqual(app._announce(protocol.read_id(PHONE)), [])
 
-    def test_phone_row_has_name_platform_remove_and_in_use_without_directions(self):
-        row = load_methods("win_app/machines_win.py", "PeerRow", ["refresh", "_ask"],
-                           dict(KEEP_NOTE="kept", peerlist=peerlist))()
+    def test_phone_row_has_name_platform_remove_and_in_use_with_context_disclosure(self):
+        row = load_methods("win_app/machines_win.py", "PeerRow", ["refresh", "_refresh_in_use_help", "_ask"],
+                           dict(KEEP_NOTE="kept", peerlist=peerlist, desk_power=desk_power,
+                                context_permissions=context_permissions))()
+        row._compact_phone = lambda: None
+        row._screen_view_info = lambda _peer: (False, False)
+        row._context_supported = False
+        row.context_switches = {}
+        row.power_switches = {}
+        row._directions_title = lambda opened: None
         for name in ("name", "word", "where", "detail", "confirm_text", "in_use", "send", "allow",
-                     "remove_button", "directions", "direction_group", "shortcut_cycle", "repair_button",
-                     "confirm", "left_out", "left_out_note", "pin_address"):
+                     "remove_button", "really", "keep", "directions", "direction_group", "shortcut_cycle",
+                     "repair_button", "confirm", "left_out", "pin_address",
+                     "context_group", "context_status", "power_group", "response_metrics", "disk",
+                     "screen_view", "context_screen_note"):
             setattr(row, name, Control())
         row.led = SimpleNamespace(set_tone=lambda tone: None)
         row.confirm.visible = False
@@ -215,11 +222,20 @@ class PhoneUiTests(unittest.TestCase):
                     "iPhone", cycle_mode="last")
         self.assertEqual(row.name.text(), "My phone")
         self.assertEqual(row.where.text(), "iPhone")
+        self.assertFalse(row.detail.visible)
         self.assertFalse(row.directions.visible)
         self.assertFalse(row.direction_group.visible)
+        self.assertTrue(row.context_group.visible)
         self.assertFalse(row.pin_address.visible)
+        row.refresh(entries()[0], "My phone", SimpleNamespace(tone="amber", word="Waiting", detail="Waiting"),
+                    "iPhone", cycle_mode="last")
+        self.assertTrue(row.detail.visible)
+        self.assertEqual(row.detail.text(),
+                         "Open Beamer Pocket on this phone to connect.")
         row._ask(False)
         self.assertFalse(row.directions.visible)
+        self.assertFalse(row.direction_group.visible)
+        self.assertTrue(row.context_group.visible)
         self.assertTrue(row.in_use.visible)
         self.assertTrue(row.remove_button.visible)
 

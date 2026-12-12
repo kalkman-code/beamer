@@ -1,7 +1,6 @@
 """set_contents on the link's reader thread: it never waits for the RemoteDesktop session. The
 desktop's consent dialog can hold the session up for longer than the sender waits for an
-acknowledgement, so a clipboard arriving before the session is up is dropped at once, not waited on
-(Fedora, 10-10-2026: a 2 s wait stalled input and the Mac ended the link)."""
+acknowledgement, so a clipboard arriving before the session is up is dropped at once. A two-second wait stalled input long enough for the Mac to end the link."""
 
 import os
 import sys
@@ -100,9 +99,14 @@ class ReadContentsTest(unittest.TestCase):
         with mock.patch.object(clipboard_portal, "_offered", return_value=(["text/plain"], False, 5)), \
                 mock.patch.object(inject_portal, "remote") as remote:
             remote.return_value.ask.return_value = None
-            with self.assertRaises(OSError):
-                clipboard_portal.read_contents()
-            self.assertEqual(clipboard_portal.get_contents(), (None, None))
+            with self.assertLogs(clipboard_portal.LOGGER, level="ERROR") as logged:
+                with self.assertRaises(OSError):
+                    clipboard_portal.read_contents()
+                self.assertEqual(clipboard_portal.get_contents(), (None, None))
+            self.assertEqual(len(logged.records), 1)
+            self.assertEqual(logged.records[0].getMessage(), "Could not read the clipboard text")
+            self.assertIsInstance(logged.records[0].exc_info[1], OSError)
+            self.assertEqual(str(logged.records[0].exc_info[1]), "the clipboard transfer could not be opened")
         with mock.patch.object(clipboard_portal, "_offered", return_value=(["text/plain"], False, 5)), \
                 mock.patch.object(clipboard_portal, "_read", return_value=b""):
             self.assertEqual(clipboard_portal.read_contents(), (None, None))

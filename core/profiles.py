@@ -9,8 +9,8 @@ import hashlib
 import json
 import time
 
-from core import peerlist, protocol, settings_sync, ways
-from core.i18n import joined, tr
+from core import desk_zones, drawn, feature_flags, peerlist, profile_preferences, protocol, return_edge, settings_sync, virtual_desktops, ways
+from core.i18n import N_, joined, tr
 
 FORMAT = 1
 DESK_ID = protocol.id_text(bytes(16))
@@ -20,6 +20,7 @@ PRUNED_KEPT = 4 * MAX_HELD
 MAX_DESK_BYTES = 48 * 1024
 AHEAD = 600
 APP_VERSION = "1.5.5"
+ZONE_REGISTERS_CAPABILITY = "desk_zone_registers_v1"
 UPGRADE_PENDING = "_crossing_profiles_upgrade_pending"
 
 
@@ -89,7 +90,7 @@ def row_entry(settings, peer):
     if isinstance(entry.get("ways"), dict) and not isinstance(entry["ways"].get("thirds", []), (list, tuple)):
         settings = copy.deepcopy(settings)
         ways._entry(settings, peer)["ways"].pop("thirds", None)
-    return {"ways": ways._read_intent(settings, peer), "notch_return": entry.get("notch_return") is True}
+    return {"ways": ways._read_intent(settings, peer), "notch_return": entry.get("notch_return") is not False}
 
 
 def live_row(settings, send_only=True):
@@ -102,7 +103,7 @@ def canonical_row(row):
     if not isinstance(row, dict):
         return {}
     scratch = {"peers": [{"id": peer, "port": 24820,
-                          "ways": value.get("ways", {}), "notch_return": value.get("notch_return") is True}
+                          "ways": value.get("ways", {}), "notch_return": value.get("notch_return") is not False}
                          for peer, value in row.items() if isinstance(peer, str) and peer
                          and isinstance(value, dict)]}
     return live_row(scratch)
@@ -121,22 +122,458 @@ def _blank_desk():
     return {"format": FORMAT, "on": {"value": False, "set_at": 0, "by": ""},
             "active": {"value": DESK_ID, "set_at": 0, "by": ""},
             "profiles": {DESK_ID: {"name": {"value": "Desk", "set_at": 0, "by": ""},
+                "mode": {"value": "edges", "set_at": 0, "by": ""},
+                "zones": {"value": desk_zones.empty(), "set_at": 0, "by": ""},
+                "zone_registers": {}, "notch_registers": {},
                 "removed": None, "home": {"shake": {"value": True, "set_at": 0, "by": ""},
                          "sensitivity": {"value": 100, "set_at": 0, "by": ""}}, "rows": {}}},
             "status": {}}
+
+
+def crossing_sharing_title(settings, *, hide=False):
+    peers = peerlist.desktops(settings.get("peers", []))
+    if len(peers) == 1:
+        name = peerlist.label_for(peers, peer_id=peers[0].get("id"), hide=hide)
+        if name:
+            return tr("Share crossing settings with {computer}").format(computer=name)
+    return tr("Share crossing settings with paired computers")
 
 
 def same_ways_on(settings):
     return settings.get("crossing_desk", {}).get("on", {}).get("value") is True
 
 
+def active_id(settings):
+    desk = settings.get("crossing_desk")
+    register = desk.get("active") if isinstance(desk, dict) else None
+    value = register.get("value") if isinstance(register, dict) else None
+    return value if isinstance(value, str) and value else DESK_ID
+
+
+def profile_label(entry):
+    if entry is None:
+        return tr("Unavailable")
+    label = entry["label"]
+    return tr("Desk") if entry["id"] == DESK_ID and label == "Desk" else label
+
+
+def active_preferences(settings):
+    return profile_preferences.snapshot(settings)
+
+
+def _preference_profiles(settings):
+    desk = settings.get("crossing_desk", {})
+    return {pid for pid in desk.get("profiles", {}) if _profile_id(pid) and not removed(desk, pid)}
+
+
+def refresh_preferences(settings, *, previous=None):
+    active, profile_ids = active_id(settings), _preference_profiles(settings)
+    if active in profile_ids:
+        profile_preferences.refresh(settings, sorted(profile_ids), active, previous=previous)
+
+
+def crossing_mode(settings, profile_id=None):
+    """Return the active desk's edge mode, deriving it for profiles from older versions."""
+    desk = settings.get("crossing_desk", {})
+    pid = profile_id or desk.get("active", {}).get("value")
+    profile = desk.get("profiles", {}).get(pid, {}) if isinstance(pid, str) else {}
+    register = profile.get("mode", {}) if isinstance(profile, dict) else {}
+    value = register.get("value") if isinstance(register, dict) else None
+    if value in ("edges", "shortcut"):
+        return value
+    rows = profile.get("rows", {}) if isinstance(profile, dict) else {}
+    if any(_row_has_crossings(row_register.get("value", {}) if isinstance(row_register, dict) else {})
+           for row_register in rows.values()):
+        return "edges"
+    return "shortcut"
+
+
+def _migration_mode(settings, profile_id, fallback_row=None):
+    desk = settings.get("crossing_desk")
+    active = desk.get("active", {}).get("value") if isinstance(desk, dict) else None
+    shared = isinstance(desk, dict) and desk.get("on", {}).get("value") is True
+    if not shared and (profile_id == active or active is None or fallback_row is not None):
+        own = settings.get("crossing_own")
+        row = own.get("row") if isinstance(own, dict) else None
+        if isinstance(row, dict):
+            return "edges" if _row_has_crossings(row) else "shortcut"
+    if isinstance(fallback_row, dict):
+        return "edges" if _row_has_crossings(fallback_row) else "shortcut"
+    return crossing_mode(settings, profile_id)
+
+
+def _row_has_crossings(row):
+    if not isinstance(row, dict):
+        return False
+    for intent in row.values():
+        ways_value = intent.get("ways", {}) if isinstance(intent, dict) else {}
+        if not isinstance(ways_value, dict):
+            continue
+        if (ways_value.get("edge") is True or ways_value.get("corner") is True
+                or ways_value.get("corners") or ways_value.get("notch") is True
+                or ways_value.get("drawn")):
+            return True
+    return False
+
+
+def _legacy_zone_document(settings):
+    machine = settings.get("machine_id", "")
+    if not isinstance(machine, str) or not machine.isascii() or not machine:
+        return desk_zones.empty()
+    holder = ways.notch_holder(settings)
+    return desk_zones.migrate(machine, settings.get("peers", []),
+                              settings.get("virtual_desktops", {}), notch_target=holder)
+
+
+def profile_zone_document(profile):
+    """Return the stable document API, projecting per-object registers when available."""
+    if not isinstance(profile, dict):
+        return desk_zones.empty()
+    zones, notches = profile.get("zone_registers"), profile.get("notch_registers")
+    if isinstance(zones, dict) or isinstance(notches, dict):
+        return desk_zones.from_registers(zones, notches)
+    legacy = profile.get("zones", {})
+    value = legacy.get("value") if isinstance(legacy, dict) else None
+    return desk_zones.normalise(value)
+
+
+def zone_document(profile):
+    return profile_zone_document(profile)
+
+
+def put_zone_document(profile, profile_id, document, now, by, floor=0):
+    """Stamp changed zones and notches independently; return the register paths changed."""
+    document = desk_zones.normalise(document)
+    before = profile_zone_document(profile)
+    old_zones, old_notches = desk_zones.zone_values(before)
+    new_zones, new_notches = desk_zones.zone_values(document)
+    zone_registers = profile.setdefault("zone_registers", {})
+    notch_registers = profile.setdefault("notch_registers", {})
+    changed = []
+    next_floor = floor
+    for identity in sorted(set(old_zones) | set(new_zones)):
+        value = new_zones.get(identity)
+        held = zone_registers.get(identity)
+        if old_zones.get(identity) != value or not isinstance(held, dict):
+            zone_registers[identity] = register(value, now, by, held=held, floor=next_floor)
+            next_floor = zone_registers[identity]["set_at"] + 1
+            changed.append(("zone", profile_id, identity))
+    for computer, display in sorted(set(old_notches) | set(new_notches), key=lambda key: (key[0], key[1] or "")):
+        value = new_notches.get((computer, display))
+        display_key = display or ""
+        registers = notch_registers.setdefault(computer, {})
+        held = registers.get(display_key)
+        if old_notches.get((computer, display)) != value or not isinstance(held, dict):
+            registers[display_key] = register(value, now, by, held=held, floor=next_floor)
+            next_floor = registers[display_key]["set_at"] + 1
+            changed.append(("notch", profile_id, computer, display_key))
+    return changed
+
+
+def _seed_zone_registers(profile):
+    zone_registers = profile.get("zone_registers")
+    notch_registers = profile.get("notch_registers")
+    both_empty = (isinstance(zone_registers, dict) and not zone_registers
+                  and isinstance(notch_registers, dict) and not notch_registers)
+    legacy = profile.get("zones", {})
+    legacy_value = legacy.get("value") if isinstance(legacy, dict) else None
+    legacy_document = desk_zones.normalise(legacy_value)
+    needs_legacy_seed = both_empty and bool(legacy_document["zones"] or legacy_document["notches"])
+    if (not isinstance(zone_registers, dict) or not isinstance(notch_registers, dict)
+            or needs_legacy_seed):
+        document = legacy_document
+        source = legacy if isinstance(legacy, dict) else {"set_at": 0, "by": ""}
+        stamp = {"set_at": source.get("set_at", 0), "by": source.get("by", "")}
+        zones, notches = desk_zones.zone_values(document)
+        if not isinstance(profile.get("zone_registers"), dict):
+            profile["zone_registers"] = {}
+        if not isinstance(profile.get("notch_registers"), dict):
+            profile["notch_registers"] = {}
+        for identity, value in zones.items():
+            profile["zone_registers"].setdefault(identity, dict(stamp, value=value))
+        for (computer, display), value in notches.items():
+            profile["notch_registers"].setdefault(computer, {}).setdefault(display or "", dict(stamp, value=value))
+
+
+def sync_legacy_zone_snapshot(profile):
+    """Keep the old whole-document register as a projection for 1.6 beta peers."""
+    document = profile_zone_document(profile)
+    registers = [reg for reg in profile.get("zone_registers", {}).values() if isinstance(reg, dict)]
+    for displays in profile.get("notch_registers", {}).values():
+        if isinstance(displays, dict):
+            registers.extend(reg for reg in displays.values() if isinstance(reg, dict))
+    latest = max(registers, key=lambda reg: (_pair(reg), reg.get("by", "")), default=None)
+    current = profile.get("zones")
+    if (isinstance(current, dict) and current.get("value") == document
+            and (latest is None or _pair(current) >= _pair(latest))):
+        return False
+    if latest is None:
+        profile["zones"] = {"value": document, "set_at": 0, "by": ""}
+    else:
+        profile["zones"] = {"value": document, "set_at": latest["set_at"], "by": latest["by"]}
+    return True
+
+
+def _lock_key(value):
+    return isinstance(value, str) and value.isascii() and len(value) <= 128
+
+
+def screen_locked(settings, computer, display, profile_id=None):
+    """Whether one Map screen is locked in a profile (the active one by default). A screen with no
+    register of its own follows the 1.6 beta's whole-map flag, so a map locked before the per-screen
+    padlock stays locked until each screen is unlocked."""
+    desk = settings.get("crossing_desk", {}) if isinstance(settings, dict) else {}
+    pid = profile_id or desk.get("active", {}).get("value", DESK_ID)
+    profile = desk.get("profiles", {}).get(pid)
+    registers = profile.get("lock_registers", {}) if isinstance(profile, dict) else {}
+    displays = registers.get(computer) if isinstance(registers, dict) else None
+    held = displays.get(display or "") if isinstance(displays, dict) else None
+    if isinstance(held, dict) and type(held.get("value")) is bool:
+        return held["value"]
+    return settings.get("crossing_map_locked") is True if isinstance(settings, dict) else False
+
+
+def tile_locked(settings, computer, tile, display=None):
+    """Whether an Arrange tile may not move: its one screen is locked, or with no screen named
+    (the whole computer moves), any of its screens is. Keys match core.editor_displays."""
+    if display is not None:
+        return screen_locked(settings, computer, str(display))
+    displays = tile.get("displays") if isinstance(tile, dict) else None
+    return any(screen_locked(settings, computer, str(key)) for key in (displays or {"0": {}}))
+
+
+def put_screen_lock(profile, profile_id, computer, display, locked, now, by, floor=0):
+    """Stamp one screen's lock; return the register paths changed."""
+    registers = profile.setdefault("lock_registers", {}).setdefault(computer, {})
+    key = display or ""
+    held = registers.get(key)
+    if isinstance(held, dict) and held.get("value") is bool(locked):
+        return []
+    registers[key] = register(bool(locked), now, by, held=held, floor=floor)
+    return [("lock", profile_id, computer, key)]
+
+
+def has_vm_screen_override(settings):
+    """Whether any VM screen (display peer) host assignment is configured."""
+    if not isinstance(settings, dict):
+        return False
+    display_peers = settings.get("display_peers")
+    assignments = display_peers.get("assignments") if isinstance(display_peers, dict) else None
+    return isinstance(assignments, dict) and bool(assignments)
+
+
+def has_custom_ledger_setup(settings):
+    """Whether active desktop peers have legacy ledger overrides Easy mode cannot represent."""
+    if not isinstance(settings, dict):
+        return False
+    for entry in settings.get("peers", []):
+        if not isinstance(entry, dict) or not ways._zoned(entry):
+            continue
+        if (entry.get("left_out") is True or entry.get("in_use", True) is False
+                or peerlist.dormant_reason(entry) is not None):
+            continue
+        if drawn.read(entry.get("drawn")) is not None:
+            return True
+        peer_id = entry.get("id")
+        if not isinstance(peer_id, str) or not peer_id:
+            continue
+        intent = ways._read_intent(settings, peer_id)
+        if (intent["edge"] is False or intent["edges"] or intent["corners"]
+                or set(intent["thirds"]) != set(ways.PARTS)):
+            return True
+    return False
+
+
+def _active_profile(settings):
+    if not isinstance(settings, dict):
+        return {}
+    desk = settings.get("crossing_desk")
+    if not isinstance(desk, dict):
+        return {}
+    pid = active_id(settings)
+    profile = desk.get("profiles", {}).get(pid)
+    return profile if isinstance(profile, dict) else {}
+
+
+def _zone_author(profile, zone_id):
+    registers = profile.get("zone_registers") if isinstance(profile, dict) else None
+    reg = registers.get(zone_id) if isinstance(registers, dict) else None
+    return reg.get("by", "") if isinstance(reg, dict) else ""
+
+
+def has_own_custom_zones(settings):
+    """Whether this computer has any custom painted zones (active or paused) in the active profile."""
+    if not isinstance(settings, dict):
+        return False
+    machine = settings.get("machine_id", "")
+    profile = _active_profile(settings)
+    if machine and desk_zones.custom_zones(profile_zone_document(profile), computer=machine):
+        return True
+    own = settings.get("crossing_own")
+    paused = own.get("paused_zones") if isinstance(own, dict) else None
+    pid = active_id(settings)
+    return isinstance(paused, dict) and bool(paused.get(pid))
+
+
+def shared_desk_has_custom_zones(settings):
+    """Whether another machine on a Shared desk saved custom painted zones while this machine is in Easy mode."""
+    if not isinstance(settings, dict) or not same_ways_on(settings) or advanced_edges_on(settings):
+        return False
+    machine = settings.get("machine_id", "")
+    profile = _active_profile(settings)
+    for zone in desk_zones.custom_zones(profile_zone_document(profile)):
+        author = _zone_author(profile, zone["id"])
+        if author and author != machine:
+            return True
+        if zone["computer"] != machine:
+            return True
+    return False
+
+
+def needs_advanced_edges(settings):
+    """Whether existing zones, VM screen overrides, or custom ledger intent require Advanced edges."""
+    if not isinstance(settings, dict):
+        return False
+    machine = settings.get("machine_id", "")
+    profile = _active_profile(settings)
+    if machine and not desk_zones.is_easy_compatible(profile_zone_document(profile), computer=machine):
+        return True
+    if has_vm_screen_override(settings):
+        return True
+    if has_custom_ledger_setup(settings):
+        return True
+    return False
+
+
+def advanced_edges_on(settings):
+    """Whether Advanced edges override Easy mode on this computer (local per-machine UI switch)."""
+    if not isinstance(settings, dict):
+        return False
+    own = settings.get("crossing_own")
+    choice = own.get("advanced_edges") if isinstance(own, dict) else None
+    if type(choice) is bool:
+        return choice
+    return needs_advanced_edges(settings)
+
+
+def opens_in_advanced_edges(settings):
+    """Whether Crossing opens straight inside the Advanced edges deck.
+
+    Users with custom painted zones open in Advanced: Advanced edges are on for this computer and it
+    has its own painted zones in the active profile.
+    """
+    return advanced_edges_on(settings) and has_own_custom_zones(settings)
+
+
+def show_advanced_upgrade_notice(settings):
+    """Whether to show the one-time notice for existing users whose custom setup opened in Advanced."""
+    if not isinstance(settings, dict):
+        return False
+    own = settings.get("crossing_own")
+    if not isinstance(own, dict):
+        return False
+    return (own.get("advanced_edges") is None
+            and own.get("advanced_upgrade_notice_dismissed") is not True
+            and needs_advanced_edges(settings))
+
+
+def _paused_zone_ids(settings, profile, machine):
+    """Locally paused custom zone IDs omitted from runtime while in Easy mode.
+
+    On a Shared desk, custom zones authored by another machine are honoured at runtime so the desk
+    stays consistent even if this machine stays in Easy mode.
+    """
+    if not isinstance(settings, dict) or not machine or advanced_edges_on(settings):
+        return []
+    own = settings.get("crossing_own")
+    if not isinstance(own, dict) or own.get("custom_zones_paused") is not True:
+        return []
+    shared = same_ways_on(settings)
+    backed_up = (own.get("paused_zones") or {}).get(active_id(settings), [])
+    backed_up_ids = {zone["id"] for zone in backed_up}
+    paused = []
+    for zone in profile_zone_document(profile)["zones"]:
+        if zone["computer"] != machine:
+            continue
+        author = _zone_author(profile, zone["id"])
+        if shared and author and author != machine:
+            continue
+        if zone["id"] in backed_up_ids or desk_zones.easy_zone_part(zone) is None:
+            paused.append(zone["id"])
+    return sorted(paused)
+
+
+def custom_zones_paused(settings):
+    """Whether this computer currently has custom painted zones paused in Easy mode."""
+    if not isinstance(settings, dict) or advanced_edges_on(settings):
+        return False
+    own = settings.get("crossing_own")
+    if not isinstance(own, dict) or own.get("custom_zones_paused") is not True:
+        return False
+    machine = settings.get("machine_id", "")
+    profile = _active_profile(settings)
+    if _paused_zone_ids(settings, profile, machine):
+        return True
+    paused = own.get("paused_zones")
+    return isinstance(paused, dict) and bool(paused.get(active_id(settings)))
+
+
+def effective_zone_document(settings, profile=None):
+    """Return the active profile's zone document after omitting locally paused custom zones."""
+    active_prof = _active_profile(settings) if profile is None else profile
+    doc = profile_zone_document(active_prof)
+    machine = settings.get("machine_id", "") if isinstance(settings, dict) else ""
+    paused_ids = _paused_zone_ids(settings, active_prof, machine)
+    if not paused_ids:
+        return doc
+    return desk_zones.without_custom_zones(doc, machine, zone_ids=paused_ids)
+
+
 def in_force(settings):
     own = settings["crossing_own"]
     desk = settings["crossing_desk"]
-    if not same_ways_on(settings) or own.get("use_own") is True:
+    if not same_ways_on(settings):
         return own["row"], False
     profile = desk["profiles"].get(desk["active"]["value"], {})
     return profile.get("rows", {}).get(settings.get("machine_id"), {}).get("value", {}), True
+
+
+def runtime_mode(settings):
+    return crossing_mode(settings) if same_ways_on(settings) else "edges"
+
+
+def runtime_row(settings, row=None):
+    """Disable crossing ways at runtime while retaining the profile's saved joins."""
+    row = in_force(settings)[0] if row is None else row
+    if runtime_mode(settings) != "shortcut":
+        return row
+    projected = copy.deepcopy(row)
+    for entry in projected.values():
+        intent = entry.get("ways", {}) if isinstance(entry, dict) else {}
+        # Empty thirds plus a disabled edge suppress peer routes while local actions remain available.
+        intent.update(edge=False, thirds=[], corner=False, corners=[], notch=False)
+        entry["ways"] = intent
+    return projected
+
+
+def _zone_display_targets(document, layout, machine):
+    own_tile = layout.get(machine) if isinstance(layout, dict) else None
+    if not isinstance(own_tile, dict):
+        return {}
+    targets = {}
+    for zone in document.get("zones", []):
+        job = zone.get("job") or {}
+        peer = job.get("target") if job.get("kind") == "cross" else None
+        peer_tile = layout.get(peer) if isinstance(peer, str) else None
+        if not isinstance(peer_tile, dict):
+            continue
+        sides = ([zone["edge"]] if zone.get("shape") == "corner" else
+                 [piece["side"] for piece in zone.get("path", [])])
+        for screen, contact, target in ways.display_contacts(own_tile, peer_tile):
+            if screen.get("display") != zone.get("display") or contact[0] not in sides:
+                continue
+            targets[(peer, zone.get("display"), contact[0])] = target.get("display")
+    return targets
 
 
 def archive(settings, row, why, now, by=None):
@@ -203,6 +640,24 @@ def _local_shape(own, desk):
                             for r in p["rows"].values()) for p in desk["profiles"].values()))
     if not shape or not isinstance(own.get("editing", {}), dict):
         return False
+    if "advanced_edges" in own and own["advanced_edges"] is not None and type(own["advanced_edges"]) is not bool:
+        return False
+    if "custom_zones_paused" in own and type(own["custom_zones_paused"]) is not bool:
+        return False
+    if ("advanced_upgrade_notice_dismissed" in own
+            and type(own["advanced_upgrade_notice_dismissed"]) is not bool):
+        return False
+    if "paused_zones" in own:
+        pz = own["paused_zones"]
+        if (not isinstance(pz, dict)
+                or any(not isinstance(k, str) or not isinstance(v, list)
+                       or any(not desk_zones.valid_zone(z) for z in v)
+                       for k, v in pz.items())):
+            return False
+    if "applied_paused_zones" in own:
+        apz = own["applied_paused_zones"]
+        if not isinstance(apz, list) or any(not isinstance(item, str) for item in apz):
+            return False
     if any(not _profile_id(pid) for pid in desk["profiles"]):
         return False
     for path, reg in _paths(desk):
@@ -222,11 +677,26 @@ def _local_shape(own, desk):
             return False
         if kind == "picture" and _picture(reg) is None:
             return False
+        if kind == "zone" and (not isinstance(path[2], str) or not path[2].isascii()
+                or not 1 <= len(path[2]) <= 128
+                or value is not None and (not desk_zones.valid_zone(value) or value.get("id") != path[2])):
+            return False
+        if kind == "notch" and (not isinstance(path[2], str) or not path[2].isascii()
+                or not 1 <= len(path[2]) <= 128 or not isinstance(path[3], str)
+                or not path[3].isascii() or len(path[3]) > 128 or value is not None and (
+                    not desk_zones.valid_notch(value) or value.get("computer") != path[2]
+                    or (value.get("display") or "") != path[3])):
+            return False
     return True
 
 
 def before_load(raw, *, now=None):
     saved = copy.deepcopy(raw)
+    if isinstance(saved.get("zones"), list):
+        # Empty painted remnants carry no area; they must not become unrestricted legacy edges.
+        saved["zones"] = [zone for zone in saved["zones"]
+                          if not isinstance(zone, dict) or "contact_span" not in zone
+                          or return_edge._normalised_span(zone["contact_span"]) is not None]
     now = _now(now)
     notes = []
     own, desk = saved.get("crossing_own"), saved.get("crossing_desk")
@@ -238,16 +708,29 @@ def before_load(raw, *, now=None):
                     saved.setdefault(aside + "_history", []).append(saved[aside])
                 saved[aside] = saved[key]
         row = live_row(saved, send_only=False)
+        migration_mode = _migration_mode(saved, DESK_ID, fallback_row=row)
         saved["crossing_own"] = dict(format=FORMAT, use_own=False, row=row, shake=True,
                                      shake_sensitivity=100,
                                      applied=copy.deepcopy(row), saved=[])
         saved["crossing_desk"] = _blank_desk()
+        profile = saved["crossing_desk"]["profiles"][DESK_ID]
+        profile["mode"] = register(migration_mode, now, saved.get("machine_id", ""))
+        profile["zones"] = register(_legacy_zone_document(saved), now, saved.get("machine_id", ""))
+        _seed_zone_registers(profile)
+        for peer in saved.get("peers", []):
+            if isinstance(peer, dict):
+                peer.pop("drawn", None)
         archive(saved, row, "upgrade", now)
         saved[UPGRADE_PENDING] = True
         return saved, ["upgraded"]
     own["row"] = canonical_row(own["row"])
     own["applied"] = canonical_row(own["applied"])
     own.setdefault("shake_sensitivity", 100)
+    # 1.5.18 left this absent on non-sending peers; keep its recorded choice across the new default.
+    for entry in saved.get("peers", []):
+        applied = own["applied"].get(entry.get("id")) if isinstance(entry, dict) else None
+        if applied is not None and "notch_return" not in entry:
+            entry["notch_return"] = applied["notch_return"]
     current = live_row(saved, send_only=False)
     changed = {peer: entry for peer, entry in current.items()
                if peer in own["applied"] and entry != own["applied"][peer]}
@@ -260,6 +743,27 @@ def before_load(raw, *, now=None):
     for peer, entry in current.items():
         if peer not in own["applied"] and peer not in own["row"]:
             own["row"][peer] = entry
+    for profile_id, profile in desk["profiles"].items():
+        if not isinstance(profile.get("mode"), dict):
+            profile["mode"] = register(_migration_mode(saved, profile_id), now,
+                                        saved.get("machine_id", ""))
+        if not isinstance(profile.get("zones"), dict):
+            document = _legacy_zone_document(saved) if profile_id == desk["active"]["value"] else desk_zones.empty()
+            profile["zones"] = register(document, now, saved.get("machine_id", ""))
+            if profile_id == desk["active"]["value"]:
+                for peer in saved.get("peers", []):
+                    if isinstance(peer, dict):
+                        peer.pop("drawn", None)
+        _seed_zone_registers(profile)
+    if own.get("use_own") is True:
+        if same_ways_on(saved):
+            profile_id = desk["active"]["value"]
+            if profile_id in desk["profiles"] and saved.get("machine_id"):
+                held = desk["profiles"][profile_id].get("rows", {}).get(saved["machine_id"])
+                if held is None or canonical_row(held.get("value")) != canonical_row(own["row"]):
+                    put_row(saved, profile_id, saved["machine_id"], own["row"], now,
+                            why="replaced_by")
+        own["use_own"] = False
     # The loader has acknowledged these changes; reconcile must not misattribute
     # them to a fresh page edit or send them back into the shared desk.
     own["applied"] = current
@@ -271,7 +775,9 @@ def after_load(settings, *, platform, capable=(), now=None, app=APP_VERSION):
     if saved.pop(UPGRADE_PENDING, False):
         saved["crossing_own"]["row"] = live_row(saved, send_only=False)
         saved["crossing_own"]["applied"] = live_row(saved, send_only=False)
-    return reconcile(saved, platform=platform, capable=capable, now=now, app=app)
+    saved, paths = reconcile(saved, platform=platform, capable=capable, now=now, app=app)
+    refresh_preferences(saved)
+    return saved, paths
 
 
 def apply_transitions(settings, before_desk, now):
@@ -281,7 +787,7 @@ def apply_transitions(settings, before_desk, now):
     is_on = desk["on"]["value"] is True
     old_id, active = before_desk["active"]["value"], desk["active"]["value"]
     paths = []
-    if was_on and not is_on and not own["use_own"]:
+    if was_on and not is_on:
         old = before_desk["profiles"].get(old_id, {}).get("rows", {}).get(machine)
         if old is not None:
             archive(settings, own["row"], "sync_off", now)
@@ -296,7 +802,7 @@ def apply_transitions(settings, before_desk, now):
                              stamp=desk["on"]["set_at"]))
     elif is_on and row is None:
         paths.append(put_row(settings, active, machine, own["row"], now, why="seeded", stamp=0))
-    if old_id != active and was_on and not own["use_own"]:
+    if old_id != active and was_on:
         old = before_desk["profiles"].get(old_id, {}).get("rows", {}).get(machine)
         if old:
             archive(settings, old["value"], "replaced_by", now, by=desk["active"]["by"])
@@ -347,19 +853,95 @@ def reconcile(settings, *, platform, capable=(), live=None, gone=None, now=None,
             if ways._zoned(entry) and entry.get("id") != holder and isinstance(entry.get("ways"), dict):
                 entry["ways"]["notch"] = False
     changed = live_row(saved, send_only=False) != current
-    if changed:
-        layout = saved.get("layout") or ways.derive_layout(saved)
-        result = ways.compile_layout(saved, layout, platform=platform, capable=capable,
-                                     live=live, gone=gone, now=now)
-        if result.get("accepted"):
-            saved = result["settings"]
+    compile_settings = copy.deepcopy(saved)
+    if runtime_mode(saved) == "shortcut":
+        runtime = runtime_row(saved, row)
+        runtime_by_peer = {peer: intent["ways"] for peer, intent in runtime.items()}
+        for entry in compile_settings.get("peers", []):
+            peer = entry.get("id") if isinstance(entry, dict) else None
+            if peer in runtime_by_peer:
+                entry["ways"] = copy.deepcopy(runtime_by_peer[peer])
+                entry.pop("drawn", None)
+    layout = compile_settings.get("layout") or ways.derive_layout(compile_settings)
+    result = ways.compile_layout(compile_settings, layout, platform=platform, capable=capable,
+                                 live=live, gone=gone, now=now)
+    if result.get("accepted"):
+        compiled_settings = result["settings"]
+        if changed:
+            desired_peers = {entry.get("id"): entry for entry in saved.get("peers", [])
+                             if isinstance(entry, dict)}
+            for entry in compiled_settings.get("peers", []):
+                held = desired_peers.get(entry.get("id")) if isinstance(entry, dict) else None
+                if held is not None:
+                    for key in ("ways", "notch_return", "drawn"):
+                        if key in held:
+                            entry[key] = copy.deepcopy(held[key])
+                        else:
+                            entry.pop(key, None)
+            saved = compiled_settings
             own, desk = saved["crossing_own"], saved["crossing_desk"]
+        else:
+            saved["zones"] = compiled_settings.get("zones", [])
+    active_profile = desk.get("profiles", {}).get(active, {})
+    paused_ids = _paused_zone_ids(saved, active_profile, machine)
+    zone_document = desk_zones.runtime_document(effective_zone_document(saved, active_profile), saved)
+    display_targets = _zone_display_targets(zone_document, saved.get("layout", {}), machine)
+    compiled = desk_zones.compile_runtime(
+        zone_document, machine,
+        display_targets=display_targets,
+        unavailable_targets={entry.get("id") for entry in saved.get("peers", [])
+                             if isinstance(entry, dict) and ways.crossing_unavailable(entry, gone)})
+
+    def zone_key(zone):
+        contact_span = zone.get("contact_span")
+        return (zone.get("peer"), zone.get("kind"), zone.get("display"), zone.get("side"),
+                tuple(contact_span) if isinstance(contact_span, list) else contact_span,
+                zone.get("corner"))
+    peer_sides = {entry.get("id"): entry.get("side") for entry in saved.get("peers", [])
+                  if isinstance(entry, dict)}
+    routes = []
+    for source in saved.get("zones", []):
+        if source.get("peer") == "":
+            continue
+        zone = dict(source)
+        if zone.get("kind") in ("edge", "part") and zone.get("side") not in ways.EDGES:
+            side = peer_sides.get(zone.get("peer"))
+            if side in ways.EDGES:
+                zone["side"] = side
+        routes.append(zone)
+    runtime_zones = desk_zones.mask_automatic_zones(routes, zone_document, machine)
+    known_zones = {zone_key(zone) for zone in runtime_zones}
+    runtime_zones.extend(zone for zone in compiled["zones"] if zone_key(zone) not in known_zones)
+    saved["zones"] = runtime_zones + ways.legacy_zones(saved)
+    if isinstance(saved.get("virtual_desktops"), dict) or compiled["actions"]:
+        desktops = virtual_desktops.normalise(saved.get("virtual_desktops"),
+                                               platform=platform if platform in ("mac", "linux") else "windows")
+        owned_ids = {identity for profile in desk.get("profiles", {}).values()
+                     if isinstance(profile, dict) and isinstance(profile.get("zone_registers"), dict)
+                     for identity in profile["zone_registers"]}
+        for paused_list in (own.get("paused_zones") or {}).values():
+            if isinstance(paused_list, list):
+                owned_ids.update(z.get("id") for z in paused_list if isinstance(z, dict) and z.get("id"))
+        owned_ids.update(action.get("id") for action in compiled["actions"])
+        retained = [action for action in desktops["actions"]
+                    if not _zone_action_owned(action.get("id"), owned_ids)]
+        saved["virtual_desktops"] = {**desktops, "actions": [*retained, *compiled["actions"]]}
+    if paused_ids:
+        own["applied_paused_zones"] = paused_ids
+    else:
+        own.pop("applied_paused_zones", None)
     own["applied"] = live_row(saved, send_only=False)
     peer_ids = {p.get("id") for p in saved.get("peers", []) if isinstance(p, dict)}
     held_row = desk["profiles"][active].get("rows", {}).get(machine)
+    mode_register = desk["profiles"][active].get("mode", {})
+    zones_register = desk["profiles"][active].get("zones", {})
+    zone_revision = _zone_revision(desk["profiles"][active])
     value = {"app": app, "platform": platform, "in_force": "desk" if shared else "own", "profile": active,
              "row": [held_row["set_at"], held_row["by"]] if shared and held_row else None,
-             "waiting": [peer for peer in row if peer not in peer_ids]}
+             "waiting": [peer for peer in row if peer not in peer_ids],
+             "mode": [mode_register.get("set_at", 0), mode_register.get("by", "")],
+             "zones": [zones_register.get("set_at", 0), zones_register.get("by", "")],
+             "zone_revision": zone_revision}
     held = desk["status"].get(machine)
     if held is None or held.get("value") != value:
         desk["status"][machine] = register(value, now, machine, held)
@@ -404,11 +986,23 @@ def reconciled(settings, *, platform, app=APP_VERSION):
         return False
     if own.get("applied") != current:
         return False
+    paused_ids = _paused_zone_ids(settings, profile, machine)
+    if paused_ids:
+        if own.get("applied_paused_zones") != paused_ids:
+            return False
+    elif "applied_paused_zones" in own:
+        return False
     peer_ids = {p.get("id") for p in settings.get("peers", []) if isinstance(p, dict)}
     held_row = profile["rows"].get(machine)
+    mode_register = profile.get("mode", {})
+    zones_register = profile.get("zones", {})
+    zone_revision = _zone_revision(profile)
     value = {"app": app, "platform": platform, "in_force": "desk" if shared else "own", "profile": active,
              "row": [held_row["set_at"], held_row["by"]] if shared and held_row else None,
-             "waiting": [peer for peer in row if peer not in peer_ids]}
+             "waiting": [peer for peer in row if peer not in peer_ids],
+             "mode": [mode_register.get("set_at", 0), mode_register.get("by", "")],
+             "zones": [zones_register.get("set_at", 0), zones_register.get("by", "")],
+             "zone_revision": zone_revision}
     held = desk.get("status", {}).get(machine)
     return held is not None and held.get("value") == value
 
@@ -459,7 +1053,35 @@ def _valid_status(value):
             and all(protocol.read_id(peer) is not None for peer in value["waiting"])
             and (value.get("row") is None or isinstance(value["row"], list) and len(value["row"]) == 2
                  and type(value["row"][0]) is int and 0 <= value["row"][0] <= settings_sync.MAX_STAMP
-                 and (value["row"][1] == "" or protocol.read_id(value["row"][1]) is not None)))
+                 and (value["row"][1] == "" or protocol.read_id(value["row"][1]) is not None))
+            and all(key not in value or isinstance(value[key], list) and len(value[key]) == 2
+                    and type(value[key][0]) is int and 0 <= value[key][0] <= settings_sync.MAX_STAMP
+                    and (value[key][1] == "" or protocol.read_id(value[key][1]) is not None)
+                    for key in ("mode", "zones"))
+            and ("zone_revision" not in value or isinstance(value["zone_revision"], str)
+                 and len(value["zone_revision"]) == 64
+                 and all(char in "0123456789abcdef" for char in value["zone_revision"])))
+
+
+def _zone_revision(profile):
+    zones = profile.get("zone_registers", {})
+    notches = profile.get("notch_registers", {})
+    payload = {"zones": zones if isinstance(zones, dict) else {},
+               "notches": notches if isinstance(notches, dict) else {}}
+    return hashlib.sha256(_json(payload)).hexdigest()
+
+
+def _zone_action_owned(action_id, zone_ids):
+    if not isinstance(action_id, str):
+        return False
+    for identity in zone_ids:
+        if action_id == identity:
+            return True
+        prefix = f"{identity}-piece-"
+        suffix = action_id[len(prefix):] if action_id.startswith(prefix) else ""
+        if suffix.isdigit() and int(suffix) > 0:
+            return True
+    return False
 
 
 def _picture(reg):
@@ -473,6 +1095,17 @@ def _picture(reg):
                 or tile["w"] <= 0 or tile["h"] <= 0):
             return None
         result[peer] = {key: tile[key] for key in ("x", "y", "w", "h")}
+        if "display_picture" in tile:
+            from core.physical_displays import valid_picture
+            if not valid_picture(tile["display_picture"]):
+                return None
+            result[peer]["display_picture"] = copy.deepcopy(tile["display_picture"])
+        from core import screen_sizes
+        if screen_sizes.MAP_FRAMES in tile:
+            picture = tile[screen_sizes.MAP_FRAMES]
+            if not screen_sizes.valid_frames(picture):
+                return None
+            result[peer][screen_sizes.MAP_FRAMES] = copy.deepcopy(picture)
         offsets = tile.get("display_offsets", {})
         if (not isinstance(offsets, dict) or len(offsets) > 16 or any(
             not isinstance(key, str) or not key.isascii() or not 1 <= len(key) <= 64
@@ -490,9 +1123,25 @@ def _paths(desk):
         if key in desk:
             yield (key,), desk[key]
     for pid, profile in desk.get("profiles", {}).items():
-        for key in ("name", "removed", "picture"):
+        for key in ("name", "removed", "picture", "mode", "zones"):
             if profile.get(key) is not None:
                 yield (key, pid), profile[key]
+        zone_registers = profile.get("zone_registers", {})
+        if isinstance(zone_registers, dict):
+            for identity, reg in zone_registers.items():
+                yield ("zone", pid, identity), reg
+        notch_registers = profile.get("notch_registers", {})
+        if isinstance(notch_registers, dict):
+            for computer, displays in notch_registers.items():
+                if isinstance(displays, dict):
+                    for display, reg in displays.items():
+                        yield ("notch", pid, computer, display), reg
+        lock_registers = profile.get("lock_registers", {})
+        if isinstance(lock_registers, dict):
+            for computer, displays in lock_registers.items():
+                if isinstance(displays, dict):
+                    for display, reg in displays.items():
+                        yield ("lock", pid, computer, display), reg
         for key, value in profile.get("home", {}).items():
             yield ("home", pid, key), value
         for machine, row in profile.get("rows", {}).items():
@@ -510,6 +1159,12 @@ def _nest(path, value):
         return {"status": {path[1]: value}}
     if kind in ("row", "home"):
         return {"profiles": {path[1]: {"rows" if kind == "row" else "home": {path[2]: value}}}}
+    if kind == "zone":
+        return {"profiles": {path[1]: {"zone_registers": {path[2]: value}}}}
+    if kind == "notch":
+        return {"profiles": {path[1]: {"notch_registers": {path[2]: {path[3]: value}}}}}
+    if kind == "lock":
+        return {"profiles": {path[1]: {"lock_registers": {path[2]: {path[3]: value}}}}}
     return {"profiles": {path[1]: {kind: value}}}
 
 
@@ -523,6 +1178,12 @@ def _store(desk, path, value):
         profile = desk.setdefault("profiles", {}).setdefault(path[1], {})
         if kind in ("row", "home"):
             profile.setdefault("rows" if kind == "row" else "home", {})[path[2]] = copy.deepcopy(value)
+        elif kind == "zone":
+            profile.setdefault("zone_registers", {})[path[2]] = copy.deepcopy(value)
+        elif kind == "notch":
+            profile.setdefault("notch_registers", {}).setdefault(path[2], {})[path[3]] = copy.deepcopy(value)
+        elif kind == "lock":
+            profile.setdefault("lock_registers", {}).setdefault(path[2], {})[path[3]] = copy.deepcopy(value)
         else:
             profile[kind] = copy.deepcopy(value)
 
@@ -546,7 +1207,7 @@ def desk_message(settings, paths=None):
     return result
 
 
-def read_desk_state(data, now=None):
+def read_desk_state(data, now=None, capabilities=None):
     now = _now(now)
     if not settings_sync._valid_envelope(data, now):
         return None
@@ -567,8 +1228,15 @@ def read_desk_state(data, now=None):
         for pid, profile in desk["profiles"].items():
             if not _profile_id(pid) or not isinstance(profile, dict):
                 continue
-            source["profiles"][pid] = {key: profile[key] for key in ("name", "removed", "picture") if key in profile}
-            for key in ("home", "rows"):
+            source["profiles"][pid] = {key: profile[key] for key in (
+                "name", "removed", "picture", "mode", "zones") if key in profile}
+            accept_zone_registers = (capabilities is None
+                                     or ZONE_REGISTERS_CAPABILITY in capabilities)
+            if accept_zone_registers:
+                for key in ("zone_registers", "notch_registers"):
+                    if isinstance(profile.get(key), dict):
+                        source["profiles"][pid][key] = profile[key]
+            for key in ("home", "rows", "lock_registers"):
                 if isinstance(profile.get(key), dict):
                     source["profiles"][pid][key] = profile[key]
     for path, reg in _paths(source):
@@ -584,6 +1252,23 @@ def read_desk_state(data, now=None):
             good = isinstance(value, str) and 1 <= len(value.strip()) <= 32
             if good:
                 value = value.strip()
+        elif kind == "mode":
+            good = value in ("edges", "shortcut")
+        elif kind == "zones":
+            good = desk_zones.validate(value)
+        elif kind == "zone":
+            good = (isinstance(path[2], str) and path[2].isascii() and 1 <= len(path[2]) <= 128 and (
+                value is None or desk_zones.valid_zone(value) and value.get("id") == path[2])
+                    )
+        elif kind == "notch":
+            good = (isinstance(path[2], str) and path[2].isascii() and 1 <= len(path[2]) <= 128
+                    and isinstance(path[3], str) and path[3].isascii() and len(path[3]) <= 128
+                    and (value is None or
+                    desk_zones.valid_notch(value) and value.get("computer") == path[2]
+                    and (value.get("display") or "") == path[3]))
+        elif kind == "lock":
+            good = (_lock_key(path[2]) and path[2] != "" and _lock_key(path[3])
+                    and type(value) is bool)
         elif kind == "removed":
             _store(clean, path, {"set_at": reg["set_at"], "by": reg["by"]})
             continue
@@ -597,7 +1282,8 @@ def read_desk_state(data, now=None):
         elif kind == "status":
             good = protocol.read_id(path[1]) is not None and reg["by"] == path[1] and _valid_status(value)
             if good:
-                value = {key: value[key] for key in ("app", "platform", "in_force", "profile", "row", "waiting")}
+                value = {key: value[key] for key in ("app", "platform", "in_force", "profile", "row", "waiting",
+                                                   "mode", "zones", "zone_revision") if key in value}
         elif kind == "picture":
             picture = _picture(reg)
             if picture is not None:
@@ -613,7 +1299,28 @@ def _sort_incoming(desk, incoming, gone, machine):
     because this desk holds them newer. Read only."""
     held = dict(_paths(desk))
     taken, answer = [], []
-    for path, reg in _paths(incoming):
+    incoming_paths = dict(_paths(incoming))
+    # Expand legacy snapshots here, while absence still means deletion rather than lost context.
+    for profile_id, profile in incoming.get("profiles", {}).items():
+        legacy = profile.get("zones")
+        if (not isinstance(legacy, dict) or profile.get("zone_registers")
+                or profile.get("notch_registers")):
+            continue
+        zones, notches = desk_zones.zone_values(legacy["value"])
+        present = set()
+        for identity, value in zones.items():
+            path = ("zone", profile_id, identity)
+            incoming_paths[path] = dict(legacy, value=value)
+            present.add(path)
+        for (computer, display), value in notches.items():
+            path = ("notch", profile_id, computer, display or "")
+            incoming_paths[path] = dict(legacy, value=value)
+            present.add(path)
+        held_profile = desk.get("profiles", {}).get(profile_id, {})
+        for path, _register in _paths({"profiles": {profile_id: held_profile}}):
+            if path[0] in ("zone", "notch") and path not in present:
+                incoming_paths[path] = {"value": None, "set_at": legacy["set_at"], "by": legacy["by"]}
+    for path, reg in incoming_paths.items():
         if path[0] not in ("on", "active", "status") and path[1] in gone:
             continue
         old = held.get(path)
@@ -624,11 +1331,18 @@ def _sort_incoming(desk, incoming, gone, machine):
         elif path[0] == "status" and path[1] == machine:
             if old is not None and _pair(old) > _pair(reg):
                 answer.append(path)
-        elif _pair(reg) > _pair(old):
+        elif _zone_rank(path, reg) > _zone_rank(path, old):
             taken.append((path, reg))
-        elif _pair(old) > _pair(reg):
+        elif _zone_rank(path, old) > _zone_rank(path, reg):
             answer.append(path)
     return taken, answer
+
+
+def _zone_rank(path, register_value):
+    if path[0] not in ("zone", "notch"):
+        return (_pair(register_value),)
+    value = (register_value or {}).get("value")
+    return (_pair(register_value), value is None, _json(value) if value is not None else b"")
 
 
 def merge_desk(settings, state, *, source, now=None, borrow=False):
@@ -668,6 +1382,13 @@ def merge_desk(settings, state, *, source, now=None, borrow=False):
             archive(saved, old["value"], "replaced_by", now, by=reg["by"])
             saved["crossing_own"].setdefault("editing", {}).pop(path[1], None)
         _store(desk, path, reg)
+    affected = {path[1] for path, _reg in taken if path[0] in ("zone", "notch")}
+    for profile_id in sorted(affected):
+        profile = desk.get("profiles", {}).get(profile_id)
+        if isinstance(profile, dict) and sync_legacy_zone_snapshot(profile):
+            path = ("zones", profile_id)
+            if path not in {item[0] for item in taken}:
+                taken.append((path, profile["zones"]))
     taken = [path for path, _ in taken]
     # Independently forwarded deltas can precede the profile's name/home. Keep
     # their active stamp and an empty container so later metadata can complete it.
@@ -676,6 +1397,12 @@ def merge_desk(settings, state, *, source, now=None, borrow=False):
     for profile in desk["profiles"].values():
         profile.setdefault("rows", {})
         profile.setdefault("home", {})
+    for profile_id, profile in desk["profiles"].items():
+        # Missing metadata is a placeholder, never a locally authored edit that can beat a delayed register.
+        profile.setdefault("mode", {"value": crossing_mode({"crossing_desk": desk}, profile_id),
+                                    "set_at": 0, "by": ""})
+        profile.setdefault("zones", {"value": desk_zones.empty(), "set_at": 0, "by": ""})
+        _seed_zone_registers(profile)
     # MAX_PROFILES limits making one here; two machines apart can each make one, and their union is
     # still taken, or the desk could never agree. Tombstones past MAX_HELD go oldest first, by the
     # same rule on every machine, so MAX_HELD only stops a peer flooding the file with live ones.
@@ -697,8 +1424,8 @@ def _shelved_peers(settings):
 def machines_on_desk(settings):
     shelved = _shelved_peers(settings)
     found = [settings.get("machine_id", "")]
-    found.extend(entry.get("id") for entry in settings.get("peers", [])
-                 if ways._zoned(entry) and entry.get("id") not in shelved)
+    found.extend(entry.get("id") for entry in peerlist.desktops(settings.get("peers", []))
+                 if entry.get("id") not in shelved)
     desk = settings.get("crossing_desk", {})
     found.extend(desk.get("status", {}))
     for pid, profile in desk.get("profiles", {}).items():
@@ -742,13 +1469,13 @@ def view_settings(settings, machine):
     for ident in layout:
         if ident == machine:
             continue
-        intent = row.get(ident) or {"ways": ways._read_intent({"peers": []}, ident), "notch_return": False}
+        intent = row.get(ident) or {"ways": ways._read_intent({"peers": []}, ident), "notch_return": True}
         contact = ways._rect_contact(layout[machine], layout[ident]) if machine in layout else None
         peers.append({"id": ident, "name": _name(settings, ident), "port": 24820, "send": True,
                       "allow_drive": True, "in_use": True,
                       **({"left_out": True} if ident in shelved else {}),
                       "side": contact[0] if contact and contact[0] in ways.EDGES else "",
-                      "ways": copy.deepcopy(intent["ways"]), "notch_return": intent.get("notch_return") is True})
+                      "ways": copy.deepcopy(intent["ways"]), "notch_return": intent.get("notch_return") is not False})
     return {"schema": 6, "machine_id": machine, "name": _name(settings, machine), "peers": peers,
             "zones": [], "layout": layout, "layout_set_at": settings.get("layout_set_at", 0),
             "layout_by": settings.get("layout_by", "")}
@@ -770,12 +1497,55 @@ def tile_word(settings, machine, *, linked, caps):
     return tr("Own") if status.get("in_force") == "own" else tr("Desk")
 
 
+def _saved_name(settings, machine):
+    entry = ways._entry(settings, machine) or {}
+    if not feature_flags.phone_peer_allowed(entry):
+        return ""
+    layout = settings.get("layout")
+    tile = layout.get(machine, {}) if isinstance(layout, dict) else {}
+    tile_name = tile.get("name") if isinstance(tile, dict) else None
+    return peerlist._name(entry) or (tile_name.strip() if isinstance(tile_name, str) else "")
+
+
 def _name(settings, machine):
     if machine == settings.get("machine_id"):
-        return settings.get("name") or tr("This machine")
-    entry = ways._entry(settings, machine) or {}
-    tile = settings.get("layout", {}).get(machine, {})
-    return peerlist._name(entry) or tile.get("name") or machine
+        return settings.get("name") or tr("This computer")
+    return _saved_name(settings, machine) or tr(peerlist.UNKNOWN_COMPUTER)
+
+
+def waiting_for_active_row(settings, machine):
+    desk = settings.get("crossing_desk")
+    desk = desk if isinstance(desk, dict) else {}
+    statuses = desk.get("status")
+    status = statuses.get(machine, {}) if isinstance(statuses, dict) else {}
+    value = status.get("value") if isinstance(status, dict) else None
+    active = desk.get("active")
+    profile_id = active.get("value") if isinstance(active, dict) else None
+    profile = desk.get("profiles", {}).get(profile_id)
+    row = profile.get("rows", {}).get(machine) if isinstance(profile, dict) else None
+    if (not isinstance(value, dict) or value.get("in_force") != "desk"
+            or value.get("profile") != profile_id or not isinstance(row, dict)
+            or value.get("row") != [row.get("set_at"), row.get("by")]
+            or not isinstance(row.get("value"), dict) or not isinstance(value.get("waiting"), list)):
+        return []
+    peers = settings.get("peers")
+    peers = peers if isinstance(peers, list) else []
+    hidden_phones = {entry.get("id") for entry in peers if isinstance(entry, dict)
+                     and not feature_flags.phone_peer_allowed(entry)}
+    if machine == settings.get("machine_id"):
+        paired = {entry.get("id") for entry in peers if isinstance(entry, dict)}
+        waiting = [peer for peer in row["value"] if peer not in paired]
+    else:
+        # A pairing on this computer does not establish a pairing on the remote computer.
+        waiting = value["waiting"]
+    return [peer for peer in waiting
+            if protocol.read_id(peer) is not None and peer in row["value"] and peer not in hidden_phones]
+
+
+def unlabelled_waiting(settings, machine):
+    """Unpaired row peers with no saved name, only while their status matches the active row."""
+    return [peer for peer in waiting_for_active_row(settings, machine)
+            if not _saved_name(settings, peer)]
 
 
 def machine_line(settings, machine, *, linked, caps, last_heard):
@@ -797,8 +1567,9 @@ def machine_line(settings, machine, *, linked, caps, last_heard):
     value = status["value"]
     if value.get("in_force") == "own":
         return tr("Keeps its own ways. The desk's are saved for when it uses them")
-    if value.get("waiting"):
-        return tr("Needs pairing with {name}").format(name=joined([_name(settings, p) for p in value["waiting"]]))
+    waiting = waiting_for_active_row(settings, machine)
+    if waiting:
+        return tr("Needs pairing with {name}").format(name=joined([_name(settings, p) for p in waiting]))
     row = desk["profiles"][desk["active"]["value"]].get("rows", {}).get(machine)
     if (row is None or value.get("profile") != desk["active"]["value"]
             or value.get("row") != [row["set_at"], row["by"]]):
@@ -806,7 +1577,7 @@ def machine_line(settings, machine, *, linked, caps, last_heard):
     if machine == settings.get("machine_id"):
         off = [p for p in row["value"] if (ways._entry(settings, p) or {}).get("send") is False]
         if off:
-            return tr("{name} is off on that machine").format(name=joined([_name(settings, p) for p in off]))
+            return tr("{name} is off on that computer").format(name=joined([_name(settings, p) for p in off]))
     return tr("Uses the desk's ways")
 
 
@@ -883,6 +1654,15 @@ def shake_sensitivity(settings):
         profile = desk.get("profiles", {}).get(desk.get("active", {}).get("value"), {})
         value = profile.get("home", {}).get("sensitivity", {}).get("value", 100)
     return value if type(value) is int and 50 <= value <= 200 else 100
+
+
+SHAKE_SENSITIVITY_CHOICES = ((75, N_("Low")), (100, N_("Normal")), (150, N_("High")))
+
+
+def shake_sensitivity_choice(settings):
+    # Display the closest preset without rewriting a saved slider value.
+    value = shake_sensitivity(settings)
+    return min(SHAKE_SENSITIVITY_CHOICES, key=lambda choice: abs(choice[0] - value))[0]
 
 
 def profile_list(settings):

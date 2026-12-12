@@ -1,0 +1,82 @@
+import unittest
+
+from core import protocol
+from core.tests.audio_page_fixture import AudioFixture, route
+from core.tray_audio import apply_audio_action, audio_menu
+from core.tray_menu import DesktopPresence, desktop_labels
+
+
+STUDIO, MEDIA, WORKSHOP, OFFICE, DISPLAY, PHONE, OWN = (
+    protocol.id_text(bytes((index,)) * 16) for index in range(1, 8))
+
+
+def peer(ident, name, **changes):
+    return dict(id=ident, name=name, host='203.0.113.255', port=24822) | changes
+
+
+class TrayMenuTests(unittest.TestCase):
+    def setUp(self):
+        self.service = AudioFixture()
+        self.settings = dict(machine_id=OWN, peers=[peer(STUDIO, 'Studio PC'), peer(MEDIA, 'Media PC'),
+                             peer(WORKSHOP, 'Workshop PC'), peer(PHONE, 'Phone', port=0), peer(OWN, 'Local')],
+                             audio_follow=dict(destination=STUDIO, output='usb', capture_app='example',
+                                               capture_consent=False, sources=[MEDIA]))
+        self.online = [protocol.read_id(STUDIO), STUDIO, MEDIA, WORKSHOP, PHONE]
+
+    def model(self):
+        return audio_menu(self.settings, self.service, self.online)
+
+    def save(self, raw):
+        self.settings['audio_follow'] = raw
+
+    def act(self, action, value):
+        return apply_audio_action(self.settings, self.service, self.online, action, value, self.save)
+
+    def test_connection_names_count_authenticated_desktops_and_debounce(self):
+        present = DesktopPresence()
+        self.assertEqual(present.refresh({}, self.online, now=2), 'No computers paired')
+        names = desktop_labels(self.settings)
+        self.assertEqual(list(names), [STUDIO, MEDIA, WORKSHOP])
+        self.assertEqual(present.refresh(names, [], now=3), 'Connecting…')
+        self.assertEqual(present.refresh(names, [], now=3 + present.grace), 'No computers connected')
+        self.assertEqual(present.refresh(names, self.online, now=8), '3 of 3 computers connected')
+        self.assertEqual(present.refresh(names, [MEDIA, PHONE], now=8.5), '1 of 3 computers connected')
+        self.assertEqual(present.refresh(names, [PHONE], now=9), 'Connecting…')
+        self.assertEqual(present.refresh({STUDIO: names[STUDIO]}, [STUDIO], now=10), 'Studio PC connected')
+        self.assertEqual(present.refresh({STUDIO: names[STUDIO]}, [], now=11), 'Connecting…')
+        self.assertEqual(present.refresh({STUDIO: names[STUDIO]}, [], now=14), 'Studio PC is offline')
+
+    def test_five_peers_and_duplicate_labels_never_expose_addresses(self):
+        self.settings['peers'] = [peer(STUDIO, 'Desk'), peer(MEDIA, 'desk'), peer(WORKSHOP, 'Desk (1)'),
+                                  peer(OFFICE, 'Office'), peer(DISPLAY, 'Display')]
+        names = desktop_labels(self.settings)
+        self.assertEqual(list(names.values()), ['Desk (2)', 'desk (3)', 'Desk (1)', 'Office', 'Display'])
+        self.assertEqual(DesktopPresence().refresh(names, self.online), '3 of 5 computers connected')
+
+    def test_privacy_uses_neutral_names_in_the_tray_and_audio_routes(self):
+        self.settings['hide_addresses'] = True
+        names = desktop_labels(self.settings)
+        self.assertEqual(list(names.values()), ['Computer 2', 'Computer 3', 'Computer 4'])
+        self.service.active()
+        self.assertEqual(self.model()[0], 'Computer 2’s sound plays here')
+
+    def test_audio_status_and_one_switch_preserve_other_preferences(self):
+        status, (toggle,) = self.model()
+        self.assertIn('Take control', status)
+        self.assertEqual(toggle.title, 'Hear the computer you control')
+        self.assertTrue(toggle.checked)
+        self.assertTrue(self.act('hear_controlled', False))
+        self.assertFalse(self.act('hear_controlled', False))
+        self.assertFalse(self.act('destination', MEDIA))
+        self.assertEqual(self.model()[0], 'Sound from other computers is off')
+        raw = self.settings['audio_follow']
+        self.assertFalse(raw['capture_consent'])
+        self.assertFalse(raw['hear_controlled'])
+        self.assertEqual(raw['capture_app'], 'example')
+        self.assertEqual(raw['output'], 'usb')
+
+    def test_tray_uses_the_current_sound_state(self):
+        self.service.active(sound=route('blocked', 'output_missing', 'local'))
+        self.assertEqual(self.model()[0], 'Connect speakers or headphones.')
+        self.service.active()
+        self.assertEqual(self.model()[0], 'Studio PC’s sound plays here')

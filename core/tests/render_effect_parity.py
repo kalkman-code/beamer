@@ -7,6 +7,7 @@ creates no window. Run from either platform's Beamer worktree with that platform
 import argparse
 import json
 import math
+import os
 import struct
 import sys
 import zipfile
@@ -15,7 +16,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / ("mac_app" if sys.platform == "darwin" else "win_app")))
+# The Qt app's tests also run offscreen on a Mac, so they pick the Qt renderer before this loads.
+QUARTZ = sys.platform == "darwin" and os.environ.get("BEAMER_RENDER_APP") != "win_app"
+sys.path.insert(0, str(ROOT / ("mac_app" if QUARTZ else "win_app")))
 
 from core import effects
 from tokens import PALETTES
@@ -32,7 +35,7 @@ def catalogue():
     yield "Light", "aperture", "signal"
     for _module, name, effect_ids, pack_ids in effects.ALL_DIRECTIONS:
         for effect_id in effect_ids:
-            yield name, effect_id, pack_ids[0]
+            yield name, effect_id, pack_ids[0] if pack_ids else "signal"
 
 
 def png_bytes(width, height, rgba):
@@ -47,7 +50,7 @@ def png_bytes(width, height, rgba):
 class Bitmap:
     def __init__(self, width, height, *, scale=SCALE, transparent=False, dark=True):
         self.width, self.height, self.scale = width, height, scale
-        if sys.platform == "darwin":
+        if QUARTZ:
             import Quartz as cg
             from effects_overlay import replay
             if FORCE_NORMAL:
@@ -83,18 +86,18 @@ class Bitmap:
                 self.painter.fillRect(-4000, -4000, 8000, 8000, QColor.fromRgbF(*rgb, 1))
 
     def draw(self, pens):
-        if sys.platform == "darwin":
+        if QUARTZ:
             self.replay(self.cg, self.ctx, pens)
         else:
             self.replay(self.painter, pens)
 
     def raw(self):
-        if sys.platform == "darwin":
+        if QUARTZ:
             return bytes(self.data)
         return bytes(self.image.bits())
 
     def close(self):
-        if sys.platform != "darwin":
+        if not QUARTZ:
             self.painter.end()
 
 
@@ -106,10 +109,10 @@ def frame(effect_id, pack_id, t, *, dark=True, transparent=False):
     scene_width, scene_height = effects.preview_size("edge")
     width, height = round(scene_width * SCALE), round(scene_height * SCALE)
     bitmap = Bitmap(width, height, scale=SCALE, transparent=transparent, dark=dark)
-    if not transparent:
+    if not transparent and effects.PREVIEW_GAP:
         boundary = effects.Pen()
         boundary.fillStyle = "#030406" if dark else "#d0cec8"
-        boundary.fillRect(800, 0, 40, 450)
+        boundary.fillRect(effects.PREVIEW_SCREEN[0], 0, effects.PREVIEW_GAP, effects.PREVIEW_SCREEN[1])
         bitmap.draw([boundary])
     for pen in scene["pens"]:
         x, y, w, h, _os = max(scene["screens"], key=lambda screen: max(

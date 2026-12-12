@@ -10,7 +10,7 @@ import sys
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--platforms", required=True, help="windows,linux-x11,linux-wayland on the rig; Linux modes on Linux")
+    parser.add_argument("--platforms", required=True, help="windows,linux-x11,linux-wayland on Windows; Linux modes on Linux")
     parser.add_argument("--scales", default="1.0,1.25,1.5,2.0")
     parser.add_argument("--actions", action="store_true")
     parser.add_argument("--states")

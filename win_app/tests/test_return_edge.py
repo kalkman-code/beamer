@@ -80,6 +80,32 @@ class GeometryTests(unittest.TestCase):
                                           "left", 0.5, display="panel-right", side="right",
                                           display_map=displays), (199, 50))
 
+    def test_1440p_and_1080p_screens_round_trip_at_top_and_bottom_alignment(self):
+        source = Rect(0, 0, 2560, 1440)
+        target = Rect(0, 0, 1920, 1080)
+        cases = (("top", (0.0, 0.75), 720),
+                 ("bottom", (0.25, 1.0), 360))
+        for alignment, source_span, target_y in cases:
+            with self.subTest(alignment=alignment):
+                forward = ReturnEdge("right", resistance_px=1, clock=FakeClock(), display="source",
+                                     target_display="target", target_side="left",
+                                     contact_span=source_span, target_span=(0.0, 1.0))
+                outgoing = forward.feed([source], (source.right, 720), 1, 0,
+                                        display_map={"source": source})
+                self.assertEqual((outgoing.action, outgoing.edge), (CROSS, "left"))
+                landed = arrival_position([target], outgoing.edge, outgoing.offset,
+                                          outgoing.display, outgoing.side, {"target": target})
+                self.assertEqual(landed, (target.x, target_y))
+
+                backward = ReturnEdge("left", resistance_px=1, clock=FakeClock(), display="target",
+                                      target_display="source", target_side="right",
+                                      contact_span=(0.0, 1.0), target_span=source_span)
+                returned = backward.feed([target], landed, -1, 0, display_map={"target": target})
+                self.assertEqual((returned.action, returned.edge), (CROSS, "right"))
+                home = arrival_position([source], returned.edge, returned.offset,
+                                        returned.display, returned.side, {"source": source})
+                self.assertEqual(home, (source.right, 720))
+
 
 class PressureTests(unittest.TestCase):
     def setUp(self):
@@ -149,9 +175,9 @@ class PressureTests(unittest.TestCase):
         from core.resistance_strip import resistance_x
 
         self.assertEqual(resistance_x(720, 0), 18.0)
-        self.assertEqual(resistance_x(720, 500), 702.0)
-        self.assertEqual(resistance_x(720, 250), 360.0)
-        self.assertEqual(resistance_x(720, 700), resistance_x(720, 500))
+        self.assertEqual(resistance_x(720, 2000), 702.0)
+        self.assertEqual(resistance_x(720, 1000), 360.0)
+        self.assertEqual(resistance_x(720, 2500), resistance_x(720, 2000))
 
     def test_breakthrough_sends_the_opposite_edge_and_the_offset(self):
         self.feed((-1920, 720), -100)

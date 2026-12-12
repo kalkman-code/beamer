@@ -45,6 +45,18 @@ class SelectedSizeTests(unittest.TestCase):
             glow._place()
         self.assertEqual(glow.geometry().width(), round(effects.edge_depth(1920, 1080, "large")))
 
+    def test_a_visible_glow_repositions_when_the_same_edge_moves_to_another_monitor(self):
+        _app = QApplication.instance() or QApplication([])
+        first = edge_glow.crossing.Rect(0, 0, 1200, 800)
+        second = edge_glow.crossing.Rect(1200, 0, 800, 600)
+        glow = edge_glow.EdgeGlow()
+        self.addCleanup(glow.deleteLater)
+        with mock.patch.object(glow, "_place", wraps=glow._place) as place:
+            glow.set_pressure("left", 0.3, False, owner=first)
+            glow.set_pressure("left", 0.4, False, owner=second)
+        self.assertEqual(place.call_count, 2)
+        glow.hide()
+
 
 @unittest.skipIf(edge_glow is None, "PySide6 is not installed")
 class GlowStateTests(unittest.TestCase):
@@ -86,13 +98,24 @@ class DarkColoursTest(unittest.TestCase):
 
         from core import effects
 
-        # Indigo ink, the darkest pack, though Ink is offered nowhere for now.
+        ink = ["#172033", "#334055", "#a8bdd0"]
         def first(dark):
-            with mock.patch.object(edge_glow.app_config, "palette_colours", return_value=effects.pack("indigo_ink")[1]):
-                stops = edge_glow._colours("indigo_ink", True, 100, dark).stops()
+            with mock.patch.object(edge_glow.app_config, "palette_colours", return_value=ink):
+                stops = edge_glow._colours("synthetic_dark", True, 100, dark).stops()
             return stops[0][1].lightnessF()
         self.assertLess(first(False), 0.2)
         self.assertGreater(first(True), 0.4)
+
+    def test_custom_classic_glow_uses_its_angle_and_accepts_a_solid_stop(self):
+        from core import custom_colours
+
+        value = custom_colours.make(["#336699", "#ffcc00"], angle=90)
+        gradient = edge_glow._colours(value, False, 100, width=200, height=100)
+        self.assertEqual((gradient.start().x(), gradient.start().y(),
+                          gradient.finalStop().x(), gradient.finalStop().y()),
+                         custom_colours.endpoints(200, 100, 90))
+        solid = edge_glow._colours(custom_colours.make(["#336699"]), True, 100, width=20, height=100)
+        self.assertGreaterEqual(len(solid.stops()), 2)
 
 
 @unittest.skipIf(edge_glow is None, "PySide6 is not installed")

@@ -106,7 +106,7 @@ class SettingsStore:
         try:
             self.save(config_to_raw(cfg))
         except SettingsError:
-            # The port in hand is what matters; a read-only config directory must not
+            # The port in hand is what matters; a read-only config folder must not
             # stop the app connecting on it.
             pass
         return cfg
@@ -210,4 +210,4 @@ class SettingsStore:
         except ValueError as exc:
             raise SettingsError(str(exc)) from exc
         if cfg.mac_address and parse_mac(cfg.mac_address) is None:
-            raise SettingsError("mac_address must be six hex pairs, such as 02:1A:2B:3C:0D:4E")
+            raise SettingsError("mac_address must be six hex pairs, such as 00:00:5E:00:53:07")

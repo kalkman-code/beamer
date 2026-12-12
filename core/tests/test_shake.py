@@ -33,19 +33,19 @@ def trace(strokes, rate=125, axis="x", start=0.0, jitter=0.0, noise=0.0, seed=17
 
 
 def qualifying_strokes(length=64.0, duration=0.1, direction=1):
-    return [(direction if i % 2 == 0 else -direction, length, duration) for i in range(4)]
+    return [(direction if i % 2 == 0 else -direction, length, duration) for i in range(3)]
 
 
 def qualifying_trace(rate=125, axis="x", direction=1, start=0.31, **kwargs):
     strokes = qualifying_strokes(direction=direction)
-    strokes.append((direction, 12.001, 0.02))
+    strokes.append((-direction, 12.001, 0.02))
     return trace(strokes, rate, axis, start=start, **kwargs)
 
 
 def candidate_trace(lengths, durations, rate=1000, **kwargs):
     strokes = [(1 if i % 2 == 0 else -1, length, duration)
                for i, (length, duration) in enumerate(zip(lengths, durations))]
-    strokes.append((1, 12.001, 0.02))
+    strokes.append((-1, 12.001, 0.02))
     return trace(strokes, rate, start=0.31, **kwargs)
 
 
@@ -58,26 +58,66 @@ def run(detector, events):
 
 
 class ShakeDetectorTests(unittest.TestCase):
+    def test_window_travel_totals_match_the_window_at_every_event(self):
+        """The axis is picked from running totals, not a sum over the window each move; the totals
+        must equal that sum after every event, through trims, axis resets and pauses."""
+        rng = random.Random(5)
+        detector = self.detector()
+        detector.arm(0.0)
+        t = 0.31
+        for i in range(4000):
+            t += rng.choice((0.001, 0.004, 0.02, 0.13 if i % 97 == 0 else 0.001))
+            dx, dy = rng.randint(-30, 30), rng.randint(-30, 30)
+            detector.motion(t, dx, dy)
+            self.assertEqual(detector._x_travel, sum(abs(event[1]) for event in detector._events))
+            self.assertEqual(detector._y_travel, sum(abs(event[2]) for event in detector._events))
+            if detector._events and detector._events[-1][0] == t:
+                self.assertLessEqual(t - detector._events[0][0], 0.600)
+
     def test_changing_sensitivity_discards_partial_gesture_and_preserves_cooldown(self):
         detector = self.detector()
         events = qualifying_trace()
-        run(detector, events[:30])
+        run(detector, events[:20])
         detector.set_stroke(24)
-        self.assertEqual(run(detector, events[30:]), [])
+        self.assertEqual(run(detector, events[20:]), [])
         self.assertEqual(len(run(detector, qualifying_trace(start=1.1))), 1)
         detector.set_stroke(48)
         self.assertEqual(run(detector, qualifying_trace(start=1.6)), [])
 
     def test_equal_normalised_motion_fires_at_the_same_time_on_every_backend(self):
+        expected = run(self.detector(STROKE_MAC), qualifying_trace())
+        self.assertEqual(len(expected), 1)
         for stroke in (STROKE_MAC, STROKE_WINDOWS, STROKE_X11, STROKE_WAYLAND):
             for sensitivity in (50, 100, 150, 200):
                 detector = self.detector(stroke_at_sensitivity(stroke, sensitivity))
-                scale = stroke / 48 * 100 / sensitivity
+                scale = stroke / STROKE_MAC * 100 / sensitivity
                 events = [(t, dx * scale, dy * scale) for t, dx, dy in qualifying_trace()]
-                self.assertEqual(run(detector, events), [events[-1][0]])
+                self.assertEqual(run(detector, events), expected)
+
+    def test_normal_accepts_short_shake_on_each_backend(self):
+        for stroke in (STROKE_MAC, STROKE_WINDOWS, STROKE_X11, STROKE_WAYLAND):
+            with self.subTest(stroke=stroke):
+                events = trace([(1, 1.3 * stroke, .1), (-1, 1.3 * stroke, .1),
+                                (1, 1.3 * stroke, .1), (-1, .3 * stroke, .03)], start=.31)
+                self.assertEqual(len(run(self.detector(stroke), events)), 1)
+                self.assertEqual(run(self.detector(stroke / .75), events), [])
+
+    def test_fast_move_with_corrections_drag_and_scroll(self):
+        events = trace([(1, 380, .12), (-1, 65, .06), (1, 60, .05),
+                        (-1, 20, .05)], start=.31)
+        self.assertEqual(run(self.detector(STROKE_MAC), events), [])
+
+        # Even shake-shaped input must be ignored during a drag or a scroll.
+        drag = self.detector(STROKE_MAC)
+        drag.held(.31, True)
+        self.assertEqual(run(drag, qualifying_trace()), [])
+        wheel = self.detector(STROKE_MAC)
+        for t, dx, dy in qualifying_trace():
+            wheel.scroll(t)
+            self.assertFalse(wheel.motion(t, dx, dy))
 
     def test_sensitivity_scales_the_platform_stroke(self):
-        self.assertEqual(stroke_at_sensitivity(STROKE_MAC, 50), 96)
+        self.assertEqual(stroke_at_sensitivity(STROKE_MAC, 50), 72)
         self.assertEqual(stroke_at_sensitivity(STROKE_WINDOWS, 100), STROKE_WINDOWS)
         self.assertEqual(stroke_at_sensitivity(48, 200), 24)
 
@@ -86,7 +126,7 @@ class ShakeDetectorTests(unittest.TestCase):
         detector.arm(0.0)
         return detector
 
-    def test_qualifying_shake_fires_once_at_fourth_turn_across_rates_axes_and_directions(self):
+    def test_qualifying_shake_fires_once_at_third_turn_across_rates_axes_and_directions(self):
         for rate in (60, 125, 500, 1000):
             for axis in ("x", "y"):
                 for direction in (-1, 1):
@@ -94,9 +134,9 @@ class ShakeDetectorTests(unittest.TestCase):
                         events = qualifying_trace(rate, axis, direction, jitter=0.001, noise=0.1)
                         fired = run(self.detector(), events)
                         self.assertEqual(len(fired), 1)
-                        self.assertEqual(fired[0], events[-1][0])
+                        self.assertGreater(fired[0], .61 - .004)
 
-    def test_three_turns_do_not_fire(self):
+    def test_two_turns_do_not_fire(self):
         events = trace(qualifying_strokes()[:3], start=0.31)
         self.assertEqual(run(self.detector(), events), [])
 
@@ -114,8 +154,7 @@ class ShakeDetectorTests(unittest.TestCase):
         events = [(.31, 60, 0)]
         for t, dx in ((.33, -7.5), (.35, -7.5), (.37, -15), (.39, -15), (.41, -15),
                       (.43, 7.5), (.45, 7.5), (.47, 15), (.49, 15), (.51, 15),
-                      (.53, -7.5), (.55, -7.5), (.57, -15), (.59, -15), (.61, -15),
-                      (.63, 7.5), (.65, 7.5)):
+                      (.53, -7.5), (.55, -7.5), (.57, -15), (.59, -15), (.61, -15)):
             events.append((t, dx, 0))
         self.assertEqual(run(self.detector(), events), [])
 
@@ -134,56 +173,56 @@ class ShakeDetectorTests(unittest.TestCase):
                 self.assertEqual(run(self.detector(), events), [])
 
     def test_slow_back_and_forth_and_fidget_below_stroke_length_do_not_fire(self):
-        slow = trace([(1 if i % 2 == 0 else -1, 64, .25) for i in range(4)] + [(1, 13, .02)],
+        slow = trace([(1 if i % 2 == 0 else -1, 64, .25) for i in range(3)] + [(-1, 13, .02)],
                      start=0.31)
-        fidget = trace([(1 if i % 2 == 0 else -1, 40, .05) for i in range(4)] + [(1, 13, .02)],
+        fidget = trace([(1 if i % 2 == 0 else -1, 40, .05) for i in range(3)] + [(-1, 13, .02)],
                        start=0.31)
         self.assertEqual(run(self.detector(), slow), [])
         self.assertEqual(run(self.detector(), fidget), [])
 
     def test_stroke_length_threshold(self):
-        lengths = [64.0] * 4
+        lengths = [68.0] * 3
         lengths[0] = 48.001
-        self.assertEqual(len(run(self.detector(), candidate_trace(lengths, [.1] * 4))), 1)
+        self.assertEqual(len(run(self.detector(), candidate_trace(lengths, [.1] * 3))), 1)
         lengths[0] = 47.999
-        self.assertEqual(run(self.detector(), candidate_trace(lengths, [.1] * 4)), [])
+        self.assertEqual(run(self.detector(), candidate_trace(lengths, [.1] * 3)), [])
 
     def test_stroke_duration_thresholds(self):
-        durations = [.1] * 4
+        durations = [.1] * 3
         durations[0] = .030001
-        self.assertEqual(len(run(self.detector(), candidate_trace([64.0] * 4, durations))), 1)
+        self.assertEqual(len(run(self.detector(), candidate_trace([64.0] * 3, durations))), 1)
         durations[0] = .029999
-        self.assertEqual(run(self.detector(), candidate_trace([64.0] * 4, durations)), [])
+        self.assertEqual(run(self.detector(), candidate_trace([64.0] * 3, durations)), [])
         durations[0] = .200001
-        self.assertEqual(run(self.detector(), candidate_trace([64.0] * 4, durations)), [])
+        self.assertEqual(run(self.detector(), candidate_trace([64.0] * 3, durations)), [])
         durations[0] = .199999
-        self.assertEqual(len(run(self.detector(), candidate_trace([64.0] * 4, durations))), 1)
+        self.assertEqual(len(run(self.detector(), candidate_trace([64.0] * 3, durations))), 1)
 
     def test_average_speed_threshold(self):
-        lengths = [57.599, 64.0, 64.0, 64.0]
-        durations = [.2, .1, .1, .1]
+        lengths = [57.599, 64.0, 64.0]
+        durations = [.2, .1, .1]
         self.assertEqual(run(self.detector(), candidate_trace(lengths, durations)), [])
         lengths[0] = 57.601
         self.assertEqual(len(run(self.detector(), candidate_trace(lengths, durations))), 1)
 
     def test_total_travel_threshold(self):
-        self.assertEqual(run(self.detector(), candidate_trace([59.999] * 4, [.1] * 4)), [])
-        self.assertEqual(len(run(self.detector(), candidate_trace([60.0] * 4, [.1] * 4))), 1)
+        self.assertEqual(run(self.detector(), candidate_trace([59.999] * 3, [.1] * 3)), [])
+        self.assertEqual(len(run(self.detector(), candidate_trace([60.0] * 3, [.1] * 3))), 1)
 
     def test_endpoint_must_be_within_two_strokes_of_start(self):
-        lengths = [64.0, 64.0, 64.0, 160.0]
-        self.assertEqual(len(run(self.detector(), candidate_trace(lengths, [.1] * 4))), 1)
+        lengths = [64.0, 64.0, 160.0]
+        self.assertEqual(len(run(self.detector(), candidate_trace(lengths, [.1] * 3))), 1)
         lengths[-1] = 160.001
-        self.assertEqual(run(self.detector(), candidate_trace(lengths, [.1] * 4)), [])
+        self.assertEqual(run(self.detector(), candidate_trace(lengths, [.1] * 3)), [])
 
     def test_cross_axis_travel_must_not_exceed_half_along_travel(self):
-        at_limit = trace([(1 if i % 2 == 0 else -1, 60.0, .1) for i in range(4)] + [(1, 12.001, .02)],
+        at_limit = trace([(1 if i % 2 == 0 else -1, 60.0, .1) for i in range(3)] + [(-1, 12.001, .02)],
                          start=.31, noise=0.0)
-        beyond = trace([(1 if i % 2 == 0 else -1, 60.0, .1) for i in range(4)] + [(1, 12.001, .02)],
+        beyond = trace([(1 if i % 2 == 0 else -1, 60.0, .1) for i in range(3)] + [(-1, 12.001, .02)],
                        start=.31, noise=0.0)
         count = len(at_limit) - 3
-        at_limit = [(t, dx, (120.0 / count) * (1 if i % 2 else -1)) for i, (t, dx, _) in enumerate(at_limit)]
-        beyond = [(t, dx, (120.1 / count) * (1 if i % 2 else -1)) for i, (t, dx, _) in enumerate(beyond)]
+        at_limit = [(t, dx, (90.0 / count) * (1 if i % 2 else -1)) for i, (t, dx, _) in enumerate(at_limit)]
+        beyond = [(t, dx, (90.1 / count) * (1 if i % 2 else -1)) for i, (t, dx, _) in enumerate(beyond)]
         self.assertEqual(len(run(self.detector(), at_limit)), 1)
         self.assertEqual(run(self.detector(), beyond), [])
 
@@ -195,14 +234,14 @@ class ShakeDetectorTests(unittest.TestCase):
     def test_pause_threshold(self):
         for pause, expected in ((.119, 1), (.120, 0), (.121, 0)):
             first = trace([(1, 60, .03), (-1, 60, .03)], start=.31)
-            second = trace([(1, 60, .03), (-1, 60, .03), (1, 12.001, .02)],
+            second = trace([(1, 60, .03), (-1, 12.001, .02)],
                            start=.37 + pause)
             with self.subTest(pause=pause):
                 self.assertEqual(len(run(self.detector(), first + second)), expected)
 
-    def test_650_ms_turn_window(self):
-        inside = candidate_trace([60.0] * 4, [.157475] * 4)
-        outside = candidate_trace([60.0] * 4, [.157525] * 4)
+    def test_600_ms_turn_window(self):
+        inside = candidate_trace([60.0] * 3, [.19330] * 3)
+        outside = candidate_trace([60.0] * 3, [.19337] * 3)
         self.assertEqual(len(run(self.detector(), inside)), 1)
         self.assertEqual(run(self.detector(), outside), [])
 

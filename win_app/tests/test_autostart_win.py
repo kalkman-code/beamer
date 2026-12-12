@@ -34,26 +34,31 @@ class FakeSchtasks:
         if args[1] == "/delete" and self.fail is None:
             self.tasks.discard(name)
         if args[1] == "/query":
-            xml = autostart_win.task_xml(EXE, r"STUDIO-PC\alex")
+            xml = autostart_win.task_xml(EXE, r"EXAMPLE-PC\alex")
             return subprocess.CompletedProcess(args, 0 if name in self.tasks else 1, xml, "")
         return subprocess.CompletedProcess(args, 1 if self.fail else 0, "", self.fail or "")
 
 
 class TaskXmlTests(unittest.TestCase):
     def test_starts_hidden_with_normal_privilege_and_never_times_out(self):
-        root = ET.fromstring(autostart_win.task_xml(EXE, r"STUDIO-PC\alex").replace('encoding="UTF-16"', ""))
+        root = ET.fromstring(autostart_win.task_xml(EXE, r"EXAMPLE-PC\alex").replace('encoding="UTF-16"', ""))
         self.assertEqual(root.find("t:Actions/t:Exec/t:Command", NS).text, EXE)
         self.assertEqual(root.find("t:Actions/t:Exec/t:Arguments", NS).text, "--hidden")
-        self.assertEqual(root.find("t:Principals/t:Principal/t:UserId", NS).text, r"STUDIO-PC\alex")
+        self.assertEqual(root.find("t:Principals/t:Principal/t:UserId", NS).text, r"EXAMPLE-PC\alex")
         self.assertEqual(root.find("t:Principals/t:Principal/t:RunLevel", NS).text, "LeastPrivilege")
         self.assertEqual(root.find("t:Settings/t:ExecutionTimeLimit", NS).text, "PT0S")
-        self.assertEqual(root.find("t:Triggers/t:LogonTrigger/t:UserId", NS).text, r"STUDIO-PC\alex")
+        self.assertEqual(root.find("t:Triggers/t:LogonTrigger/t:UserId", NS).text, r"EXAMPLE-PC\alex")
+
+    def test_starts_at_normal_priority_not_as_a_background_job(self):
+        # Task Scheduler's default priority, 7, gives the program low memory and disk priority.
+        root = ET.fromstring(autostart_win.task_xml(EXE, r"EXAMPLE-PC\alex").replace('encoding="UTF-16"', ""))
+        self.assertEqual(root.find("t:Settings/t:Priority", NS).text, "4")
 
     def test_escapes_the_path(self):
         ET.fromstring(autostart_win.task_xml(r"C:\A & B\Beamer.exe", "u").replace('encoding="UTF-16"', ""))
 
     def test_omitted_runlevel_matches_only_the_default_privilege_preference(self):
-        root = ET.fromstring(autostart_win.task_xml(EXE, r"STUDIO-PC\alex", run_level="LeastPrivilege").replace(
+        root = ET.fromstring(autostart_win.task_xml(EXE, r"EXAMPLE-PC\alex", run_level="LeastPrivilege").replace(
             "<RunLevel>LeastPrivilege</RunLevel>", ""))
         with patch.object(autostart_win, "preferred_run_level", return_value="LeastPrivilege"):
             self.assertTrue(autostart_win._replacement_ready(root, EXE, "--hidden"))
@@ -70,11 +75,11 @@ class SwitchTests(unittest.TestCase):
     def test_on_then_off(self):
         fake = FakeSchtasks()
         with patch.object(autostart_win, "can_run_for_current_user", return_value=True):
-            autostart_win.set_enabled(True, EXE, user="STUDIO-PC\\alex", run=fake)
+            autostart_win.set_enabled(True, EXE, user="EXAMPLE-PC\\alex", run=fake)
         self.assertIn("--hidden", fake.xml)
-        self.assertTrue(autostart_win.is_enabled(fake, "STUDIO-PC\\alex"))
-        autostart_win.set_enabled(False, EXE, user="STUDIO-PC\\alex", run=fake)
-        self.assertFalse(autostart_win.is_enabled(fake, "STUDIO-PC\\alex"))
+        self.assertTrue(autostart_win.is_enabled(fake, "EXAMPLE-PC\\alex"))
+        autostart_win.set_enabled(False, EXE, user="EXAMPLE-PC\\alex", run=fake)
+        self.assertFalse(autostart_win.is_enabled(fake, "EXAMPLE-PC\\alex"))
 
     def test_off_when_absent_touches_nothing(self):
         fake = FakeSchtasks()
@@ -89,13 +94,13 @@ class SwitchTests(unittest.TestCase):
         self.assertIn("Access is denied", str(caught.exception))
 
     def test_task_name_is_scoped_to_the_signed_in_user(self):
-        self.assertEqual(autostart_win.task_name("STUDIO-PC\\alex"), "Beamer-STUDIO-PC-alex")
+        self.assertEqual(autostart_win.task_name("EXAMPLE-PC\\alex"), "Beamer-EXAMPLE-PC-alex")
 
     def test_refuses_silent_elevation_for_another_users_session(self):
         fake = FakeSchtasks()
         with patch.object(autostart_win, "can_run_for_current_user", return_value=False):
             with self.assertRaisesRegex(OSError, "signed-in account"):
-                autostart_win.set_enabled(True, EXE, user="STUDIO-PC\\alex", run=fake)
+                autostart_win.set_enabled(True, EXE, user="EXAMPLE-PC\\alex", run=fake)
         self.assertEqual(fake.calls, [])
 
     def test_uninstall_removes_the_legacy_global_task(self):
@@ -111,18 +116,27 @@ class SwitchTests(unittest.TestCase):
     def test_reading_the_switch_migrates_the_legacy_task_before_reporting_state(self):
         fake = FakeSchtasks(exists=True)
         with patch.object(autostart_win, "installed_exe", return_value=EXE), patch.object(autostart_win, "can_run_for_current_user", return_value=True):
-            self.assertTrue(autostart_win.is_enabled(fake, "STUDIO-PC\\alex"))
+            self.assertTrue(autostart_win.is_enabled(fake, "EXAMPLE-PC\\alex"))
         self.assertNotIn("Beamer", fake.tasks)
         self.assertLess(fake.calls.index("/create"), fake.calls.index("/delete"))
 
     def test_enabling_startup_replaces_the_legacy_task_instead_of_adding_a_second(self):
         fake = FakeSchtasks(exists=True)
         with patch.object(autostart_win, "can_run_for_current_user", return_value=True):
-            autostart_win.set_enabled(True, EXE, user="STUDIO-PC\\alex", run=fake)
-        self.assertEqual(fake.tasks, {autostart_win.task_name("STUDIO-PC\\alex")})
+            autostart_win.set_enabled(True, EXE, user="EXAMPLE-PC\\alex", run=fake)
+        self.assertEqual(fake.tasks, {autostart_win.task_name("EXAMPLE-PC\\alex")})
 
 
 class InstallerTests(unittest.TestCase):
+    def test_secure_desktop_is_selected_by_default_and_autostart_is_not(self):
+        setup = (Path(__file__).parents[1] / "Beamer-Setup.iss").read_text(encoding="utf-8")
+        tasks = {line.split('"')[1]: line for line in setup[setup.index('[Tasks]') : setup.index('[Files]')].splitlines()
+                 if line.startswith("Name: ")}
+        self.assertNotIn("unchecked", tasks["securedesktop"])
+        self.assertIn("Flags: unchecked", tasks["autostart"])
+        # Installing selects the service, never an approval: the install action leaves it disabled.
+        self.assertNotIn("Approve", setup[setup.index("RunSecureAction('Install')") - 200 : setup.index("RunSecureAction('Install')") + 200])
+
     def test_inno_setup_keeps_app_operations_unelevated(self):
         setup = (Path(__file__).parents[1] / "Beamer-Setup.iss").read_text(encoding="utf-8")
         self.assertIn("PrivilegesRequired=lowest", setup)

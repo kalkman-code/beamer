@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent, QPaintEvent
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
-from shiboken6 import getCppPointer, isValid
+from shiboken6 import isValid
 
 import theme
 import widgets
@@ -40,13 +40,6 @@ class SidebarLifecycleTests(unittest.TestCase):
 
     def test_destroyed_sidebars_leave_no_application_hooks(self):
         app = self.app
-        removed = []
-        original_remove = app.removeEventFilter
-
-        def remove(filter_object):
-            removed.append(getCppPointer(filter_object)[0])
-            original_remove(filter_object)
-
         errors = []
 
         class TrackedSidebar(widgets.Sidebar):
@@ -64,16 +57,15 @@ class SidebarLifecycleTests(unittest.TestCase):
                 self.focus_changes += 1
                 super()._focus_changed(old, new)
 
-        with patch.object(app, "removeEventFilter", remove), patch.object(sys, "excepthook", lambda *_error: errors.append(_error)):
+        with patch.object(app, "installEventFilter", side_effect=AssertionError("extra application filter")), \
+                patch.object(sys, "excepthook", lambda *_error: errors.append(_error)):
             destroyed = []
             for _ in range(2):
                 window, sidebar = window_with_sidebar(TrackedSidebar)
-                pointer = getCppPointer(sidebar)[0]
                 window.deleteLater()
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 self.assertFalse(isValid(window))
                 self.assertFalse(isValid(sidebar))
-                self.assertIn(pointer, removed)
                 destroyed.append((sidebar, sidebar.presses, sidebar.focus_changes))
 
             window, sidebar = window_with_sidebar(TrackedSidebar)

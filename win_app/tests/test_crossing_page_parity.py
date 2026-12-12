@@ -20,6 +20,7 @@ import motion
 import pages_win
 import theme
 import widgets
+from test_settings_layout_acceptance import SyntheticWindow
 from core import pairing, peerlist
 from core.receiver import ServerState
 
@@ -39,6 +40,22 @@ def descendants(root):
     return {id(widget): widget for widget in root.findChildren(QWidget)}
 
 
+def qt_transient_descendant(widget):
+    """Ignore private Qt chrome while retaining the contents of scroll viewports. A screen tile's
+    padlock lives and dies with its tile, so a computer leaving the map takes its padlocks too."""
+    current = widget
+    while current is not None:
+        class_name = current.metaObject().className()
+        object_name = current.objectName()
+        if (class_name in {"QComboBoxPrivateContainer", "Padlock"}
+                or object_name in {"qt_scrollarea_hcontainer", "qt_scrollarea_vcontainer"}
+                or (current is widget and object_name == "qt_scrollarea_viewport")
+                or object_name in {"qt_spinbox_lineedit", "ScrollLeftButton", "ScrollRightButton"}):
+            return True
+        current = current.parentWidget()
+    return False
+
+
 def position(widget, root):
     return widget.mapTo(root, QPoint())
 
@@ -52,6 +69,18 @@ class CrossingPageParityTests(unittest.TestCase):
         # pointer module.
         self.patches = [patch.object(kvm.platform_parts, "WAYLAND", False)]
         self.patches[0].start()
+        if sys.platform == "win32":
+            patcher = patch("file_drag_win.NativeFileDrag._start_helper")
+            patcher.start()
+            self.patches.append(patcher)
+        if kvm.platform_parts.capture.__name__ == "capture_portal":
+            # The window now takes the X11 branch, but this session's capture back end is still the
+            # portal, whose Hooks has no own-motion callback (only X11 and Windows resist locally).
+            portal_hooks = kvm.platform_parts.capture.Hooks
+            patcher = patch.object(kvm.platform_parts.capture, "Hooks",
+                                   lambda *args, on_own_motion=None, **kwargs: portal_hooks(*args, **kwargs))
+            patcher.start()
+            self.patches.append(patcher)
         for name, value in (("installed_exe", lambda: Path("Beamer.exe")),
                             ("is_enabled", lambda: False),
                             ("can_run_for_current_user", lambda: False)):
@@ -69,7 +98,7 @@ class CrossingPageParityTests(unittest.TestCase):
         for index, (name, platform) in enumerate((("MacBook Pro", "macos"), ("Desktop PC", "windows"))):
             token = base64.urlsafe_b64encode(bytes([40 + index]) * 32).decode("ascii").rstrip("=")
             entry = pairing.peer_entry(bytes([index + 1]) * 16, name, platform, 24820 + index,
-                                       token, f"192.168.1.{10 + index}", 1791321600 + index)
+                                       token, f"192.0.2.{10 + index}", 1791321600 + index)
             entry["linked"] = True
             peerlist.add_peer(settings, entry)
             self.peers.append(entry)
@@ -86,25 +115,25 @@ class CrossingPageParityTests(unittest.TestCase):
         self._open_window()
 
     def _open_window(self):
-        self.window = kvm.WindowsApplication(self.path)
+        self.window = SyntheticWindow(self.path)
         self.window.full_screen_timer.stop()
         self.window.refresh_timer.stop()
-        self.window._set_status(ServerState.CONNECTED, "Connected to 192.168.1.10")
+        self.window._set_status(ServerState.CONNECTED, "Connected to 192.0.2.10")
         self.window.sender.links.up = lambda _peer: True
         self.window.sender._sock = object()
         self.window.sender.refresh = lambda: None
         self.window.server.peers_changed = lambda: None
         self.window._sync_sending = lambda: None
         # The fixture peers are 1.5.3 desktops. Pinned, because what a live link has advertised by now
-        # depends on the machine: on the rig neither had, and both read as 1.5.1 peers with no wraps.
+        # depends on the machine: on the PC neither had, and both read as 1.5.1 peers with no wraps.
         self.window._design_peer_caps = lambda: {entry["id"]: {"layout"} for entry in self.peers}
         self.window._read_crossing()
-        self.window._chosen = self.peers[0]["id"]
-        self.window._reflect_ways()
+        self.window._choose_machine(self.peers[0]["id"])
         self.window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         self.window.resize(900, 700)
         self.window.show()
         self.window._select_page("crossing")
+        self.window.crossing_page.other_ways_button.setChecked(True)
         settle(self.window)
 
     def _stop_patches(self):
@@ -124,8 +153,18 @@ class CrossingPageParityTests(unittest.TestCase):
     def test_option_changes_keep_widgets_and_paint_one_batch(self):
         window, peer = self.window, self.peers[0]["id"]
         document = window.crossing_document
+        self.assertIs(document, window.crossing_deck_scroll)
+        self.assertTrue(document.isAncestorOf(window.crossing_page))
         row = window.crossing_ledger.rows[peer]
-        previous = descendants(document)
+        transient_lists = (window.crossing_computer_list, window.crossing_zone_editor.zone_rows)
+        def persistent_descendants():
+            return {key: widget for key, widget in descendants(document).items()
+                    if not qt_transient_descendant(widget)
+                    and not any(container.isAncestorOf(widget) for container in transient_lists)}
+        previous = persistent_descendants()
+        self.assertIn(id(row), previous, "retention inventory must include the linked computer row")
+        self.assertIn(id(row.cycle), previous, "retention inventory must include the shortcut control")
+        self.assertIn(id(window.atlas_canvas), previous, "retention inventory must include the map")
         for change in (
             lambda: window._ledger_edge(peer),
             lambda: window._ledger_third(peer, "middle"),
@@ -143,7 +182,9 @@ class CrossingPageParityTests(unittest.TestCase):
             settle(window)
             self.assertEqual(batches, [False, True])
             self.assertIs(window.crossing_ledger.rows[peer], row)
-            self.assertEqual(descendants(document).keys(), previous.keys())
+            self.assertEqual(persistent_descendants().keys(), previous.keys())
+            self.assertEqual(set(window._crossing_computer_buttons),
+                             {window._config.machine_id, *(entry["id"] for entry in self.peers)})
 
     def test_guard_restores_updates_after_failure_and_respects_an_outer_freeze(self):
         document = self.window.crossing_document
@@ -167,23 +208,43 @@ class CrossingPageParityTests(unittest.TestCase):
         self.assertEqual(contact.toolTip(), "Right edge: touches MacBook Pro; click to turn it off")
         self.assertFalse(any(button.isChecked() for button in row.corner_grid.buttons.values()))
         self.assertEqual(row.cycle.text(), "Right Ctrl")
-        self.assertEqual(row.jump.key.text(), "Set a key")
+        self.assertEqual(row.jump.key.text(), "Change jump shortcut ›")
         self.assertTrue(row.corner_grid.buttons["top_left"].isEnabled())
         self.assertFalse(hasattr(window, "way_boxes"))
         self.assertFalse(hasattr(window, "left_out_shelf"))
-        sequence = (window.ways_module, window.pointer_module, window.resistance_module, window.shortcut_module)
-        ys = [position(item, window.crossing_document).y() for item in sequence]
-        self.assertEqual(ys, sorted(ys))
+        page = window.crossing_page
+        self.assertEqual(list(page.sections), [
+            "map", "advanced-mode", "advanced-zones", "vm-display", "display-size",
+            "ways", "mode", "back", "shortcut", "guard", "profiles",
+            "desktop-shortcuts", "headless-screen", "linux-guidance"])
+        for key, control in (("advanced-zones", window.crossing_zone_editor),
+                             ("map", window.atlas_canvas),
+                             ("display-size", window.display_size_machine),
+                             ("vm-display", window.display_peer_module),
+                             ("mode", window.crossing_mode_module),
+                             ("ways", window.profile_ledger_module),
+                             ("mode", window.resistance_strip),
+                             ("shortcut", window.shortcut_module),
+                             ("guard", window.pointer_module),
+                             ("profiles", window.profile_controls)):
+            self.assertTrue(page.sections[key][0].isAncestorOf(control))
+        self.assertFalse(page.isAncestorOf(window.overview_page.rows['profile']))
+        self.assertTrue(page.map_editor_row.isAncestorOf(window.crossing_zone_editor))
+        main_sections = [page.main.layout().itemAt(index).widget() for index in range(5)]
+        self.assertEqual(main_sections, [page.sections[key][0] for key in
+                                       ("map", "mode", "back", "shortcut", "guard")])
         self.assertFalse(hasattr(window, "route_readout"))
 
     def test_edge_toggle_keeps_corner_pointer_and_jump_visible(self):
         window, peer = self.window, self.peers[0]["id"]
         row = window.crossing_ledger.rows[peer]
-        watched = (row.corner_cell, window.pointer_module, row.jump)
+        watched = (row.corner_cell, row.jump)
         for on in (True, False):
             window._ways_changed("edge", on)
             settle(window)
             self.assertTrue(all(not widget.isHidden() for widget in watched))
+            # The Features ledger owns the pointer module's visibility; the refresh only records availability.
+            self.assertTrue(kvm.feature_ledger.is_available(window.pointer_module))
             self.assertEqual(window.dragging_switch.isEnabled(), on)
 
     def test_edge_off_clears_map_crossing_and_reticking_restores_the_whole_edge(self):
@@ -203,16 +264,25 @@ class CrossingPageParityTests(unittest.TestCase):
 
     def test_shortcut_settings_and_figures_keep_their_order(self):
         window = self.window
-        module = window.shortcut_module
+        window._select_feature_capability("keyboard-shortcut")
+        timing = next(row for row in window.crossing_page.disclosures
+                      if row.button.accessibleName() == 'Double-tap timing and switch order')
+        timing.set_open(True)
+        settle(window)
+        module = window.crossing_page.sections['shortcut'][0]
         sequence = (window.trigger_recorder, window.trigger_style_row, window.shortcut_target_row,
                     window.shortcut_target_note, window.double_tap_row, window.style_hint)
+        self.assertTrue(all(module.isAncestorOf(item) for item in sequence))
         self.assertEqual([position(item, module).y() for item in sequence],
                          sorted(position(item, module).y() for item in sequence))
-        self.assertIsInstance(window.resistance_readout, widgets.Figure)
+        self.assertIsInstance(window.resistance_readout, QLabel)
+        self.assertNotIsInstance(window.resistance_readout, widgets.Figure)
+        self.assertLessEqual(window.resistance_readout.sizeHint().height(), 40)
         self.assertIsInstance(window.double_tap_readout, widgets.Figure)
         self.assertEqual(window.double_tap_slider.ticks, (50, 150, 300, 600, 1000))
 
     def test_ledger_controls_fit_at_640_and_900(self):
+        self.window._select_feature_capability("crossing-ways")
         for width in (640, 900):
             self.window.resize(width, 700)
             settle(self.window)
@@ -222,11 +292,48 @@ class CrossingPageParityTests(unittest.TestCase):
                 self.assertTrue(chips)
                 for control in (*row.cells, row.rename, row.leave, row.jump, row.cycle, *chips,
                                 *row.corner_grid.buttons.values()):
+                    if control.isHidden():
+                        continue
                     point = position(control, ledger)
                     self.assertGreaterEqual(point.x(), 0)
                     self.assertLessEqual(point.x() + control.width(), ledger.width() + 1)
 
+    def test_resizing_preserves_two_tiers_and_integrated_help(self):
+        page = self.window.crossing_page
+        page.show_advanced_edges(True)
+        page.other_disclosure.set_open(True)
+        ledger = self.window.crossing_ledger
+        for width in (640, 1300, 640, 1300):
+            self.window.resize(width, 900)
+            settle(self.window)
+            for row in ledger.rows.values():
+                self.assertEqual(row.narrow, ledger.narrow)
+                self.assertEqual(row.machine.y(), row.edge.y())
+                if ledger.narrow:
+                    self.assertEqual(row.corner_cell.y(), row.keys.y())
+                    self.assertGreater(row.corner_cell.y(), row.machine.y())
+                else:
+                    self.assertEqual(row.machine.y(), row.corner_cell.y())
+                for index, cell in enumerate(row.cells):
+                    self.assertFalse(any(cell.geometry().intersects(other.geometry()) for other in row.cells[index + 1:]))
+                for chip in row.edge_chips.chips.values():
+                    if not chip.isHidden():
+                        self.assertGreaterEqual(chip.height(), chip.heightForWidth(chip.width()))
+        help_body = page.ways_disclosure.well
+        self.assertFalse(help_body.isVisible())
+        QTest.mouseClick(page.ways_help_button, Qt.MouseButton.LeftButton)
+        settle(self.window)
+        self.assertTrue(help_body.isVisible())
+        self.assertGreaterEqual(position(page.ways_help_button, page).y(),
+                                position(ledger, page).y() + ledger.height())
+        QTest.mouseClick(page.ways_help_button, Qt.MouseButton.LeftButton)
+        self.assertFalse(page.ways_disclosure.is_open)
+        settle(self.window)
+        self.assertFalse(help_body.isVisible())
+
     def test_keys_tick_supports_keyboard_and_accessibility(self):
+        self.window._select_feature_capability("crossing-ways")
+        settle(self.window)
         row = self.window.crossing_ledger.rows[self.peers[0]["id"]]
         self.assertEqual(row.cycle.toolTip(), "In the shortcut's cycle")
         self.assertEqual(row.cycle.focusPolicy(), Qt.FocusPolicy.StrongFocus)
@@ -248,8 +355,8 @@ class CrossingPageParityTests(unittest.TestCase):
 
     def test_destination_note_matches_the_mac(self):
         for mode, hold, expected in (
-            ("last", False, "With Hold, input goes to the last machine."),
-            ("next", True, "With Hold, input goes to the first ready machine in order."),
-            ("next", False, "The order follows the tiles from top to bottom, then left to right. This PC is always in the cycle."),
+            ("last", False, "With Hold, input goes to the last computer."),
+            ("next", True, "With Hold, input goes to the first ready computer in order."),
+            ("next", False, "The order follows the tiles from top to bottom, then left to right. This computer is always in the cycle."),
         ):
             self.assertEqual(pages_win.shortcut_destination_note(mode, hold), expected)

@@ -17,6 +17,7 @@ Response signal: 0 granted, 1 refused by the user, 2 ended another way."""
 import collections
 import logging
 import os
+import secrets
 import socket
 import threading
 import time
@@ -259,14 +260,14 @@ class JeepneyBus:
 
 def sandboxed() -> bool:
     """Whether Beamer runs in a Flatpak. The sandbox cannot reach the desktop's notification
-    service, where Qt sends a tray message, so one never shows there and only the click's sound is
-    left (the 1.5.3 Flatpak on Fedora 44, 14-10-2026); the Notification portal reaches it."""
+    service, where Qt sends tray messages, so only the click sound is heard. The Notification
+    portal can reach that service from the sandbox."""
     return os.path.exists("/.flatpak-info")
 
 
-def notify(title: str, body: str, connect: Optional[Callable[[], object]] = None) -> threading.Thread:
-    """Show a message through the Notification portal, in place of the one before, on a thread of
-    its own so the caller never waits on the bus."""
+def notify(title: str, body: str, connect: Optional[Callable[[], object]] = None, *,
+           activate=None, buttons=(), current=lambda: True) -> threading.Thread:
+    """Post off the GUI thread. Actionable notices listen until answered or no longer current."""
 
     def send() -> None:
         try:
@@ -275,8 +276,29 @@ def notify(title: str, body: str, connect: Optional[Callable[[], object]] = None
             LOGGER.warning("Could not show a message: %s", exc)
             return
         try:
-            Portal(bus).call(NOTIFICATION, "AddNotification", "sa{sv}",
-                             ("alert", {"title": ("s", title), "body": ("s", body)}))
+            client = Portal(bus)
+            fields = {'title': ('s', title), 'body': ('s', body)}
+            if activate is None:
+                client.call(NOTIFICATION, 'AddNotification', 'sa{sv}', ('alert', fields))
+                return
+            identifier = 'audio-' + secrets.token_urlsafe(16)
+            fields['default-action'] = ('s', 'open')
+            fields['buttons'] = ('aa{sv}', [
+                {'label': ('s', label), 'action': ('s', action)} for action, label in buttons
+            ])
+            client.call(NOTIFICATION, 'AddNotification', 'sa{sv}', (identifier, fields))
+            actions = {'open', *(action for action, _ in buttons)}
+            try:
+                while current():
+                    for path, interface, member, values in client.signals(1.0):
+                        if (path == OBJECT_PATH and interface == NOTIFICATION and member == 'ActionInvoked'
+                                and len(values) == 3 and values[0] == identifier and values[1] in actions):
+                            token = next((value['activation-token'] for value in values[2]
+                                          if isinstance(value, dict) and 'activation-token' in value), None)
+                            activate(values[1], token)
+                            return
+            finally:
+                client.call(NOTIFICATION, 'RemoveNotification', 's', (identifier,))
         except PortalError as exc:
             LOGGER.warning("Could not show a message: %s", exc)
         finally:

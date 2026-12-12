@@ -15,6 +15,135 @@ from settings_store import SettingsError, SettingsStore, config_to_raw
 
 
 class SettingsStoreTests(unittest.TestCase):
+    def test_cursor_concealment_defaults_on_and_explicit_values_survive_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            store = SettingsStore(path)
+            cfg = store.save(self.valid_raw())
+            self.assertTrue(cfg.cursor_concealment)
+            for enabled in (True, False):
+                cfg.cursor_concealment = enabled
+                store.save(config_to_raw(cfg))
+                self.assertEqual(SettingsStore(path).load().cursor_concealment, enabled)
+
+    def test_extended_resistance_survives_saving_and_reloading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            store.save(self.valid_raw())
+            for value in (120, 500, 2000):
+                settings = store.current()
+                settings["crossing"]["resistance_px"] = value
+                settings["crossing"]["own_screens_resistance_px"] = value
+                store.save_settings(settings)
+                self.assertEqual(SettingsStore(path).current()["crossing"]["resistance_px"], value)
+            for key in ("resistance_px", "own_screens_resistance_px"):
+                settings = store.current()
+                settings["crossing"][key] = 2001
+                with self.subTest(key=key), self.assertRaises(SettingsError):
+                    store.save_settings(settings)
+
+    def test_shake_animation_defaults_is_local_and_round_trips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            store.save(self.valid_raw())
+            self.assertEqual(store.current()["shake_animation"], "standard")
+            settings = store.current()
+            settings["shake_animation"] = "cloud-dust"
+            store.save_settings(settings)
+            self.assertEqual(SettingsStore(path).current()["shake_animation"], "cloud-dust")
+            self.assertNotIn("shake_animation", config_to_raw(store.load()))
+            settings["shake_animation"] = "sparkles"
+            with self.assertRaises(SettingsError):
+                store.save_settings(settings)
+
+    def test_application_shortcuts_and_disabled_return_round_trip(self):
+        overrides = {"quit": "ctrl+alt+q", "zoom_in": "", "page:features": "shift+cmd+1"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            saved = store.save({**self.valid_raw(), "application_shortcuts": overrides,
+                                "crossing": {"home_chord": ""}})
+            self.assertEqual(saved.application_shortcuts, overrides)
+            self.assertEqual(saved.crossing["home_chord"], "")
+            loaded = SettingsStore(path).load()
+            self.assertEqual(loaded.application_shortcuts, overrides)
+            self.assertEqual(config_to_raw(loaded)["application_shortcuts"], overrides)
+            self.assertEqual(loaded.crossing["home_chord"], "")
+
+    def test_application_shortcuts_reject_invalid_saved_shapes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            for overrides in ([], {"quit": "q"}, {"unknown": "cmd+k"}, {"quit": 3}):
+                with self.subTest(overrides=overrides), self.assertRaises(SettingsError):
+                    store.save({**self.valid_raw(), "application_shortcuts": overrides})
+
+    def test_duplicate_local_display_values_migrate_to_crossing_controls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            store.save(self.valid_raw())
+            settings = store.current()
+            settings["crossing"].update(resistance_px=120, own_screens_resistance_px=180,
+                                        hold_full_screen=False, own_screens_hold_full_screen=True)
+            migrated = store._complete(settings)
+            crossing = migrated["crossing"]
+            self.assertEqual((crossing["resistance_px"], crossing["own_screens_resistance_px"]), (180, 180))
+            self.assertEqual((crossing["hold_full_screen"], crossing["own_screens_hold_full_screen"]), (True, True))
+            from core import settings_sync
+            received = store._complete(settings_sync.apply_mac(migrated, {"resistance_px": 120}))
+            self.assertEqual((received["crossing"]["resistance_px"],
+                              received["crossing"]["own_screens_resistance_px"]), (120, 120))
+
+    def test_surprise_me_settings_default_off_and_round_trip(self):
+        from core import effects
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            base = store.save(self.valid_raw())
+            self.assertIs(base.crossing["surprise_style"], False)
+            crossing = {
+                "surprise_style": True, "surprise_style_pool": "selected",
+                "surprise_styles": ["beam", effects.EFFECT_IDS[0]],
+                "surprise_colour": True, "surprise_size": True, "surprise_length": True,
+            }
+            saved = store.save({**self.valid_raw(), "crossing": crossing})
+            loaded = SettingsStore(Path(directory) / "settings.json").load()
+            self.assertEqual({key: loaded.crossing[key] for key in crossing}, crossing)
+            raw = config_to_raw(saved)
+            self.assertEqual({key: raw["crossing"][key] for key in crossing}, crossing)
+
+    def test_input_mode_defaults_to_both_and_round_trips_locally(self):
+        from core import profiles, settings_sync
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            self.assertEqual(store.save(self.valid_raw()).input_mode, "both")
+            row = profiles.live_row(store.current())
+            for mode in ("keyboard", "mouse", "both"):
+                with self.subTest(mode=mode):
+                    saved = store.save({**self.valid_raw(), "input_mode": mode})
+                    self.assertEqual(store.load().input_mode, mode)
+                    self.assertEqual(store.current()["input_mode"], mode)
+                    self.assertNotIn("input_mode", settings_sync.mac_values(config_to_raw(saved)))
+                    self.assertEqual(profiles.live_row(store.current()), row)
+
+    def test_input_mode_rejects_unknown_or_non_text_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            for mode in ("", "trackpad", "Keyboard", None, True, 1, [], {}):
+                with self.subTest(mode=mode), self.assertRaises(SettingsError):
+                    store.save({**self.valid_raw(), "input_mode": mode})
+
+    def test_custom_solid_and_gradient_round_trip_and_invalid_value_is_rejected(self):
+        from core import custom_colours
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            for stops, angle in ((["#123456"], 0), (["#123456", "#abcdef", "#987654"], 235)):
+                value = custom_colours.make(stops, angle)
+                raw = {**self.valid_raw(), "crossing": {"glow_colour": value}}
+                store.save(raw)
+                self.assertEqual(store.load().crossing["glow_colour"], value)
+            with self.assertRaises(SettingsError):
+                store.save({**self.valid_raw(), "crossing": {"glow_colour": "custom:400:#123456"}})
     def test_unpin_survives_flat_saves_and_reload(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
@@ -68,6 +197,25 @@ class SettingsStoreTests(unittest.TestCase):
                     saved = store.load().crossing['glow_colour']
                     self.assertEqual(saved, value)
                     self.assertEqual(notch_beam.palette_values(saved), stops)
+
+    def test_mobile_shortcuts_default_empty_persist_and_repair(self):
+        from core import desktop_shortcuts_wire as shortcuts
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            store.save(self.valid_raw())
+            self.assertEqual(store.current()["mobile_shortcuts"], {"revision": 0, "shortcuts": []})
+            item = shortcuts.new_shortcut("Build", "terminal", {"key": "b", "modifiers": ["primary"]})
+            store.set_mobile_shortcuts([item])
+            self.assertEqual(SettingsStore(path).current()["mobile_shortcuts"], {"revision": 1, "shortcuts": [item]})
+            store.set_mobile_shortcuts([item])
+            self.assertEqual(store.current()["mobile_shortcuts"]["revision"], 1)
+            with self.assertRaises(SettingsError):
+                store.set_mobile_shortcuts([dict(item, icon="rocket")])
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["mobile_shortcuts"] = {"revision": "x", "shortcuts": [item, {"id": "bad"}]}
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            self.assertEqual(SettingsStore(path).current()["mobile_shortcuts"], {"revision": 1, "shortcuts": [item]})
 
     def valid_raw(self):
         return {
@@ -227,7 +375,8 @@ class SettingsStoreTests(unittest.TestCase):
             path.write_text(json.dumps(self.valid_raw()), encoding="utf-8")
             loaded = SettingsStore(path).load()
             self.assertEqual(loaded.trigger_style, "double_tap")
-            self.assertEqual(loaded.crossing, config_module.DEFAULT_CROSSING)
+            self.assertEqual(loaded.crossing, {**config_module.DEFAULT_CROSSING,
+                                               'style_favourites': {'crossing': [], 'switch': []}})
             self.assertIsNot(loaded.crossing, config_module.DEFAULT_CROSSING)
 
     def test_fresh_and_partial_crossing_use_colourful_but_keep_saved_signal(self):
@@ -303,7 +452,7 @@ class SettingsStoreTests(unittest.TestCase):
             ({"methods": ["edge", "telepathy"]}, "crossing.methods"),
             ({"edge": "sideways"}, "crossing.edge"),
             ({"corner": "middle"}, "crossing.corner"),
-            ({"resistance_px": 501}, "crossing.resistance_px"),
+            ({"resistance_px": protocol.MAX_RESISTANCE_PX + 1}, "crossing.resistance_px"),
             ({"resistance_px": -1}, "crossing.resistance_px"),
             ({"glow": "yes"}, "crossing.glow"),
             ({"shortcut_arrival": "yes"}, "crossing.shortcut_arrival"),
@@ -333,7 +482,7 @@ class SettingsStoreTests(unittest.TestCase):
                     self.assertIn(field, str(caught.exception))
 
     def test_every_crossing_effect_and_colour_pack_round_trips(self):
-        from core import effects
+        from core import colour_catalogue, effects
 
         pairs = [(style, "signal") for style in effects.EFFECT_IDS]
         pairs += [(style, colour) for style in ("glow", "beam", "aperture") for colour in effects.PACK_IDS]
@@ -346,7 +495,10 @@ class SettingsStoreTests(unittest.TestCase):
                     raw["crossing"] = {"glow_style": style, "glow_colour": colour}
                     store.save(raw)
                     loaded = store.load()
-                    self.assertEqual((loaded.crossing["glow_style"], loaded.crossing["glow_colour"]), (style, colour))
+                    self.assertEqual((loaded.crossing["glow_style"], loaded.crossing["glow_colour"]),
+                                     (style, colour_catalogue.migrate(colour)))
+                    self.assertEqual(colour_catalogue.palette(loaded.crossing["glow_colour"]),
+                                     colour_catalogue.palette(colour))
 
     def test_rejects_a_direction_or_a_pack_where_a_style_goes(self):
         cases = [

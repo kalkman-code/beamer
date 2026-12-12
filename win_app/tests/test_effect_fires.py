@@ -27,13 +27,17 @@ from unittest import mock
 from PySide6.QtCore import QPointF, QRect
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+# win_app first: run from the checkout root, its Mac theme.py would otherwise be the one imported.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
     from PySide6.QtWidgets import QApplication
 
     import effect_overlay
     import kvm_bridge_win
-except ImportError:  # PySide6 is only in the Windows venv
+except ImportError as error:  # PySide6 is only in the Windows venv
+    if not (error.name or "").startswith("PySide6"):
+        raise
     kvm_bridge_win = None
 
 
@@ -43,8 +47,10 @@ def _owner(edge_glow=True, glow_style="glow", glow_colour="signal", shortcut_arr
         edge_glow=edge_glow, glow_style=glow_style, glow_colour=glow_colour,
         shortcut_arrival=shortcut_arrival, shortcut_arrival_style=shortcut_arrival_style, effect_length="normal",
         effect_size=effect_size, effect_pace=1.0, effect_size_fraction=0.045,
+        surprise_style=False, surprise_style_pool="all", surprise_styles=[],
     )
-    return SimpleNamespace(_closing=False, _config=config, effects=effects, glow=glow)
+    return SimpleNamespace(_closing=False, beam_feedback_paused=False, _config=config,
+                           effects=effects, glow=glow)
 
 
 @unittest.skipIf(kvm_bridge_win is None, "needs PySide6")
@@ -79,7 +85,7 @@ class PressureRoutingTest(unittest.TestCase):
         owner._effect_overlay = mock.Mock(return_value=None)
         kvm_bridge_win.WindowsApplication._on_pressure(owner, "left", 0.4, False)
         owner.glow.configure.assert_called_once_with("glow", "ocean", "normal", "medium", 1.0, 0.045)
-        owner.glow.set_pressure.assert_called_once_with("left", 0.4, False, None)
+        owner.glow.set_pressure.assert_called_once_with("left", 0.4, False, None, owner=None)
 
     def test_a_beam_style_push_configures_the_glow_as_beam(self):
         owner = _owner(glow_style="beam", glow=mock.Mock())
@@ -113,7 +119,7 @@ class PressureRoutingTest(unittest.TestCase):
         owner = _owner(glow_style="glow", glow=mock.Mock())
         owner._effect_overlay = mock.Mock(return_value=None)
         kvm_bridge_win.WindowsApplication._on_pressure(owner, "right", 0.5, False, "end")
-        owner.glow.set_pressure.assert_called_once_with("right", 0.5, False, "end")
+        owner.glow.set_pressure.assert_called_once_with("right", 0.5, False, "end", owner=None)
 
     def test_a_corner_push_reaches_the_overlay_with_its_corner(self):
         """sender.py names the corner in `part` (test_links.py's CornerTests), and the overlay
@@ -160,7 +166,7 @@ class PressureRoutingTest(unittest.TestCase):
         owner = _owner(glow_style="glow", glow=mock.Mock())
         owner._effect_overlay = mock.Mock(return_value=None)
         kvm_bridge_win.WindowsApplication._on_pressure(owner, "left", 1.0, True)
-        owner.glow.set_pressure.assert_called_once_with("left", 1.0, True, None)
+        owner.glow.set_pressure.assert_called_once_with("left", 1.0, True, None, owner=None)
 
     def test_edge_glow_switched_off_in_settings_draws_nothing(self):
         owner = _owner(edge_glow=False, glow=mock.Mock())
@@ -195,6 +201,22 @@ class ArrivalMethodTest(unittest.TestCase):
         self.assertEqual(kvm_bridge_win.arrival_method("left", "macos"), "edge")
         self.assertEqual(kvm_bridge_win.arrival_method(None, "macos"), "switch")
 
+    def test_receiver_event_uses_original_peer_platform_after_the_owner_changes(self):
+        mac, pc = b'a'*16, b'b'*16
+        owner = SimpleNamespace(server=SimpleNamespace(owner=pc), _peer_entries=[
+            dict(id=kvm_bridge_win.protocol.id_text(mac), platform='macos'),
+            dict(id=kvm_bridge_win.protocol.id_text(pc), platform='windows')],
+            bridge=SimpleNamespace(arrived=SimpleNamespace(emit=mock.Mock())))
+        owner._driver_platform = kvm_bridge_win.WindowsApplication._driver_platform.__get__(owner)
+        current = lambda: True
+        kvm_bridge_win.WindowsApplication._receiver_arrival(owner, mac, 'bottom', 10, 20, current)
+        owner.bridge.arrived.emit.assert_called_once_with('notch', 'bottom', 10., 20., mac, current)
+        owner.bridge.arrived.emit.reset_mock()
+        owner.server.owner = mac
+        kvm_bridge_win.WindowsApplication._receiver_arrival(owner, pc, 'bottom', 10, 20, current)
+        owner.bridge.arrived.emit.assert_called_once_with('edge', 'bottom', 10., 20., pc, current)
+        self.assertEqual(owner._driver_platform(b'c'*16), '')
+
 
 @unittest.skipIf(kvm_bridge_win is None, "needs PySide6")
 class ArrivalRoutingTest(unittest.TestCase):
@@ -221,6 +243,36 @@ class ArrivalRoutingTest(unittest.TestCase):
         kvm_bridge_win.WindowsApplication._on_arrival(owner, "edge", "left", 10.0, 20.0)
         expected = effect_overlay.logical_point(10.0, 20.0)
         overlay.arrive.assert_called_once_with("edge", "left", expected)
+
+    def test_arrival_snapshot_uses_the_peer_from_the_event_instead_of_a_new_owner(self):
+        owner = _owner(glow_style="two_portals")
+        view = (object(), 10.6)
+        owner._active_peer_id = 'new-owner'
+        owner.portal_feature = SimpleNamespace(clear_arrival=mock.Mock(), arrival_view=mock.Mock(return_value=view))
+        overlay = mock.Mock()
+        owner._effect_overlay = mock.Mock(return_value=overlay)
+        kvm_bridge_win.WindowsApplication._on_arrival(owner, "edge", "left", 10, 20, 'original-peer')
+        owner.portal_feature.clear_arrival.assert_called_once_with()
+        owner.portal_feature.arrival_view.assert_called_once_with('original-peer', 'left', 10, 20, current=None)
+        overlay.arrive.assert_called_once_with("edge", "left", effect_overlay.logical_point(10, 20), portal_view=view)
+
+    def test_shortcut_replaces_and_clears_the_previous_arrival_snapshot(self):
+        owner = _owner(glow_style="two_portals")
+        owner.portal_feature = SimpleNamespace(clear_arrival=mock.Mock(), arrival_view=mock.Mock())
+        owner._switch_overlay = mock.Mock(return_value=mock.Mock())
+        kvm_bridge_win.WindowsApplication._on_arrival(owner, "switch", "", 10, 20, 'original-peer')
+        owner.portal_feature.clear_arrival.assert_called_once_with()
+        owner.portal_feature.arrival_view.assert_not_called()
+
+    def test_delayed_arrival_cannot_replace_a_newer_visit_without_a_snapshot(self):
+        owner = _owner(glow_style="two_portals")
+        owner.portal_feature = SimpleNamespace(clear_arrival=mock.Mock(), arrival_view=mock.Mock())
+        owner._effect_overlay = mock.Mock()
+        kvm_bridge_win.WindowsApplication._on_arrival(owner, 'edge', 'left', 10, 20,
+                                                     'old-peer', current=lambda: False)
+        owner._effect_overlay.assert_not_called()
+        owner.portal_feature.clear_arrival.assert_not_called()
+        owner.portal_feature.arrival_view.assert_not_called()
 
     def test_a_notch_crossing_arrival_reaches_the_effects_overlay_with_its_own_method(self):
         """The Mac's notch always lands on this PC's bottom edge (the receiver arrival lambda's
@@ -262,6 +314,38 @@ class ArrivalRoutingTest(unittest.TestCase):
         owner._switch_overlay = mock.Mock(return_value=None)
         kvm_bridge_win.WindowsApplication._on_arrival(owner, "switch", "", 10.0, 20.0)
         owner._switch_overlay.assert_called_once()
+
+    def test_an_arrival_plays_the_senders_per_crossing_design(self):
+        owner = _owner(glow_style="glow")
+        owner._config.machine_id = "pc"
+        owner._config.surprise_style = False
+        owner._config.surprise_style_pool = "curated"
+        owner._config.surprise_styles = []
+        owner._config.surprise_colour = False
+        owner._config.surprise_size = False
+        owner._config.surprise_length = False
+        owner._config.crossing_designs = {
+            "mac->pc:corner:top_right": {"glow_style": "aperture", "glow_colour": "sunset"},
+            "mac->pc:part:right:middle": {"glow_style": "rupture", "glow_colour": "ocean"},
+            "mac->pc:edge:right": {"glow_style": "flint", "glow_colour": "aurora"},
+            "mac->pc:notch": {"glow_style": "bubble", "glow_colour": "mono"},
+        }
+        owner.sender = SimpleNamespace(
+            _last_on="mac",
+            _cached_monitors=lambda: [kvm_bridge_win.crossing.Rect(0, 0, 1920, 1080)],
+        )
+        owner.effects = SimpleNamespace(failed=False, _fx=True, configure=mock.Mock(), arrive=mock.Mock())
+        owner._effect_overlay = lambda peer_id=None, way=None, arrival=False: (
+            kvm_bridge_win.WindowsApplication._effect_overlay(owner, peer_id, way, arrival=arrival)
+        )
+        kvm_bridge_win.WindowsApplication._on_arrival(owner, "edge", "left", 0.0, 2.0)
+        self.assertEqual(owner.effects.configure.call_args.args[:2], ("aperture", "sunset"))
+        kvm_bridge_win.WindowsApplication._on_arrival(owner, "edge", "left", 0.0, 540.0)
+        self.assertEqual(owner.effects.configure.call_args.args[:2], ("rupture", "ocean"))
+        kvm_bridge_win.WindowsApplication._on_arrival(owner, "edge", "left", 0.0, 900.0)
+        self.assertEqual(owner.effects.configure.call_args.args[:2], ("flint", "aurora"))
+        kvm_bridge_win.WindowsApplication._on_arrival(owner, "notch", "bottom", 960.0, 1078.0)
+        self.assertEqual(owner.effects.configure.call_args.args[:2], ("bubble", "mono"))
 
 
 if __name__ == "__main__":

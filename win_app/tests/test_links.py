@@ -28,6 +28,19 @@ class DeadKeyRoutingTests(unittest.TestCase):
         self.rig = Rig()
         self.sender = self.rig.sender
 
+    def test_composed_character_respects_the_receivers_text_capability(self):
+        for caps in (CAPS, CAPS | {"text"}):
+            rig = Rig()
+            rig.links.caps_of[B] = caps
+            rig.sender.set_redirecting(True)
+            self.assertTrue(rig.sender.on_text("é", 0x45))
+            events = [m for m in rig.sent(B) if m["type"] in protocol.INPUT_TYPES]
+            if "text" in caps:
+                self.assertEqual(events, [protocol.text_msg("é")])
+            else:
+                self.assertEqual(events, [{"type": kind, "data": {"key": "é"}}
+                                          for kind in ("keydown", "keyup")])
+
     def test_a_dead_key_is_swallowed_only_while_its_peer_is_live(self):
         self.sender.set_redirecting(True)
         sent = list(self.rig.sent(B))
@@ -303,15 +316,15 @@ class TakingTests(unittest.TestCase):
         self.sender.set_redirecting(True)
         self.rig.inbound(B, protocol.refuse_msg(1, "busy"))
         self.assertFalse(self.sender.redirecting)
-        self.assertEqual(self.rig.alerts, ["Can't cross to Mac: it is driving another machine."])
+        self.assertEqual(self.rig.alerts, ["Can't cross to Mac: it is driving another computer."])
         self.assertEqual(self.rig.redirects, [True, False])
         self.assertEqual(self.rig.arrivals, [])
 
     def test_a_refusal_names_the_machine_this_pcs_input_is_on(self):
-        rig = Rig(entries=[harness.entry(B, "Mac", side="left"), harness.entry(C, "Rig", side="top")])
+        rig = Rig(entries=[harness.entry(B, "Mac", side="left"), harness.entry(C, "Desk", side="top")])
         rig.sender.set_redirecting(True)
         rig.inbound(B, protocol.refuse_msg(1, "busy", other=C))
-        self.assertEqual(rig.alerts, ["Can't cross to Mac: it is driving Rig."])
+        self.assertEqual(rig.alerts, ["Can't cross to Mac: it is driving Desk."])
 
     def test_the_shortcut_home_reports_where_the_pointer_is_and_lets_go(self):
         self.sender.set_redirecting(True)
@@ -341,6 +354,33 @@ class TakingTests(unittest.TestCase):
         self.sender.set_redirecting(True)
         self.rig.links.up_set.discard(B)
         self.assertFalse(self.sender.on_key("a", True, 0x41, "a"))
+        self.assertFalse(self.sender.redirecting)
+        self.assertIn(B, self.rig.links.closed)
+
+    def test_key_pressed_as_dead_link_drops_is_released_locally_after_reconnect(self):
+        self.sender.set_redirecting(True)
+        self.rig.accept_take()
+        self.rig.links.up_set.discard(B)
+
+        self.assertFalse(self.sender.on_key("alt", True, 0xA4))
+        self.assertFalse(self.sender.redirecting)
+        self.assertIn(("key", "alt"), self.sender._owner._here)
+
+        self.rig.bring_up(B)
+        self.assertTrue(self.sender.set_redirecting(True))
+        self.rig.links.sent.clear()
+
+        self.assertFalse(self.sender.on_key("alt", False, 0xA4))
+        self.assertNotIn(("key", "alt"), self.sender._owner._here)
+        self.assertEqual(self.rig.sent(B, protocol.MSG_KEYUP), [])
+
+    def test_key_held_on_peer_when_link_goes_quiet_still_swallows_release(self):
+        self.sender.set_redirecting(True)
+        self.rig.accept_take()
+        self.assertTrue(self.sender.on_key("a", True, 0x41, "a"))
+        self.rig.links.up_set.discard(B)
+
+        self.assertTrue(self.sender.on_key("a", False, 0x41, "a"))
         self.assertFalse(self.sender.redirecting)
         self.assertIn(B, self.rig.links.closed)
 
@@ -383,15 +423,16 @@ class TakingTests(unittest.TestCase):
 
 
 class NamingTests(unittest.TestCase):
-    def test_two_machines_of_one_name_are_told_apart_in_what_the_sender_says(self):
+    def test_duplicate_names_remain_names_without_exposing_peer_identity(self):
         rig = Rig(entries=[harness.entry(B, "Studio", side="left"), harness.entry(C, "Studio")], zones=[edge_zone(B)], up=())
         first, second = rig.sender._name(B), rig.sender._name(C)
-        self.assertNotEqual(first, second)
-        self.assertTrue(first.startswith("Studio (") and second.startswith("Studio ("))
+        self.assertEqual((first, second), ("Studio", "Studio"))
+        for peer, label in ((B, first), (C, second)):
+            self.assertNotIn(protocol.id_text(peer), label)
 
     def test_a_machine_nobody_knows_is_the_other_machine(self):
         rig = Rig(up=())
-        self.assertEqual(rig.sender._name(C), "The other machine")
+        self.assertEqual(rig.sender._name(C), 'The other computer')
 
 
 class OnwardTests(unittest.TestCase):
@@ -432,6 +473,7 @@ class OnwardTests(unittest.TestCase):
         self.assertEqual([m["data"]["key"] for m in self.rig.sent(C, "keydown")], ["a"])
 
     def test_text_during_chained_handover_brackets_a_modifier_waiting_to_be_replayed(self):
+        self.rig.links.caps_of[C] = CAPS | {"text"}
         self.switch(C)
         self.assertTrue(self.sender.on_key("shift", True, 0x10))
         self.assertTrue(self.sender.on_text("A", 0x41))
@@ -494,7 +536,7 @@ class OnwardTests(unittest.TestCase):
         message = protocol.switch_v6(self.sender._owner.route, HERE)
         message["data"]["taken_over_by"] = protocol.id_text(bytes([99]) * 16)
         self.rig.inbound(B, message)
-        self.assertEqual(self.rig.alerts, ["Another machine took over Mac"])
+        self.assertEqual(self.rig.alerts, ["Another computer took over Mac"])
 
     def test_the_log_names_the_edge_input_lands_at_both_ways(self):
         with self.assertLogs(sender.LOGGER, "INFO") as said:
@@ -543,7 +585,7 @@ class OnwardTests(unittest.TestCase):
         self.switch(C)
         self.rig.inbound(C, protocol.refuse_msg(self.sender._owner.route, "owned"))
         self.assertEqual(self.sender.owner, B)
-        self.assertEqual(self.rig.alerts[-1], "Can't cross to Other: another machine is driving it.")
+        self.assertEqual(self.rig.alerts[-1], "Can't cross to Other: another computer is driving it.")
         # And the machine in the way, named when the refusal says which one.
         self.sender._owner._left_out.clear()
         self.rig.drop(C)
@@ -706,12 +748,18 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(self.rig.sent(B, "keydown")[0]["data"], {"key": "с", "us": "c"})
 
     def test_a_media_key_is_not_sent_to_a_peer_that_does_not_take_them(self):
+        self.assertFalse(self.sender.on_key("volume_up", True, 0xAF))
+        self.assertFalse(self.sender.on_key("volume_up", False, 0xAF))
+        self.assertEqual(self.keys(), [])
+        self.sender.update_config(make_config(media_policy="send"))
         self.rig.links.caps_of[B] = CAPS - {"media_keys"}
         self.sender.on_key("volume_up", True, 0xAF)
+        self.sender.on_key("volume_up", False, 0xAF)
         self.assertEqual(self.keys(), [])
         self.rig.links.caps_of[B] = CAPS
         self.sender.on_key("volume_up", True, 0xAF)
-        self.assertEqual(self.keys(), [("keydown", "volume_up")])
+        self.sender.on_key("volume_up", False, 0xAF)
+        self.assertEqual(self.keys(), [("keydown", "volume_up"), ("keyup", "volume_up")])
 
     def test_a_key_pressed_at_home_is_released_at_home(self):
         rig = Rig()
@@ -1029,17 +1077,23 @@ class ClipboardReliabilityTests(unittest.TestCase):
                 rig.clipboard.copy(text)
                 read, post = rig.clipboard.get_contents, rig.links.post
                 calls = []
+                error = OSError("clipboard temporarily busy")
                 def attempt(*args):
                     calls.append(True)
                     if len(calls) == 1:
                         if failure.endswith("exception"):
-                            raise OSError("clipboard temporarily busy")
+                            raise error
                         return False
                     return read() if failure.startswith("read") else post(*args)
                 target, name = (rig.clipboard, "get_contents") if failure.startswith("read") else (rig.links, "post")
-                with mock.patch.object(target, name, side_effect=attempt):
+                capture = (self.assertLogs(sender.LOGGER, level="ERROR") if failure == "read_exception"
+                           else self.assertNoLogs(sender.LOGGER, level="ERROR"))
+                with capture as logged, mock.patch.object(target, name, side_effect=attempt):
                     rig.sender.tick()
                     rig.flush()
+                if failure == "read_exception":
+                    self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                                     [("sender", "ERROR", "Failed to read the local clipboard for %s", ("Mac",), OSError, error)])
                 self.assertEqual(len(calls), 2)
                 self.assertEqual(rig.sent(B, "clipboard")[-1], protocol.clipboard_msg(text))
 
@@ -1048,11 +1102,15 @@ class ClipboardReliabilityTests(unittest.TestCase):
         rig.sender.set_redirecting(True)
         rig.accept_take()
         rig.clipboard.copy("temporarily unreadable")
-        with mock.patch.object(rig.clipboard, "get_contents", side_effect=OSError("clipboard busy")) as read:
+        error = OSError("clipboard busy")
+        with self.assertLogs(sender.LOGGER, level="ERROR") as logged, \
+                mock.patch.object(rig.clipboard, "get_contents", side_effect=error) as read:
             rig.sender.tick()
             rig.sender.on_key("a", True, 0x41, "a")
             rig.flush()
         self.assertEqual(read.call_count, 3)
+        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                         [("sender", "ERROR", "Failed to read the local clipboard for %s", ("Mac",), OSError, error)] * read.call_count)
         self.assertEqual(rig.sent(B)[-1]["type"], protocol.MSG_KEYDOWN)
 
     def test_a_source_retry_never_reads_a_newer_copy_for_the_old_attempt(self):
@@ -1097,14 +1155,23 @@ class ClipboardReliabilityTests(unittest.TestCase):
             with self.subTest(failure=failure):
                 rig = Rig()
                 read, post = rig.clipboard.get_contents, rig.links.post
+                error = OSError("clipboard busy")
                 if failure == "read":
-                    rig.clipboard.get_contents = mock.Mock(side_effect=OSError("clipboard busy"))
+                    failed_read = mock.Mock(side_effect=error)
+                    rig.clipboard.get_contents = failed_read
                 else:
                     rig.links.post = lambda peer, message: False if message["type"] == protocol.MSG_CLIPBOARD else post(peer, message)
-                rig.sender.set_redirecting(True)
-                rig.accept_take()
-                rig.sender.set_redirecting(False)
-                rig.flush()
+                capture = (self.assertLogs(sender.LOGGER, level="ERROR") if failure == "read"
+                           else self.assertNoLogs(sender.LOGGER, level="ERROR"))
+                with capture as logged:
+                    rig.sender.set_redirecting(True)
+                    rig.accept_take()
+                    rig.sender.set_redirecting(False)
+                    rig.flush()
+                if failure == "read":
+                    self.assertGreater(failed_read.call_count, 0)
+                    self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
+                                     [("sender", "ERROR", "Failed to read the local clipboard for %s", ("Mac",), OSError, error)] * failed_read.call_count)
                 rig.clipboard.get_contents, rig.links.post = read, post
                 rig.links.sent.clear()
                 rig.sender.set_redirecting(True)
@@ -1247,14 +1314,14 @@ class ArrangementTests(unittest.TestCase):
 class WakeTests(unittest.TestCase):
     def setUp(self):
         self.woken = []
-        self.rig = Rig(entries=[harness.entry(B, "Mac", side="left", hw="aa:bb:cc:dd:ee:ff")], up=())
+        self.rig = Rig(entries=[harness.entry(B, "Mac", side="left", hw="00:00:5e:00:53:01")], up=())
         self.sender = self.rig.sender
         self.sender._wake_sender = lambda address, host=None: self.woken.append((address, host))
 
     def test_switching_with_the_peer_asleep_wakes_it(self):
         self.sender.set_redirecting(True)
         self.sender._stop_event.wait(0.2)
-        self.assertEqual(self.woken, [("aa:bb:cc:dd:ee:ff", "192.168.77.9")])
+        self.assertEqual(self.woken, [("00:00:5e:00:53:01", "192.0.2.9")])
         self.sender._stop_event.set()
 
     def test_a_peer_that_answered_and_refused_is_not_woken(self):
@@ -1271,21 +1338,21 @@ class SelfConnectionTests(unittest.TestCase):
     """The one way this PC could take its own daily link down: learning its own address as a peer's."""
 
     def test_loopback_and_this_pcs_own_addresses_are_refused(self):
-        local = ["192.168.77.3"]
-        for host in ("127.0.0.1", "", "0.0.0.0", "192.168.77.3"):
-            self.assertTrue(sender.is_this_machine(host, local_addresses=local, address_towards=lambda h: "192.168.77.3"), host)
+        local = ["192.0.2.3"]
+        for host in ("127.0.0.1", "", "0.0.0.0", "192.0.2.3"):
+            self.assertTrue(sender.is_this_machine(host, local_addresses=local, address_towards=lambda h: "192.0.2.3"), host)
 
     def test_a_peers_address_is_not(self):
-        self.assertFalse(sender.is_this_machine("192.168.77.5", local_addresses=["192.168.77.3"], address_towards=lambda h: "192.168.77.3"))
+        self.assertFalse(sender.is_this_machine("192.0.2.5", local_addresses=["192.0.2.3"], address_towards=lambda h: "192.0.2.3"))
 
     def test_this_pcs_own_real_address_is_not_missed_when_enumeration_fails(self):
-        self.assertTrue(sender.is_this_machine("192.168.77.3", local_addresses=[], address_towards=lambda h: h))
+        self.assertTrue(sender.is_this_machine("192.0.2.3", local_addresses=[], address_towards=lambda h: h))
 
     def test_a_route_probe_that_fails_does_not_stop_the_link(self):
         def fail(host):
             raise OSError("no route")
 
-        self.assertFalse(sender.is_this_machine("192.168.77.5", local_addresses=[], address_towards=fail))
+        self.assertFalse(sender.is_this_machine("192.0.2.5", local_addresses=[], address_towards=fail))
 
 
 class CaptureTests(unittest.TestCase):
@@ -1295,6 +1362,508 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(capture_win.mouse_event(capture_win.WM_MOUSEWHEEL, 120 << 16), ("wheel", 1.0, 0.0))
         self.assertEqual(capture_win.mouse_event(capture_win.WM_MOUSEHWHEEL, 120 << 16), ("wheel", 0.0, 1.0))
         self.assertIsNone(capture_win.mouse_event(0x9999, 0))
+
+
+class KeyboardSyncSenderTests(unittest.TestCase):
+    class FakeLanguageBackend:
+        def __init__(self, lang="en"):
+            self.lang = lang
+            self.selected = []
+
+        def current_language(self):
+            return self.lang
+
+        def select_language(self, lang):
+            self.lang = lang
+            self.selected.append(lang)
+            return True
+
+    def _rig(self, enabled=True, cap=True, lang="ru"):
+        rig = Rig()
+        backend = self.FakeLanguageBackend(lang)
+        rig.sender._keyboard_sync = sender.keyboard_sync.Outbound(backend)
+        if cap:
+            rig.links.caps_of[B] = rig.links.caps(B) | {protocol.INPUT_LANGUAGE_CAPABILITY}
+        cfg = make_config()
+        cfg.sync_keyboard_layout = enabled
+        rig.sender.update_config(cfg)
+        return rig, backend
+
+    def test_focus_and_keys_carry_input_language_only_when_enabled_and_negotiated(self):
+        rig, _backend = self._rig(enabled=True, cap=True, lang="ru")
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        focuses = rig.sent(B, protocol.MSG_FOCUS)
+        self.assertEqual(focuses[-1]["data"].get("input_language"), "ru")
+        rig.sender.on_key("a", True, 0x41, "a")
+        rig.sender.on_key("a", False, 0x41, "a")
+        keys = [m for m in rig.sent(B) if m["type"] in (protocol.MSG_KEYDOWN, protocol.MSG_KEYUP)]
+        self.assertEqual([m["data"].get("input_language") for m in keys], ["ru", "ru"])
+
+        # Disabled setting sends no input_language even when peer supports it.
+        rig_off, _ = self._rig(enabled=False, cap=True, lang="ru")
+        rig_off.sender.set_redirecting(True)
+        rig_off.accept_take()
+        self.assertNotIn("input_language", rig_off.sent(B, protocol.MSG_FOCUS)[-1]["data"])
+
+        # Peer without capability receives no input_language even when enabled.
+        rig_legacy, _ = self._rig(enabled=True, cap=False, lang="ru")
+        rig_legacy.sender.set_redirecting(True)
+        rig_legacy.accept_take()
+        self.assertNotIn("input_language", rig_legacy.sent(B, protocol.MSG_FOCUS)[-1]["data"])
+
+    def test_bare_alt_shift_toggles_layout_and_sends_input_language_message(self):
+        rig, backend = self._rig(enabled=True, cap=True, lang="en")
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.flush()
+        rig.links.sent.clear()
+
+        rig.sender.on_key("alt", True, 0xA4)
+        rig.sender.on_key("shift", True, 0xA0)
+        rig.sender.on_key("shift", False, 0xA0)
+        rig.sender.on_key("alt", False, 0xA4)
+        sent = rig.sent(B)
+
+        self.assertEqual(backend.selected, ["ru"])
+        self.assertEqual(sent, [{"type": protocol.MSG_INPUT_LANGUAGE, "data": {"language": "ru"}}])
+
+    def test_alt_shift_chord_with_letter_flushes_modifiers_normally(self):
+        rig, backend = self._rig(enabled=True, cap=True, lang="en")
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.flush()
+        rig.links.sent.clear()
+
+        rig.sender.on_key("alt", True, 0xA4)
+        rig.sender.on_key("shift", True, 0xA0)
+        rig.sender.on_key("a", True, 0x41, "a")
+        rig.sender.on_key("a", False, 0x41, "a")
+        rig.sender.on_key("shift", False, 0xA0)
+        rig.sender.on_key("alt", False, 0xA4)
+        sent = rig.sent(B)
+
+        self.assertEqual(backend.selected, [])
+        self.assertEqual([m["type"] for m in sent], [
+            protocol.MSG_KEYDOWN, protocol.MSG_KEYDOWN, protocol.MSG_KEYDOWN,
+            protocol.MSG_KEYUP, protocol.MSG_KEYUP, protocol.MSG_KEYUP,
+        ])
+        self.assertTrue(all(m["data"].get("input_language") == "en" for m in sent))
+
+    def test_input_injector_exposes_keyboard_language_hooks(self):
+        import input_injector
+        import keyboard_language
+
+        self.assertIs(input_injector.sync_keyboard_language, keyboard_language.select_language)
+        self.assertIs(input_injector.current_keyboard_language, keyboard_language.current_language)
+
+
+class EscapeHomeSenderTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 100.0
+        self.rig = Rig()
+        self.rig.sender._clock = lambda: self.now
+        self.rig.sender._owner.clock = lambda: self.now
+        self.rig.sender.set_redirecting(True)
+        self.rig.accept_take()
+        self.rig.flush()
+        self.rig.links.sent.clear()
+
+    def _tap(self, name, vk, at):
+        self.now = at
+        down = self.rig.sender.on_key(name, True, vk)
+        up = self.rig.sender.on_key(name, False, vk)
+        return down, up
+
+    def test_off_by_default_forwards_three_rapid_escapes(self):
+        for step in range(3):
+            self._tap("esc", 0x1B, 100.0 + step * 0.1)
+        self.assertTrue(self.rig.sender.redirecting)
+        keys = [m for m in self.rig.sent(B) if m["type"] in (protocol.MSG_KEYDOWN, protocol.MSG_KEYUP)]
+        self.assertEqual(len(keys), 6)
+
+    def test_third_quick_escape_comes_home_notifies_and_is_not_sent(self):
+        escaped = []
+        self.rig.sender.set_escape_home(True, on_escape=escaped.append)
+        self._tap("esc", 0x1B, 100.0)
+        self._tap("esc", 0x1B, 100.2)
+        self.now = 100.4
+        self.assertTrue(self.rig.sender.on_key("esc", True, 0x1B))
+        self.assertFalse(self.rig.sender.redirecting)
+        self.assertEqual(escaped, [B])
+        self.assertNotIn(0x1B, self.rig.sender._keys_down)
+        keys = [m for m in self.rig.sent(B) if m["type"] in (protocol.MSG_KEYDOWN, protocol.MSG_KEYUP)]
+        self.assertEqual(len(keys), 4)
+
+    def test_auto_repeat_and_intervening_key_and_slow_gap_do_not_trigger(self):
+        self.rig.sender.set_escape_home(True)
+        # Auto-repeat: held Esc repeats do not count as taps.
+        for step in range(6):
+            self.now = 100.0 + step * 0.03
+            self.rig.sender.on_key("esc", True, 0x1B)
+        self.rig.sender.on_key("esc", False, 0x1B)
+        self.assertTrue(self.rig.sender.redirecting)
+
+        # Intervening key resets the run.
+        self._tap("esc", 0x1B, 101.0)
+        self._tap("esc", 0x1B, 101.1)
+        self._tap("a", 0x41, 101.2)
+        self._tap("esc", 0x1B, 101.3)
+        self.assertTrue(self.rig.sender.redirecting)
+
+        # Slow taps beyond the gap window do not trigger.
+        self._tap("esc", 0x1B, 103.0)
+        self._tap("esc", 0x1B, 104.0)
+        self._tap("esc", 0x1B, 105.0)
+        self.assertTrue(self.rig.sender.redirecting)
+
+    def test_works_with_linux_evdev_code_and_config_opt_in_but_ignores_mouse_only(self):
+        cfg = make_config()
+        cfg.escape_home = True
+        self.rig.sender.update_config(cfg)
+        self.rig.sender.set_redirecting(True)
+        self.rig.accept_take()
+        self._tap("esc", 1, 110.0)
+        self._tap("esc", 1, 110.1)
+        self.now = 110.2
+        self.assertTrue(self.rig.sender.on_key("esc", True, 1))
+        self.assertFalse(self.rig.sender.redirecting)
+
+        # Mouse-only mode keeps keyboard local, so local triple-Esc does not pull mouse home.
+        cfg_mouse = make_config(input_mode="mouse")
+        cfg_mouse.escape_home = True
+        self.rig.sender.update_config(cfg_mouse)
+        self.rig.sender.set_redirecting(True)
+        self.rig.inbound(B, {"type": protocol.MSG_ACCEPT, "data": {"route": self.rig.sender._owner.route, "inputs": "mouse"}})
+        for step in range(3):
+            self._tap("esc", 0x1B, 120.0 + step * 0.1)
+        self.assertTrue(self.rig.sender.redirecting)
+
+
+class Wave12SenderWiringTests(unittest.TestCase):
+    def test_audio_focus_hook_tracks_remote_and_local_focus(self):
+        from core.audio_product import AudioProduct
+
+        seen = []
+        product = AudioProduct()
+        product.configure({"follow_input": True}, [])
+
+        class FakeAudioService:
+            def on_focus_changed(self, peer_id):
+                seen.append(peer_id)
+                return product.set_focused_peer(peer_id)
+
+        rig = Rig()
+        rig.sender.audio_service = FakeAudioService()
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        self.assertEqual(seen[-1], protocol.id_text(B))
+        self.assertEqual(product.focused_peer, protocol.id_text(B))
+
+        rig.sender.set_redirecting(False)
+        self.assertIsNone(seen[-1])
+        self.assertIsNone(product.focused_peer)
+
+    def test_clipboard_flush_epoch_purges_queued_sends_and_calls_discard_clipboard(self):
+        rig = Rig()
+        discarded = []
+        rig.links.discard_clipboard = lambda peer=None: discarded.append(peer)
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.flush()
+        rig.links.sent.clear()
+
+        # Queue a clipboard read under the current epoch, then toggle send_enabled off before delivery.
+        rig.clipboard.text = "secret-copy"
+        rig.clipboard.stamp = 99
+        rig.sender._note_clipboard()
+        actions = rig.sender._owner.clipboard_pending()
+        self.assertTrue(any(isinstance(a, sender.owner_module.SendClipboard) for a in actions))
+        rig.sender._queue(actions)
+
+        old_epoch = rig.sender._owner.clipboard_epoch
+        new_epoch = rig.sender.clipboard_settings_changed(send_enabled=False)
+        self.assertGreater(new_epoch, old_epoch)
+        self.assertEqual(discarded, [None])
+
+        rig.flush()
+        self.assertEqual(rig.sent(B, protocol.MSG_CLIPBOARD), [])
+        self.assertEqual(rig.sent(B, sender.clipboard_module.MESSAGE), [])
+
+        # LinkSet.discard_clipboard dispatches to underlying links cleanly.
+        from types import SimpleNamespace
+        dropped_links = []
+        fake_link = SimpleNamespace(discard_clipboard=lambda: dropped_links.append(True))
+        link_set = sender.LinkSet(rig.sender, is_local=lambda _h: False)
+        link_set._links["tok"] = fake_link
+        link_set._by_peer[B] = fake_link
+        link_set.discard_clipboard(B)
+        link_set.discard_clipboard()
+        self.assertEqual(len(dropped_links), 2)
+
+    def test_network_resume_holds_transient_drop_and_redials_fast(self):
+        from types import SimpleNamespace
+
+        rig = Rig()
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.flush()
+        rig.links.sent.clear()
+
+        redials = []
+
+        class FakeNetLink:
+            def __init__(self, token, book, identity, **callbacks):
+                self.token = token
+                self.peer_id = protocol.id_text(B)
+                self.peer_platform = "macos"
+                self.kind = "connected"
+                self._secure_endpoint = False
+                self._live = True
+
+            def start(self):
+                pass
+
+            def stop(self, wait=True):
+                pass
+
+            def live(self):
+                return self._live
+
+            def entry(self):
+                return {"platform": "macos"}
+
+            def redial_now(self, *, duration=0.0, interval=0.25):
+                redials.append((duration, interval))
+
+            def refresh(self):
+                redials.append(("refresh",))
+
+        token = protocol.id_text(bytes(range(101, 133)))
+        link_set = sender.LinkSet(rig.sender, is_local=lambda _h: False, link_class=FakeNetLink)
+        link_set.sync([{"token": token, "host": "192.0.2.10"}])
+        link = link_set._links[token]
+        link_set._by_peer[B] = link
+
+        # Transient Wi-Fi dropout holds ownership and triggers fast redial.
+        link._live = False
+        link.kind = "stalled"
+        self.assertTrue(link_set.ending(B))
+        link_set._state(link, False, "Mac: stalled")
+        self.assertEqual(rig.sender.owner, B)
+        self.assertEqual(rig.sender.resume_mode(), "network")
+        self.assertEqual(redials, [(sender.owner_module.NETWORK_RESUME_WAIT, sender.owner_module.NETWORK_RESUME_REDIAL)])
+
+        # Transient redial failure keeps holding; reconnect resumes with resume=True.
+        link.kind = "timeout"
+        link_set._state(link, False, "Mac: timeout")
+        self.assertEqual(rig.sender.owner, B)
+        self.assertTrue(rig.sender.resuming(B))
+
+        rig.bring_up(B)
+        focuses = rig.sent(B, protocol.MSG_FOCUS)
+        self.assertTrue(any(m["data"].get("resume") is True for m in focuses))
+        self.assertFalse(rig.sender.resuming(B))
+
+        # Early local escape during a network resume hold brings input home immediately.
+        rig.sender.on_link(B, False, resume="network")
+        self.assertTrue(rig.sender.resuming(B))
+        self.assertTrue(rig.sender.cancel_resume())
+        self.assertFalse(rig.sender.redirecting)
+
+    def test_shared_pointer_broadcasts_joins_and_retains_wayland_barriers(self):
+        import capture_portal
+        import json
+
+        rig = Rig(
+            entries=[harness.entry(B, "Mac", side="left"), harness.entry(C, "Linux", side="right")],
+            zones=[edge_zone(B), edge_zone(C)],
+            up=(B, C),
+        )
+        for peer in (B, C):
+            rig.links.caps_of[peer] = rig.links.caps(peer) | {protocol.SHARED_POINTER_CAPABILITY}
+        cfg = make_config()
+        cfg.shared_pointer_mode = True
+        rig.sender.update_config(cfg)
+        rig.bring_up(B)
+        rig.bring_up(C)
+        rig.links.sent.clear()
+
+        # Driving B sends shared_pointer focus + origin, broadcasts shared_focus to C, and stamps origin on input.
+        rig.sender.set_redirecting(True, peer=B)
+        rig.accept_take(B)
+        rig.sender.on_key("a", True, 0x41, "a")
+        rig.flush()
+        focus_b = rig.sent(B, protocol.MSG_FOCUS)[-1]
+        self.assertTrue(focus_b["data"].get("shared_pointer"))
+        self.assertEqual(focus_b["data"].get("origin"), protocol.id_text(HERE))
+        sf_c = rig.sent(C, protocol.MSG_SHARED_FOCUS)
+        self.assertEqual(len(sf_c), 1)
+        self.assertEqual(sf_c[0]["data"]["target"], protocol.id_text(B))
+        key_b = rig.sent(B, protocol.MSG_KEYDOWN)[-1]
+        self.assertEqual(key_b["data"].get("origin"), protocol.id_text(HERE))
+        json.dumps(key_b)  # must be JSON-serializable (hex string origin, not raw bytes)
+
+        # Collaborative receiving while shared_pointer_mode is on does not force home and keeps Wayland barriers.
+        rig.driven = True
+        rig.sender.exclusive_driven = lambda: False
+        rig.sender.push_out = lambda *args, **kwargs: True
+        rig.sender.set_receiving(True)
+        self.assertTrue(rig.sender.redirecting)
+        self.assertTrue(rig.sender.zone_models())
+
+        # Wayland capture_portal does not yank shared focus home when remote shared_focus activates away state.
+        homes = []
+        portal_hooks = capture_portal.Hooks(
+            rig.sender.on_key, lambda *a: False, rig.sender.on_motion,
+        )
+        portal_hooks.grab_while(lambda: True)
+        portal_hooks.on_home = lambda: homes.append(True)
+        portal_hooks._session = capture_portal.SimpleNamespace(enabled=True, enable=lambda: None, set_barriers=lambda _p: []) if hasattr(capture_portal, "SimpleNamespace") else type("S", (), {"enabled": True, "enable": lambda self: None, "set_barriers": lambda self, p: []})()
+        portal_hooks._tick()
+        self.assertEqual(homes, [])
+
+        # Incoming shared_focus targeting HERE brings input home without a refusal alert.
+        rig.alerts.clear()
+        rig.inbound(B, protocol.shared_focus_msg(HERE, B, 99))
+        self.assertFalse(rig.sender.redirecting)
+        self.assertEqual(rig.alerts, [])
+
+    def test_local_screens_drag_bypass_and_exact_seam_position(self):
+        from core.return_edge import Rect
+
+        monitors = [Rect(0, 0, 1920, 1080), Rect(1920, 0, 1920, 1080)]
+        events = []
+        rig = Rig(monitors=monitors, cursor=(1915, 320))
+        rig.sender._own_screens_pressure_callback = lambda edge, pressure, crossed, display, pos: events.append(
+            (edge, pressure, crossed, display, pos)
+        )
+        cfg = make_config(own_screens_resistance=True, own_screens_resistance_px=100)
+        cfg.own_screens_drag_bypass = True
+        rig.sender.update_config(cfg)
+
+        # Dragging with left button held bypasses resistance when own_screens_drag_bypass is True.
+        rig.desktop.button_down = lambda name: name == "left"
+        rig.sender.on_button("left", True)
+        self.assertFalse(rig.sender.on_own_screen_motion(20, 0, (1915, 320)))
+
+        # With own_screens_drag_bypass False, resistance holds the pointer at the seam.
+        cfg.own_screens_drag_bypass = False
+        rig.sender.update_config(cfg)
+        self.assertTrue(rig.sender.on_own_screen_motion(20, 0, (1915, 320)))
+
+        # Releasing the button and crossing reports exact seam coordinate (1919, 320) rather than landing.
+        rig.sender.on_button("left", False)
+        events.clear()
+        self.assertTrue(rig.sender.on_own_screen_motion(120, 0, (1915, 320)))
+        self.assertTrue(events[-1][2])  # crossed=True
+        self.assertEqual(events[-1][4], (1919, 320))
+
+    def test_crossing_excluded_apps_holds_edges_and_samples_desktop(self):
+        import desktop_portal
+
+        self.assertIsNone(desktop_portal.foreground_app())
+        self.assertEqual(desktop_portal.foreground_app_ids(), ())
+
+        rig = Rig()
+        rig.desktop.foreground_app_ids = lambda: ("steam", "steam.exe")
+        cfg = make_config()
+        cfg.crossing_excluded_apps = ["steam*"]
+        rig.sender.update_config(cfg)
+        rig.sender.refresh_foreground_app()
+
+        self.assertEqual(rig.sender.excluded_crossing_app, "steam")
+        self.assertTrue(rig.sender.edges_held)
+        # Edge push is blocked while shortcut switching still works.
+        rig.push()
+        self.assertFalse(rig.sender.redirecting)
+        self.assertTrue(rig.sender.set_redirecting(True))
+
+    def test_cursor_centering_modes_on_edge_and_shortcut_return(self):
+        rig = Rig(cursor=(100, 100))
+
+        # Mode "shortcut": edge return lands at edge; shortcut return centres on monitor.
+        cfg = make_config()
+        cfg.cursor_centering = "shortcut"
+        rig.sender.update_config(cfg)
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.sender.set_redirecting(False)
+        self.assertEqual(rig.desktop.cursor, (960, 540))
+
+        rig.desktop.cursor = (100, 100)
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.inbound(B, protocol.switch_v6(rig.sender._owner.route, HERE, "left", 0.25))
+        self.assertEqual(rig.desktop.cursor[0], 0)
+        self.assertNotEqual(rig.desktop.cursor, (960, 540))
+
+        # Mode "always": edge return also centres on the monitor.
+        cfg.cursor_centering = "always"
+        rig.sender.update_config(cfg)
+        rig.sender.set_redirecting(True)
+        rig.accept_take()
+        rig.inbound(B, protocol.switch_v6(rig.sender._owner.route, HERE, "left", 0.25))
+        self.assertEqual(rig.desktop.cursor, (960, 540))
+
+    def test_linux_file_drag_edge_handoff_release_and_carries_home(self):
+        import threading
+        import capture_portal
+
+        rig = Rig()
+        handed = []
+        released = threading.Event()
+        drag_state = type("Drag", (), {
+            "handing_off": False,
+            "released": released,
+            "service": type("Svc", (), {
+                "capable": lambda self, peer: peer == B,
+                "source_input": lambda self, msg: None,
+                "source_home": lambda self: None,
+            })(),
+            "capture": lambda self: True,
+            "cross": lambda self, peer, edge, offset, display, side: (
+                setattr(self, "handing_off", True) or handed.append((peer, edge)) or True
+            ),
+        })()
+        rig.sender.file_drag = drag_state
+        rig.sender.on_button("left", True)
+        self.assertTrue(rig.sender._owner.carries_home(B))
+        self.assertFalse(rig.sender._owner.carries_home(C))
+
+        # Pushing across edge hands off to file_drag.cross without direct _go.
+        rig.push()
+        self.assertEqual(handed, [(B, "right")])
+        self.assertFalse(rig.sender.redirecting)
+        self.assertTrue(drag_state.handing_off)
+
+        # Releasing left button during handoff sets file_drag.released.
+        rig.sender.on_button("left", False)
+        self.assertTrue(released.is_set())
+
+        # On Wayland capture_portal, synthetic Esc during handing_off does not cancel the barrier press.
+        released.clear()
+        let_goes = []
+        portal_hooks = capture_portal.Hooks(
+            rig.sender.on_key, lambda msg, x, y, data: rig.sender.on_button("left", False) if msg == capture_win.WM_LBUTTONUP else False,
+            rig.sender.on_motion,
+        )
+        monitors = [sender.return_edge.Rect(0, 0, 1920, 1080)]
+        portal_hooks._zones = list(monitors)
+        portal_hooks._press = capture_portal.Press("left", (0, 500), monitors)
+        portal_hooks._let_go = lambda pt: let_goes.append(pt)
+        portal_hooks._pressing(("key", object(), 1, True))  # synthetic Esc during handoff
+        self.assertEqual(let_goes, [])
+        portal_hooks._pressing(("button", object(), 0x110, False))  # user released left button
+        self.assertTrue(released.is_set())
+        self.assertEqual(len(let_goes), 1)
+
+    def test_lost_file_capture_cannot_cross_as_an_ordinary_protected_drag(self):
+        rig = Rig()
+        rig.sender.on_button("left", True)
+        rig.sender.file_drag = SimpleNamespace(capture=lambda: True, cross=lambda *_: False)
+        rig.push()
+        self.assertFalse(rig.sender.redirecting)
 
 
 if __name__ == "__main__":

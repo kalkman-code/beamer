@@ -1,0 +1,423 @@
+{
+  "schema": 6,
+  "machine_id": "AQEBAQEBAQEBAQEBAQEBAQ",
+  "name": "Upgrade fixture",
+  "port": 24820,
+  "shortcut": true,
+  "peers": [
+    {
+      "id": "AgICAgICAgICAgICAgICAg",
+      "name": "Disabled sender",
+      "platform": "windows",
+      "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "host": "192.0.2.2",
+      "port": 24820,
+      "hw": "",
+      "send": false,
+      "allow_drive": true,
+      "in_use": true,
+      "side": "right",
+      "side_set_at": 1,
+      "side_by": "AQEBAQEBAQEBAQEBAQEBAQ",
+      "paired_with": [
+        "AQEBAQEBAQEBAQEBAQEBAQ"
+      ],
+      "paired_at": 1,
+      "linked": true,
+      "from_1_4": false,
+      "ways": {
+        "edge": true,
+        "thirds": [
+          "start",
+          "end"
+        ],
+        "edges": [],
+        "corner": false,
+        "corner_at": "top_left",
+        "corners": [],
+        "notch": false
+      }
+    },
+    {
+      "id": "AwMDAwMDAwMDAwMDAwMDAw",
+      "name": "Sending peer",
+      "platform": "windows",
+      "token": "ccccccccccccccccccccccccccccccccccccccccccc",
+      "host": "192.0.2.3",
+      "port": 24820,
+      "hw": "",
+      "send": true,
+      "allow_drive": true,
+      "in_use": true,
+      "side": "left",
+      "side_set_at": 1,
+      "side_by": "AQEBAQEBAQEBAQEBAQEBAQ",
+      "paired_with": [
+        "AQEBAQEBAQEBAQEBAQEBAQ"
+      ],
+      "paired_at": 1,
+      "linked": true,
+      "from_1_4": false,
+      "ways": {
+        "edge": true,
+        "thirds": [
+          "start",
+          "end"
+        ],
+        "edges": [],
+        "corner": false,
+        "corner_at": "top_left",
+        "corners": [],
+        "notch": false
+      },
+      "notch_return": false
+    }
+  ],
+  "zones": [
+    {
+      "peer": "AgICAgICAgICAgICAgICAg",
+      "kind": "part",
+      "parts": [
+        "start",
+        "end"
+      ],
+      "side": "right",
+      "contact_span": [
+        0.0,
+        1.0
+      ],
+      "target_span": [
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "peer": "AwMDAwMDAwMDAwMDAwMDAw",
+      "kind": "part",
+      "parts": [
+        "start",
+        "end"
+      ],
+      "side": "left",
+      "contact_span": [
+        0.0,
+        1.0
+      ],
+      "target_span": [
+        0.0,
+        1.0
+      ]
+    }
+  ],
+  "migrated_token_sha256": "",
+  "layout": {
+    "AQEBAQEBAQEBAQEBAQEBAQ": {
+      "x": 0,
+      "y": 0,
+      "w": 160,
+      "h": 100
+    },
+    "AgICAgICAgICAgICAgICAg": {
+      "x": 160,
+      "y": 0,
+      "w": 160,
+      "h": 100
+    },
+    "AwMDAwMDAwMDAwMDAwMDAw": {
+      "x": -160,
+      "y": 0,
+      "w": 160,
+      "h": 100
+    }
+  },
+  "layout_set_at": 0,
+  "layout_by": "",
+  "hide_addresses": true,
+  "upgrade_fixture_setting": {
+    "keep": [
+      "saved",
+      1518
+    ]
+  },
+  "crossing_own": {
+    "format": 1,
+    "use_own": false,
+    "row": {
+      "AgICAgICAgICAgICAgICAg": {
+        "ways": {
+          "edge": true,
+          "thirds": [
+            "start",
+            "end"
+          ],
+          "edges": [],
+          "corner": false,
+          "corner_at": "top_left",
+          "corners": [],
+          "notch": false
+        },
+        "notch_return": false
+      },
+      "AwMDAwMDAwMDAwMDAwMDAw": {
+        "ways": {
+          "edge": true,
+          "thirds": [
+            "start",
+            "end"
+          ],
+          "edges": [],
+          "corner": false,
+          "corner_at": "top_left",
+          "corners": [],
+          "notch": false
+        },
+        "notch_return": false
+      }
+    },
+    "shake": true,
+    "shake_sensitivity": 150,
+    "applied": {
+      "AgICAgICAgICAgICAgICAg": {
+        "ways": {
+          "edge": true,
+          "thirds": [
+            "start",
+            "end"
+          ],
+          "edges": [],
+          "corner": false,
+          "corner_at": "top_left",
+          "corners": [],
+          "notch": false
+        },
+        "notch_return": false
+      },
+      "AwMDAwMDAwMDAwMDAwMDAw": {
+        "ways": {
+          "edge": true,
+          "thirds": [
+            "start",
+            "end"
+          ],
+          "edges": [],
+          "corner": false,
+          "corner_at": "top_left",
+          "corners": [],
+          "notch": false
+        },
+        "notch_return": false
+      }
+    },
+    "saved": [
+      {
+        "id": "a346b94f05375ae018b16d049e1e262ea7cef9d24361bfbcce1a142134918ff0",
+        "why": "upgrade",
+        "at": 100,
+        "row": {
+          "AgICAgICAgICAgICAgICAg": {
+            "ways": {
+              "edge": true,
+              "thirds": [
+                "start",
+                "end"
+              ],
+              "edges": [],
+              "corner": false,
+              "corner_at": "top_left",
+              "corners": [],
+              "notch": false
+            },
+            "notch_return": false
+          },
+          "AwMDAwMDAwMDAwMDAwMDAw": {
+            "ways": {
+              "edge": true,
+              "thirds": [
+                "start",
+                "end"
+              ],
+              "edges": [],
+              "corner": false,
+              "corner_at": "top_left",
+              "corners": [],
+              "notch": false
+            },
+            "notch_return": false
+          }
+        }
+      }
+    ],
+    "editing": {}
+  },
+  "crossing_desk": {
+    "format": 1,
+    "on": {
+      "value": true,
+      "set_at": 101,
+      "by": "AQEBAQEBAQEBAQEBAQEBAQ"
+    },
+    "active": {
+      "value": "AAAAAAAAAAAAAAAAAAAAAA",
+      "set_at": 0,
+      "by": ""
+    },
+    "profiles": {
+      "AAAAAAAAAAAAAAAAAAAAAA": {
+        "name": {
+          "value": "Desk",
+          "set_at": 0,
+          "by": ""
+        },
+        "removed": null,
+        "home": {
+          "shake": {
+            "value": true,
+            "set_at": 0,
+            "by": ""
+          },
+          "sensitivity": {
+            "value": 100,
+            "set_at": 0,
+            "by": ""
+          }
+        },
+        "rows": {
+          "AQEBAQEBAQEBAQEBAQEBAQ": {
+            "value": {
+              "AgICAgICAgICAgICAgICAg": {
+                "ways": {
+                  "edge": true,
+                  "thirds": [
+                    "start",
+                    "end"
+                  ],
+                  "edges": [],
+                  "corner": false,
+                  "corner_at": "top_left",
+                  "corners": [],
+                  "notch": false
+                },
+                "notch_return": false
+              },
+              "AwMDAwMDAwMDAwMDAwMDAw": {
+                "ways": {
+                  "edge": true,
+                  "thirds": [
+                    "start",
+                    "end"
+                  ],
+                  "edges": [],
+                  "corner": false,
+                  "corner_at": "top_left",
+                  "corners": [],
+                  "notch": false
+                },
+                "notch_return": false
+              }
+            },
+            "set_at": 101,
+            "by": "AQEBAQEBAQEBAQEBAQEBAQ"
+          }
+        }
+      },
+      "BAQEBAQEBAQEBAQEBAQEBA": {
+        "name": {
+          "value": "Travel",
+          "set_at": 102,
+          "by": "AQEBAQEBAQEBAQEBAQEBAQ"
+        },
+        "removed": null,
+        "home": {
+          "shake": {
+            "value": false,
+            "set_at": 102,
+            "by": "AQEBAQEBAQEBAQEBAQEBAQ"
+          },
+          "sensitivity": {
+            "value": 100,
+            "set_at": 0,
+            "by": ""
+          }
+        },
+        "rows": {
+          "AQEBAQEBAQEBAQEBAQEBAQ": {
+            "value": {
+              "AgICAgICAgICAgICAgICAg": {
+                "ways": {
+                  "edge": true,
+                  "thirds": [
+                    "middle"
+                  ],
+                  "edges": [],
+                  "corner": false,
+                  "corner_at": "top_left",
+                  "corners": [],
+                  "notch": false
+                },
+                "notch_return": false
+              },
+              "AwMDAwMDAwMDAwMDAwMDAw": {
+                "ways": {
+                  "edge": true,
+                  "thirds": [
+                    "start",
+                    "end"
+                  ],
+                  "edges": [],
+                  "corner": false,
+                  "corner_at": "top_left",
+                  "corners": [],
+                  "notch": false
+                },
+                "notch_return": false
+              }
+            },
+            "set_at": 101,
+            "by": "AQEBAQEBAQEBAQEBAQEBAQ"
+          }
+        },
+        "picture": {
+          "set_at": 102,
+          "by": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "tiles": {
+            "AQEBAQEBAQEBAQEBAQEBAQ": {
+              "x": 0,
+              "y": 0,
+              "w": 160,
+              "h": 100
+            },
+            "AgICAgICAgICAgICAgICAg": {
+              "x": 160,
+              "y": 0,
+              "w": 160,
+              "h": 100
+            },
+            "AwMDAwMDAwMDAwMDAwMDAw": {
+              "x": -160,
+              "y": 0,
+              "w": 160,
+              "h": 100
+            }
+          }
+        }
+      }
+    },
+    "status": {
+      "AQEBAQEBAQEBAQEBAQEBAQ": {
+        "value": {
+          "app": "1.5.18",
+          "platform": "pc",
+          "in_force": "desk",
+          "profile": "AAAAAAAAAAAAAAAAAAAAAA",
+          "row": [
+            101,
+            "AQEBAQEBAQEBAQEBAQEBAQ"
+          ],
+          "waiting": []
+        },
+        "set_at": 101,
+        "by": "AQEBAQEBAQEBAQEBAQEBAQ"
+      }
+    }
+  }
+}

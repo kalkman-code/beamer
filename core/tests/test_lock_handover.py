@@ -21,6 +21,7 @@ def responder(handover):
     instance._lock_checked_at = float("-inf")
     instance._locked_since = None
     instance._sent_home_for_lock = False
+    instance._independent_mode = False
     instance._secure_handover = handover
     instance._send_home = mock.Mock(return_value=True)
     return instance, link

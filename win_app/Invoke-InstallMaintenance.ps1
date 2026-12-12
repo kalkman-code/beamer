@@ -2,7 +2,13 @@
 param([string]$ExePath, [switch]$CheckIdentityOnly, [switch]$Remove)
 
 $ErrorActionPreference = 'Stop'
+$LogPath = Join-Path $PSScriptRoot 'install-maintenance.log'
 try {
+    if (-not $CheckIdentityOnly) {
+        # The child uses this fixed sibling path too, even with different UAC credentials.
+        Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $LogPath) { throw 'Could not clear the previous maintenance log.' }
+    }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     $UserSid = $identity.User.Value
@@ -32,6 +38,22 @@ try {
     if ($process.ExitCode -ne 0) { throw "Installer maintenance failed (exit code $($process.ExitCode))." }
     exit 0
 } catch {
-    Write-Error $_ -ErrorAction Continue
-    exit 1
+    $failure = $_
+    $exception = $failure.Exception
+    $exitCode = 1
+    while ($null -ne $exception) {
+        if ($exception -is [ComponentModel.Win32Exception] -and $exception.NativeErrorCode -eq 1223) {
+            $exitCode = 1223
+            break
+        }
+        $exception = $exception.InnerException
+    }
+    $detail = if ($exitCode -eq 1223) { 'You cancelled the permission request.' } else { $failure | Out-String }
+    if (-not $CheckIdentityOnly) {
+        try { Add-Content -LiteralPath $LogPath -Value $detail -Encoding UTF8 } catch {
+            Write-Warning "Could not write the maintenance log: $_"
+        }
+    }
+    Write-Error $detail -ErrorAction Continue
+    exit $exitCode
 }

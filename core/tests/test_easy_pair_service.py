@@ -20,6 +20,11 @@ def note(a, b, address):
     a._note_beacon(pairing.decode(b._beacon()), address)
 
 
+def choose(a, b):
+    a.choose_nearby(a.nearby_status["peers"][0])
+    b.choose_nearby(b.nearby_status["peers"][0])
+
+
 def pump(a, b):
     class Wire:
         def __init__(self, receiver, address):
@@ -35,6 +40,50 @@ def pump(a, b):
 
 
 class EasyPairServiceTests(unittest.TestCase):
+    def test_sole_candidate_waits_for_explicit_selection(self):
+        a, entries, notified = service("Mac", b"a")
+        b, _, _ = service("PC", b"b")
+        a.begin_nearby()
+        b.begin_nearby()
+        note(a, b, ("192.0.2.2", 9002))
+        a._tick_nearby(None)
+        self.assertEqual(a.nearby_status["state"], "choosing")
+        self.assertIsNone(a.nearby_status["peer"])
+        self.assertEqual(a._nearby.messages(), [])
+        self.assertEqual((entries, notified), ([], []))
+        a.choose_nearby(a.nearby_status["peers"][0])
+        self.assertEqual(a.nearby_status["state"], "exchanging")
+
+    def test_machine_on_another_pairing_version_is_named_not_offered(self):
+        a, _, _ = service("Mac", b"a")
+        b, _, _ = service("PC", b"b")
+        a.begin_nearby()
+        b.begin_nearby()
+        b.bind_port = 9002
+        beacon = pairing.decode(b._beacon())
+        beacon["pair_modes"] = ["cpace_v3", "sas_v1"]
+        a._note_beacon(beacon, ("192.0.2.2", 9002))
+        a._tick_nearby(None)
+        status = a.nearby_status
+        self.assertEqual((status["state"], status["peers"], status["outdated"]), ("searching", [], ["PC"]))
+
+    def test_code_attempt_rejects_comparison_digits_before_network_io(self):
+        a, _, _ = service("Mac", b"a")
+        for code in ("0123456", "01 23 456"):
+            with self.subTest(code=code), self.assertRaises(pairing.PairingError):
+                with a._attempt(code):
+                    self.fail("comparison digits reached the code exchange")
+
+    def test_code_attempt_cannot_replace_active_nearby_window(self):
+        a, _, _ = service("Mac", b"a")
+        a.begin_nearby()
+        with self.assertRaises(pairing.PairingError):
+            with a._attempt("123456"):
+                self.fail("code exchange started during nearby pairing")
+        a.cancel_nearby()
+        with a._attempt("123456"):
+            pass
+
     def test_service_stores_only_after_both_screens_confirm(self):
         a, ae, an = service("Mac", b"a")
         b, be, bn = service("PC", b"b")
@@ -42,6 +91,7 @@ class EasyPairServiceTests(unittest.TestCase):
         b.begin_nearby()
         note(a, b, ("192.0.2.2", 9002))
         note(b, a, ("192.0.2.1", 9001))
+        choose(a, b)
         pump(a, b)
         sa, sb = a.nearby_status, b.nearby_status
         assert sa["state"] == sb["state"] == "confirm" and sa["sas"] == sb["sas"]
@@ -114,6 +164,7 @@ class EasyPairServiceTests(unittest.TestCase):
                 b.begin_nearby()
                 note(a, b, ("192.0.2.2", 9002))
                 note(b, a, ("192.0.2.1", 9001))
+                choose(a, b)
                 pump(a, b)
                 for instance in (a, b):
                     status = instance.nearby_status
@@ -149,6 +200,7 @@ class EasyPairServiceTests(unittest.TestCase):
         b.begin_nearby()
         note(a, b, ("192.0.2.2", 9002))
         note(b, a, ("192.0.2.1", 9001))
+        choose(a, b)
         pump(a, b)
         for instance in (a, b):
             status = instance.nearby_status
@@ -174,6 +226,10 @@ class EasyPairServiceTests(unittest.TestCase):
             b.announce_to = ("127.0.0.1", a.listening_port)
             a.begin_nearby()
             b.begin_nearby()
+            while not a.nearby_status["peers"] or not b.nearby_status["peers"]:
+                assert time.monotonic() < deadline
+                time.sleep(.02)
+            choose(a, b)
             while a.nearby_status["state"] != "confirm" or b.nearby_status["state"] != "confirm":
                 assert time.monotonic() < deadline
                 time.sleep(.02)

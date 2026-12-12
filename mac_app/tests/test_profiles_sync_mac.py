@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import bridge
 import settings_store
-from bridge_fakes import FakeClipboard, FakeQuartz, make_config, quiet_logger
+from bridge_fakes import FakeClipboard, FakeQuartz, make_config, quiet_logger, stop_controller
 from fake_link import FakeLink
 from core import crossing_state, profiles, protocol, receiver
 from core.tests.test_profiles import A, B, C, raw
@@ -34,6 +34,7 @@ class ProfileSyncTests(unittest.TestCase):
 
         self.controller = bridge.KVMController(make_config(), quartz=FakeQuartz,
             clipboard=FakeClipboard(), logger=quiet_logger(), link_factory=FakeLink)
+        self.addCleanup(stop_controller, self.controller)
         self.controller.book = receiver.PeerBook(lambda: self.held, save, threading.RLock())
         self.controller.announce = lambda: [protocol.settings_msg(dict(
             on=False, set_at=9, by=A, groups=[], layout={"tiles": {}}, design_sync={}))]
