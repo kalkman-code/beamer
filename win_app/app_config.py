@@ -230,6 +230,7 @@ class Config:
     # choice, never shared.
     show_in_tray: bool = True
     tray_response_time: bool = CONTROL_DEFAULTS["tray_response_time"]
+    sidebar_by_task: bool = CONTROL_DEFAULTS["sidebar_by_task"]
     # Only the machine in use shows a pointer: this PC's while it drives another, and after a driver
     # lets go of it until it moves (core/idle_pointer). This machine's own choice, never shared.
     hide_idle_pointer: bool = True
@@ -415,6 +416,8 @@ def validate_config(config: Config) -> None:
         raise ConfigError("show_in_tray must be true or false")
     if not isinstance(config.tray_response_time, bool):
         raise ConfigError("tray_response_time must be true or false")
+    if not isinstance(config.sidebar_by_task, bool):
+        raise ConfigError("sidebar_by_task must be true or false")
     if not isinstance(config.hide_idle_pointer, bool):
         raise ConfigError("hide_idle_pointer must be true or false")
     if not isinstance(config.headless_viewer_enabled, bool):
@@ -688,6 +691,7 @@ def config_from_dict(raw: dict) -> Config:
             own_screens_hold_full_screen=raw.get("own_screens_hold_full_screen", False),
             show_in_tray=raw.get("show_in_tray", True),
             tray_response_time=raw.get("tray_response_time", CONTROL_DEFAULTS["tray_response_time"]),
+            sidebar_by_task=raw.get("sidebar_by_task", CONTROL_DEFAULTS["sidebar_by_task"]),
             hide_idle_pointer=raw.get("hide_idle_pointer", True),
             home_shortcut=raw.get("home_shortcut", False),
             home_pill=raw.get("home_pill", False),
@@ -841,6 +845,7 @@ def config_to_dict(config: Config) -> dict:
         "own_screens_hold_full_screen": config.own_screens_hold_full_screen,
         "show_in_tray": config.show_in_tray,
         "tray_response_time": config.tray_response_time,
+        "sidebar_by_task": config.sidebar_by_task,
         "hide_idle_pointer": config.hide_idle_pointer,
         "home_shortcut": config.home_shortcut,
         "home_pill": config.home_pill,
@@ -1263,14 +1268,14 @@ def load_settings(path: Path) -> dict:
         if held != grant or not isinstance(held, dict) or any(type(value) is not bool for value in held.values()):
             context_repaired = True
         entry["desktop_context"] = grant
-    crossing_raw = copy.deepcopy(settings) if feature_flags.ANDROID_REVERSE_ENABLED else None
+    # A release with mobile disabled must not discard stored phone routes.
+    crossing_raw = copy.deepcopy(settings)
     outcome = crossing_state.migrate(settings, CROSSING_PLATFORM)
     settings = outcome["settings"]
     if remigrated:
         settings = crossing_state.paired(settings, platform=CROSSING_PLATFORM, own_displays={}, now=time.time())["settings"]
     settings, _ = profiles.after_load(settings, platform=CROSSING_PLATFORM, now=time.time(), app=PROFILE_APP_VERSION)
-    if crossing_raw is not None:
-        settings = peerlist.crossing_saved(crossing_raw, settings)
+    settings = peerlist.crossing_saved(crossing_raw, settings)
     if (remigrated or phones_repaired or intents_repaired or context_repaired or outcome["changed"] or "older_version" in notes
             or _without_profile_state(settings) != _without_profile_state(original)
             # Once the file holds profile state, a load's reconcile (its status, an older Beamer's

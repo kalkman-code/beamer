@@ -169,6 +169,19 @@ class ComplayoutTests(unittest.TestCase):
                     scroll = control.pages[page_key]
                     document = scroll.documentView()
                     measured = []
+                    # Keys & mouse and Audio now mount controls directly on grouped rows.
+                    # Check a live control in each at both widths and appearances.
+                    if page_key in ('features', 'audio'):
+                        editor = (control.input_mode_select.view if page_key == 'features'
+                                  else control.audio_page.output_row.control)
+                        with self.subTest(page=page_key, width=width, appearance=appearance):
+                            self.assertTrue(editor.isDescendantOf_(document))
+                            self.assertFalse(editor.isHiddenOrHasHiddenAncestor())
+                            self.assertGreater(editor.bounds().size.width, 0)
+                            self.assertGreater(editor.bounds().size.height, 0)
+                            self.assertTrue(AppKit.NSContainsRect(
+                                AppKit.NSInsetRect(document.bounds(), -1, -1),
+                                editor.convertRect_toView_(editor.bounds(), document)))
                     wells, state_wells = page_wells(document)
                     for well in wells:
                         if well.isHiddenOrHasHiddenAncestor():
@@ -218,19 +231,12 @@ class ComplayoutTests(unittest.TestCase):
                 dict(pages=sorted(control.pages), records=records, failures=failures), indent=2) + "\n")
         self.assertEqual([], failures, json.dumps(failures[:20], indent=2))
         self.assertEqual(len(control.pages) * 4, len(records))
-        # Grouped pages keep a value well only around lone actions on Features, Computers and Audio;
-        # every other row sits directly on its card. Each of those pages must have its wells
-        # measured, the same ones at every size and appearance.
-        wells = 0
-        for page_key in ("features", "computers", "audio"):
-            counts = [len(row['simple_controls']) for row in records if row['page'] == page_key]
-            with self.subTest(page=page_key):
-                self.assertEqual(len(counts), 4)
-                self.assertGreater(min(counts), 0)
-                self.assertEqual(len(set(counts)), 1, counts)
-            wells += counts[0] if counts else 0
-        # Five lone actions keep a well across those three pages.
-        self.assertGreaterEqual(wells, 5)
+        # Legacy value wells remain on Computers. Measure every remaining well on
+        # all pages above and ensure the Computers controls survive every layout.
+        counts = [len(row['simple_controls']) for row in records if row['page'] == 'computers']
+        self.assertEqual(len(counts), 4)
+        self.assertGreater(min(counts), 0)
+        self.assertEqual(len(set(counts)), 1, counts)
 
     def test_computer_header_and_actions_stay_in_bounds_and_rename_callback_fires(self):
         control = self.make_window(cleanup=self.addCleanup)

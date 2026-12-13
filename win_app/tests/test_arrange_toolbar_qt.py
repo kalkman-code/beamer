@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 import test_winzone as fixture
+from test_winzone import setUpModule  # noqa: F401 - attach the compatibility toolbar
 
 
 def luminance(colour):
@@ -31,6 +32,7 @@ class ArrangeToolbarTests(unittest.TestCase):
             for key in ('clear', 'reset', 'draw'):
                 with self.subTest(appearance=appearance, tool=key):
                     button = self.window.crossing_tool_buttons[key]
+                    self.assertTrue(button.isVisibleTo(self.window))
                     QTest.mouseClick(button, Qt.MouseButton.LeftButton)
                     self.settle()
                     self.assertTrue(button.isChecked())

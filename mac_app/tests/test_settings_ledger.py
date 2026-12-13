@@ -192,7 +192,14 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
                                 row.title.view.alignmentRectForFrame_(row.title.view.frame()), row.view)
                             field = row.control.convertRect_toView_(row.control.bounds(), row.view)
                             self.assertFalse(AppKit.NSIntersectsRect(title, field))
-                            self.assertGreaterEqual(title.origin.x, 12)
+                            # Inline switches already sit inside the padded preview card.
+                            editor = control.grouped_design_preview
+                            if row in (editor.shuffle_row, editor.activation_row, editor.landing_row):
+                                self.assertAlmostEqual(title.origin.x, 0, delta=1)
+                                in_card = row.view.convertRect_toView_(title, editor.panel)
+                                self.assertGreaterEqual(in_card.origin.x, 12)
+                            else:
+                                self.assertGreaterEqual(title.origin.x, 12)
 
     def test_a_row_never_opens_beside_the_list_and_none_opens_empty(self):
         control = self.window
@@ -899,7 +906,7 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
         # The note's row is shown again on the next run-loop turn (CONTENT_REFRESH_KEY's callAfter).
         self._run_loop(0.05)
         self.assertEqual(raw["files_max_mib"], stored_limit)
-        self.assertEqual(control.files_feedback.text, "Enter a whole number from 1 to 65,536 MiB.")
+        self.assertEqual(control.files_feedback.text, "Enter a whole number from 1 to 65,536 MB.")
         self._assert_mounted(control.files_feedback.view, "transfers")
         raw["files_max_mib"] = 2048
         control._refresh_files()

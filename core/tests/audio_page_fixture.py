@@ -1,10 +1,20 @@
 """Synthetic UI states. This fixture never opens audio devices or network links."""
 
+from unittest import mock
+
+from core import feature_flags
 from core.audio_approval import ApprovalState
 from core.audio_product import desktop_preferences
 from core.protocol import id_text
 
 PEER = id_text(bytes([1]) * 16)
+PEER_TWO = id_text(bytes([2]) * 16)
+
+
+def switch_on_for(case, *names):
+    """Opt just the named switch journeys in before their windows are built."""
+    if not names or case._testMethodName in names:
+        case.enterContext(mock.patch.object(feature_flags, 'AUDIO_SWITCH_ENABLED', True))
 
 
 def route(state='live', reason='', owner=''):
@@ -14,8 +24,10 @@ def route(state='live', reason='', owner=''):
 class AudioFixture:
     available = True
 
-    def __init__(self):
-        self.settings = dict(peers=[dict(id=PEER, name='Studio PC', platform='windows', in_use=True)],
+    def __init__(self, *, platform='macos'):
+        self.platform = platform
+        self.settings = dict(name='MacBook Pro',
+                             peers=[dict(id=PEER, name='Studio PC', platform='windows', in_use=True)],
                              audio_follow=desktop_preferences(None))
         self.states = {}
         self.fixture_model = dict(peer='', state='off', role=None, rows={}, virtual_mic_name='')
@@ -28,6 +40,46 @@ class AudioFixture:
             mic_inputs=[dict(id='desk-mic', name='USB microphone', available=True)],
             sources=[dict(id='music', name='Music')],
         )
+        self.switch_model = dict(
+            available=True,
+            platform=platform,
+            capabilities=dict(
+                mac_tap_no_blackhole=platform == 'macos',
+                tap_only_clock_available=platform == 'macos',
+                supports_duplex_all_apps=True,
+                supports_per_app_routing=True,
+                supports_per_app_remote_only=platform in ('macos', 'linux'),
+                supports_other_apps_exclusion=platform in ('macos', 'linux'),
+            ),
+            local_level=0.0,
+            master_level=0.0,
+            peer_levels={},
+            programme_levels={},
+            active_send_peers=[],
+            active_receive_peers=[],
+            peer_links={
+                PEER: dict(
+                    connected=True,
+                    switch_capable=True,
+                    approval_capable=True,
+                    approved=True,
+                    approval=ApprovalState('approved'),
+                    remote_route={},
+                    send_live=False,
+                    receive_live=False,
+                    send_starting=False,
+                    send_blocker='',
+                    receive_blocker='',
+                ),
+            },
+            focused_peer='',
+            local_send_blocker='',
+            local_receive_blocker='',
+            paused=False,
+        )
+
+    def switch_status(self):
+        return self.switch_model
 
     def snapshot(self, peer=None, *, discover=False):
         if peer is not None:

@@ -129,7 +129,7 @@ class HearPrompt:
 
 
 class AutomaticAudio(SectionPanel):
-    def __init__(self, page, service, open_computers, open_url):
+    def __init__(self, page, service, open_computers, open_url, *, mic_panel=None, more_panel=None):
         super().__init__('')
         self.heading.setHidden_(True)
         self.page, self.service, self.open_computers = page, service, open_computers
@@ -138,6 +138,8 @@ class AutomaticAudio(SectionPanel):
         self.highlight = self.permission_request = None
         self.approval_peer = None
         self._announced_approval = None
+        self._mic_panel = mic_panel
+        self._more_panel = more_panel
         self.approval_title = widgets.Label('', weight=600, wrap=True)
         self.approval_clock = AppKit.NSImageView.alloc().init()
         self.approval_clock.setImage_(macos_compat.system_symbol(AppKit, 'clock'))
@@ -149,13 +151,22 @@ class AutomaticAudio(SectionPanel):
         widgets.add(heading, widgets.hug(self.approval_clock), full_width=False)
         widgets.add(heading, self.approval_title.view, full_width=False)
         self.incoming = self.add(TaskRow(actions=2, caption=heading))
-        self.toggle = switch(self, HEAR, page.set_hearing)
-        self.mic = switch(self, MIC, lambda enabled: page._change(mic_enabled=enabled))
         self.prompt = self.add(TaskRow(actions=2, inline=True))
-        self.routes = {key: self.add(TaskRow()) for key in ('sound', 'mic')}
+        hearing_host = more_panel if getattr(page, 'switch_panel', None) is not None else self
+        self.toggle = switch(hearing_host, HEAR, page.set_hearing)
+        self.mic = switch(mic_panel if mic_panel is not None else self, MIC,
+                          lambda enabled: page._change(mic_enabled=enabled))
+        sound_host = more_panel if more_panel is not None else self
+        mic_host = mic_panel if mic_panel is not None else self
+        self.routes = {
+            'sound': sound_host.add(TaskRow()),
+            'mic': mic_host.add(TaskRow()),
+        }
+        self._sound_status = self.routes['sound']
+        self._sound_fix = self.add(TaskRow()) if more_panel is not None else self._sound_status
         self.help = self.add(TaskRow(actions=0))
         self.feedback = self.add(TaskRow(actions=0))
-        self.location = self.add(TaskRow(actions=0))
+        self.location = sound_host.add(TaskRow(actions=0))
         self.sound_setup = self.add(TaskRow())
         self._sound_setup_pending = False
 
@@ -163,6 +174,39 @@ class AutomaticAudio(SectionPanel):
         self.help.render()
         self.page.set_error('' if action(*args, **kwargs) else tr('The audio setting could not be saved. Try again.'))
         self.page.refresh()
+
+    def perform_switch_action(self, peer_id, action, reason='', owner=''):
+        """Handle an inline action button on a standalone switch computer row."""
+        service = self.service
+        if action == 'computers':
+            self.open_computers()
+        elif action == 'update':
+            self.open_url(UPDATE_PAGE)
+        elif action == 'resume':
+            self.page._resume()
+        elif action == 'choose':
+            self.page.focus_output()
+        elif service is None:
+            return
+        elif action == 'cancel':
+            self.save_action(service.approvals.cancel, peer_id, service.approvals.snapshot(peer_id).request)
+        elif action == 'ask':
+            self.save_action(service.ensure_hear_approval, peer_id)
+        elif action == 'fix':
+            if owner == 'remote':
+                self.save_action(service.show_remote_audio_fix, 'sound')
+                return
+            state = service.snapshot(discover=False) if callable(getattr(service, 'snapshot', None)) else {}
+            fix = (service.product.local_automatic_fix(reason, state)
+                   if hasattr(service, 'product') and reason else service.local_automatic_fix('sound'))
+            if fix and fix['action'] == 'open_url':
+                self.open_url(fix['url'])
+            elif fix and fix['action'] == 'show_info':
+                self.help.render(fix['details'])
+            elif fix and fix['action'] == 'request_permission':
+                self._prepare_sound_capture()
+            else:
+                self.page._resume()
 
     def perform(self, key, peer, status):
         service = self.service
@@ -273,6 +317,11 @@ class AutomaticAudio(SectionPanel):
         self.mic.view.setAccessibilityHelp_(mic.message)
         if self.service is not None:
             self.highlight = self.service.take_audio_fix_highlight() or self.highlight
+        # Keep routine status in More, but surface a broken route immediately.
+        target = self._sound_fix if sound.needs_attention else self._sound_status
+        if self.routes['sound'] is not target:
+            self.routes['sound'].render()
+            self.routes['sound'] = target
         for key, status in (('sound', sound), ('mic', mic)):
             row = self.routes[key]
             if key == 'sound' and (prompt or incoming):
@@ -314,3 +363,10 @@ class AutomaticAudio(SectionPanel):
         self.location.render(sound_location(settings, peer))
         self._refresh_sound_setup(sound, incoming)
         super().refresh()
+        if self._mic_panel is not None:
+            self._mic_panel.refresh()
+        if self._more_panel is not None:
+            self._more_panel.refresh()
+        # Hide the top banner card completely when no approval, prompt, setup, or error is shown.
+        if self._mic_panel is not None or self._more_panel is not None:
+            self.view.setHidden_(all(row.view.isHidden() for row in self.rows))

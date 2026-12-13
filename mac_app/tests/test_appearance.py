@@ -145,12 +145,9 @@ class WindowAppearanceTests(unittest.TestCase):
         window = self.window
         window._select_page("features")
         window._select_page("design")
-        # The grouped Design page (3d35429a6) builds these sections by key, without the ledger's identifiers.
-        sections = [section for section in window.design_sections
-                    if section.key in ("playback", "styles", "colours", "on-screen")]
-        self.assertEqual(len(sections), 4)
-        for section in sections:
-            section.set_open(True)
+        for key in ("playback", "styles", "colours", "on-screen"):
+            anchor = window.grouped_design_anchors[key][1]
+            self.assertTrue(anchor.isDescendantOf_(window.grouped_design_preview.view), key)
         scroll = window.pages["design"]
         clip = scroll.contentView()
         window.glow_box.value = True
@@ -171,7 +168,7 @@ class WindowAppearanceTests(unittest.TestCase):
             self.assertFalse(window.length_select.view.isHiddenOrHasHiddenAncestor())
             self.assertFalse(window.design_preview.isHiddenOrHasHiddenAncestor())
             self.assertFalse(window.glow_colour_select.view.isHiddenOrHasHiddenAncestor())
-            self.assertFalse(window.landing_row.isHidden())
+            self.assertFalse(window.grouped_design_preview.landing_row.view.isHiddenOrHasHiddenAncestor())
             self.assertFalse(window.landing_box.enabled)
             self.assertTrue(window.landing_box.value)
             self.assertTrue(library.enabled)
@@ -182,8 +179,6 @@ class WindowAppearanceTests(unittest.TestCase):
             self.assertEqual(scroll.documentView().floor.constant(), 0.0)
             self.assertFalse(window.window.isVisible())
         finally:
-            for section in sections:
-                section.collapse()
             library.cancel()
             library.value = saved_effect
             window.tile_hover.stop()

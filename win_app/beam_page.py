@@ -736,7 +736,7 @@ class BeamSettingsPage(QWidget):
             details = tr('{count} authorised sources').format(count=len(action.get('sources', [])))
             if action.get('missing_bindings'):
                 details += tr(' · Unbound: {slots}').format(slots=', '.join(action['missing_bindings']))
-            item = QListWidgetItem(f"{tr(beam_editor.SHAPE_NAMES[action['shape']])}  ·  {action['action']['name']}  ·  {state}  ·  {details}")
+            item = QListWidgetItem(f"{tr(beam_editor.SHAPE_NAMES[action['shape']])} · {action['action']['name']} · {state} · {details}")
             item.setData(Qt.ItemDataRole.UserRole, action["action_id"])
             item.setToolTip(tr("This destination computer owns this mapping."))
             self.actions.addItem(item)
@@ -771,7 +771,7 @@ class BeamSettingsPage(QWidget):
             action = draft.get("action") or {}
             title = action.get("name", tr("Deleted action"))
             status = tr("Needs review") if draft["status"] == "pending" else tr("Conflict")
-            item = QListWidgetItem(f"{title}  ·  {set_names.get(draft['set_id'], tr('Unknown set'))}  ·  {status}")
+            item = QListWidgetItem(f"{title} · {set_names.get(draft['set_id'], tr('Unknown set'))} · {status}")
             item.setData(Qt.ItemDataRole.UserRole, draft["draft_id"])
             self.drafts.addItem(item)
         # With no draft there is nothing to list, reopen or review.

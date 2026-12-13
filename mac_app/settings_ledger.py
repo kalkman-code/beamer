@@ -1102,7 +1102,7 @@ class CapabilityLedger:
                     for item in app.controller.file_transfers.snapshot())
                 return trn("{count} active transfer", "{count} active transfers", count).format(count=count)
             if key == "receiving":
-                return tr("Offers {state} · {limit} MiB max").format(
+                return tr("Offers {state} · {limit} MB max").format(
                     state=tr("allowed") if raw.get("files_receive", True) else tr("off"),
                     limit=raw.get("files_max_mib", 1024))
             if key == "clipboard":

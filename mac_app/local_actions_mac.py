@@ -155,7 +155,7 @@ class Backend:
         if not displays or key is None:
             logger = self._rate_limited_logger("topology")
             if logger is not None:
-                logger.info("local action blocked: pointer %s outside display topology (%d displays)", pointer, len(displays))
+                logger.info("local action blocked: pointer outside display topology")
         cfg = controller.cfg.crossing
         return dict(machine_zones=self.machine_zones(displays), fullscreen=fullscreen,
                     fullscreen_hold=bool((cfg.get("hold_full_screen") or cfg.get("own_screens_hold_full_screen"))
@@ -190,7 +190,7 @@ class Backend:
         if rect is None:
             logger = self._rate_limited_logger("topology")
             if logger is not None:
-                logger.info("local action handoff skipped: display %r missing from topology", row.get("display"))
+                logger.info("local action handoff skipped: display missing from topology")
             return "unsupported"
         if (self.controller.receiving or not decision.peer
                 or row.get("edge") not in return_edge.EDGES
@@ -242,17 +242,16 @@ class Backend:
             if not state["permission"]:
                 logger = self._rate_limited_logger("permission")
                 if logger is not None:
-                    logger.info("local action %s blocked: post-event permission is not granted", row.get("action"))
+                    logger.info("local action blocked: post-event permission is not granted")
             if state["locked"]:
                 logger = self._rate_limited_logger("locked")
                 if logger is not None:
-                    logger.info("local action %s blocked: session is locked or suspended", row.get("action"))
+                    logger.info("local action blocked: session is locked or suspended")
             if (state["topology"] != topology or rect is None
                     or not (rect.x <= point[0] <= rect.right and rect.y <= point[1] <= rect.bottom)):
                 logger = self._rate_limited_logger("topology")
                 if logger is not None:
-                    logger.info("local action %s blocked: display %r missing or topology changed",
-                                row.get("action"), row.get("display"))
+                    logger.info("local action blocked: display missing or topology changed")
             runtime.complete(decision.request_id, "failed_unknown")
             return
         try:
@@ -305,7 +304,7 @@ class Backend:
         if rect is None:
             logger = self._rate_limited_logger("topology")
             if logger is not None:
-                logger.info("local action feedback skipped: display %r missing from topology", row.get("display"))
+                logger.info("local action feedback skipped: display missing from topology")
             return
         callback = self.controller.on_local_screens
         if callback is not None and row.get("edge"):

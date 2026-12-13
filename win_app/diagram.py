@@ -6,6 +6,7 @@ from __future__ import annotations
 from core.i18n import N_, tr, trc
 from core import crossing_resistance
 from core import i18n
+import math
 import sys
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
@@ -17,7 +18,7 @@ import pages_win
 import theme
 import tokens
 import widgets
-from core import feature_flags, ways
+from core import edge_segments, feature_flags, screen_names as core_screen_names, ways
 
 from core.identify_screens import badge_numbers, display_numbers
 from core.resistance_strip import MAX_RESISTANCE, resistance_x, slider_fraction, slider_value
@@ -340,12 +341,15 @@ class ArrangementDiagram(QWidget):
 SCREEN_LABEL_SIZES = (tokens.TYPE["note"], 11.0, 10.0)
 
 
-def fitted_screen_label(label, number, width):
-    """Font and text for a screen tile label that fits whole: smaller type, then the number alone."""
+def fitted_screen_label(label, number, width, *, custom=False):
+    """Font and text for a screen tile label: smaller type, eliding custom names or falling back to number."""
     for size in SCREEN_LABEL_SIZES:
         font = theme.font(size, 600)
         if QFontMetrics(font).horizontalAdvance(label) <= width:
             return font, label
+    if custom and label:
+        font = theme.font(SCREEN_LABEL_SIZES[-1], 600)
+        return font, QFontMetrics(font).elidedText(label, Qt.TextElideMode.ElideRight, max(1, round(width)))
     return theme.font(tokens.TYPE["note"], 600), str(number)
 
 
@@ -389,7 +393,15 @@ class AtlasCanvas(QWidget):
         self.locked_at = None
         self.on_toggle_lock = None
         self.on_easy_click = None
+        self.on_screen_rename = None
+        self.on_segment_click = None
+        self.on_segment_split = None
+        self.on_segment_resize = None
+        self.on_segment_merge = None
+        self.on_segment_focus = None
         self.easy_mode = True
+        self.advanced_edges = False
+        self.screen_names = {}
         self.identifying = False
         self.arranging = False
         self.padlocks = {}
@@ -400,6 +412,12 @@ class AtlasCanvas(QWidget):
         self._active_edge = None
         self._easy_press = None
         self._easy_press_point = None
+        self._segment_hover = None
+        self._segment_focus = None
+        self._segment_press = None
+        self._segment_press_point = None
+        self._segment_drag = None
+        self._segment_hit_cache = {"segments": [], "handles": [], "split": None}
         self.screen_title_rects = {}
         self.footer_pill_rects = {}
         self.lock_glyph_rects = {}
@@ -474,7 +492,10 @@ class AtlasCanvas(QWidget):
         self.update()
 
     def set_desk_zones(self, document):
-        self.desk_zone_document = document or {"zones": []}
+        document = document or {"zones": []}
+        if self.desk_zone_document == document:
+            return
+        self.desk_zone_document = document
         self.update()
 
     def set_easy_mode(self, enabled):
@@ -482,8 +503,345 @@ class AtlasCanvas(QWidget):
         if not self.easy_mode:
             self._hover_edge = None
             self._active_edge = None
+            self._segment_hover = None
+            self._segment_drag = None
+            self._segment_press = None
         self._place_padlocks()
         self.update()
+
+    def set_advanced_edges(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self.advanced_edges:
+            return
+        self.advanced_edges = enabled
+        self._segment_hover = None
+        self._segment_drag = None
+        self._segment_press = None
+        self._segment_press_point = None
+        if not self.advanced_edges:
+            self._segment_focus = None
+        else:
+            self._hover_edge = None
+            self._active_edge = None
+        self.update()
+
+    def set_screen_names(self, names):
+        cleaned = dict(names or {})
+        if cleaned == self.screen_names:
+            return
+        self.screen_names = cleaned
+        self._place_padlocks()
+        self.update()
+
+    def set_segment_focus(self, focus):
+        if focus != self._segment_focus:
+            self._segment_focus = focus
+            if callable(self.on_segment_focus):
+                self.on_segment_focus(focus)
+            self.update()
+
+    def _screen_name(self, peer, display):
+        if peer is None or display is None:
+            return ""
+        name = self.screen_names.get((peer, str(display)), "")
+        return core_screen_names.normalise_name(name)
+
+    def _screen_label(self, peer, display, number=None):
+        custom = self._screen_name(peer, display)
+        if custom:
+            return custom
+        if number is None and peer in self.tiles:
+            number = display_numbers(self.tiles[peer]).get(str(display), 1)
+        return tr("Screen {number}").format(number=number or 1)
+
+    def _touching_spans(self, display, side):
+        own_id = self._own_id()
+        if own_id not in self.tiles:
+            return []
+        return edge_segments.touching_spans_for_edge(
+            self.tiles, own_id, str(display), side, shelf_ids=self.shelf_ids)
+
+    def _active_peer_ids(self):
+        own_id = self._own_id()
+        return {peer for peer in self.tiles if peer != own_id and peer not in self.shelf_ids}
+
+    def _segments_for(self, display, side):
+        own_id = self._own_id()
+        if own_id not in self.tiles:
+            return []
+        segs = edge_segments.segments_for_edge(
+            self.desk_zone_document,
+            own_id,
+            str(display),
+            side,
+            touching=self._touching_spans(display, side),
+        )
+        drag = self._segment_drag
+        if drag is not None and drag["display"] == str(display) and drag["side"] == side:
+            b_idx = drag["boundary"]
+            if 0 <= b_idx < len(segs) - 1:
+                segs = [dict(s, span=list(s["span"])) for s in segs]
+                pos = drag["position"]
+                segs[b_idx]["span"][1] = pos
+                segs[b_idx + 1]["span"][0] = pos
+        return segs
+
+    @staticmethod
+    def _point_on_edge(rect, side, fraction):
+        fraction = max(0.0, min(1.0, float(fraction)))
+        if side == "left":
+            return QPointF(rect.left(), rect.top() + rect.height() * fraction)
+        if side == "right":
+            return QPointF(rect.right(), rect.top() + rect.height() * fraction)
+        if side == "top":
+            return QPointF(rect.left() + rect.width() * fraction, rect.top())
+        return QPointF(rect.left() + rect.width() * fraction, rect.bottom())
+
+    @staticmethod
+    def _fraction_on_edge(rect, side, point):
+        if side in ("left", "right"):
+            return max(0.0, min(1.0, (point.y() - rect.top()) / max(1.0, rect.height())))
+        return max(0.0, min(1.0, (point.x() - rect.left()) / max(1.0, rect.width())))
+
+    def _segment_midpoint_global(self, display, side, span):
+        own_id = self._own_id()
+        if own_id not in self.tiles:
+            return self.mapToGlobal(self.rect().center())
+        rect = self._screen_box(own_id, display)
+        mid = self._point_on_edge(rect, side, (span[0] + span[1]) / 2.0)
+        return self.mapToGlobal(mid.toPoint())
+
+    def _segment_nav_items(self):
+        items = []
+        for display, _rect in self._own_screen_entries():
+            for side in ("left", "right", "top", "bottom"):
+                segs = self._segments_for(display, side)
+                for idx, _seg in enumerate(segs):
+                    items.append(("segment", str(display), side, idx))
+                    if idx < len(segs) - 1:
+                        items.append(("handle", str(display), side, idx))
+        return items
+
+    def _segment_accessibility_label(self, key):
+        display, side, seg_idx = key
+        segs = self._segments_for(display, side)
+        if not (0 <= seg_idx < len(segs)):
+            return ""
+        seg = segs[seg_idx]
+        own_id = self._own_id()
+        screen_lbl = self._screen_label(own_id, display)
+        peer_names = {peer: self.labels.get(peer, tr(OTHER)) for peer in self.tiles}
+        kind = seg.get("kind") or edge_segments.segment_kind(
+            seg.get("job"), automatic=seg.get("automatic", False), touching_peer=seg.get("touching_peer"))
+        if kind == "action" and not feature_flags.edge_actions_enabled():
+            kind = "blocked"
+        span_text = edge_segments.format_span_percent(seg["span"])
+        edge_name = tr({"left": "Left edge", "right": "Right edge",
+                        "top": "Top edge", "bottom": "Bottom edge"}[side])
+        if kind == "cross":
+            target = (seg.get("job") or {}).get("target") or seg.get("touching_peer") or ""
+            job_text = tr("Crosses to {computer}").format(computer=peer_names.get(target, tr(OTHER)))
+        elif kind == "action":
+            job_text = tr("Runs an action")
+        else:
+            job_text = tr("Blocked")
+        return tr("{screen}, {edge}, segment {index} of {count} ({span}): {job}").format(
+            screen=screen_lbl, edge=edge_name, index=seg_idx + 1, count=len(segs),
+            span=span_text, job=job_text)
+
+    def _handle_accessibility_label(self, key):
+        display, side, boundary_idx = key
+        segs = self._segments_for(display, side)
+        if not (0 <= boundary_idx < len(segs) - 1):
+            return ""
+        own_id = self._own_id()
+        screen_lbl = self._screen_label(own_id, display)
+        edge_name = tr({"left": "Left edge", "right": "Right edge",
+                        "top": "Top edge", "bottom": "Bottom edge"}[side])
+        pct = round(segs[boundary_idx]["span"][1] * 100)
+        return tr("{screen}, {edge}, divider {index} at {percent}%").format(
+            screen=screen_lbl, edge=edge_name, index=boundary_idx + 1, percent=pct)
+
+    def _segment_hit_at(self, point):
+        if not (self.advanced_edges and self.easy_mode) or self.read_only:
+            return None
+        split = self._segment_hit_cache.get("split")
+        if split is not None:
+            if math.hypot(point.x() - split["cx"], point.y() - split["cy"]) <= 10.0:
+                return ("split", split["display"], split["side"], split["index"], split["pos"])
+        best_handle = None
+        for handle in self._segment_hit_cache.get("handles", ()):
+            dist = math.hypot(point.x() - handle["cx"], point.y() - handle["cy"])
+            if dist <= 10.0 and (best_handle is None or dist < best_handle[0]):
+                best_handle = (dist, ("handle", handle["display"], handle["side"], handle["boundary"]))
+        if best_handle is not None:
+            return best_handle[1]
+        best_seg = None
+        for seg in self._segment_hit_cache.get("segments", ()):
+            x1, y1 = seg["p1"].x(), seg["p1"].y()
+            x2, y2 = seg["p2"].x(), seg["p2"].y()
+            dx = max(min(x1, x2) - point.x(), 0.0, point.x() - max(x1, x2))
+            dy = max(min(y1, y2) - point.y(), 0.0, point.y() - max(y1, y2))
+            dist = math.hypot(dx, dy)
+            if dist <= 9.0 and (best_seg is None or dist < best_seg[0]):
+                best_seg = (dist, ("segment", seg["display"], seg["side"], seg["index"]))
+        return best_seg[1] if best_seg is not None else None
+
+    def _paint_advanced_segments(self, painter):
+        """Draw granular per-edge segments, interior drag handles, + split trigger, and live % pill."""
+        self._segment_hit_cache = {"segments": [], "handles": [], "split": None}
+        if not (self.advanced_edges and self.easy_mode):
+            return
+        own_id = self._own_id()
+        if own_id not in self.tiles:
+            return
+        actions_on = feature_flags.edge_actions_enabled()
+        painter.save()
+        hovered = self._segment_hover
+        focused = self._segment_focus
+        drag = self._segment_drag
+        split_candidate = None
+
+        for display, rect in self._own_screen_entries():
+            disp_str = str(display)
+            locked = self._is_screen_locked(own_id, disp_str)
+            for side in ("left", "right", "top", "bottom"):
+                segs = self._segments_for(disp_str, side)
+                vertical = side in ("left", "right")
+                edge_len = rect.height() if vertical else rect.width()
+                count = len(segs)
+                for idx, seg in enumerate(segs):
+                    low, high = seg["span"]
+                    p1 = self._point_on_edge(rect, side, low)
+                    p2 = self._point_on_edge(rect, side, high)
+                    # Leave clean visual breathing space around interior drag handles.
+                    start_gap = 6.0 if idx > 0 else 2.5
+                    end_gap = 6.0 if idx < count - 1 else 2.5
+                    seg_px = (high - low) * edge_len
+                    if seg_px > start_gap + end_gap + 2.0:
+                        if vertical:
+                            dp1 = QPointF(p1.x(), p1.y() + start_gap)
+                            dp2 = QPointF(p2.x(), p2.y() - end_gap)
+                        else:
+                            dp1 = QPointF(p1.x() + start_gap, p1.y())
+                            dp2 = QPointF(p2.x() - end_gap, p2.y())
+                    else:
+                        dp1, dp2 = p1, p2
+                    kind = seg.get("kind") or edge_segments.segment_kind(
+                        seg.get("job"), automatic=seg.get("automatic", False), touching_peer=seg.get("touching_peer"))
+                    if kind == "action" and not actions_on:
+                        kind = "blocked"
+                    is_active = (
+                        (hovered is not None and hovered[0] == "segment"
+                         and hovered[1:] == (disp_str, side, idx))
+                        or (focused is not None and focused[0] == "segment"
+                            and focused[1:] == (disp_str, side, idx))
+                    )
+                    explicit = not seg.get("automatic", True)
+                    should_draw = (kind in ("cross", "action") or explicit or count > 1 or is_active)
+                    if should_draw:
+                        if kind == "cross":
+                            colour = _colour("signal", 1.0 if is_active else 0.92)
+                            pen = QPen(colour, 5.5 if is_active else 4.2)
+                        elif kind == "action":
+                            colour = _colour("amber", 1.0 if is_active else 0.92)
+                            pen = QPen(colour, 5.5 if is_active else 4.2)
+                        else:
+                            colour = _colour("ink_3", 0.95 if is_active else 0.72)
+                            pen = QPen(colour, 4.0 if is_active else 3.2)
+                            pen.setDashPattern([3.5, 3.0])
+                        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        painter.setPen(pen)
+                        painter.drawLine(dp1, dp2)
+                    if focused is not None and focused == ("segment", disp_str, side, idx):
+                        focus_pen = QPen(_colour("ink"), 1.6)
+                        focus_pen.setDashPattern([2.0, 2.0])
+                        painter.setPen(focus_pen)
+                        if vertical:
+                            painter.drawRoundedRect(QRectF(dp1.x() - 4.5, dp1.y() - 1.5, 9.0, max(4.0, dp2.y() - dp1.y() + 3.0)), 3, 3)
+                        else:
+                            painter.drawRoundedRect(QRectF(dp1.x() - 1.5, dp1.y() - 4.5, max(4.0, dp2.x() - dp1.x() + 3.0), 9.0), 3, 3)
+
+                    self._segment_hit_cache["segments"].append({
+                        "display": disp_str, "side": side, "index": idx,
+                        "count": count, "span": list(seg["span"]),
+                        "p1": p1, "p2": p2,
+                    })
+
+                    if (is_active and drag is None and not self.read_only and not locked
+                            and (high - low) >= 2 * edge_segments.MIN_SEGMENT_SPAN - 1e-6
+                            and count < edge_segments.MAX_SEGMENTS
+                            and seg_px >= 24.0):
+                        mid = self._point_on_edge(rect, side, (low + high) / 2.0)
+                        out_dx = -12.0 if side == "left" else 12.0 if side == "right" else 0.0
+                        out_dy = -12.0 if side == "top" else 12.0 if side == "bottom" else 0.0
+                        cx = max(10.0, min(self.width() - 10.0, mid.x() + out_dx))
+                        cy = max(10.0, min(self.height() - 10.0, mid.y() + out_dy))
+                        split_candidate = {
+                            "display": disp_str, "side": side, "index": idx,
+                            "pos": edge_segments.snap_position((low + high) / 2.0),
+                            "cx": cx, "cy": cy,
+                        }
+
+                for b_idx in range(count - 1):
+                    pos = segs[b_idx]["span"][1]
+                    pt = self._point_on_edge(rect, side, pos)
+                    is_dragged = (drag is not None and drag["display"] == disp_str
+                                  and drag["side"] == side and drag["boundary"] == b_idx)
+                    is_hot = (
+                        is_dragged
+                        or (hovered == ("handle", disp_str, side, b_idx))
+                        or (focused == ("handle", disp_str, side, b_idx))
+                    )
+                    r = 6.2 if is_hot else 5.0
+                    painter.setPen(QPen(_colour("signal" if is_hot else "ink_2"), 2.0 if is_hot else 1.5))
+                    painter.setBrush(_colour("signal" if is_dragged else "panel"))
+                    painter.drawEllipse(pt, r, r)
+                    # Subtle inner dot so handles stay clearly legible on both dark & light themes.
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(_colour("ground" if is_dragged else "signal" if is_hot else "ink_2"))
+                    painter.drawEllipse(pt, 1.8, 1.8)
+                    self._segment_hit_cache["handles"].append({
+                        "display": disp_str, "side": side, "boundary": b_idx,
+                        "pos": pos, "cx": pt.x(), "cy": pt.y(),
+                    })
+                    if is_dragged:
+                        pill_text = f"{round(pos * 100)}%"
+                        painter.setFont(theme.mono_font(tokens.TYPE["small"], 700))
+                        fm = painter.fontMetrics()
+                        pw = fm.horizontalAdvance(pill_text) + 12.0
+                        ph = 18.0
+                        if side == "left":
+                            px, py = pt.x() - pw - 10.0, pt.y() - ph / 2.0
+                        elif side == "right":
+                            px, py = pt.x() + 10.0, pt.y() - ph / 2.0
+                        elif side == "top":
+                            px, py = pt.x() - pw / 2.0, pt.y() - ph - 10.0
+                        else:
+                            px, py = pt.x() - pw / 2.0, pt.y() + 10.0
+                        px = max(4.0, min(self.width() - pw - 4.0, px))
+                        py = max(4.0, min(self.height() - ph - 4.0, py))
+                        pill = QRectF(px, py, pw, ph)
+                        painter.setPen(QPen(_colour("signal"), 1.2))
+                        painter.setBrush(_colour("panel"))
+                        painter.drawRoundedRect(pill, ph / 2.0, ph / 2.0)
+                        painter.setPen(_colour("ink"))
+                        painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, pill_text)
+
+        if split_candidate is not None:
+            cx, cy = split_candidate["cx"], split_candidate["cy"]
+            is_hot_split = hovered is not None and hovered[0] == "split"
+            r = 8.0
+            painter.setPen(QPen(_colour("signal" if is_hot_split else "edge"), 1.4))
+            painter.setBrush(_colour("signal" if is_hot_split else "panel"))
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+            plus_pen = QPen(_colour("ground" if is_hot_split else "ink"), 1.6)
+            plus_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(plus_pen)
+            painter.drawLine(QPointF(cx - 3.2, cy), QPointF(cx + 3.2, cy))
+            painter.drawLine(QPointF(cx, cy - 3.2), QPointF(cx, cy + 3.2))
+            self._segment_hit_cache["split"] = split_candidate
+        painter.restore()
 
     def set_identifying(self, active):
         active = bool(active)
@@ -580,7 +938,7 @@ class AtlasCanvas(QWidget):
     def _paint_perimeter_ticks(self, painter):
         """Draw 5 px perimeter ticks on the outer border only while hovering or editing an edge."""
         focus = self._active_edge or self._hover_edge
-        if not self.easy_mode or focus is None:
+        if not self.easy_mode or self.advanced_edges or focus is None:
             return
         display, kind, target_id, part = focus
         own_id = self._own_id()
@@ -629,8 +987,13 @@ class AtlasCanvas(QWidget):
         painter.restore()
 
     def _paint_zone_paths(self, painter):
+        own_id = self._own_id()
+        actions_on = feature_flags.edge_actions_enabled()
         for zone in self.desk_zone_document.get("zones", []):
             peer, display = zone.get("computer"), zone.get("display")
+            if (self.advanced_edges and self.easy_mode
+                    and peer == own_id and zone.get("shape") != "corner"):
+                continue
             if peer not in self.tiles or peer in self.shelf_ids:
                 continue
             tile = self.tiles[peer]
@@ -640,7 +1003,7 @@ class AtlasCanvas(QWidget):
             job = zone.get("job")
             kind = job.get("kind") if isinstance(job, dict) else None
             tone = ("signal" if kind == "cross"
-                    else "amber" if kind in ("wrap", "next", "previous", "desktop", "shell") and feature_flags.action_runs(kind)
+                    else "amber" if (actions_on and kind in ("wrap", "next", "previous", "desktop", "shell"))
                     else "ink_3")
             colour = _colour(tone)
             if zone.get("shape") == "corner":
@@ -667,7 +1030,15 @@ class AtlasCanvas(QWidget):
                 painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
     def set_tiles(self, tiles, labels, states, selected, cycle_mode="last", cycle=None, capable=(), own_id=None,
-                  rename_values=None, hide_addresses=False):
+                  rename_values=None, hide_addresses=False, *, desk_zones=None, advanced_edges=None, screen_names=None):
+        # These can change without moving a tile. Apply them before the geometry
+        # cache check so a rename or a segment edit also refreshes a stationary map.
+        if desk_zones is not None:
+            self.set_desk_zones(desk_zones)
+        if advanced_edges is not None:
+            self.set_advanced_edges(advanced_edges)
+        if screen_names is not None:
+            self.set_screen_names(screen_names)
         seen = (tiles, labels, states, selected, cycle_mode, cycle, tuple(sorted(capable or ())), own_id,
                 rename_values, self.profile_mode, self.remote, self.read_only, hide_addresses)
         if seen == getattr(self, "_tiles_seen", None):
@@ -742,7 +1113,7 @@ class AtlasCanvas(QWidget):
                 button = self.padlocks[key] = Padlock(self)
                 button.clicked.connect(lambda _checked=False, key=key: self._toggle_padlock(*key))
             locked = bool(callable(self.locked_at) and self.locked_at(*key))
-            name, tip = padlock_words(machine, tr("Screen {number}").format(number=number), locked)
+            name, tip = padlock_words(machine, self._screen_label(key[0], key[1], number), locked)
             button.set_locked(locked)
             button.setAccessibleName(name)
             button.setToolTip(tip)
@@ -824,6 +1195,8 @@ class AtlasCanvas(QWidget):
     def _can_resize(self, peer):
         tile = self.tiles.get(peer)
         state = self.states.get(peer, {})
+        if self.advanced_edges and self.easy_mode and peer == self._own_id():
+            return False
         return (tile is not None and not self.read_only and not self.profile_mode
                 and peer not in self.shelf_ids
                 and not any(tile.get(flag) or state.get(flag) for flag in ("left_out", "shelved", "dormant"))
@@ -1459,7 +1832,8 @@ class AtlasCanvas(QWidget):
                         self.lock_glyph_rects[(peer, str(screen["display"]))] = self._paint_lock_glyph(painter, screen_rect)
                     pad = 6.0
                     screen_num = all_numbers.get(screen["display"], 1)
-                    screen_label = tr("Screen {number}").format(number=screen_num)
+                    custom_name = self._screen_name(peer, screen["display"])
+                    screen_label = custom_name or tr("Screen {number}").format(number=screen_num)
                     badge_space = 20.0 if screen_rect.height() >= 44 else 0.0
                     top = screen_rect.top() + max(2.0, (screen_rect.height() - badge_space - 28.0) / 2)
                     title_rect = QRectF(screen_rect.left() + pad, top,
@@ -1472,7 +1846,8 @@ class AtlasCanvas(QWidget):
                                                                       round(title_rect.width())))
                     label_room = self._beside_display_numbers(title_rect.translated(0, 13), badge_rects)
                     painter.setPen(_colour("ink_2"))
-                    font, label = fitted_screen_label(screen_label, screen_num, label_room.width())
+                    font, label = fitted_screen_label(screen_label, screen_num, label_room.width(),
+                                                      custom=bool(custom_name))
                     painter.setFont(font)
                     painter.drawText(label_room, Qt.AlignmentFlag.AlignCenter, label)
                     self.screen_title_rects[(peer, str(screen["display"]))] = title_rect
@@ -1519,7 +1894,7 @@ class AtlasCanvas(QWidget):
                     painter.drawText(title_room, Qt.AlignmentFlag.AlignCenter,
                                      painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight,
                                                                       max(1, round(title_room.width()))))
-                detail = tr("Screen {number}").format(number=1)
+                detail = self._screen_label(peer, first_disp, 1)
                 if detail and words.height() >= 48 and words.width() >= 54:
                     painter.setPen(_colour("ink_2"))
                     painter.setFont(theme.font(tokens.TYPE["note"]))
@@ -1595,9 +1970,10 @@ class AtlasCanvas(QWidget):
                     painter.drawPath(check)
             painter.setOpacity(1.0)
         own_id = self._own_id()
-        if own_id in self.tiles:
+        advanced = self.advanced_edges and self.easy_mode
+        own_rect = self.tile_rect(own_id) if own_id in self.tiles else None
+        if own_rect is not None and not advanced:
             own = self.tiles[own_id]
-            own_rect = self.tile_rect(own_id)
             for peer, tile in self.tiles.items():
                 if peer == own_id or peer in self.shelf_ids:
                     continue
@@ -1649,6 +2025,9 @@ class AtlasCanvas(QWidget):
                     for screen, contact in found:
                         for stretch in ways.crossing_stretches(contact, screen, held.get("lit", held.get("thirds", []))):
                             self._paint_contact(painter, own, own_rect, stretch, alpha=seam_alpha, screen=screen)
+        # Segments replace the contact strokes. Existing wrap routes and active
+        # corners still cross, so keep their indicators on both maps.
+        if own_rect is not None:
             for peer, data in self.states.items():
                 if peer == own_id or peer not in self.tiles or peer in self.shelf_ids:
                     continue
@@ -1666,11 +2045,13 @@ class AtlasCanvas(QWidget):
             for peer, data in self.states.items():
                 if peer == own_id or peer not in self.tiles or peer in self.shelf_ids:
                     continue
+                active = data.get("corners", ())
+                corners = active if advanced else data.get("corner_options", active)
                 for corner in ways.CORNERS:
-                    if corner not in data.get("corner_options", data.get("corners", ())):
+                    if corner not in corners:
                         continue
-                    opacity = (1.0 if peer == self.selected else 0.55) if corner in data.get("corners", ()) else .22
-                    if corner in data.get("corners", ()):
+                    opacity = (1.0 if peer == self.selected else 0.55) if corner in active else .22
+                    if corner in active:
                         self.corner_marks.append((peer, corner, opacity))
                     vertex = self._corner_point(peer, corner)
                     self._paint_corner_pad(painter, QRectF(vertex, vertex), corner, opacity)
@@ -1708,6 +2089,7 @@ class AtlasCanvas(QWidget):
                     painter.drawLine(QPointF(grip.right()-3-length, grip.bottom()-3),
                                      QPointF(grip.right()-3, grip.bottom()-3-length))
         self._paint_zone_paths(painter)
+        self._paint_advanced_segments(painter)
         self._paint_perimeter_ticks(painter)
         self._paint_resistance(painter)
         if self.hasFocus() and self.selected in self.tiles and self._keyboard_focus:
@@ -1780,10 +2162,50 @@ class AtlasCanvas(QWidget):
                 editor.select_resistance(key, bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
                 event.accept()
                 return
+        if (self.advanced_edges and self.easy_mode and not self.read_only
+                and event.button() == Qt.MouseButton.LeftButton):
+            seg_hit = self._segment_hit_at(point)
+            if seg_hit is not None:
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                self._keyboard_focus = False
+                hit_kind = seg_hit[0]
+                if hit_kind == "split":
+                    _k, display, side, _seg_idx, pos = seg_hit
+                    own_id = self._own_id()
+                    if not self._locked(own_id, display) and callable(self.on_segment_split):
+                        self.on_segment_split(display, side, pos)
+                    event.accept()
+                    return
+                if hit_kind == "handle":
+                    _k, display, side, boundary = seg_hit
+                    own_id = self._own_id()
+                    if not self._locked(own_id, display):
+                        segs = self._segments_for(display, side)
+                        if 0 <= boundary < len(segs) - 1:
+                            low_lim = segs[boundary]["span"][0] + edge_segments.MIN_SEGMENT_SPAN
+                            high_lim = segs[boundary + 1]["span"][1] - edge_segments.MIN_SEGMENT_SPAN
+                            self._segment_drag = {
+                                "display": display, "side": side, "boundary": boundary,
+                                "position": segs[boundary]["span"][1],
+                                "low": low_lim, "high": high_lim,
+                            }
+                            self.set_segment_focus(("handle", display, side, boundary))
+                            self.setCursor(Qt.CursorShape.SizeVerCursor if side in ("left", "right")
+                                           else Qt.CursorShape.SizeHorCursor)
+                            self.update()
+                    event.accept()
+                    return
+                if hit_kind == "segment":
+                    _k, display, side, seg_idx = seg_hit
+                    self._segment_press = (display, side, seg_idx)
+                    self._segment_press_point = QPointF(point)
+                    self.set_segment_focus(("segment", display, side, seg_idx))
+                    event.accept()
+                    return
         if (getattr(self, "easy_mode", False) and event.button() == Qt.MouseButton.LeftButton
                 and callable(getattr(self, "on_easy_click", None))):
             easy_hit = self._easy_edge_at(point)
-            if easy_hit is not None:
+            if easy_hit is not None and not (self.advanced_edges and easy_hit[1] == "edge"):
                 self._easy_press = easy_hit
                 self._easy_press_point = QPointF(point)
                 event.accept()
@@ -1921,6 +2343,20 @@ class AtlasCanvas(QWidget):
 
     @theme.qt_override
     def mouseMoveEvent(self, event):
+        if self._segment_drag is not None:
+            drag = self._segment_drag
+            own_id = self._own_id()
+            if own_id in self.tiles:
+                rect = self._screen_box(own_id, drag["display"])
+                raw = self._fraction_on_edge(rect, drag["side"], event.position())
+                fine = bool(event.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier))
+                snapped = edge_segments.snap_position(raw, free=fine)
+                drag["position"] = max(drag["low"], min(drag["high"], snapped))
+                self.setCursor(Qt.CursorShape.SizeVerCursor if drag["side"] in ("left", "right")
+                               else Qt.CursorShape.SizeHorCursor)
+                self.update()
+            event.accept()
+            return
         if self._drag:
             self.setCursor(Qt.CursorShape.SizeFDiagCursor if self._resizing else Qt.CursorShape.ClosedHandCursor)
             delta = event.position() - self._drag_start
@@ -1945,11 +2381,17 @@ class AtlasCanvas(QWidget):
             self.update()
             event.accept()
             return
-        easy_edge = self._easy_edge_at(event.position())
+        seg_hit = self._segment_hit_at(event.position()) if (self.advanced_edges and self.easy_mode) else None
+        if seg_hit != self._segment_hover:
+            self._segment_hover = seg_hit
+            self.update()
+        easy_edge = None if seg_hit is not None else self._easy_edge_at(event.position())
+        if self.advanced_edges and easy_edge is not None and easy_edge[1] == "edge":
+            easy_edge = None
         if easy_edge != self._hover_edge:
             self._hover_edge = easy_edge
             self.update()
-        third = None if easy_edge is not None else self._third_segment_at(event.position())
+        third = None if (easy_edge is not None or seg_hit is not None) else self._third_segment_at(event.position())
         hovered, display = self.display_at(event.position())
         if hovered is None:
             hovered = next((peer for peer in reversed(list(self.tiles))
@@ -1958,7 +2400,18 @@ class AtlasCanvas(QWidget):
             self._hover = hovered
             self.update()
         resize_peer = self._resize_at(event.position())
-        if easy_edge is not None:
+        if seg_hit is not None:
+            if seg_hit[0] == "split":
+                self.setToolTip(tr("Split segment"))
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            elif seg_hit[0] == "handle":
+                self.setToolTip(tr("Drag to resize"))
+                self.setCursor(Qt.CursorShape.SizeVerCursor if seg_hit[2] in ("left", "right")
+                               else Qt.CursorShape.SizeHorCursor)
+            else:
+                self.setToolTip(tr("Click to edit; + to split"))
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif easy_edge is not None:
             self.setToolTip(tr("Click to change what this edge or corner does."))
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif resize_peer is not None:
@@ -1981,7 +2434,8 @@ class AtlasCanvas(QWidget):
     def leaveEvent(self, event):
         self._hover = None
         self._hover_edge = None
-        if not self._drag:
+        self._segment_hover = None
+        if not self._drag and self._segment_drag is None:
             self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
         super().leaveEvent(event)
@@ -2002,7 +2456,8 @@ class AtlasCanvas(QWidget):
         if not separate or display is None:
             display = str(next(iter(tile.get("displays") or {"0": {}}), "0"))
         numbers = display_numbers(tile)
-        screen_label = tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else ""
+        custom_name = self._screen_name(peer, display)
+        screen_label = custom_name or (tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else "")
         locked = self._is_screen_locked(peer, display)
         import easy_edge_popover
         menu = easy_edge_popover.build_tile_context_menu(
@@ -2011,14 +2466,36 @@ class AtlasCanvas(QWidget):
             screen_label=screen_label,
             locked=locked,
             multi_screen=separate,
+            has_custom_name=bool(custom_name),
             can_toggle_lock=not self.read_only,
             on_toggle_lock=lambda m=peer, d=display: self.on_toggle_lock(m, d),
+            can_rename=not self.read_only and not self.remote,
+            on_rename=(lambda m=peer, d=display: self.on_screen_rename(m, d)) if callable(self.on_screen_rename) else None,
         )
         menu.exec(event.globalPos())
         event.accept()
 
     @theme.qt_override
     def mouseReleaseEvent(self, event):
+        if self._segment_drag is not None:
+            drag, self._segment_drag = self._segment_drag, None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            if callable(self.on_segment_resize) and not self.read_only:
+                self.on_segment_resize(drag["display"], drag["side"], drag["boundary"], drag["position"])
+            self.update()
+            event.accept()
+            return
+        if self._segment_press is not None:
+            pressed, start_pt = self._segment_press, self._segment_press_point
+            self._segment_press = None
+            self._segment_press_point = None
+            if (start_pt is not None and (event.position() - start_pt).manhattanLength() <= 8
+                    and callable(self.on_segment_click)):
+                display, side, seg_idx = pressed
+                self.on_segment_click(display, side, seg_idx,
+                                      self.mapToGlobal(event.position().toPoint()))
+            event.accept()
+            return
         if getattr(self, "_easy_press", None) is not None:
             pressed, start_pt = self._easy_press, getattr(self, "_easy_press_point", None)
             self._easy_press = None
@@ -2149,6 +2626,83 @@ class AtlasCanvas(QWidget):
                 self.on_clear_drawing(self.selected)
             event.accept()
             return
+        if event.key() == Qt.Key.Key_Escape and self._segment_focus is not None:
+            self.set_segment_focus(None)
+            event.accept()
+            return
+        if (self.advanced_edges and self.easy_mode and not self.read_only
+                and event.key() == Qt.Key.Key_E
+                and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))):
+            items = self._segment_nav_items()
+            if items:
+                self.set_segment_focus(items[0])
+                if items[0][0] == "segment":
+                    self.announce(self._segment_accessibility_label(items[0][1:]))
+                else:
+                    self.announce(self._handle_accessibility_label(items[0][1:]))
+            event.accept()
+            return
+        if self.advanced_edges and self.easy_mode and self._segment_focus is not None:
+            key = event.key()
+            mods = event.modifiers()
+            focus_kind, f_disp, f_side, f_idx = self._segment_focus
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+                if focus_kind == "segment" and callable(self.on_segment_click):
+                    segs = self._segments_for(f_disp, f_side)
+                    if 0 <= f_idx < len(segs):
+                        self.on_segment_click(
+                            f_disp, f_side, f_idx,
+                            self._segment_midpoint_global(f_disp, f_side, segs[f_idx]["span"]),
+                        )
+                elif focus_kind == "handle":
+                    self.announce(self._handle_accessibility_label((f_disp, f_side, f_idx)))
+                event.accept()
+                return
+            if key in (Qt.Key.Key_S, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+                if focus_kind == "segment" and not self.read_only and callable(self.on_segment_split):
+                    own_id = self._own_id()
+                    segs = self._segments_for(f_disp, f_side)
+                    if 0 <= f_idx < len(segs) and not self._locked(own_id, f_disp):
+                        span = segs[f_idx]["span"]
+                        mid = edge_segments.snap_position((span[0] + span[1]) / 2.0)
+                        self.on_segment_split(f_disp, f_side, mid)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+                if not self.read_only and callable(self.on_segment_merge):
+                    own_id = self._own_id()
+                    segs = self._segments_for(f_disp, f_side)
+                    if len(segs) > 1 and not self._locked(own_id, f_disp):
+                        boundary = f_idx if focus_kind == "handle" else min(f_idx, len(segs) - 2)
+                        self.on_segment_merge(f_disp, f_side, boundary)
+                        self.set_segment_focus(("segment", f_disp, f_side, max(0, min(boundary, len(segs) - 2))))
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+                if focus_kind == "handle":
+                    step = edge_segments.FINE_STEP if (mods & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier)) else edge_segments.SNAP_STEP
+                    delta = -step if key in (Qt.Key.Key_Up, Qt.Key.Key_Left) else step
+                    own_id = self._own_id()
+                    segs = self._segments_for(f_disp, f_side)
+                    if (0 <= f_idx < len(segs) - 1 and not self.read_only
+                            and not self._locked(own_id, f_disp) and callable(self.on_segment_resize)):
+                        low_lim = segs[f_idx]["span"][0] + edge_segments.MIN_SEGMENT_SPAN
+                        high_lim = segs[f_idx + 1]["span"][1] - edge_segments.MIN_SEGMENT_SPAN
+                        new_pos = max(low_lim, min(high_lim, round(segs[f_idx]["span"][1] + delta, 4)))
+                        self.on_segment_resize(f_disp, f_side, f_idx, new_pos)
+                        self.announce(self._handle_accessibility_label((f_disp, f_side, f_idx)))
+                    event.accept()
+                    return
+                items = self._segment_nav_items()
+                if items:
+                    idx = items.index(self._segment_focus) if self._segment_focus in items else 0
+                    step = -1 if key in (Qt.Key.Key_Up, Qt.Key.Key_Left) else 1
+                    nxt = items[(idx + step) % len(items)]
+                    self.set_segment_focus(nxt)
+                    self.announce(self._segment_accessibility_label(nxt[1:]) if nxt[0] == "segment"
+                                  else self._handle_accessibility_label(nxt[1:]))
+                event.accept()
+                return
         if (self.profile_mode and self.selected in self.tiles
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)):
             self.on_edit_machine(self.selected)
@@ -2210,6 +2764,20 @@ class AtlasCanvas(QWidget):
 
     @theme.qt_override
     def focusNextPrevChild(self, next):
+        if self.advanced_edges and self.easy_mode and self._segment_focus is not None:
+            items = self._segment_nav_items()
+            if items and self._segment_focus in items:
+                idx = items.index(self._segment_focus)
+                target = idx + (1 if next else -1)
+                if 0 <= target < len(items):
+                    nxt = items[target]
+                    self.set_segment_focus(nxt)
+                    self.announce(self._segment_accessibility_label(nxt[1:]) if nxt[0] == "segment"
+                                  else self._handle_accessibility_label(nxt[1:]))
+                    self._keyboard_focus = True
+                    return True
+                self.set_segment_focus(None)
+                return super().focusNextPrevChild(next)
         peers = [peer for peer in self.tiles if self.profile_mode or
                  (peer != self._own_id() and peer not in self.shelf_ids)]
         peers.sort(key=lambda peer: (self.tiles[peer]["y"] + self.tiles[peer]["h"] / 2,

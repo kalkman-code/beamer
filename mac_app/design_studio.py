@@ -223,7 +223,11 @@ _GALLERY_CAPTION_INSET = 12
 _GALLERY_THUMBNAIL = 32
 _GALLERY_STAR_INSET = 4
 _GALLERY_LEADING = _GALLERY_THUMBNAIL + _GALLERY_CAPTION_INSET
-_GALLERY_TRAILING = 30 + _GALLERY_STAR_INSET
+_GALLERY_STAR_WIDTH = 30
+_GALLERY_STAR_OFFSET = _GALLERY_STAR_WIDTH + _GALLERY_STAR_INSET
+# NSTextField extends 2 pt beyond its alignment rect. Keep the whole frame
+# clear of the favourite button even when a column lands between pixels.
+_GALLERY_TRAILING = _GALLERY_STAR_OFFSET + 4
 
 
 class StyleSheet:
@@ -326,8 +330,10 @@ class StyleSheet:
             cell.favourite_tick = tick
             self.favourite_cells[key] = tick
             yield
+        # Placed by constraints, not a frame. A frame pinned its height: the first solve ran at the
+        # empty stack's zero frame, could not fit the variant chooser, and AppKit's recovery left it
+        # 28 pt wide and 180 pt tall ("Adjust Instrument · Gauge", 1.6.0 build 12411).
         self.adjust_view = widgets.stack(spacing=4)
-        self.adjust_view.setTranslatesAutoresizingMaskIntoConstraints_(True)
         self.adjust_title = widgets.Label("", theme.TYPE["small"], 600, wrap=True)
         widgets.add(self.adjust_view, self.adjust_title.view)
         self.variant_slider = _VariantSlider.alloc().initWithFrame_(((0, 0), (240, 26)))
@@ -345,6 +351,14 @@ class StyleSheet:
         self.variant_picker = None
         self._adjusted_family = None
         self.grid.addSubview_(self.adjust_view)
+        self.adjust_top = self.adjust_view.topAnchor().constraintEqualToAnchor_constant_(self.grid.topAnchor(), 0)
+        # Below required, so an unplaced sheet's zero width can never make the chooser unsatisfiable.
+        self.adjust_width = self.adjust_view.widthAnchor().constraintEqualToConstant_(0)
+        self.adjust_width.setPriority_(AppKit.NSLayoutPriorityRequired - 1)
+        AppKit.NSLayoutConstraint.activateConstraints_([
+            self.adjust_top, self.adjust_width,
+            self.adjust_view.leadingAnchor().constraintEqualToAnchor_(self.grid.leadingAnchor()),
+        ])
         self.refresh()
 
     def _filter_changed(self, _value):
@@ -443,9 +457,12 @@ class StyleSheet:
         adjustment_shown = not self.adjust_view.isHidden()
         adjustment_height = 0
         if adjustment_shown:
-            # Its frame pins its height, so measure from a collapsed frame or it never shrinks.
-            self.adjust_view.setFrameSize_((width, 0))
+            self.adjust_width.setConstant_(width)
             self.adjust_title.view.setPreferredMaxLayoutWidth_(width)
+            # Measure the picker at this column's width; layout can still be
+            # carrying the old width.
+            if self.variant_picker is not None and not self.variant_picker.view.isHidden():
+                self.variant_picker.arrange(min(width, self.variant_picker.cap) - 2)
             adjustment_height = max(52, math.ceil(self.adjust_view.fittingSize().height))
         adjustment_space = adjustment_height + 12
         insert_y = 0
@@ -492,13 +509,14 @@ class StyleSheet:
                         insert_y = top + y + h
                 self.cells[key][0].setFrame_(((x, top + y + shift), (w, h)))
                 self.favourite_cells[key].setFrame_(
-                    ((w - _GALLERY_TRAILING, (h - 30) / 2), (30, 30)))
+                    ((w - _GALLERY_STAR_OFFSET, (h - _GALLERY_STAR_WIDTH) / 2),
+                     (_GALLERY_STAR_WIDTH, _GALLERY_STAR_WIDTH)))
             self.rows.extend(section_rows)
             top += max((y + h for _x, y, _w, h in geometry), default=0)
             if selected_row is not None:
                 top += adjustment_space
         if adjustment_shown:
-            self.adjust_view.setFrame_(((0, insert_y + 8), (width, adjustment_height)))
+            self.adjust_top.setConstant_(insert_y + 8)
         height = top
         if self.height.constant() != height:
             self.height.setConstant_(height)

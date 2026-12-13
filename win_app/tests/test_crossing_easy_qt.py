@@ -255,8 +255,10 @@ class CrossingEasyQtTests(unittest.TestCase):
             window, machine_label="This PC", locked=True, multi_screen=False)
         self.assertIn("Unlock", menu.actions()[0].text())
 
+        # Paint UI has been removed from Easy popovers in favour of on-map Advanced edges.
         window._open_easy_edge_popover("0", "edge", "bottom", "whole", QPoint(200, 200))
         self.assertNotIn("paint", window._easy_edge_popover.item_buttons)
+        window._easy_edge_popover.close()
 
     def test_easy_edge_popover_rows_speak_state_and_follow_window_size(self):
         pop = easy_edge_popover.EasyEdgePopover(
@@ -275,6 +277,26 @@ class CrossingEasyQtTests(unittest.TestCase):
         pop._fit()
         self.assertEqual(pop.height(), 400)
         self.assertGreater(full, 400)
+
+    def test_advanced_edges_search_reveals_the_map_switch_and_skips_an_empty_reset_section(self):
+        window = self.window
+        page = window.crossing_page
+        # The parity fixture has custom routes that start in Advanced mode.
+        window._toggle_advanced_edges(False, confirm=False)
+        parity.settle(window)
+        self.assertFalse(page.advanced_edges_switch.isChecked())
+        page.show_advanced_edges(True)
+        parity.settle(window)
+        self.assertTrue(page.sections['advanced-mode'][0].isHidden())
+        window.settings_filter.set_query("Advanced edges")
+        match = window.settings_filter.matches[0]
+        self.assertIs(window.settings_filter.targets[(match.page, match.key)][0], page.advanced_edges_row)
+        window.settings_filter.open_result(match)
+        parity.settle(window)
+        self.assertFalse(page.showing_advanced_edges)
+        self.assertTrue(page.advanced_edges_switch.isVisibleTo(page))
+        self.assertFalse(page.advanced_edges_switch.isChecked())
+        self.assertIn("Advanced edges", window.ways_explained.text())
 
     def test_advanced_edges_master_switch_pauses_and_restores_custom_zones(self):
         window = self.window
@@ -295,6 +317,9 @@ class CrossingEasyQtTests(unittest.TestCase):
         self.assertTrue(profiles.advanced_edges_on(settings))
         self.assertTrue(page.advanced_active_banner_body.isHidden())
         self.assertTrue(page.advanced_edges_switch.isChecked())
+        self.assertFalse(page.sections['advanced-mode'][0].isHidden())
+        self.assertFalse(page.reset_custom_zones_row.isHidden())
+        self.assertTrue(page.reset_custom_zones_button.isEnabled())
 
         # Switching Advanced off pauses custom zones without deleting them.
         window._toggle_advanced_edges(False, confirm=False)
@@ -320,9 +345,11 @@ class CrossingEasyQtTests(unittest.TestCase):
         parity.settle(window)
         settings = window._profile_settings()
         self.assertFalse(profiles.has_own_custom_zones(settings))
+        self.assertTrue(page.sections['advanced-mode'][0].isHidden())
+        self.assertTrue(page.reset_custom_zones_row.isHidden())
         self.assertEqual(profiles.effective_zone_document(settings)["zones"], [])
 
-    def test_painted_zones_open_crossing_straight_inside_advanced_edges_deck(self):
+    def test_custom_segments_keep_crossing_on_the_map_with_advanced_edges_on(self):
         window = self.window
         page = window.crossing_page
         own = window._config.machine_id
@@ -340,25 +367,12 @@ class CrossingEasyQtTests(unittest.TestCase):
         self.assertFalse(page.showing_advanced_edges)
         window._select_page("crossing")
         parity.settle(window)
-        self.assertTrue(page.showing_advanced_edges)
-        self.assertTrue(page.advanced_edges.isVisible())
-        self.assertFalse(page.main.isVisible())
-
-        # A link to a map section still lands on the map, with its target shown.
-        window._select_page("overview")
-        parity.settle(window)
-        window._select_page("crossing")
-        window.reveal_settings_destination("crossing", "map", {})
-        parity.settle(window)
         self.assertFalse(page.showing_advanced_edges)
         self.assertTrue(page.main.isVisible())
+        self.assertTrue(page.advanced_edges_switch.isChecked())
+        self.assertTrue(window.atlas_canvas.advanced_edges)
 
-        # Back to Crossing stays on the map until the page is opened again.
-        page.show_advanced_edges(False)
-        parity.settle(window)
-        self.assertTrue(page.main.isVisible())
-
-        # Switching to Easy pauses the zones, so Crossing then opens on the map.
+        # Switching Advanced edges off pauses the custom zones and stays on the map.
         window._toggle_advanced_edges(False, confirm=False)
         parity.settle(window)
         window._select_page("overview")
@@ -367,6 +381,7 @@ class CrossingEasyQtTests(unittest.TestCase):
         parity.settle(window)
         self.assertFalse(page.showing_advanced_edges)
         self.assertTrue(page.main.isVisible())
+        self.assertFalse(window.atlas_canvas.advanced_edges)
 
     def test_narrow_screen_tiles_fit_their_label_whole(self):
         wide_font, wide = diagram.fitted_screen_label("Screen 1", 1, 400)

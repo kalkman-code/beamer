@@ -1357,7 +1357,16 @@ class CrossingPageTest(unittest.TestCase):
         from PySide6.QtCore import QCoreApplication, QEvent
         from PySide6.QtWidgets import QApplication
         from actions_on_fixture import actions_on_for
-        actions_on_for(self, "test_grouped_map_scrolls_with_its_section_and_routes_additional_controls")
+        actions_on_for(self, "test_grouped_map_scrolls_with_its_section_and_routes_additional_controls",
+                        "test_saved_local_zone_jobs_refresh_config_and_runtime_actions")
+        if self._testMethodName in {
+            "test_arrange_control_replaces_the_editing_map_and_resets_the_tool",
+            "test_grouped_map_scrolls_with_its_section_and_routes_additional_controls",
+            "test_crossing_zone_controls_are_attached_to_the_crossing_page",
+            "test_sanity7_crossing_selections_use_the_checked_choice_style",
+            "test_solo_shortcut_mode_keeps_local_zone_creation_available",
+        }:
+            self.enterContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         self.app = QApplication.instance() or QApplication([])
@@ -1641,25 +1650,41 @@ class CrossingPageTest(unittest.TestCase):
         self.assertTrue({"wrap-local", "next-local"}.issubset({row["id"] for row in actions}))
         self.assertEqual(self.page.local_actions.config["actions"], actions)
 
-    def test_solo_shortcut_mode_keeps_local_zone_creation_available(self):
+    def _open_solo_shortcut_map(self):
+        from core import crossing_state, profiles
         from core.tests.responder_harness import MONITORS
 
         self.enterContext(mock.patch.object(self.page, "_own_displays", return_value={"1": MONITORS[0]}))
         settings = app_config.load_settings(self.path)
         settings["peers"] = []
         settings["zones"] = []
+        settings = crossing_state.set_same_ways(settings, True, platform="pc", now=100)["settings"]
+        settings = crossing_state.set_crossing_mode(settings, "shortcut", platform="pc", now=101)["settings"]
         app_config.write_settings(self.path, settings)
         self.page._pull_peer_fields()
-        with mock.patch("kvm_bridge_win.profiles.crossing_mode", return_value="shortcut"):
-            self.page._reflect_ways()
+        self.page._reflect_ways()
         self.page._select_page("crossing")
+        self.assertEqual(profiles.runtime_mode(self.page._profile_settings()), "shortcut")
+        return settings["machine_id"]
+
+    def test_solo_shortcut_map_stays_visible_without_the_legacy_zone_editor(self):
+        machine = self._open_solo_shortcut_map()
+        self.assertTrue(self.page.atlas_canvas.isVisible())
+        self.assertIn(machine, self.page.atlas_canvas.tiles)
+        self.page.crossing_page.show_advanced_edges(True)
+        self.assertTrue(self.page.crossing_page.advanced_edges.isVisible())
+        self.assertIsNone(self.page.crossing_page.map_editor_row)
+        self.assertFalse(self.page.crossing_zone_editor.isVisible())
+
+    def test_solo_shortcut_mode_keeps_local_zone_creation_available(self):
+        machine = self._open_solo_shortcut_map()
         self.page.crossing_page.show_advanced_edges(True)
         self.assertFalse(hasattr(self.page, "crossing_zone_more"))
         self.assertTrue(self.page.crossing_zone_module.isHidden())
         self.assertTrue(self.page.crossing_zone_editor.isVisible())
         self.assertTrue(self.page.crossing_zone_editor.canvas.isVisible())
         self.assertEqual({computer for computer, *_ in self.page.crossing_zone_editor.canvas.map_frames()},
-                         {settings["machine_id"]})
+                         {machine})
         self.assertTrue(self.page.crossing_tool_buttons["reset"].isEnabled())
 
     def test_zone_editor_keeps_unsnapped_edge_geometry_with_alt_held(self):

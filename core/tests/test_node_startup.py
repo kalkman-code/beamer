@@ -88,7 +88,8 @@ class NodeStartupTests(unittest.TestCase):
             theme=Mock(TYPE={'body': 13}), WindowsApplication=forbidden('Full shell'),
             _claim_input_controller=forbidden('Input controller'),
             app_config=SimpleNamespace(load_config=forbidden('Full configuration')),
-            InstanceSignal=Mock(), VERSION='test', autostart_win=SimpleNamespace(migrate_legacy_task=self.migrate),
+            InstanceSignal=Mock(), VERSION='test',
+            autostart_win=SimpleNamespace(can_run_for_current_user=lambda: True, migrate_legacy_task=self.migrate),
             ConfigError=ValueError)
         # Exercise the real startup migration guard, stopping at the native task boundary.
         tree = ast.parse((ROOT / 'win_app/kvm_bridge_win.py').read_text(encoding='utf-8'))

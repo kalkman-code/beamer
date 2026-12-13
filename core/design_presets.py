@@ -107,7 +107,7 @@ def _constant(_value):
 def loads(raw):
     """Validate bounded UTF-8 bytes without reading any external resources."""
     if type(raw) is not bytes or len(raw) > MAX_BYTES:
-        raise ValueError("Design must be at most 16 KiB of UTF-8 JSON")
+        raise ValueError("Design must be at most 16.384 KB of UTF-8 JSON")
     try:
         text = raw.decode("utf-8", errors="strict")
         _depth_guard(text)
@@ -141,7 +141,7 @@ def _encode(value):
     raw = json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
                      separators=(",", ":")).encode("utf-8")
     if len(raw) > MAX_BYTES:
-        raise ValueError("Design exceeds 16 KiB")
+        raise ValueError("Design exceeds 16.384 KB")
     return raw
 
 
@@ -161,7 +161,7 @@ def _read(path, *, dir_fd=None):
     before = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
     if (not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES
             or getattr(before, "st_file_attributes", 0) & 0x400):
-        raise ValueError("Design must be a regular file of at most 16 KiB")
+        raise ValueError("Design must be a regular file of at most 16.384 KB")
     fd = os.open(path, flags, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())

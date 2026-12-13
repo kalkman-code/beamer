@@ -64,6 +64,44 @@ class AppControlsTests(unittest.TestCase):
                 self.assertLessEqual(max(edges) - min(edges), 1)
                 self.assertFalse(control.window.isVisible())
 
+    def test_task_switch_preserves_selection_and_restores_feature_order(self):
+        from unittest.mock import patch
+        from core.settings_catalogue import sidebar_groups
+        from settings_store import SettingsStore
+
+        control = offscreen_control_window(cleanup=self.addCleanup)
+        control.settings_store = SettingsStore(control.settings_store.path)
+        control._select_page("app")
+        settle(control.window)
+        sidebar = control.sidebar
+        switch = control.sidebar_task_switch
+        original = list(sidebar.keys)
+        self.assertFalse(switch.value)
+        self.assertFalse(switch.view.isHiddenOrHasHiddenAncestor())
+        switch._toggle()
+        settle(control.window)
+        self.assertTrue(SettingsStore(control.settings_store.path).current()["sidebar_by_task"])
+        groups = sidebar_groups(original, True)
+        order = [key for _, keys in groups for key in keys]
+        self.assertEqual(sidebar.keys, order)
+        self.assertEqual(len(sidebar._task_headings), len(groups))
+        views = list(sidebar._list_stack.arrangedSubviews())
+        self.assertEqual(sorted(order, key=lambda key: views.index(sidebar.rows[key][1])), order)
+        self.assertEqual([key for key, _ in control.page_choice.choices], order)
+        self.assertEqual(control.page_choice.value, "app")
+        self.assertEqual(sidebar.selected, "app")
+        sidebar.step(-1)
+        self.assertEqual(sidebar.selected, "design")
+        control._select_page("app")
+        with patch.object(control.settings_store, "save_settings", side_effect=OSError):
+            switch._toggle()
+        self.assertTrue(switch.value)
+        self.assertEqual(sidebar.keys, order)
+        switch._toggle()
+        self.assertEqual(sidebar.keys, original)
+        self.assertFalse(sidebar._task_headings)
+        self.assertFalse(SettingsStore(control.settings_store.path).current()["sidebar_by_task"])
+
     def test_window_size_menu_action_changes_and_persists_zoom(self):
         from core import ui_zoom
         from settings_store import SettingsStore
@@ -109,7 +147,13 @@ class AppControlsTests(unittest.TestCase):
     def test_every_shared_picker_uses_one_native_control(self):
         pickers = {view for page in self.control.pages.values() for view in walk(page)
                    if isinstance(view, InlineChoice)}
-        self.assertGreater(len(pickers), 40)
+        # Check known native menus across the live pages without counting
+        # pickers from disabled panels or the retired painter.
+        for menu in (self.control.zoom_select, self.control.ui_font_select,
+                     self.control.cursor_centering_select, self.control.effect_method_select,
+                     self.control.frame_rate_select, self.control.follow_select):
+            self.assertIn(menu.view, pickers)
+            self.assertIs(menu.view.state, menu.popup)
         for view in pickers:
             with self.subTest(label=view.state.accessibilityLabel()):
                 self.assertIsInstance(view.state, AppKit.NSPopUpButton)

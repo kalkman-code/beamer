@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 
 from app_config import ConfigError
 from audio_page import AudioPage
-from core.tests.audio_page_fixture import AudioFixture
+from core.tests.audio_page_fixture import AudioFixture, switch_on_for
 import pages_win
 import theme
 import widgets
@@ -33,6 +33,7 @@ class AudioPageTest(unittest.TestCase):
         return page, fixture
 
     def test_both_desktop_pages_have_only_the_requested_controls(self):
+        switch_on_for(self)
         self.assertEqual(next(row[2] for row in pages_win.PAGES if row[0] == 'audio'), '')
         for platform in ('windows', 'linux'):
             with self.subTest(platform=platform):
@@ -41,9 +42,12 @@ class AudioPageTest(unittest.TestCase):
                 self.assertEqual(main.toggle.accessibleName(), 'Hear the computer you control')
                 self.assertEqual(main.mic.accessibleName(), 'Use my microphone there')
                 self.assertFalse(page.more.is_open)
-                self.assertTrue(main.toggle.isVisible() and main.mic.isVisible())
+                self.assertFalse(page.is_mixer_open)
+                self.assertTrue(page.switch_panel.isVisible() and page.output_panel.isVisible())
+                self.assertTrue(main.mic.isVisible())
                 page.open_more()
                 self.app.processEvents()
+                self.assertTrue(main.toggle.isVisible())
                 self.assertEqual(set(page._choices), {'output', 'mic_input', 'capture_app'})
                 self.assertEqual(page.output.currentText(), 'System default')
                 self.assertEqual(page._choices['mic_input'].currentText(), 'System default')

@@ -100,6 +100,15 @@ CONTEXT_CHOICES = (
 )
 
 
+def _screen_action(feature, peer):
+    """Keep the direct viewer usable before paired setup is attached."""
+    if feature.service.viewing(peer):
+        return True, tr("Stop screen view")
+    can_toggle = getattr(feature, "can_toggle", None) or feature.service.available
+    caption = getattr(feature, "caption", None)
+    return can_toggle(peer), caption(peer) if caption else tr("View screen")
+
+
 def context_status(grant):
     if not grant["enabled"]:
         return tr("Desktop context off")
@@ -635,8 +644,7 @@ class MachinesPanel:
                             for entry in self.controller.book.read()))
         screen_feature = getattr(self.controller, 'screen_view_feature', None)
         if screen_feature is not None:
-            key += (tuple((entry.get('id'), screen_feature.service.available(entry.get('id')),
-                           screen_feature.service.viewing(entry.get('id')))
+            key += (tuple((entry.get('id'), _screen_action(screen_feature, entry.get('id')))
                           for entry in self.controller.book.read()),)
         if key != self._rows_key:
             # Search consumes retained labels; Mobile owns this panel's phone list.
@@ -979,11 +987,10 @@ class MachinesPanel:
         viewing_actions = widgets.stack(vertical=False, spacing=8)
         feature = getattr(self.controller, 'screen_view_feature', None)
         if feature is not None:
-            viewing = feature.service.viewing(ident)
-            screen = widgets.action_button(tr('Stop screen view') if viewing else tr('View screen'),
-                lambda peer=ident: feature.toggle(peer))
-            screen.set_enabled(feature.service.available(ident))
-            screen.view.setToolTip_(tr("The other computer must approve and choose a display."))
+            can_view, caption = _screen_action(feature, ident)
+            screen = widgets.action_button(caption, lambda peer=ident: feature.toggle(peer))
+            screen.set_enabled(can_view)
+            screen.view.setToolTip_(tr("The other computer approves screen access."))
             screen.view.setAccessibilityLabel_(tr('View screen of {name}').format(name=label))
             viewing_actions.addArrangedSubview_(screen.view)
         # State toggles are settings, so they read as rows; the strip below holds only actions.
@@ -1030,10 +1037,10 @@ class MachinesPanel:
             elif state.key not in {"linked", "driving"}:
                 action_help.append(tr("Connect this computer first."))
             elif not row.drives:
-                action_help.append(tr("Allow this direction on both computers."))
+                action_help.append(tr("Allow this direction to send input."))
             else:
                 action_help.append(tr("Complete input setup in Readiness."))
-        if feature is not None and not feature.service.available(ident):
+        if feature is not None and not can_view:
             action_help.append(tr("Screen viewing is unavailable on this computer.")
                                if state.key in {"linked", "driving"} else
                                tr("Connect this computer to check whether it supports screen viewing."))
@@ -1169,10 +1176,9 @@ class MachinesPanel:
             widgets.add(column, send.view)
             feature = getattr(self.controller, 'screen_view_feature', None)
             if feature is not None:
-                viewing = feature.service.viewing(ident)
-                screen = widgets.action_button(tr('Stop screen view') if viewing else tr('View screen'),
-                    lambda peer=ident: feature.toggle(peer))
-                screen.set_enabled(feature.service.available(ident))
+                can_view, caption = _screen_action(feature, ident)
+                screen = widgets.action_button(caption, lambda peer=ident: feature.toggle(peer))
+                screen.set_enabled(can_view)
                 widgets.add(column, screen.view)
             for view in (drives.view, driven.view):
                 widgets.add(column, view)

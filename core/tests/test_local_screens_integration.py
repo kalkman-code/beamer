@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from core import crossing_gate, feature_flags, local_screens, return_edge
+from core import crossing_gate, crossing_resistance, feature_flags, local_screens, return_edge, screen_options
 from core.tests.app_methods import load_methods
 from core.tests.test_mobile_pairing_config import selected_nodes
 from mac_app.crossing import CrossingEngine, Ways
@@ -19,8 +19,9 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
     def mac(self, **settings):
         controller_type = load_methods("mac_app/bridge.py", "KVMController",
                                        ["_handle_local_mouse", "_reset_local_screens", "_handle_display_peer_mouse",
-                                        "_modifier_crossing_held", "_drag19_trace_gate", "_log_app_hold"],
+                                        "_edge_notch_return", "_modifier_crossing_held", "_drag19_trace_gate", "_log_app_hold"],
                                        dict(return_edge=return_edge, feature_flags=feature_flags,
+                                            crossing_resistance=crossing_resistance, screen_options=screen_options,
                                             crossing_gate=crossing_gate, CROSSING_RETRY_SECONDS=5,
                                             APP_HOLD_LOG_SECONDS=60.0))
         controller = controller_type()
@@ -49,9 +50,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         controller._display_peer_result = {"routes": [], "inactive": {}}
         controller.responder = None
         controller.owner = SimpleNamespace(input_mode="both", on=None, away=False)
-        controller.cfg = SimpleNamespace(crossing_modifier="", crossing=dict(own_screens_resistance=True,
-                                                      own_screens_resistance_px=20,
-                                                      **settings))
+        controller.cfg = SimpleNamespace(crossing_modifier="", crossing=dict(resistance_px=20, **settings))
         controller.translator = SimpleNamespace(movement_event_types={1})
         controller.quartz = SimpleNamespace(CGEventGetLocation=lambda event: event["point"],
                                             CGEventGetDoubleValueField=lambda event, field: event[field],
@@ -74,14 +73,14 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
 
     def test_mac_maps_unequal_screens_with_resistance_off(self):
         controller = self.mac()
-        controller.cfg.crossing["own_screens_resistance"] = False
+        controller.cfg.crossing["resistance_px"] = 0
         controller._current_displays = lambda: [(0, 0, 100, 100), (100, 0, 200, 200)]
         self.assertIsNone(controller._handle_local_mouse(1, dict(point=(105, 25), dx=10, dy=0)))
         self.assertEqual(self.positions[-1], (105, 50))
 
     def test_mac_configured_crossing_takes_precedence_over_local_mapping(self):
         controller = self.mac()
-        controller.cfg.crossing["own_screens_resistance"] = False
+        controller.cfg.crossing["resistance_px"] = 0
         controller._current_displays = lambda: [(0, 0, 100, 100), (100, 0, 200, 200)]
         controller._current_desktop_bounds = lambda: (0, 0, 200, 200)
         controller.notch_range = None
@@ -101,7 +100,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
 
     def test_mac_local_warp_replaces_stale_crossing_motion_history(self):
         controller = self.mac()
-        controller.cfg.crossing["own_screens_resistance"] = False
+        controller.cfg.crossing["resistance_px"] = 0
         controller._current_displays = lambda: [(0, 0, 100, 100), (100, 0, 200, 200)]
         controller._current_desktop_bounds = lambda: (0, 0, 200, 200)
         controller.notch_range = None
@@ -119,7 +118,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
 
     def test_mac_full_screen_hold_works_when_resistance_is_disabled(self):
         controller = self.mac(own_screens_hold_full_screen=True)
-        controller.cfg.crossing["own_screens_resistance"] = False
+        controller.cfg.crossing["resistance_px"] = 0
         controller._full_screen_app = "Synthetic full-screen app"
         event = dict(point=(105, 50), dx=10, dy=0)
         self.assertIsNone(controller._handle_local_mouse(1, event))
@@ -145,12 +144,14 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
                 self.assertEqual(self.positions, [])
 
     def qt(self):
-        sender_type = load_methods("win_app/sender.py", "LinkSender", ["_press_local_screens"],
-                                  dict(return_edge=return_edge, LOGGER=logging.getLogger(__name__)))
+        sender_type = load_methods("win_app/sender.py", "LinkSender",
+                                   ["_press_local_screens", "_setting", "_crossing_distance", "_resistance"],
+                                   dict(crossing_resistance=crossing_resistance, screen_options=screen_options,
+                                        return_edge=return_edge, LOGGER=logging.getLogger(__name__)))
         sender = sender_type()
         sender_type.crossing_held = property(lambda app: app.crossing_paused)
         self.positions = []
-        sender._config = SimpleNamespace(own_screens_resistance=True, own_screens_resistance_px=20,
+        sender._config = SimpleNamespace(crossing_resistance_px=20,
                                          own_screens_hold_full_screen=False)
         sender.crossing_paused = False
         sender._local_full_screen_active = False
@@ -170,7 +171,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
 
     def test_qt_maps_unequal_screens_with_resistance_off(self):
         sender = self.qt()
-        sender._config.own_screens_resistance = False
+        sender._config.crossing_resistance_px = 0
         sender._cached_monitors = lambda: [MONITORS[0], return_edge.Rect(100, 0, 100, 200)]
         self.assertTrue(sender._press_local_screens(10, 0, (95, 25)))
         self.assertEqual(self.positions[-1], (105, 50))
@@ -243,7 +244,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
                     dict(platform_parts=SimpleNamespace(WAYLAND=wayland),
                          QApplication=SimpleNamespace(screens=lambda: [object(), object()])))
                 window = window_type()
-                window._config = SimpleNamespace(own_screens_resistance=False,
+                window._config = SimpleNamespace(crossing_resistance_px=0,
                     own_screens_hold_full_screen=False, virtual_desktops={})
                 window._any_send = lambda: False
                 self.assertEqual(window._needs_capture(), not wayland)
@@ -264,7 +265,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
 
     def test_qt_hold_is_independent_of_resistance_and_pause_bypasses_it(self):
         sender = self.qt()
-        sender._config.own_screens_resistance = False
+        sender._config.crossing_resistance_px = 0
         sender._config.own_screens_hold_full_screen = True
         sender._local_full_screen_active = True
         self.assertTrue(sender._press_local_screens(200, 0, (99, 50)))
@@ -314,9 +315,10 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         window_type = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication",
                                   ["_needs_capture", "_start_sending"],
                                   dict(Config=object, platform_parts=SimpleNamespace(WAYLAND=False),
+                                       QApplication=SimpleNamespace(screens=lambda: MONITORS),
                                        LOGGER=logging.getLogger(__name__)))
         window = window_type()
-        window._config = SimpleNamespace(own_screens_resistance=True, own_screens_hold_full_screen=False,
+        window._config = SimpleNamespace(crossing_resistance_px=20, own_screens_hold_full_screen=False,
                                          portal_peek_enabled=False)
         window._any_send = lambda: False
         window._configure_trigger = lambda config: None

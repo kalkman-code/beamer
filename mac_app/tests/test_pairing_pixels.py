@@ -98,6 +98,12 @@ class PairingPixelsTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(phone_features())
+        if self._testMethodName in {
+            "test_code_pairing_leads_the_machines_and_uses_primary_style",
+            "test_pairing_dialog_geometry_at_minimum_and_large_logical_sizes",
+            "test_phone_button_visibility_tracks_the_feature_flag",
+        }:
+            self.enterContext(mock.patch.object(feature_flags, "PAIRING_QR_VISIBLE", True))
         self.window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             AppKit.NSMakeRect(0, 0, 720, 920), AppKit.NSWindowStyleMaskBorderless, AppKit.NSBackingStoreBuffered, False)
         self.window.setReleasedWhenClosed_(False)
@@ -811,6 +817,7 @@ class PairingPixelsTests(unittest.TestCase):
                     round(frame.size.width, 2), round(frame.size.height, 2)]})
             self.assertTrue(texts, f"No rendered read-only labels at {width}x{height}")
             if step == "code":
+                self.assertFalse(self.panel.qr_view.isHiddenOrHasHiddenAncestor())
                 qr = self.panel.qr_view.convertRect_toView_(self.panel.qr_view.bounds(), self.panel.qr_block)
                 caption = self.panel.qr_caption.view.convertRect_toView_(
                     self.panel.qr_caption.view.bounds(), self.panel.qr_block)

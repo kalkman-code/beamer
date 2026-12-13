@@ -195,11 +195,64 @@ class FileActionsTests(unittest.TestCase):
                 else:
                     store.set_files.assert_not_called()
 
-    def test_small_files_show_bytes_instead_of_zero_mebibytes(self):
+    def test_small_files_show_bytes_instead_of_zero_megabytes(self):
         for count, label in ((0, "0 bytes"), (1, "1 byte"), (1.9, "1 byte"), (2, "2 bytes")):
             self.assertEqual(ControlWindow._file_size(None, count), label)
         self.assertEqual(ControlWindow._file_size(None, 37), "37 bytes")
-        self.assertEqual(ControlWindow._file_size(None, 2048), "2.0 KiB")
+        self.assertEqual(ControlWindow._file_size(None, 999), "999 bytes")
+        self.assertEqual(ControlWindow._file_size(None, 1000), "1.0 KB")
+        self.assertEqual(ControlWindow._file_size(None, 1_500_000), "1.5 MB")
+        self.assertEqual(ControlWindow._file_size(None, 1_000_000_000), "1.0 GB")
+
+    def test_transfer_progress_uses_the_card_width_even_with_action_buttons(self):
+        from mac_app.tests.design_offscreen import offscreen_control_window, settle
+        window = offscreen_control_window(paired=True, cleanup=self.addCleanup)
+        window._select_page("transfers")
+        pending = dict(id="offer", direction="receive", state="offered", name="Field notes.wav",
+                       total=50_000_001, clipboard_over_limit=True, clipboard_limit=50_000_000)
+        active = dict(id="active", direction="send", state="transferring", name="Project.zip",
+                      total=1_400_000_000, done=612_000_000, speed=18_500_000)
+        window.controller.file_transfers.snapshot = lambda: [active, pending]
+        for width in (1024, 640, 1024):
+            window.window.setFrame_display_(((100000, 100000), (width, 760)), False)
+            window.windowDidResize_(None)
+            window._refresh_files()
+            settle(window.window)
+            available = window.pages["transfers"].contentView().bounds().size.width
+            title, detail, _ = window._files_row_views["offer"]
+            bar = window._files_row_views["active"][2]
+            with self.subTest(width=width):
+                self.assertGreater(bar.bounds().size.width, available * 0.6)
+                self.assertGreater(title.view.bounds().size.width, available * 0.6)
+                self.assertGreater(detail.view.bounds().size.width, min(available * 0.6, 360))
+                self.assertIn("50.0 MB", detail.text)
+                self.assertFalse(window.window.isVisible())
+
+    def test_clipboard_status_follows_the_receive_result(self):
+        item = dict(id="x", direction="receive", state="offered", total=50_000_001,
+                    clipboard_over_limit=True, clipboard_limit=50_000_000)
+        detail = Mock()
+        window = SimpleNamespace(
+            controller=Mock(), _refresh_pinned_portal_settings=Mock(), _files_peer_choices=(),
+            files_peer=Mock(), files_send_buttons=[], files_peer_note=Mock(), settings_store=Mock(),
+            _files_prefs=(True, 1024, str(Path.home() / "Downloads" / "Beamer"), False, 50, ()),
+            _file_actions=lambda record: (), _files_structure=(("x", None, ()),),
+            _file_size=lambda size: ControlWindow._file_size(None, size),
+            _files_row_views={"x": (Mock(), detail, Mock())})
+        window.controller.cfg.hide_addresses = False
+        window.controller.file_peers.return_value = ()
+        window.controller.file_transfers.snapshot.return_value = [item]
+        window.settings_store.current.return_value = {}
+        ControlWindow._refresh_files(window)
+        self.assertIn("Exceeds the 50.0 MB copy-paste limit", detail.set.call_args.args[0])
+        self.assertIn("limit by 1 B.", detail.set.call_args.args[0])
+        item["state"] = "complete"
+        ControlWindow._refresh_files(window)
+        self.assertNotIn("Exceeds", detail.set.call_args.args[0])
+        self.assertNotIn("Ready to paste", detail.set.call_args.args[0])
+        item["clipboard_populated"] = True
+        ControlWindow._refresh_files(window)
+        self.assertIn("Ready to paste", detail.set.call_args.args[0])
 
     def test_only_received_completed_files_offer_clipboard_and_reveal_actions(self):
         item = {"direction": "receive", "state": "complete", "path": "/synthetic/received"}
@@ -219,7 +272,7 @@ class FileActionsTests(unittest.TestCase):
         self.assertEqual(ControlWindow._file_actions(None, {**item, "state": "paused"}),
                          (("Resume", "resume"), ("Cancel", "cancel")))
 
-    def test_invalid_incoming_and_staging_limits_use_mib_and_restore_saved_values(self):
+    def test_invalid_incoming_and_staging_limits_use_mb_and_restore_saved_values(self):
         for method, field in ((ControlWindow.filesLimitChanged_, "files_limit"),
                               (ControlWindow.clipboardFilePasteLimitChanged_, "clipboard_file_paste_limit")):
             with self.subTest(field=field):
@@ -231,7 +284,7 @@ class FileActionsTests(unittest.TestCase):
                 window._files_prefs = object()
                 method(window, None)
                 window.files_feedback.set.assert_called_once_with(
-                    "Enter a whole number from 1 to 65,536 MiB.", ink="fault")
+                    "Enter a whole number from 1 to 65,536 MB.", ink="fault")
                 window._save_files.assert_not_called()
                 window._refresh_files.assert_called_once_with()
                 self.assertIsNone(window._files_prefs)

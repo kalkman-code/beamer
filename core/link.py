@@ -32,7 +32,7 @@ from core import protocol
 from core import key_routes
 from core import phone_layout
 from core import beam_wire
-from core import portal_wire
+from core import portal_wire, setup_once
 from core import picture_in_picture as pip
 from core import screen_ink
 from core.beam_link import BeamClient
@@ -1151,6 +1151,11 @@ class OutboundLink:
                 except (ValueError, OSError, TypeError):
                     LOGGER.info('Node message rejected')
             return
+        if kind == setup_once.MESSAGE:
+            callback = getattr(self._book, "setup_once_received", None)
+            if callback is not None and setup_once.read(message) is not None and self._setup_allowed():
+                callback(self.peer_id, self.key_id, message)
+            return
         if kind == portal_wire.MESSAGE:
             clean = portal_wire.read(message)
             if clean is not None and self._portal_allowed() and self._portal_key is self._session:
@@ -1505,6 +1510,9 @@ class OutboundLink:
                     or CAPABILITY not in self._own_caps or getattr(self._book, 'node_session', None) is None):
                 return False
             return self._enqueue(message, seq=False)
+        if kind == setup_once.MESSAGE:
+            return (setup_once.read(message) is not None and self._setup_allowed(outgoing=True)
+                    and self._enqueue(message, seq=False))
         if kind == portal_wire.MESSAGE:
             message = portal_wire.read(message)
             if message is None or not self._portal_may_send(message, self._session):
@@ -1648,6 +1656,12 @@ class OutboundLink:
         elif _CAP_FOR.get(kind) is not None and _CAP_FOR[kind] not in self._caps:
             return True
         return self._enqueue(message, seq=False)
+
+    def _setup_allowed(self, *, outgoing=False):
+        return (self._live and self._session is not None and not self._secure_endpoint
+                and not self.via_tunnel and setup_once.transport_allowed(
+                    self._book, self.peer_id, self.key_id, self.peer_platform,
+                    self._own_caps, self._caps, outgoing=outgoing))
 
     def _video_allowed(self):
         entry = self.entry()
@@ -1894,6 +1908,11 @@ class OutboundLink:
                 if (message.get('type') == 'app_beam' and
                         (session is not self._session or not self._app_beam_allowed()
                          or not self._app_beam_service.may_send(session, message))):
+                    with self._cond:
+                        self._writing = False
+                    continue
+                if (message.get('type') == setup_once.MESSAGE and
+                        (session is not self._session or not self._setup_allowed(outgoing=True))):
                     with self._cond:
                         self._writing = False
                     continue

@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 
+from core import feature_flags
 from core.audio_devices import OutputMonitor, OUTPUT_MONITOR_RETRY_SECONDS, default_endpoint
 from core.audio_apps import ALL_APPS
 from core.i18n import tr
@@ -214,17 +215,22 @@ class _MacSpeakerMute:
 class MacAudioAdapter:
     supports_activity_refresh = True
 
-    def __init__(self, helper=None, *, supported=None):
+    def __init__(self, helper=None, *, supported=None, mac_version=None):
         self.helper = str(helper or Path(sys.executable).parent / 'beamer-audio')
-        if supported is None:
+        if mac_version is None:
             try:
-                supported = (sys.platform == 'darwin' and tuple(map(int, platform.mac_ver()[0].split('.')[:2])) >= (14, 2)
-                             and os.path.isfile(self.helper) and os.access(self.helper, os.X_OK))
+                mac_version = (tuple(map(int, platform.mac_ver()[0].split('.')[:2]))
+                               if sys.platform == 'darwin' else (0, 0))
             except ValueError:
-                supported = False
+                mac_version = (0, 0)
+        self.mac_version = tuple(mac_version)
+        if supported is None:
+            supported = (sys.platform == 'darwin' and self.mac_version >= (14, 2)
+                         and os.path.isfile(self.helper) and os.access(self.helper, os.X_OK))
         self.supported = bool(supported)
         self.sources = ()
         self._all_captures = set()
+        self._tap_only_captures = set()
         self._players = set()
         self._mic_captures = set()
         self._mic_players = set()
@@ -346,10 +352,14 @@ class MacAudioAdapter:
                 and isinstance(item.get('id'), str) and item['id']
                 and is_virtual_mic_device(item.get('name', ''))]
 
+    def _tap_only_clock_supported(self):
+        return self.supported and self.mac_version >= (14, 4)
+
     def snapshot(self, *, active=True, probe_mic=False):
         outputs = self.enumerate_outputs()
         mic_outputs = self.enumerate_mic_outputs(outputs)
         available = self.supported and not self._closed
+        tap_only = feature_flags.AUDIO_SWITCH_ENABLED and available and self._tap_only_clock_supported()
         blockers = {}
         if available and probe_mic:
             permission = self._preflight('mic-preflight')
@@ -366,7 +376,13 @@ class MacAudioAdapter:
                     mic_capture_available=available,
                     mic_playback_available=available and bool(mic_outputs),
                     mic_permission=self.mic_permission if available else 'unavailable',
-                    mic_outputs=mic_outputs, mic_inputs=inputs)
+                    mic_outputs=mic_outputs, mic_inputs=inputs,
+                    mac_tap_no_blackhole=feature_flags.AUDIO_SWITCH_ENABLED and available,
+                    tap_only_clock_available=tap_only,
+                    supports_duplex_all_apps=tap_only,
+                    supports_per_app_routing=feature_flags.audio_mixer_enabled() and available,
+                    supports_per_app_remote_only=feature_flags.audio_mixer_enabled() and available,
+                    supports_other_apps_exclusion=feature_flags.audio_mixer_enabled() and available)
 
     def snapshot_automatic(self, role):
         state = self.snapshot(probe_mic=role == 'controller')
@@ -390,10 +406,18 @@ class MacAudioAdapter:
                          automatic_permission=self.system_audio_permission() if clock else 'unavailable')
         return state
 
-    def capture_automatic(self, endpoint, *, mute_local_speaker=False):
+    def capture_automatic(self, endpoint, *, mute_local_speaker=False, tap_only_clock=False):
+        if tap_only_clock and not feature_flags.AUDIO_SWITCH_ENABLED:
+            raise OSError('Standalone audio capture is disabled')
         with self._lock:
             if self._closed or self.system_audio_permission() != 'ready':
                 raise PermissionError('System audio permission is not granted')
+            if tap_only_clock and self._tap_only_clock_supported():
+                self._has_live_workers(self._tap_only_captures)
+                worker = self._worker(['tap-all-live', str(os.getpid()), '--clock-mode', 'tap-only',
+                                       '--mute-behavior', 'muted'])
+                self._tap_only_captures.add(worker)
+                return worker
             if self._has_live_workers(self._players):
                 raise OSError('Stop Beamer playback before capturing all apps')
             self._has_live_workers(self._all_captures)
@@ -409,6 +433,47 @@ class MacAudioAdapter:
             if self._closed or self.system_audio_permission() != 'ready':
                 raise PermissionError('System audio permission is not granted')
             return self._worker(['tap-live', ','.join(map(str, pids)), '--capture-clock', endpoint])
+
+    def capture_program(self, pids, *, mute_local=True, endpoint=None, tap_only_clock=None):
+        """Capture one programme's PID set via Core Audio process tap without BlackHole."""
+        if not feature_flags.audio_mixer_enabled():
+            raise OSError('Per-programme audio capture is disabled')
+        with self._lock:
+            if self._closed or self.system_audio_permission() != 'ready':
+                raise PermissionError('System audio permission is not granted')
+            if not pids or len(pids) > 32 or any(type(pid) is not int or pid <= 0 for pid in pids):
+                raise ValueError('Choose between one and 32 source process IDs')
+            use_tap_only = self._tap_only_clock_supported() if tap_only_clock is None else bool(tap_only_clock)
+            args = ['tap-live', ','.join(map(str, sorted(set(pids))))]
+            if use_tap_only:
+                args.extend(['--clock-mode', 'tap-only'])
+            elif endpoint:
+                args.extend(['--capture-clock', endpoint])
+            args.extend(['--mute-behavior', 'muted' if mute_local else 'unmuted'])
+            return self._worker(args)
+
+    def capture_other_apps(self, excluded_pids=(), *, mute_local=True, endpoint=None, tap_only_clock=None):
+        """Capture all apps except Beamer and explicitly overridden programme PIDs."""
+        if not feature_flags.audio_mixer_enabled():
+            raise OSError('Per-programme audio capture is disabled')
+        with self._lock:
+            if self._closed or self.system_audio_permission() != 'ready':
+                raise PermissionError('System audio permission is not granted')
+            use_tap_only = self._tap_only_clock_supported() if tap_only_clock is None else bool(tap_only_clock)
+            if not use_tap_only and self._has_live_workers(self._players):
+                raise OSError('Stop Beamer playback before capturing all apps')
+            args = ['tap-all-live', str(os.getpid())]
+            if use_tap_only:
+                args.extend(['--clock-mode', 'tap-only'])
+            elif endpoint:
+                args.extend(['--capture-clock', endpoint])
+            args.extend(['--mute-behavior', 'muted' if mute_local else 'unmuted'])
+            clean_excluded = sorted({pid for pid in excluded_pids if type(pid) is int and pid > 0})
+            if clean_excluded:
+                args.extend(['--exclude-pids', ','.join(map(str, clean_excluded[:64]))])
+            worker = self._worker(args)
+            (self._tap_only_captures if use_tap_only else self._all_captures).add(worker)
+            return worker
 
     def capture_automatic_mic(self, endpoint, *, selected=False):
         with self._lock:
@@ -539,7 +604,7 @@ class MacAudioAdapter:
     def close(self):
         with self._lock:
             self._closed = True
-            for worker in (list(self._all_captures) + list(self._players)
+            for worker in (list(self._all_captures) + list(self._tap_only_captures) + list(self._players)
                            + list(self._mic_captures) + list(self._mic_players)):
                 worker.close()
             if self._output_monitor is not None:

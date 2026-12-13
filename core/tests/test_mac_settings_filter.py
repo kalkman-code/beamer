@@ -69,6 +69,9 @@ class MacSettingsFilterTests(unittest.TestCase):
         search = self.filter()
         search.scope = 'app'
         search.line_width = Mock()
+        search.holder_max = Mock()
+        search.line_leading = Mock()
+        search.line_centre = Mock()
         # The search now uses the window's sidebar width (02f593efa).
         search.window._sidebar_width_at = Mock(return_value=56)
         for editing in (True, False):
@@ -79,6 +82,9 @@ class MacSettingsFilterTests(unittest.TestCase):
                 for width, content_width in ((480, 423), (479, 479)):
                     search.resize(width)
                     search.window._sidebar_width_at.assert_called_with(width)
+                    search.holder_max.setConstant_.assert_called_with(tokens.PAGE_CONTENT_MAX)
+                    search.line_leading.setActive_.assert_called_with(False)
+                    search.line_centre.setActive_.assert_called_with(True)
                     search.line_width.setConstant_.assert_called_with(
                         content_width - 2 * tokens.CARD_PADDING)
                     self.assertIs(search.active_field(), field)

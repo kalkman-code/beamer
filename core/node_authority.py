@@ -46,7 +46,8 @@ def payload_allowed(settings, peer, message, *, outgoing=False):
         return False
     if role == 'full':
         if settings.get('node_children'):
-            return kind not in (protocol.MSG_SETTINGS, protocol.MSG_ARRANGEMENT) and not kind.startswith('group_')
+            return (kind not in (protocol.MSG_SETTINGS, protocol.MSG_ARRANGEMENT, 'setup_once')
+                    and not kind.startswith('group_'))
         return True
     record = node_mode.load_record(settings)
     peer = peer_text(peer)

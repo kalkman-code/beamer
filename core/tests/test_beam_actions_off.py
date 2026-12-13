@@ -1,7 +1,4 @@
-"""Beamer 1.6 ships with Beam and the edge and desktop actions off (feature_flags.BEAM_ENABLED).
-
-Nothing may run an action and no peer may start one, yet whatever the profile saved stays exactly as it
-was so 1.6.1 can switch it all back on."""
+"""With Beam switched off, saved actions must stay intact and inactive."""
 
 import copy
 import importlib
@@ -37,10 +34,15 @@ def edge_config(action, **row):
                               action=action, enabled=True, **row)], accept_remote=True)
 
 
-class TheFlagIsOffForTheRelease(unittest.TestCase):
-    def test_beam_and_actions_ship_off(self):
-        self.assertIs(feature_flags.BEAM_ENABLED, False)
+def setUpModule():
+    from core import support_matrix
+    # DEVICE_ONLY is assembled at import time. Restore it after restoring the flag.
+    unittest.addModuleCleanup(importlib.reload, support_matrix)
+    unittest.enterModuleContext(mock.patch.object(feature_flags, "BEAM_ENABLED", False))
+    importlib.reload(support_matrix)
 
+
+class DisabledActions(unittest.TestCase):
     def test_only_full_screen_return_keeps_running(self):
         for kind in DESKTOP_KINDS + ("ssh",):
             self.assertFalse(feature_flags.action_runs(kind), kind)
@@ -164,10 +166,6 @@ class AnActionEdgeStaysBlocked(unittest.TestCase):
 
 
 class TheComparisonPageDropsTheActionRows(unittest.TestCase):
-    def tearDown(self):
-        from core import support_matrix
-        importlib.reload(support_matrix)
-
     def test_rows_and_notes_return_with_the_flag(self):
         from core import support_matrix
         self.assertEqual(len(support_matrix.MATRIX), 37)
@@ -175,11 +173,18 @@ class TheComparisonPageDropsTheActionRows(unittest.TestCase):
                       "Beam gestures, library and drafts"):
             self.assertFalse(support_matrix.is_shown(title), title)
         self.assertTrue(support_matrix.is_shown("Edge resistance"))
+        self.assertIn("Edge segments and corners", dict(support_matrix.MATRIX))
+        for note in support_matrix.PLATFORM_FEATURES:
+            self.assertNotIn("Beam gesture", note)
+            self.assertNotIn("desktop actions", note)
+            self.assertNotIn("desktop edge actions", note)
         self.assertNotIn("Beam drafts can be inspected and saved; draft execution is disabled.",
                          support_matrix.DEVICE_ONLY)
+        self.addCleanup(importlib.reload, support_matrix)
         with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
             importlib.reload(support_matrix)
             self.assertTrue(support_matrix.is_shown("Beam gestures, library and drafts"))
+            self.assertTrue(any("Beam gesture" in note for note in support_matrix.PLATFORM_FEATURES))
             self.assertIn("Beam drafts can be inspected and saved; draft execution is disabled.",
                           support_matrix.DEVICE_ONLY)
 

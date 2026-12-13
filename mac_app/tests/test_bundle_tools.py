@@ -259,9 +259,12 @@ class SignExistingTests(unittest.TestCase):
             "git": '#!/bin/sh\nprintf "git %s\\n" "$*" >> "$BUILD_TRACE"\ncase "$*" in *rev-list*) echo 42;; esac\n',
             "xcrun": '#!/bin/sh\nprintf "xcrun %s\\n" "$*" >> "$BUILD_TRACE"\n[ "$1" = stapler ]\n',
             "spctl": '#!/bin/sh\nprintf "spctl %s\\n" "$*" >> "$BUILD_TRACE"\n',
+            # Use the same system interpreter as the other plist fixtures. The
+            # isolated signing shell drops DYLD_FRAMEWORK_PATH, so relaunching
+            # a relocated framework's sys.executable here can abort in dyld.
             "python3": '#!/bin/sh\nprintf "python3 %s\\n" "$*" >> "$BUILD_TRACE"\n'
                        'if [ "${2:-}" = "${PLIST_CHECK_SCRIPT:-}" ]; then '
-                       'exec "$PLIST_CHECK_PYTHON" "$@"; fi\n'
+                       'exec /usr/bin/python3 "$@"; fi\n'
                        'if [ -n "${PREFLIGHT_REWRITE_BUNDLE_ID:-}" ]; then '
                        '/usr/bin/python3 -c \'import os,plistlib; p=os.environ["APP"]+"/Contents/Info.plist"; d=plistlib.load(open(p,"rb")); d["CFBundleIdentifier"]=os.environ["PREFLIGHT_REWRITE_BUNDLE_ID"]; plistlib.dump(d,open(p,"wb"))\'; fi\n',
             "ditto": '#!/bin/sh\nexec cp -R "$1" "$2"\n',
@@ -383,7 +386,9 @@ class SignExistingTests(unittest.TestCase):
                             printf '%s\\n' "$(cat "$certificate_file")" "$embedded_chain" > "$cms"
                         fi
                         exit 0;;
-                    --verify) exit 0;;
+                    --verify)
+                        if [ "${target##*.}" = dmg ] && [ "$INVALID_DMG" = 1 ]; then exit 9; fi
+                        exit 0;;
                 esac
                 [ -n "$selector" ] || exit 9
                 if [ "${SIGN_DMG_FAIL:-0}" = 1 ] && [ "${target##*.}" = dmg ]; then
@@ -443,7 +448,6 @@ class SignExistingTests(unittest.TestCase):
                    BEAMER_SIGN_KEYCHAIN=str(self.root / "managed.keychain-db") if keychain else "",
                    BEAMER_SIGN_KEYCHAIN_IDENTITY=self.identity if keychain else "",
                    PLIST_CHECK_SCRIPT=str(self.mac / "plist_check.py"),
-                   PLIST_CHECK_PYTHON=sys.executable,
                    TMPDIR=str(self.root))
         env.update(extra_env)
         return env
@@ -752,6 +756,18 @@ class SignExistingTests(unittest.TestCase):
         self.assertEqual(len(dmg_signs), 1, dmg_signs)
         self.assertIn(f"--sign {self.fingerprint} --timestamp ", dmg_signs[0])
         self.assertIn(f"--keychain {self.root / 'managed.keychain-db'} ", dmg_signs[0])
+        trace = self.build_trace.read_text()
+        checks = [line for line in trace.splitlines()
+                  if line.startswith("codesign --verify") and line.endswith("/Beamer.dmg")]
+        self.assertEqual(len(checks), 2)
+        self.assertIn(f'certificate leaf = H"{self.fingerprint}"', checks[0])
+        self.assertLess(trace.index(checks[0]), trace.index("notarise submit"))
+        self.assertGreater(trace.rindex(checks[-1]), trace.index("notarise submit"))
+
+    def test_invalid_image_signature_stops_before_notarisation(self):
+        result = self.run_rosetta_sign(release_dmg=True, INVALID_DMG="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("notarise submit", self.build_trace.read_text())
 
     def test_release_dmg_sign_failure_stops_before_its_notary_submission(self):
         result = self.run_rosetta_sign(release_dmg=True, SIGN_DMG_FAIL="1")
@@ -1018,6 +1034,8 @@ class BundledBytecodeTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "Mac packaging uses BSD sed")
     def test_build_omits_dependency_test_data_and_keeps_runtime_modules(self):
         app = self.make_bundle({"test/certdata/sample.pem": b"fixture",
+                                "setuptools/tests/main.c": b"fixture",
+                                "setuptools/_distutils/tests/extension.c": b"fixture",
                                 "core/pairing.pyc": importlib.util.MAGIC_NUMBER})
         lib = app / "Contents/Resources/lib"
         package = lib / "python3.12/setuptools"
@@ -1039,8 +1057,12 @@ class BundledBytecodeTests(unittest.TestCase):
             self.assertEqual(archive.namelist(), ["core/pairing.pyc"])
 
     def test_a_module_compiled_by_another_python_is_named(self):
+        # Xcode runs these fixtures on 3.9, the bundle builder on 3.12.
+        # Use the other interpreter's header so the mixed archive stays mixed.
+        python39, python312 = b"a\r\r\n", b"\xcb\r\r\n"
+        foreign = python312 if importlib.util.MAGIC_NUMBER == python39 else python39
         app = self.make_bundle({"widgets.pyc": importlib.util.MAGIC_NUMBER,
-                                "grouped_input_pages.pyc": b"a\r\r\n"})
+                                "grouped_input_pages.pyc": foreign})
         self.assertEqual(bundle_tools.foreign_bytecode(app),
                          ["Contents/Resources/lib/python312.zip:grouped_input_pages.pyc"])
 

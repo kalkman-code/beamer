@@ -25,8 +25,14 @@ class NativeDisplayDragTests(unittest.TestCase):
         appkit = SimpleNamespace(NSEventModifierFlagOption=1, NSCursor=SimpleNamespace(
             closedHandCursor=lambda: cursor, arrowCursor=lambda: cursor))
         cls = load_methods("mac_app/diagram.py", "AtlasCanvas",
-                           ["mouseDown_", "mouseUp_", "_corner_hit"], {"AppKit": appkit, "core_ways": ways})
+                           ["mouseDown_", "mouseUp_", "_corner_hit", "_focus_tile"],
+                           {"AppKit": appkit, "core_ways": ways})
         canvas = cls()
+        canvas.advanced_edges = False
+        canvas.easy_mode = True
+        canvas.segment_drag = canvas.segment_press = None
+        canvas.labels = {"own": "Main"}
+        canvas.setAccessibilityLabel_ = Mock()
         canvas.window = lambda: SimpleNamespace(makeFirstResponder_=Mock())
         canvas.convertPoint_fromView_ = lambda point, view: point
         canvas._resize_hit = lambda point: None
@@ -63,6 +69,8 @@ class NativeDisplayDragTests(unittest.TestCase):
     def test_mac_plain_own_display_drag_wins_over_nominal_peer(self):
         canvas = self.mac()
         canvas.mouseDown_(self.mac_event())
+        self.assertEqual(canvas.selected, "own")
+        canvas.setAccessibilityLabel_.assert_called_once_with("Selected computer: Main")
         self.assertEqual(canvas.dragging["key"], "own")
         self.assertEqual(canvas.dragging["display"], "one")
 
@@ -131,10 +139,16 @@ class NativeDisplayDragTests(unittest.TestCase):
                              FocusReason=SimpleNamespace(MouseFocusReason=1),
                              CursorShape=SimpleNamespace(ArrowCursor=1))
         cls = load_methods("win_app/diagram.py", "AtlasCanvas",
-                           ["mousePressEvent", "mouseReleaseEvent"],
+                           ["mousePressEvent", "mouseReleaseEvent", "_selection_message", "_set_description"],
                            {"Qt": qt, "QPointF": lambda point: point,
+                            "OTHER": "Other computer", "RESIZE_HELP": "Resize help",
                             "motion": SimpleNamespace(stop=Mock()), "ways": ways})
         canvas = cls()
+        canvas.advanced_edges = False
+        canvas.easy_mode = True
+        canvas._segment_drag = canvas._segment_press = None
+        canvas.labels = {"own": "Main"}
+        canvas.setAccessibleDescription = Mock()
         canvas._resize_at = canvas._third_at = lambda point: None
         canvas._shows_cycle = lambda peer: False
         canvas.profile_mode = canvas.read_only = False
@@ -161,6 +175,7 @@ class NativeDisplayDragTests(unittest.TestCase):
     def test_win_plain_own_display_drag(self):
         canvas = self.win()
         canvas.mousePressEvent(self.win_event())
+        canvas.setAccessibleDescription.assert_called_once_with("Selected computer: Main Resize help")
         self.assertEqual(canvas._drag, "own")
         self.assertEqual(canvas._drag_display, "one")
 

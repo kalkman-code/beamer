@@ -20,6 +20,21 @@ BASE = {"host": "192.0.2.3", "port": 51820, "auth_token": "shared-token"}
 
 
 class InputModeConfigTests(unittest.TestCase):
+    def test_sidebar_by_task_is_local_boolean_and_survives_reload(self):
+        from core import settings_sync
+        config = config_from_dict(BASE)
+        self.assertIs(config.sidebar_by_task, False)
+        config.sidebar_by_task = True
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            app_config.save_config(path, config)
+            restored = app_config.load_config(path, unpaired_ok=True)
+            self.assertIs(restored.sidebar_by_task, True)
+            self.assertNotIn("sidebar_by_task", settings_sync.pc_values(restored))
+        for invalid in (1, None, "yes"):
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
+                config_from_dict(dict(BASE, sidebar_by_task=invalid))
+
     def test_cursor_concealment_defaults_off_and_explicit_values_round_trip(self):
         config = config_from_dict(BASE)
         self.assertFalse(config.cursor_concealment)

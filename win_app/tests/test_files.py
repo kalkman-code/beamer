@@ -18,7 +18,7 @@ import app_config
 from core import alpha, clipboard as clipboard_module, protocol, receiver
 from core.tests.app_methods import load_methods
 from core.tests.responder_harness import Settings, entry, token
-from files_view import FilesPage, TransferRow, copy_local_files, local_clipboard_paths, make_receive_prompt
+from files_view import FilesPage, TransferRow, byte_count, copy_local_files, local_clipboard_paths, make_receive_prompt
 
 
 class Service:
@@ -44,6 +44,11 @@ class Service:
 
 
 class FilesConfigTests(unittest.TestCase):
+    def test_decimal_transfer_sizes(self):
+        for size, label in ((999, "999 B"), (1000, "1.0 KB"), (1_000_000, "1.0 MB"),
+                            (1_500_000_000, "1.5 GB"), (1_000_000_000_000, "1.0 TB")):
+            self.assertEqual(byte_count(size), label)
+
     def test_receiving_defaults_on_and_explicit_off_round_trips(self):
         config = app_config.default_config()
         self.assertTrue(config.files_receive)
@@ -482,6 +487,20 @@ class FilesViewTests(unittest.TestCase):
         self.service.items[0] = {**pending, "state": "complete"}
         self.page.refresh([])
         self.assertIs(body.itemAt(body.indexOf(self.page.empty) + 1).widget(), self.page._rows["newer"])
+
+    def test_clipboard_status_follows_the_receive_result(self):
+        row = TransferRow(self.service)
+        self.addCleanup(row.deleteLater)
+        item = dict(id="x", direction="receive", state="offered", total=50_000_001,
+                    clipboard_over_limit=True, clipboard_limit=50_000_000)
+        row.refresh(item)
+        self.assertIn("Exceeds the 50.0 MB copy-paste limit", row.status.text())
+        self.assertIn("limit by 1 B.", row.status.text())
+        row.refresh(dict(item, state="complete"))
+        self.assertNotIn("Exceeds", row.status.text())
+        self.assertNotIn("Ready to paste", row.status.text())
+        row.refresh(dict(item, state="complete", clipboard_populated=True))
+        self.assertIn("Ready to paste", row.status.text())
 
     def test_copy_prefers_received_children_to_enclosing_transfer_folder(self):
         with TemporaryDirectory() as folder:

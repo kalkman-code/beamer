@@ -4,6 +4,7 @@ import copy
 import unittest
 
 import test_paint_tools as fixture
+from mac_app.tests.legacy_zone_fixture import setUpModule  # noqa: F401
 from mac_app.tests.design_offscreen import AppKit, settle
 
 

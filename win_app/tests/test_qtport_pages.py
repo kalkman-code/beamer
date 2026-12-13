@@ -32,6 +32,7 @@ import app_config
 import motion
 import pages_win
 import theme
+import widgets
 from core.tests import responder_harness
 from phone_features_fixture import phone_features
 from render_settings_layout import capture_document, make_contact_sheet
@@ -50,6 +51,26 @@ def page_parts(window):
     current = window.stack.currentWidget()
     scroll = current if isinstance(current, QScrollArea) else current.findChild(QScrollArea)
     return scroll, scroll.widget() if scroll else current
+
+
+def segment_caption_fits(combo, room):
+    """Measure the label sent to Qt, while the model keeps the full peer name."""
+    full = combo.currentText()
+    metrics = combo.fontMetrics()
+    expected = metrics.elidedText(full, Qt.TextElideMode.ElideRight, room - 2)
+    painted = []
+
+    class RecordingPainter(widgets.QStylePainter):
+        def drawControl(self, element, option):
+            if element == QStyle.ControlElement.CE_ComboBoxLabel:
+                painted.append(option.currentText)
+            return super().drawControl(element, option)
+
+    with mock.patch.object(widgets, "QStylePainter", RecordingPainter):
+        combo.grab()
+    return (painted == [expected] and expected.endswith("…") and len(expected) > 1
+            and metrics.horizontalAdvance(expected) <= room - 2
+            and combo.toolTip() == full and combo.currentText() == full)
 
 
 def geometry_issues(window, page):
@@ -90,6 +111,9 @@ def geometry_issues(window, page):
             room = control.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
                 QStyle.SubControl.SC_ComboBoxEditField, control).width()
             if control.fontMetrics().horizontalAdvance(control.currentText()) > room:
+                bar = getattr(window.crossing_page, "segment_bar", None)
+                if bar is not None and control is bar.segment_choice and segment_caption_fits(control, room):
+                    continue
                 issues.append({"kind": "select_text", "text": control.currentText(),
                                "width": control.width(), "room": room})
         elif isinstance(control, QLabel) and control.text() and control.wordWrap():

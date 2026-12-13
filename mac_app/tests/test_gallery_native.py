@@ -17,18 +17,19 @@ class GalleryInteractionTests(unittest.TestCase):
         self.window = self.control.window
         self.window.setFrame_display_(((100000, 100000), (1100, 900)), False)
         self.control._select_page("design")
-        # The styles section is always open on the grouped page, so there is no row to click first.
-        section = self.control.grouped_design_panels["styles"]
-        self.assertTrue(section.is_open)
-        self.library = self.control.glow_style_select
         settle(self.window)
+        # The gallery now lives inside the selected animation card.
+        styles = self.control.grouped_design_anchors["styles"][1]
+        self.library = self.control.glow_style_select
+        self.assertTrue(styles.isDescendantOf_(self.control.grouped_design_preview.panel))
+        self.assertTrue(self.library.view.isDescendantOf_(styles))
+        self.assertFalse(self.library.view.isHiddenOrHasHiddenAncestor())
 
     def tearDown(self):
         self.control.tile_hover.stop()
         self.control.previews.stop()
         self.control.appearance_watch.stop()
         self.window.close()
-        self.window.setContentView_(None)
 
     def test_middle_tile_click_and_slider_keep_the_exact_variant_after_refresh_and_save(self):
         library = self.library

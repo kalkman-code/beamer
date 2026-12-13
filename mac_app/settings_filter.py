@@ -302,6 +302,9 @@ class SettingsFilter:
                          if key == 'styles' else ())
                 yield from add(key, title, '', root, extra=extra)
         if page == 'crossing':
+            edges = control.crossing_page.advanced_edges_row.view
+            if not edges.isHidden():
+                yield from add('advanced-edges', tr('Advanced edges'), '', edges)
             for key, section in control.crossing_page.sections.items():
                 if not section.view.isHidden():
                     yield from add('crossing:' + key, section.heading.text, '', section.view)
@@ -645,7 +648,7 @@ class SettingsFilter:
                    'app': {'this-window': 'appearance', 'this-window/appearance': 'appearance', 'startup': 'login'},
                    'design': {'artwork': 'sharing', 'frame-rate': 'playback'},
                    'crossing': {'protection': 'guard', 'switching': 'shortcut', 'map/profiles': 'profiles',
-                                'advanced-edges': 'advanced-mode', 'vm-screen': 'vm-display',
+                                'vm-screen': 'vm-display',
                                 'other-controls': 'ways'},
                    'features': {'keyboard/key-routes': 'key-routes'}}
         section = aliases.get(page, {}).get(section, section)
@@ -658,8 +661,12 @@ class SettingsFilter:
             root = panel.view
             mark_heading, panel_root = panel.panel, root
         elif page == 'crossing':
-            if section == 'map/display-size':
+            if section == 'advanced-edges':
+                root = control.crossing_page.advanced_edges_row.view
+            elif section == 'map/display-size':
                 root = control.map_display_size_row.view
+            elif section == 'map/sharing':
+                root = control.crossing_page.crossing_sharing.view
             elif section == 'desktop-actions/check-destinations':
                 root = control.local_actions_editor.setup_module.view
             else:

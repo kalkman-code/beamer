@@ -18,7 +18,7 @@ OPUS="$TOOLCHAIN/libopus.0.dylib"
 MARKER="$TOOLCHAIN/.complete"
 
 universal() {
-    lipo -verify_arch arm64 "$1" 2>/dev/null && lipo -verify_arch x86_64 "$1" 2>/dev/null
+    lipo "$1" -verify_arch arm64 2>/dev/null && lipo "$1" -verify_arch x86_64 2>/dev/null
 }
 
 ready() {
@@ -124,7 +124,7 @@ for arch in arm64 x86_64; do
         cd "$target/opus-$OPUS_VERSION"
         CFLAGS="-O2 -arch $arch -mmacosx-version-min=$deployment -ffile-prefix-map=$TOOLCHAIN=." \
             LDFLAGS="-arch $arch -mmacosx-version-min=$deployment" \
-            ./configure --build=arm64-apple-darwin --host="$arch-apple-darwin" \
+            ./configure --build="$(uname -m)-apple-darwin" --host="$arch-apple-darwin" \
             --prefix="$target/install" --enable-shared --disable-static --disable-extra-programs --disable-doc
         make -j"$JOBS"
         make install

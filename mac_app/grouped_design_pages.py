@@ -77,13 +77,23 @@ def _menu_row(title, choice):
     # The spacer takes spare width while the native menu keeps its measured caption width.
     for view in (caption.view, choice.view, widgets.box()):
         row.addArrangedSubview_(view)
+    # The 30-point menu wrapper is taller than its native popup. Centre the
+    # face itself so its spare space cannot move above or below the caption.
+    align = choice.popup.centerYAnchor().constraintEqualToAnchor_(caption.view.centerYAnchor())
+    align.setPriority_(999)
+    align.setActive_(True)
     return row
 
 
 def _top_aligned(content):
     column = widgets.box()
     column.addSubview_(content)
+    # The two columns share a height. Keep spare space below the shorter
+    # stack instead of distributing it among its segmented controls.
+    fit = content.heightAnchor().constraintEqualToConstant_(0)
+    fit.setPriority_(AppKit.NSLayoutPriorityFittingSizeCompression)
     AppKit.NSLayoutConstraint.activateConstraints_([
+        fit,
         content.leadingAnchor().constraintEqualToAnchor_(column.leadingAnchor()),
         content.trailingAnchor().constraintEqualToAnchor_(column.trailingAnchor()),
         content.topAnchor().constraintEqualToAnchor_(column.topAnchor()),
@@ -183,7 +193,10 @@ def apply(owner, page_key, page):
     widgets.add(owner.design_browse, owner.saved_designs_row)
     def fit_editor():
         owner.window.contentView().layoutSubtreeIfNeeded()
-        columns.update_orientation(owner.design_browse.bounds().size.width)
+        # The horizontal stack can hold the document wider than its clip view.
+        # Use the space inside the visible page insets when deciding to stack.
+        browse = owner.design_browse
+        columns.update_orientation(widgets.available_column_width(browse, browse.bounds().size.width))
         equal_columns.setActive_(columns.orientation() == AppKit.NSUserInterfaceLayoutOrientationHorizontal)
     owner._grouped_fit_design_preview = fit_editor
     owner.grouped_design_anchors = {

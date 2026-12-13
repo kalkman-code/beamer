@@ -93,6 +93,58 @@ msgstr "Audio · En attente de votre réponse"
 msgid "Mute this computer's speakers while I'm controlling the other one"
 msgstr "Couper les haut-parleurs de cet ordinateur pendant que je contrôle l’autre"
 
+#: core/audio_page_model.py win_app/page_homes.py
+msgid "Audio switch"
+msgstr "Commutateur audio"
+
+#: core/audio_page_model.py core/overview.py mac_app/audio_page.py win_app/audio_page.py win_app/page_homes.py
+msgid "Output device"
+msgstr "Périphérique de sortie"
+
+#: core/audio_page_model.py win_app/page_homes.py
+msgid "Share microphone"
+msgstr "Partager le microphone"
+
+#: core/audio_page_model.py
+msgid "App mixer"
+msgstr "Mixeur d’applications"
+
+#: core/audio_page_model.py
+msgid "Play on"
+msgstr "Lire sur"
+
+#: core/audio_page_model.py core/input_sources.py core/node_editor_model.py core/node_runtime.py core/overview.py core/profiles.py mac_app/beam_ui.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/overview_page.py mac_app/settings_ledger.py win_app/beam_page.py win_app/crossing_page_qt.py win_app/diagram.py win_app/feature_previews.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/overview_page.py win_app/page_homes.py win_app/pages_win.py win_app/virtual_desktop_controls.py
+msgid "This computer"
+msgstr "Cet ordinateur"
+
+#: core/audio_page_model.py
+msgid "Follow keyboard and mouse"
+msgstr "Suivre le clavier et la souris"
+
+#: core/audio_page_model.py
+msgid "Other apps"
+msgstr "Autres applications"
+
+#: core/audio_page_model.py
+msgid "Same as computer"
+msgstr "Comme l’ordinateur"
+
+#: core/audio_page_model.py mac_app/easy_edge_popover.py mac_app/edge_tools.py mac_app/grouped_crossing_pages.py mac_app/shortcut_customiser.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/shortcut_customiser.py
+msgid "Reset"
+msgstr "Réinitialiser"
+
+#: core/audio_page_model.py core/key_routes.py
+msgid "Mute"
+msgstr "Muet"
+
+#: core/audio_page_model.py
+msgid "Unmute"
+msgstr "Rétablir le son"
+
+#: core/audio_page_model.py
+msgid "Volume"
+msgstr "Volume"
+
 #: core/audio_page_model.py
 msgid "Audio routing is off."
 msgstr "Le transfert audio est désactivé."
@@ -133,6 +185,10 @@ msgstr "L’ordinateur récepteur envoie déjà du son."
 msgid "Sound plays where your keyboard and mouse are."
 msgstr "Le son est diffusé là où vous utilisez le clavier et la souris."
 
+#: core/audio_page_model.py
+msgid "Saved computer (unavailable)"
+msgstr "Ordinateur enregistré (indisponible)"
+
 #: core/audio_page_model.py mac_app/bridge.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/wake.py win_app/pages_win.py
 msgid "the other computer"
 msgstr "l’autre ordinateur"
@@ -144,6 +200,22 @@ msgstr "En attente de votre réponse"
 #: core/audio_page_model.py
 msgid "Take control of a paired computer to hear its sound"
 msgstr "Prenez le contrôle d’un ordinateur associé pour entendre son son"
+
+#: core/audio_page_model.py
+msgid "Saved output unavailable. Choose another output."
+msgstr "Sortie enregistrée indisponible. Choisissez une autre sortie."
+
+#: core/audio_page_model.py mac_app/audio_page.py win_app/audio_page.py
+msgid "Muted"
+msgstr "Muet"
+
+#: core/audio_page_model.py
+msgid "Uses built-in macOS audio capture. No extra driver needed to hear sound."
+msgstr "Utilise la capture audio intégrée de macOS. Aucun pilote supplémentaire n’est nécessaire pour entendre le son."
+
+#: core/audio_page_model.py
+msgid "Per-app routing captures each app cleanly. Original speaker mute per app is coming after Windows verification."
+msgstr "L’acheminement par application capture chaque application proprement. La coupure des haut-parleurs d’origine par application arrivera après vérification sur Windows."
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -176,7 +248,7 @@ msgstr "Le son des autres ordinateurs est désactivé"
 msgid "Pair a computer to hear its sound"
 msgstr "Associez un ordinateur pour entendre son son"
 
-#: core/audio_page_model.py mac_app/tray_menu.py win_app/kvm_bridge_win.py
+#: core/audio_page_model.py mac_app/audio_page.py mac_app/tray_menu.py win_app/audio_page.py win_app/kvm_bridge_win.py
 msgid "Open Computers"
 msgstr "Ouvrir Ordinateurs"
 
@@ -200,7 +272,7 @@ msgstr "L’autorisation audio est nécessaire."
 msgid "Audio is paused"
 msgstr "L’audio est en pause"
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py mac_app/audio_page.py win_app/audio_page.py
 msgid "Choose a device"
 msgstr "Choisir un appareil"
 
@@ -208,6 +280,22 @@ msgstr "Choisir un appareil"
 #: core/audio_page_model.py core/audio_product.py mac_app/screen_view_window.py win_app/screen_view_window.py
 msgid "Try again"
 msgstr "Réessayer"
+
+#: core/audio_page_model.py
+msgid "Waiting for app to open"
+msgstr "En attente de l’ouverture de l’application"
+
+#: core/audio_page_model.py
+msgid "Playing here"
+msgstr "Lecture ici"
+
+#: core/audio_page_model.py
+msgid "Follows keyboard and mouse"
+msgstr "Suit le clavier et la souris"
+
+#: core/audio_page_model.py
+msgid "Muted here"
+msgstr "Coupé ici"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -264,6 +352,11 @@ msgid "Show fix on {name}"
 msgstr "Afficher la solution sur {name}"
 
 #: core/audio_page_model.py
+#, python-brace-format
+msgid "Playing on {name}"
+msgstr "Lecture sur {name}"
+
+#: core/audio_page_model.py
 msgid "Saved choice (unavailable)"
 msgstr "Choix enregistré (indisponible)"
 
@@ -316,6 +409,14 @@ msgstr "{name} a besoin d’un microphone virtuel."
 msgid "{name} needs attention. {reason}"
 msgstr "Une intervention est nécessaire sur {name}. {reason}"
 
+#: core/audio_page_model.py
+msgid "Playing here · Custom app routing"
+msgstr "Lecture ici · Acheminement personnalisé par application"
+
+#: core/audio_page_model.py
+msgid "Following keyboard and mouse · Playing here"
+msgstr "Suit le clavier et la souris · Lecture ici"
+
 #: core/audio_page_model.py core/first_setup.py mac_app/kvm_bridge_app.py mac_app/notices.py win_app/audio_page.py win_app/audio_toast_win.py win_app/kvm_bridge_win.py
 msgid "Allow"
 msgstr "Autoriser"
@@ -334,11 +435,55 @@ msgstr "{name} garde son microphone désactivé"
 msgid "{name} has turned off incoming sound"
 msgstr "{name} a désactivé le son entrant"
 
+#: core/audio_page_model.py
+msgid "Playing on this computer"
+msgstr "Lecture sur cet ordinateur"
+
 # Machine-translated draft, awaiting native speaker review.
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Microphone in call apps: {name}"
 msgstr "Microphone dans les apps d’appel : {name}"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Following keyboard and mouse · Playing on {name}"
+msgstr "Suit le clavier et la souris · Lecture sur {name}"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Waiting for {name} to connect"
+msgstr "En attente de la connexion de {name}"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Follows keyboard and mouse · Playing on {name}"
+msgstr "Suit le clavier et la souris · Lecture sur {name}"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Update Beamer on {name} to route audio directly"
+msgstr "Mettez Beamer à jour sur {name} pour acheminer l’audio directement"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Audio approval is needed for {name}"
+msgstr "Une autorisation audio est nécessaire pour {name}"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Ask {name} to allow audio"
+msgstr "Demander à {name} d’autoriser l’audio"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Connecting to {name}…"
+msgstr "Connexion à {name}…"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Ready to play on {name}"
+msgstr "Prêt pour la lecture sur {name}"
 
 #: core/audio_product.py
 msgid "Choose connected headphones. Audio will not fall back to speakers."
@@ -517,16 +662,16 @@ msgstr "Autoriser le son du système"
 
 # Machine-translated, review requested.
 #: core/audio_product.py
-msgid "Open Microphone Settings"
+msgid "Open microphone settings"
 msgstr "Ouvrir les paramètres du microphone"
 
 #: core/audio_product.py
-msgid "Open Privacy Settings"
+msgid "Open privacy settings"
 msgstr "Ouvrir les réglages de confidentialité"
 
 # Machine-translated, review requested.
 #: core/audio_product.py
-msgid "Open Sound Settings"
+msgid "Open sound settings"
 msgstr "Ouvrir les paramètres audio"
 
 # Machine-translated, review requested.
@@ -829,10 +974,6 @@ msgid "The selected app is not playing audio yet. Play audio in the selected app
 msgstr "L’application sélectionnée ne diffuse pas encore d’audio. Lancez sa lecture, puis sélectionnez à nouveau « Autoriser l’audio de l’application »."
 
 #: core/audio_service.py
-msgid "Audio session ended. Resume audio to try again."
-msgstr "La session audio est terminée. Reprenez l’audio pour réessayer."
-
-#: core/audio_service.py
 msgid "Audio stopped. Check the selected apps and headphones, then resume audio."
 msgstr "L’audio s’est arrêté. Vérifiez les applications et le casque sélectionnés, puis reprenez l’audio."
 
@@ -847,6 +988,10 @@ msgstr "L’autorisation audio du système n’a pas été accordée. Le partage
 #: core/audio_service.py
 msgid "The destination did not answer the audio request. Check its Audio page and the connection, then resume audio."
 msgstr "La destination n’a pas répondu à la demande audio. Vérifiez sa page Audio et la connexion, puis reprenez l’audio."
+
+#: core/audio_service.py
+msgid "Audio session ended. Resume audio to try again."
+msgstr "La session audio est terminée. Reprenez l’audio pour réessayer."
 
 #: core/audio_service.py
 msgid "The selected app stopped playing audio or did not start in time. Play audio in the selected app, then select Resume audio."
@@ -877,16 +1022,16 @@ msgid "The other computer stopped audio. Check its Audio page before resuming au
 msgstr "L’autre ordinateur a arrêté l’audio. Vérifiez sa page Audio avant de reprendre."
 
 #: core/audio_service.py
-msgid "The selected audio output could not be opened. Choose another available output, then select Resume audio here."
-msgstr "Impossible d’ouvrir la sortie audio sélectionnée. Choisissez une autre sortie disponible, puis sélectionnez « Reprendre l'audio » ici."
-
-#: core/audio_service.py
 msgid "The audio connection cannot reach the other computer. Check the network and Beamer's Local Network access in System Settings, then select Resume audio."
 msgstr "La connexion audio ne peut pas atteindre l’autre ordinateur. Vérifiez le réseau et l’accès de Beamer au Réseau local dans Réglages Système, puis sélectionnez Reprendre l’audio."
 
 #: core/audio_service.py
 msgid "Audio stopped because capture, playback or the audio connection failed. Check the selected app and output, then resume audio."
 msgstr "L’audio s’est arrêté en raison d’un échec de capture, de lecture ou de connexion. Vérifiez l’application sélectionnée et la sortie, puis reprenez l’audio."
+
+#: core/audio_service.py
+msgid "The selected audio output could not be opened. Choose another available output, then select Resume audio here."
+msgstr "Impossible d’ouvrir la sortie audio sélectionnée. Choisissez une autre sortie disponible, puis sélectionnez « Reprendre l'audio » ici."
 
 # Machine-translated draft, awaiting native speaker review.
 #: core/audio_status_copy.py
@@ -2026,6 +2171,56 @@ msgstr "Utilisation du disque du dossier personnel indisponible"
 msgid "Home disk · {used} GB used · {free} GB free"
 msgstr "Disque du dossier personnel · {used} Go utilisés · {free} Go libres"
 
+#: core/edge_segments.py
+msgid "Select an edge on the map to choose where the pointer crosses. Turn on Advanced edges to split an edge, block a section or move a divider."
+msgstr "Sélectionnez un bord sur la carte pour choisir où passe le pointeur. Activez « Bords avancés » pour diviser un bord, bloquer une section ou déplacer un séparateur."
+
+#: core/edge_segments.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines.py win_app/diagram.py win_app/grouped_crossing_pages.py
+msgid "Blocked"
+msgstr "Bloqué"
+
+#: core/edge_segments.py mac_app/diagram.py win_app/diagram.py win_app/kvm_bridge_win.py
+msgid "Crosses"
+msgstr "Traverse"
+
+#: core/edge_segments.py mac_app/kvm_bridge_app.py win_app/zone_painter.py
+msgid "Action"
+msgstr "Action"
+
+#: core/edge_segments.py mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Wrap"
+msgstr "Bouclage"
+
+#: core/edge_segments.py mac_app/mobile_page.py
+msgid "Terminal"
+msgstr "Terminal"
+
+#: core/edge_segments.py win_app/virtual_desktop_controls.py
+msgid "Next"
+msgstr "Suivant"
+
+#: core/edge_segments.py core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+msgid "Next desktop"
+msgstr "Bureau suivant"
+
+#: core/edge_segments.py win_app/virtual_desktop_controls.py
+msgid "Previous"
+msgstr "Précédent"
+
+#: core/edge_segments.py core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+msgid "Previous desktop"
+msgstr "Bureau précédent"
+
+#: core/edge_segments.py mac_app/easy_edge_popover.py mac_app/local_actions_ui.py win_app/easy_edge_popover.py win_app/zone_painter.py
+#, python-brace-format
+msgid "Desktop {number}"
+msgstr "Bureau {number}"
+
+#: core/edge_segments.py win_app/diagram.py
+#, python-brace-format
+msgid "Crosses to {computer}"
+msgstr "Passe à {computer}"
+
 #: core/effect_gallery.py mac_app/pages.py
 msgid "Light & Optics"
 msgstr "Lumière & optique"
@@ -2459,6 +2654,14 @@ msgid "Receiving"
 msgstr "Réception"
 
 #: core/file_transfer.py
+msgid "Ready to paste"
+msgstr "Prêt à coller"
+
+#: core/file_transfer.py
+msgid "Exceeds the copy-paste limit. Accept to save instead."
+msgstr "Dépasse la limite de copier-coller. Acceptez pour enregistrer à la place."
+
+#: core/file_transfer.py
 msgid "Declined"
 msgstr "Refusé"
 
@@ -2519,6 +2722,11 @@ msgid "The offer expired"
 msgstr "L’offre a expiré"
 
 #: core/file_transfer.py
+#, python-brace-format
+msgid "Exceeds the {limit} copy-paste limit. Accept to save instead."
+msgstr "Dépasse la limite de copier-coller de {limit}. Acceptez pour enregistrer à la place."
+
+#: core/file_transfer.py
 msgid "Files"
 msgstr "Fichiers"
 
@@ -2529,6 +2737,11 @@ msgstr "Quatre transferts de fichiers sont déjà actifs"
 #: core/file_transfer.py
 msgid "Too many offers are waiting from this computer"
 msgstr "Trop de demandes de transfert attendent depuis cet ordinateur"
+
+#: core/file_transfer.py
+#, python-brace-format
+msgid "Exceeds the {limit} copy-paste limit by {excess}. Accept to save instead."
+msgstr "La taille dépasse de {excess} la limite de copier-coller de {limit}. Acceptez pour enregistrer le fichier."
 
 #: core/file_transfer.py
 msgid "This transfer has ended"
@@ -3027,10 +3240,6 @@ msgstr "Ordinateur sans nom"
 msgid "{keyboard}; {mouse}"
 msgstr "{keyboard}; {mouse}"
 
-#: core/input_sources.py core/node_editor_model.py core/node_runtime.py core/overview.py core/profiles.py mac_app/beam_ui.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/overview_page.py mac_app/settings_ledger.py win_app/beam_page.py win_app/crossing_page_qt.py win_app/diagram.py win_app/feature_previews.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/overview_page.py win_app/page_homes.py win_app/pages_win.py win_app/virtual_desktop_controls.py
-msgid "This computer"
-msgstr "Cet ordinateur"
-
 #: core/input_sources.py
 #, python-brace-format
 msgid "Keyboard from {name}"
@@ -3069,10 +3278,6 @@ msgstr "Augmenter le volume"
 #: core/key_routes.py
 msgid "Volume down"
 msgstr "Baisser le volume"
-
-#: core/key_routes.py
-msgid "Mute"
-msgstr "Muet"
 
 #: core/key_routes.py
 msgid "Escape"
@@ -3437,7 +3642,7 @@ msgstr "Choisir la durée au hasard"
 msgid "Favourite effects"
 msgstr "Effets favoris"
 
-#: core/node_editor_model.py core/node_overview.py core/node_runtime.py core/pinned_portal.py mac_app/app_beam_page.py mac_app/feature_previews.py win_app/app_beam_page.py win_app/beam_page.py win_app/feature_previews.py win_app/kvm_bridge_win.py
+#: core/node_editor_model.py core/node_overview.py core/node_runtime.py core/pinned_portal.py mac_app/app_beam_page.py mac_app/feature_previews.py mac_app/kvm_bridge_app.py win_app/app_beam_page.py win_app/beam_page.py win_app/feature_previews.py win_app/kvm_bridge_win.py
 msgid "Paired computer"
 msgstr "Ordinateur jumelé"
 
@@ -3693,10 +3898,6 @@ msgstr "Accepter le presse-papiers partagé"
 #: core/overview.py mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Allow incoming file offers"
 msgstr "Autoriser les propositions de fichiers entrantes"
-
-#: core/overview.py mac_app/audio_page.py win_app/audio_page.py
-msgid "Output device"
-msgstr "Périphérique de sortie"
 
 #: core/overview.py mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/grouped_design_pages.py win_app/kvm_bridge_win.py win_app/page_homes.py
 msgid "Appearance"
@@ -4561,7 +4762,7 @@ msgstr "Accepter"
 msgid "Move the pointer across its edge to control it."
 msgstr "Fais passer le pointeur par son bord pour le contrôler."
 
-#: core/reverse_desktop.py
+#: core/reverse_desktop.py mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Stop"
 msgstr "Arrêter"
 
@@ -4849,6 +5050,11 @@ msgstr "Vérifiez la connexion et les temps de réponse."
 msgid "Configure this computer's connection settings."
 msgstr "Configurez la connexion de cet ordinateur."
 
+#: core/screen_names.py mac_app/diagram.py mac_app/display_peer_ui.py mac_app/edge_tools.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/phone_video_ui.py mac_app/screen_view_source.py win_app/diagram.py win_app/display_peer_controls.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/phone_video_ui.py win_app/zone_painter.py
+#, python-brace-format
+msgid "Screen {number}"
+msgstr "Écran {number}"
+
 #: core/screen_options.py
 msgid "Use default"
 msgstr "Utiliser le réglage par défaut"
@@ -4861,6 +5067,14 @@ msgstr "Au bord"
 msgid "Always centre"
 msgstr "Toujours centrer"
 
+#: core/settings_catalogue.py
+msgid "Group sidebar pages by task"
+msgstr "Regrouper les pages de la barre latérale par tâche"
+
+#: core/settings_catalogue.py
+msgid "Show related pages together on this computer. Keyboard shortcuts stay the same."
+msgstr "Affiche les pages similaires ensemble sur cet ordinateur. Les raccourcis clavier restent les mêmes."
+
 #: core/settings_catalogue.py mac_app/node_shell_mac.py mac_app/node_window.py win_app/node_shell_qt.py win_app/node_window.py
 msgid "Overview"
 msgstr "Vue d’ensemble"
@@ -4872,6 +5086,22 @@ msgstr "Clavier et souris"
 #: core/settings_catalogue.py win_app/kvm_bridge_win.py
 msgid "Readiness"
 msgstr "Préparation"
+
+#: core/settings_catalogue.py
+msgid "Set up"
+msgstr "Configurer"
+
+#: core/settings_catalogue.py core/shortcut_customiser.py
+msgid "Move between computers"
+msgstr "Passer d'un ordinateur à l'autre"
+
+#: core/settings_catalogue.py mac_app/settings_ledger.py
+msgid "Share"
+msgstr "Partager"
+
+#: core/settings_catalogue.py
+msgid "Look and feel"
+msgstr "Apparence"
 
 #: core/settings_catalogue.py mac_app/kvm_bridge_app.py
 msgid "Show response time in menu bar"
@@ -5084,6 +5314,88 @@ msgstr "Envoyé à {machines}. Annuler la dernière action rétablit la valeur p
 msgid "Shared from this Mac with {machines}."
 msgstr "Partagé depuis ce Mac avec {machines}."
 
+#: core/setup_once.py
+msgid "file receiving"
+msgstr "réception de fichiers"
+
+#: core/setup_once.py
+msgid "copied-file staging"
+msgstr "préparation des fichiers copiés"
+
+#: core/setup_once.py
+msgid "clipboard sharing"
+msgstr "partage du presse-papiers"
+
+#: core/setup_once.py
+msgid "clipboard receiving"
+msgstr "réception du presse-papiers"
+
+#: core/setup_once.py
+msgid "screen viewing"
+msgstr "affichage de l’écran"
+
+#: core/setup_once.py
+msgid "keyboard layout sync"
+msgstr "synchronisation de la disposition du clavier"
+
+#: core/setup_once.py
+msgid "shared pointer"
+msgstr "pointeur partagé"
+
+#: core/setup_once.py
+msgid "control from this computer"
+msgstr "contrôle depuis cet ordinateur"
+
+#: core/setup_once.py
+msgid "incoming control"
+msgstr "contrôle par un autre ordinateur"
+
+#: core/setup_once.py
+msgid "This computer can request your main screen. You can turn off access in Computers."
+msgstr "Cet ordinateur peut demander à voir votre écran principal. Vous pouvez désactiver l’accès dans Ordinateurs."
+
+#: core/setup_once.py
+msgid "This setting applies to this computer and its paired computers."
+msgstr "Ce réglage s’applique à cet ordinateur et aux ordinateurs jumelés."
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "{computer} set up {feature}. Turn it on here too?"
+msgstr "{computer} a configuré « {feature} ». Activer aussi cette fonction ici ?"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Setting up on {computer}…"
+msgstr "Configuration sur {computer}…"
+
+#: core/setup_once.py
+msgid "Set up screen viewing"
+msgstr "Configurer l’affichage de l’écran"
+
+#: core/setup_once.py mac_app/machines_panel.py mac_app/screen_view_feature.py win_app/machines_win.py win_app/screen_view_feature.py
+msgid "View screen"
+msgstr "Voir l’écran"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Will set up on {computer} when it's connected"
+msgstr "La configuration se fera sur {computer} dès sa connexion"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Update Beamer on {computer} to finish setup"
+msgstr "Mettez à jour Beamer sur {computer} pour terminer la configuration"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Waiting for {computer} to approve screen viewing"
+msgstr "En attente de l’autorisation de {computer} pour afficher l’écran"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "{computer} left screen viewing off"
+msgstr "{computer} a laissé l’affichage de l’écran désactivé"
+
 #: core/shell_send.py
 msgid "Choose between 1 and 256 files or folders."
 msgstr "Choisissez entre 1 et 256 fichiers ou dossiers."
@@ -5200,14 +5512,6 @@ msgstr "Coller"
 msgid "Select all"
 msgstr "Tout sélectionner"
 
-#: core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
-msgid "Previous desktop"
-msgstr "Bureau précédent"
-
-#: core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
-msgid "Next desktop"
-msgstr "Bureau suivant"
-
 #: core/shortcut_customiser.py
 msgid "Normal desktop"
 msgstr "Bureau normal"
@@ -5219,10 +5523,6 @@ msgstr "Retour au réglage précédent"
 #: core/shortcut_customiser.py
 msgid "Switch between computers"
 msgstr "Basculer entre les ordinateurs"
-
-#: core/shortcut_customiser.py
-msgid "Move between computers"
-msgstr "Passer d'un ordinateur à l'autre"
 
 #: core/shortcut_customiser.py win_app/kvm_bridge_win.py
 msgid "Always return home"
@@ -5404,14 +5704,6 @@ msgid "Windows: UAC prompts, the sign-in screen and the lock screen can be drive
 msgstr "Windows : les invites UAC, l’écran de connexion et l’écran de verrouillage ne peuvent être contrôlés que si vous sélectionnez « Secure desktop » dans Setup et si un administrateur approuve l’ordinateur de contrôle. Les gestes du pavé tactile proviennent d’un Mac. L’audio nécessite l’assistant natif, Opus et des autorisations explicites de capture et de réception."
 
 #: core/support_matrix.py
-msgid "Linux: native audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Virtual desktop actions depend on the desktop. No trackpad gestures."
-msgstr "Linux : l'audio natif nécessite PipeWire et Opus. L'audio n'est pas disponible dans Flatpak. Les actions des bureaux virtuels dépendent de l'environnement de bureau. Pas de gestes du trackpad."
-
-#: core/support_matrix.py
-msgid "Wayland: the shortcut only returns input. No crossing animation, local desktop edge actions, full-screen detection, separate keyboard or mouse sending, or global Beam gesture capture. Input controls depend on the desktop portal. Tray support depends on the desktop."
-msgstr "Wayland : le raccourci ramène uniquement la saisie. Pas d'animation de passage, d'actions locales au bord du bureau, de détection du plein écran, d'envoi séparé du clavier ou de la souris, ni de capture globale des gestes Beam. Les commandes de saisie dépendent du portail de l'environnement de bureau. La prise en charge de la zone de notification dépend de l'environnement de bureau."
-
-#: core/support_matrix.py
 msgid "Pair and name computers"
 msgstr "Jumeler et nommer des ordinateurs"
 
@@ -5424,8 +5716,8 @@ msgid "Cross at a screen edge"
 msgstr "Passer par un bord d’écran"
 
 #: core/support_matrix.py
-msgid "Edge parts, corners and drawn zones"
-msgstr "Segments de bord, coins et zones dessinées"
+msgid "Edge segments and corners"
+msgstr "Segments de bord et coins"
 
 #: core/support_matrix.py
 msgid "Cross through the Mac notch"
@@ -5548,6 +5840,22 @@ msgid "Connection diagnostics and Wake-on-LAN"
 msgstr "Diagnostics de connexion et Wake-on-LAN"
 
 #: core/support_matrix.py
+msgid "Linux: native audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Virtual desktop actions depend on the desktop. No trackpad gestures."
+msgstr "Linux : l'audio natif nécessite PipeWire et Opus. L'audio n'est pas disponible dans Flatpak. Les actions des bureaux virtuels dépendent de l'environnement de bureau. Pas de gestes du trackpad."
+
+#: core/support_matrix.py
+msgid "On Linux, audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Beamer cannot use trackpad gestures on Linux."
+msgstr "Sous Linux, l’audio nécessite PipeWire et Opus. L’audio est indisponible dans Flatpak. Beamer ne peut pas utiliser les gestes du pavé tactile sous Linux."
+
+#: core/support_matrix.py
+msgid "Wayland: the shortcut only returns input. No crossing animation, local desktop edge actions, full-screen detection, separate keyboard or mouse sending, or global Beam gesture capture. Input controls depend on the desktop portal. Tray support depends on the desktop."
+msgstr "Wayland : le raccourci ramène uniquement la saisie. Pas d'animation de passage, d'actions locales au bord du bureau, de détection du plein écran, d'envoi séparé du clavier ou de la souris, ni de capture globale des gestes Beam. Les commandes de saisie dépendent du portail de l'environnement de bureau. La prise en charge de la zone de notification dépend de l'environnement de bureau."
+
+#: core/support_matrix.py
+msgid "On Wayland, the shortcut only brings input home. Crossing animations, full-screen detection and sending the keyboard or mouse separately are unavailable. Input controls depend on the desktop portal. Tray support depends on the desktop."
+msgstr "Sous Wayland, le raccourci permet uniquement de reprendre le contrôle sur cet ordinateur. Les animations de passage, la détection du plein écran et l’envoi séparé du clavier ou de la souris sont indisponibles. Les commandes de saisie dépendent du portail du bureau. La prise en charge de la zone de notification dépend du bureau."
+
+#: core/support_matrix.py
 msgid "Yes describes an implemented desktop feature, not a successful test of your current devices. Permissions and pairing still apply."
 msgstr "Oui indique qu'une fonction de bureau est implémentée, pas qu'elle a été testée avec vos appareils actuels. Les autorisations et le jumelage restent nécessaires."
 
@@ -5651,7 +5959,7 @@ msgstr "cet ordinateur"
 msgid "middle"
 msgstr "milieu"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Top"
 msgstr "Haut"
 
@@ -5659,15 +5967,15 @@ msgstr "Haut"
 msgid "Middle"
 msgstr "Milieu"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Bottom"
 msgstr "Bas"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Left"
 msgstr "Gauche"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Right"
 msgstr "Droite"
 
@@ -6024,19 +6332,53 @@ msgstr "Microphone"
 msgid "App to share"
 msgstr "Application à partager"
 
+#: mac_app/audio_page.py win_app/audio_page.py
+msgid "Pair a computer to route and mix sound between computers."
+msgstr "Associez un ordinateur pour acheminer et mixer le son entre ordinateurs."
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "{name}, play on"
+msgstr "{name}, lire sur"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "Volume for {name}"
+msgstr "Volume de {name}"
+
 #: mac_app/audio_page.py mac_app/automatic_audio.py win_app/audio_page.py win_app/automatic_audio.py
 msgid "The audio setting could not be saved. Try again."
 msgstr "Le réglage audio n'a pas pu être enregistré. Réessayez."
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "Unmute {name}"
+msgstr "Rétablir le son de {name}"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "Mute {name}"
+msgstr "Couper le son de {name}"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "App mixer ({count}) {arrow}"
+msgstr "Mixeur d’applications ({count}) {arrow}"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "App mixer {arrow}"
+msgstr "Mixeur d’applications {arrow}"
 
 #: mac_app/automatic_audio.py
 msgid "Waiting for macOS permission…"
 msgstr "En attente de l’autorisation de macOS…"
 
-#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py
+#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/setup_once_ui.py
 msgid "Turn on"
 msgstr "Activer"
 
-#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/screen_view_source.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/screen_view_source_ui.py win_app/secure_settings_ui.py
+#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/screen_view_source.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/screen_view_source_ui.py win_app/secure_settings_ui.py win_app/setup_once_ui.py
 msgid "Not now"
 msgstr "Pas maintenant"
 
@@ -6092,7 +6434,7 @@ msgstr "Détails complets de l’action"
 msgid "Complete action, branches, text values and local bindings"
 msgstr "Action complète, branches, valeurs textuelles et liaisons locales"
 
-#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
+#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
 msgid "Cancel"
 msgstr "Annuler"
 
@@ -7018,7 +7360,7 @@ msgstr "L’autre ordinateur n’a pas confirmé la pause du passage."
 msgid "Crossing is still paused on the other computer."
 msgstr "Le passage reste en pause sur l’autre ordinateur."
 
-#: mac_app/bridge.py mac_app/kvm_bridge_app.py win_app/files_view.py win_app/kvm_bridge_win.py win_app/node_window.py
+#: mac_app/bridge.py mac_app/kvm_bridge_app.py win_app/files_view.py win_app/kvm_bridge_win.py win_app/node_window.py win_app/setup_once_ui.py
 msgid "Beamer"
 msgstr "Beamer"
 
@@ -7183,12 +7525,12 @@ msgid "Back to Crossing"
 msgstr "Retour à Passage"
 
 #: mac_app/crossing_page.py mac_app/kvm_bridge_app.py
-msgid "●  Crosses"
-msgstr "●  Passages"
+msgid "● Crosses"
+msgstr "● Passages"
 
 #: mac_app/crossing_page.py
-msgid "●  Offline"
-msgstr "●  Hors ligne"
+msgid "● Offline"
+msgstr "● Hors ligne"
 
 #: mac_app/crossing_page.py win_app/crossing_page_qt.py
 msgid "Done arranging"
@@ -7227,13 +7569,13 @@ msgstr "Propre à ce Mac, quel que soit l’ordinateur sélectionné."
 msgid "Gradient of {count} stops at {angle} degrees: {colours}"
 msgstr "Dégradé de {count} arrêts à {angle} degrés : {colours}"
 
+#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
+msgid "Stops"
+msgstr "Arrêts"
+
 #: mac_app/custom_colour_editor.py
 msgid "Remove the last stop"
 msgstr "Supprimer le dernier point de couleur"
-
-#: mac_app/custom_colour_editor.py
-msgid "2 stops"
-msgstr "2 paliers"
 
 #: mac_app/custom_colour_editor.py
 msgid "Add stop"
@@ -7277,6 +7619,10 @@ msgid "Solid {colour}"
 msgstr "Unie {colour}"
 
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
+msgid "Angle"
+msgstr "Angle"
+
+#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 msgid "Hex #RRGGBB or RGB 0, 128, 255"
 msgstr "Hex #RRGGBB ou RGB 0, 128, 255"
 
@@ -7309,6 +7655,10 @@ msgstr "Aperçu. La couleur s’enregistre dès que vous marquez une pause."
 msgid "Current colour {colour}"
 msgstr "Couleur actuelle {colour}"
 
+#: mac_app/custom_colour_editor.py
+msgid "2 stops"
+msgstr "2 paliers"
+
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 msgid "Solid colour"
 msgstr "Couleur unie"
@@ -7316,14 +7666,6 @@ msgstr "Couleur unie"
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 msgid "Gradient"
 msgstr "Dégradé"
-
-#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
-msgid "Stops"
-msgstr "Arrêts"
-
-#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
-msgid "Angle"
-msgstr "Angle"
 
 #: mac_app/custom_colour_editor.py mac_app/kvm_bridge_app.py win_app/colour_choice.py win_app/design_library.py win_app/kvm_bridge_win.py
 msgid "Colour"
@@ -7339,11 +7681,6 @@ msgstr "vide"
 
 #: mac_app/custom_colour_editor.py
 #, python-brace-format
-msgid "{count} stops"
-msgstr "{count} paliers"
-
-#: mac_app/custom_colour_editor.py
-#, python-brace-format
 msgid "Colour stop {number}"
 msgstr "Palier de couleur {number}"
 
@@ -7351,6 +7688,11 @@ msgstr "Palier de couleur {number}"
 #, python-brace-format
 msgid "Pick a colour for stop {number}"
 msgstr "Choisir une couleur pour l’arrêt {number}"
+
+#: mac_app/custom_colour_editor.py
+#, python-brace-format
+msgid "{count} stops"
+msgstr "{count} paliers"
 
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -7369,7 +7711,7 @@ msgstr "Enregistrer l'actuel"
 msgid "Import"
 msgstr "Importer"
 
-#: mac_app/design_library.py mac_app/machines_panel.py win_app/design_library.py win_app/kvm_bridge_win.py win_app/machines_win.py
+#: mac_app/design_library.py mac_app/grouped_crossing_pages.py mac_app/machines_panel.py win_app/design_library.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py
 msgid "Rename"
 msgstr "Renommer"
 
@@ -7607,10 +7949,6 @@ msgstr "début"
 msgid "end"
 msgstr "fin"
 
-#: mac_app/diagram.py win_app/diagram.py win_app/kvm_bridge_win.py
-msgid "Crosses"
-msgstr "Traverse"
-
 #: mac_app/diagram.py win_app/diagram.py
 msgid "Overlaps"
 msgstr "Cheuche"
@@ -7638,6 +7976,14 @@ msgstr "un ordinateur inconnu"
 #: mac_app/diagram.py mac_app/machines_panel.py win_app/widgets.py
 msgid "Selected"
 msgstr "Sélectionné"
+
+#: mac_app/diagram.py
+msgid "Return to edit, S to split, Delete to merge"
+msgstr "Entrée : modifier, S : diviser, Suppr : fusionner"
+
+#: mac_app/diagram.py
+msgid "Arrow keys to resize, Delete to merge"
+msgstr "Flèches pour redimensionner, Suppr pour fusionner"
 
 #: mac_app/diagram.py
 msgid "Drag a corner to resize, or use Option and the arrow keys."
@@ -7699,6 +8045,16 @@ msgid "{name} third: {detail}"
 msgstr "{name} troisième : {detail}"
 
 #: mac_app/diagram.py
+#, python-brace-format
+msgid "{edge}, segment {index} of {count}, {span}, {state}"
+msgstr "{edge}, segment {index} sur {count}, {span}, {state}"
+
+#: mac_app/diagram.py
+#, python-brace-format
+msgid "{edge}, divider {index} at {percent}%"
+msgstr "{edge}, séparateur {index} à {percent} %"
+
+#: mac_app/diagram.py
 msgid "Rename this Mac on Computers."
 msgstr "Renommez ce Mac dans Ordinateurs."
 
@@ -7744,13 +8100,13 @@ msgstr "{name} est hors du cycle du raccourci."
 
 #: mac_app/diagram.py win_app/diagram.py
 #, python-brace-format
+msgid "Selected computer: {name}"
+msgstr "Ordinateur sélectionné : {name}"
+
+#: mac_app/diagram.py win_app/diagram.py
+#, python-brace-format
 msgid "{name} resized."
 msgstr "{name} redimensionné."
-
-#: mac_app/diagram.py mac_app/display_peer_ui.py mac_app/edge_tools.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/phone_video_ui.py mac_app/screen_view_source.py win_app/diagram.py win_app/display_peer_controls.py win_app/kvm_bridge_win.py win_app/phone_video_ui.py win_app/zone_painter.py
-#, python-brace-format
-msgid "Screen {number}"
-msgstr "Écran {number}"
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -7759,8 +8115,17 @@ msgstr "Aucune poussée. La pression actuelle est de 0 sur {value} unités de po
 
 #: mac_app/diagram.py
 #, python-brace-format
+msgid "Divider moved to {percent}%."
+msgstr "Séparateur déplacé à {percent} %."
+
+#: mac_app/diagram.py
+#, python-brace-format
 msgid "{name}: drag a corner to resize, or use Option and the arrow keys."
 msgstr "{name} : faites glisser un coin pour redimensionner, ou maintenez Option et utilisez les flches."
+
+#: mac_app/diagram.py
+msgid "Merged segments."
+msgstr "Segments fusionnés."
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -7776,6 +8141,11 @@ msgstr "{label}, {name}, cet ordinateur."
 #, python-brace-format
 msgid "{label}, this Mac."
 msgstr "{label}, cet ordinateur."
+
+#: mac_app/diagram.py
+#, python-brace-format
+msgid "Split {edge}."
+msgstr "{edge} divisé."
 
 #: mac_app/display_peer_ui.py
 msgid "Confirm the current viewer for this session."
@@ -7983,10 +8353,6 @@ msgstr "Coin inférieur droit"
 msgid "Whole"
 msgstr "Entier"
 
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Stop or other action"
-msgstr "Arrêt ou autre action"
-
 #: mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/zone_painter.py
 msgid "Go to desktop…"
 msgstr "Aller au bureau…"
@@ -7995,9 +8361,9 @@ msgstr "Aller au bureau…"
 msgid "Switch to an open terminal…"
 msgstr "Passer à un terminal ouvert…"
 
-#: mac_app/easy_edge_popover.py mac_app/edge_tools.py mac_app/kvm_bridge_app.py mac_app/ledger.py mac_app/previews.py mac_app/settings_ledger.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/kvm_bridge_win.py win_app/zone_painter.py
-msgid "Notch"
-msgstr "Encoche"
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Rename…"
+msgstr "Renommer…"
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Part of this edge"
@@ -8007,13 +8373,13 @@ msgstr "Partie de ce bord"
 msgid "Cross to"
 msgstr "Passer vers"
 
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Stop or other action"
+msgstr "Arrêt ou autre action"
+
 #: mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/zone_painter.py
 msgid "Keep pointer here"
 msgstr "Garder le pointeur ici"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "1–16 ›"
-msgstr "1–16 ›"
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Unlock this screen’s position"
@@ -8031,6 +8397,10 @@ msgstr "Verrouillé"
 msgid "Unlocked"
 msgstr "Déverrouillé"
 
+#: mac_app/easy_edge_popover.py mac_app/edge_tools.py mac_app/kvm_bridge_app.py mac_app/ledger.py mac_app/previews.py mac_app/settings_ledger.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/kvm_bridge_win.py win_app/zone_painter.py
+msgid "Notch"
+msgstr "Encoche"
+
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 #, python-brace-format
 msgid "{where} · {computer} ({screen})"
@@ -8041,6 +8411,10 @@ msgstr "{where} · {computer} ({screen})"
 msgid "{where} · {computer}"
 msgstr "{where} · {computer}"
 
+#: mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py
+msgid "Split"
+msgstr "Diviser"
+
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Block"
 msgstr "Bloquer"
@@ -8048,6 +8422,45 @@ msgstr "Bloquer"
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Use automatic crossing here"
 msgstr "Utiliser le passage automatique ici"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "1–16 ›"
+msgstr "1–16 ›"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+#, python-brace-format
+msgid "Unlock position of {screen}"
+msgstr "Déverrouiller la position de {screen}"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+#, python-brace-format
+msgid "Lock position of {screen}"
+msgstr "Verrouiller la position de {screen}"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+#, python-brace-format
+msgid "{edge} · {index}/{count} ({span})"
+msgstr "{edge} · {index}/{count} ({span})"
+
+#: mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py
+msgid "Merge"
+msgstr "Fusionner"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Touching · Active"
+msgstr "En contact · Actif"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Touching"
+msgstr "En contact"
+
+#: mac_app/easy_edge_popover.py mac_app/settings_ledger.py win_app/easy_edge_popover.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
+msgid "Active"
+msgstr "Actif"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Swap target"
+msgstr "Changer de cible"
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Wrap round to opposite side"
@@ -8072,41 +8485,6 @@ msgstr "Déverrouiller la position de {computer}"
 #, python-brace-format
 msgid "Lock position of {computer}"
 msgstr "Verrouiller la position de {computer}"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Touching · Active"
-msgstr "En contact · Actif"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Touching"
-msgstr "En contact"
-
-#: mac_app/easy_edge_popover.py mac_app/settings_ledger.py win_app/easy_edge_popover.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
-msgid "Active"
-msgstr "Actif"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Swap target"
-msgstr "Changer de cible"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Wrap"
-msgstr "Bouclage"
-
-#: mac_app/easy_edge_popover.py mac_app/local_actions_ui.py win_app/easy_edge_popover.py win_app/zone_painter.py
-#, python-brace-format
-msgid "Desktop {number}"
-msgstr "Bureau {number}"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-#, python-brace-format
-msgid "Unlock position of {screen}"
-msgstr "Déverrouiller la position de {screen}"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-#, python-brace-format
-msgid "Lock position of {screen}"
-msgstr "Verrouiller la position de {screen}"
 
 #: mac_app/edge_tools.py win_app/zone_painter.py
 msgid "Screen edge, corners and notch"
@@ -8135,10 +8513,6 @@ msgstr "Déverrouiller {screen} sur {machine}"
 #, python-brace-format
 msgid "{screen} on {machine} is locked: its zones and position cannot change. Click to unlock."
 msgstr "{screen} sur {machine} est verrouillé : ses zones et sa position ne peuvent pas changer. Cliquez pour le déverrouiller."
-
-#: mac_app/edge_tools.py mac_app/shortcut_customiser.py win_app/shortcut_customiser.py
-msgid "Reset"
-msgstr "Réinitialiser"
 
 #: mac_app/edge_tools.py
 #, python-brace-format
@@ -8483,21 +8857,17 @@ msgstr "Le bureau partagé contient des zones peintes personnalisées"
 msgid "Screens overlap on the map."
 msgstr "Des écrans se chevauchent sur la carte."
 
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/page_homes.py
+#: mac_app/grouped_crossing_pages.py mac_app/settings_filter.py win_app/grouped_crossing_pages.py win_app/page_homes.py
 msgid "Advanced edges"
 msgstr "Bords avancés"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Use Advanced edges"
-msgstr "Utiliser les bords avancés"
+msgid "Custom edges"
+msgstr "Bords personnalisés"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Delete all painted zones…"
-msgstr "Supprimer toutes les zones tracées…"
-
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
-msgid "Painted zones"
-msgstr "Zones tracées"
+msgid "Reset all…"
+msgstr "Tout réinitialiser…"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/page_homes.py
 msgid "Cross into a virtual machine"
@@ -8575,25 +8945,57 @@ msgstr "Hauteur en pixels"
 msgid "Auto"
 msgstr "Automatique"
 
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Screen name"
+msgstr "Nom de l’écran"
+
+#: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/grouped_crossing_pages.py win_app/mobile_page.py win_app/overview_page.py
+msgid "Save"
+msgstr "Enregistrer"
+
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Pointer landing"
 msgstr "Arrivée du pointeur"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Edge segments"
+msgstr "Segments de bord"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Click a segment to edit, or drag handles."
+msgstr "Cliquez un segment ou faites glisser les poignées."
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Edit…"
+msgstr "Modifier…"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "−5%"
+msgstr "−5 %"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "+5%"
+msgstr "+5 %"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Move divider back 5%"
+msgstr "Reculer le séparateur de 5 %"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Move divider forward 5%"
+msgstr "Avancer le séparateur de 5 %"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Crosses to the other computer"
 msgstr "Passe à l’autre ordinateur"
 
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#: mac_app/grouped_crossing_pages.py win_app/diagram.py win_app/grouped_crossing_pages.py
 msgid "Runs an action"
 msgstr "Exécute une action"
 
-#: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines.py win_app/grouped_crossing_pages.py
-msgid "Blocked"
-msgstr "Bloqué"
-
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Custom painted zones"
-msgstr "Zones peintes personnalisées"
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
+msgid "Painted zones"
+msgstr "Zones tracées"
 
 #: mac_app/grouped_crossing_pages.py
 msgid "Between this Mac's screens"
@@ -8635,6 +9037,10 @@ msgstr "Saisissez les noms ou identifiants de paquet des apps, séparés par des
 msgid "Enter a valid push distance."
 msgstr "Saisissez une distance de poussée valide."
 
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Could not save that screen name."
+msgstr "Impossible d’enregistrer ce nom d’écran."
+
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Enter a width and height in pixels."
 msgstr "Saisissez la largeur et la hauteur en pixels."
@@ -8650,6 +9056,14 @@ msgstr "Détectée"
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Resolution unavailable"
 msgstr "Résolution indisponible"
+
+#: mac_app/grouped_crossing_pages.py mac_app/previews.py mac_app/settings_ledger.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
+msgid "Edge"
+msgstr "Bord"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Segment"
+msgstr "Segment"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Manage in Advanced edges…"
@@ -8676,16 +9090,12 @@ msgid "Snap apart"
 msgstr "Séparer les écrans"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "On uses your painted zones and ignores Easy edge choices. Off uses the touching-edge map and its edge menus. Your settings for both modes are kept."
-msgstr "Activé : utilise les zones tracées et ignore les choix du mode simple. Désactivé : utilise la carte des bords contigus et ses menus. Les réglages des deux modes sont conservés."
+msgid "Split screen edges into custom segments."
+msgstr "Divise les bords d’écran en segments personnalisés."
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Removes your painted zones. Automatic touching edges and Easy overrides stay."
-msgstr "Supprime les zones tracées. Les bords contigus automatiques et les exceptions du mode simple sont conservés."
-
-#: mac_app/grouped_crossing_pages.py win_app/crossing_ledger.py
-msgid "Change animation in Design"
-msgstr "Changer l’animation dans Conception"
+msgid "Clears custom segments; automatic edges stay."
+msgstr "Efface les segments personnalisés ; les bords automatiques restent."
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Use edges and shortcut"
@@ -8741,8 +9151,17 @@ msgstr "Passage sélectionné"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 #, python-brace-format
-msgid "{computer} · Screen {number} · {status}"
-msgstr "{computer} · Écran {number} · {status}"
+msgid "Leave blank to use {name}."
+msgstr "Laissez vide pour utiliser {name}."
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "{computer} · {screen} · {status}"
+msgstr "{computer} · {screen} · {status}"
+
+#: mac_app/grouped_crossing_pages.py win_app/crossing_ledger.py
+msgid "Change animation in Design"
+msgstr "Changer l’animation dans Conception"
 
 #: mac_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Local wrap and desktop actions can still use screen edges."
@@ -8756,9 +9175,34 @@ msgstr "Les boutons activés sont réservés lorsque cette souris contrôle un a
 msgid "Manage settings sharing"
 msgstr "Gérer le partage des réglages"
 
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "Screen names can be up to {count} characters."
+msgstr "Les noms d’écran peuvent contenir jusqu’à {count} caractères."
+
 #: mac_app/grouped_crossing_pages.py
 msgid "Details"
 msgstr "Détails"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "{screen} · {edge}"
+msgstr "{screen} · {edge}"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "{index}: {span} · {state}"
+msgstr "{index} : {span} · {state}"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "Divider {percent}%"
+msgstr "Séparateur {percent} %"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "Divider {index}: {percent}%"
+msgstr "Séparateur {index} : {percent} %"
 
 #: mac_app/grouped_design_pages.py win_app/grouped_design_pages.py win_app/kvm_bridge_win.py win_app/page_homes.py
 msgid "Selected animation"
@@ -9213,10 +9657,6 @@ msgstr "Cliquez sur un écran avec Option pour le diviser ou le grouper · faite
 msgid "Existing terminal window"
 msgstr "Fenêtre de terminal existante"
 
-#: mac_app/kvm_bridge_app.py win_app/zone_painter.py
-msgid "Action"
-msgstr "Action"
-
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Wrap the pointer on this screen"
 msgstr "Boucler le pointeur sur cet écran"
@@ -9314,16 +9754,16 @@ msgid "that computer"
 msgstr "cet ordinateur"
 
 #: mac_app/kvm_bridge_app.py
-msgid "Enable on both computers. A bare Fn tap on this Mac switches Russian and English while controlling Windows. Alt+Shift also works."
-msgstr "Activez cette option sur les deux ordinateurs. Appuyez sur Fn seul sur ce Mac pour passer du russe à l’anglais sous le contrôle de Windows. Alt+Maj fonctionne aussi."
+msgid "Match the active input language. A bare Fn tap on this Mac switches Russian and English while controlling Windows. Alt+Shift also works."
+msgstr "Synchronisez la langue de saisie active. Lorsque vous contrôlez Windows, appuyez sur Fn seule sur ce Mac pour passer du russe à l’anglais et inversement. Alt+Maj fonctionne aussi."
 
-#: mac_app/kvm_bridge_app.py win_app/grouped_input_pages.py
-msgid "It stays hidden while this computer controls another and after control ends. Move this computer’s mouse or trackpad to show it again."
-msgstr "Le pointeur reste masqué pendant et après le contrôle d’un autre ordinateur. Déplacez la souris ou le trackpad de cet ordinateur pour le réafficher."
+#: mac_app/kvm_bridge_app.py
+msgid "The pointer hides while this Mac controls another computer. When control ends, it stays hidden until you move this Mac’s mouse or trackpad."
+msgstr "Le pointeur se masque lorsque ce Mac contrôle un autre ordinateur. Il reste ensuite masqué jusqu’à ce que vous déplaciez la souris ou utilisiez le trackpad de ce Mac."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Enabled computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer. Turn this on on each computer."
-msgstr "Les ordinateurs activés peuvent utiliser leur souris, trackpad et clavier pour contrôler l’ordinateur qui détient le pointeur partagé. Activez cette option sur chaque ordinateur."
+msgid "Paired computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer."
+msgstr "Les ordinateurs jumelés peuvent utiliser leur souris, leur pavé tactile et leur clavier pour contrôler l’ordinateur qui a le pointeur partagé."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Advanced key to allow"
@@ -9346,16 +9786,16 @@ msgid "Clear always-allowed computers"
 msgstr "Effacer les autorisations permanentes des ordinateurs"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Maximum transfer size in MiB"
-msgstr "Taille maximale du transfert en MiB"
+msgid "Maximum transfer size in MB"
+msgstr "Taille maximale du transfert en MB"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Stage copied files for paste"
 msgstr "Préparer les fichiers copiés pour les coller"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Staging size limit (MiB)"
-msgstr "Limite de taille des fichiers préparés (Mio)"
+msgid "Staging size limit (MB)"
+msgstr "Limite de taille des fichiers préparés (Mo)"
 
 #: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
 msgid "Excluded clipboard apps"
@@ -9798,8 +10238,8 @@ msgid "Files cannot be sent while this screen is locked."
 msgstr "Les fichiers ne peuvent pas être envoyés lorsque cet écran est verrouillé."
 
 #: mac_app/kvm_bridge_app.py
-msgid "Enter a whole number from 1 to 65,536 MiB."
-msgstr "Saisissez un entier entre 1 et 65 536 Mio."
+msgid "Enter a whole number from 1 to 65,536 MB."
+msgstr "Saisissez un entier entre 1 et 65 536 Mo."
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Choose where to save files"
@@ -9830,8 +10270,8 @@ msgid "This computer kept its crossing settings from an older Beamer."
 msgstr "Cet ordinateur a conservé ses réglages de passage d’une ancienne version de Beamer."
 
 #: mac_app/kvm_bridge_app.py
-msgid "●  Offline, ways kept"
-msgstr "●  Hors ligne, réglages conservés"
+msgid "● Offline, ways kept"
+msgstr "● Hors ligne, réglages conservés"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Back to This Mac"
@@ -9848,10 +10288,6 @@ msgstr "Renommer le profil"
 #: mac_app/kvm_bridge_app.py mac_app/overview_page.py
 msgid "New profile"
 msgstr "Nouveau profil"
-
-#: mac_app/kvm_bridge_app.py win_app/mobile_page.py win_app/overview_page.py
-msgid "Save"
-msgstr "Enregistrer"
 
 #: mac_app/kvm_bridge_app.py win_app/overview_page.py
 msgid "Create profile"
@@ -9898,33 +10334,33 @@ msgstr "Avant que vous ne le modifiiez"
 msgid "Before a restore"
 msgstr "Avant une restauration"
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Switch back to Easy mode?"
-msgstr "Revenir au mode simple ?"
+#: mac_app/kvm_bridge_app.py
+msgid "Switch off Advanced edges?"
+msgstr "Désactiver les bords avancés ?"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Your custom painted zones will be paused — not deleted. If you turn Advanced edges back on later, they will come straight back."
-msgstr "Vos zones peintes personnalisées seront mises en pause et non supprimées. Si vous réactivez Bords avancés plus tard, elles reviendront aussitôt."
+msgid "Your custom edge segments will be paused — not deleted. If you turn Advanced edges back on later, they will come straight back."
+msgstr "Vos segments de bord personnalisés seront mis en pause, pas supprimés. Si vous réactivez Bords avancés plus tard, ils reviendront aussitôt."
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Switch to Easy mode"
-msgstr "Passer en mode simple"
+#: mac_app/kvm_bridge_app.py
+msgid "Switch off Advanced edges"
+msgstr "Désactiver les bords avancés"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Keep Advanced edges"
 msgstr "Garder Bords avancés"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Delete all painted zones?"
-msgstr "Supprimer toutes les zones tracées ?"
+msgid "Reset all custom edges?"
+msgstr "Réinitialiser tous les bords personnalisés ?"
+
+#: mac_app/kvm_bridge_app.py
+msgid "This permanently removes your custom edge segments. Automatic touching edges and Easy overrides stay."
+msgstr "Cela supprime définitivement vos segments de bord personnalisés. Les bords en contact automatiques et les réglages simples restent intacts."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "This permanently deletes your painted zones. Automatic touching edges and Easy overrides stay."
-msgstr "Cette action supprime définitivement les zones tracées. Les bords contigus automatiques et les exceptions du mode simple sont conservés."
-
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Delete painted zones"
-msgstr "Supprimer les zones tracées"
+msgid "Reset custom edges"
+msgstr "Réinitialiser les bords personnalisés"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Enable the switching key"
@@ -10254,12 +10690,12 @@ msgid "Incoming size limit"
 msgstr "Limite de taille en réception"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Maximum size per transfer, in MiB. Enter 1–65,536. This also caps copied-file staging."
-msgstr "Taille maximale par transfert, en Mio. Saisissez une valeur entre 1 et 65 536. Cette limite vaut aussi pour les fichiers copiés mis en attente."
+msgid "Maximum size per transfer, in MB. Enter 1–65,536. This also caps copied-file staging."
+msgstr "Taille maximale par transfert, en Mo. Saisissez une valeur entre 1 et 65 536. Cette limite vaut aussi pour les fichiers copiés mis en attente."
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Turn this on on both computers. Small copied files are staged automatically. Choose Paste on the receiving computer to place them."
-msgstr "Activez ce réglage sur les deux ordinateurs. Les petits fichiers copiés sont préparés automatiquement. Choisissez Coller sur l’ordinateur destinataire."
+msgid "Small copied files are staged automatically. Choose Paste on the receiving computer to place them."
+msgstr "Les petits fichiers copiés sont préparés automatiquement. Choisissez Coller sur l’ordinateur destinataire pour les y placer."
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Staged copies use the lower of this limit and the incoming size limit."
@@ -10280,10 +10716,6 @@ msgstr "Les fichiers ne peuvent pas être envoyés lorsqu'une application en ple
 #: mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/clipboard_view.py win_app/kvm_bridge_win.py win_app/page_homes.py
 msgid "Clipboard"
 msgstr "Presse-papiers"
-
-#: mac_app/kvm_bridge_app.py
-msgid "These privacy settings apply to this Mac only."
-msgstr "Ces paramètres de confidentialité s'appliquent à ce Mac uniquement."
 
 #: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
 msgid "Share this computer’s clipboard when you cross to a paired computer. Copied files have a separate setting."
@@ -10363,10 +10795,6 @@ msgstr "Bords et raccourci"
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Shortcut only"
 msgstr "Raccourci uniquement"
-
-#: mac_app/kvm_bridge_app.py
-msgid "Drag along an edge to add a zone. Click a coloured stretch, corner or notch to change its action or remove it. Precision tools offer separate paint, erase and perimeter controls."
-msgstr "Faites glisser le long d’un bord pour ajouter une zone. Cliquez sur un segment coloré, un coin ou l’encoche pour modifier son action ou le supprimer. Les outils de précision proposent des commandes distinctes pour peindre, effacer et régler le périmètre."
 
 #: mac_app/kvm_bridge_app.py
 msgid "This computer's pointer"
@@ -10696,8 +11124,8 @@ msgid "High legibility"
 msgstr "Haute lisibilité"
 
 #: mac_app/kvm_bridge_app.py
-msgid "Changing this choice brings input back. Choose the destination, then use Send input or your shortcut."
-msgstr "Modifier ce choix ramène les entrées. Choisissez la destination, puis utilisez Envoyer les entrées ou votre raccourci."
+msgid "Choose the destination, then use Send input or your shortcut."
+msgstr "Choisissez la destination, puis utilisez Envoyer les entrées ou votre raccourci."
 
 #: mac_app/kvm_bridge_app.py
 msgid "For separate sources, choose Keyboard only or Mouse only here, then choose sources on the receiving computer."
@@ -10727,6 +11155,11 @@ msgstr "Autoriser les clés routées ici"
 #, python-brace-format
 msgid "Advanced routes: {routes}"
 msgstr "Routes avancées : {routes}"
+
+#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#, python-brace-format
+msgid "Turn off screen access for {computer}"
+msgstr "Désactiver l’accès à l’écran pour {computer}"
 
 #: mac_app/kvm_bridge_app.py mac_app/phone_zone_mac.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -10791,8 +11224,8 @@ msgstr "Bords de {name}"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
-msgid "Editing {name}'s ways ·"
-msgstr "Modification des moyens de {name} ·"
+msgid "Editing {name}'s ways"
+msgstr "Modification des moyens de {name}"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -10823,7 +11256,7 @@ msgid "Remove {name}"
 msgstr "Supprimer {name}"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Edit Shortcut colours"
+msgid "Edit shortcut colours"
 msgstr "Modifier les couleurs du raccourci"
 
 #: mac_app/kvm_bridge_app.py mac_app/link_state.py
@@ -12084,6 +12517,10 @@ msgstr "L’ordinateur jumelé est déconnecté. Son jumelage, ses directions de
 msgid "When on, this computer stays paired and linked but is excluded from pointer crossings. The shortcut, menu and clipboard still reach it."
 msgstr "Quand cette option est activée, cet ordinateur reste jumelé et connecté, mais le pointeur ne peut pas y passer. Le raccourci, le menu et le presse-papiers restent accessibles."
 
+#: mac_app/machines_panel.py win_app/machines_win.py
+msgid "Stop screen view"
+msgstr "Arrêter la vue d’écran"
+
 #: mac_app/machines_panel.py win_app/machines_win.py win_app/pocket_pairing.py
 #, python-brace-format
 msgid "Expires in {n} s"
@@ -12288,8 +12725,8 @@ msgid "Neither direction"
 msgstr "Aucun sens"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
-msgid "The other computer must approve and choose a display."
-msgstr "L’autre ordinateur doit accepter et choisir un écran."
+msgid "The other computer approves screen access."
+msgstr "L’autre ordinateur autorise l’accès à l’écran."
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Include in the switch shortcut cycle"
@@ -12405,14 +12842,6 @@ msgid "Directions for {name}"
 msgstr "Directions pour {name}"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
-msgid "Stop screen view"
-msgstr "Arrêter la vue d’écran"
-
-#: mac_app/machines_panel.py win_app/machines_win.py
-msgid "View screen"
-msgstr "Voir l’écran"
-
-#: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Turn on Allow connection for this computer."
 msgstr "Activez Autoriser la connexion pour cet ordinateur."
 
@@ -12522,8 +12951,8 @@ msgid "The code is {n} digits."
 msgstr "Le code est composé de {n} chiffres."
 
 #: mac_app/machines_panel.py win_app/machines_win.py
-msgid "Allow this direction on both computers."
-msgstr "Autorisez ce sens sur les deux ordinateurs."
+msgid "Allow this direction to send input."
+msgstr "Autorisez ce sens pour envoyer les commandes."
 
 #: mac_app/machines_panel.py
 msgid "Complete input setup in Readiness."
@@ -12609,10 +13038,6 @@ msgstr "Étoile"
 #: mac_app/mobile_page.py win_app/machines_win.py
 msgid "Code"
 msgstr "Code"
-
-#: mac_app/mobile_page.py
-msgid "Terminal"
-msgstr "Terminal"
 
 #: mac_app/mobile_page.py
 msgid "Cmd (Primary)"
@@ -13170,8 +13595,8 @@ msgid "Response time"
 msgstr "Temps de réponse"
 
 #: mac_app/overview_page.py
-msgid "Crossings  ·  Spikes over 20 ms  ·  Reconnects"
-msgstr "Passages  ·  Pics de plus de 20 ms  ·  Reconnexions"
+msgid "Crossings · Spikes over 20 ms · Reconnects"
+msgstr "Passages · Pics de plus de 20 ms · Reconnexions"
 
 #: mac_app/overview_page.py win_app/overview_page.py
 msgid "Connection details"
@@ -13579,10 +14004,6 @@ msgstr "Portail épinglé"
 msgid "Screen sharing is unavailable. Portals keep their normal appearance."
 msgstr "Le partage d’écran est indisponible. Les portails conservent leur apparence habituelle."
 
-#: mac_app/previews.py mac_app/settings_ledger.py win_app/kvm_bridge_win.py
-msgid "Edge"
-msgstr "Bord"
-
 #: mac_app/previews.py win_app/kvm_bridge_win.py
 msgid "Effect preview"
 msgstr "Aperçu des effets"
@@ -13873,10 +14294,6 @@ msgid "Choose whether to accept offers, the destination and size limit."
 msgstr "Choisissez si vous acceptez les propositions, la destination et la limite de taille."
 
 #: mac_app/settings_ledger.py
-msgid "Share"
-msgstr "Partager"
-
-#: mac_app/settings_ledger.py
 msgid "This Mac only"
 msgstr "Ce Mac uniquement"
 
@@ -14076,8 +14493,8 @@ msgstr "{state} · {size} · {position}"
 
 #: mac_app/settings_ledger.py
 #, python-brace-format
-msgid "Offers {state} · {limit} MiB max"
-msgstr "Propositions {state} · {limit} MiB max."
+msgid "Offers {state} · {limit} MB max"
+msgstr "Propositions {state} · {limit} MB max."
 
 #: mac_app/settings_ledger.py
 #, python-brace-format
@@ -14404,8 +14821,8 @@ msgstr "Chiffre {n}"
 
 #: mac_app/widgets.py
 #, python-brace-format
-msgid "{name}  ⌘{key}"
-msgstr "{name}  ⌘{key}"
+msgid "{name} ⌘{key}"
+msgstr "{name} ⌘{key}"
 
 #. {name} is a settings page name.
 #: mac_app/widgets.py
@@ -15004,8 +15421,9 @@ msgid "Clipboard changed or could not be read safely"
 msgstr "Presse-papiers modifié ou ne peut pas être lu en toute sécurité"
 
 #: win_app/clipboard_view.py
-msgid "These privacy settings apply to this computer only."
-msgstr "Ces paramètres de confidentialité s'appliquent à cet ordinateur uniquement."
+#, python-brace-format
+msgid "Excluded clipboard apps: {apps}"
+msgstr "Applications du presse-papiers exclues : {apps}"
 
 #: win_app/clipboard_win.py win_app/clipboard_x11.py
 msgid "Clipboard exceeds the size limit"
@@ -15239,8 +15657,14 @@ msgid "Crosses."
 msgstr "Passages."
 
 #: win_app/diagram.py
-msgid "Click to change what this edge or corner does."
-msgstr "Cliquez pour modifier l'action de ce bord ou de ce coin."
+#, python-brace-format
+msgid "{screen}, {edge}, segment {index} of {count} ({span}): {job}"
+msgstr "{screen}, {edge}, segment {index} sur {count} ({span}) : {job}"
+
+#: win_app/diagram.py
+#, python-brace-format
+msgid "{screen}, {edge}, divider {index} at {percent}%"
+msgstr "{screen}, {edge}, séparateur {index} à {percent} %"
 
 #. {name} is a machine name; {position} is relative to this PC; {detail} optionally names the third crossed.
 #: win_app/diagram.py
@@ -15252,6 +15676,14 @@ msgstr "{name}, {position}{detail}. {result}"
 msgctxt "list"
 msgid "; "
 msgstr "; "
+
+#: win_app/diagram.py
+msgid "Split segment"
+msgstr "Diviser le segment"
+
+#: win_app/diagram.py
+msgid "Click to change what this edge or corner does."
+msgstr "Cliquez pour modifier l'action de ce bord ou de ce coin."
 
 #: win_app/diagram.py
 msgid "Rename this computer in Computers."
@@ -15282,9 +15714,12 @@ msgid "Not in use"
 msgstr "Pas en usage"
 
 #: win_app/diagram.py
-#, python-brace-format
-msgid "Selected computer: {name}"
-msgstr "Ordinateur sélectionné : {name}"
+msgid "Drag to resize"
+msgstr "Faire glisser pour redimensionner"
+
+#: win_app/diagram.py
+msgid "Click to edit; + to split"
+msgstr "Cliquer pour modifier ; + pour diviser"
 
 #: win_app/display_peer_controls.py
 msgid "Choose Keyboard and mouse in Input to send before hosting a VM screen."
@@ -15553,8 +15988,8 @@ msgid "Receive on this computer"
 msgstr "Recevoir sur cet ordinateur"
 
 #: win_app/files_view.py
-msgid " MiB"
-msgstr " MiB"
+msgid " MB"
+msgstr " MB"
 
 #: win_app/files_view.py
 msgid "Send files"
@@ -15564,10 +15999,6 @@ msgstr "Envoyer des fichiers"
 #, python-brace-format
 msgid "{status} · {done} of {total}"
 msgstr "{status} · {done} sur {total}"
-
-#: win_app/files_view.py
-msgid "Ready to paste"
-msgstr "Prêt à coller"
 
 #: win_app/files_view.py
 msgid "Connect a paired computer or phone with file transfer support to send."
@@ -15588,10 +16019,6 @@ msgstr "Choisissez un dossier avant de recevoir des fichiers."
 #: win_app/files_view.py
 msgid "Choose a destination folder first."
 msgstr "Choisissez d'abord un dossier de destination."
-
-#: win_app/files_view.py
-msgid "Exceeds the copy-paste limit. Accept to save instead."
-msgstr "Dépasse la limite de copier-coller. Acceptez pour enregistrer à la place."
 
 #: win_app/files_view.py
 msgid "Files are copied over your encrypted paired connection."
@@ -15618,11 +16045,6 @@ msgstr ""
 #: win_app/files_view.py
 msgid "Could not send files. Check the connection and try again."
 msgstr "Impossible d'envoyer les fichiers. Vérifiez la connexion puis réessayez."
-
-#: win_app/files_view.py
-#, python-brace-format
-msgid "Exceeds the {limit} copy-paste limit. Accept to save instead."
-msgstr "Dépasse la limite de copier-coller de {limit}. Acceptez pour enregistrer à la place."
 
 #: win_app/firewall_win.py
 msgid "Windows treats this network as public; if you trust it, change its network profile to Private in Windows Settings."
@@ -15761,6 +16183,10 @@ msgstr "Bibliothèque de designs"
 #: win_app/grouped_design_pages.py win_app/kvm_bridge_win.py
 msgid "Save, import or apply a complete design."
 msgstr "Enregistrez, importez ou appliquez un design complet."
+
+#: win_app/grouped_input_pages.py
+msgid "It stays hidden while this computer controls another and after control ends. Move this computer’s mouse or trackpad to show it again."
+msgstr "Le pointeur reste masqué pendant et après le contrôle d’un autre ordinateur. Déplacez la souris ou le trackpad de cet ordinateur pour le réafficher."
 
 #: win_app/grouped_input_pages.py win_app/kvm_bridge_win.py win_app/settings_filter.py
 msgid "Additional features"
@@ -16258,10 +16684,6 @@ msgid "Back to This PC"
 msgstr "Retour vers cet ordinateur"
 
 #: win_app/kvm_bridge_win.py
-msgid "Each chip is a side of this screen; click one to add or remove it. The side a computer touches crosses on its lit thirds; any other free side wraps round to it, arriving on its far side. A corner is a diagonal push, shown as a square on the map."
-msgstr "Chaque puce est un côté de cet écran ; cliquez-en un pour l'ajouter ou le retirer. Le côté qu'un ordinateur touche traverse sur ses tiers allumés ; tout autre côté libre s'enroule vers lui, arrivant sur son côté opposé. Un coin est une poussée diagonale, affiché sous forme de carré sur la carte."
-
-#: win_app/kvm_bridge_win.py
 msgid "Earlier crossing routes"
 msgstr "Anciens itinéraires de passage"
 
@@ -16316,8 +16738,8 @@ msgid "Reverse scrolling from other computers"
 msgstr "Inverser le défilement en provenance d'autres ordinateurs"
 
 #: win_app/kvm_bridge_win.py
-msgid "Enable on both computers to match the active input language."
-msgstr "Activez cette option sur les deux ordinateurs pour synchroniser la langue de saisie active."
+msgid "Match the active input language with paired computers."
+msgstr "Synchronisez la langue de saisie active avec les ordinateurs jumelés."
 
 #: win_app/kvm_bridge_win.py
 msgid "Stays on this PC"
@@ -16722,6 +17144,18 @@ msgstr "Écran"
 #: win_app/kvm_bridge_win.py
 msgid "Leave one side and come back in on the opposite side of this display."
 msgstr "Sortez par un côté et revenez par le côté opposé de cet écran."
+
+#: win_app/kvm_bridge_win.py
+msgid "Switch back to Easy mode?"
+msgstr "Revenir au mode simple ?"
+
+#: win_app/kvm_bridge_win.py
+msgid "Switch to Easy mode"
+msgstr "Passer en mode simple"
+
+#: win_app/kvm_bridge_win.py
+msgid "This permanently resets your custom edge segments. Automatic touching edges and Easy overrides stay."
+msgstr "Cela réinitialise définitivement vos segments de bord personnalisés. Les bords en contact automatiques et les réglages simples restent intacts."
 
 #: win_app/kvm_bridge_win.py
 msgid "Wrap zones on this PC remain active"
@@ -18539,14 +18973,6 @@ msgstr "Poussez par un bord pour changer de bureau et continuez depuis le bord o
 #: win_app/virtual_desktop_controls.py
 msgid "Escape changes desktop without toggling fullscreen. An exclusive game may minimise or change its presentation when focus leaves. Detection is limited; unknown fullscreen state never activates escape."
 msgstr "La sortie change de bureau sans basculer le mode plein écran. Un jeu exclusif peut se réduire ou modifier sa présentation quand le focus quitte l'application. La détection est limitée ; un état plein écran inconnu n'active jamais la sortie."
-
-#: win_app/virtual_desktop_controls.py
-msgid "Previous"
-msgstr "Précédent"
-
-#: win_app/virtual_desktop_controls.py
-msgid "Next"
-msgstr "Suivant"
 
 #: win_app/virtual_desktop_controls.py
 msgid "Returns at the opposite edge of this screen. Retreat before pushing into another action."

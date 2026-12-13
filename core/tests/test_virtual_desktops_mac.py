@@ -300,8 +300,8 @@ class Adapter(unittest.TestCase):
         orig_state = self.backend.state
         self.backend.state = lambda: {**orig_state(), "permission": False}
         self.drain()
-        self.assertTrue(any("permission" in str(call.args[0]) for call in self.controller.logger.info.call_args_list))
         perm_count = sum("permission" in str(call.args[0]) for call in self.controller.logger.info.call_args_list)
+        self.assertEqual(perm_count, 1)
         # Immediate repeat is rate-limited
         self.assertIsNone(self.backend._rate_limited_logger("permission"))
 
@@ -325,6 +325,20 @@ class Adapter(unittest.TestCase):
         self.backend._logged_at["topology"] -= self.backend.LOG_INTERVAL + 1
         self.backend.state()
         self.assertEqual(sum("topology" in str(call.args[0]) for call in self.controller.logger.info.call_args_list), 2)
+
+    def test_topology_logs_exclude_display_identifiers_and_pointer_positions(self):
+        self.backend.pointer = lambda: (1234, 5678)
+        decision = virtual_desktops.Decision("switch", dict(display="private-display"))
+        with self.assertLogs(self.controller.logger, "INFO") as logs:
+            self.backend.state()
+            self.backend.feedback(decision)
+            self.now += self.backend.LOG_INTERVAL
+            self.backend.feedback(decision)
+            self.backend.handoff(decision)
+        self.assertEqual(len(logs.records), 2)
+        for record in logs.records:
+            self.assertIn("topology", record.getMessage())
+            self.assertNotRegex(record.getMessage(), "private-display|1234|5678")
 
 
 class DisplayIdentity(unittest.TestCase):

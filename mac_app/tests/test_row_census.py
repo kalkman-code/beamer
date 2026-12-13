@@ -175,6 +175,7 @@ NEVER_SHOWN = {
     "computers/Shared desk": "holds only Approve and Refuse for a group request; the open pass opens it",
     "crossing/Crossing uses": "only for a shared desk with a paired desktop; the synthetic settings have none",
     "crossing/Custom painted zones": "only when custom painted zones exist",
+    "crossing/Edge segments": "only when custom edge segments exist",
     "crossing/User": "only with an SSH target; the synthetic window has no SSH computer",
     "crossing/SSH user": "the same SSH-target row, now reached through the Crossing page's Additional deck; "
                          "the synthetic window has no SSH computer",

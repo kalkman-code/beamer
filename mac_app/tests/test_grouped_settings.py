@@ -332,6 +332,8 @@ class GroupedReadiness(unittest.TestCase):
 
         control = self.control
         deviations = []
+        preview = control.grouped_design_preview
+        inline = (preview.shuffle_row, preview.activation_row, preview.landing_row)
         for width in (640, 900, 1100):
             control.window.setFrame_display_(((100000, 100000), (width, 860)), False)
             for page_key in control.grouped_pages:
@@ -360,6 +362,9 @@ class GroupedReadiness(unittest.TestCase):
                         row.line.layoutSubtreeIfNeeded()
                         height = row.view.frame().size.height
                         minimum = OVERVIEW_ROW_HEIGHT if page_key == 'overview' else SETTINGS_ROW_HEIGHT
+                        if row in inline:
+                            # These three switches share the padding of the Design card.
+                            minimum = 42
                         tolerance = 1 if page_key == 'overview' else .5
                         if height < minimum - tolerance:
                             deviations.append(f"{page_key}/{row.title.text or row.view.identifier()} "

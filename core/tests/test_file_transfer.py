@@ -18,6 +18,36 @@ from core.file_transfer import FileTransfers, validate_manifest
 from core import file_transfer
 
 
+class ClipboardStatusTests(unittest.TestCase):
+    def test_offer_explains_the_limit_even_when_the_size_rounds_down(self):
+        offer = dict(direction="receive", state="offered", total=50_000_001, clipboard_over_limit=True)
+        self.assertEqual(file_transfer.byte_count(offer["total"]), "50.0 MB")
+        self.assertIn("Exceeds the copy-paste limit", file_transfer.clipboard_status_suffix(offer))
+        offer["clipboard_limit"] = 50_000_000
+        self.assertIn("Exceeds the 50.0 MB copy-paste limit", file_transfer.clipboard_status_suffix(offer))
+        self.assertEqual(file_transfer.clipboard_status_suffix(dict(offer, direction="send")), "")
+        self.assertEqual(file_transfer.clipboard_status_suffix(dict(offer, state="transferring")), "")
+
+    def test_over_limit_offer_explains_when_both_sizes_round_to_the_same_label(self):
+        offer = dict(direction="receive", state="offered", clipboard_limit=50_000_000,
+                     clipboard_over_limit=True)
+        for excess, label in ((1, "1 B"), (12_000, "12.0 KB")):
+            with self.subTest(excess=excess):
+                offer["total"] = offer["clipboard_limit"] + excess
+                self.assertEqual(file_transfer.byte_count(offer["total"]), "50.0 MB")
+                self.assertEqual(file_transfer.clipboard_status_suffix(offer),
+                                 f"\nExceeds the 50.0 MB copy-paste limit by {label}. Accept to save instead.")
+        offer["total"] = 51_000_000
+        self.assertEqual(file_transfer.clipboard_status_suffix(offer),
+                         "\nExceeds the 50.0 MB copy-paste limit. Accept to save instead.")
+
+    def test_paste_requires_a_completed_receive_and_successful_clipboard_write(self):
+        item = dict(direction="receive", state="complete", clipboard_populated=True)
+        self.assertIn("Ready to paste", file_transfer.clipboard_status_suffix(item))
+        for change in (dict(clipboard_populated=False), dict(state="offered"), dict(direction="send")):
+            self.assertEqual(file_transfer.clipboard_status_suffix(dict(item, **change)), "")
+
+
 class PeerGenerationTests(unittest.TestCase):
     def setUp(self):
         self.endpoint = FileTransfers(lambda *_: True, lambda: {"files_receive": True})
@@ -123,6 +153,13 @@ class TransfersTest(unittest.TestCase):
         self.a.close()
         self.b.close()
         shutil.rmtree(self.root)
+
+    def test_decimal_limits_preserve_profile_keys_and_cap_staging(self):
+        self.assertEqual(self.a._limit(), 2_000_000)
+        self.assertEqual(self.a._limit({"files_max_mib": 65536}), 65_536_000_000)
+        self.assertEqual(self.a._clipboard_paste_limit(), 2_000_000)
+        self.settings["clipboard_file_paste_max_mb"] = 1
+        self.assertEqual(self.a._clipboard_paste_limit(), 1_000_000)
 
     def wait(self, predicate, timeout=6):
         until = time.monotonic() + timeout

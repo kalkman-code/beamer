@@ -19,6 +19,8 @@ class QtCrossTests(unittest.TestCase):
 
     def setUp(self):
         # Composition reuses the paired desk without discovering WINZONE twice.
+        if self._testMethodName == "test_main_controls_are_open_and_the_map_owns_its_tools":
+            self.enterContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
         self.fixture = winzone.WinzoneTests()
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
@@ -28,9 +30,10 @@ class QtCrossTests(unittest.TestCase):
 
     def test_sections_follow_the_crossing_journey_with_scope_beside_heading(self):
         # Easy Crossing opens on the Map; the secondary deck holds the advanced edge controls.
-        expected = ["map", "advanced-mode", "advanced-zones", "vm-display", "display-size",
+        expected = ["map", "advanced-mode", "vm-display", "display-size",
                     "ways", "mode", "back", "shortcut", "guard",
-                    "profiles", "desktop-shortcuts", "headless-screen", "linux-guidance"]
+                    "profiles", "desktop-shortcuts",
+                    "headless-screen", "linux-guidance"]
         self.assertEqual(list(self.page.sections), expected)
         self.assertTrue(self.page.sections["vm-display"][0].isAncestorOf(self.page.vm_disclosure))
         for key in expected:
@@ -39,7 +42,7 @@ class QtCrossTests(unittest.TestCase):
                 header = section.layout().itemAt(0).layout()
                 self.assertIs(header.itemAt(0).widget(), heading)
                 self.assertTrue(heading.text())
-                if key in ("map", "advanced-zones", "mode", "back", "shortcut", "guard"):
+                if key in ("map", "mode", "back", "shortcut", "guard"):
                     self.assertFalse(scope.text())
                     continue
                 self.assertIs(header.itemAt(1).widget(), section.scope_chip)
@@ -47,16 +50,16 @@ class QtCrossTests(unittest.TestCase):
                 self.assertEqual(scope.text(), "Shared desk" if key in
                                  ("ways", "profiles") else "This PC")
         self.assertTrue(self.page.main.isAncestorOf(self.window.atlas_canvas))
-        self.assertTrue(self.page.advanced_edges.isAncestorOf(self.window.crossing_zone_editor))
+        self.assertFalse(self.page.advanced_edges.isAncestorOf(self.window.crossing_zone_editor))
         main_items = [self.page.main.layout().itemAt(index).widget()
                       for index in range(self.page.main.layout().count())]
         self.assertFalse(self.page.isAncestorOf(self.window.overview_page.rows['profile']))
-        self.assertTrue(self.page.map_editor_row.isAncestorOf(self.window.crossing_zone_editor))
+        self.assertIsNone(self.page.map_editor_row)
         expected_main = [self.page.sections[key][0] for key in ("map", "mode", "back", "shortcut", "guard")]
         self.assertEqual(main_items[:5], expected_main)
         self.assertTrue(self.window.crossing_zone_module.isHidden())
         self.assertTrue(self.window.atlas_canvas.isVisibleTo(self.page))
-        self.assertFalse(self.window.crossing_zone_editor.isVisibleTo(self.page))
+        self.assertTrue(self.window.crossing_zone_editor.isHidden())
 
     def test_main_controls_are_open_and_the_map_owns_its_tools(self):
         self.assertFalse(self.page.findChildren(QTreeWidget))
@@ -95,7 +98,7 @@ class QtCrossTests(unittest.TestCase):
         self.assertFalse(self.window.crossing_stage.isAncestorOf(self.page))
         self.assertFalse(self.window.crossing_stage.isHidden())
         self.assertTrue(self.window.atlas_canvas.isVisible())
-        # Advanced edges deck holds the zone painter and 7-button toolbar.
+        # The compatibility deck holds the painter and its toolbar.
         self.page.advanced_edges_button.click()
         self.settle()
         self.assertTrue(self.page.showing_advanced_edges)
@@ -233,7 +236,8 @@ class QtCrossTests(unittest.TestCase):
                 self.settle()
                 self.page.advanced_edges_button.click()
                 self.settle()
-                self.assertTrue(self.window.crossing_zone_editor.isVisible())
+                self.assertTrue(self.page.advanced_back_button.isVisible())
+                self.assertTrue(self.window.crossing_zone_editor.isHidden())
                 self.assertGreaterEqual(scroll.viewport().height(), 100)
                 self.page.advanced_back_button.click()
                 self.settle()
@@ -272,7 +276,7 @@ class QtCrossTests(unittest.TestCase):
                 self.window.grab()
                 if extras:
                     continue
-                for name in ('profile_ledger_module', 'crossing_zone_editor', 'resistance_module',
+                for name in ('profile_ledger_module', 'resistance_module',
                              'way_home_module', 'shortcut_module'):
                     control = getattr(self.window, name)
                     preferred = max(control.heightForWidth(control.width()), control.sizeHint().height())

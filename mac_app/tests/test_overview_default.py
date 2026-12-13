@@ -296,7 +296,9 @@ class OverviewDefaultTests(unittest.TestCase):
                 window.setFrame_display_(((100000, 100000), DEFAULT_SIZE), False)
                 control.windowDidResize_(None)
                 settle(window)
-                self.assertEqual(set(page.controls), set(kinds) | {'tray'})
+                links_only = {key for key, kind in kinds.items() if kind == 'link'}
+                self.assertEqual(set(page.controls), (set(kinds) - links_only) | {'tray'})
+                self.assertTrue(links_only.issubset(page.links))
                 self.assertTrue(page.profile_buttons)
                 self.assertTrue(all(button.view.isEnabled() for button in page.profile_buttons))
                 self.assertTrue(page.profile_manage.view.isEnabled())
@@ -313,7 +315,7 @@ class OverviewDefaultTests(unittest.TestCase):
                         self.assertIsInstance(page.controls[key], app.widgets.Switch, key)
                 for group, heading in page.headings.items():
                     self.assertFalse(heading.view.isHiddenOrHasHiddenAncestor(), group)
-                    self.assertEqual(heading.view.accessibilityRole(), AppKit.NSAccessibilityHeadingRole, group)
+                    self.assertEqual(heading.view.accessibilityRole(), "AXHeading", group)
                     self.assertNotIn('›', str(heading.view.stringValue()), group)
                 control.pages['overview'].documentView().scrollPoint_((0, 0))
 
@@ -398,7 +400,7 @@ class OverviewDefaultTests(unittest.TestCase):
                     self.assertLessEqual(pair.size.height, 32)
                     self.assertTrue(AppKit.NSContainsRect(card.bounds(), pair))
                     self.assertGreaterEqual(AppKit.NSMinY(way_in), 8)
-                    self.assertEqual(heading.view.accessibilityRole(), AppKit.NSAccessibilityHeadingRole)
+                    self.assertEqual(heading.view.accessibilityRole(), "AXHeading")
                     self.assertEqual(heading.text, 'Response time')
                     self.assertEqual(link.view.accessibilityLabel(), 'Connection details ›')
                     self.assertEqual(link.view.accessibilityHelp(), 'Open this setting')
@@ -651,12 +653,13 @@ class OverviewDefaultTests(unittest.TestCase):
             self.assertTrue(AppKit.NSContainsRect(AppKit.NSInsetRect(clip.bounds(), -1, -1), in_clip),
                             (name, rect_list(in_clip), rect_list(clip.bounds())))
 
-        # 1. Unpaired dark mode with default audio routing enabled and no headphones chosen:
+        # 1. Unpaired dark mode with default audio routing enabled:
         # every card stacks cleanly and the audio prompt stays inside the Audio card.
         unpaired = offscreen_control_window(paired=False, cleanup=self.addCleanup)
         for stop in (unpaired.window.close, unpaired.previews.stop,
                      unpaired.appearance_watch.stop, unpaired.tile_hover.stop):
             self.addCleanup(stop)
+        unpaired.audio_page._service = AudioFixture()
         unpaired._apply_appearance('dark')
         unpaired._select_page('overview')
         page = unpaired.overview_page
@@ -681,7 +684,7 @@ class OverviewDefaultTests(unittest.TestCase):
                             quick_xs.add(round(card.convertRect_toView_(card.bounds(), page.quick).origin.x))
                     self.assertEqual(len(quick_xs), 1, 'Narrow quick cards must stack into one column')
                     reason = page.reasons['audio'].view
-                    self.assertIn('Choose connected headphones', page.reasons['audio'].text)
+                    self.assertEqual(page.reasons['audio'].text, 'Pair a computer to hear its sound')
                     self.assertTrue(page.feedback.isHidden(), 'Routine audio prompt must not float between cards')
                     self.assertTrue(reason.isDescendantOf_(page.groups['audio']))
                     self.assertFalse(page.rows['audio'].isHiddenOrHasHiddenAncestor())

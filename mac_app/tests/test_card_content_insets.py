@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from core.tests.audio_page_fixture import switch_on_for
 from mac_app.tests import test_complayout as fixture
 from mac_app.tests.test_card_insets import overview_card, page_states
 from mac_app.tests.test_group_controls import Runtime as GroupFixture
@@ -101,6 +102,7 @@ class CardContentInsetsTests(unittest.TestCase):
     make_window = fixture.ComplayoutTests.make_window
 
     def test_card_headings_at_normal_and_large_text(self):
+        switch_on_for(self)
         title_gap = tokens.GROUPED['title_gap']
         attributed = widgets.attributed
 
@@ -126,7 +128,7 @@ class CardContentInsetsTests(unittest.TestCase):
                                 for title in content(card):
                                     if not isinstance(title, AppKit.NSTextField):
                                         continue
-                                    if title.accessibilityRole() != AppKit.NSAccessibilityHeadingRole:
+                                    if title.accessibilityRole() != "AXHeading":
                                         continue
                                     rect = alignment_rect(title, card)
                                     bounds = card.bounds()
@@ -138,7 +140,8 @@ class CardContentInsetsTests(unittest.TestCase):
                                         self.assertGreaterEqual(rect.origin.x, tokens.CARD_PADDING - .5)
                                         self.assertGreaterEqual(top, title_gap - .5)
                             if page == 'audio':
-                                self.assertFalse(control.audio_page.automatic.toggle.view.isHiddenOrHasHiddenAncestor())
+                                self.assertFalse(control.audio_page.local_row.play_on_popup.isHiddenOrHasHiddenAncestor())
+                                self.assertFalse(control.audio_page.output.isHiddenOrHasHiddenAncestor())
                                 self.assertFalse(control.audio_page.automatic.mic.view.isHiddenOrHasHiddenAncestor())
                     self.assertGreater(heading_count, 0)
 

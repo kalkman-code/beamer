@@ -15,7 +15,9 @@
 #   3. Sign with Developer ID, preserving entitlements, then notarise and staple the app.
 #   4. tools/mac_probe_signed.sh <Beamer.app>           the gates --release runs: runtime, import and
 #                                                       600 s link probes, arm64 and x86_64 (Rosetta)
-# then ditto -c -k --keepParent for Beamer-<version>-mac.zip and dmgbuild (dmg/settings.py) for the DMG.
+# then ditto -c -k --keepParent for Beamer-<version>-mac.zip, and
+#   5. mac_app/release_dmg.sh <Beamer.app> <Beamer-<version>.dmg>  builds the DMG, signs, notarises and
+#      staples the image itself, then gates it (release_dmg.sh --check checks any DMG on its own).
 #
 # The version is the repo-root VERSION file and the build number is the commit count, so a release
 # rebuilt from the same commit carries the same numbers. Nothing here uploads anywhere but Apple's
@@ -59,7 +61,12 @@ cleanup() {
 trap cleanup EXIT
 
 VERSION="$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")"
-export BEAMER_BUILD="$(git -C "$PROJECT_DIR" rev-list --count HEAD)"
+# A source zip has no git history: a local build then carries build 0 and no source SHA.
+if [ "$RELEASE" -eq 1 ]; then
+    export BEAMER_BUILD="$(git -C "$PROJECT_DIR" rev-list --count HEAD)"
+else
+    export BEAMER_BUILD="$(git -C "$PROJECT_DIR" rev-list --count HEAD 2>/dev/null || echo 0)"
+fi
 
 if [ "$RELEASE" -eq 1 ]; then
     # docs/ holds working notes, not build output, and is excluded from this check; anything else
@@ -99,7 +106,7 @@ while IFS= read -r -d '' binary; do
     file -b "$binary" | grep -F 'Mach-O' >/dev/null || continue
     SCANNED=$((SCANNED + 1))
     for arch in arm64 x86_64; do
-        lipo -verify_arch "$arch" "$binary" 2>/dev/null || SINGLE_ARCH+=("$binary lacks $arch")
+        lipo "$binary" -verify_arch "$arch" 2>/dev/null || SINGLE_ARCH+=("$binary lacks $arch")
     done
 done < <(find "$SCRIPT_DIR/.venv/lib" -type f \( -name '*.so' -o -name '*.dylib' \) -print0)
 # PyObjC alone brings dozens; none found means the scan itself failed.
@@ -113,7 +120,11 @@ fi
 
 rm -rf "${SCRIPT_DIR:?}/build" "${SCRIPT_DIR:?}/dist"
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python3 -B setup.py py2app
-git -C "$PROJECT_DIR" rev-parse HEAD > "$APP/Contents/Resources/SOURCE_SHA"
+if [ "$RELEASE" -eq 1 ]; then
+    git -C "$PROJECT_DIR" rev-parse HEAD > "$APP/Contents/Resources/SOURCE_SHA"
+else
+    git -C "$PROJECT_DIR" rev-parse HEAD > "$APP/Contents/Resources/SOURCE_SHA" 2>/dev/null || echo unknown > "$APP/Contents/Resources/SOURCE_SHA"
+fi
 
 for arch in arm64 x86_64; do
     target="$arch-apple-macos11.0"
@@ -223,7 +234,7 @@ if [ "$AUDIO_FOLLOW_BUILD" = 1 ] || [ -n "${BEAMER_AUDIO_OPUS_LIBRARY:-}" ]; the
     BEAMER_AUDIO_OPUS_LIBRARY="${BEAMER_AUDIO_OPUS_LIBRARY:-$TOOLCHAIN/libopus.0.dylib}"
     [ -f "$BEAMER_AUDIO_OPUS_LIBRARY" ] || { echo "$BEAMER_AUDIO_OPUS_LIBRARY is missing; BEAMER_AUDIO_OPUS_LIBRARY must name a universal Opus dylib" >&2; exit 1; }
     for arch in arm64 x86_64; do
-        lipo -verify_arch "$arch" "$BEAMER_AUDIO_OPUS_LIBRARY" \
+        lipo "$BEAMER_AUDIO_OPUS_LIBRARY" -verify_arch "$arch" \
             || { echo "$BEAMER_AUDIO_OPUS_LIBRARY lacks $arch: the bundle needs a universal Opus" >&2; exit 1; }
     done
     mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources/Licences"
@@ -293,7 +304,7 @@ find "$APP" -name __pycache__ -type d -prune -exec rm -rf {} +
 for archive in "$APP"/Contents/Resources/lib/python3*.zip; do
     # py2app also follows multiprocessing's test-only import. CPython's regression
     # suite includes sample TLS keys, certificates, crash fixtures and test mail.
-    zip -q -d "$archive" '*/__pycache__/*' 'test/*' || [ $? -eq 12 ]
+    zip -q -d "$archive" '*/__pycache__/*' 'test/*' 'setuptools/tests/*' 'setuptools/_distutils/tests/*' || [ $? -eq 12 ]
 done
 # setuptools is copied whole. Omit its test fixtures and expand the ambiguous
 # abbreviation in two install option comments that trip the release name scan.
@@ -489,10 +500,14 @@ if [ "$RELEASE" -eq 1 ]; then
         echo "signing failed for $DMG" >&2
         exit 1
     fi
+    # Verify the image against the app's leaf, independently of its ticket.
+    image_requirement="certificate leaf = H\"$verified_leaf\""
+    codesign --verify --strict -R="$image_requirement" "$DMG"
     /bin/bash "$SCRIPT_DIR/notarise.sh" submit "$DMG"
     xcrun stapler staple "$DMG"
     xcrun stapler validate "$APP"
     xcrun stapler validate "$DMG"
+    codesign --verify --strict -R="$image_requirement" "$DMG"
     spctl -a -vv "$APP"
     spctl -a -vv -t install "$DMG"
     mkdir -p "$RELEASE_DIR"

@@ -18,9 +18,24 @@ import time
 from core import feature_flags, protocol
 from core.audio_apps import ALL_APPS, app_sources
 from core.audio_approval import AudioApprovals
-from core.audio_product import (AudioProduct, CAPABILITY, REFUSAL_CAPABILITY,
-                                UnavailableBackend, _peer_id, normalise)
-from core.audio_runtime import PlaybackHub, SendStream
+from core.audio_product import (
+    AudioProduct,
+    CAPABILITY,
+    REFUSAL_CAPABILITY,
+    SWITCH_FIELDS,
+    SWITCH_CAPABILITY,
+    UnavailableBackend,
+    _peer_id,
+    desktop_preferences,
+    effective_peer_route,
+    local_gain,
+    normalise,
+    peer_gain,
+    runtime_preferences,
+    standalone_device_target,
+    standalone_receive_sources,
+)
+from core.audio_runtime import PlaybackHub, SendStream, SourceBusPump
 from core.audio_codec import library_path
 from core.audio_wire import (STREAM_KIND_MIC, STREAM_KIND_PLAYBACK, endpoint,
                              make_stream_id, stream_kind)
@@ -32,8 +47,9 @@ DROP_TRACE_INTERVAL = .5
 AUTOMATIC_DIRECTIONS = {'controller': {'sound': 'receive', 'mic': 'mic_send'},
                         'controlled': {'sound': 'send', 'mic': 'mic_receive'}}
 
-CONTROL_TYPES = protocol.AUDIO_STATUS_TYPES | frozenset(('audio_offer', 'audio_accept', 'audio_stop', 'audio_route',
-                           'audio_mute', 'audio_device_change', 'audio_renew', 'audio_renew_accept'))
+CONTROL_TYPES = (protocol.AUDIO_STATUS_TYPES | protocol.AUDIO_SWITCH_TYPES
+                 | frozenset(('audio_offer', 'audio_accept', 'audio_stop', 'audio_route',
+                              'audio_mute', 'audio_device_change', 'audio_renew', 'audio_renew_accept')))
 OFFER_SECONDS = 6.0
 RENEW_SECONDS = 45.
 RENEW_TYPES = frozenset(('audio_renew', 'audio_renew_accept'))
@@ -90,17 +106,29 @@ class Attachment:
     automatic_received: int = 0
     control_route: int = 0
     legacy_refusal: tuple = ()
+    switch_streams: set = field(default_factory=set)
+    switch_received: int = 0
+    switch_seq: int = 0
+    switch_route_sent: tuple = ()
+    remote_switch_route: dict = field(default_factory=dict)
+    remote_switch_states: dict = field(default_factory=dict)
+    switch_holds: dict = field(default_factory=dict)
 
     @property
     def refusal_capable(self):
         return REFUSAL_CAPABILITY in self.peer_caps
 
+    @property
+    def switch_capable(self):
+        return feature_flags.AUDIO_SWITCH_ENABLED and SWITCH_CAPABILITY in self.peer_caps
+
 
 class _ManagedStream:
-    def __init__(self, service, worker, *, automatic=False):
+    def __init__(self, service, worker, *, automatic=False, switch=False):
         self.service, self.worker = service, worker
         self.channel = worker.channel
         self.automatic = automatic
+        self.switch = switch
 
     def close(self):
         if self.automatic:
@@ -113,6 +141,9 @@ class _ManagedStream:
                 attr = 'automatic_mic_hub' if hub.kind == STREAM_KIND_MIC else 'automatic_hub'
                 if getattr(self.service.backend, attr) is hub:
                     setattr(self.service.backend, attr, None)
+        elif self.switch:
+            hub = None
+            self.worker.cancel()
         else:
             hub = None
             self.worker.cancel()
@@ -129,6 +160,7 @@ class _Backend:
         self.mic_hub = None
         self.automatic_hub = None
         self.automatic_mic_hub = None
+        self.switch_hub = None
 
     def snapshot(self):
         return self.service._state
@@ -153,7 +185,7 @@ class _Backend:
         return self.ready.pop(('mic_receive', peer))
 
     def tidy(self):
-        for name in ('hub', 'mic_hub', 'automatic_hub', 'automatic_mic_hub'):
+        for name in ('hub', 'mic_hub', 'automatic_hub', 'automatic_mic_hub', 'switch_hub'):
             hub = getattr(self, name)
             if hub is not None and not hub.streams:
                 hub.stop.set()
@@ -216,6 +248,9 @@ class AudioService:
         self._sound_permission_viewed_at = float('-inf')
         self._automatic_retry_at = 0.0
         self._automatic_stops = []
+        self._switch_route_counter = 0
+        self._switch_retry_at = 0.0
+        self._source_pump = None
         self._generation = 0
         self._selecting = None
         self._peer_holds = {}
@@ -381,7 +416,7 @@ class AudioService:
                 result['playback'] = hub.observation()['sources']
                 result['quality'] = ('degraded' if any(state['quality'] == 'degraded'
                     for state in result['playback'].values()) else 'ok')
-                if result['quality'] == 'degraded' and not (self._unavailable_reason or self._error):
+                if result['quality'] == 'degraded' and not (output_status or self._unavailable_reason or self._error):
                     result['status'] = tr("Audio is breaking up. Check the connection.")
         self._trace_drop_counts()
         return result
@@ -462,7 +497,7 @@ class AudioService:
             self._excluded_peers = {peer.get('id') for peer in peer_records
                                     if isinstance(peer, dict) and _peer_id(peer.get('id'))
                                     and peer.get('in_use') is False}
-            raw = normalise(raw_settings)
+            raw = runtime_preferences(raw_settings)
             if self._hear_prompt is not None and not raw.get('hear_controlled'):
                 withdrawn = self.hear_prompt()
                 self._hear_prompt = None
@@ -471,10 +506,11 @@ class AudioService:
                         and (link.peer not in raw['sources'] or raw['destination'] != link.peer)):
                     link.held = ''
             # _invalidate empties the product's streams, so whether audio was live is read first.
-            live = any(peer not in self.product.automatic_peers
+            live = any(peer not in self.product.automatic_peers and peer not in self.product.standalone_peers
                        for _direction, peer in self.product.streams)
             rerouted = only_receiving = False
             mute_only = False
+            switch_only = False
             kind = 'audio_stop'
             if raw != self.raw:
                 self._error = ''
@@ -483,6 +519,7 @@ class AudioService:
                            if raw.get(field) != self.raw.get(field)}
                 mute_only = changed <= {'muted', 'send_muted', 'playback_muted', 'mic_muted'}
                 mic_only = changed <= {'mic_enabled', 'mic_muted', 'mic_destination', 'mic_output', 'mic_sources', 'mic_input'}
+                switch_only = bool(changed) and changed <= SWITCH_FIELDS
                 if self._automatic is not None and 'hear_controlled' in raw:
                     affected = set()
                     if changed & {'hear_controlled', 'output'}:
@@ -517,9 +554,14 @@ class AudioService:
                 receiving = [link for link in self.links.values()
                              if ('receive', link.peer) in self.product.streams
                              and link.peer == self.raw['destination']
-                             and (not mute_only or raw['playback_muted']) and not mic_only]
+                             and (not mute_only or raw['playback_muted']) and not mic_only and not switch_only]
                 only_receiving = bool(receiving) and all(key[0] == 'receive' for key in self.product.streams)
-                if mute_only:
+                if switch_only:
+                    # Volume/mute changes apply immediately to active hubs/senders without tearing down
+                    # live streams. Route changes stop only affected standalone streams below.
+                    for link in self.links.values():
+                        link.switch_holds.clear()
+                elif mute_only:
                     # Do not retire the other direction or its pending native start. A muted
                     # opening is revoked now, even if its adapter is blocked outside the lock.
                     mute_field_map = {'send': 'send_muted', 'receive': 'playback_muted',
@@ -550,12 +592,20 @@ class AudioService:
                     link.held = LISTENER_HOLD
                 rerouted = 'hear_controlled' not in raw and any(
                     raw.get(field) != self.raw.get(field) for field in ('destination', 'output', 'sources'))
+                if 'output' in changed and 'hear_controlled' in raw:
+                    for link in self.links.values():
+                        link.switch_holds.pop('receive', None)
+                        for ident in tuple(link.switch_streams):
+                            if link.streams.get(ident, ('',))[0] == 'receive':
+                                self._stop_stream(link, ident, notify=True, kind='audio_device_change')
             was_hearing = self.raw.get('hear_controlled')
             self.raw = raw
             if not was_hearing and raw.get('hear_controlled') and self._control_visit is not None:
                 self._hear_prompt = self._offer_hearing(self._control_visit)
                 offered = self.hear_prompt()
+            self._apply_live_gains()
             self._refresh_automatic()
+            self._refresh_switch()
             self._remember_output(self._state)
             self.product.configure(raw, self._peers())
             # The hold already stops this receiver taking the direction, so a pause here would
@@ -739,9 +789,11 @@ class AudioService:
             self._mic_holds.clear()
             self._automatic_holds.clear()
             for link in self.links.values():
+                link.switch_holds.clear()
                 if link.held != OUTPUT_LISTENER_HOLD:
                     link.held = ''
             self.product.resume()
+            self._refresh_switch()
             self.product.configure(self.raw, self._peers())
         self._enqueue(('start',))
 
@@ -766,6 +818,7 @@ class AudioService:
             if protocol.AUDIO_APPROVAL_CAPABILITY in peer_caps:
                 self.approvals.attach(key, session,
                                       lambda message: self._queue_approval(session, post, message))
+            self._refresh_switch()
             self.product.configure(self.raw, self._peers())
         self._enqueue(('start',))
         return True
@@ -898,6 +951,227 @@ class AudioService:
             self.product.automatic = (link.peer, visit[3]) if current is not None else None
         self.product.automatic_peers = automatic_peers
         self.product.configure(self.raw, self._peers())
+
+    def _apply_live_gains(self):
+        """Apply per-computer and master volumes/mutes immediately without restarting streams."""
+        if not feature_flags.AUDIO_SWITCH_ENABLED or 'hear_controlled' not in self.raw:
+            return
+        prefs = desktop_preferences(self.raw)
+        for hub_name in ('hub', 'automatic_hub', 'switch_hub'):
+            hub = getattr(self.backend, hub_name, None)
+            if hub is None:
+                continue
+            for peer in list(hub.streams):
+                route = effective_peer_route(prefs, peer)
+                hub.set_gain(peer, route['volume'] / 100.0)
+                hub.set_muted(peer, route['muted'])
+        send_gain = local_gain(prefs)
+        send_muted = bool(prefs.get('local_muted', False))
+        for (direction, _peer), managed in list(self.product.streams.items()):
+            if direction == 'send':
+                worker = getattr(managed, 'worker', None)
+                if worker is not None and callable(getattr(worker, 'set_gain', None)):
+                    worker.set_gain(send_gain)
+                    worker.set_muted(send_muted)
+        if self._source_pump is not None:
+            self._source_pump.set_master(gain=send_gain, muted=send_muted)
+
+    def _refresh_switch(self):
+        """Reconcile standalone virtual audio switch peers, routes, and peer advertisements."""
+        if not feature_flags.AUDIO_SWITCH_ENABLED or 'hear_controlled' not in self.raw:
+            self.product.standalone_peers = set()
+            self.product.standalone_send_peers = set()
+            self.product.standalone_receive_peers = set()
+            return
+        prefs = desktop_preferences(self.raw)
+        capable_links = {}
+        approved_peers = set()
+        for key, link in self.links.items():
+            if (link.switch_capable and not link.session._media_revoked
+                    and link.peer not in self._excluded_peers):
+                capable_links[link.peer] = (key, link)
+                if self.approvals.active_grant(key) is not None:
+                    approved_peers.add(link.peer)
+        # Approval alone never authorises a remote pull or a wider capture.
+        target = standalone_device_target(prefs)
+        send_peers = {target} if target in approved_peers else set()
+        receive_peers = standalone_receive_sources(prefs, approved_peers)
+
+        self.product.standalone_peers = approved_peers
+        self.product.standalone_send_peers = send_peers
+        self.product.standalone_receive_peers = receive_peers
+
+        # Stop any active standalone switch streams that are no longer desired or approved.
+        for key, link in self.links.items():
+            for ident in tuple(link.switch_streams):
+                entry = link.streams.get(ident)
+                pending = link.pending.get(ident)
+                direction = (entry[0] if entry is not None else
+                             'send' if pending is not None else '')
+                keep = (link.peer in approved_peers and (
+                    (direction == 'send' and link.peer in send_peers)
+                    or (direction == 'receive' and link.peer in receive_peers)))
+                if not keep:
+                    self._stop_stream(link, ident, notify=True, kind='audio_route')
+
+        # Advertise our standalone route intent to every switch-capable approved peer when changed.
+        duplex = bool(self._state.get('supports_duplex_all_apps', False))
+        per_app = feature_flags.audio_mixer_enabled() and bool(self._state.get('supports_per_app_routing'))
+        for peer in approved_peers:
+            _key, link = capable_links[peer]
+            payload_key = (peer in receive_peers, peer in send_peers, duplex, per_app)
+            if link.switch_route_sent != payload_key:
+                link.switch_seq += 1
+                msg = dict(
+                    type='audio_switch_route',
+                    version=1,
+                    sequence=link.switch_seq,
+                    want_receive=payload_key[0],
+                    want_send=payload_key[1],
+                    duplex=payload_key[2],
+                    per_app=payload_key[3],
+                )
+                if link.post(msg):
+                    link.switch_route_sent = payload_key
+
+    def _start_switch(self):
+        if (not feature_flags.AUDIO_SWITCH_ENABLED or 'hear_controlled' not in self.raw
+                or time.monotonic() < self._switch_retry_at):
+            return
+        for link in self.links.values():
+            if (not link.switch_capable or link.peer not in self.product.standalone_peers
+                    or link.peer not in self.product.standalone_send_peers
+                    or 'send' in link.switch_holds
+                    or self.product.standalone_blocker('send', link.peer)
+                    or self._has_pending_kind(link, STREAM_KIND_PLAYBACK)
+                    or ('send', link.peer) in self.product.streams):
+                continue
+            sock = self._socket()
+            ident = None
+            try:
+                self._switch_route_counter += 1
+                route_id = self._switch_route_counter
+                offer = link.session.audio_offer(
+                    make_stream_id(STREAM_KIND_PLAYBACK),
+                    sock.getsockname()[1],
+                    switch_route=route_id,
+                )
+                ident = offer['stream']
+                link.switch_streams.add(ident)
+                link.pending[ident] = sock, offer, time.monotonic()
+                if link.post(offer):
+                    continue
+            except (OSError, ValueError, protocol.ProtocolError):
+                LOGGER.debug('Standalone switch audio offer failed', exc_info=True)
+            if ident is not None:
+                self._stop_stream(link, ident)
+            else:
+                sock.close()
+            link.switch_holds['send'] = 'worker_failed'
+
+    @staticmethod
+    def _forget_switch(link, ident):
+        if ident in link.switch_streams:
+            link.switch_streams.discard(ident)
+            link.handles.pop(ident, None)
+            link.cancelled.discard(ident)
+            link.session.retire_switch_audio(ident)
+
+    def switch_status(self):
+        """Return live standalone audio switch, mixer levels, and capability state for the UI."""
+        if not feature_flags.AUDIO_SWITCH_ENABLED:
+            return {}
+        with self.lock:
+            prefs = desktop_preferences(self.raw)
+            peer_levels = {}
+            master_level = 0.0
+            for hub_name in ('switch_hub', 'automatic_hub', 'hub'):
+                hub = getattr(self.backend, hub_name, None)
+                if hub is None:
+                    continue
+                for peer, lvl in hub.source_levels().items():
+                    peer_levels[peer] = max(peer_levels.get(peer, 0.0), lvl)
+                master_level = max(master_level, hub.master_level())
+            local_level = 0.0
+            active_send_peers = set()
+            active_receive_peers = set()
+            for (direction, peer), managed in self.product.streams.items():
+                if direction == 'send':
+                    active_send_peers.add(peer)
+                    local_level = max(local_level, getattr(managed.worker, 'level', 0.0))
+                elif direction == 'receive':
+                    active_receive_peers.add(peer)
+            programme_levels = self._source_pump.programme_levels() if self._source_pump is not None else {}
+            if programme_levels:
+                local_level = max(local_level, max(programme_levels.values(), default=0.0))
+            links_by_peer = {}
+            for key, link in self.links.items():
+                if link.session._media_revoked:
+                    continue
+                send_live = ('send', link.peer) in self.product.streams
+                recv_live = ('receive', link.peer) in self.product.streams
+                send_starting = any(stream_kind(ident) == STREAM_KIND_PLAYBACK for ident in link.pending)
+                send_blocker = ('' if send_live else
+                                link.switch_holds.get('send')
+                                or (self.product.standalone_blocker('send', link.peer)
+                                    if link.peer in self.product.standalone_send_peers else ''))
+                recv_blocker = ('' if recv_live else
+                                link.switch_holds.get('receive')
+                                or (self.product.standalone_blocker('receive', link.peer)
+                                    if link.peer in self.product.standalone_receive_peers else ''))
+                links_by_peer[link.peer] = dict(
+                    connected=True,
+                    switch_capable=link.switch_capable,
+                    approval_capable=protocol.AUDIO_APPROVAL_CAPABILITY in link.peer_caps,
+                    approved=self.approvals.active_grant(key) is not None,
+                    approval=self.approvals.snapshot(link.peer),
+                    remote_route=dict(link.remote_switch_route),
+                    send_live=send_live,
+                    receive_live=recv_live,
+                    send_starting=send_starting and not send_live,
+                    send_blocker=send_blocker,
+                    receive_blocker=recv_blocker,
+                )
+            mixer = feature_flags.audio_mixer_enabled()
+            caps = dict(
+                mac_tap_no_blackhole=bool(self._state.get('mac_tap_no_blackhole')),
+                tap_only_clock_available=bool(self._state.get('tap_only_clock_available')),
+                supports_duplex_all_apps=bool(self._state.get('supports_duplex_all_apps')),
+                supports_per_app_routing=mixer and bool(self._state.get('supports_per_app_routing')),
+                supports_per_app_remote_only=mixer and bool(self._state.get('supports_per_app_remote_only')),
+                supports_other_apps_exclusion=mixer and bool(self._state.get('supports_other_apps_exclusion')),
+            )
+            local_send_blocker = ''
+            for peer in self.product.standalone_send_peers:
+                blocker = self.product.standalone_blocker('send', peer)
+                if blocker and blocker != 'muted':
+                    local_send_blocker = blocker
+                    break
+            local_receive_blocker = ''
+            for peer in self.product.standalone_receive_peers:
+                blocker = self.product.standalone_blocker('receive', peer)
+                if blocker and blocker != 'muted':
+                    local_receive_blocker = blocker
+                    break
+            return dict(
+                available=self.available,
+                platform=self.platform,
+                capabilities=caps,
+                local_level=round(local_level, 3),
+                master_level=round(master_level, 3),
+                peer_levels=peer_levels,
+                programme_levels=programme_levels,
+                active_send_peers=sorted(active_send_peers),
+                active_receive_peers=sorted(active_receive_peers),
+                peer_links=links_by_peer,
+                focused_peer=(self.product.focused_peer
+                              or (self.links[self._automatic[0][0]].peer
+                                  if self._automatic is not None and self._automatic[0][0] in self.links else '')),
+                local_send_blocker=local_send_blocker,
+                local_receive_blocker=local_receive_blocker,
+                paused=bool(self.product._paused),
+                prefs=prefs,
+            )
 
     def _automatic_visit(self, key):
         current = self._automatic
@@ -1126,12 +1400,14 @@ class AudioService:
             self.approvals.detach(key)
             if not any(other.peer == link.peer for other in self.links.values()):
                 self._peer_holds.pop(link.peer, None)
+            self._refresh_switch()
             self.product.configure(self.raw, self._peers())
         self._approval_changed(link.peer)
 
     def _approval_changed(self, peer):
         with self.lock:
             self._refresh_automatic()
+            self._refresh_switch()
         self._enqueue(('refresh',))
         if self.approval_changed is not None:
             self.approval_changed(peer)
@@ -1192,6 +1468,7 @@ class AudioService:
                 self.approvals.post_failed(session, message)
         with self.lock:
             self._refresh_automatic()
+            self._refresh_switch()
 
     @staticmethod
     def _valid(message):
@@ -1202,6 +1479,10 @@ class AudioService:
         kind = message['type']
         if kind in protocol.AUDIO_STATUS_TYPES:
             return protocol.read_audio_status(message)
+        if kind == 'audio_switch_route':
+            return protocol.read_audio_switch_route(message) is not None
+        if kind == 'audio_switch_state':
+            return protocol.read_audio_switch_state(message) is not None
         if kind in RENEW_TYPES:
             try:
                 protocol.read_audio_renew(message, kind)
@@ -1253,8 +1534,10 @@ class AudioService:
             if message['type'] == 'audio_stop' and 'reason' in message and not link.refusal_capable:
                 return False
             now = time.monotonic()
-            if message['type'] in protocol.AUDIO_STATUS_TYPES:
-                # Readiness churn on a crossing must leave the offer/accept budget intact.
+            if message['type'] in protocol.AUDIO_STATUS_TYPES or message['type'] in protocol.AUDIO_SWITCH_TYPES:
+                # Readiness churn on a crossing or switch must leave the offer/accept budget intact.
+                if message['type'] in protocol.AUDIO_SWITCH_TYPES and not link.switch_capable:
+                    return False
                 link.status_credit = min(10., link.status_credit + (now - link.status_updated) * 20)
                 link.status_updated = now
                 if link.status_credit < 1 or message['sequence'] <= link.received:
@@ -1267,6 +1550,9 @@ class AudioService:
             if link.credit < 1:
                 return False
             link.credit -= 1
+            switch_route = message.get('switch_route')
+            if switch_route is not None and not link.switch_capable:
+                return False
             if message['type'] in RENEW_TYPES:
                 if message['stream'] not in link.streams or message['stream'] in link.cancelled:
                     return False
@@ -1275,16 +1561,22 @@ class AudioService:
                     return False
                 link.received = message['sequence']
             elif message['type'] == 'audio_offer':
-                if route is None:
-                    if message['stream'] in link.seen or len(link.seen) >= 8:
-                        return False
-                    link.seen.add(message['stream'])
-                else:
+                if route is not None:
                     serial = protocol._automatic_audio_serial(protocol.read_id(message['stream']))
                     own, peer = link.session._media_peer
                     if serial <= link.automatic_received or serial % 2 != int(peer > own):
                         return False
                     link.automatic_received = serial
+                elif switch_route is not None:
+                    serial = protocol._switch_audio_serial(protocol.read_id(message['stream']))
+                    own, peer = link.session._media_peer
+                    if serial <= link.switch_received or serial % 2 != int(peer > own):
+                        return False
+                    link.switch_received = serial
+                else:
+                    if message['stream'] in link.seen or len(link.seen) >= 8:
+                        return False
+                    link.seen.add(message['stream'])
             if message['type'] not in ('audio_offer', 'audio_accept') and message['type'] not in RENEW_TYPES:
                 ident = message['stream']
                 if ident in link.handles or ident in link.pending:
@@ -1319,12 +1611,13 @@ class AudioService:
     def _invalidate(self, kind='audio_stop', *, reason=None, preserve_automatic=False):
         self._generation += 1
         for key, link in self.links.items():
-            if preserve_automatic and self._automatic_visit(key) is not None:
+            if preserve_automatic and (self._automatic_visit(key) is not None or link.switch_streams):
                 continue
             self._stop_link(link, kind=kind, reason=reason)
         for (key, ident), (channel, _sock, _direction) in self._opening.items():
             link = self.links.get(key)
-            if not preserve_automatic or link is None or ident not in link.automatic_streams:
+            if not preserve_automatic or link is None or (
+                    ident not in link.automatic_streams and ident not in link.switch_streams):
                 channel.revoke()
 
     def _drain_retired(self):
@@ -1444,9 +1737,10 @@ class AudioService:
                     link.cancelled.add(stream)
                     self._notify(link, stream, kind)
                     self._forget_automatic(link, stream)
+                    self._forget_switch(link, stream)
         self.backend.tidy()
 
-    def _capture_playback(self, selected, *, automatic_endpoint=None, app=ALL_APPS):
+    def _capture_playback(self, selected, *, automatic_endpoint=None, app=ALL_APPS, tap_only_clock=False):
         mute_local = bool(self.raw.get('mute_local_speaker', False) and 'hear_controlled' not in self.raw)
         if automatic_endpoint is not None and app != ALL_APPS:
             apps = app_sources(self.adapter.enumerate_sources())
@@ -1455,10 +1749,21 @@ class AudioService:
             if not targets:
                 raise OSError('The selected app has no available audio source')
             targets = tuple(targets if self.platform == 'linux' else map(int, targets))
+            capture_program = getattr(self.adapter, 'capture_program', None)
+            if tap_only_clock and capture_program is not None:
+                return capture_program(targets, mute_local=True, endpoint=automatic_endpoint, tap_only_clock=True)
             return self.adapter.capture_approved_app(targets, automatic_endpoint)
         if automatic_endpoint is not None:
             capture_automatic = getattr(self.adapter, 'capture_automatic', None)
             if capture_automatic is not None:
+                if tap_only_clock:
+                    try:
+                        params = inspect.signature(capture_automatic).parameters
+                        if 'tap_only_clock' in params:
+                            return capture_automatic(automatic_endpoint, mute_local_speaker=mute_local,
+                                                     tap_only_clock=True)
+                    except (TypeError, ValueError):
+                        pass
                 return capture_automatic(automatic_endpoint, mute_local_speaker=mute_local)
         capture = self.adapter.capture
         if mute_local:
@@ -1479,9 +1784,11 @@ class AudioService:
         if self._overflow.is_set():
             return
         self._start_automatic()
+        self._start_switch()
         if self.selected:
             for link in self.links.values():
-                if (link.peer in self.product.automatic_peers or link.held or not self.product._allowed('send', link.peer)
+                if (link.peer in self.product.automatic_peers or link.peer in self.product.standalone_peers
+                        or link.held or not self.product._allowed('send', link.peer)
                         or self._has_pending_kind(link, STREAM_KIND_PLAYBACK)
                         or ('send', link.peer) in self.product.streams
                         or any(self._has_pending_kind(other, STREAM_KIND_PLAYBACK)
@@ -1552,14 +1859,16 @@ class AudioService:
             sock.close()
         self._automatic_holds[direction] = 'worker_failed'
 
-    def _stream_output(self, direction, automatic):
-        if automatic:
+    def _stream_output(self, direction, automatic, *, switch=False):
+        if automatic or switch:
             return self.product.automatic_output(direction)
         name = 'mic_output' if direction == 'mic_receive' else 'output'
         return self.product.settings.get(name, '')
 
     @staticmethod
-    def _hub_attr(mic, automatic):
+    def _hub_attr(mic, automatic, *, switch=False):
+        if switch and not mic:
+            return 'switch_hub'
         attr = 'mic_hub' if mic else 'hub'
         return 'automatic_' + attr if automatic else attr
 
@@ -1613,9 +1922,11 @@ class AudioService:
             pending[0].close()
             if notify:
                 self._notify(link, ident, kind)
-        elif entry is None and channel is not None and notify and ident in link.automatic_streams:
+        elif entry is None and channel is not None and notify and (
+                ident in link.automatic_streams or ident in link.switch_streams):
             self._notify(link, ident, kind)
         self._forget_automatic(link, ident)
+        self._forget_switch(link, ident)
         self.backend.tidy()
 
     def _control(self, key, message, attachment=None, admitted_visit=None):
@@ -1631,21 +1942,45 @@ class AudioService:
                 if visit is not None and visit is admitted_visit and visit[0][2] == message['control_route']:
                     self._receive_automatic_status(link, message)
                 return
+            if kind == 'audio_switch_route':
+                parsed = protocol.read_audio_switch_route(message)
+                if parsed is not None and link.switch_capable:
+                    link.remote_switch_route = parsed
+                    link.switch_holds.clear()
+                    self._refresh_switch()
+                    self.product.configure(self.raw, self._peers())
+                return
+            if kind == 'audio_switch_state':
+                parsed = protocol.read_audio_switch_state(message)
+                if parsed is not None and link.switch_capable:
+                    link.remote_switch_states[parsed['row']] = parsed
+                return
             ident = message['stream']
             route = message.get('control_route')
+            switch_route = message.get('switch_route')
             visit = self._automatic_visit(key)
             is_negotiation = kind in ('audio_offer', 'audio_accept')
             automatic = route is not None or (not is_negotiation and ident in link.automatic_streams)
+            switch = switch_route is not None or (not is_negotiation and ident in link.switch_streams)
             if automatic and (visit is None
                               or (attachment is not None and admitted_visit is not visit)
                               or (is_negotiation and route != visit[0][2])):
                 return
-            if is_negotiation and not automatic and link.peer in self.product.automatic_peers:
+            if switch and (not link.switch_capable or link.peer not in self.product.standalone_peers):
+                if kind == 'audio_offer':
+                    self._notify(link, ident, 'audio_device_change')
+                    self._forget_switch(link, ident)
+                return
+            if is_negotiation and not automatic and not switch and link.peer in self.product.automatic_peers:
                 if kind == 'audio_offer':
                     self._notify(link, ident, reason='source_denied')
                 return
             if automatic and not is_negotiation and kind not in RENEW_TYPES:
                 self._automatic_retry_at = time.monotonic() + .5
+                self._stop_stream(link, ident)
+                return
+            if switch and not is_negotiation and kind not in RENEW_TYPES:
+                self._switch_retry_at = time.monotonic() + .5
                 self._stop_stream(link, ident)
                 return
             skind = stream_kind(ident)
@@ -1696,8 +2031,9 @@ class AudioService:
                 direction = 'receive' if kind == 'audio_offer' else 'send'
             is_send = direction in ('send', 'mic_send')
             is_receive = direction in ('receive', 'mic_receive')
-            full_duplex = self.product.settings.get('full_duplex', False)
-            if (not automatic and direction == 'receive' and not full_duplex
+            full_duplex = self.product.settings.get('full_duplex', False) or (
+                switch and self._state.get('supports_duplex_all_apps', True))
+            if (not automatic and not switch and direction == 'receive' and not full_duplex
                     and self._has_pending_kind(link, STREAM_KIND_PLAYBACK)):
                 # Both computers offered at once. Accepting both would end in each refusing the
                 # other's acceptance when half-duplex is active. The offer from the lower
@@ -1715,13 +2051,14 @@ class AudioService:
                     self._notify(link, withdrawn)
                 LOGGER.info('Crossing audio offers: this computer receives first')
             offer = link.pending.get(ident) if is_send else None
-            if offer is not None and offer[1].get('control_route') != route:
+            if offer is not None and (offer[1].get('control_route') != route
+                                      or offer[1].get('switch_route') != switch_route):
                 return
             pending = link.pending.pop(ident, None) if is_send else None
-            selected = (ALL_APPS,) if automatic else self.selected
-            capture_app = self.raw.get('capture_app', ALL_APPS) if automatic else ALL_APPS
+            selected = (ALL_APPS,) if (automatic or switch) else self.selected
+            capture_app = self.raw.get('capture_app', ALL_APPS) if (automatic or switch) else ALL_APPS
             explicit_mic = bool(automatic and self.raw.get('mic_input'))
-            if automatic and is_send and pending is None:
+            if (automatic or switch) and is_send and pending is None:
                 return
             if is_send and pending is None:
                 # An acceptance of an offer this computer already dropped: tell the receiver,
@@ -1732,6 +2069,7 @@ class AudioService:
             if (ident in link.cancelled or not self.product._allowed(direction, link.peer)
                     or (automatic and direction in self._automatic_holds)
                     or (automatic and self._automatic_snapshot_visit is not visit)
+                    or (switch and direction in link.switch_holds)
                     or (direction, link.peer) in self.product.streams
                     or (direction == 'send' and (not selected or time.monotonic() - pending[2] > OFFER_SECONDS))
                     or (direction == 'mic_send' and time.monotonic() - pending[2] > OFFER_SECONDS)):
@@ -1739,20 +2077,22 @@ class AudioService:
                     pending[0].close()
                 refusal = None
                 if is_receive:
-                    if not automatic:
+                    if not automatic and not switch:
                         error_text, refusal = self._receive_refusal(link, mic=is_mic)
                         if 'hear_controlled' in self.raw:
                             link.legacy_refusal = ('mic' if is_mic else 'sound', refusal, 'local')
                         if not is_mic:
                             self._error = error_text
-                    else:
+                    elif automatic:
                         self._publish_automatic_status()
                     LOGGER.warning('Audio receive request refused by local route or consent policy: %s',
-                                   refusal or self.product.automatic_blocker(direction, link.peer)
+                                   refusal or (self.product.standalone_blocker(direction, link.peer) if switch else
+                                               self.product.automatic_blocker(direction, link.peer))
                                    or self._automatic_holds.get(direction) or 'route changed')
-                self._notify(link, ident, 'audio_device_change' if automatic else 'audio_stop',
+                self._notify(link, ident, 'audio_device_change' if (automatic or switch) else 'audio_stop',
                              reason=refusal)
                 self._forget_automatic(link, ident)
+                self._forget_switch(link, ident)
                 return
             sock = pending[0] if pending else self._socket()
             try:
@@ -1766,21 +2106,33 @@ class AudioService:
                 sock.close()
                 self._notify(link, ident)
                 self._forget_automatic(link, ident)
+                self._forget_switch(link, ident)
                 if automatic:
                     self._automatic_holds[direction] = 'worker_failed'
                     self._publish_automatic_status()
+                elif switch:
+                    link.switch_holds[direction] = 'worker_failed'
                 return
             link.legacy_refusal = ()
             generation = self._generation
             negotiated_at = pending[2] if pending else time.monotonic()
-            output = self._stream_output(direction, automatic)
-            endpoint = self.product.automatic_endpoint(direction, self._state) if automatic else None
-            hub_attr = self._hub_attr(is_mic, automatic)
+            output = self._stream_output(direction, automatic, switch=switch)
+            endpoint = (self.product.automatic_endpoint(direction, self._state)
+                        or ('tap-only' if switch and self._state.get('tap_only_clock_available') else '')
+                        if (automatic or switch) else None)
+            hub_attr = self._hub_attr(is_mic, automatic, switch=switch)
             hub = getattr(self.backend, hub_attr)
             if automatic:
                 link.automatic_streams.add(ident)
+            if switch:
+                link.switch_streams.add(ident)
             link.handles[ident] = channel
             self._opening[(key, ident)] = channel, sock, direction
+            tap_only_clock = bool(switch and self._state.get('tap_only_clock_available'))
+            use_mix = feature_flags.AUDIO_SWITCH_ENABLED and 'hear_controlled' in self.raw
+            initial_send_gain = local_gain(self.raw) if use_mix else 1.0
+            initial_send_muted = bool(self.raw.get('local_muted', False)) if use_mix else False
+            initial_peer_route = effective_peer_route(self.raw, link.peer) if use_mix else None
 
         worker = new_hub = native = fallback_label = None
         installed = False
@@ -1792,9 +2144,11 @@ class AudioService:
             # Native permission/device work may block. No service or product lock is
             # held, and the registered channel is already synchronously revocable.
             if direction == 'send':
-                native = self._capture_playback(selected, automatic_endpoint=endpoint, app=capture_app)
+                native = self._capture_playback(selected, automatic_endpoint=endpoint, app=capture_app,
+                                                tap_only_clock=tap_only_clock)
                 worker = SendStream(channel, sock, native, lambda: self._failure(key, link.peer, channel),
-                                    start=False, kind=STREAM_KIND_PLAYBACK)
+                                    start=False, kind=STREAM_KIND_PLAYBACK,
+                                    gain=initial_send_gain, muted=initial_send_muted)
             elif direction == 'mic_send':
                 capture_automatic_mic = getattr(self.adapter, 'capture_automatic_mic', None)
                 if automatic and capture_automatic_mic:
@@ -1812,7 +2166,7 @@ class AudioService:
                     new_hub = PlaybackHub(native, lambda peer: self._failure(key, peer, channel if automatic else None),
                                           start=False, kind=STREAM_KIND_MIC)
                 else:
-                    if not automatic and self.product.platform == 'windows':
+                    if not automatic and not switch and self.product.platform == 'windows':
                         try:
                             native = self.adapter.playback(output)
                         except PermissionError:
@@ -1833,15 +2187,17 @@ class AudioService:
             if automatic:
                 self._refresh_snapshot(active=True)
             with self.lock:
-                current_output = self._stream_output(direction, automatic)
+                current_output = self._stream_output(direction, automatic, switch=switch)
                 current_hub = getattr(self.backend, hub_attr)
-                if ((not automatic and generation != self._generation) or self.links.get(key) is not link
+                if ((not automatic and not switch and generation != self._generation)
+                        or self.links.get(key) is not link
                         or (automatic and (self._automatic_visit(key) is not visit
                                            or link.handles.get(ident) is not channel
                                            or self.product.automatic_endpoint(direction, self._state) != endpoint))
+                        or (switch and link.handles.get(ident) is not channel)
                         or self.stop.is_set() or self._overflow.is_set() or link.session._media_revoked
                         or ident in link.cancelled or not self.product._allowed(direction, link.peer)
-                        or (not automatic and direction == 'send' and selected != self.selected)
+                        or (not automatic and not switch and direction == 'send' and selected != self.selected)
                         or (is_receive and output != current_output)
                         or (direction, link.peer) in self.product.streams):
                     return
@@ -1849,8 +2205,11 @@ class AudioService:
                     if current_hub is not hub:
                         return
                     hub = hub or new_hub
-                    worker = hub.add(link.peer, channel, sock, wifi_with_awdl=wifi_with_awdl)
-                managed = _ManagedStream(self, worker, automatic=automatic)
+                    recv_gain = (initial_peer_route['volume'] / 100.0) if initial_peer_route is not None else 1.0
+                    recv_muted = bool(initial_peer_route['muted']) if initial_peer_route is not None else False
+                    worker = hub.add(link.peer, channel, sock, wifi_with_awdl=wifi_with_awdl,
+                                     gain=recv_gain, muted=recv_muted)
+                managed = _ManagedStream(self, worker, automatic=automatic, switch=switch)
                 self.backend.ready[(direction, link.peer)] = managed
                 if direction == 'send':
                     started = self.product.start_send(link.peer)
@@ -1868,7 +2227,7 @@ class AudioService:
                     setattr(self.backend, hub_attr, hub)
                 link.streams[ident] = direction, negotiated_at
                 if accepted is not None and not link.post(accepted):
-                    if is_mic or automatic:
+                    if is_mic or automatic or switch:
                         self._stop_stream(link, ident)
                     else:
                         self._stop_link(link)
@@ -1876,9 +2235,9 @@ class AudioService:
                     return
                 # A stream that starts settles the earlier refusal. While this computer receives
                 # from this peer it cannot send to it (unless full_duplex), so its held send no longer asks for Resume.
-                if not is_mic and not automatic and (direction == 'receive' or self._error != OUTPUT_OPEN_FAILED):
+                if not is_mic and not automatic and not switch and (direction == 'receive' or self._error != OUTPUT_OPEN_FAILED):
                     self._error = ''
-                if not automatic and direction == 'receive':
+                if not automatic and not switch and direction == 'receive':
                     self._resume_output_until = 0.
                     if fallback_label is not None:
                         self._fallback_output = self._output_label[1] or output, fallback_label
@@ -1904,7 +2263,13 @@ class AudioService:
                     self._automatic_holds[direction] = permission if isinstance(error, PermissionError) else 'worker_failed'
                     terminal_reason = ('permission_denied' if isinstance(error, PermissionError)
                                        else 'device_unavailable')
-                elif not automatic and generation == self._generation:
+                elif switch and link.handles.get(ident) is channel:
+                    permission = {'send': 'sound_permission_denied',
+                                  'receive': 'playback_permission_denied'}.get(direction, 'worker_failed')
+                    link.switch_holds[direction] = permission if isinstance(error, PermissionError) else 'worker_failed'
+                    terminal_reason = ('permission_denied' if isinstance(error, PermissionError)
+                                       else 'device_unavailable')
+                elif not automatic and not switch and generation == self._generation:
                     if is_mic:
                         terminal_reason = ('permission_denied'
                                            if isinstance(error, PermissionError)
@@ -1933,6 +2298,7 @@ class AudioService:
                                          and link.handles.get(ident) is channel):
                         self._notify(link, ident, terminal_kind, reason=terminal_reason)
                     self._forget_automatic(link, ident)
+                    self._forget_switch(link, ident)
             if not installed:
                 channel.revoke()
                 sock.close()
@@ -1972,6 +2338,9 @@ class AudioService:
             if ident in link.automatic_streams:
                 self._automatic_holds[direction] = 'worker_failed'
                 self._stop_stream(link, ident, notify=True)
+            elif ident in link.switch_streams:
+                link.switch_holds[direction] = 'worker_failed'
+                self._stop_stream(link, ident, notify=True)
             elif is_mic:
                 self._stop_stream(link, ident, notify=True)
                 self._mic_holds[link.peer] = N_("Audio session ended. Resume audio to try again.")
@@ -2009,6 +2378,9 @@ class AudioService:
                 if ident in link.automatic_streams:
                     self._automatic_holds[direction] = 'worker_failed'
                     self._stop_stream(link, ident, notify=True)
+                elif ident in link.switch_streams:
+                    link.switch_holds[direction] = 'worker_failed'
+                    self._stop_stream(link, ident, notify=True)
                 elif stream_kind(ident) == STREAM_KIND_MIC:
                     self._stop_stream(link, ident, notify=True)
                     self._mic_holds[link.peer] = N_("Audio session ended. Resume audio to try again.")
@@ -2041,6 +2413,8 @@ class AudioService:
                     self._notify(link, ident, kind, reason=reason if direction == 'receive' else None)
         for ident in tuple(link.automatic_streams):
             self._forget_automatic(link, ident)
+        for ident in tuple(link.switch_streams):
+            self._forget_switch(link, ident)
         self.backend.tidy()
 
     def _restore_control_speakers(self):
@@ -2149,6 +2523,15 @@ class AudioService:
                                 self._automatic_holds[direction] = 'worker_failed'
                                 self._stop_stream(failed_link, failed_auto, notify=True, kind='audio_device_change')
                                 stale = True
+                            else:
+                                failed_switch = next((ident for ident in failed_link.switch_streams
+                                                      if failed_link.handles.get(ident) is event[3]), None)
+                                if failed_switch is not None:
+                                    direction = failed_link.streams[failed_switch][0]
+                                    failed_link.switch_holds[direction] = 'worker_failed'
+                                    self._stop_stream(failed_link, failed_switch, notify=True,
+                                                      kind='audio_device_change')
+                                    stale = True
                     if event[0] == 'failure' and not stale:
                         worker_error = ''
                         directions = set()
@@ -2189,11 +2572,16 @@ class AudioService:
                                     self._automatic_holds[direction] = 'worker_failed'
                                     self._stop_stream(link, ident, notify=True)
                                     continue
+                                if ident in link.switch_streams:
+                                    link.switch_holds['send'] = 'worker_failed'
+                                    self._stop_stream(link, ident, notify=True)
+                                    continue
                                 sock.close()
                                 link.pending.pop(ident)
                                 self._notify(link, ident)
                                 self._hold(link, N_('The destination did not answer the audio request. Check its Audio page and the connection, then resume audio.'))
                                 LOGGER.warning('Audio offer timed out before acceptance')
+                    self._refresh_switch()
                     self._sync_stopped()
                     self._publish_automatic_status()
                     self._start()
@@ -2228,11 +2616,25 @@ class AudioService:
             generation = self._generation
             selecting = self._selecting
             visit = self._automatic
+            has_standalone = bool(self.product.standalone_peers)
             view_sound_setup = time.monotonic() - self._sound_permission_viewed_at < OUTPUTS_VIEWED_SECONDS
         try:
             automatic_snapshot = getattr(self.adapter, 'snapshot_automatic', None)
-            state = (automatic_snapshot(visit[0][3]) if visit is not None and automatic_snapshot
-                     else self._adapter_snapshot(active=active))
+            if visit is not None and automatic_snapshot:
+                state = automatic_snapshot(visit[0][3])
+            elif has_standalone and automatic_snapshot:
+                recv_state = automatic_snapshot('controller')
+                send_state = automatic_snapshot('controlled')
+                state = dict(send_state)
+                for key in ('default_output', 'default_mic', 'mic_inputs'):
+                    if key in recv_state:
+                        state[key] = recv_state[key]
+                blockers = dict(send_state.get('automatic_blockers') or {})
+                for key, val in (recv_state.get('automatic_blockers') or {}).items():
+                    blockers.setdefault(key, val)
+                state['automatic_blockers'] = blockers
+            else:
+                state = self._adapter_snapshot(active=active)
             if view_sound_setup:
                 state = dict(state, sound_setup_permission=self.adapter.system_audio_permission())
         except Exception:
@@ -2311,6 +2713,7 @@ class AudioService:
             pass
         with self.lock:
             sources_thread = self._sources_thread
+            pump, self._source_pump = self._source_pump, None
             self._invalidate()
             self.product.close()
             for key, link in self.links.items():
@@ -2319,6 +2722,8 @@ class AudioService:
             self.links.clear()
             self._automatic_stops.clear()
             self.backend.tidy()
+        if pump is not None:
+            pump.close()
         self._drain_retired()
         if self.thread and threading.current_thread() is not self.thread:
             self.thread.join(2)

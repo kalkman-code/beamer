@@ -1,5 +1,6 @@
 import unittest
 
+from core.tests.audio_page_fixture import switch_on_for
 from core.row_descriptions import SETTINGS_ROW_HEIGHT
 import os
 from unittest import mock
@@ -14,6 +15,7 @@ PAGES = ('mobile', 'transfers', 'audio', 'computers', 'app', 'design', 'parity')
 
 class RemainingPages(fixture.QtPortPages):
     def setUp(self):
+        switch_on_for(self, "test_retained_controls_stay_on_their_pages")
         if os.environ.get('DIRBUILD_TRACE'):
             import grouped_remaining_pages
             original = grouped_remaining_pages.apply
@@ -47,7 +49,8 @@ class RemainingPages(fixture.QtPortPages):
             'design': (window.frame_rate_choice.view,),
         }
         if hasattr(window, 'audio_page'):
-            controls['audio'] = (window.audio_page.automatic.toggle, window.audio_page.automatic.mic)
+            audio = window.audio_page
+            controls['audio'] = (audio.local_row.play_on_combo, audio.output, audio.automatic.mic)
         for key, views in controls.items():
             window._select_page(key)
             fixture.settle(self.app)

@@ -23,6 +23,20 @@ class AutomaticAudioPageTests(unittest.TestCase):
                               service=self.service, open_url=self.open_url)
         self.panel = self.page.automatic
 
+    def test_blocked_sound_can_be_fixed_with_more_closed_and_recovery_clears_the_action(self):
+        self.service.active(sound=route('blocked', 'output_missing', 'local'))
+        self.page.refresh()
+        issue = self.panel.routes['sound']
+        self.assertFalse(self.page.more.is_open)
+        self.assertIn(issue, self.panel.rows)
+        self.assertFalse(self.panel.view.isHidden())
+        self.assertFalse(issue.buttons[0].view.isHidden())
+        self.service.active()
+        self.page.refresh()
+        self.assertTrue(issue.view.isHidden())
+        self.assertIn(self.panel.routes['sound'], self.page.preferences.rows)
+        self.assertFalse(self.page.more.is_open)
+
     def test_turn_on_and_incoming_approval_are_explicit(self):
         self.service.offer = (PEER, object())
         self.page.refresh()
@@ -69,7 +83,7 @@ class AutomaticAudioPageTests(unittest.TestCase):
         self.assertTrue(mic.buttons[0].view.isHidden())
 
     def test_local_fix_uses_current_visit_and_opens_only_one_target(self):
-        self.service.fix['sound'] = dict(action='open_url', label='Open Sound Settings',
+        self.service.fix['sound'] = dict(action='open_url', label='Open sound settings',
                                          message='Connect speakers or headphones.',
                                          url='x-apple.systempreferences:com.apple.Sound-Settings.extension')
         self.service.active(sound=route('blocked', 'output_missing', 'local'))

@@ -169,7 +169,7 @@ class WinzoneCanvasTests(unittest.TestCase):
                                         ("next", "amber", True), ("previous", "amber", True),
                                         ("desktop", "amber", True)):
                 with self.subTest(kind=kind, actions=actions), \
-                        mock.patch.object(feature_flags, "BEAM_ENABLED", actions):
+                        mock.patch.multiple(feature_flags, BEAM_ENABLED=actions, EDGE_ACTIONS_ENABLED=actions):
                     zone = {"id": "colour", "computer": "home", "display": "left",
                             "path": [{"side": "top", "span": [0.25, 0.75]}],
                             "job": {"kind": kind} if kind else None}

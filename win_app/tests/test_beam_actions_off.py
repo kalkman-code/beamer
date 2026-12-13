@@ -1,4 +1,4 @@
-"""Beam and the desktop actions are off for 1.6: no screen offers them, and saved data stays as it is.
+"""With Beam and desktop actions off, no screen offers them and saved data stays as it is.
 
 feature_flags.BEAM_ENABLED is False for every test here. The saved Beam settings, desktop actions and
 zone jobs of the action kinds are written into the profile first, then the window is built on it.
@@ -44,9 +44,12 @@ def saved_state(path):
     })
 
 
+def setUpModule():
+    unittest.enterModuleContext(mock.patch.object(feature_flags, "BEAM_ENABLED", False))
+
+
 class BeamActionsOff(unittest.TestCase):
     def setUp(self):
-        self.assertFalse(feature_flags.BEAM_ENABLED)
         self.app = QApplication.instance() or QApplication([])
         self.enterContext(mock.patch.object(theme, "watch_system"))
         self.enterContext(mock.patch.object(kvm_bridge_win, "_NATIVE_PLATFORM", "offscreen"))
@@ -141,7 +144,7 @@ class BeamActionsOff(unittest.TestCase):
         window._reflect_local_wrap(window._profile_settings(), view)
         self.assertFalse(window.crossing_wrap_module.isVisibleTo(window))
         self.assertFalse(window.crossing_wrap_summary.isVisibleTo(window))
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             window._reflect_local_wrap(window._profile_settings(), view)
             self.assertFalse(window.crossing_wrap_module.isHidden())
 
@@ -153,7 +156,7 @@ class BeamActionsOff(unittest.TestCase):
         self.assertNotIn("Runs an action", legend)
         self.assertIn("Blocked", legend)
         self.assertIn("Crosses to the other computer", legend)
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             from grouped_crossing_pages import GroupedCrossingPage
             built = GroupedCrossingPage._build_easy_legend()
             self.assertIn("Runs an action", [label.text() for label in built.findChildren(QLabel)])
@@ -195,7 +198,7 @@ class BeamActionsOff(unittest.TestCase):
         self.assertFalse([key for key in keys if key.startswith(("desktop:", "numbered:", "action:"))])
         self.assertTrue(window.shortcut_customiser.desktop_note.isHidden())
         self.assertTrue(window.shortcut_verification.isHidden())
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             window.shortcut_customiser._signature = None
             window.shortcut_customiser.refresh()
             self.assertTrue([key for key in window.shortcut_customiser.rows if key.startswith("desktop:")])
@@ -243,7 +246,7 @@ class BeamActionsOff(unittest.TestCase):
             self.assertFalse({"wrap", "next", "previous", "desktop", "shell"} & set(popover.item_buttons))
 
     def test_the_popover_still_offers_actions_when_they_return(self):
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             popover = easy_edge_popover.EasyEdgePopover(
                 None, kind="edge", target_id="left", display="1", display_label="", computer_label="This PC",
                 current_for_scope=lambda _scope: {"status": "override", "job": {"kind": "next"}})
@@ -269,7 +272,7 @@ class BeamActionsOff(unittest.TestCase):
         canvas = window.atlas_canvas
         canvas.resize(600, 400)
         self.app.processEvents()
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             on = self.tones_painted(canvas)
         off = self.tones_painted(canvas)
         self.assertIn("amber", on, "the zone must be drawn for this check to mean anything")
@@ -307,11 +310,17 @@ class BeamActionsOff(unittest.TestCase):
         self.assertTrue(window._config.beam_capture_enabled)
         self.assertFalse(window._beam_capture.enabled)
         self.assertEqual(window._config.beam_trigger, "button:forward")
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             window.quit()
             self.window = None
             on = self.build(available=True)
             self.assertTrue(on._beam_capture.enabled)
+            self.assertIsNotNone(on.beam_endpoint)
+            on._select_page("crossing")
+            on.crossing_page.show_extras(True)
+            self.app.processEvents()
+            self.assertTrue(on.local_actions_module.isVisibleTo(on))
+            self.assertTrue(on.local_actions_module.permissions_module.isVisibleTo(on))
 
     def test_saved_actions_do_not_ask_for_input_capture(self):
         window = self.build()
@@ -343,7 +352,7 @@ class ActionGate(unittest.TestCase):
             self.assertIsNone(action_gate.shown_job({"kind": kind}))
         for job in (None, {"kind": "cross", "target": "a"}, {"kind": "escape"}):
             self.assertEqual(action_gate.shown_job(job), job)
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             self.assertEqual(action_gate.shown_job({"kind": "next"}), {"kind": "next"})
 
 

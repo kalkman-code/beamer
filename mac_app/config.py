@@ -67,7 +67,7 @@ class Config:
     key_map: dict = field(default_factory=lambda: dict(DEFAULT_KEY_MAP))
     reconnect_interval_s: float = 2.0
     trigger_style: str = "double_tap"
-    crossing: dict = field(default_factory=lambda: dict(DEFAULT_CROSSING))
+    crossing: dict = field(default_factory=lambda: Config.crossing_with_defaults())
     crossing_modifier: str = ""
     # Learned, never typed: the PC's name from its pairing beacon and its hardware address from
     # the ARP table, which is what wake-on-LAN needs.
@@ -129,6 +129,12 @@ class Config:
     virtual_desktops: dict = field(default_factory=lambda: virtual_desktops.normalise(None, platform="mac"))
     mouse_only: bool = False
     application_shortcuts: dict = field(default_factory=dict)
+
+    @staticmethod
+    def crossing_with_defaults(saved=None):
+        """Each config owns its display overrides and the other nested crossing settings."""
+        from copy import deepcopy
+        return deepcopy({**DEFAULT_CROSSING, **(saved or {})})
 
 
 def _stamp(value) -> int:
@@ -230,11 +236,10 @@ def parse_config(raw: dict) -> Config:
         # choice, and was being thrown away.
         key_map.update(saved_key_map)
 
-    crossing = dict(DEFAULT_CROSSING)
     saved_crossing = raw.get("crossing", {})
     if not isinstance(saved_crossing, dict):
         raise ConfigError("config.json crossing must be a JSON object")
-    crossing.update(saved_crossing)
+    crossing = Config.crossing_with_defaults(saved_crossing)
     if saved_crossing.get("media_policy") not in media_key_policy.POLICIES:
         crossing["media_policy"] = media_key_policy.legacy_default(
             raw.get("key_routes", {}), raw.get("key_route_sources", {}))

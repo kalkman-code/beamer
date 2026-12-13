@@ -90,6 +90,12 @@ class ScreenViewCapture:
         finally:
             dialog.deleteLater()
 
+    def main_display_binding(self):
+        if self._wayland is not None:
+            return "wayland-portal"
+        display = QGuiApplication.primaryScreen()
+        return self._identity(display) if display is not None else None
+
     def request(self, name, callback, *, remembered=None, persist=False):
         self.stop()
         generation = self._generation

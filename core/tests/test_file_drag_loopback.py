@@ -207,7 +207,7 @@ class FileDragLoopbackTests(test_file_loopback.EncryptedFileLoopbackTests):
         self.b_settings["files_max_mib"] = 1
         self.second._receive_consent = mock.Mock()
         source = self.root / "too-large"
-        source.write_bytes(b"x" * (1024 * 1024 + 1))
+        source.write_bytes(b"x" * 1_000_001)
         self.assertTrue(self.link.post(protocol.focus_v6(1, B, reach=[])))
         self.assertTrue(wait_for(lambda: self.b.responder.owner == HERE))
         self.assertTrue(self.source_drag.begin(B, [source]))

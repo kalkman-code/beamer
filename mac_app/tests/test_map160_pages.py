@@ -14,6 +14,8 @@ from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 
 class MovedPages(unittest.TestCase):
     def setUp(self):
+        if self._testMethodName == 'test_shared_map_link_uses_viewed_peer_and_selected_display':
+            self.enterContext(mock.patch('core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED', True))
         self.enterContext(phone_features())
         self.control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
         for cleanup in (self.control.window.close, self.control.previews.stop,

@@ -14,8 +14,9 @@ class FileControlDecisionsTests(unittest.TestCase):
         window = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", ["_file_actions"], {})()
         incoming = {"direction": "receive", "state": "awaiting_accept"}
         self.assertEqual((("Decline", "cancel"),), window._file_actions(incoming))
-        self.assertEqual((("Accept", "accept"), ("Decline", "cancel")),
+        self.assertEqual((("Accept", "accept"), ("Decline", "decline")),
                          window._file_actions({**incoming, "state": "offered"}))
+        self.assertEqual((), window._file_actions({**incoming, "state": "offered", "consent_required": True}))
         self.assertEqual((("Resume", "resume"), ("Cancel", "cancel")),
                          window._file_actions({**incoming, "state": "paused"}))
 

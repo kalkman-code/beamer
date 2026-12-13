@@ -123,7 +123,8 @@ class GroupedCrossing(unittest.TestCase):
             fixture.settle(self.app)
             QTest.mouseClick(page.advanced_edges_button, Qt.MouseButton.LeftButton)
             fixture.settle(self.app)
-            self.assertTrue(window.crossing_zone_editor.isVisibleTo(page))
+            self.assertTrue(page.advanced_edges.isVisibleTo(page))
+            self.assertTrue(window.crossing_zone_editor.isHidden())
             QTest.mouseClick(page.advanced_back_button, Qt.MouseButton.LeftButton)
             fixture.settle(self.app)
         if not window.shortcut_tile.isChecked():

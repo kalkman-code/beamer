@@ -39,6 +39,7 @@ from nacl.bindings import (
     crypto_scalarmult_base,
 )
 from nacl.exceptions import CryptoError
+from core import feature_flags
 from core.response_time import MAX_RESPONSE_MS
 
 HEADER_SIZE = 4
@@ -604,7 +605,9 @@ SET_AT_AHEAD = 86400
 MAX_PEERS = 32
 MAX_CAPS = 16
 MAX_EXTENDED_CAPS = 64
+SETUP_ONCE_CAPABILITY = "setup_once_v1"
 AUDIO_APPROVAL_CAPABILITY = "audio_approval_v1"
+AUDIO_SWITCH_CAPABILITY = "audio_switch_v1"
 AUDIO_APPROVAL_SCOPE = "sound_and_mic_both_roles"
 AUDIO_APPROVAL_TYPES = frozenset(
     "audio_approval_" + kind for kind in (
@@ -612,6 +615,7 @@ AUDIO_APPROVAL_TYPES = frozenset(
     )
 )
 AUDIO_STATUS_TYPES = frozenset(('audio_follows_status', 'audio_follows_highlight'))
+AUDIO_SWITCH_TYPES = frozenset(('audio_switch_route', 'audio_switch_state'))
 AUDIO_ROWS = ('sound', 'mic')
 # First actionable blocker, in priority order. Wire values are fixed codes, never native errors.
 AUDIO_BLOCKERS = (
@@ -625,6 +629,8 @@ _EXTENSION_ONLY_CAPABILITIES = frozenset((
     'screen_stills_v2',
     'audio_refusal_v1',
     AUDIO_APPROVAL_CAPABILITY,
+    SETUP_ONCE_CAPABILITY,
+    AUDIO_SWITCH_CAPABILITY,
     SHARED_POINTER_CAPABILITY,
     CAPS_CASE_CAPABILITY,
     INPUT_LANGUAGE_CAPABILITY,
@@ -923,6 +929,9 @@ class LinkSession:
         self._automatic_audio_ids = {}
         self._automatic_audio_sent = 0
         self._automatic_audio_received = 0
+        self._switch_audio_ids = {}
+        self._switch_audio_sent = 0
+        self._switch_audio_received = 0
         self._video = None
         self._headless_media = None
         self._media_renewals = {}
@@ -975,7 +984,8 @@ class LinkSession:
                 raise ProtocolError('media peer cannot change on one link')
             self._media_peer = own_id, peer_id
 
-    def audio_channel(self, stream: bytes, *, sending: bool, endpoint, clock=time.monotonic, control_route=None):
+    def audio_channel(self, stream: bytes, *, sending: bool, endpoint, clock=time.monotonic,
+                      control_route=None, switch_route=None):
         """Export a revocable audio handle, never raw keys. Control must authorise the endpoint.
 
         Directional link keys already bind the full ephemeral handshake transcript.
@@ -985,16 +995,20 @@ class LinkSession:
         from core.audio_wire import AudioChannel
         if not isinstance(stream, bytes) or len(stream) != 16 or stream == bytes(16) or type(sending) is not bool:
             raise ValueError('invalid audio stream or direction')
+        if switch_route is not None and not feature_flags.AUDIO_SWITCH_ENABLED:
+            raise ValueError('standalone audio is disabled')
+        if control_route is not None and switch_route is not None:
+            raise ValueError('control_route and switch_route are mutually exclusive')
         with self._media_lock:
             if self._media_revoked or self._media_peer is None:
                 raise ProtocolError('media requires an admitted live peer')
             own, peer = self._media_peer
             ident = stream, sending
-            if control_route is None:
+            if control_route is None and switch_route is None:
                 if ident in self._media_channels or self._legacy_audio_count() - int(
                         sending and stream in self._media_offers) >= 8:
                     raise ProtocolError('audio stream reused or link channel budget exhausted')
-            else:
+            elif control_route is not None:
                 serial = _automatic_audio_serial(stream)
                 if (ident in self._media_channels or len(self._automatic_audio_ids) >= 8
                         or (sending and self._automatic_audio_ids.get(ident) != control_route)
@@ -1004,10 +1018,24 @@ class LinkSession:
                 if not sending:
                     self._automatic_audio_received = serial
                     self._automatic_audio_ids[ident] = control_route
+            else:
+                serial = _switch_audio_serial(stream)
+                if (ident in self._media_channels or len(self._switch_audio_ids) >= 8
+                        or (sending and self._switch_audio_ids.get(ident) != switch_route)
+                        or (not sending and (serial <= self._switch_audio_received
+                                             or serial % 2 != int(peer > own)))):
+                    raise ProtocolError('switch audio stream reused or channel budget exhausted')
+                if not sending:
+                    self._switch_audio_received = serial
+                    self._switch_audio_ids[ident] = switch_route
             source, destination = (own, peer) if sending else (peer, own)
             base = self._send_key if sending else self._recv_key
-            domain = (b'beamer-audio-v1\0' if control_route is None else
-                      b'beamer-automatic-audio-v1\0' + control_route.to_bytes(8, 'big'))
+            if control_route is not None:
+                domain = b'beamer-automatic-audio-v1\0' + control_route.to_bytes(8, 'big')
+            elif switch_route is not None:
+                domain = b'beamer-audio-switch-v1\0' + switch_route.to_bytes(8, 'big')
+            else:
+                domain = b'beamer-audio-v1\0'
             key = hkdf_sha256(base, LINK_SALT, domain + source + destination + stream)
             channel = AudioChannel(key, stream, source, destination, sending, endpoint, self._media_lock, clock)
             self._media_channels[ident] = channel
@@ -1092,9 +1120,9 @@ class LinkSession:
                                  policy=dict(hm.TRANSPORT_POLICY, contract=hm))
 
     def _legacy_audio_count(self):
-        # Automatic streams can be retired without forgetting their consumed serials.
+        # Automatic and switch streams can be retired without forgetting their consumed serials.
         return (len(self._media_offers) + len(self._media_channels)
-                - len(self._automatic_audio_ids))
+                - len(self._automatic_audio_ids) - len(self._switch_audio_ids))
 
     def retire_automatic_audio(self, ident):
         stream = read_id(ident)
@@ -1109,8 +1137,25 @@ class LinkSession:
                     if channel is not None:
                         channel.revoke()
 
-    def audio_offer(self, stream: bytes, port: int, *, control_route=None) -> dict:
+    def retire_switch_audio(self, ident):
+        stream = read_id(ident)
+        with self._media_lock:
+            self._media_renewals.pop(stream, None)
+            for sending in (True, False):
+                key = stream, sending
+                if self._switch_audio_ids.pop(key, None) is not None:
+                    if sending:
+                        self._media_offers.pop(stream, None)
+                    channel = self._media_channels.pop(key, None)
+                    if channel is not None:
+                        channel.revoke()
+
+    def audio_offer(self, stream: bytes, port: int, *, control_route=None, switch_route=None) -> dict:
         """Private extension; send over this session's encrypted control link only."""
+        if switch_route is not None and not feature_flags.AUDIO_SWITCH_ENABLED:
+            raise ProtocolError('standalone audio is disabled')
+        if control_route is not None and switch_route is not None:
+            raise ProtocolError('audio offer cannot set both control_route and switch_route')
         with self._media_lock:
             if self._media_revoked or self._media_peer is None:
                 raise ProtocolError('audio offer requires an admitted live peer')
@@ -1121,16 +1166,31 @@ class LinkSession:
                 tag = b'BMIC' if stream_kind(stream) == STREAM_KIND_MIC else b'BAUD'
                 serial = 2 * self._automatic_audio_sent + int(own > peer)
                 stream = tag + b'AUTO' + serial.to_bytes(8, 'big')
+            elif switch_route is not None:
+                from core.audio_wire import STREAM_KIND_MIC, stream_kind
+                self._switch_audio_sent += 1
+                tag = b'BMIC' if stream_kind(stream) == STREAM_KIND_MIC else b'BAUD'
+                serial = 2 * self._switch_audio_sent + int(own > peer)
+                stream = tag + b'SWCH' + serial.to_bytes(8, 'big')
             offer = dict(type='audio_offer', version=1, stream=id_text(stream),
                          source=id_text(own), destination=id_text(peer), port=port)
             if control_route is not None:
                 offer['control_route'] = control_route
+            elif switch_route is not None:
+                offer['switch_route'] = switch_route
             _read_audio_control(offer, 'audio_offer')
-            used = self._legacy_audio_count() if control_route is None else len(self._automatic_audio_ids)
+            if control_route is not None:
+                used = len(self._automatic_audio_ids)
+            elif switch_route is not None:
+                used = len(self._switch_audio_ids)
+            else:
+                used = self._legacy_audio_count()
             if (stream in self._media_offers or (stream, True) in self._media_channels or used >= 8):
                 raise ProtocolError('audio offer reused or link budget exhausted')
             if control_route is not None:
                 self._automatic_audio_ids[(stream, True)] = control_route
+            elif switch_route is not None:
+                self._switch_audio_ids[(stream, True)] = switch_route
             self._media_offers[stream] = offer.copy()
             return offer
 
@@ -1143,7 +1203,8 @@ class LinkSession:
             accepted = dict(offer, type='audio_accept', port=port)
             _read_audio_control(accepted, 'audio_accept')
             channel = self.audio_channel(stream, sending=False, endpoint=(peer_host, peer_port),
-                                         clock=clock, control_route=offer.get('control_route'))
+                                         clock=clock, control_route=offer.get('control_route'),
+                                         switch_route=offer.get('switch_route'))
             return channel, accepted
 
     def finish_audio_offer(self, offer: dict, accepted: dict, *, peer_host: str, clock=time.monotonic):
@@ -1152,10 +1213,12 @@ class LinkSession:
         with self._media_lock:
             if (self._media_offers.get(stream) != offer or self._media_peer != (source, destination)
                     or (other_stream, other_source, other_destination) != (stream, source, destination)
-                    or offer.get('control_route') != accepted.get('control_route')):
+                    or offer.get('control_route') != accepted.get('control_route')
+                    or offer.get('switch_route') != accepted.get('switch_route')):
                 raise ProtocolError('audio acceptance does not match pending offer')
             channel = self.audio_channel(stream, sending=True, endpoint=(peer_host, port),
-                                         clock=clock, control_route=offer.get('control_route'))
+                                         clock=clock, control_route=offer.get('control_route'),
+                                         switch_route=offer.get('switch_route'))
             del self._media_offers[stream]
             return channel
 
@@ -1325,16 +1388,70 @@ def read_audio_approval(message):
     return message["type"].removeprefix("audio_approval_"), *(message[field] for field in fields)
 
 
+def read_audio_switch_route(message):
+    """Validate a standalone audio switch route advertisement over an authenticated pair link."""
+    fields = {'type', 'version', 'sequence', 'want_receive', 'want_send', 'duplex', 'per_app'}
+    if (not isinstance(message, dict) or getattr(message, 'malformed', False)
+            or set(message) != fields
+            or message.get('type') != 'audio_switch_route'
+            or type(message.get('version')) is not int or message['version'] != 1
+            or not _int(message.get('sequence'), 1, 2**32)
+            or any(type(message.get(flag)) is not bool
+                   for flag in ('want_receive', 'want_send', 'duplex', 'per_app'))):
+        return None
+    return dict(
+        sequence=message['sequence'],
+        want_receive=message['want_receive'],
+        want_send=message['want_send'],
+        duplex=message['duplex'],
+        per_app=message['per_app'],
+    )
+
+
+def read_audio_switch_state(message):
+    """Validate one direction's standalone audio switch status from a peer."""
+    if not isinstance(message, dict) or getattr(message, 'malformed', False):
+        return None
+    fields = {'type', 'version', 'sequence', 'row', 'state'}
+    if (message.get('type') != 'audio_switch_state'
+            or type(message.get('version')) is not int or message['version'] != 1
+            or not _int(message.get('sequence'), 1, 2**32)
+            or message.get('row') not in AUDIO_ROWS):
+        return None
+    state = message.get('state')
+    if state in ('idle', 'starting') and set(message) == fields:
+        return dict(sequence=message['sequence'], row=message['row'], state=state, reason='', stream='')
+    if state == 'blocked' and set(message) == fields | {'reason'} and message.get('reason') in AUDIO_BLOCKERS:
+        return dict(sequence=message['sequence'], row=message['row'], state=state,
+                    reason=message['reason'], stream='')
+    if state == 'started' and set(message) == fields | {'stream'}:
+        stream = read_id(message['stream'])
+        marker = b'BAUDSWCH' if message['row'] == 'sound' else b'BMICSWCH'
+        if stream is not None and stream[:8] == marker and _switch_audio_serial(stream) > 0:
+            return dict(sequence=message['sequence'], row=message['row'], state=state,
+                        reason='', stream=message['stream'])
+    return None
+
+
 def _automatic_audio_serial(stream):
     if stream[:8] not in (b'BMICAUTO', b'BAUDAUTO'):
         return 0
     return int.from_bytes(stream[8:], 'big')
 
 
+def _switch_audio_serial(stream):
+    if stream[:8] not in (b'BMICSWCH', b'BAUDSWCH'):
+        return 0
+    return int.from_bytes(stream[8:], 'big')
+
+
 def _read_audio_control(message, kind):
     fields = {'type', 'version', 'stream', 'source', 'destination', 'port'}
+    extra = set(message) - fields if isinstance(message, dict) else set()
     if (not isinstance(message, dict)
-            or set(message) - {'control_route'} != fields
+            or not extra <= {'control_route', 'switch_route'}
+            or len(extra) > 1
+            or set(message) - extra != fields
             or message.get('type') != kind or type(message.get('version')) is not int or message['version'] != 1
             or type(message.get('port')) is not int or not 1 <= message['port'] <= 65535):
         raise ProtocolError('invalid audio control message')
@@ -1344,6 +1461,9 @@ def _read_audio_control(message, kind):
     if 'control_route' in message and (not _int(message['control_route'], 1, MAX_SAFE_INTEGER)
                                        or not _automatic_audio_serial(stream)):
         raise ProtocolError('invalid automatic audio route or stream identity')
+    if 'switch_route' in message and (not _int(message['switch_route'], 1, MAX_SAFE_INTEGER)
+                                      or not _switch_audio_serial(stream)):
+        raise ProtocolError('invalid switch audio route or stream identity')
     return stream, source, destination, message['port']
 
 
@@ -1455,10 +1575,19 @@ def read_message(message):
     return kind, data
 
 
+def _disabled_extensions():
+    omitted = set()
+    if not feature_flags.PAIRED_SETUP_ENABLED:
+        omitted.add(SETUP_ONCE_CAPABILITY)
+    if not feature_flags.AUDIO_SWITCH_ENABLED:
+        omitted.add(AUDIO_SWITCH_CAPABILITY)
+    return omitted
+
+
 def caps_for_peer(caps, platform, *, extended=False):
     """Keep the legacy offer first; extended handshakes retain every relevant capability."""
     irrelevant = DESKTOP_ACTION_CAPABILITY if platform in ("ios", "android") else "desktop_context_v1"
-    omitted = {irrelevant}
+    omitted = _disabled_extensions() | {irrelevant}
     if platform in ('macos', 'windows', 'linux'):
         omitted.add('screen-ink-v1')
     if not extended or platform not in ('macos', 'windows', 'linux'):
@@ -1479,7 +1608,7 @@ def caps_for_peer(caps, platform, *, extended=False):
     if not extended:
         omitted.add('audio_refusal_v1')
     if not extended or platform not in ('macos', 'windows', 'linux'):
-        omitted.add(AUDIO_APPROVAL_CAPABILITY)
+        omitted.update((AUDIO_APPROVAL_CAPABILITY, SETUP_ONCE_CAPABILITY, AUDIO_SWITCH_CAPABILITY))
     if 'group_intro_v1' in caps and platform in ('ios', 'android'):
         omitted.update(('settings', 'design_sync', 'layout', 'profiles', 'displays'))
     result = [cap for cap in caps if cap not in omitted]
@@ -1680,7 +1809,8 @@ def _identity(machine_id, name, platform, app, caps, hw, ping_rtt=False):
     caps = list(caps)
     if len(caps) > MAX_EXTENDED_CAPS or not all(_ascii_field(cap) for cap in caps):
         raise ValueError('invalid capability budget')
-    extension_only = [cap for cap in caps if cap in _EXTENSION_ONLY_CAPABILITIES]
+    omitted = _disabled_extensions()
+    extension_only = [cap for cap in caps if cap in _EXTENSION_ONLY_CAPABILITIES and cap not in omitted]
     regular = [cap for cap in caps if cap not in _EXTENSION_ONLY_CAPABILITIES]
     data = {"version": LINK_VERSION, "id": id_text(machine_id), "name": name, "platform": platform, "app": app, "caps": regular[:MAX_CAPS]}
     # Empty also signals support when this role's offer fits in the legacy field.

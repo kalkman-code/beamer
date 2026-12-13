@@ -8,19 +8,20 @@ from core import design_browser, effect_gallery
 from mac_app.tests.design_offscreen import AppKit, capture, offscreen_control_window, settle
 from effect_library import EffectLibrary
 import pages
-import theme
 
 
 class Beta5UITests(unittest.TestCase):
     def setUp(self):
         self.control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
-
-    def tearDown(self):
-        self.control.window.close()
+        self.control._select_page("design")
+        settle(self.control.window)
 
     def test_styles_section_keeps_the_complete_family_sheet_open(self):
         picker = self.control.glow_style_select
-        section = next(section for section in self.control.design_sections if section.key == "styles")
+        section = self.control.grouped_design_preview
+        styles = self.control.grouped_design_anchors["styles"][1]
+        self.assertTrue(styles.isDescendantOf_(section.content))
+        self.assertTrue(picker.view.isDescendantOf_(styles))
         self.assertTrue(section.always_open)
         self.assertFalse(section.content.isHidden())
         section.collapse()
@@ -75,12 +76,15 @@ class Beta5UITests(unittest.TestCase):
         self.assertEqual(restored._category, "All")
 
     def test_shuffle_switch_saves_while_the_styles_section_stays_open(self):
-        styles = next(section for section in self.control.design_sections if section.key == "styles")
-        shuffle = next(section for section in self.control.design_sections if section.key == "shuffle")
-        shuffle.collapse()
+        section = self.control.grouped_design_preview
+        shuffle = self.control.grouped_design_anchors["shuffle"][1]
+        self.assertTrue(shuffle.isDescendantOf_(section.content))
+        self.assertTrue(self.control.shuffle_styles_switch.view.isDescendantOf_(shuffle))
+        section.collapse()
         settle(self.control.window)
-        self.assertTrue(styles.always_open)
-        self.assertFalse(styles.content.isHidden())
+        self.assertTrue(section.always_open)
+        self.assertFalse(section.content.isHidden())
+        self.assertFalse(self.control.glow_style_select.view.isHiddenOrHasHiddenAncestor())
         self.assertFalse(self.control.shuffle_styles_switch.view.isHiddenOrHasHiddenAncestor())
         del self.control._apply_settings
         self.control.shuffle_styles_switch.value = True

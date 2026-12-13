@@ -132,14 +132,15 @@ class _ChoiceCap(QObject):
     594 px before the ceiling; the placeholder is an item, so it always fits.
     Its minimum stays its own, so a narrow window still fits. Refits as items change and whenever
     the style sheet polishes it: measured unpolished, the chrome was about 10 px short.
-    Qt clips a caption longer than its field mid-letter, so a capped choice paints it with an end
-    ellipsis and gives the whole caption as its tooltip; the list shows every item in full."""
+    Qt clips a caption longer than its field mid-letter. Show an ellipsis and keep the full
+    caption in the tooltip. Use middle elision when the suffix identifies a screen edge."""
 
     _EVENTS = (QEvent.Type.Polish, QEvent.Type.StyleChange, QEvent.Type.FontChange, QEvent.Type.Show)
 
-    def __init__(self, combo: QComboBox, floor: int) -> None:
+    def __init__(self, combo: QComboBox, floor: int, elide: Qt.TextElideMode) -> None:
         super().__init__(combo)
         self.combo, self.floor = combo, floor
+        self.elide = elide
         model = combo.model()
         for signal in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.modelReset):
             signal.connect(self.fit)
@@ -151,7 +152,7 @@ class _ChoiceCap(QObject):
         if watched is self.combo and event.type() in self._EVENTS:
             self.fit()
         if watched is self.combo and event.type() == QEvent.Type.Paint and not self.combo.isEditable():
-            return paint_elided_choice(self.combo)
+            return paint_elided_choice(self.combo, self.elide)
         return False
 
     def fit(self, *_args) -> None:
@@ -168,11 +169,11 @@ class _ChoiceCap(QObject):
         combo.setMaximumWidth(min(CHOICE_CAP, max(self.floor, text + chrome + 2)))
 
 
-def cap_choice_to_contents(combo: QComboBox, floor: int) -> None:
-    combo._choice_cap = _ChoiceCap(combo, floor)
+def cap_choice_to_contents(combo: QComboBox, floor: int, *, elide=Qt.TextElideMode.ElideRight) -> None:
+    combo._choice_cap = _ChoiceCap(combo, floor, elide)
 
 
-def paint_elided_choice(combo: QComboBox) -> bool:
+def paint_elided_choice(combo: QComboBox, elide=Qt.TextElideMode.ElideRight) -> bool:
     """Paint a fitting caption when Qt would clip it. Return false for Qt's normal paint."""
     option = QStyleOptionComboBox()
     combo.initStyleOption(option)
@@ -182,7 +183,7 @@ def paint_elided_choice(combo: QComboBox) -> bool:
     room = field.width() - 2
     if not option.currentIcon.isNull():
         room -= option.iconSize.width() + 4
-    displayed = combo.fontMetrics().elidedText(option.currentText, Qt.TextElideMode.ElideRight, max(0, room))
+    displayed = combo.fontMetrics().elidedText(option.currentText, elide, max(0, room))
     _elision_tooltip(combo, option.currentText, displayed)
     if displayed == option.currentText:
         return False
@@ -3478,6 +3479,9 @@ class Sidebar(QWidget):
             button.clicked.connect(lambda _checked=False, k=key: self._pointer_select(k))
             list_layout.addWidget(button)
             self._buttons[key] = button
+        self._feature_order = tuple(self._buttons)
+        self._task_headings = []
+        self.by_task = False
         list_layout.addStretch(1)
         navigation = QWidget()
         self._navigation_widget = navigation
@@ -3525,6 +3529,57 @@ class Sidebar(QWidget):
             self.foot.clicked.connect(open_footer)
             footer_layout.addWidget(self.foot)
             outer.addWidget(footer)
+
+    @property
+    def keys(self):
+        return tuple(self._buttons)
+
+    def set_by_task(self, enabled: bool) -> None:
+        """Reorder existing controls so selection, attention dots and focus survive."""
+        from core.settings_catalogue import sidebar_groups
+
+        if enabled == self.by_task:
+            return
+        self.by_task = enabled
+        layout = self._list_layout
+        for heading in self._task_headings:
+            layout.removeWidget(heading)
+            heading.hide()
+            heading.deleteLater()
+        self._task_headings.clear()
+        for button in self._buttons.values():
+            layout.removeWidget(button)
+        ordered = {}
+        for title, keys in sidebar_groups(self._feature_order, enabled):
+            if title:
+                heading = label(tr(title), "note", wrap=True)
+                heading.setFont(theme.font(theme.TYPE["note"], 600))
+                heading.setContentsMargins(8, 6, 6, 2)
+                heading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                layout.insertWidget(layout.count() - 1, heading)
+                self._task_headings.append(heading)
+            for key in keys:
+                ordered[key] = self._buttons[key]
+                layout.insertWidget(layout.count() - 1, ordered[key])
+        self._buttons = ordered
+        self._fit_headings()
+        QTimer.singleShot(0, self, self._fit_navigation)
+
+    def _fit_headings(self):
+        target = getattr(self, "_width_tier", theme.SIDEBAR_WIDTH)
+        margins = self._list_layout.contentsMargins()
+        room = target - margins.left() - margins.right()
+        for heading in self._task_headings:
+            heading.setVisible(target != 56)
+            if target != 56:
+                # Qt includes the old minimum when measuring a wrapped label.
+                heading.setMinimumHeight(0)
+                heading.setMinimumHeight(heading.heightForWidth(room))
+        navigation_height = (sum(button.minimumHeight() for button in self._buttons.values())
+                             + sum(heading.minimumHeight() for heading in self._task_headings)
+                             + self._list_layout.spacing() * max(0, self._list_layout.count() - 2)
+                             + margins.top() + margins.bottom())
+        self._navigation_widget.setMinimumHeight(navigation_height if target == 144 else 0)
 
     @property
     def keyboard_mode(self) -> bool:
@@ -3592,7 +3647,7 @@ class Sidebar(QWidget):
             self.select(key)
 
     def navigate(self, key, direction):
-        keys = list(self._buttons)
+        keys = self.keys
         self.keyboard_mode = True
         target = keys[(keys.index(key) + direction) % len(keys)]
         self._on_select(target)
@@ -3677,11 +3732,7 @@ class Sidebar(QWidget):
             button._update_minimum_height(room)
             button.updateGeometry()
             button.update()
-        margins = self._list_layout.contentsMargins()
-        navigation_height = (sum(button.minimumHeight() for button in self._buttons.values())
-                             + self._list_layout.spacing() * max(0, len(self._buttons) - 1)
-                             + margins.top() + margins.bottom())
-        self._navigation_widget.setMinimumHeight(navigation_height if compact else 0)
+        self._fit_headings()
         if hasattr(self, "foot"):
             self.foot_version.setVisible(not rail and bool(self.foot_version.text()))
             self.foot.setProperty("rail", rail)

@@ -166,12 +166,18 @@ def measured_display_map() -> dict:
 
     quartz = _require()
     displays = display_ids(quartz)
-    rectangles, sizes, pixels = {}, {}, {}
+    rectangles, sizes, pixels, stable_ids = {}, {}, {}, {}
     for index, display in enumerate(displays):
         key = str(index)
         bounds = quartz.CGDisplayBounds(display)
         rectangles[key] = Rect(round(bounds.origin.x), round(bounds.origin.y),
                                round(bounds.size.width), round(bounds.size.height))
+        try:
+            sid = stable_display_key(display)
+            if sid:
+                stable_ids[key] = "mac:" + sid
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass
         try:
             mode = quartz.CGDisplayCopyDisplayMode(display)
             if mode is not None:
@@ -190,7 +196,7 @@ def measured_display_map() -> dict:
             sizes[key] = (width, height)
         except (AttributeError, TypeError, ValueError):
             continue
-    return measured_map(rectangles, sizes, pixels)
+    return measured_map(rectangles, sizes, pixels, stable_ids)
 
 
 def stable_display_map() -> dict:

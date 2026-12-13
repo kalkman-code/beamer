@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import copy
 import time
 
@@ -15,6 +16,7 @@ def settle(window):
 
 
 class Crossfit(unittest.TestCase):
+    @patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True)
     def test_window_sizes(self):
         control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
         for stop in (control.window.close, control.previews.stop, control.appearance_watch.stop):

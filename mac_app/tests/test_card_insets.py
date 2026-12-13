@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from mac_app.tests import design_offscreen as fixture
 from mac_app.row_controls import _takes_mouse
@@ -138,6 +139,7 @@ class CardInsetsTests(unittest.TestCase):
                 dict(controls=len(records), failures=failures, records=records), indent=2))
         self.assertEqual(len(failures), 0, json.dumps(failures, indent=2))
 
+    @patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True)
     def test_segments_keep_whole_words_inside_the_padded_card(self):
         widgets = fixture.kvm_bridge_app.widgets
         control = fixture.offscreen_control_window(paired=True, cleanup=self.addCleanup)
@@ -146,7 +148,10 @@ class CardInsetsTests(unittest.TestCase):
         self.addCleanup(control.appearance_watch.stop)
         control._select_page('crossing')
         control.window.setFrame_display_(((100000, 100000), (640, 860)), False)
+        control.crossing_page.show_advanced_edges(True)
         fixture.settle(control.window)
+        self.assertIs(control.crossing_tool.view.window(), control.window)
+        self.assertFalse(control.crossing_tool.view.isHiddenOrHasHiddenAncestor())
         for _value, cell, words in control.crossing_tool.cells:
             if cell.isHiddenOrHasHiddenAncestor():
                 continue

@@ -2261,11 +2261,23 @@ class Segmented:
                         cell.topAnchor(), highlight_style.SEGMENT_VERTICAL),
                 ])
                 cell.heightAnchor().constraintGreaterThanOrEqualToConstant_(30).setActive_(True)
+                # Hug the content: with nothing pulling it down, a stack with spare height handed it
+                # all to the choices (1.6.0 build 12411: "Colour packs | Custom colour" as two
+                # 1,050 pt panels). Just under the label's 750 resistance, so a wrapped label keeps
+                # its lines.
+                hug = cell.heightAnchor().constraintEqualToConstant_(30)
+                hug.setPriority_(AppKit.NSLayoutPriorityDefaultHigh - 1)
+                hug.setActive_(True)
                 grid.addSubview_(cell)
                 self.cells.append((value, cell, words))
         self.view.addSubview_(grid)
         pin(grid, self.view, (1, 1, 1, 1))
         self.view.segmented_owner = self
+        # NSView has no intrinsic height to hug. Prefer the smallest height the
+        # rows admit, leaving their labels free to wrap at narrow widths.
+        fit = self.view.heightAnchor().constraintEqualToConstant_(0)
+        fit.setPriority_(AppKit.NSLayoutPriorityFittingSizeCompression)
+        fit.setActive_(True)
         measured = self._measure() + 24
         self.cap_constraint = self.view.widthAnchor().constraintLessThanOrEqualToConstant_(360)
         self.cap_constraint.setActive_(True)
@@ -2332,7 +2344,10 @@ class Segmented:
             self.grid.setNeedsLayout_(True)
 
     def arrange(self, width):
-        available = self.available_width if self.available_width is not None else width + 2
+        # A detached grid can briefly have zero width. Measuring it then
+        # makes the next fitting pass reserve one line per character.
+        if width <= 0 and self.layout_columns is not None:
+            return
         columns = self.columns
         rows = [self.cells[start:start + columns] for start in range(0, len(self.cells), columns)]
         for row in rows:
@@ -3404,7 +3419,9 @@ class Sidebar:
 
         rows = self.page_rows = _autolayout(_PageList.alloc().init())
         rows.owner = self
-        list_stack = stack(spacing=1)
+        self._list_stack = list_stack = stack(spacing=1)
+        self._task_headings = []
+        self.by_task = False
         rows.addSubview_(list_stack)
         AppKit.NSLayoutConstraint.activateConstraints_([
             list_stack.topAnchor().constraintEqualToAnchor_(rows.topAnchor()),
@@ -3423,7 +3440,7 @@ class Sidebar:
                             cls=_SidebarPageRow)
             name = tr(name)
             row.setAccessibilityLabel_(name)
-            row.setToolTip_(tr("{name}  ⌘{key}").format(name=name, key=index + 1))
+            row.setToolTip_(tr("{name} ⌘{key}").format(name=name, key=index + 1))
             row.ring_inset = 2.0
             row.sidebar_owner = self
             row.heightAnchor().constraintGreaterThanOrEqualToConstant_(32).setActive_(True)
@@ -3554,6 +3571,38 @@ class Sidebar:
             bottom = column.bottomAnchor().constraintEqualToAnchor_(footer.topAnchor())
         bottom.setActive_(True)
 
+    def set_by_task(self, enabled):
+        """Move the live rows in place, keeping shortcuts and badges tied to page keys."""
+        from core.settings_catalogue import sidebar_groups
+
+        if self.by_task == enabled:
+            return
+        self.by_task = enabled
+        column = self._list_stack
+        for heading in self._task_headings:
+            column.removeArrangedSubview_(heading)
+            heading.removeFromSuperview()
+        self._task_headings.clear()
+        self.keys = []
+        views = []
+        # rows stays in the original order, paired with the width and inset constraints.
+        for title, keys in sidebar_groups(self.rows, enabled):
+            if title:
+                heading = stack(spacing=0)
+                heading.setEdgeInsets_((8, 16, 3, 12))
+                add(heading, label(tr(title), theme.TYPE["small"], 600, ink="ink_3", wrap=True))
+                add(column, heading)
+                self._task_headings.append(heading)
+                views.append(heading)
+            self.keys.extend(keys)
+            views.extend(self.rows[key][1] for key in keys)
+        for index, view in enumerate(views):
+            column.insertArrangedSubview_atIndex_(view, index)
+        for heading in self._task_headings:
+            heading.setHidden_(getattr(self, "collapsed", False))
+        self._reveal_state = None
+        self.navigation_scroll.contentView().setNeedsLayout_(True)
+
     def select(self, key):
         previous = self.selected
         self.selected = key
@@ -3604,6 +3653,9 @@ class Sidebar:
             return
         self.collapsed = collapsed
         self.link_words.setHidden_(collapsed)
+        for heading in self._task_headings:
+            heading.setHidden_(collapsed)
+        self._reveal_state = None
         AppKit.NSLayoutConstraint.deactivateConstraints_(self._link_open if collapsed else self._link_rail)
         AppKit.NSLayoutConstraint.activateConstraints_(self._link_rail if collapsed else self._link_open)
         self.response_rail.view.setHidden_(not collapsed or not getattr(self, "_response_connected", False))

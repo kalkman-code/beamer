@@ -336,7 +336,7 @@ class ProfilePage(Page):
     def test_remote_header_order_and_inline_back_link(self):
         window = self.desk(enabled=True)
         window._atlas_selected(BEE)
-        self.assertEqual(window.edit_notice.text, "Editing Bee's ways ·")
+        self.assertEqual(window.edit_notice.text, "Editing Bee's ways")
         self.assertEqual(window.back_ways_button.title(), "Back to This Mac")
         self.assertEqual(list(window.edit_header.arrangedSubviews()),
                          [window.edit_notice.view, window.back_ways_button])

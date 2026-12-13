@@ -9,35 +9,35 @@
 </p>
 <p align="center">Made by Toby George Read Kalkman, <a href="https://kalkmancode.co.uk">Kalkman Code</a>.</p>
 
-![The pointer is pushed against the right-hand edge of a Mac's screen, the edge lights up as the push builds, and the pointer carries on onto the Windows PC beside it at the same height](assets/beamer-crossing.gif)
+<picture><source media="(prefers-color-scheme: light)" srcset="assets/mac-crossing-light.png"><img src="assets/mac-crossing-dark.png" width="49%" alt="Beamer on Mac with a laptop on the left, a desktop PC on the right and a Linux computer below the Mac. Blue edges show where the pointer can cross."></picture>
+<picture><source media="(prefers-color-scheme: light)" srcset="assets/windows-crossing-light.png"><img src="assets/windows-crossing-dark.png" width="49%" alt="Beamer 1.6 shows the screens on your desk. The blue edges mark where the pointer can cross."></picture>
 
 Push the pointer off the edge of the screen and it carries on onto the other machine, the way it
-would onto a second monitor. Or double-tap a key. The clipboard comes with you, your shortcuts
-still work. Input and clipboard data move only between paired computers on your network. Connections
-are encrypted; Beamer sends no input or clipboard data to an account or relay. Update checks contact
+would onto a second monitor. Or double-tap a key. Your shortcuts still work, and text and images
+follow you when you switch. You can also copy and paste files and folders if the receiving computer
+allows transfers. Beamer encrypts input, clipboard data, files and audio and sends them directly
+between paired computers on your network. Update checks contact
 GitHub separately and can be switched off.
 
 ## Download
 
-Free, with no account. Mac, Windows and Linux downloads are on the [releases page](https://github.com/kalkman-code/beamer/releases/latest). Linux has native packages (`.deb`, `.rpm`, Arch `PKGBUILD` and Nix flake) as well as Flatpak; there is no AppImage.
+Free, with no account. Mac, Windows and Linux downloads are on the [releases page](https://github.com/kalkman-code/beamer/releases/latest).
 
 | Platform | Get it | Notes |
 |---|---|---|
 | macOS 13 or later, Apple silicon or Intel | `Beamer-<version>.dmg` | One universal app, signed and notarised by Apple |
 | Windows 10 and 11 | `Beamer-Setup-<version>.exe` | Signed with a Certum code-signing certificate; SmartScreen may still warn, see step 1 below |
-| Linux (`.deb`, `.rpm`, Arch, Nix, Flatpak) | Native `.deb` (Ubuntu 24.04 / Debian 13+), `.rpm` (Fedora 44+), Arch `PKGBUILD`, Nix flake, or [Flatpak from the Kalkman Code repository](https://flatpak.kalkmancode.co.uk/beamer.flatpakref) | `x86_64` and `aarch64`; see [Install on Linux](#install-on-linux) below |
+| Linux | Download the DEB, RPM or Flatpak bundle from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). | 64-bit x86. See [Install on Linux](#install-on-linux) for source builds. |
 
 ### Install on Linux
 
-Beamer for Linux is available as native packages (`.deb`, `.rpm`, Arch `PKGBUILD` and a Nix flake with a Home Manager module) and as a Flatpak. There is no AppImage.
+You can also build from source with the Arch `PKGBUILD` or the Nix flake. There is no AppImage.
 
 #### Debian and Ubuntu (`.deb` / `apt`)
 
-Download `beamer-<version>.<arch>.deb` (`x86_64` or `aarch64`, targeting Ubuntu 24.04 / Debian 13 or later) from the [releases page](https://github.com/kalkman-code/beamer/releases/latest) and install it with `apt`:
+On 64-bit x86 Debian 13 or Ubuntu 24.04, download `Beamer-<version>-x86_64.deb` from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). Run this command in your downloads folder, replacing `1.6.0` with the version you downloaded.
 
-```sh
-sudo apt install ./beamer-<version>.x86_64.deb
-```
+`sudo apt install ./Beamer-1.6.0-x86_64.deb`
 
 Because the native `.deb` runs outside a Flatpak sandbox, it can also use native PipeWire audio and direct Wayland clipboard fallback on desktops whose portal does not expose `org.freedesktop.portal.Clipboard` (such as Pop!_OS COSMIC). To build a `.deb` locally on Ubuntu 24.04 (or inside `packaging/linux/Containerfile.ubuntu`):
 
@@ -47,11 +47,9 @@ python3 packaging/linux/build.py --format deb --output /tmp/beamer-deb
 
 #### Fedora (`.rpm` / `dnf`)
 
-Download `beamer-<version>.<arch>.rpm` (`x86_64` or `aarch64`, targeting Fedora 44 or later) from the [releases page](https://github.com/kalkman-code/beamer/releases/latest) and install it with `dnf`:
+On 64-bit x86 Fedora 44, download `Beamer-<version>-x86_64.rpm` from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). Run this command in your downloads folder, replacing `1.6.0` with the version you downloaded.
 
-```sh
-sudo dnf install ./beamer-<version>.x86_64.rpm
-```
+`sudo dnf install ./Beamer-1.6.0-x86_64.rpm`
 
 To build an `.rpm` locally on Fedora 44:
 
@@ -97,49 +95,19 @@ The module installs Beamer and configures a `beamer` systemd user service starti
 
 #### Flatpak (distro-independent)
 
-Fedora, Linux Mint, Pop!_OS and other distributions with Flatpak can install the 64-bit x86 Flatpak with one command:
+Download the Flatpak bundle for 64-bit x86 from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). On Debian or Ubuntu, install Flatpak with `sudo apt install flatpak`, then log out and back in.
+
+Run this command in your downloads folder, using the version number on your file. Flatpak may need to download the KDE runtime from Flathub.
 
 ```sh
-flatpak install --user https://flatpak.kalkmancode.co.uk/beamer.flatpakref
+flatpak install --user ./Beamer-1.6.0-x86_64.flatpak
 ```
 
-Flatpak asks to add the Kalkman Code repository and fetches the KDE runtime from Flathub. The
-runtime download is a few hundred megabytes the first time only.
-
-On Ubuntu 24.04 or later and Debian 13 or later, install Flatpak first, then log out and back in
-or restart, then run the install command:
-
-```sh
-sudo apt install flatpak
-```
-
-```sh
-flatpak install --user https://flatpak.kalkmancode.co.uk/beamer.flatpakref
-```
-
-Older Ubuntu and Debian releases cannot send input out under Wayland because they lack the
-InputCapture portal; use an X11 session there. On Wayland, allow both desktop prompts: the first
-lets Beamer send input and the second lets it receive input. Start Beamer from the app menu;
-enable start at sign-in in App settings. Your desktop may ask for permission. Update Flatpak
-installs with `flatpak update` or your software centre's update tool.
-
-If you installed an earlier downloaded bundle, remove it first; your settings are kept:
-
-```sh
-flatpak uninstall --user uk.co.kalkman.beamer
-flatpak install --user https://flatpak.kalkmancode.co.uk/beamer.flatpakref
-```
-
-The downloadable `Beamer-<version>-x86_64.flatpak` bundle remains available from the [releases
-page](https://github.com/kalkman-code/beamer/releases/latest) as an offline alternative. To build
-the Flatpak for arm64, follow [the Linux instructions](docs/flatpak-build.md).
+On Wayland, allow both desktop prompts so Beamer can send and receive input. On systems without the InputCapture portal, use X11. For an arm64 build, follow the [Flatpak build instructions](docs/flatpak-build.md).
 
 ## Quick start
 
-1. **Install on every machine.** On the Mac, drag Beamer to Applications, open it, and press the
-   two Grant buttons under Readiness → Access (Accessibility, then Input Monitoring), then Relaunch
-   Beamer there: macOS only passes keys to an app started after the grant, so until then
-   the pointer crosses but the keyboard does not. On Windows,
+1. **Install on every machine.** On the Mac, drag Beamer to Applications and open it. Under Readiness, grant Accessibility and Input Monitoring. If you previously declined a request, open the matching settings pane from Beamer. Relaunch Beamer after granting access so macOS can pass it keystrokes. On Windows,
    run the installer. It is signed with a Certum code-signing certificate, but Windows may still
    say "Windows protected your PC" the first time: choose More info, then Run anyway. The installer
    asks for administrator permission once, for Beamer's firewall rules; Beamer itself runs with your
@@ -168,13 +136,10 @@ machine's settings.
 
 ## Screenshots
 
-In your own appearance: light if your GitHub is light, dark if it is dark.
-
 <table>
-<tr><th>Mac</th><th>Windows</th></tr>
-<tr><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/mac-overview-light.png"><img src="assets/mac-overview-dark.png" width="400" alt="Beamer's Overview page on the Mac: where input is, whether the link is up, Send input and Pause crossing, and a switch for each direction"></picture></td><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/windows-overview-light.png"><img src="assets/windows-overview-dark.png" width="400" alt="Beamer's Overview page on Windows: where input is, Send input and Pause crossing, and a switch for each direction"></picture></td></tr>
-<tr><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/mac-crossing-light.png"><img src="assets/mac-crossing-dark.png" width="400" alt="Beamer's Crossing page on the Mac: a drawing of the Mac and the PC side by side with the crossing edge lit, and the ways in"></picture></td><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/windows-crossing-light.png"><img src="assets/windows-crossing-dark.png" width="400" alt="Beamer's Crossing page on Windows: a drawing of the Mac and the PC with the crossing edge lit, the ways in and where the Mac sits"></picture></td></tr>
-<tr><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/mac-design-light.png"><img src="assets/mac-design-dark.png" width="400" alt="Beamer's Design page on the Mac: a tile for each crossing style, shown at the edge, a corner or the notch, and the colours"></picture></td><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/windows-design-light.png"><img src="assets/windows-design-dark.png" width="400" alt="Beamer's Design page on Windows: a tile for each crossing style, shown at the edge, a corner or the notch, and the colours"></picture></td></tr>
+<tr><th>Overview</th><th>Design</th></tr>
+<tr><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/mac-overview-light.png"><img src="assets/mac-overview-dark.png" width="480" alt="Mac Overview showing the active computer, response time and sharing controls."></picture></td><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/mac-design-light.png"><img src="assets/mac-design-dark.png" width="480" alt="Mac Design settings with a crossing animation preview and a choice of colour packs or a custom colour."></picture></td></tr>
+<tr><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/windows-overview-light.png"><img src="assets/windows-overview-dark.png" width="480" alt="See the active computer, connection time and sharing controls."></picture></td><td><picture><source media="(prefers-color-scheme: light)" srcset="assets/windows-design-light.png"><img src="assets/windows-design-dark.png" width="480" alt="Preview a crossing animation and choose a colour pack or a custom colour."></picture></td></tr>
 </table>
 
 ## What it does
@@ -195,8 +160,9 @@ In your own appearance: light if your GitHub is light, dark if it is dark.
 - **Pair them clearly.** Pair a machine is at the top of Overview, and the six digits are centred.
 - **Three machines.** Pair each machine with the others in the group. A chain needs a direct
   pairing between every pair of machines in it.
-- **The clipboard comes with you.** Text and images, both ways, at the moment you switch. Files
-  stay where they are.
+- **Copy and paste between computers.** Text and images follow you when you switch. You can also copy files to a paired computer that accepts transfers.
+- **Hear the computer you control.** Play its sound through your speakers or headphones.
+- **Match your desk.** Arrange individual displays on the Crossing map. You can choose separate computers for keyboard and mouse input.
 - **Your shortcuts still work.** Between a Mac and Windows, Cmd becomes Ctrl and Option becomes
   Alt, so Cmd+C copies there too. The PC gets the reverse. Between two Macs or two PCs, each key
   arrives as the same physical key. On Windows, you can also choose a Mac keyboard layout, where
@@ -260,8 +226,7 @@ when Same on all machines is on.
   keyboard there. See [Windows specifics](#windows-specifics). Apps that run as administrator are
   different: turn on Control administrator windows in setup or on Readiness, and Beamer can type
   and click in them.
-- **Transfers send files and folders** to paired computers that allow receiving. Clipboard sharing
-  still carries only text and images, up to 256KB of text and an 8MB image.
+- **File transfers need permission.** The receiving computer decides whether to accept files and folders. Text and image clipboard limits are separate.
 - **AltGr is out of reach from the Mac.**
 - **Linux on Wayland has fewer controls.** Its limits are listed under [Linux](#linux).
 - **Linux gestures are not supported.**
@@ -503,17 +468,15 @@ Without the service and an approval, unlock the PC and answer those prompts loca
 <details>
 <summary><strong>Linux</strong></summary>
 
-Linux support is experimental. There is no AppImage. Install a native package (`.deb`, `.rpm`,
-Arch `PKGBUILD` or Nix flake) or the Flatpak using [Install on Linux](#install-on-linux), or build
-the Flatpak for arm64 with [the Flatpak instructions](docs/flatpak-build.md). On one Fedora 44 GNOME desktop under Wayland, paired with a
+See [Install on Linux](#install-on-linux) for downloads and source builds.
+On one Fedora 44 GNOME desktop under Wayland, paired with a
 Mac and a Windows PC, the window and tray, pairing, crossing both ways, typing and the clipboard
 work; crossings show no edge animation on the Linux machine, and the selected option in settings is
 not filled in. X11 runs with Beamer's keyboard, pointer, pairing and clipboard features, but has not
 been tested on real hardware. Flatpak fetches the KDE runtime from Flathub if it is not already
-present. This branch targets GNOME and KDE Plasma under Wayland and X11. KDE Wayland requires
+present. Beamer supports GNOME on Wayland and X11. KDE Plasma support is experimental. KDE Wayland requires
 Plasma 6.1.1 or later with the matching host portal; the full clipboard path targets Plasma 6.6 or
-later. See the [KDE Plasma requirements and tester checklist](docs/kde-plasma-1.5.md); these branch
-changes have not yet been built or published as a Flatpak.
+later.
 
 On Wayland, the desktop limits what Beamer can do:
 

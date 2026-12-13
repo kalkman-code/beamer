@@ -1,11 +1,18 @@
-PAIRING_QR_VISIBLE = True
-# Mobile and Pocket return in 1.6.1.
+# Pocket and mobile pairing stay out of 1.6.1.
+PAIRING_QR_VISIBLE = False
 PHONE_FEATURES = False
 AUDIO_FOLLOW_ENABLED = True
-# Beam gestures and actions, and every edge, corner and desktop action (wrap, next and previous
-# desktop, go to desktop, switch to a terminal, SSH), return in 1.6.1. Off, no screen offers them and
-# nothing runs them, but saved Beam libraries and saved actions stay in the profile untouched.
+# These require a qualified pair of devices. The 1.6 controls remain available.
+AUDIO_SWITCH_ENABLED = False
+AUDIO_MIXER_ENABLED = False
+PAIRED_SETUP_ENABLED = False
+# Compatibility builds can inspect saved 1.6 zones with the old editor.
+# The release uses only the segment controls on the main map.
+LEGACY_ZONE_EDITOR_ENABLED = False
+# Beam gestures and local edge, corner and desktop actions share this switch.
+# Disabling it preserves saved libraries and actions.
 BEAM_ENABLED = False
+EDGE_ACTIONS_ENABLED = False
 HEADLESS_ENABLED = True
 VM_DISPLAY_ENABLED = True
 PHONE_VIDEO_ENABLED = False
@@ -39,8 +46,18 @@ def action_runs(kind):
 def live_portals_enabled(saved):
     # 1.6 keeps the preference for later, but must never activate screen sharing from it.
     return LIVE_PORTALS_ENABLED and saved is True
-# A paired Android phone must still offer android_reverse_v1 itself; the flag is not the gate.
-ANDROID_REVERSE_ENABLED = True
+
+
+def edge_actions_enabled():
+    """Whether edge/segment action jobs (wrap, virtual desktops, shell) are enabled."""
+    return bool(BEAM_ENABLED and EDGE_ACTIONS_ENABLED)
+
+
+def audio_mixer_enabled():
+    return bool(AUDIO_SWITCH_ENABLED and AUDIO_MIXER_ENABLED)
+
+
+ANDROID_REVERSE_ENABLED = False
 
 
 def headless_capabilities(caps):
@@ -48,6 +65,9 @@ def headless_capabilities(caps):
             if (VM_DISPLAY_ENABLED or cap not in ("display_peer_v1", "headless_display_v1"))
             and (HEADLESS_ENABLED or cap != "headless_display_v1")
             and (BEAM_ENABLED or cap != "desktop_actions_v1")
+            and (AUDIO_SWITCH_ENABLED or cap != "audio_switch_v1")
+            and (PAIRED_SETUP_ENABLED or cap != "setup_once_v1")
+            and ((PHONE_FEATURES and ANDROID_REVERSE_ENABLED) or cap != "android_reverse_v1")
             and (PHONE_FEATURES or cap not in ("phone_layout_v1", "phone_layout_macros_v1",
                                              "pointer_style", "desktop_context_v1"))]
     if LOCK_ALL_ENABLED or PEER_AWAKE_ENABLED:

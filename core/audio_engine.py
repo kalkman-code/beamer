@@ -32,6 +32,44 @@ MAX_RENDER_LATENESS = .060
 # A grown output lead returns one period at a time after this long without a late wake.
 LEAD_DECAY_SECONDS = 30.0
 LEAD_RECOVERY_PERIOD = .1
+MAX_PROGRAMME_INPUTS = 16
+MAX_DESTINATION_BUSES = 8
+MAX_PROGRAMME_QUEUE = 8
+_METER_ATTACK = 0.65
+_METER_RELEASE = 0.85
+_SILENCE_FRAME = bytes(FRAME_BYTES)
+
+
+def pcm_level(pcm: bytes) -> float:
+    """Return a bounded 0.0..1.0 perceptual level for one 48 kHz 10 ms stereo PCM frame."""
+    if not pcm or len(pcm) < 4:
+        return 0.0
+    samples = array('h')
+    samples.frombytes(pcm)
+    if sys.byteorder != 'little':
+        samples.byteswap()
+    # Stride by 8 samples (120 points across 10 ms) for low overhead on the real-time thread.
+    total = 0.0
+    count = 0
+    for sample in samples[::8]:
+        total += sample * sample
+        count += 1
+    if not count or total <= 0.0:
+        return 0.0
+    rms = math.sqrt(total / count) / 32768.0
+    if rms <= 1e-4:
+        return 0.0
+    # Log-shaped perceptual meter (-54 dB .. 0 dB mapped cleanly to 0.0 .. 1.0).
+    db = 20.0 * math.log10(min(1.0, rms))
+    return max(0.0, min(1.0, (db + 54.0) / 54.0))
+
+
+def smooth_level(previous: float, current: float) -> float:
+    """Apply fast attack and gentle release smoothing for UI level meters."""
+    if current >= previous:
+        return previous + (current - previous) * _METER_ATTACK
+    value = previous * _METER_RELEASE
+    return 0.0 if value < 0.005 else value
 
 
 @dataclass(frozen=True)
@@ -78,6 +116,7 @@ class _Source:
     finished_at: int | None = None
     started: bool = False
     stopped: bool = False
+    level: float = 0.0
     skip_pending: bool = False
     skipped_pcm: bytes | None = None
     tail: tuple | None = None
@@ -158,6 +197,7 @@ class AudioMixer:
         self._decoder_factory = decoder_factory
         self.sources = {}
         self.master_muted = False
+        self.master_level = 0.0
         self.last_render = []
         self.last_deadline = None
         self._next_tick = None
@@ -313,12 +353,24 @@ class AudioMixer:
             if frame is not None:
                 played.append(frame)
         self.last_render = played
+        played_ids = {item.source_id for item in played}
+        for source_id, source in self.sources.items():
+            if source_id not in played_ids:
+                source.level = smooth_level(source.level, 0.0)
         if not played:
+            self.master_level = smooth_level(self.master_level, 0.0)
             return None
+        for item in played:
+            source = self.sources[item.source_id]
+            raw_level = pcm_level(item.pcm) if source.gain > 0.0 else 0.0
+            source.level = smooth_level(source.level, min(1.0, raw_level * min(1.0, source.gain)))
         if self.master_muted:
+            self.master_level = smooth_level(self.master_level, 0.0)
             return bytes(FRAME_BYTES)
         if len(played) == 1 and self.sources[played[0].source_id].gain == 1.0:
-            return played[0].pcm
+            result = played[0].pcm
+            self.master_level = smooth_level(self.master_level, self.sources[played[0].source_id].level)
+            return result
         accum = [0.0] * SAMPLE_COUNT
         for item in played:
             samples = struct.unpack('<' + 'h' * SAMPLE_COUNT, item.pcm)
@@ -327,8 +379,11 @@ class AudioMixer:
                 accum[index] += sample * gain
         values = [max(-32768, min(32767, round(sample))) for sample in accum]
         if sys.byteorder == 'little':
-            return struct.pack('<' + 'h' * SAMPLE_COUNT, *values)
-        return array('h', values).tobytes()
+            result = struct.pack('<' + 'h' * SAMPLE_COUNT, *values)
+        else:
+            result = array('h', values).tobytes()
+        self.master_level = smooth_level(self.master_level, pcm_level(result))
+        return result
 
     def skip_slot(self):
         """Advance the output timeline one period, crossfading over each source's dropped frame.
@@ -355,6 +410,9 @@ class AudioMixer:
 
     def set_gain(self, source_id, gain):
         self._source(source_id).gain = self._gain(gain)
+
+    def source_levels(self):
+        return {source_id: round(source.level, 3) for source_id, source in self.sources.items()}
 
     def stats(self, source_id):
         source = self._source(source_id)
@@ -613,3 +671,193 @@ class AudioMixer:
     def _ensure_open(self):
         if self._closed:
             raise RuntimeError('mixer is closed')
+
+
+@dataclass
+class _ProgrammeInput:
+    input_id: str
+    destination: str
+    gain: float = 1.0
+    muted: bool = False
+    queue: deque = field(default_factory=lambda: deque(maxlen=MAX_PROGRAMME_QUEUE))
+    helper_queues: dict = field(default_factory=dict)
+    level: float = 0.0
+    dropped: int = 0
+
+
+def _mix_pcm_frames(frames_with_gains):
+    """Mix (pcm, gain) pairs into one clipped 48 kHz stereo 10 ms PCM frame."""
+    active = [(pcm, gain) for pcm, gain in frames_with_gains if pcm and gain > 0.0]
+    if not active:
+        return _SILENCE_FRAME
+    if len(active) == 1 and active[0][1] == 1.0:
+        return active[0][0]
+    accum = [0.0] * SAMPLE_COUNT
+    for pcm, gain in active:
+        samples = struct.unpack('<' + 'h' * SAMPLE_COUNT, pcm)
+        for index, sample in enumerate(samples):
+            accum[index] += sample * gain
+    values = [max(-32768, min(32767, round(sample))) for sample in accum]
+    if sys.byteorder == 'little':
+        return struct.pack('<' + 'h' * SAMPLE_COUNT, *values)
+    return array('h', values).tobytes()
+
+
+class SourceBusMixer:
+    """Source-side per-programme PCM mixer that builds one stereo bus per destination.
+
+    Each programme (and optional 'other' background feed) owns a bounded input queue.
+    Sibling helper processes for one programme are merged before applying the programme's
+    mute and gain, and programme gain/mute are applied before summing into the destination's
+    stereo bus. Changing a programme's destination immediately discards queued frames so audio
+    never leaks to its old destination.
+    """
+
+    def __init__(self, *, max_inputs=MAX_PROGRAMME_INPUTS, max_buses=MAX_DESTINATION_BUSES,
+                 queue_limit=MAX_PROGRAMME_QUEUE):
+        if not 1 <= max_inputs <= 64:
+            raise ValueError('max_inputs must be between 1 and 64')
+        if not 1 <= max_buses <= 32:
+            raise ValueError('max_buses must be between 1 and 32')
+        if not 1 <= queue_limit <= MAX_QUEUE:
+            raise ValueError('queue_limit must be between 1 and 64')
+        self.max_inputs = int(max_inputs)
+        self.max_buses = int(max_buses)
+        self.queue_limit = int(queue_limit)
+        self._inputs: dict[str, _ProgrammeInput] = {}
+        self._bus_levels: dict[str, float] = {}
+
+    def add_input(self, input_id: str, destination: str, *, gain: float = 1.0, muted: bool = False):
+        if not isinstance(input_id, str) or not input_id:
+            raise ValueError('input_id must be a non-empty string')
+        if not isinstance(destination, str) or not destination:
+            raise ValueError('destination must be a non-empty string')
+        gain = AudioMixer._gain(gain)
+        existing = self._inputs.get(input_id)
+        destinations = {item.destination for item in self._inputs.values()}
+        if existing is None:
+            if len(self._inputs) >= self.max_inputs:
+                raise ValueError(f'at most {self.max_inputs} programme inputs may be registered')
+            if destination not in destinations and len(destinations) >= self.max_buses:
+                raise ValueError(f'at most {self.max_buses} destination buses may be active')
+            self._inputs[input_id] = _ProgrammeInput(
+                input_id=input_id,
+                destination=destination,
+                gain=gain,
+                muted=bool(muted),
+                queue=deque(maxlen=self.queue_limit),
+            )
+            return
+        self.set_route(input_id, destination=destination, gain=gain, muted=muted)
+
+    def set_route(self, input_id: str, *, destination: str | None = None,
+                  gain: float | None = None, muted: bool | None = None):
+        entry = self._input(input_id)
+        if destination is not None:
+            if not isinstance(destination, str) or not destination:
+                raise ValueError('destination must be a non-empty string')
+            if destination != entry.destination:
+                destinations = {item.destination for item in self._inputs.values() if item.input_id != input_id}
+                if destination not in destinations and len(destinations) >= self.max_buses:
+                    raise ValueError(f'at most {self.max_buses} destination buses may be active')
+                entry.destination = destination
+                # Discard queued frames on destination change so stale audio never leaks.
+                entry.queue.clear()
+                entry.helper_queues.clear()
+                entry.level = 0.0
+        if gain is not None:
+            entry.gain = AudioMixer._gain(gain)
+        if muted is not None:
+            entry.muted = bool(muted)
+
+    def remove_input(self, input_id: str):
+        entry = self._inputs.pop(input_id, None)
+        if entry is not None:
+            entry.queue.clear()
+            entry.helper_queues.clear()
+        active_buses = {item.destination for item in self._inputs.values()}
+        for bus in list(self._bus_levels):
+            if bus not in active_buses:
+                self._bus_levels.pop(bus, None)
+
+    def clear(self):
+        for entry in self._inputs.values():
+            entry.queue.clear()
+            entry.helper_queues.clear()
+        self._inputs.clear()
+        self._bus_levels.clear()
+
+    def push(self, input_id: str, pcm: bytes, *, helper_id: str | None = None):
+        entry = self._input(input_id)
+        if not isinstance(pcm, (bytes, bytearray)) or len(pcm) != FRAME_BYTES:
+            raise ValueError(f'PCM frame must be exactly {FRAME_BYTES} bytes')
+        frame = bytes(pcm)
+        if helper_id is None:
+            if len(entry.queue) >= self.queue_limit:
+                entry.dropped += 1
+            entry.queue.append(frame)
+            return
+        if not isinstance(helper_id, str) or not helper_id:
+            raise ValueError('helper_id must be a non-empty string')
+        queue = entry.helper_queues.get(helper_id)
+        if queue is None:
+            if len(entry.helper_queues) >= 8:
+                raise ValueError('at most 8 helper processes may feed one programme input')
+            queue = deque(maxlen=self.queue_limit)
+            entry.helper_queues[helper_id] = queue
+        if len(queue) >= self.queue_limit:
+            entry.dropped += 1
+        queue.append(frame)
+
+    def _pop_programme_frame(self, entry: _ProgrammeInput) -> bytes | None:
+        parts = []
+        if entry.queue:
+            parts.append((entry.queue.popleft(), 1.0))
+        for helper_id in list(entry.helper_queues):
+            queue = entry.helper_queues[helper_id]
+            if queue:
+                parts.append((queue.popleft(), 1.0))
+        if not parts:
+            return None
+        return _mix_pcm_frames(parts)
+
+    def render_buses(self, *, master_gain: float = 1.0, master_muted: bool = False,
+                     local_destination: str = 'local') -> dict[str, bytes]:
+        """Pop one tick from each active programme input and return {destination: pcm}."""
+        master_gain = AudioMixer._gain(master_gain)
+        by_bus: dict[str, list[tuple[bytes, float]]] = {}
+        for entry in self._inputs.values():
+            raw_pcm = self._pop_programme_frame(entry)
+            if raw_pcm is None:
+                entry.level = smooth_level(entry.level, 0.0)
+                continue
+            raw_level = pcm_level(raw_pcm)
+            effective_gain = 0.0 if entry.muted else entry.gain
+            if entry.destination != local_destination:
+                effective_gain = 0.0 if master_muted else effective_gain * master_gain
+            entry.level = smooth_level(entry.level, min(1.0, raw_level * min(1.0, 0.0 if entry.muted else entry.gain)))
+            by_bus.setdefault(entry.destination, []).append((raw_pcm, effective_gain))
+        rendered: dict[str, bytes] = {}
+        for bus, frames in by_bus.items():
+            mixed = _mix_pcm_frames(frames)
+            rendered[bus] = mixed
+            self._bus_levels[bus] = smooth_level(self._bus_levels.get(bus, 0.0), pcm_level(mixed))
+        for bus in list(self._bus_levels):
+            if bus not in rendered:
+                self._bus_levels[bus] = smooth_level(self._bus_levels[bus], 0.0)
+        return rendered
+
+    def input_levels(self) -> dict[str, float]:
+        return {input_id: round(entry.level, 3) for input_id, entry in self._inputs.items()}
+
+    def bus_levels(self) -> dict[str, float]:
+        return {bus: round(level, 3) for bus, level in self._bus_levels.items()}
+
+    def destinations(self) -> set[str]:
+        return {entry.destination for entry in self._inputs.values()}
+
+    def _input(self, input_id: str) -> _ProgrammeInput:
+        try:
+            return self._inputs[input_id]
+        except KeyError:
+            raise KeyError(f'unknown programme input: {input_id}') from None

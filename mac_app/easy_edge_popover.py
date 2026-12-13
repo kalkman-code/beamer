@@ -9,7 +9,7 @@ import pages
 import theme
 import widgets
 import window_zoom
-from core import desk_zones, feature_flags
+from core import desk_zones, edge_segments, feature_flags
 from core.i18n import N_, tr
 from core import i18n, ui_zoom
 
@@ -169,7 +169,10 @@ class EasyEdgePopover:
                  initial_scope="whole", peers=(), touching_for_scope=None,
                  current_for_scope=None, shell_options=(), locked=False,
                  multi_screen=False, on_pick_automatic=None, on_pick_job=None,
-                 on_toggle_lock=None, on_scope_changed=None, on_closed=None, zoom=1.0):
+                 on_toggle_lock=None, on_scope_changed=None, on_closed=None,
+                 segment_index=None, segment_count=1, segment_span=None,
+                 on_split_segment=None, on_merge_segment=None, on_reset_edge=None,
+                 zoom=1.0):
         self.zoom = ui_zoom.normalise(zoom)
         self.kind = kind
         self.target_id = target_id
@@ -177,6 +180,9 @@ class EasyEdgePopover:
         self.display_label = display_label
         self.computer_label = computer_label
         self.scope = initial_scope if kind == "edge" else None
+        self.segment_index = segment_index
+        self.segment_count = max(1, int(segment_count or 1))
+        self.segment_span = list(segment_span) if segment_span is not None else [0.0, 1.0]
         self.peers = list(peers)
         self.touching_for_scope = touching_for_scope or (lambda _scope: None)
         self.current_for_scope = current_for_scope or (lambda _scope: {"status": "automatic"})
@@ -188,6 +194,9 @@ class EasyEdgePopover:
         self.on_toggle_lock = on_toggle_lock
         self.on_scope_changed = on_scope_changed
         self.on_closed = on_closed
+        self.on_split_segment = on_split_segment
+        self.on_merge_segment = on_merge_segment
+        self.on_reset_edge = on_reset_edge
         self._targets = []
         self._menus = []
         self.item_buttons = {}
@@ -244,11 +253,20 @@ class EasyEdgePopover:
     def _build_header(self):
         if self.kind == "edge":
             where = tr(_SIDE_TITLES[self.target_id])
+        elif self.kind == "segment":
+            edge_name = tr(_SIDE_TITLES[self.target_id])
+            span_text = edge_segments.format_span_percent(self.segment_span)
+            where = tr("{edge} · {index}/{count} ({span})").format(
+                edge=edge_name,
+                index=(self.segment_index or 0) + 1,
+                count=self.segment_count,
+                span=span_text,
+            )
         elif self.kind == "corner":
             where = tr(_CORNER_TITLES[self.target_id])
         else:
             where = tr("Notch")
-        if self.multi_screen and self.display_label:
+        if self.display_label:
             title_text = tr("{where} · {computer} ({screen})").format(
                 where=where, computer=self.computer_label, screen=self.display_label)
         else:
@@ -268,6 +286,27 @@ class EasyEdgePopover:
             self.scope_control.value = self.scope
             # The row highlights' width, so the longest translated part keeps to one line.
             widgets.add(self.root, self.scope_control.view)
+        elif self.kind == "segment":
+            actions = widgets.stack(vertical=False, spacing=6)
+            can_split = (callable(self.on_split_segment)
+                         and (self.segment_span[1] - self.segment_span[0]) >= 2 * edge_segments.MIN_SEGMENT_SPAN - 1e-6
+                         and self.segment_count < edge_segments.MAX_SEGMENTS)
+            self.split_button = widgets.action_button(tr("Split"), self._choose_split, scale="small", single_line=True)
+            self.split_button.set_enabled(can_split)
+            widgets.hug(self.split_button.view)
+            actions.addArrangedSubview_(self.split_button.view)
+            if self.segment_count > 1 and callable(self.on_merge_segment):
+                self.merge_button = widgets.action_button(tr("Merge"), self._choose_merge, scale="small", single_line=True)
+                widgets.hug(self.merge_button.view)
+                actions.addArrangedSubview_(self.merge_button.view)
+            if callable(self.on_reset_edge):
+                self.reset_edge_button = widgets.action_button(tr("Reset"), self._choose_reset_edge, scale="small", single_line=True)
+                widgets.hug(self.reset_edge_button.view)
+                actions.addArrangedSubview_(self.reset_edge_button.view)
+            spacer = AppKit.NSView.alloc().init()
+            spacer.setContentHuggingPriority_forOrientation_(1, AppKit.NSLayoutConstraintOrientationHorizontal)
+            actions.addArrangedSubview_(spacer)
+            widgets.add(self.root, _inset(actions, 0, _PAD, 0, _PAD))
 
     def set_scope(self, scope):
         if self.kind != "edge" or scope not in desk_zones.EASY_SPANS or scope == self.scope:
@@ -342,7 +381,8 @@ class EasyEdgePopover:
                         callback=lambda target=peer_id: self._choose_job({"kind": "cross", "target": target}))
             self._add_sep()
 
-        self._add_group_label(tr("Stop or other action"))
+        actions_on = feature_flags.edge_actions_enabled()
+        self._add_group_label(tr("Stop or other action") if actions_on else tr("Stop"))
 
         if self.kind == "notch":
             blocked_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "blocked"
@@ -364,51 +404,52 @@ class EasyEdgePopover:
                 selected=hold_selected,
                 callback=lambda: self._choose_job(None),
             )
-            if self.kind == "edge":
-                wrap_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "wrap"
+            if actions_on:
+                if self.kind in ("edge", "segment"):
+                    wrap_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "wrap"
+                    self._add_row_button(
+                        "wrap", tr("Wrap round to opposite side"),
+                        "" if wrap_selected else tr("Wrap"),
+                        spoken=tr("Active") if wrap_selected else tr("Wrap"),
+                        selected=wrap_selected,
+                        callback=lambda: self._choose_job({"kind": "wrap"}),
+                    )
+                next_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "next"
                 self._add_row_button(
-                    "wrap", tr("Wrap round to opposite side"),
-                    "" if wrap_selected else tr("Wrap"),
-                    spoken=tr("Active") if wrap_selected else tr("Wrap"),
-                    selected=wrap_selected,
-                    callback=lambda: self._choose_job({"kind": "wrap"}),
+                    "next", tr("Next desktop"),
+                    spoken=tr("Active") if next_selected else "",
+                    selected=next_selected,
+                    callback=lambda: self._choose_job({"kind": "next"}),
                 )
-            next_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "next"
-            self._add_row_button(
-                "next", tr("Next desktop"),
-                spoken=tr("Active") if next_selected else "",
-                selected=next_selected,
-                callback=lambda: self._choose_job({"kind": "next"}),
-            )
-            prev_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "previous"
-            self._add_row_button(
-                "previous", tr("Previous desktop"),
-                spoken=tr("Active") if prev_selected else "",
-                selected=prev_selected,
-                callback=lambda: self._choose_job({"kind": "previous"}),
-            )
-            desk_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "desktop"
-            desk_tag = (tr("Desktop {number}").format(number=job["number"])
-                        if desk_selected else tr("1–16 ›"))
-            # The catalogue's range carries its own chevron; the row draws that in the chevron column.
-            desk_btn = self._add_row_button("desktop", tr("Go to desktop…"), desk_tag.rstrip(" ›"),
-                                            spoken=desk_tag, selected=desk_selected, submenu=True)
-            desk_btn.view.callback = lambda v=desk_btn.view: self._open_desktop_menu(v)
+                prev_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "previous"
+                self._add_row_button(
+                    "previous", tr("Previous desktop"),
+                    spoken=tr("Active") if prev_selected else "",
+                    selected=prev_selected,
+                    callback=lambda: self._choose_job({"kind": "previous"}),
+                )
+                desk_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "desktop"
+                desk_tag = (tr("Desktop {number}").format(number=job["number"])
+                            if desk_selected else tr("1–16 ›"))
+                # The catalogue's range carries its own chevron; the row draws that in the chevron column.
+                desk_btn = self._add_row_button("desktop", tr("Go to desktop…"), desk_tag.rstrip(" ›"),
+                                                spoken=desk_tag, selected=desk_selected, submenu=True)
+                desk_btn.view.callback = lambda v=desk_btn.view: self._open_desktop_menu(v)
 
-            if self.shell_options:
-                shell_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "shell"
-                shell_btn = self._add_row_button(
-                    "shell", tr("Switch to an open terminal…"),
-                    spoken=tr("Active") if shell_selected else "›",
-                    selected=shell_selected, submenu=True,
-                )
-                shell_btn.view.callback = lambda v=shell_btn.view: self._open_shell_menu(v)
+                if self.shell_options:
+                    shell_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "shell"
+                    shell_btn = self._add_row_button(
+                        "shell", tr("Switch to an open terminal…"),
+                        spoken=tr("Active") if shell_selected else "›",
+                        selected=shell_selected, submenu=True,
+                    )
+                    shell_btn.view.callback = lambda v=shell_btn.view: self._open_shell_menu(v)
 
             if touching is None and status in ("override", "mixed"):
                 self._add_row_button("clear", tr("Use automatic crossing here"), "", callback=self._choose_automatic)
 
         self._add_sep()
-        if self.multi_screen and self.display_label:
+        if self.display_label:
             lock_label = (tr("Unlock position of {screen}").format(screen=self.display_label) if self.locked
                           else tr("Lock position of {screen}").format(screen=self.display_label))
         else:
@@ -420,6 +461,20 @@ class EasyEdgePopover:
             callback=self._choose_lock,
         )
 
+    def _choose_split(self):
+        self.close()
+        if callable(self.on_split_segment):
+            self.on_split_segment()
+
+    def _choose_merge(self):
+        self.close()
+        if callable(self.on_merge_segment):
+            self.on_merge_segment()
+
+    def _choose_reset_edge(self):
+        self.close()
+        if callable(self.on_reset_edge):
+            self.on_reset_edge()
 
     def _open_desktop_menu(self, anchor_view):
         menu = AppKit.NSMenu.alloc().initWithTitle_(tr("Go to desktop…"))
@@ -489,12 +544,17 @@ class EasyEdgePopover:
             self._handle_closed()
 
 
-def show_tile_context_menu(view, point, *, machine_label, screen_label="", locked=False,
-                           multi_screen=False, can_toggle_lock=True, on_toggle_lock=None):
-    """Show a native NSMenu on right-click to lock or unlock a screen on the Easy map."""
+def build_tile_context_menu(view, *, machine_label, screen_label="", locked=False,
+                            multi_screen=False, has_custom_name=False, can_toggle_lock=True,
+                            on_toggle_lock=None, can_rename=True, on_rename=None):
+    """Build a native NSMenu on right-click to rename or lock/unlock a screen on the Crossing map."""
     menu = AppKit.NSMenu.alloc().initWithTitle_("")
     menu.setAutoenablesItems_(False)
-    if multi_screen and screen_label:
+    targets = []
+    if has_custom_name and screen_label and not multi_screen:
+        text = (tr("Unlock position of {screen}").format(screen=screen_label)
+                if locked else tr("Lock position of {screen}").format(screen=screen_label))
+    elif (multi_screen or has_custom_name) and screen_label:
         text = (tr("Unlock position of {screen} on {computer}").format(screen=screen_label, computer=machine_label)
                 if locked else tr("Lock position of {screen} on {computer}").format(screen=screen_label, computer=machine_label))
     else:
@@ -504,7 +564,34 @@ def show_tile_context_menu(view, point, *, machine_label, screen_label="", locke
     item.setEnabled_(bool(can_toggle_lock))
     target = widgets.callback_target(lambda _s=None: on_toggle_lock() if callable(on_toggle_lock) else None)
     item.setTarget_(target)
+    targets.append(target)
     menu.addItem_(item)
-    # Retain target across synchronous popup.
-    view._context_menu_targets = [target]
+    if callable(on_rename):
+        rename_item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(tr("Rename…"), "fire:", "")
+        rename_item.setEnabled_(bool(can_rename))
+        rename_target = widgets.callback_target(lambda _s=None: on_rename())
+        rename_item.setTarget_(rename_target)
+        targets.append(rename_target)
+        menu.addItem_(rename_item)
+    if view is not None:
+        view._context_menu_targets = targets
+    return menu
+
+
+def show_tile_context_menu(view, point, *, machine_label, screen_label="", locked=False,
+                           multi_screen=False, has_custom_name=False, can_toggle_lock=True,
+                           on_toggle_lock=None, can_rename=True, on_rename=None):
+    """Show a native NSMenu on right-click to rename or lock/unlock a screen on the Crossing map."""
+    menu = build_tile_context_menu(
+        view,
+        machine_label=machine_label,
+        screen_label=screen_label,
+        locked=locked,
+        multi_screen=multi_screen,
+        has_custom_name=has_custom_name,
+        can_toggle_lock=can_toggle_lock,
+        on_toggle_lock=on_toggle_lock,
+        can_rename=can_rename,
+        on_rename=on_rename,
+    )
     menu.popUpMenuPositioningItem_atLocation_inView_(None, point, view)

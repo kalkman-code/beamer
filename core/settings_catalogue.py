@@ -63,7 +63,36 @@ PAGE_TITLES = {
 }
 PAGE_KEYS = tuple(PAGE_TITLES)
 
+# Keep the page registry (and its shortcut bindings) independent of display order.
+TASK_GROUPS = (
+    (N_("Set up"), ("computers", "mobile", "readiness", "overview")),
+    (N_("Move between computers"), ("crossing", "features")),
+    (N_("Share"), ("transfers", "audio", "app-beam")),
+    (N_("Look and feel"), ("design", "app")),
+)
+TASK_LABEL = N_("Group sidebar pages by task")
+TASK_HELP = N_("Show related pages together on this computer. Keyboard shortcuts stay the same.")
+
+
+def sidebar_groups(keys, by_task):
+    """Return non-empty sections for the pages enabled in this build."""
+    if not by_task:
+        return ((None, tuple(keys)),)
+    remaining = dict.fromkeys(keys)
+    groups = []
+    for heading, members in TASK_GROUPS:
+        visible = tuple(key for key in members if key in remaining)
+        if visible:
+            groups.append((heading, visible))
+            for key in visible:
+                del remaining[key]
+    if remaining:
+        groups.append((None, tuple(remaining)))
+    return tuple(groups)
+
+
 CONTROL_DEFAULTS = {
+    "sidebar_by_task": False,
     "resistance_px": 120,
     "hold_full_screen": False,
     "crossing_excluded_apps": crossing_gate.DEFAULT_EXCLUDED_APPS,

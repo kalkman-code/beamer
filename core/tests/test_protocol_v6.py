@@ -17,10 +17,11 @@ import threading
 import time
 import unittest
 import zlib
+from unittest import mock
 
 from nacl.bindings import crypto_aead_chacha20poly1305_ietf_decrypt
 
-from core import protocol
+from core import feature_flags, protocol
 from core.tests import pngs
 
 TOKEN = base64.urlsafe_b64encode(bytes(range(32))).decode("ascii").rstrip("=")
@@ -499,6 +500,24 @@ _DROP = object()
 
 
 class HelloAndWelcome(unittest.TestCase):
+    @mock.patch.multiple(feature_flags, PAIRED_SETUP_ENABLED=True, AUDIO_SWITCH_ENABLED=True)
+    def test_paired_setup_and_audio_share_only_the_desktop_extension(self):
+        legacy = ["clipboard", "audio_follow_v1"]
+        extra = [protocol.SETUP_ONCE_CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY,
+                 protocol.AUDIO_SWITCH_CAPABILITY]
+        caps = legacy + extra
+        for platform in ("macos", "windows", "linux"):
+            self.assertEqual(protocol.caps_for_peer(caps, platform), legacy)
+            self.assertEqual(protocol.caps_for_peer(caps, platform, extended=True), caps)
+        for platform in ("ios", "android"):
+            self.assertTrue(set(extra).isdisjoint(protocol.caps_for_peer(caps, platform, extended=True)))
+        for builder, reader, field in ((protocol.hello_v6, protocol.read_hello, 24820),
+                                       (protocol.welcome_v6, protocol.read_welcome, True)):
+            message = builder(ID_A, "Peer", "macos", "1.6.1", caps, field)
+            self.assertEqual(message["data"]["caps"], legacy)
+            self.assertEqual(message["data"]["caps_extra"], extra)
+            self.assertEqual(reader(message)["caps"], caps)
+
     def test_optional_ping_support_does_not_consume_a_capability_slot(self):
         for builder, reader, field in ((protocol.hello_v6, protocol.read_hello, 24820),
                                        (protocol.welcome_v6, protocol.read_welcome, True)):

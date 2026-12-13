@@ -88,6 +88,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
         self.assertTrue(texts)
         self.assertEqual(failures, [])
 
+    @patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True)
     def test_crossing_action_row_title_keeps_the_card_inset(self):
         with patch.dict(os.environ, {"UI_GEOMETRY_PAGES": "[]"}):
             control = fixture.offscreen_control_window(paired=True)
@@ -96,6 +97,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
         self.addCleanup(control.appearance_watch.stop)
         control.window.setFrame_display_(((100000, 100000), (640, 540)), False)
         control._select_page("crossing")
+        control.crossing_page.show_advanced_edges(True)
         fixture.settle(control.window)
         widgets = fixture.kvm_bridge_app.widgets
         def descendants(root):
@@ -105,6 +107,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
         title = next(view for view in descendants(control.pages["crossing"].documentView())
                      if isinstance(view, fixture.AppKit.NSTextField)
                      and view.stringValue() == "Action for new zones")
+        self.assertFalse(title.isHiddenOrHasHiddenAncestor())
         card = title.superview()
         while card is not None and not widgets.is_card(card):
             card = card.superview()

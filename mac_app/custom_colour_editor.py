@@ -209,11 +209,12 @@ class _StopCount:
         self._value = "2"
         self.on_change = on_change
         self.view = widgets.stack(False, spacing=6)
-        self.remove = widgets.action_button("−", lambda: self.step(-1), scale="small")
+        self.view.setAccessibilityLabel_(tr("Stops"))
+        self.remove = widgets.action_button("−", lambda: self.step(-1), scale="small", cap=40)
         self.remove.view.setAccessibilityLabel_(tr("Remove the last stop"))
         self.remove.view.setToolTip_(tr("Remove the last stop"))
-        self.label = widgets.Label(tr("2 stops"), theme.TYPE["body"])
-        self.add = widgets.action_button("+", lambda: self.step(1), scale="small")
+        self.label = widgets.Label("", theme.TYPE["body"])
+        self.add = widgets.action_button("+", lambda: self.step(1), scale="small", cap=40)
         self.add.view.setAccessibilityLabel_(tr("Add stop"))
         self.add.view.setToolTip_(tr("Add stop"))
         for view in (self.remove.view, self.label.view, self.add.view):
@@ -228,7 +229,7 @@ class _StopCount:
     @value.setter
     def value(self, value):
         self._value = str(max(2, min(8, int(value))))
-        self.label.set(text=tr("{count} stops").format(count=self._value))
+        self.label.set(text=tr("2 stops") if self._value == "2" else tr("{count} stops").format(count=self._value))
         self.add.set_enabled(self.enabled and int(self._value) < 8)
         self.remove.set_enabled(self.enabled and int(self._value) > 2)
 
@@ -283,18 +284,18 @@ class CustomColourEditor:
         widgets.size(self.dial, DIAL_SIZE, DIAL_SIZE)
         self.dial.setToolTip_(tr("Drag to set the gradient direction"))
         self.dial.setAccessibilityElement_(False)
-        self.count_row = widgets.stack(False, spacing=8)
-        self.count_row.addArrangedSubview_(widgets.Label(tr("Stops"), theme.TYPE["small"], 600, ink="ink_2").view)
-        self.count_row.addArrangedSubview_(self.count.view)
+        # Beside the preview the inspector is too narrow for both controls
+        # on one line. The count already includes the translated word for stops.
+        self.shape_row = widgets.stack(spacing=8)
+        widgets.add(self.shape_row, self.count.view, full_width=False)
         self.angle_row = widgets.stack(False, spacing=8)
-        self.angle_row.addArrangedSubview_(widgets.Label(tr("Angle"), theme.TYPE["small"], 600, ink="ink_2").view)
+        angle_label = widgets.Label(tr("Angle"), theme.TYPE["small"], 600, ink="ink_2").view
+        angle_label.widthAnchor().constraintGreaterThanOrEqualToConstant_(96).setActive_(True)
+        self.angle_row.addArrangedSubview_(angle_label)
         self.angle_row.addArrangedSubview_(self.dial)
         self.angle_row.addArrangedSubview_(container)
         self.angle_row.addArrangedSubview_(widgets.Label("°", theme.TYPE["body"], ink="ink_2").view)
-        self.shape_row = widgets.stack(False, spacing=24)
-        self.shape_row.addArrangedSubview_(self.count_row)
-        self.shape_row.addArrangedSubview_(self.angle_row)
-        self.shape_row.addArrangedSubview_(widgets.hug(widgets.box(), AppKit.NSLayoutPriorityDefaultLow))
+        widgets.add(self.shape_row, self.angle_row, full_width=False)
         widgets.add(self.view, self.shape_row)
 
         self.fields, self.rows, self.swatches, self.captions = [], [], [], []

@@ -294,6 +294,19 @@ class Rows19Behaviour(unittest.TestCase):
                   if "toggle_without_opening" in v and v["toggle_without_opening"]["failures"]}
         self.assertEqual(failed, {}, json.dumps(failed, indent=1))
 
+    @staticmethod
+    def gutter_colours(scroll):
+        rep = raster(scroll)
+        wide, high = int(rep.pixelsWide()), int(rep.pixelsHigh())
+        gutter = int(16 * wide / scroll.bounds().size.width)
+        colours = set()
+        for y in range(0, high, 3):
+            for x in range(wide - gutter, wide):
+                colour = rep.colorAtX_y_(x, y)
+                colours.add(tuple(round(component * 255 / 4) for component in
+                                  (colour.redComponent(), colour.greenComponent(), colour.blueComponent())))
+        return colours
+
     def test_no_page_draws_a_grey_scrollbar_at_rest(self):
         failures = {}
         # The second pass is macOS switching to "Always show scroll bars": every page was told the
@@ -318,17 +331,17 @@ class Rows19Behaviour(unittest.TestCase):
                 problems = []
                 if scroll.scrollerStyle() != AppKit.NSScrollerStyleOverlay:
                     problems.append(f"{page}@{width}: legacy scroller style")
+                if not scroll.autohidesScrollers():
+                    problems.append(f"{page}@{width}: automatic scroller hiding disabled")
                 scroller = scroll.verticalScroller()
                 strip = scroller.superview() if scroller is not None else scroll
-                rep = raster(scroll)
-                wide, high = int(rep.pixelsWide()), int(rep.pixelsHigh())
-                gutter = int(16 * wide / scroll.bounds().size.width)
-                colours = set()
-                for y in range(0, high, 3):
-                    for x in range(wide - gutter, wide):
-                        colour = rep.colorAtX_y_(x, y)
-                        colours.add(tuple(round(component * 255 / 4) for component in
-                                          (colour.redComponent(), colour.greenComponent(), colour.blueComponent())))
+                colours = self.gutter_colours(scroll)
+                if len(colours) > 1:
+                    # Changing the document height can flash the overlay thumb. Layout alone
+                    # never advances AppKit's fade. Check the same pixels again after idle.
+                    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(2.0))
+                    settle(self.window)
+                    colours = self.gutter_colours(scroll)
                 if len(colours) > 1:
                     problems.append(f"{page}@{width}: {len(colours)} colours in the 16pt gutter at rest")
                 self.assertIsNotNone(strip)

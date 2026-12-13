@@ -1,4 +1,4 @@
-"""Beamer 1.6 ships with BEAM_ENABLED off: no screen offers Beam or the edge, corner and desktop actions.
+"""With BEAM_ENABLED off, no screen offers Beam or the edge, corner and desktop actions.
 
 Saved data stays untouched, and an edge saved as an action reads as Blocked (macOS).
 """
@@ -64,11 +64,11 @@ def saved_zone_document(own):
 
 class ActionsOffTests(Page):
     def setUp(self):
+        self.enterContext(mock.patch.object(feature_flags, "BEAM_ENABLED", False))
         super().setUp()
         capture = mock.patch.object(WakingController, "start_input_capture")
         capture.start()
         self.addCleanup(capture.stop)
-        self.assertFalse(feature_flags.BEAM_ENABLED)
 
     def _window(self, document=None):
         window = self.build([
@@ -127,7 +127,7 @@ class ActionsOffTests(Page):
         self.assertEqual(window.shortcut_customiser.destination("action:abc"), None)
 
     def test_the_same_screens_offer_them_when_the_flag_is_on(self):
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             window = self._window()
             page = window.crossing_page
             self.assertEqual(legend_texts(page),
@@ -148,7 +148,7 @@ class ActionsOffTests(Page):
         everything = [key for key in PANELS]
         for page, expected in (("crossing", ACTION_PANELS), ("features", BEAM_PANELS)):
             self.assertFalse(set(expected) & keys(page, everything))
-            with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+            with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
                 self.assertTrue(set(expected) & keys(page, everything))
 
     def test_the_support_comparison_has_no_action_rows(self):
@@ -180,7 +180,7 @@ class ActionsOffTests(Page):
         # A job that is not an action is not touched.
         popover = self._popover("edge", {"kind": "cross", "target": SEA}, "bottom")
         self.assertFalse(popover.item_buttons["hold"].view.isAccessibilitySelected())
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             popover = self._popover("edge", {"kind": "next"}, "bottom")
             self.assertTrue(popover.item_buttons["next"].view.isAccessibilitySelected())
             self.assertFalse(popover.item_buttons["hold"].view.isAccessibilitySelected())
@@ -206,7 +206,7 @@ class ActionsOffTests(Page):
         for key, layer in canvas.desk_zone_layers.items():
             with self.subTest(zone=key):
                 self.assertTrue(Quartz.CGColorEqualToColor(layer.strokeColor(), blocked))
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             canvas._draw(False)
             for key, layer in canvas.desk_zone_layers.items():
                 with self.subTest(zone=key, flag="on"):
@@ -247,12 +247,13 @@ class ActionsOffTests(Page):
             window._edge_part_selected(zone, zone["path"][0]["side"], 0.5)
             window._refresh_edge_selection(self.store.current())
             self.assertEqual(window.zone_job_choice.value, "hold", ident)
-            self.assertEqual(window.crossing_page.zone_action_row.title.text, "Action for selected zone")
+            if hasattr(window.crossing_page, "zone_action_row"):
+                self.assertEqual(window.crossing_page.zone_action_row.title.text, "Action for selected zone")
             window.refresh()
             self.assertEqual(profiles.effective_zone_document(self.store.current()), before, ident)
         self.assertEqual([key for key, _label in window.zone_job_choice.choices if not key.startswith("cross:")],
                          ["hold"])
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             canvas.selected_zone = "saved-wrap"
             window._refresh_edge_selection(self.store.current())
             self.assertEqual(window.zone_job_choice.value, "wrap")
@@ -300,7 +301,7 @@ class ActionsOffTests(Page):
         self.assertEqual(pages.visible_job({"kind": "cross", "target": SEA}), {"kind": "cross", "target": SEA})
         self.assertEqual(pages.visible_job({"kind": "blocked"}), {"kind": "blocked"})
         self.assertIsNone(pages.visible_job(None))
-        with mock.patch.object(feature_flags, "BEAM_ENABLED", True):
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             self.assertEqual(pages.visible_job({"kind": "next"}), {"kind": "next"})
 
 

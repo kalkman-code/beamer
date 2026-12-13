@@ -21,8 +21,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from core import colour_catalogue, crossing_state, peerlist, protocol, return_edge, ways, virtual_desktops, feature_flags
-from core import crossing_gate, desktop_shortcuts_wire, node_mode, node_storage
-from core import input_mode_audit
+from core import crossing_gate, crossing_resistance, desktop_shortcuts_wire, node_mode, node_storage
+from core import input_mode_audit, screen_options
+from core.file_transfer import valid_receive_peers
 from core import audio_product, beam_source, media_key_policy, phone_zone, pinned_portal, profile_preferences, profiles
 from core import clipboard as clipboard_core
 from core.desktop_context_wire import permissions as context_permissions
@@ -63,7 +64,8 @@ def namespace():
                 protocol=protocol, return_edge=return_edge, ways=ways, virtual_desktops=virtual_desktops,
                 colour_catalogue=colour_catalogue,
                 clipboard_core=clipboard_core, Path=Path, context_permissions=context_permissions,
-                crossing_gate=crossing_gate, desktop_shortcuts_wire=desktop_shortcuts_wire,
+                crossing_gate=crossing_gate, crossing_resistance=crossing_resistance,
+                screen_options=screen_options, desktop_shortcuts_wire=desktop_shortcuts_wire,
                 node_mode=node_mode, node_storage=node_storage,
                 input_mode_audit=input_mode_audit, CONTROL_DEFAULTS=CONTROL_DEFAULTS,
                 merged_crossing_controls=merged_crossing_controls,
@@ -137,6 +139,7 @@ def disk_adapters(folder):
     def missing_legacy(path):
         raise FileNotFoundError(path)
     mac_namespace = {**common, **constants, "SettingsError": ValueError,
+                     "valid_receive_peers": valid_receive_peers,
                      "beam_source": beam_source, "phone_zone": phone_zone, "pinned_portal": pinned_portal,
                      "media_key_policy": media_key_policy, "dock_visibility": SimpleNamespace(**dock),
                      "config_module": SimpleNamespace(DEFAULT_CROSSING=constants["DEFAULT_CROSSING"],

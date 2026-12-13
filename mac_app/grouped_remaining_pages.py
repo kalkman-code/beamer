@@ -9,7 +9,7 @@ import tokens
 import settings_ledger
 import feature_previews
 from core import feature_flags
-from core.audio_page_model import HEAR
+from core.audio_page_model import AUDIO_SWITCH_TITLE, HEAR, OUTPUT_DEVICE_TITLE, SHARE_MICROPHONE_TITLE
 from core.i18n import tr, N_
 from core.row_descriptions import description_for
 from grouped_settings import SectionPanel, OptionRow, ChildWell, destination_link
@@ -176,7 +176,12 @@ def apply(owner, page_key, page):
         audio = getattr(owner, 'audio_page', None)
         if audio is not None:
             widgets.add(body, audio.view)
-            sections.append(_Section('routing-status', audio.automatic, search_title=tr(HEAR)))
+            if audio.switch_panel is None:
+                sections.append(_Section('routing-status', audio.automatic, search_title=tr(HEAR)))
+            else:
+                sections.append(_Section('routing-status', audio.switch_panel, search_title=tr(AUDIO_SWITCH_TITLE)))
+            sections.append(_Section('output-device', audio.output_panel, search_title=tr(OUTPUT_DEVICE_TITLE)))
+            sections.append(_Section('microphone', audio.mic_panel, search_title=tr(SHARE_MICROPHONE_TITLE)))
             audio.add_media_link(destination_link(owner, N_('Route media keys'),
                 'features', 'keyboard/key-routes').view)
         else:

@@ -31,7 +31,7 @@ def encode(value) -> bytes:
 
     def append(data):
         if len(output) + len(data) > MAX_MESSAGE_BYTES:
-            raise ValueError("group message exceeds 16 KiB")
+            raise ValueError("group message exceeds 16.384 KB")
         output.extend(data)
 
     def visit(item, depth):
@@ -46,7 +46,7 @@ def encode(value) -> bytes:
             tag, payload = b"u", item.to_bytes(max(1, (item.bit_length() + 7) // 8), "big")
         elif kind is str:
             if len(item) > MAX_MESSAGE_BYTES - len(output) - 5:
-                raise ValueError("group message exceeds 16 KiB")
+                raise ValueError("group message exceeds 16.384 KB")
             try:
                 payload = item.encode("utf-8")
             except UnicodeError as exc:
@@ -57,7 +57,7 @@ def encode(value) -> bytes:
             # before sorting keys or traversing their attacker-controlled contents.
             minimum = 10 if kind is dict else 5
             if len(item) * minimum > MAX_MESSAGE_BYTES - len(output) - 5:
-                raise ValueError("group message exceeds 16 KiB")
+                raise ValueError("group message exceeds 16.384 KB")
             start = len(output)
             append((b"m" if kind is dict else b"l") + bytes(4))
             if kind is dict:

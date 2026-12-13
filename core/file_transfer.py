@@ -31,6 +31,8 @@ CAPABILITY = "files_v1"
 V2_CAPABILITY = "files_v2"
 CLIPBOARD_PASTE_CAPABILITY = "clipboard_file_paste"
 DEFAULT_CLIPBOARD_PASTE_MAX_MB = 50
+MB = 1_000_000
+MAX_TRANSFER_MB = 65_536
 CLIPBOARD_STAGE_DIR_NAME = ".beamer-clipboard"
 CLIPBOARD_STAGE_MAX_KEEP = 8
 CLIPBOARD_STAGE_TTL_SECONDS = 3600
@@ -57,6 +59,34 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?\Z", re.I)
 _FIELDS = ("id", "peer", "direction", "state", "name", "total", "done", "speed", "path", "error")
 LOGGER = logging.getLogger("Beamer.files")
+
+
+def byte_count(value):
+    """Decimal sizes for file offers, transfer progress and speeds on both desktops."""
+    amount = max(0, float(value or 0))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if amount < 1000 or unit == "TB":
+            return f"{amount:.0f} B" if unit == "B" else f"{amount:.1f} {unit}"
+        amount /= 1000
+
+
+def clipboard_status_suffix(item):
+    """Explain the clipboard outcome separately from the rounded transfer size."""
+    if item.get("direction") != "receive":
+        return ""
+    if item.get("state") == "complete" and item.get("clipboard_populated"):
+        return " · " + tr("Ready to paste")
+    if item.get("state") == "offered" and item.get("clipboard_over_limit"):
+        limit = item.get("clipboard_limit")
+        if limit:
+            label = byte_count(limit)
+            total = item.get("total")
+            if total and total > limit and byte_count(total) == label:
+                return "\n" + tr("Exceeds the {limit} copy-paste limit by {excess}. Accept to save instead.").format(
+                    limit=label, excess=byte_count(total - limit))
+            return "\n" + tr("Exceeds the {limit} copy-paste limit. Accept to save instead.").format(limit=label)
+        return "\n" + tr("Exceeds the copy-paste limit. Accept to save instead.")
+    return ""
 
 
 def _json(value):
@@ -749,19 +779,21 @@ class FileTransfers:
         return transfer
 
     def _limit(self, settings=None):
+        # Keep the existing profile key and the number the user entered. Both
+        # controls now specify decimal MB. The protocol byte ceiling is unchanged.
         limit = (self._settings() if settings is None else settings).get("files_max_mib", 1024)
-        if type(limit) not in (int, float) or not 0 < limit <= MAX_TOTAL_BYTES / (1024 * 1024):
+        if type(limit) not in (int, float) or not 0 < limit <= MAX_TRANSFER_MB:
             limit = 1024
-        return int(limit * 1024 * 1024)
+        return int(limit * MB)
 
     def _clipboard_paste_limit(self, settings=None):
         current = self._settings() if settings is None else settings
         raw = current.get("clipboard_file_paste_max_mb")
         if raw is None:
             raw = current.get("clipboard_file_paste_max_mib", DEFAULT_CLIPBOARD_PASTE_MAX_MB)
-        if type(raw) not in (int, float) or not 0 < raw <= MAX_TOTAL_BYTES / (1024 * 1024):
+        if type(raw) not in (int, float) or not 0 < raw <= MAX_TRANSFER_MB:
             raw = DEFAULT_CLIPBOARD_PASTE_MAX_MB
-        return min(int(raw * 1024 * 1024), self._limit(current))
+        return min(int(raw * MB), self._limit(current))
 
     def _clipboard_stage_root(self, settings=None):
         current = self._settings() if settings is None else settings

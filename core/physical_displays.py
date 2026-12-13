@@ -22,9 +22,14 @@ class MeasuredRect(Rect):
     mm_height: int = 0
     pixel_width: int = 0
     pixel_height: int = 0
+    stable_id: str = ""
 
 
-def measured_map(rectangles, sizes, pixels=None):
+def valid_stable_id(value):
+    return isinstance(value, str) and value.isascii() and 1 <= len(value) <= 128
+
+
+def measured_map(rectangles, sizes, pixels=None, stable_ids=None):
     from core.screen_sizes import valid_pixels
 
     result = dict(rectangles)
@@ -33,9 +38,11 @@ def measured_map(rectangles, sizes, pixels=None):
         pair = millimetres(*size) if isinstance(size, (tuple, list)) and len(size) == 2 else None
         resolution = (pixels or {}).get(key)
         resolution = resolution if valid_pixels(resolution) else None
-        if pair is not None or resolution is not None:
+        stable = (stable_ids or {}).get(key)
+        stable = stable if valid_stable_id(stable) else ""
+        if pair is not None or resolution is not None or stable:
             result[key] = MeasuredRect(rect.x, rect.y, rect.width, rect.height,
-                                       *(pair or (0, 0)), *(resolution or (0, 0)))
+                                       *(pair or (0, 0)), *(resolution or (0, 0)), stable)
     return result
 
 

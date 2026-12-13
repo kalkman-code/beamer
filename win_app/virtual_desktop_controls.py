@@ -27,22 +27,30 @@ class DisplayPreview(QWidget):
     def __init__(self):
         super().__init__()
         self.row = None
-        self.setMinimumHeight(125)
         self.setAccessibleName(tr('Selected screen edge and arrival at the opposite edge'))
+
+    def refresh(self):
+        shown = self.row is not None and self.row["shape"] != "hotkey"
+        self.setMinimumHeight(125 if shown else 0)
+        self.setVisible(shown)
+        if shown:
+            self.update()
+        else:
+            # A hidden preview is skipped by the layout and otherwise keeps
+            # its previous bounds over the caption when the action changes.
+            self.resize(0, 0)
 
     @theme.qt_override
     def paintEvent(self, event):
+        row = self.row
+        if row is None or row["shape"] == "hotkey":
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         frame = QRectF(20, 14, max(20, self.width()-40), self.height()-28)
         painter.setPen(QPen(QColor(theme.colour("edge")), 1))
         painter.drawRect(frame)
-        row = self.row
-        if row is None:
-            return
         painter.setPen(QPen(QColor(theme.colour("signal")), 4))
-        if row["shape"] == "hotkey":
-            return
         if row["shape"] == "rectangle":
             x, y, width, height = row["rect"]
             painter.drawRect(QRectF(frame.x()+x*frame.width(), frame.y()+y*frame.height(),
@@ -514,7 +522,7 @@ class LocalActionsModule(widgets.Module):
         description = tr('Screen {display}, {side}, {start} to {end} percent, {action}').format(
             display=self.display.currentText(), side=self.edge.currentText(), start=self.start.value(), end=self.end.value(), action=self.action.currentText())
         self.drawing.setAccessibleDescription(description)
-        self.drawing.update()
+        self.drawing.refresh()
 
     def check_target(self, checked):
         self.config["setup_checked"][self.target.currentData()] = bool(checked)

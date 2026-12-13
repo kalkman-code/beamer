@@ -14,6 +14,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt, QPoint, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from actions_on_fixture import actions_on_for
 from test_settings_layout_acceptance import SyntheticWindow, write_synthetic_settings
 import theme
 import widgets
@@ -24,6 +25,7 @@ OUT = Path(RENDER_ROOT) if RENDER_ROOT else None
 
 class SettingsSearchTests(unittest.TestCase):
     def setUp(self):
+        actions_on_for(self, "test_inline_search_results_reveal_and_focus_the_actual_control")
         self.app = QApplication.instance() or QApplication([])
         theme.init_fonts()
         self.addCleanup(self.app.setFont, self.app.font())

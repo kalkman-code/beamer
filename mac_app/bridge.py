@@ -151,7 +151,8 @@ MEDIA_KEY_NAMES = frozenset({"volume_mute", "volume_down", "volume_up", "media_n
 CAPABILITIES += (protocol.CROSSING_HOLD_CAPABILITY, protocol.SCROLL_PHASES_CAPABILITY, "physical_display_v1",
                  protocol.INPUT_BLOCKED_CAPABILITY, protocol.CAPS_CASE_CAPABILITY,
                  protocol.INPUT_LANGUAGE_CAPABILITY, protocol.CLIPBOARD_FILE_PASTE_CAPABILITY,
-                 protocol.SHARED_POINTER_CAPABILITY, protocol.WIDE_RESISTANCE_CAPABILITY)
+                 protocol.SHARED_POINTER_CAPABILITY, protocol.WIDE_RESISTANCE_CAPABILITY,
+                 protocol.SETUP_ONCE_CAPABILITY)
 
 # Why input came home, in words, for the alert. A why that is not here comes home quietly.
 WHY_TEXT = {
@@ -2684,7 +2685,10 @@ class KVMController:
             if getattr(self, "file_drag", None) is not None:
                 identity["caps"] = ["file_drag_v1" if cap == "ping_rtt" else cap for cap in identity["caps"]]
             if self.audio_service is not None and self.audio_service.available:
-                identity["caps"] = list(identity["caps"]) + ["audio_follow_v1", "audio_refusal_v1", protocol.AUDIO_APPROVAL_CAPABILITY]
+                identity["caps"] = list(identity["caps"]) + [
+                    "audio_follow_v1", "audio_refusal_v1",
+                    protocol.AUDIO_APPROVAL_CAPABILITY, protocol.AUDIO_SWITCH_CAPABILITY,
+                ]
             if getattr(getattr(self.book, "group_runtime", None), "enabled", False):
                 identity["caps"] = list(identity["caps"]) + [group_runtime.CAPABILITY]
 
@@ -2701,7 +2705,8 @@ class KVMController:
         ident = protocol.read_id(settings.get("machine_id")) or _random_id()
         caps = list(CAPABILITIES)
         if self.audio_service is not None and self.audio_service.available:
-            caps.extend(("audio_follow_v1", "audio_refusal_v1", protocol.AUDIO_APPROVAL_CAPABILITY))
+            caps.extend(("audio_follow_v1", "audio_refusal_v1",
+                         protocol.AUDIO_APPROVAL_CAPABILITY, protocol.AUDIO_SWITCH_CAPABILITY))
         if self.headless_service is not None and "headless_display_v1" not in caps:
             caps.append("headless_display_v1")
         if getattr(self, 'video_service', None) is not None:

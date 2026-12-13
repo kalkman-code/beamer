@@ -205,6 +205,22 @@ class ProfilesTests(unittest.TestCase):
         self.assertTrue(any(zone.get("peer") == B and not zone.get("off")
                             for zone in reconciled["zones"]))
 
+    def test_action_zones_survive_a_desktop_release_with_actions_disabled(self):
+        p = self.api()
+        saved = self.upgraded()
+        document = desk_zones.paint(desk_zones.empty(), A, "0",
+            [{"side": "right", "span": [0.2, 0.6]}], {"kind": "wrap"}, zone_id="saved-wrap")
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
+            saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
+            self.assertEqual([row["id"] for row in saved["virtual_desktops"]["actions"]], ["saved-wrap"])
+        hidden, _ = p.after_load(saved, platform="mac", now=102)
+        self.assertFalse(hidden["virtual_desktops"]["actions"])
+        self.assertEqual(p.effective_zone_document(hidden)["zones"], document["zones"])
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
+            restored, _ = p.after_load(hidden, platform="mac", now=103)
+            self.assertEqual([row["id"] for row in restored["virtual_desktops"]["actions"]], ["saved-wrap"])
+
+    @mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True)
     def test_first_painted_local_actions_create_runtime_settings_and_can_be_deleted(self):
         p = self.api()
         saved = self.upgraded()
@@ -253,6 +269,7 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(reconciled["virtual_desktops"]["shortcuts"]["next"], "cmd+page_down")
         self.assertEqual(reconciled["virtual_desktops"]["shortcuts"]["previous"], "cmd+page_up")
 
+    @mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True)
     def test_before_load_migrates_drawn_zones_and_keeps_desktop_actions(self):
         p = self.api()
         original = raw()
@@ -1444,6 +1461,7 @@ class ProfilesTests(unittest.TestCase):
         restored, _ = p.after_load(saved, platform="mac", now=101)
         self.assertTrue(any(zone.get("drawn") for zone in restored["zones"]))
 
+    @mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True)
     def test_deleting_multi_piece_paint_removes_generated_desktop_actions(self):
         p = self.api()
         saved = self.upgraded()
@@ -1486,6 +1504,7 @@ class ProfilesTests(unittest.TestCase):
 
         self.assertEqual(reconciled["zones"], [drawn_zone])
 
+    @mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True)
     def test_reconcile_removes_actions_owned_by_inactive_profiles(self):
         p = self.api()
         saved = self.upgraded()
@@ -1509,6 +1528,7 @@ class ProfilesTests(unittest.TestCase):
 
         self.assertFalse({action["id"] for action in reconciled["virtual_desktops"]["actions"]} & generated)
 
+    @mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True)
     def test_reconcile_preserves_editor_actions_and_replaces_registered_zone_actions(self):
         p = self.api()
         saved = self.upgraded()

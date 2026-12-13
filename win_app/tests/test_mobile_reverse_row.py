@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -67,10 +68,17 @@ class ReverseRowTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_row_is_hidden_unless_a_phone_offers(self):
+        self.fake.rows = [dict(id=PHONE, name="Pixel 9", state="offered", reason="")]
         self.refresh()
         self.assertTrue(self.page.reverse_controls.isHidden())
         self.assertEqual(self.buttons(), [])
+        self.fake.rows.clear()
+        with patch("core.feature_flags.ANDROID_REVERSE_ENABLED", True):
+            self.refresh()
+            self.assertTrue(self.page.reverse_controls.isHidden())
+            self.assertEqual(self.buttons(), [])
 
+    @patch("core.feature_flags.ANDROID_REVERSE_ENABLED", True)
     def test_offer_shows_accept_then_accepted_shows_stop(self):
         self.fake.rows = [dict(id=PHONE, name="Pixel 9", state="offered", reason="")]
         self.refresh()
@@ -86,6 +94,7 @@ class ReverseRowTests(unittest.TestCase):
         self.assertEqual(self.buttons(), [])
         self.assertIn("Control of Pixel 9 ended", self.texts())
 
+    @patch("core.feature_flags.ANDROID_REVERSE_ENABLED", True)
     def test_active_session_offers_stop_only(self):
         self.fake.rows = [dict(id=PHONE, name="Pixel 9", state="active", reason="")]
         self.refresh()

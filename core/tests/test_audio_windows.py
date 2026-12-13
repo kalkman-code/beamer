@@ -184,6 +184,46 @@ class WindowsAudioTests(unittest.TestCase):
             self.assertEqual(_read_record(io.BytesIO(struct.pack('<QII', stamp, 480, flags) + bytes(1920)),
                                           48000, expected)[3], jump)
 
+    def _capture_packets(self, rate, records):
+        worker = WindowsCaptureWorker.__new__(WindowsCaptureWorker)
+        worker._initialise_state()
+        worker.guard = Mock()
+        worker.guard.alive.return_value = True
+        worker.process = Mock(stdout=io.BytesIO(records))
+        worker._read(rate)
+        self.assertIsInstance(worker._error, EOFError)
+        return list(worker.records.queue)
+
+    def test_capture_keeps_complete_audio_before_a_discontinuity(self):
+        # A 50 Hz cycle lasts two 10 ms frames. Losing the second half makes
+        # the next cycle start with a sharp step instead of a smooth join.
+        tone = b''.join(struct.pack('<hh', sample, -sample) for sample in (
+            round(12000 * math.cos(2 * math.pi * n / 960)) for n in range(960)))
+        start = 1_000_000_000
+        for gap, flags in ((0, 1), (2_000_000, 0), (2_000_000, 1)):
+            resumed = start + 20_000_000 + gap
+            with self.subTest(gap=gap, flags=flags):
+                records = (struct.pack('<QII', start, 960, 0) + tone
+                           + struct.pack('<QII', resumed, 960, flags) + tone
+                           + struct.pack('<QII', resumed + 20_000_000, 240, 0) + tone[:960])
+                frames = self._capture_packets(48000, records)
+                self.assertEqual([stamp for stamp, _ in frames],
+                                 [start, start + 10_000_000, resumed, resumed + 10_000_000])
+                self.assertEqual(b''.join(block for _, block in frames), tone * 2)
+
+    def test_capture_discards_only_partial_frames_and_never_blends_across_a_reset(self):
+        before, after = struct.pack('<hh', -9000, 123), struct.pack('<hh', 9000, -123)
+        start, resumed = 1_000_000_000, 2_000_000_000
+        for rate in (44100, 48000):
+            block = rate // 100
+            for count in (block - 1, block, block + 1):
+                with self.subTest(rate=rate, samples=count):
+                    records = (struct.pack('<QII', start, count, 0) + before * count
+                               + struct.pack('<QII', resumed, block + 1, 1) + after * (block + 1))
+                    expected = [(start, before * 480)] if count >= block else []
+                    expected.append((resumed, after * 480))
+                    self.assertEqual(self._capture_packets(rate, records), expected)
+
     def test_worker_survives_discontinuity_when_quiet_source_starts_playing(self):
         # windows-23-30-69: silent packets, then the first loud packet arrives flagged
         # AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY with its clock 6 s ahead.

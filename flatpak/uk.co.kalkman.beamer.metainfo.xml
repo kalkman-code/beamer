@@ -12,10 +12,10 @@
     <p>On X11, Beamer can send and receive input across paired computers, including keyboard, pointer and clipboard. The Linux build has been tested on Fedora 44 with GNOME 50 under Wayland; X11 on real hardware and KDE Plasma have not been tested.</p>
   </description>
   <launchable type="desktop-id">uk.co.kalkman.beamer.desktop</launchable>
-  <url type="homepage">https://kalkmancode.co.uk/beamer</url>
+  <url type="homepage">https://beamerapp.co.uk/</url>
   <url type="bugtracker">https://github.com/kalkman-code/beamer/issues</url>
   <url type="vcs-browser">https://github.com/kalkman-code/beamer</url>
-  <url type="contribute">https://github.com/kalkman-code/beamer/blob/v1.5.3/CONTRIBUTING.md</url>
+  <url type="contribute">https://github.com/kalkman-code/beamer/blob/main/CONTRIBUTING.md</url>
   <branding>
     <color type="primary" scheme_preference="light">#006a88</color>
     <color type="primary" scheme_preference="dark">#5fd4f4</color>
@@ -29,21 +29,24 @@
   </recommends>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.0/assets/linux-overview.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.1/assets/linux-overview.png</image>
       <caption>See which machine has input and manage paired computers</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.0/assets/linux-crossing.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.1/assets/linux-crossing.png</image>
       <caption>Choose where input crosses between screens</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.0/assets/linux-design.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.1/assets/linux-design.png</image>
       <caption>Choose crossing styles and colours for screen edges and machine hand-offs</caption>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="@VERSION@" date="@DATE@" type="stable">
+      <description><p>You can now name your screens, choose which parts of an edge let the pointer cross and group sidebar pages by task.</p></description>
+    </release>
+    <release version="1.6.0" date="2026-12-12">
       <description><p>Arrange every display on the Crossing map and cross between a computer's own screens. Share audio and headphones between your computers, copy and paste files, and send the keyboard or the mouse on its own. Native .deb and .rpm packages join the Flatpak, and Beamer is now available in Turkish. It pairs with every 1.5 version, and your pairings and settings carry over.</p></description>
     </release>
     <release version="1.5.21" date="2026-11-16">

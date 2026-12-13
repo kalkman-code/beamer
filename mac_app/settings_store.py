@@ -73,7 +73,7 @@ SETTINGS_ONLY = ("schema", "machine_id", "name", "port", "shortcut", "migrated_t
                  "mobile_ever_paired",
                  "node_mode", "node_children", "node_revocations", "node_revoked_permissions",
                  "node_parent_snapshot", "node_child_revocations", "node_proposals",
-                 "layout", "layout_set_at", "layout_by", "show_in_dock", "show_in_tray", "tray_response_time",
+                 "layout", "layout_set_at", "layout_by", "show_in_dock", "show_in_tray", "tray_response_time", "sidebar_by_task",
                  "files_receive", "files_receive_peers", "files_max_mib", "files_destination", "clipboard_file_paste", "clipboard_file_paste_max_mb",
                  "phone_zone", "mobile_shortcuts", "pinned_portal", "audio_follow", "clipboard_send_enabled",
                  "clipboard_receive_enabled", "clipboard_excluded_apps", "beam_source", "dismissed_update_version", "display_peers", "portal_peek_enabled")
@@ -170,7 +170,6 @@ def editable_default_config():
         key_map=dict(config_module.DEFAULT_KEY_MAP),
         reconnect_interval_s=2.0,
         trigger_style="double_tap",
-        crossing=dict(config_module.DEFAULT_CROSSING),
         pc_name="",
         mac_address="",
         send_to_windows=True,
@@ -723,8 +722,8 @@ class SettingsStore:
                 settings = self._reimport(self._read())
             before = copy.deepcopy(settings)
             ways.prune_layout(settings)
-            if feature_flags.ANDROID_REVERSE_ENABLED:
-                settings = peerlist.crossing_saved(before, settings)
+            # Hidden mobile routes must survive a desktop settings save.
+            settings = peerlist.crossing_saved(before, settings)
             self._ensure_zones(settings)
             if settings != before or getattr(self, "_read_migrated", False):
                 settings = self._save_settings(settings)
@@ -799,13 +798,12 @@ class SettingsStore:
         settings = self._complete(settings)
         self._ensure_zones(settings)
         if settings.get("_crossing_profiles_upgrade_pending"):
-            crossing_raw = copy.deepcopy(settings) if feature_flags.ANDROID_REVERSE_ENABLED else None
+            crossing_raw = copy.deepcopy(settings)
             settings, _ = profiles.after_load(
                 settings, platform="mac", capable=getattr(self, "_crossing_capable", ()), now=time.time(),
                 app=PROFILE_APP_VERSION
             )
-            if crossing_raw is not None:
-                settings = peerlist.crossing_saved(crossing_raw, settings)
+            settings = peerlist.crossing_saved(crossing_raw, settings)
         else:
             profiles.refresh_preferences(settings)
         self._check(settings)
@@ -844,6 +842,7 @@ class SettingsStore:
             "show_in_dock": True,
             "show_in_tray": True,
             "tray_response_time": CONTROL_DEFAULTS["tray_response_time"],
+            "sidebar_by_task": CONTROL_DEFAULTS["sidebar_by_task"],
             **FILE_DEFAULTS,
             "phone_zone": copy.deepcopy(PHONE_ZONE_DEFAULTS),
             "mobile_shortcuts": desktop_shortcuts_wire.document(None),
@@ -864,13 +863,12 @@ class SettingsStore:
         self.profile_load_notes.update(set(notes) - self._profile_load_notes_seen)
         settings = self._complete(settings)
         self._ensure_zones(settings)
-        crossing_raw = copy.deepcopy(settings) if feature_flags.ANDROID_REVERSE_ENABLED else None
+        crossing_raw = copy.deepcopy(settings)
         settings, _ = profiles.after_load(
             settings, platform="mac", capable=getattr(self, "_crossing_capable", ()), now=time.time(),
             app=PROFILE_APP_VERSION
         )
-        if crossing_raw is not None:
-            settings = peerlist.crossing_saved(crossing_raw, settings)
+        settings = peerlist.crossing_saved(crossing_raw, settings)
         self._check(settings)
         # Once the file holds profile state, a load's reconcile (its status, an older Beamer's edit
         # folded in) is saved; only an upgrade waits for the first real save.
@@ -903,6 +901,7 @@ class SettingsStore:
         settings.setdefault("crossing", {})
         dock_visibility.complete_settings(settings)
         settings.setdefault("tray_response_time", CONTROL_DEFAULTS["tray_response_time"])
+        settings.setdefault("sidebar_by_task", CONTROL_DEFAULTS["sidebar_by_task"])
         settings.setdefault("same_groups", ["crossing", "design", "shortcut", "names"]
                             if settings.get("same_on_both", False) else [])
         for name in ("machine_id", "peers", "zones"):
@@ -925,11 +924,11 @@ class SettingsStore:
                 or not isinstance(settings["layout_by"], str)
                 or settings["layout_by"] and not is_machine_id(settings["layout_by"])):
             raise SettingsError("layout and its stamp are invalid")
-        settings["crossing"] = {
-            **{name: value for name, value in config_module.DEFAULT_CROSSING.items() if name not in MOVED_CROSSING},
-            **settings["crossing"],
-        } if peerlist.first_desktop(settings["peers"]) is not None else {**config_module.DEFAULT_CROSSING, **settings["crossing"]}
         crossing = settings["crossing"]
+        moved = MOVED_CROSSING if peerlist.first_desktop(settings["peers"]) is not None else ()
+        for name, value in config_module.DEFAULT_CROSSING.items():
+            if name not in crossing and name not in moved:
+                crossing[name] = copy.deepcopy(value)
         from core import effect_gallery
         crossing["style_favourites"] = effect_gallery.migrated_favourites(settings)
         for name in ("resistance_px", "own_screens_resistance_px"):
@@ -960,14 +959,15 @@ class SettingsStore:
                 and all(isinstance(item, dict) for item in settings["peers"] + settings["zones"])
                 and all(isinstance(item.get("id"), str) for item in settings["peers"])):
             outcome = crossing_state.migrate(settings, "mac", capable=getattr(self, "_crossing_capable", ()))
-            saved = (peerlist.crossing_saved(settings, outcome["settings"])
-                     if feature_flags.ANDROID_REVERSE_ENABLED else outcome["settings"])
+            saved = peerlist.crossing_saved(settings, outcome["settings"])
             settings.clear()
             settings.update(saved)
 
     def _check(self, settings):
         if not isinstance(settings["tray_response_time"], bool):
             raise SettingsError("tray_response_time must be true or false")
+        if not isinstance(settings["sidebar_by_task"], bool):
+            raise SettingsError("sidebar_by_task must be true or false")
         if "display_peers" in settings:
             _validate_display_peers(settings["display_peers"])
         if settings["phone_zone"] != _normalise_phone_zone(settings["phone_zone"]):
@@ -987,7 +987,7 @@ class SettingsStore:
             raise SettingsError("Always-allowed file senders must be paired computer IDs")
         limit = settings["files_max_mib"]
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 65536:
-            raise SettingsError("File transfer limit must be between 1 and 65536 MiB")
+            raise SettingsError("File transfer limit must be between 1 and 65536 MB")
         destination = settings["files_destination"]
         if not isinstance(destination, str) or not destination or "\x00" in destination or not Path(destination).is_absolute():
             raise SettingsError("Choose an absolute destination folder for received files")

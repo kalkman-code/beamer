@@ -148,7 +148,7 @@ def computer_sections(control, body):
                                  tr(settings_sync.MASTER_DETAILS[key]), child=True))
         homes = {'crossing': ('crossing', 'back'), 'shortcut': ('crossing', 'shortcut'),
                  'design': ('design', 'sharing'), 'names': ('computers', 'name'),
-                 'ways': ('crossing', 'profiles')}
+                 'ways': ('crossing', 'map/sharing')}
         page_name = next(name for page, name, _icon, _purpose in pages.PAGES if page == homes[key][0])
         link = destination_link(control, tr('Change in {page}').format(page=tr(page_name)), *homes[key])
         row.add(link.view)
@@ -182,9 +182,11 @@ def refresh_computers(control):
 
 
 def refresh_actions(control):
+    from setup_card import permission_title
     setup = control.setup_card.current
     setup_key = setup.key if setup is not None else None
     for key, (row, button, status) in control.readiness_permission_rows.items():
+        button.set_title(permission_title(control.setup_flow.record, key))
         button.view.setHidden_(setup_key == key or status.text == tr("Granted"))
         row.view.setHidden_(setup_key == key)
     control.setup_again_button.view.setHidden_(setup_key is not None)

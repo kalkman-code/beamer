@@ -3,6 +3,7 @@
 import math
 
 import AppKit
+import macos_compat
 import objc
 
 from core import support_matrix
@@ -105,7 +106,7 @@ class Comparison:
                 support_matrix.NO: "ink_3", support_matrix.NATIVE: "ink"}
         for title, indices in SECTIONS:
             heading = _label(self.view, tr(title), weight=700)
-            heading.setAccessibilityRole_(AppKit.NSAccessibilityHeadingRole)
+            heading.setAccessibilityRole_(macos_compat.heading_role(AppKit))
             rule = widgets.hairline()
             rule.setTranslatesAutoresizingMaskIntoConstraints_(True)
             self.view.addSubview_(rule)

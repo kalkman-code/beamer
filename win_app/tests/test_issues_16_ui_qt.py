@@ -368,10 +368,12 @@ class GroupedUi16QtTests(unittest.TestCase):
         # Patch the owner only for the redirect calls: a Mock owner left in place breaks
         # sender.stop() when the window quits during cleanup.
         with (
-            mock.patch.object(window.sender, "_owner", mock.Mock(on=harness.B, input_mode="both")),
+            mock.patch.object(window.sender, "_owner", mock.Mock(on=harness.B, away=True, input_mode="both")) as owner,
             mock.patch.object(window, "_set_driving_pointer"),
         ):
             window._on_sender_redirecting(True)
+            owner.on = None
+            owner.away = False
             window._on_sender_redirecting(False)
         rearm.assert_called_once_with(True, "both")
         self.assertEqual(audio.on_focus_changed.call_count, 2)

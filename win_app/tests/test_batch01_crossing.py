@@ -15,7 +15,15 @@ from zone_painter import ZoneCanvas
 
 
 class Batch01Crossing(unittest.TestCase):
-    setUp = fixture.CrossingPageParityTests.setUp
+    def setUp(self):
+        if self._testMethodName in {
+            "test_profile_is_above_crossing_on_overview_and_starts_with_desk",
+            "test_draw_tool_exits_arrangement_and_leaves_the_edge_editor_ready",
+            "test_profile_keeps_linked_mac_on_the_map_while_local_display_is_unknown",
+        }:
+            self.enterContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
+        fixture.CrossingPageParityTests.setUp(self)
+
     tearDown = fixture.CrossingPageParityTests.tearDown
     _stop_patches = fixture.CrossingPageParityTests._stop_patches
     _close_window = fixture.CrossingPageParityTests._close_window

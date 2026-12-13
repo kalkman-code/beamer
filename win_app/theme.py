@@ -920,6 +920,9 @@ QFrame[grouped="audio-row-last"] {{ background: transparent; border: 0; }}
 QFrame#audioApproval[pending="true"] {{ border-left: 1px solid {signal}; }}
 QLabel[vernier="audio-approval-title"] {{ color: {ink}; font-size: {option}px; font-weight: 600; }}
 QFrame#audioApproval[pending="true"] QLabel[vernier="audio-approval-title"] {{ color: {signal}; }}
+QLabel[vernier="audio-status-warn"] {{ color: {amber}; font-size: {grouped_description}px; }}
+QLabel[vernier="audio-volume"] {{ color: {ink_2}; font-size: {grouped_scope}px; }}
+QLabel[vernier="audio-volume-muted"] {{ color: {ink_3}; font-size: {grouped_scope}px; }}
 QFrame[grouped="well"] {{ background: {well}; border: none; border-top: 1px solid {rule}; }}
 QFrame[grouped="nested-well"] {{ background: {panel}; border: none; border-top: 1px solid {rule}; }}
 QFrame[grouped="peer-well"] {{ background: {well}; border: 1px solid {rule}; border-radius: 8px; }}

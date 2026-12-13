@@ -56,7 +56,7 @@ def headed_section_card(view):
             if sibling == view or view.isDescendantOf_(sibling):
                 break
             if any(isinstance(leaf, AppKit.NSTextField) and visible(leaf) and leaf.stringValue()
-                   and leaf.accessibilityRole() == AppKit.NSAccessibilityHeadingRole
+                   and leaf.accessibilityRole() == "AXHeading"
                    for leaf in previous.walk(sibling)):
                 return True
     return False
@@ -234,7 +234,7 @@ class Complayout2Tests(unittest.TestCase):
         (output / 'mac-geometry.json').write_text(json.dumps(dict(records=records, failures=failures), indent=2))
         self.assertEqual([], failures, json.dumps(failures[:8], indent=2))
 
-    def test_computer_three_zones_wrap_whole_groups_and_keep_header_rename_trailing(self):
+    def test_computer_three_zones_wrap_whole_groups_and_keep_header_actions_trailing(self):
         control = self.make_window(cleanup=self.addCleanup)
         control._select_page('computers')
         for width in (640, 900):
@@ -252,13 +252,18 @@ class Complayout2Tests(unittest.TestCase):
             self.assertFalse(any('map size' in str(child.accessibilityLabel() or '') for child in shown))
             rename = next(view for view in previous.walk(header) if isinstance(view, widgets.Pressable)
                           and 'Rename' in str(view.accessibilityLabel() or ''))
-            rect = rename.convertRect_toView_(rename.bounds(), header)
-            self.assertAlmostEqual(AppKit.NSMaxX(rect), header.bounds().size.width, delta=1)
+            remove = next(view for view in controls(header) if str(view.accessibilityLabel()).startswith('Remove '))
+            self.assertEqual(rename.superview(), remove.superview())
+            rename_rect = rename.convertRect_toView_(rename.bounds(), header)
+            remove_rect = remove.convertRect_toView_(remove.bounds(), header)
+            self.assertLessEqual(AppKit.NSMaxX(rename_rect), remove_rect.origin.x)
+            self.assertAlmostEqual(AppKit.NSMidY(rename_rect), AppKit.NSMidY(remove_rect), delta=1)
+            self.assertAlmostEqual(AppKit.NSMaxX(remove_rect), header.bounds().size.width, delta=1)
             self.assertTrue(any('port' in str(view.stringValue())
                                 for view in facts.arrangedSubviews()
                                 if isinstance(view, AppKit.NSTextField)))
             groups = list(actions.subviews())
-            self.assertIn('Remove', str(groups[-1].accessibilityLabel()))
+            self.assertTrue(groups)
             for group in groups:
                 rect = group.convertRect_toView_(group.bounds(), actions)
                 self.assertGreaterEqual(rect.origin.x, -1)
@@ -311,10 +316,15 @@ class Complayout2Tests(unittest.TestCase):
                                                  control=str(view.accessibilityLabel() or '')))
                     body = card.subviews()[0]
                     header = next(child for child in body.arrangedSubviews() if visible(child))
-                    extra = [str(view.accessibilityLabel() or type(view).__name__) for view in controls(header)
-                             if 'Rename' not in str(view.accessibilityLabel() or '')]
-                    if extra:
-                        failures.append(dict(where, problem='header holds more than Rename', controls=extra))
+                    # Computer removal moved beside Rename in 4c197a443.
+                    if page == 'computers':
+                        labels = [str(view.accessibilityLabel() or '') for view in controls(header)]
+                        self.assertEqual([label.partition(' ')[0] for label in labels], ['Rename', 'Remove'], where)
+                    else:
+                        extra = [str(view.accessibilityLabel() or type(view).__name__) for view in controls(header)
+                                 if 'Rename' not in str(view.accessibilityLabel() or '')]
+                        if extra:
+                            failures.append(dict(where, problem='header holds more than Rename', controls=extra))
                     strips = [view for view in previous.walk(card) if visible(view)
                               and view.__class__.__name__ == '_ComputerActions']
                     if len(strips) != 1:
@@ -326,6 +336,11 @@ class Complayout2Tests(unittest.TestCase):
                                          + group.bounds().size.height / 2) for group in groups})
                     if page == 'computers' and width == 900 and len(tops) != 1:
                         failures.append(dict(where, problem='actions not on one line at 900', lines=tops))
+                    self.assertTrue(groups, where)
+                    if page == 'computers':
+                        self.assertFalse(any(str(view.accessibilityLabel()).startswith('Remove ')
+                                             for view in controls(strip)), where)
+                        continue
                     last = groups[-1]
                     if 'Remove' not in str(last.accessibilityLabel() or ''):
                         failures.append(dict(where, problem='Remove is not last'))

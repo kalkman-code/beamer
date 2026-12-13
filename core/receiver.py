@@ -31,7 +31,7 @@ from .link_timing import LinkTiming
 from . import phone_layout
 from . import pointer_style
 from . import beam_wire
-from . import portal_wire
+from . import portal_wire, setup_once
 from . import picture_in_picture as pip
 from . import screen_ink
 from . import reverse_desktop
@@ -2176,6 +2176,8 @@ class LinkResponder:
             if isinstance(message.get("type"), str) and message["type"].startswith("reverse_"):
                 if link.reverse is None or not link.reverse.may_send(message):
                     continue
+            if message.get('type') == setup_once.MESSAGE and not self._setup_allowed(link, outgoing=True):
+                continue
             if (message.get('type') == portal_wire.MESSAGE
                     and not self._portal_may_send(link, message)):
                 continue
@@ -2255,6 +2257,11 @@ class LinkResponder:
             if kind not in (protocol.MSG_MOUSEMOVE, protocol.MSG_PING, protocol.MSG_ACK):
                 with self._lock:
                     self._settle_cursor_locked(link)
+            if kind == setup_once.MESSAGE:
+                callback = getattr(self._book, "setup_once_received", None)
+                if callback is not None and setup_once.read(message) is not None and self._setup_allowed(link):
+                    callback(protocol.id_text(link.peer_id), link.key_id, message)
+                return
             if kind == 'node_mode':
                 node_session = getattr(self._book, 'node_session', None)
                 with self._lock:
@@ -4182,6 +4189,15 @@ class LinkResponder:
         self.beam_changed()
         self.key_routes_changed()
 
+    def _setup_allowed(self, link, *, outgoing=False):
+        with self._lock:
+            current = self._links.get(link.peer_id) is link and not link.closed.is_set()
+        return (current and self.server_endpoint is None and link.session is not None
+                and not getattr(link, "_secure_endpoint", False) and not getattr(link, "via_tunnel", False)
+                and setup_once.transport_allowed(
+                    self._book, link.peer_id, link.key_id, link.platform,
+                    link.own_caps, link.caps, outgoing=outgoing))
+
     def send(self, peer: bytes, message: dict) -> bool:
         """Sends `message` on the link `peer` opened to this machine: False when there is none."""
         if message.get('type') == pip.MESSAGE:
@@ -4238,6 +4254,9 @@ class LinkResponder:
                         and link.post(message))
             if not self._book.group_payload_allowed(peer, message, outgoing=True):
                 return False
+            if kind == setup_once.MESSAGE:
+                return (link is not None and setup_once.read(message) is not None
+                        and self._setup_allowed(link, outgoing=True) and link.post(message))
             if kind == 'desk_power':
                 from core.desk_power import transport_allowed
                 return bool(link is not None and not link.closed.is_set()
@@ -4354,8 +4373,10 @@ class LinkResponder:
                 and self._book.group_payload_allowed(link.peer_id, {'type': pip.MESSAGE}))
 
     def _screen_consent(self, suppressed):
-        if suppressed is not True:
-            return
+        if suppressed is True:
+            self.release_for_consent()
+
+    def release_for_consent(self):
         with self._lock:
             for link in tuple(self._links.values()):
                 self._release_key_routes_locked(link)
@@ -4364,6 +4385,8 @@ class LinkResponder:
                 raise RuntimeError('Input could not be released before screen consent')
 
     def _screen_suppressed(self):
+        if getattr(self._book, "setup_consent_active", False) is True:
+            return True
         return any(service is not None and service.input_suppressed.is_set() for service in (
             getattr(self, '_screen_view_service', None), getattr(self, '_screen_stream_service', None)))
 

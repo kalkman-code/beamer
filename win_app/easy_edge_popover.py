@@ -10,7 +10,7 @@ import action_gate
 import theme
 import tokens
 import widgets
-from core import desk_zones, feature_flags, return_edge, ui_zoom
+from core import desk_zones, edge_segments, feature_flags, return_edge, ui_zoom
 from core.i18n import N_, tr
 from core import i18n
 
@@ -110,13 +110,16 @@ def _row_button(label, value="", *, selected=False, submenu=False, spoken=None, 
 
 
 class EasyEdgePopover(QFrame):
-    """Compact popover opened by clicking any edge, third, or corner in Easy mode."""
+    """Compact popover opened by clicking an edge, segment, third, or corner on the Crossing map."""
 
     def __init__(self, parent, *, kind, target_id, display, display_label, computer_label,
                  initial_scope="whole", peers=(), touching_for_scope=None,
                  current_for_scope=None, shell_options=(), locked=False,
                  multi_screen=False, on_pick_automatic=None, on_pick_job=None,
-                 on_toggle_lock=None, on_scope_changed=None, on_closed=None, zoom=1.0):
+                 on_toggle_lock=None, on_scope_changed=None, on_closed=None,
+                 segment_index=None, segment_count=1, segment_span=None,
+                 on_split_segment=None, on_merge_segment=None, on_reset_edge=None,
+                 zoom=1.0):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.zoom = ui_zoom.normalise(zoom)
         self._max_height = None
@@ -126,6 +129,9 @@ class EasyEdgePopover(QFrame):
         self.display_label = display_label
         self.computer_label = computer_label
         self.scope = initial_scope if kind == "edge" else None
+        self.segment_index = segment_index
+        self.segment_count = max(1, int(segment_count or 1))
+        self.segment_span = list(segment_span) if segment_span is not None else [0.0, 1.0]
         self.peers = list(peers)
         self.touching_for_scope = touching_for_scope or (lambda _scope: None)
         self.current_for_scope = current_for_scope or (lambda _scope: {"status": "automatic"})
@@ -137,6 +143,9 @@ class EasyEdgePopover(QFrame):
         self.on_toggle_lock = on_toggle_lock
         self.on_scope_changed = on_scope_changed
         self.on_closed = on_closed
+        self.on_split_segment = on_split_segment
+        self.on_merge_segment = on_merge_segment
+        self.on_reset_edge = on_reset_edge
         self.scope_buttons = {}
         self.item_buttons = {}
         self._apply_palette()
@@ -226,11 +235,20 @@ class EasyEdgePopover(QFrame):
     def _build_header(self):
         if self.kind == "edge":
             where = tr(_SIDE_TITLES[self.target_id])
+        elif self.kind == "segment":
+            edge_name = tr(_SIDE_TITLES[self.target_id])
+            span_text = edge_segments.format_span_percent(self.segment_span)
+            where = tr("{edge} · {index}/{count} ({span})").format(
+                edge=edge_name,
+                index=(self.segment_index or 0) + 1,
+                count=self.segment_count,
+                span=span_text,
+            )
         elif self.kind == "corner":
             where = tr(_CORNER_TITLES[self.target_id])
         else:
             where = tr("Notch")
-        if self.multi_screen and self.display_label:
+        if self.display_label:
             title_text = tr("{where} · {computer} ({screen})").format(
                 where=where, computer=self.computer_label, screen=self.display_label)
         else:
@@ -265,6 +283,32 @@ class EasyEdgePopover(QFrame):
             holder.addWidget(bar)
             self._root.addLayout(holder)
             self._refresh_scope_buttons()
+        elif self.kind == "segment":
+            actions = QWidget(self._body)
+            actions.setProperty("easy_body", "1")
+            layout = QHBoxLayout(actions)
+            layout.setContentsMargins(z(_PAD), 0, z(_PAD), 0)
+            layout.setSpacing(z(6))
+            can_split = (callable(self.on_split_segment)
+                         and (self.segment_span[1] - self.segment_span[0]) >= 2 * edge_segments.MIN_SEGMENT_SPAN - 1e-6
+                         and self.segment_count < edge_segments.MAX_SEGMENTS)
+            self.split_button = widgets.ActionButton(tr("Split"))
+            self.split_button.setProperty("vernier", "small")
+            self.split_button.setEnabled(can_split)
+            self.split_button.clicked.connect(lambda _=False: self._choose_split())
+            layout.addWidget(self.split_button)
+            if self.segment_count > 1 and callable(self.on_merge_segment):
+                self.merge_button = widgets.ActionButton(tr("Merge"))
+                self.merge_button.setProperty("vernier", "small")
+                self.merge_button.clicked.connect(lambda _=False: self._choose_merge())
+                layout.addWidget(self.merge_button)
+            if callable(self.on_reset_edge):
+                self.reset_edge_button = widgets.ActionButton(tr("Reset"))
+                self.reset_edge_button.setProperty("vernier", "small")
+                self.reset_edge_button.clicked.connect(lambda _=False: self._choose_reset_edge())
+                layout.addWidget(self.reset_edge_button)
+            layout.addStretch(1)
+            self._root.addWidget(actions)
 
     def _refresh_scope_buttons(self):
         for key, btn in self.scope_buttons.items():
@@ -350,7 +394,8 @@ class EasyEdgePopover(QFrame):
                 self.item_buttons[f"peer:{peer_id}"] = btn
             self._add_sep()
 
-        self._add_group_label(tr("Stop or other action"))
+        actions_on = feature_flags.edge_actions_enabled()
+        self._add_group_label(tr("Stop or other action") if actions_on else tr("Stop"))
 
         hold_selected = status == "override" and job is None
         hold_btn = self._row(tr("Keep pointer here"),
@@ -361,51 +406,52 @@ class EasyEdgePopover(QFrame):
         self._items_layout.addWidget(hold_btn)
         self.item_buttons["hold"] = hold_btn
 
-        if self.kind == "edge" and feature_flags.BEAM_ENABLED:
-            wrap_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "wrap"
-            wrap_btn = self._row(tr("Wrap round to opposite side"),
-                                 "" if wrap_selected else tr("Wrap"),
-                                 spoken=tr("Active") if wrap_selected else tr("Wrap"),
-                                 selected=wrap_selected)
-            wrap_btn.clicked.connect(lambda _=False: self._choose_job({"kind": "wrap"}))
-            self._items_layout.addWidget(wrap_btn)
-            self.item_buttons["wrap"] = wrap_btn
+        if actions_on:
+            if self.kind in ("edge", "segment"):
+                wrap_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "wrap"
+                wrap_btn = self._row(tr("Wrap round to opposite side"),
+                                     "" if wrap_selected else tr("Wrap"),
+                                     spoken=tr("Active") if wrap_selected else tr("Wrap"),
+                                     selected=wrap_selected)
+                wrap_btn.clicked.connect(lambda _=False: self._choose_job({"kind": "wrap"}))
+                self._items_layout.addWidget(wrap_btn)
+                self.item_buttons["wrap"] = wrap_btn
 
-        if self.kind in ("edge", "corner") and feature_flags.BEAM_ENABLED:
-            next_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "next"
-            next_btn = self._row(tr("Next desktop"),
-                                 spoken=tr("Active") if next_selected else "",
-                                 selected=next_selected)
-            next_btn.clicked.connect(lambda _=False: self._choose_job({"kind": "next"}))
-            self._items_layout.addWidget(next_btn)
-            self.item_buttons["next"] = next_btn
+            if self.kind in ("edge", "segment", "corner"):
+                next_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "next"
+                next_btn = self._row(tr("Next desktop"),
+                                     spoken=tr("Active") if next_selected else "",
+                                     selected=next_selected)
+                next_btn.clicked.connect(lambda _=False: self._choose_job({"kind": "next"}))
+                self._items_layout.addWidget(next_btn)
+                self.item_buttons["next"] = next_btn
 
-            prev_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "previous"
-            prev_btn = self._row(tr("Previous desktop"),
-                                 spoken=tr("Active") if prev_selected else "",
-                                 selected=prev_selected)
-            prev_btn.clicked.connect(lambda _=False: self._choose_job({"kind": "previous"}))
-            self._items_layout.addWidget(prev_btn)
-            self.item_buttons["previous"] = prev_btn
+                prev_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "previous"
+                prev_btn = self._row(tr("Previous desktop"),
+                                     spoken=tr("Active") if prev_selected else "",
+                                     selected=prev_selected)
+                prev_btn.clicked.connect(lambda _=False: self._choose_job({"kind": "previous"}))
+                self._items_layout.addWidget(prev_btn)
+                self.item_buttons["previous"] = prev_btn
 
-            desk_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "desktop"
-            desk_tag = (tr("Desktop {number}").format(number=job["number"])
-                        if desk_selected else tr("1–16 ›"))
-            # The catalogue's range carries its own chevron; the row draws that in the chevron column.
-            desk_btn = self._row(tr("Go to desktop…"), desk_tag.rstrip(" ›"), spoken=desk_tag,
-                                 selected=desk_selected, submenu=True)
-            desk_btn.clicked.connect(lambda _=False, b=desk_btn: self._open_desktop_menu(b))
-            self._items_layout.addWidget(desk_btn)
-            self.item_buttons["desktop"] = desk_btn
+                desk_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "desktop"
+                desk_tag = (tr("Desktop {number}").format(number=job["number"])
+                            if desk_selected else tr("1–16 ›"))
+                # The catalogue's range carries its own chevron; the row draws that in the chevron column.
+                desk_btn = self._row(tr("Go to desktop…"), desk_tag.rstrip(" ›"), spoken=desk_tag,
+                                     selected=desk_selected, submenu=True)
+                desk_btn.clicked.connect(lambda _=False, b=desk_btn: self._open_desktop_menu(b))
+                self._items_layout.addWidget(desk_btn)
+                self.item_buttons["desktop"] = desk_btn
 
-            if self.shell_options:
-                shell_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "shell"
-                shell_btn = self._row(tr("Switch to an open terminal…"),
-                                      spoken=tr("Active") if shell_selected else "›",
-                                      selected=shell_selected, submenu=True)
-                shell_btn.clicked.connect(lambda _=False, b=shell_btn: self._open_shell_menu(b))
-                self._items_layout.addWidget(shell_btn)
-                self.item_buttons["shell"] = shell_btn
+                if self.shell_options:
+                    shell_selected = status == "override" and isinstance(job, dict) and job.get("kind") == "shell"
+                    shell_btn = self._row(tr("Switch to an open terminal…"),
+                                          spoken=tr("Active") if shell_selected else "›",
+                                          selected=shell_selected, submenu=True)
+                    shell_btn.clicked.connect(lambda _=False, b=shell_btn: self._open_shell_menu(b))
+                    self._items_layout.addWidget(shell_btn)
+                    self.item_buttons["shell"] = shell_btn
 
         if touching is None and status in ("override", "mixed"):
             clear_btn = self._row(tr("Use automatic crossing here"))
@@ -414,7 +460,7 @@ class EasyEdgePopover(QFrame):
             self.item_buttons["clear"] = clear_btn
 
         self._add_sep()
-        if self.multi_screen and self.display_label:
+        if self.display_label:
             lock_label = (tr("Unlock position of {screen}").format(screen=self.display_label) if self.locked
                           else tr("Lock position of {screen}").format(screen=self.display_label))
         else:
@@ -426,6 +472,20 @@ class EasyEdgePopover(QFrame):
         self._items_layout.addWidget(lock_btn)
         self.item_buttons["lock"] = lock_btn
 
+    def _choose_split(self):
+        self.close()
+        if callable(self.on_split_segment):
+            self.on_split_segment()
+
+    def _choose_merge(self):
+        self.close()
+        if callable(self.on_merge_segment):
+            self.on_merge_segment()
+
+    def _choose_reset_edge(self):
+        self.close()
+        if callable(self.on_reset_edge):
+            self.on_reset_edge()
 
     def _open_desktop_menu(self, anchor):
         menu = QMenu(self)
@@ -485,10 +545,14 @@ class EasyEdgePopover(QFrame):
 
 
 def build_tile_context_menu(parent, *, machine_label, screen_label="", locked=False,
-                            multi_screen=False, can_toggle_lock=True, on_toggle_lock=None):
-    """Build a right-click context menu for locking/unlocking a screen on the Easy map."""
+                            multi_screen=False, has_custom_name=False, can_toggle_lock=True,
+                            on_toggle_lock=None, can_rename=True, on_rename=None):
+    """Build a right-click context menu to rename or lock/unlock a screen on the Crossing map."""
     menu = QMenu(parent)
-    if multi_screen and screen_label:
+    if has_custom_name and screen_label and not multi_screen:
+        text = (tr("Unlock position of {screen}").format(screen=screen_label)
+                if locked else tr("Lock position of {screen}").format(screen=screen_label))
+    elif (multi_screen or has_custom_name) and screen_label:
         text = (tr("Unlock position of {screen} on {computer}").format(screen=screen_label, computer=machine_label)
                 if locked else tr("Lock position of {screen} on {computer}").format(screen=screen_label, computer=machine_label))
     else:
@@ -499,4 +563,9 @@ def build_tile_context_menu(parent, *, machine_label, screen_label="", locked=Fa
     if callable(on_toggle_lock):
         action.triggered.connect(lambda _=False: on_toggle_lock())
     menu.addAction(action)
+    if callable(on_rename):
+        rename_action = QAction(tr("Rename…"), menu)
+        rename_action.setEnabled(bool(can_rename))
+        rename_action.triggered.connect(lambda _=False: on_rename())
+        menu.addAction(rename_action)
     return menu

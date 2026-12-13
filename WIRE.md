@@ -1804,12 +1804,19 @@ file messages. An old phone receives none; a v1-only peer keeps the v1 bounds.
 Unknown capabilities are ignored; older peers receive no file message. An authenticated peer is
 still untrusted with respect to file names, sizes and content.
 
-Receiving is off by default (`files_receive: false`). Turning it on permits offers, never automatic
-acceptance. Every transfer needs an explicit local Accept. `files_max_mib` defaults to 1024 MiB,
-with a hard 65536 MiB bound. `files_destination` defaults to `Downloads/Beamer` and is local only.
+Desktop apps allow incoming offers by default (`files_receive: true`). Ordinary offers need a
+local Accept. A native drop requires local authorisation at the destination. Clipboard file
+paste is off by default. When enabled, copied files from a trusted peer can be staged
+automatically up to the lower of the clipboard limit (50 MB by default) and the incoming limit.
+Larger copies within the incoming limit are offered for saving instead.
+
+From 1.6.1 the existing `files_max_mib` setting keeps its saved number and uses decimal MB
+(1,000,000 bytes). It defaults to 1,024 MB and allows up to 65,536 MB. The separate protocol
+ceiling of 68,719,476,736 bytes is unchanged. `files_destination` defaults to `Downloads/Beamer`
+and is local only.
 Changing the destination or lowering the limit below an offered/accepted transfer's total cancels
-that incoming transfer; turning receiving off cancels incoming transfers. Unpairing cancels the
-peer's transfers. A transient disconnect pauses them.
+that incoming transfer. Turning receiving off cancels incoming transfers that no longer
+have permission. Unpairing cancels the peer's transfers. A transient disconnect pauses them.
 
 Every message has this envelope, without an input `seq`:
 
@@ -2592,3 +2599,30 @@ decided.
 5. **A peer that is already paired.** Pairing refuses a machine already in the list once it has
    linked, so to pair again after one side has removed the other, the user removes it on both.
    **Recommendation: keep the refusal**; the window says exactly which machine still has it.
+
+### Paired desktop setup
+
+Desktop clients with the extended `setup_once_v1` capability on both ends may send
+`setup_once` on a directly paired encrypted link. Every frame has `type: "setup_once"`
+and a `data` object. An edit has `kind: "set"`, a feature name, a positive safe-integer
+`revision` and a validated `value`. A receipt has `kind: "ack"` and echoes the
+feature and revision. Permission receipts also carry `decision` with `ask`, `allowed`,
+`declined` or `withdrawn`. The receiver acknowledges after saving the edit for the current
+pairing key. The sender retains the latest unacknowledged edit through disconnects
+and restarts and retries it on any eligible link to that peer. A pending decision
+is checked at a lower rate until the receiver answers.
+
+Visual portal preferences can apply immediately. Permission requests require a
+local decision and never carry an OS permission, file path, screen identifier or
+device selection. A false permission value withdraws a pending request. It cannot
+revoke permission the recipient granted locally. Replayed edits are acknowledged
+without asking again. Each accepted or declined setup decision belongs to that
+pairing alone. Group-only, mobile and server links do not carry these messages.
+
+The setup features are `portal` and `portal_arrival` (visual preferences), plus
+`files_receive`, `file_staging`, `clipboard_send`, `clipboard_receive`, `screen_view`,
+`keyboard_layout`, `shared_pointer`, `control_send` and `control_receive` (consent).
+Direction names describe the recipient's setting. Screen access uses the viewer's
+local display approval for this pairing. Automatic sound and microphone routing
+continue to use the separate `audio_approval_v1` exchange on first control.
+Setup messages cannot grant audio permission or select a device.

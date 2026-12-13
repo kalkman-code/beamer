@@ -4,6 +4,7 @@ import copy
 import unittest
 
 from core import crossing_state, desk_zones, identify_screens, profiles, protocol
+from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 
 
 HERE = protocol.id_text(b"\x01" * 16)
@@ -189,25 +190,26 @@ class EasyCrossingCoreTests(unittest.TestCase):
                                         "corners": [], "notch": False}
         self.assertTrue(profiles.advanced_edges_on(s_ledger))
 
-    def test_painted_zones_open_crossing_inside_advanced_edges_deck(self):
+    def test_painted_zones_open_crossing_on_map_with_advanced_edges_active(self):
         settings = _settings()
         self.assertFalse(profiles.opens_in_advanced_edges(settings))
-        # Advanced switched on by hand with nothing painted keeps the map.
+        # Advanced switched on by hand keeps Crossing on the map.
         manual = crossing_state.set_advanced_edges(settings, True, platform="windows", now=105)["settings"]
         self.assertTrue(profiles.advanced_edges_on(manual))
         self.assertFalse(profiles.opens_in_advanced_edges(manual))
-        # Easy-compatible overrides stay on the Easy map.
+        # Easy-compatible overrides stay in Easy mode on the map.
         easy_doc = desk_zones.easy_set_edge(desk_zones.empty(), HERE, "0", "right", "start", {"kind": "next"})
         easy = crossing_state.set_zone_document(settings, easy_doc, now=110)["settings"]
         self.assertFalse(profiles.opens_in_advanced_edges(easy))
-        # Custom painted zones open in Advanced edges.
+        # Custom zones stay directly on the Crossing map (no legacy Paint deck redirect) with Advanced edges on.
         custom = desk_zones.paint(
             desk_zones.empty(), HERE, "0",
             [{"side": "right", "span": [0.12, 0.58]}],
             None, zone_id="custom-hold")
         painted = crossing_state.set_zone_document(settings, custom, now=111)["settings"]
-        self.assertTrue(profiles.opens_in_advanced_edges(painted))
-        # Switching to Easy pauses them, and Crossing then opens on the map.
+        self.assertTrue(profiles.advanced_edges_on(painted))
+        self.assertFalse(profiles.opens_in_advanced_edges(painted))
+        # Switching to Easy pauses them without deleting them.
         paused = crossing_state.set_advanced_edges(painted, False, platform="windows", now=112)["settings"]
         self.assertTrue(profiles.custom_zones_paused(paused))
         self.assertFalse(profiles.opens_in_advanced_edges(paused))

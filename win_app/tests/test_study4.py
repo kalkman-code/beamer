@@ -36,6 +36,8 @@ class Study4Tests(unittest.TestCase):
         cls.app.setFont(theme.font(theme.TYPE["body"]))
 
     def setUp(self):
+        if self._testMethodName == "test_crossing_open_decks_remain_usable_at_minimum_size":
+            self.enterContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
         targets = ["motion.reduced"]
         if os.name == "nt":
             targets.append("file_drag_win.NativeFileDrag._start_helper")

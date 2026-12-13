@@ -323,12 +323,20 @@ class TrayMenuQtTests(unittest.TestCase):
         with patch.object(self.window, "_own_displays", return_value={"0": return_edge.Rect(0, 0, 1920, 1080)}):
             self.click(self.open_menu(), "Open Crossing Map")
             self.assertEqual(self.window._page, "crossing")
-            self.window.crossing_page.show_advanced_edges(True)
-            editor = self.window.crossing_zone_editor
-            editor.refresh_context()
+            advanced = self.window.crossing_page.advanced_edges_switch
+            self.assertTrue(advanced.isVisible())
+            if not advanced.isChecked():
+                QTest.mouseClick(advanced, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+            self.assertTrue(advanced.isChecked())
+            edit = self.window.crossing_page.segment_bar.edit_button
+            self.window.crossing_page.scroll.ensureWidgetVisible(edit)
             self.app.processEvents()
-            padlock = editor.canvas.padlocks[(own, "0")]
-            self.window.crossing_page.scroll.ensureWidgetVisible(padlock)
+            self.assertTrue(edit.isVisible())
+            self.assertTrue(edit.isEnabled())
+            QTest.mouseClick(edit, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            padlock = self.window._easy_edge_popover.item_buttons["lock"]
             self.assertTrue(padlock.isVisible())
             self.assertTrue(padlock.isEnabled())
             self.assertFalse(profiles.screen_locked(self.saved(), own, "0"))

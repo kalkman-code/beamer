@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QColor, QImage
@@ -184,6 +184,7 @@ class MobilePolishGeometryTests(unittest.TestCase):
                 self.assertTrue(sheet.qr.accessibleName())
 
     @unittest.skipIf(qr_code.segno is None, "needs segno")
+    @patch("core.feature_flags.PAIRING_QR_VISIBLE", True)
     def test_pairing_qr_is_square_and_high_contrast_in_memory(self):
         sheet = PairingSheet(Mock(), Mock(), Mock(), Mock())
         self.addCleanup(self._dispose_surfaces, sheet)

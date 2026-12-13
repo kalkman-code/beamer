@@ -711,10 +711,13 @@ def refresh_displays(settings, display_map, now=None):
         pixels = getattr(rect, "pixel_width", None), getattr(rect, "pixel_height", None)
         if screen_sizes.valid_pixels(pixels):
             screens[key].update(pixel_w=pixels[0], pixel_h=pixels[1])
-        from core.physical_displays import millimetres
+        from core.physical_displays import millimetres, valid_stable_id
         size = millimetres(getattr(rect, "mm_width", None), getattr(rect, "mm_height", None))
         if size is not None:
             screens[key].update(mm_w=size[0], mm_h=size[1])
+        stable = getattr(rect, "stable_id", None)
+        if valid_stable_id(stable):
+            screens[key]["stable_id"] = stable
     from core.physical_displays import valid_picture
     invalid_picture = "display_picture" in tile and not valid_picture(tile["display_picture"], screens)
     if tile.get("displays") == screens and not invalid_picture:

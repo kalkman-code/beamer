@@ -20,6 +20,12 @@ from actions_on_fixture import actions_on_for
 from test_settings_layout_acceptance import SyntheticWindow, write_synthetic_settings
 
 
+def setUpModule():
+    # Only this module tests the compatibility painter. Other modules borrow
+    # WinzoneTests.setUp for a paired desk with the release controls.
+    unittest.enterModuleContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
+
+
 class WinzoneTests(unittest.TestCase):
     def test_zerozone_screenshot_load_holds_right_edge_at_ends_third_and_between(self):
         from core import protocol, receiver

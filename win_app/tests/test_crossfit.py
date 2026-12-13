@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
-from test_winzone import WinzoneTests
+from test_winzone import WinzoneTests, setUpModule  # noqa: F401 - both layouts include painted zones
 
 
 class Crossfit(unittest.TestCase):

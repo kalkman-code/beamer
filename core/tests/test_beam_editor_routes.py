@@ -77,7 +77,7 @@ class EditorRoutesTests(unittest.TestCase):
         self.assertEqual(len(items), len(records))
         target.actions.setVisible.assert_called_once_with(True)
         for listed, record in zip(items, records):
-            self.assertTrue(listed.label.startswith("translated:" + beam_editor.SHAPE_NAMES[record["shape"]] + "  ·  "))
+            self.assertTrue(listed.label.startswith("translated:" + beam_editor.SHAPE_NAMES[record["shape"]] + " · "))
             listed.setData.assert_called_once_with("action-id", record["action_id"])
 
     def test_beam_is_behind_the_features_extras_row_on_both_desktops(self):

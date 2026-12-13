@@ -2,10 +2,11 @@
 
 import copy
 import unittest
+from unittest.mock import patch
 
 import AppKit
 import test_crossmap as fixture
-from core import desk_zones, ways
+from core import desk_zones, feature_flags, ways
 
 
 class Batch01Crossing(fixture.Crossmap):
@@ -30,19 +31,23 @@ class Batch01Crossing(fixture.Crossmap):
         self.assertTrue(page.profile_chips.isDescendantOf_(page.rows["profile"]))
         self.assertEqual(page.profile_manage.title, "Manage profiles")
 
+    @patch.object(feature_flags, "LEGACY_ZONE_EDITOR_ENABLED", True)
     def test_offline_paired_peer_has_a_tile_and_remains_selectable(self):
         control = self.desk()
         peer = fixture.BEE
         control.atlas_canvas.states.setdefault(peer, {})["linked"] = False
         surface = control.edge_canvas
+        self.assertIs(surface.window(), control.window)
         frame = next(rect for computer, _display, _label, rect in surface.map_frames() if computer == peer)
         self.click(surface, (frame[0] + frame[2] / 2, frame[1] + frame[3] / 2))
         self.assertEqual(surface.computer, peer)
 
+    @patch.object(feature_flags, "LEGACY_ZONE_EDITOR_ENABLED", True)
     def test_a_screen_padlock_locks_only_that_screen_and_a_paint_stroke_does_not_change_it(self):
         from core import profiles
         control = self.build_map(2, displays=2)
         canvas = control.edge_canvas
+        self.assertIs(canvas.window(), control.window)
         self.assertFalse(hasattr(control, "crossing_lock_button"), "the map-wide Lock button is gone")
         own = (canvas.computer, canvas.display)
         peer_screen = next((computer, display) for computer, display, _label, _rect in canvas.map_frames()

@@ -15,6 +15,22 @@ from settings_store import SettingsError, SettingsStore, config_to_raw
 
 
 class SettingsStoreTests(unittest.TestCase):
+    def test_sidebar_by_task_is_local_boolean_and_survives_reload(self):
+        from core import settings_sync
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            settings = store.current()
+            self.assertIs(settings["sidebar_by_task"], False)
+            settings["sidebar_by_task"] = True
+            store.save_settings(settings)
+            restored = SettingsStore(path).current()
+            self.assertIs(restored["sidebar_by_task"], True)
+            self.assertNotIn("sidebar_by_task", settings_sync.mac_values(restored))
+            for invalid in (1, None, "yes"):
+                with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
+                    store.save_settings(dict(restored, sidebar_by_task=invalid))
+
     def test_cursor_concealment_defaults_on_and_explicit_values_survive_reload(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'settings.json'

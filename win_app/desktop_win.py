@@ -127,6 +127,24 @@ def local_display_map() -> dict:
     return {key: rect for key, rect in rows if sum(other == key for other, _ in rows) == 1}
 
 
+def stable_display_ids(rectangles=None) -> dict:
+    """Map protocol display keys to hardware stable IDs by matching monitor geometry."""
+    rects = display_map() if rectangles is None else rectangles
+    try:
+        hardware = local_display_map()
+    except Exception:
+        return {}
+    by_geom = {}
+    for ident, rect in hardware.items():
+        by_geom.setdefault((rect.x, rect.y, rect.width, rect.height), []).append(ident)
+    found = {}
+    for key, rect in rects.items():
+        matches = by_geom.get((rect.x, rect.y, rect.width, rect.height), ())
+        if len(matches) == 1:
+            found[str(key)] = matches[0]
+    return found
+
+
 def local_action_state() -> dict:
     _require()
     foreground = user32.GetForegroundWindow()

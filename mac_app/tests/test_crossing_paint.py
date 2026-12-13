@@ -1,7 +1,7 @@
 """Check composed Crossing row pixels without ordering windows or sending input."""
 
 from mac_app.tests.test_crossing_page_machines import Page, BEE, token
-from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
+from mac_app.tests.legacy_zone_fixture import setUpModule  # noqa: F401
 from unittest import mock
 
 from mac_app.tests.design_offscreen import AppKit, settle
@@ -36,8 +36,8 @@ class CrossingPaintTests(Page):
                 document = control.pages["crossing"].documentView()
                 visible = {key for key, section in control.crossing_page.sections.items()
                            if not section.view.isHiddenOrHasHiddenAncestor()}
-                self.assertEqual(visible, {"desktop-actions", "desktop-permissions"}
-                                 if extras else {"map", "back", "shortcut", "guard"})
+                self.assertEqual(visible, {"profiles", "desktop-actions", "desktop-permissions"}
+                                 if extras else {"map", "mode", "back", "shortcut", "guard"})
                 for key, section in control.crossing_page.sections.items():
                     if section.view.isHiddenOrHasHiddenAncestor():
                         continue

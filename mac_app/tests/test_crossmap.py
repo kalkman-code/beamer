@@ -9,7 +9,7 @@ from unittest import mock
 import AppKit
 
 from core import crossing_state, desk_zones, identify_screens, protocol, shell_targets
-from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
+from mac_app.tests.legacy_zone_fixture import setUpModule  # noqa: F401
 from test_crossing_page_machines import Page, BEE, token
 import test_paint_tools
 from mac_app.tests.design_offscreen import settle
@@ -370,8 +370,7 @@ class Crossmap(Page):
         own = control.own_id()
         peer = next(key for key in atlas.tiles if key != own)
         self.assertFalse(page.frame.isHiddenOrHasHiddenAncestor())
-        # Two screens: no machine box; computer name appears once above the cluster,
-        # and each screen shows Screen 1 / Screen 2 with its badge number.
+        # Each screen tile carries its computer name and display label.
         self.assertTrue(atlas.layer_for_tile[own].isHidden())
         screens = [layer for layer in atlas.display_layers[own] if not layer.isHidden()]
         self.assertEqual(len(screens), 2)
@@ -380,12 +379,10 @@ class Crossmap(Page):
         for layer in screens:
             self.assertGreaterEqual(layer.borderWidth(), 1)
         self.assertTrue(atlas.label_for_tile[own].isHidden())
-        header = atlas.cluster_header_layers[own]
-        self.assertFalse(header.isHidden())
-        self.assertEqual(str(header.string()), atlas.labels[own])
-        self.assertLessEqual(AppKit.NSMaxY(header.frame()), AppKit.NSMinY(first.frame()) + 1)
-        screen_labels = sorted(str(layer.sublayers()[0].string()) for layer in screens if not layer.sublayers()[0].isHidden())
-        self.assertEqual(screen_labels, ["Screen 1", "Screen 2"])
+        labels = [layer.sublayers()[0] for layer in screens]
+        self.assertTrue(all(not label.isHidden() for label in labels))
+        self.assertEqual(sorted(str(label.string()) for label in labels),
+                         [f"{atlas.labels[own]}\nScreen {number}" for number in (1, 2)])
         numbers = sorted(str(badge.string()) for badge in atlas.display_number_layers[own] if not badge.isHidden())
         self.assertEqual(numbers, ["1", "2"])
         # One screen keeps its single machine tile.

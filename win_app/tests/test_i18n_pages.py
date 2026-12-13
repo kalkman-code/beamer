@@ -344,57 +344,16 @@ class LocalisedPages(unittest.TestCase):
 
     def test_translated_crossing_action_fits_after_resize(self):
         self._window_in_language("pt_BR")
-        # A long target name still fits the capped map's control at the wide breakpoint.
+        QTest.mouseClick(self.window.sidebar._buttons["crossing"], Qt.MouseButton.LeftButton)
+        self.settle()
+        self.window._toggle_advanced_edges(True)
+        self.settle()
+        # The granular segment bar fits its translated edge & segment controls across resizes.
         for width in (480, 1920, 480):
             self.window.resize(max(width, self.window.minimumWidth()), 900)
             self.settle()
-            QTest.mouseClick(self.window.sidebar._buttons["crossing"], Qt.MouseButton.LeftButton)
-            self.settle()
-            self.window.crossing_page.show_advanced_edges(True)
-            self.settle()
-            editor = self.window.crossing_zone_editor
-            combo = editor.job
-            if width == 1920:
-                QTest.keyClick(combo, Qt.Key.Key_Home)
-                QTest.keyClick(combo, Qt.Key.Key_Down)
-                self.settle()
-                self.assertEqual(combo.currentData(), "cross")
-                self.assertTrue(editor.target.isVisibleTo(self.window))
-                full_name = "Paired workstation with a long name"
-                target_data = editor.target.currentData()
-                editor.target.setItemText(0, full_name)
-                self.settle()
-                target_option = QStyleOptionComboBox()
-                editor.target.initStyleOption(target_option)
-                target_field = editor.target.style().subControlRect(
-                    QStyle.ComplexControl.CC_ComboBox, target_option,
-                    QStyle.SubControl.SC_ComboBoxEditField, editor.target)
-                self.assertGreater(target_field.width(), 0)
-                self.assertEqual(editor.target.currentText(), full_name)
-                self.assertEqual(editor.target.currentData(), target_data)
-                target_index = editor.target.view().model().index(editor.target.currentIndex(), 0)
-                self.assertEqual(editor.target.view().model().data(target_index), full_name)
-                interface = QAccessible.queryAccessibleInterface(editor.target)
-                self.assertIsNotNone(interface)
-                self.assertEqual(interface.text(QAccessible.Text.Value), full_name)
-                room = target_field.width() - 2
-                if not target_option.currentIcon.isNull():
-                    room -= target_option.iconSize.width() + 4
-                self.assertGreater(room, 0)
-                metrics = editor.target.fontMetrics()
-                if metrics.horizontalAdvance(full_name) > room:
-                    # Variable computer names use the shared bounded-caption paint contract.
-                    displayed = metrics.elidedText(full_name, Qt.TextElideMode.ElideRight, room)
-                    self.assertNotEqual(displayed, full_name)
-                    self.assertTrue(displayed.endswith('…'))
-                    self.assertLessEqual(metrics.horizontalAdvance(displayed), room)
-                    editor.target.setToolTip('')
-                    self.assertFalse(editor.target.grab().isNull())
-                    self.assertEqual(editor.target.toolTip(), full_name)
-                else:
-                    self.assertGreaterEqual(room, metrics.horizontalAdvance(full_name))
-            with QSignalBlocker(combo):
-                combo.setCurrentIndex(combo.findData("cross"))
+            bar = self.window.crossing_page.segment_bar
+            combo = bar.edge_choice
             option = QStyleOptionComboBox()
             combo.initStyleOption(option)
             field = combo.style().subControlRect(
@@ -403,10 +362,10 @@ class LocalisedPages(unittest.TestCase):
             required = combo.fontMetrics().horizontalAdvance(combo.currentText())
             geometry = dict(check="translated_crossing_action", window_width=width, text=combo.currentText(),
                             combo=combo.geometry().getRect(), required_width=required,
-                            field=field.getRect(), label=editor.selection_label.geometry().getRect(),
-                            editor=editor.geometry().getRect(), target=editor.target.geometry().getRect())
+                            field=field.getRect())
             print(json.dumps(geometry), flush=True)
             with self.subTest(width=width):
+                self.assertTrue(bar.isVisibleTo(self.window))
                 self.assertTrue(combo.isVisibleTo(self.window))
                 self.assertGreaterEqual(field.width(), required, json.dumps(geometry))
 

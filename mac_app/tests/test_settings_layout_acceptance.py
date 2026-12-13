@@ -529,23 +529,16 @@ class SettingsLayoutAcceptanceTests(unittest.TestCase):
             control._select_page('design')
             open_design_sections(control)
             settle(control.window)
-            playback = control.grouped_design_panels['playback']
-            module = playback.body
-            length_row = next(row for row in playback.rows if row.content_only is control.length_row)
-            size_row = next(row for row in playback.rows if row.content_only is control.size_row)
-            self.assertIs(control.length_row.superview(), length_row.body)
-            self.assertIs(control.size_row.superview(), size_row.body)
-            self.assertIs(length_row.view.superview(), module)
-            self.assertIs(size_row.view.superview(), module)
-            length_index = playback.rows.index(length_row)
-            self.assertEqual(playback.rows.index(size_row), length_index + 1)
+            module = control.grouped_design_anchors['playback'][1]
+            length_row, size_row = control.length_row, control.size_row
+            children = list(module.arrangedSubviews())
+            self.assertEqual(children.index(size_row), children.index(length_row) + 1)
             length = frame_in(control.length_select.view, module)
             size = frame_in(control.size_select.view, module)
-            rows = sorted((frame_in(length_row.view, module), frame_in(size_row.view, module)),
+            rows = sorted((frame_in(length_row, module), frame_in(size_row, module)),
                           key=lambda rect: rect.origin.y)
             gap = rows[1].origin.y - rows[0].origin.y - rows[0].size.height
-            separator = playback.separators[length_index]
-            self.assertAlmostEqual(gap, separator.bounds().size.height + 2 * module.spacing(), delta=1)
+            self.assertAlmostEqual(gap, module.spacing(), delta=1)
             self.assertGreater(length.size.height, 0)
             self.assertGreater(size.size.height, 0)
             self.assertFalse(AppKit.NSIntersectsRect(length, size))
@@ -586,19 +579,19 @@ class SettingsLayoutAcceptanceTests(unittest.TestCase):
         self.assertFalse(control.glow_colour_select.grid_cells['ocean'].isHidden())
         self.assertEqual(control.glow_colour_select.value, 'ocean')
 
-    def test_native_machine_menu_fills_its_grouped_card(self):
+    def test_native_machine_menu_fills_its_design_column(self):
         control = self.control
         for width in WIDTHS:
             control.window.setFrame_display_(((100000, 100000), (width, 900)), False)
             control._select_page('design')
             open_design_sections(control)
             settle(control.window)
-            panel = control.grouped_design_panels['follow-design']
+            group = control.grouped_design_anchors['follow-design'][1]
             menu = control.follow_select.view
-            bounds = frame_in(menu, panel.body)
-            self.assertTrue(AppKit.NSContainsRect(panel.body.bounds(), bounds), (width, bounds))
+            bounds = frame_in(menu, group)
+            self.assertTrue(AppKit.NSContainsRect(group.bounds(), bounds), (width, bounds))
             self.assertAlmostEqual(bounds.size.width, control.follow_host.bounds().size.width, delta=1)
-            self.assertGreaterEqual(bounds.size.width, panel.body.bounds().size.width * .8)
+            self.assertGreaterEqual(bounds.size.width, group.bounds().size.width * .8)
 
     def test_pairing_notch_and_switch_states_fit_at_every_width(self):
         control = self.control

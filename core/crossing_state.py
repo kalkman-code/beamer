@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from typing import TypedDict
 
-from core import desk_zones, drawn, profile_preferences, profiles, protocol, return_edge, settings_sync, ways
+from core import desk_zones, drawn, edge_segments, profile_preferences, profiles, protocol, return_edge, screen_names, settings_sync, ways
 
 
 class Outcome(TypedDict):
@@ -831,17 +831,23 @@ def new_profile(settings, name, *, platform=None, now=None):
     zone_paths = profiles.put_zone_document(profile, new_id, source_zones, now, own,
                                              int(desk.get("on", {}).get("set_at", 0)) + 1)
     profiles.sync_legacy_zone_snapshot(profile)
-    # A new profile starts from the current layout, its padlocks included.
+    # A new profile starts from the current layout, its padlocks and custom screen names included.
     lock_paths = []
     for computer, displays in sorted(source.get("lock_registers", {}).items()):
         for display, held in sorted(displays.items()) if isinstance(displays, dict) else ():
             if isinstance(held, dict) and type(held.get("value")) is bool:
                 lock_paths += profiles.put_screen_lock(profile, new_id, computer, display, held["value"],
                                                        now, own, int(desk.get("on", {}).get("set_at", 0)) + 1)
+    name_paths = []
+    for computer, displays in sorted(source.get("screen_name_registers", {}).items()):
+        for display, held in sorted(displays.items()) if isinstance(displays, dict) else ():
+            if isinstance(held, dict) and isinstance(held.get("value"), str) and held["value"]:
+                name_paths += profiles.put_screen_name(profile, new_id, computer, display, held["value"],
+                                                       now, own, int(desk.get("on", {}).get("set_at", 0)) + 1)
     profiles_map[new_id] = profile
     if _desk_size(saved) > profiles.MAX_DESK_BYTES:
         return _outcome(settings, accepted=False, reason="desk_full")
-    paths = [("name", new_id), ("mode", new_id), ("zones", new_id), *zone_paths, *lock_paths,
+    paths = [("name", new_id), ("mode", new_id), ("zones", new_id), *zone_paths, *lock_paths, *name_paths,
              ("home", new_id, "shake"),
              ("home", new_id, "sensitivity"),
              *(('row', new_id, machine) for machine in rows)]
@@ -1072,6 +1078,45 @@ def set_screen_lock(settings, computer, display, locked, *, platform=None, now=N
     return _outcome(settings, saved, send_desk=paths)
 
 
+def set_screen_name(settings, computer, display, name, *, stable_id=None, expected_profile_id=None,
+                    platform=None, now=None):
+    """Set or clear a custom monitor name in the active profile, keyed by stable display ID."""
+    # The map can be a frame behind the data. Check the desk inside the
+    # settings update, before a pending edit can reach another profile.
+    if expected_profile_id is not None and expected_profile_id != _active(settings):
+        return _outcome(settings, accepted=False, reason="profile_changed")
+    if (not isinstance(computer, str) or not 1 <= len(computer) <= 128 or not computer.isascii()
+            or display is not None and (not isinstance(display, str) or len(display) > 128
+                                        or not display.isascii())
+            or stable_id is not None and not screen_names.valid_key(stable_id)):
+        return _outcome(settings, accepted=False, reason="invalid_screen")
+    cleaned = screen_names.normalise_name(name)
+    if cleaned is None:
+        return _outcome(settings, accepted=False, reason="invalid_name")
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    tile = (saved.get("layout") or {}).get(computer) if isinstance(saved.get("layout"), dict) else None
+    current_id = screen_names.stable_display_id(tile, display)
+    key = stable_id if stable_id is not None else current_id
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    by = saved.get("machine_id", "")
+    paths = profiles.put_screen_name(profile, pid, computer, key, cleaned, now, by, floor)
+    # A screen may have been named before the OS supplied its hardware ID.
+    # Sync a clear for that fallback too, so a reset sticks and the next
+    # occupant of the slot does not inherit the name. Leave a reassigned
+    # slot alone when the caller is editing a different hardware ID.
+    slot = display or ""
+    if key != slot and current_id in (key, slot):
+        paths += profiles.put_screen_name(profile, pid, computer, slot, "", now, by, floor)
+    if _desk_size(saved) > profiles.MAX_DESK_BYTES:
+        return _outcome(settings, accepted=False, reason="desk_full")
+    return _outcome(settings, saved, send_desk=paths)
+
+
 def _restore_paused_zones(document, backed_up):
     current = desk_zones.normalise(document)
     existing_by_id = {zone["id"]: zone for zone in current["zones"]}
@@ -1137,9 +1182,18 @@ def set_advanced_edges(settings, enabled, *, platform=None, capable=(), live=Non
         if backed_up:
             doc = profiles.profile_zone_document(profile)
             restored, doc_changed = _restore_paused_zones(doc, backed_up)
-            if doc_changed:
+            restored, migrated = edge_segments.migrate_painted_document(restored, computer=machine)
+            if doc_changed or migrated:
                 floor = int(desk.get("on", {}).get("set_at", 0)) + 1
                 paths = profiles.put_zone_document(profile, pid, restored, now, machine, floor)
+                profiles.sync_legacy_zone_snapshot(profile)
+                paths.append(("zones", pid))
+        else:
+            doc = profiles.profile_zone_document(profile)
+            migrated_doc, migrated = edge_segments.migrate_painted_document(doc, computer=machine)
+            if migrated:
+                floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+                paths = profiles.put_zone_document(profile, pid, migrated_doc, now, machine, floor)
                 profiles.sync_legacy_zone_snapshot(profile)
                 paths.append(("zones", pid))
     return _outcome(settings, saved, send_desk=paths)
@@ -1304,6 +1358,127 @@ def easy_set_notch(settings, display, job=None, *, clear=False, platform=None,
     return _outcome(settings, saved, send_desk=paths)
 
 
+def _apply_segment_edit(settings, edit_fn, *, now=None, touching_peer=None):
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    machine = saved.get("machine_id", "")
+    doc = profiles.profile_zone_document(profile)
+    try:
+        updated = edit_fn(doc, machine, _own_known_displays(saved),
+                          set(profiles._paused_zone_ids(saved, profile, machine)))
+    except ValueError:
+        return _outcome(settings, accepted=False, reason="invalid_zones")
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    paths = []
+    if updated != doc:
+        paths.extend(profiles.put_zone_document(profile, pid, updated, now, machine, floor))
+        profiles.sync_legacy_zone_snapshot(profile)
+        paths.append(("zones", pid))
+    if isinstance(touching_peer, str) and touching_peer:
+        entry = ways._entry(saved, touching_peer)
+        if entry is not None:
+            intent = ways._read_intent(saved, touching_peer)
+            if not intent["edge"] or set(intent["thirds"]) != set(ways.PARTS):
+                intent["edge"] = True
+                intent["thirds"] = list(ways.PARTS)
+                entry["ways"] = intent
+    return _outcome(settings, saved, send_desk=paths)
+
+
+def split_edge_segment(settings, display, side, position=None, *, segment_index=None, touching=(),
+                       notch_span=None, display_width_px=None, platform=None, capable=(),
+                       live=None, gone=None, now=None):
+    """Split a screen edge (or one segment on it) into two contiguous segments."""
+    return _apply_segment_edit(
+        settings,
+        lambda doc, machine, displays, paused: edge_segments.split_edge(
+            doc, machine, display, side, position, segment_index=segment_index,
+            touching=touching, notch_span=notch_span, display_width_px=display_width_px,
+            displays=displays, paused_zone_ids=paused),
+        now=now,
+    )
+
+
+def resize_edge_boundary(settings, display, side, boundary_index, new_position, *, touching=(),
+                         notch_span=None, display_width_px=None, platform=None, capable=(),
+                         live=None, gone=None, now=None):
+    """Resize two adjacent segments on an edge by moving their shared divider."""
+    return _apply_segment_edit(
+        settings,
+        lambda doc, machine, displays, paused: edge_segments.resize_boundary(
+            doc, machine, display, side, boundary_index, new_position,
+            touching=touching, notch_span=notch_span, display_width_px=display_width_px,
+            displays=displays, paused_zone_ids=paused),
+        now=now,
+    )
+
+
+def merge_edge_boundary(settings, display, side, boundary_index, *, keep="left", touching=(),
+                        notch_span=None, display_width_px=None, platform=None, capable=(),
+                        live=None, gone=None, now=None):
+    """Remove a divider between two adjacent segments, merging them into one."""
+    return _apply_segment_edit(
+        settings,
+        lambda doc, machine, displays, paused: edge_segments.merge_boundary(
+            doc, machine, display, side, boundary_index, keep=keep,
+            touching=touching, notch_span=notch_span, display_width_px=display_width_px,
+            displays=displays, paused_zone_ids=paused),
+        now=now,
+    )
+
+
+def set_edge_segment(settings, display, side, segment_index, job=None, *, automatic=False,
+                     touching=(), touching_peer=None, notch_span=None, display_width_px=None,
+                     platform=None, capable=(), live=None, gone=None, now=None):
+    """Set one segment's mode to automatic crossing, Crosses (peer), Action, or Blocked."""
+    return _apply_segment_edit(
+        settings,
+        lambda doc, machine, displays, paused: edge_segments.set_segment_job(
+            doc, machine, display, side, segment_index, job, automatic=automatic,
+            touching=touching, notch_span=notch_span, display_width_px=display_width_px,
+            displays=displays, paused_zone_ids=paused),
+        now=now,
+        touching_peer=touching_peer if automatic else None,
+    )
+
+
+def reset_edge_segments(settings, display, side, *, touching_peer=None, platform=None, capable=(),
+                        live=None, gone=None, now=None):
+    """Reset one screen edge back to a single automatic segment."""
+    return _apply_segment_edit(
+        settings,
+        lambda doc, machine, displays, paused: edge_segments.reset_edge(
+            doc, machine, display, side, displays=displays, paused_zone_ids=paused),
+        now=now,
+        touching_peer=touching_peer,
+    )
+
+
+def migrate_painted_zones(settings, *, notch_spans=None, platform=None, capable=(),
+                          live=None, gone=None, now=None):
+    """Migrate any legacy painted zones in the active profile into per-edge segments."""
+    saved = copy.deepcopy(settings)
+    desk = _desk(saved)
+    pid = _active(saved)
+    profile = desk.get("profiles", {}).get(pid)
+    if not isinstance(profile, dict) or profiles.removed(desk, pid):
+        return _outcome(settings, accepted=False, reason="profile_missing")
+    machine = saved.get("machine_id", "")
+    doc = profiles.profile_zone_document(profile)
+    migrated, changed = edge_segments.migrate_painted_document(doc, notch_spans=notch_spans)
+    if not changed:
+        return _outcome(settings, saved)
+    floor = int(desk.get("on", {}).get("set_at", 0)) + 1
+    paths = profiles.put_zone_document(profile, pid, migrated, now, machine, floor)
+    profiles.sync_legacy_zone_snapshot(profile)
+    paths.append(("zones", pid))
+    return _outcome(settings, saved, send_desk=paths)
+
+
 def restore_saved(settings, saved_id, *, platform=None, capable=(), live=None, gone=None, now=None):
     saved = copy.deepcopy(settings)
     archive = _own(saved).get("saved", [])
@@ -1364,7 +1539,9 @@ for _event in (drop, match_real_sizes, edit_ways, draw, receive_picture, receive
                put_back, displays_changed, paired, migrate, set_same_ways, set_own_ways,
                share_mine, edit_other, new_profile, rename_profile, remove_profile,
                switch_profile, set_shake, set_crossing_mode, set_zone_document, set_screen_lock,
-               set_shake_sensitivity, set_advanced_edges, dismiss_advanced_upgrade_notice,
+               set_screen_name, set_shake_sensitivity, set_advanced_edges, dismiss_advanced_upgrade_notice,
                reset_custom_zones, easy_set_edge, easy_set_corner, easy_set_notch,
+               split_edge_segment, resize_edge_boundary, merge_edge_boundary, set_edge_segment,
+               reset_edge_segments, migrate_painted_zones,
                restore_saved, delete_saved, desk_arrived):
     globals()[_event.__name__] = _profile_event(_event)

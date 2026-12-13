@@ -13,7 +13,7 @@ _patch = None
 
 def setUpModule():
     global _patch
-    _patch = mock.patch.object(feature_flags, "BEAM_ENABLED", True)
+    _patch = mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True)
     _patch.start()
 
 

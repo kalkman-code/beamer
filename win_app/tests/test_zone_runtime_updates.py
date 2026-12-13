@@ -10,12 +10,15 @@ from PySide6.QtCore import QThread
 
 import app_config
 import kvm_bridge_win as kvm
-from core import crossing_state, desk_zones, profiles
+from core import crossing_state, desk_zones, feature_flags, profiles
 import test_pages_win as fixture
 
 
 class ZoneRuntimeUpdatesTests(unittest.TestCase):
-    setUp = fixture.CrossingPageTest.setUp
+    def setUp(self):
+        # All four scenarios project wrap actions into the running engine.
+        self.enterContext(mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True))
+        fixture.CrossingPageTest.setUp(self)
 
     def document(self, identity="local-wrap", side="left"):
         # A zone on a display this PC lacks is dropped at runtime: Windows numbers its displays from

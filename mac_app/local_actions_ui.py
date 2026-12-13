@@ -33,20 +33,28 @@ class _Preview(AppKit.NSView):
         self = objc.super(_Preview, self).init()
         if self is not None:
             self.row = None
+            self.setHidden_(True)
             self.setAccessibilityElement_(True)
             self.setAccessibilityRole_(AppKit.NSAccessibilityImageRole)
         return self
 
+    @objc.python_method
+    def show_assignment(self, row):
+        # Only spatial assignments have a diagram. The grouped row follows this view's visibility.
+        self.row = row if row and row["shape"] != "hotkey" else None
+        self.setHidden_(self.row is None)
+        self.setNeedsDisplay_(True)
+
     def drawRect_(self, _dirty):
+        row = self.row
+        if row is None:
+            return
         bounds = self.bounds()
         x, y, width, height = 20, 14, max(20, bounds.size.width - 40), bounds.size.height - 28
         theme.colour("edge").setStroke()
         outline = AppKit.NSBezierPath.bezierPathWithRect_(((x, y), (width, height)))
         outline.setLineWidth_(1)
         outline.stroke()
-        row = self.row
-        if row is None:
-            return
         theme.colour("signal").setStroke()
         if row["shape"] == "rectangle":
             rx, ry, rw, rh = row["rect"]
@@ -54,8 +62,6 @@ class _Preview(AppKit.NSView):
                 ((x + rx * width, y + (1 - ry - rh) * height), (rw * width, rh * height)))
             path.setLineWidth_(3)
             path.stroke()
-            return
-        if row["shape"] == "hotkey":
             return
         edge = row["edge"]
         low, high = row.get("span", [0, 1])
@@ -153,7 +159,7 @@ class Editor:
         self.hotkey = widgets.JumpKeyRecorder("", on_change=self.record_hotkey,
                                               on_arm=self.set_recording)
         self.hotkey.view.setAccessibilityLabel_(tr("Beamer trigger shortcut"))
-        self.hotkey_row = self._row(tr("Trigger shortcut"), self.hotkey.view)
+        self.hotkey_row = self._recorder_row(tr("Trigger shortcut"), self.hotkey)
         yield
         self.desktop = widgets.MenuChoice([(str(number), tr("Desktop {number}").format(number=number))
                                            for number in range(1, 17)], on_change=lambda _: self.preview())
@@ -248,7 +254,7 @@ class Editor:
         self._row(tr("Desktop number to configure"), self.numbered_index.view)
         self.numbered_recorder = widgets.JumpKeyRecorder("", on_change=self.record_numbered,
                                                         on_arm=self.set_recording)
-        self._row(tr("Recorded OS shortcut"), self.numbered_recorder.view)
+        self._recorder_row(tr("Recorded OS shortcut"), self.numbered_recorder)
         yield
         self.numbered_check_button = widgets.action_button(tr("Test shortcut for desktop {number}").format(number=1), self.check_numbered)
         self.numbered_check_button.view.setToolTip_(tr("Sends the recorded shortcut now and may switch your desktop."))
@@ -283,9 +289,17 @@ class Editor:
         yield from self.load_steps(self.controller.cfg.virtual_desktops)
 
     def _row(self, title, view):
-        row, _ = widgets.field_row(title, view)
+        # Let longer captions use their natural width or stack above the control.
+        row, _ = widgets.field_row(title, view, label_max=None)
         self.module.add(row)
         return row
+
+    def _recorder_row(self, title, recorder):
+        # The two-line keycap is taller than a standard field. Keep both edges clear of the rules.
+        inset = widgets.box()
+        inset.addSubview_(recorder.view)
+        widgets.pin(recorder.view, inset, (5, 0, 5, 0))
+        return self._row(title, inset)
 
     def load(self, config):
         for _ in self.load_steps(config):
@@ -508,8 +522,7 @@ class Editor:
                 shape == "rectangle" and key not in ("start", "end"))
             view.setHidden_(not visible)
         valid = virtual_desktops.normalise({"actions": [row]})["actions"]
-        self.drawing.row = valid[0] if valid else None
-        self.drawing.setNeedsDisplay_(True)
+        self.drawing.show_assignment(valid[0] if valid else None)
         display = self.display.popup.titleOfSelectedItem() or tr("Screen")
         description = (tr("{display}, shortcut {key}, {action}").format(
             display=display, key=row["hotkey"], action=self.action.popup.titleOfSelectedItem()) if shape == "hotkey"

@@ -210,8 +210,8 @@ class ClipboardFilePasteTests(unittest.TestCase):
         self.assertIn("switched off", rejected["error"])
 
     def test_size_cap_falls_back_to_manual_accept_prompt_and_permanent_destination(self):
-        # 1.2 MiB > 1 MiB clipboard_file_paste_max_mb, but <= 10 MiB files_max_mib.
-        payload = b"X" * (1200 * 1024)
+        # One byte over the 1 MB clipboard cap, within the 10 MB transfer limit.
+        payload = b"X" * 1_000_001
         src = self.make_source("big-video.bin", payload)
         ident = self.a.offer_clipboard(self.b_id, [str(src)])
 
@@ -222,7 +222,7 @@ class ClipboardFilePasteTests(unittest.TestCase):
         self.assertTrue(offered.get("clipboard"))
         self.assertFalse(offered.get("clipboard_auto", False))
         self.assertTrue(offered.get("clipboard_over_limit"))
-        self.assertEqual(offered.get("clipboard_limit"), 1024 * 1024)
+        self.assertEqual(offered.get("clipboard_limit"), 1_000_000)
         self.assertEqual(self.b_adapter.writes, [])
         self.wait(lambda: len(self.b_offers) == 1)
         self.assertTrue(self.b_offers[0].get("clipboard_over_limit"))

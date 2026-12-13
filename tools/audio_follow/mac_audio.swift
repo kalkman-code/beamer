@@ -848,11 +848,25 @@ func check(_ status: OSStatus, _ what: String) {
 }
 
 @available(macOS 14.2, *)
+func translatePIDToProcessObject(_ pid: pid_t) throws -> AudioObjectID {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var pidValue = pid
+    var process = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    try checked(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                           UInt32(MemoryLayout<pid_t>.size), &pidValue, &size, &process), "PID translation")
+    return process
+}
+
+@available(macOS 14.2, *)
 func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOwner: pid_t? = nil,
-         expectedClock: String? = nil) throws {
+         expectedClock: String? = nil, tapOnlyClock: Bool = false, muteLocal: Bool = true,
+         extraExcludedPIDs: [pid_t] = []) throws {
     // A duplex physical subdevice also exposes its microphone to the aggregate IO callback.
-    // Until tap-only clocking is exercised, production refuses that route before creating a tap.
-    if seconds == nil {
+    // Tap-only aggregate clocking attaches no physical subdevice, avoiding physical input streams;
+    // output-clocked capture refuses duplex devices before creating a tap.
+    if seconds == nil && !tapOnlyClock {
         guard let output = defaultOutputDevice() else { throw AudioFailure(message: "No capture clock device") }
         if let expected = expectedClock, outputUID(output) != expected || isVirtualAudioDevice(output) {
             throw AudioFailure(message: "The physical capture clock changed")
@@ -866,28 +880,31 @@ func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOw
     var processes: [AudioObjectID] = []
     for pid in pids {
         guard pid != getpid(), pid != getppid(), kill(pid, 0) == 0 else { throw AudioFailure(message: "Selected source process is unavailable") }
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
-                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var pidValue = pid
-        var process = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        try checked(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
-                                     UInt32(MemoryLayout<pid_t>.size), &pidValue, &size, &process), "PID translation")
+        let process = try translatePIDToProcessObject(pid)
         guard process != kAudioObjectUnknown else { throw AudioFailure(message: "Selected source has no Core Audio process object") }
         let bundle = property(process, kAudioProcessPropertyBundleID, kAudioObjectPropertyScopeGlobal, "" as CFString) as String? ?? ""
         guard !bundle.lowercased().hasPrefix("uk.co.kalkman.beamer") else { throw AudioFailure(message: "Beamer cannot capture its own audio output") }
         processes.append(process)
     }
+    func currentExcludedProcesses(owner: pid_t) throws -> [AudioObjectID] {
+        var excluded = Set(try beamerProcessObjects(owner: owner))
+        for pid in extraExcludedPIDs where pid > 0 && kill(pid, 0) == 0 {
+            if let process = try? translatePIDToProcessObject(pid), process != kAudioObjectUnknown {
+                excluded.insert(process)
+            }
+        }
+        return excluded.sorted()
+    }
     if let owner = excludingOwner {
         guard owner == getppid(), kill(owner, 0) == 0 else {
             throw AudioFailure(message: "All apps must exclude the owning Beamer process")
         }
-        processes = try beamerProcessObjects(owner: owner)
+        processes = try currentExcludedProcesses(owner: owner)
     }
     let description = captureDescription(processes: processes, allApps: excludingOwner != nil)
     description.uuid = UUID()
     description.isPrivate = true
-    description.muteBehavior = .muted
+    description.muteBehavior = muteLocal ? .muted : .unmuted
     var tapID = AudioObjectID(kAudioObjectUnknown)
     try checked(AudioHardwareCreateProcessTap(description, &tapID), "Process tap creation")
     defer { AudioHardwareDestroyProcessTap(tapID) }
@@ -898,41 +915,57 @@ func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOw
           format.mBitsPerChannel == 32, format.mFormatFlags & kAudioFormatFlagIsFloat != 0 else {
         throw AudioFailure(message: "Tap format is not stereo float PCM: \(format.mChannelsPerFrame) ch")
     }
-    guard let output = defaultOutputDevice(),
-          let outputUID = property(output, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, "" as CFString) else {
-        throw AudioFailure(message: "No default output device")
+    var watchedOutput: AudioDeviceID? = nil
+    let aggregate: [String: Any]
+    if tapOnlyClock {
+        aggregate = [
+            kAudioAggregateDeviceNameKey: "Beamer tap-only audio",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true,
+                                               kAudioSubTapUIDKey: description.uuid.uuidString]],
+        ]
+    } else {
+        guard let output = defaultOutputDevice(),
+              let outputUID = property(output, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, "" as CFString) else {
+            throw AudioFailure(message: "No default output device")
+        }
+        if let expected = expectedClock, (outputUID as String) != expected || isVirtualAudioDevice(output) {
+            throw AudioFailure(message: "The physical capture clock changed")
+        }
+        if seconds == nil {
+            var inputs = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                    mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+            var size: UInt32 = 0
+            try checked(AudioObjectGetPropertyDataSize(output, &inputs, 0, nil, &size), "Capture clock input recheck")
+            guard size == 0 else { throw AudioFailure(message: "Capture clock device exposes physical inputs; microphone capture is refused") }
+        }
+        watchedOutput = output
+        aggregate = [
+            kAudioAggregateDeviceNameKey: "Beamer selected process audio",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceMainSubDeviceKey: outputUID as String,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID as String]],
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true,
+                                               kAudioSubTapUIDKey: description.uuid.uuidString]],
+        ]
     }
-    if let expected = expectedClock, (outputUID as String) != expected || isVirtualAudioDevice(output) {
-        throw AudioFailure(message: "The physical capture clock changed")
-    }
-    if seconds == nil {
-        var inputs = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
-                                                mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        try checked(AudioObjectGetPropertyDataSize(output, &inputs, 0, nil, &size), "Capture clock input recheck")
-        guard size == 0 else { throw AudioFailure(message: "Capture clock device exposes physical inputs; microphone capture is refused") }
-    }
-    let aggregate: [String: Any] = [
-        kAudioAggregateDeviceNameKey: "Beamer selected process audio",
-        kAudioAggregateDeviceUIDKey: UUID().uuidString,
-        kAudioAggregateDeviceMainSubDeviceKey: outputUID as String,
-        kAudioAggregateDeviceIsPrivateKey: true,
-        kAudioAggregateDeviceIsStackedKey: false,
-        kAudioAggregateDeviceTapAutoStartKey: true,
-        kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID as String]],
-        kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true,
-                                           kAudioSubTapUIDKey: description.uuid.uuidString]],
-    ]
     var device = AudioObjectID(kAudioObjectUnknown)
     try checked(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device), "Aggregate device creation")
     defer { AudioHardwareDestroyAggregateDevice(device) }
     // The tap format claimed 48 kHz on a 44.1 kHz built-in output while frames arrived at the device rate,
-    // so the aggregate's own clock is the input rate.
-    guard let deviceRate = property(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, Float64(0)),
-          deviceRate >= 8000 else { throw AudioFailure(message: "Cannot read tap device rate") }
+    // so the aggregate's own clock is the input rate when available.
+    let nominalRate = property(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, Float64(0)) ?? 0
+    let deviceRate = nominalRate >= 8000 ? nominalRate : format.mSampleRate
+    guard deviceRate >= 8000 else { throw AudioFailure(message: "Cannot read tap device rate") }
     let state = Tap(inRate: deviceRate, live: seconds == nil)
     var unwatch: (() -> Void)?
-    if seconds == nil {
+    if seconds == nil, let output = watchedOutput {
         unwatch = try watchDevice(output) { state.stop($0) }
     }
     defer { unwatch?() }
@@ -960,16 +993,32 @@ func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOw
         }.start()
     }
     writer.start()
+    var lastExcluded = processes
+    var pollTick = 0
     if let seconds {
         Thread.sleep(forTimeInterval: seconds)
     } else {
         while !state.stopped {
             Thread.sleep(forTimeInterval: 0.01)
+            pollTick += 1
             if pids.contains(where: { kill($0, 0) != 0 }) { state.stop("Selected source process exited") }
             if let owner = excludingOwner {
                 if owner != getppid() || kill(owner, 0) != 0 { state.stop("Beamer process exited"); continue }
-                // The adapter serialises playback and global capture; no new playback helper
-                // can start until this process has exited. Existing helpers were excluded above.
+                if tapOnlyClock && pollTick % 10 == 0, let refreshed = try? currentExcludedProcesses(owner: owner),
+                   refreshed != lastExcluded {
+                    description.processes = refreshed
+                    var descRef: Unmanaged<CATapDescription>? = Unmanaged.passUnretained(description)
+                    var descAddress = AudioObjectPropertyAddress(
+                        mSelector: kAudioTapPropertyDescription,
+                        mScope: kAudioObjectPropertyScopeGlobal,
+                        mElement: kAudioObjectPropertyElementMain)
+                    let status = AudioObjectSetPropertyData(
+                        tapID, &descAddress, 0, nil,
+                        UInt32(MemoryLayout<Unmanaged<CATapDescription>?>.size), &descRef)
+                    if status == noErr {
+                        lastExcluded = refreshed
+                    }
+                }
             }
         }
     }
@@ -1309,15 +1358,51 @@ struct Main {
                 let live = args[1] == "tap-all-live"
                 let awaitSender = live && args.last == "await-sender"
                 let end = args.count - (awaitSender ? 1 : 0)
-                let expectedClock = live && end == 5 && args[3] == "--capture-clock" ? args[4] : nil
-                guard end == 3 || expectedClock != nil,
-                      let owner = Int32(args[2]), owner > 0, owner == getppid() else { fail("Beamer owner PID required") }
-                if live && expectedClock != nil && systemAudioPermission() != "ready" {
+                guard end >= 3, let owner = Int32(args[2]), owner > 0, owner == getppid() else { fail("Beamer owner PID required") }
+                var expectedClock: String? = nil
+                var tapOnlyClock = false
+                var muteLocal = true
+                var extraExcludedPIDs: [pid_t] = []
+                var idx = 3
+                while idx < end {
+                    switch args[idx] {
+                    case "--capture-clock":
+                        guard live, idx + 1 < end else { fail("Capture clock UID required") }
+                        expectedClock = args[idx + 1]
+                        idx += 2
+                    #if BEAMER_AUDIO_SWITCH
+                    case "--clock-mode":
+                        guard live, idx + 1 < end else { fail("Clock mode required") }
+                        if args[idx + 1] == "tap-only" { tapOnlyClock = true }
+                        else if args[idx + 1] == "output" { tapOnlyClock = false }
+                        else { fail("Unknown clock mode") }
+                        idx += 2
+                    case "--mute-behavior":
+                        guard live, idx + 1 < end else { fail("Mute behaviour required") }
+                        if args[idx + 1] == "muted" { muteLocal = true }
+                        else if args[idx + 1] == "unmuted" { muteLocal = false }
+                        else { fail("Unknown mute behaviour") }
+                        idx += 2
+                    case "--exclude-pids":
+                        guard live, idx + 1 < end else { fail("Excluded PID list required") }
+                        let parts = args[idx + 1].split(separator: ",", omittingEmptySubsequences: false)
+                        let parsed = parts.compactMap { Int32($0) }
+                        guard !parsed.isEmpty, parsed.count <= 64, parsed.count == parts.count,
+                              parsed.allSatisfy({ $0 > 0 }) else { fail("Invalid excluded PID set") }
+                        extraExcludedPIDs = parsed
+                        idx += 2
+                    #endif
+                    default:
+                        fail("Unknown tap-all option")
+                    }
+                }
+                if live && (expectedClock != nil || tapOnlyClock) && systemAudioPermission() != "ready" {
                     throw AudioFailure(message: "System audio permission is not granted")
                 }
                 if #available(macOS 14.2, *) {
                     try tap(pids: [], seconds: nil, awaitSender: awaitSender, excludingOwner: owner,
-                            expectedClock: expectedClock)
+                            expectedClock: expectedClock, tapOnlyClock: tapOnlyClock, muteLocal: muteLocal,
+                            extraExcludedPIDs: extraExcludedPIDs)
                 } else {
                     throw AudioFailure(message: "System audio capture requires macOS 14.2")
                 }
@@ -1337,9 +1422,36 @@ struct Main {
                 let live = args[1] == "tap-live"
                 let awaitSender = live && args.last == "await-sender"
                 let end = args.count - (awaitSender ? 1 : 0)
-                let expectedClock = live && end == 5 && args[3] == "--capture-clock" ? args[4] : nil
-                guard end == 3 || expectedClock != nil else { fail("Selected source PID set required") }
-                if expectedClock != nil && systemAudioPermission() != "ready" {
+                guard end >= 3 else { fail("Selected source PID set required") }
+                var expectedClock: String? = nil
+                var tapOnlyClock = false
+                var muteLocal = true
+                var idx = 3
+                while idx < end {
+                    switch args[idx] {
+                    case "--capture-clock":
+                        guard live, idx + 1 < end else { fail("Capture clock UID required") }
+                        expectedClock = args[idx + 1]
+                        idx += 2
+                    #if BEAMER_AUDIO_SWITCH
+                    case "--clock-mode":
+                        guard live, idx + 1 < end else { fail("Clock mode required") }
+                        if args[idx + 1] == "tap-only" { tapOnlyClock = true }
+                        else if args[idx + 1] == "output" { tapOnlyClock = false }
+                        else { fail("Unknown clock mode") }
+                        idx += 2
+                    case "--mute-behavior":
+                        guard live, idx + 1 < end else { fail("Mute behaviour required") }
+                        if args[idx + 1] == "muted" { muteLocal = true }
+                        else if args[idx + 1] == "unmuted" { muteLocal = false }
+                        else { fail("Unknown mute behaviour") }
+                        idx += 2
+                    #endif
+                    default:
+                        fail("Unknown tap option")
+                    }
+                }
+                if (expectedClock != nil || tapOnlyClock) && systemAudioPermission() != "ready" {
                     throw AudioFailure(message: "System audio permission is not granted")
                 }
                 let values = args[2].split(separator: ",", omittingEmptySubsequences: false)
@@ -1347,7 +1459,8 @@ struct Main {
                 guard !pids.isEmpty, pids.count <= 32, pids.count == values.count,
                       Set(pids).count == pids.count, pids.allSatisfy({ $0 > 0 }) else { fail("Invalid source PID set") }
                 if #available(macOS 14.2, *) {
-                    try tap(pids: pids, seconds: nil, awaitSender: awaitSender, expectedClock: expectedClock)
+                    try tap(pids: pids, seconds: nil, awaitSender: awaitSender, expectedClock: expectedClock,
+                            tapOnlyClock: tapOnlyClock, muteLocal: muteLocal)
                 } else {
                     throw AudioFailure(message: "Process audio capture requires macOS 14.2")
                 }

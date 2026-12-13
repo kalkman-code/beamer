@@ -47,7 +47,7 @@ def audit_report(rows):
         lines.append(f"{row['local_timestamp']} ({row['timezone']}) · {row['status']}")
         lines.append(f"Source: {row['source_id']} · Action: {row['action_id']} · Revision: {row['revision']}")
         lines.append('SHA-256: ' + row['content_hash'])
-        lines.extend(f"  {step['index'] + 1}. {step['kind']} · {step['status']}" for step in row['steps'])
+        lines.extend(f"\t{step['index'] + 1}. {step['kind']} · {step['status']}" for step in row['steps'])
         lines.append('')
     return '\n'.join(lines)
 

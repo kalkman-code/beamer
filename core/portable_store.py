@@ -205,7 +205,7 @@ class PortableStore:
     def write_group_state(self, name, value):
         with self._mutex:
             self._require_unlocked()
-            if name not in ('journal', 'permissions', 'identity', 'audio-approvals'):
+            if name not in ('journal', 'permissions', 'identity', 'audio-approvals', 'setup-once'):
                 raise ValueError('Unknown portable group store')
             updated = _decode_vault(_encode_vault(self._data))
             updated.setdefault(_GROUP_STATE, {})[name] = _decode(_encode(value, MAX_GROUP_BYTES), MAX_GROUP_BYTES)

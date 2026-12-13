@@ -9,7 +9,7 @@ import hashlib
 import json
 import time
 
-from core import desk_zones, drawn, feature_flags, peerlist, profile_preferences, protocol, return_edge, settings_sync, virtual_desktops, ways
+from core import desk_zones, drawn, edge_segments, feature_flags, peerlist, profile_preferences, protocol, return_edge, screen_names, settings_sync, virtual_desktops, ways
 from core.i18n import N_, joined, tr
 
 FORMAT = 1
@@ -353,6 +353,35 @@ def put_screen_lock(profile, profile_id, computer, display, locked, now, by, flo
     return [("lock", profile_id, computer, key)]
 
 
+def screen_name(settings, computer, display, profile_id=None, *, tile=None):
+    """Return one screen's saved custom name in a profile, or '' if unnamed."""
+    return screen_names.screen_name(settings, computer, display, profile_id=profile_id, tile=tile)
+
+
+def screen_label(settings, computer, display, *, tile=None, number=None, profile_id=None):
+    """Return one screen's custom name if set, else 'Screen N'."""
+    return screen_names.screen_label(settings, computer, display, tile=tile, number=number,
+                                     profile_id=profile_id)
+
+
+def put_screen_name(profile, profile_id, computer, stable_id, name, now, by, floor=0):
+    """Stamp one screen's custom name (empty clears to default 'Screen N'); return changed paths."""
+    cleaned = screen_names.normalise_name(name)
+    if cleaned is None:
+        raise ValueError("invalid screen name")
+    key = stable_id or ""
+    existing_map = profile.get("screen_name_registers")
+    existing_comp = existing_map.get(computer) if isinstance(existing_map, dict) else None
+    held = existing_comp.get(key) if isinstance(existing_comp, dict) else None
+    if isinstance(held, dict) and held.get("value") == cleaned:
+        return []
+    if held is None and cleaned == "":
+        return []
+    registers = profile.setdefault("screen_name_registers", {}).setdefault(computer, {})
+    registers[key] = register(cleaned, now, by, held=held, floor=floor)
+    return [("screen_name", profile_id, computer, key)]
+
+
 def has_vm_screen_override(settings):
     """Whether any VM screen (display peer) host assignment is configured."""
     if not isinstance(settings, dict):
@@ -457,12 +486,12 @@ def advanced_edges_on(settings):
 
 
 def opens_in_advanced_edges(settings):
-    """Whether Crossing opens straight inside the Advanced edges deck.
+    """Whether Crossing opens straight inside the legacy Advanced deck.
 
-    Users with custom painted zones open in Advanced: Advanced edges are on for this computer and it
-    has its own painted zones in the active profile.
+    Granular edge segments now live directly on the Crossing map, so Crossing always opens
+    on the map rather than redirecting to a separate deck.
     """
-    return advanced_edges_on(settings) and has_own_custom_zones(settings)
+    return False
 
 
 def show_advanced_upgrade_notice(settings):
@@ -687,7 +716,35 @@ def _local_shape(own, desk):
                     not desk_zones.valid_notch(value) or value.get("computer") != path[2]
                     or (value.get("display") or "") != path[3])):
             return False
+        if kind == "screen_name" and (not _lock_key(path[2]) or path[2] == ""
+                or not _lock_key(path[3])
+                or screen_names.normalise_name(value) is None
+                or value != screen_names.normalise_name(value)):
+            return False
     return True
+
+
+def _migrate_painted_profile(profile, profile_id, now, by):
+    doc = profile_zone_document(profile)
+    migrated, changed = edge_segments.migrate_painted_document(doc)
+    if not changed:
+        return False
+    put_zone_document(profile, profile_id, migrated, now, by)
+    sync_legacy_zone_snapshot(profile)
+    return True
+
+
+def _migrate_paused_zones(own):
+    paused_map = own.get("paused_zones")
+    if not isinstance(paused_map, dict):
+        return
+    for pid, zones in list(paused_map.items()):
+        if not isinstance(zones, list) or not zones:
+            continue
+        doc = desk_zones.normalise({"version": desk_zones.VERSION, "zones": zones, "notches": []})
+        migrated, changed = edge_segments.migrate_painted_document(doc)
+        if changed:
+            paused_map[pid] = migrated["zones"]
 
 
 def before_load(raw, *, now=None):
@@ -717,6 +774,7 @@ def before_load(raw, *, now=None):
         profile["mode"] = register(migration_mode, now, saved.get("machine_id", ""))
         profile["zones"] = register(_legacy_zone_document(saved), now, saved.get("machine_id", ""))
         _seed_zone_registers(profile)
+        _migrate_painted_profile(profile, DESK_ID, now, saved.get("machine_id", ""))
         for peer in saved.get("peers", []):
             if isinstance(peer, dict):
                 peer.pop("drawn", None)
@@ -755,6 +813,8 @@ def before_load(raw, *, now=None):
                     if isinstance(peer, dict):
                         peer.pop("drawn", None)
         _seed_zone_registers(profile)
+        _migrate_painted_profile(profile, profile_id, now, saved.get("machine_id", ""))
+    _migrate_paused_zones(own)
     if own.get("use_own") is True:
         if same_ways_on(saved):
             profile_id = desk["active"]["value"]
@@ -913,7 +973,8 @@ def reconcile(settings, *, platform, capable=(), live=None, gone=None, now=None,
     known_zones = {zone_key(zone) for zone in runtime_zones}
     runtime_zones.extend(zone for zone in compiled["zones"] if zone_key(zone) not in known_zones)
     saved["zones"] = runtime_zones + ways.legacy_zones(saved)
-    if isinstance(saved.get("virtual_desktops"), dict) or compiled["actions"]:
+    compiled_actions = compiled["actions"] if feature_flags.edge_actions_enabled() else []
+    if isinstance(saved.get("virtual_desktops"), dict) or compiled_actions:
         desktops = virtual_desktops.normalise(saved.get("virtual_desktops"),
                                                platform=platform if platform in ("mac", "linux") else "windows")
         owned_ids = {identity for profile in desk.get("profiles", {}).values()
@@ -925,7 +986,7 @@ def reconcile(settings, *, platform, capable=(), live=None, gone=None, now=None,
         owned_ids.update(action.get("id") for action in compiled["actions"])
         retained = [action for action in desktops["actions"]
                     if not _zone_action_owned(action.get("id"), owned_ids)]
-        saved["virtual_desktops"] = {**desktops, "actions": [*retained, *compiled["actions"]]}
+        saved["virtual_desktops"] = {**desktops, "actions": [*retained, *compiled_actions]}
     if paused_ids:
         own["applied_paused_zones"] = paused_ids
     else:
@@ -1142,6 +1203,12 @@ def _paths(desk):
                 if isinstance(displays, dict):
                     for display, reg in displays.items():
                         yield ("lock", pid, computer, display), reg
+        screen_name_registers = profile.get("screen_name_registers", {})
+        if isinstance(screen_name_registers, dict):
+            for computer, displays in screen_name_registers.items():
+                if isinstance(displays, dict):
+                    for display, reg in displays.items():
+                        yield ("screen_name", pid, computer, display), reg
         for key, value in profile.get("home", {}).items():
             yield ("home", pid, key), value
         for machine, row in profile.get("rows", {}).items():
@@ -1165,6 +1232,8 @@ def _nest(path, value):
         return {"profiles": {path[1]: {"notch_registers": {path[2]: {path[3]: value}}}}}
     if kind == "lock":
         return {"profiles": {path[1]: {"lock_registers": {path[2]: {path[3]: value}}}}}
+    if kind == "screen_name":
+        return {"profiles": {path[1]: {"screen_name_registers": {path[2]: {path[3]: value}}}}}
     return {"profiles": {path[1]: {kind: value}}}
 
 
@@ -1184,6 +1253,8 @@ def _store(desk, path, value):
             profile.setdefault("notch_registers", {}).setdefault(path[2], {})[path[3]] = copy.deepcopy(value)
         elif kind == "lock":
             profile.setdefault("lock_registers", {}).setdefault(path[2], {})[path[3]] = copy.deepcopy(value)
+        elif kind == "screen_name":
+            profile.setdefault("screen_name_registers", {}).setdefault(path[2], {})[path[3]] = copy.deepcopy(value)
         else:
             profile[kind] = copy.deepcopy(value)
 
@@ -1236,7 +1307,7 @@ def read_desk_state(data, now=None, capabilities=None):
                 for key in ("zone_registers", "notch_registers"):
                     if isinstance(profile.get(key), dict):
                         source["profiles"][pid][key] = profile[key]
-            for key in ("home", "rows", "lock_registers"):
+            for key in ("home", "rows", "lock_registers", "screen_name_registers"):
                 if isinstance(profile.get(key), dict):
                     source["profiles"][pid][key] = profile[key]
     for path, reg in _paths(source):
@@ -1269,6 +1340,12 @@ def read_desk_state(data, now=None, capabilities=None):
         elif kind == "lock":
             good = (_lock_key(path[2]) and path[2] != "" and _lock_key(path[3])
                     and type(value) is bool)
+        elif kind == "screen_name":
+            normalised = screen_names.normalise_name(value)
+            good = (_lock_key(path[2]) and path[2] != "" and _lock_key(path[3])
+                    and normalised is not None)
+            if good:
+                value = normalised
         elif kind == "removed":
             _store(clean, path, {"set_at": reg["set_at"], "by": reg["by"]})
             continue

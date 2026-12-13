@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 
+from core import feature_flags
 from core.portal_peek import Frame
 from core.portal_wire import _jpeg_dimensions
 
@@ -48,6 +49,10 @@ def approval_store(settings_path):
 
     path = Path(settings_path)
     return GroupStore(path.with_name(path.name + ".screen-approvals.json"))
+
+
+def _approval_key(peer, pairing):
+    return hashlib.sha256(pairing + peer.encode("utf-8")).hexdigest() if isinstance(pairing, bytes) else ""
 
 
 def paired_name(entry, peer):
@@ -200,7 +205,7 @@ class Service:
         with self._lock:
             if self._closed:
                 return False
-            scope = hashlib.sha256(pairing + peer.encode("utf-8")).hexdigest() if isinstance(pairing, bytes) else ""
+            scope = _approval_key(peer, pairing)
             self._peers[key] = _Peer(key, peer, name, send, allow_capture=allow_capture is True,
                                      sharp_capable=SHARP_CAPABILITY in caps, pairing=scope)
         return True
@@ -289,6 +294,39 @@ class Service:
         with self._lock:
             for item in self._peers.values():
                 if item.peer == peer:
+                    self._stop(item)
+
+    def setup_display(self, peer, pairing, *, revoke=False):
+        """Use the viewer's existing pair-bound display record, even when offline."""
+        if not revoke and not feature_flags.PAIRED_SETUP_ENABLED:
+            return False
+        scope = _approval_key(peer, pairing)
+        if not scope or self._approvals is None:
+            return False
+        if revoke:
+            self.stop_source(peer)
+        try:
+            with self._approvals.lock:
+                records = self._approvals.load()
+                if revoke:
+                    records.pop(scope, None)
+                else:
+                    if records.get(scope):
+                        return True
+                    binding = self.capture.main_display_binding()
+                    if not binding:
+                        return False
+                    records[scope] = binding
+                self._approvals.save(records)
+                return True
+        except (OSError, ValueError):
+            LOGGER.warning("Could not change saved screen viewing approval")
+            return False
+
+    def stop_source(self, peer):
+        with self._lock:
+            for item in self._peers.values():
+                if item.peer == peer and item.role == 'source':
                     self._stop(item)
 
     def viewing(self, peer):

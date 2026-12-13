@@ -76,8 +76,9 @@ from feature_details import fold_notes
 import action_gate
 import beam_page
 from core import alpha as core_alpha
-from core import desk_zones
+from core import desk_zones, edge_segments
 from core import crossing_gate, ui_font, ui_zoom
+from core.settings_catalogue import TASK_HELP, TASK_LABEL
 from core import disk_usage
 from window_zoom import ZoomView
 import files_view
@@ -152,7 +153,7 @@ from core import group_runtime
 from core import input_blocked
 from core import i18n
 from core.i18n import matches_translation, N_, joined, tr, trc
-from core import receiver
+from core import receiver, setup_once
 from core.receive_awake import ReceiveAwake
 from core.receiver import LinkResponder, ServerState
 from core import return_edge
@@ -1162,6 +1163,7 @@ class StatusBridge(QObject):
     arrangement = Signal(str, str, int, str, object, object)
     # Either link, carrying a peer's Same on all machines state: (peer id, data).
     settings = Signal(str, object)
+    paired_setup = Signal(str, object, object)
     identify = Signal(object)
     shook_home = Signal(object)
     escaped_home = Signal(object)
@@ -2204,6 +2206,18 @@ class WindowsApplication(QWidget):
         if self.pairing is not None:
             self.pairing.group_recovery = self.groups
         self.sender.machines = self.pairing.machines if self.pairing is not None else (lambda: [])
+        if feature_flags.PAIRED_SETUP_ENABLED:
+            self._paired_setup_timer = QTimer(self)
+            self._paired_setup_timer.setInterval(1000)
+            self.paired_setup = setup_once.DesktopSetup(
+                setup_once.journal(self.config_path, portable_runtime.store), self.book,
+                protocol.id_text(self._identity()["id"]) if self._config else "",
+                self._paired_setup_route, self._paired_setup_label, self._paired_setup_apply,
+                self._paired_setup_satisfied, self._paired_setup_show, self._paired_setup_changed, lambda: self.server)
+            self._paired_setup_timer.timeout.connect(self.paired_setup.poll)
+            self.bridge.paired_setup.connect(self._receive_paired_setup)
+            self.book.setup_once_received = self.bridge.paired_setup.emit
+            self._paired_setup_changed()
 
         # Before any widget is built: every control takes its colours from the palette in use.
         appearance = self._config.appearance if self._config is not None else "system"
@@ -2483,6 +2497,17 @@ class WindowsApplication(QWidget):
         apply_page_adapters(self)
         from page_homes import apply as apply_page_homes
         apply_page_homes(self)
+        if feature_flags.PAIRED_SETUP_ENABLED:
+            # The grouped pages replace the original controls. Mount live feedback
+            # below the final page heading so it stays visible outside disclosures.
+            for page, features in (("computers", setup_once.COMPUTER_FEATURES),
+                                   ("features", setup_once.CONTROL_FEATURES),
+                                   ("transfers", setup_once.TRANSFER_FEATURES)):
+                column = self.stack.widget(self._page_indexes[page]).column_fit.column.layout()
+                if page == "computers":
+                    self._paired_setup_screen_revokes = QVBoxLayout()
+                    column.insertLayout(1, self._paired_setup_screen_revokes)
+                column.insertWidget(1, self._paired_setup_note(features))
         from list_rows import balance_switches
         for index in dict.fromkeys(self._page_indexes.values()):
             if index not in {self._page_indexes[key] for key in ("crossing", "design")}:
@@ -3579,11 +3604,15 @@ class WindowsApplication(QWidget):
         self.ui_font_choice.setCurrentIndex(max(0, font_index))
         self.ui_font_choice.currentIndexChanged.connect(
             lambda _index: self._ui_font_chosen(self.ui_font_choice.currentData()))
+        self.sidebar_task_switch = widgets.Switch(tr(TASK_LABEL))
+        self._reflect_sidebar_layout((self._config or self._ledger_config).sidebar_by_task)
+        self.sidebar_task_switch.toggled.connect(self._set_sidebar_by_task)
         self.appearance_choice.set_width(208)
         appearance.controls = block([
             row(N_("Appearance"), self.appearance_choice.view,
                 N_("System follows your Linux desktop's light or dark setting.")
                 if sys.platform.startswith("linux") else N_("System follows Windows' light or dark setting.")),
+            row(TASK_LABEL, self.sidebar_task_switch, TASK_HELP),
             row(N_("Interface font"), self.ui_font_choice,
                 N_("Choose Beamer’s font, your system font or a font designed for easier reading.")),
         ])
@@ -3636,6 +3665,30 @@ class WindowsApplication(QWidget):
         self.parity_button = widgets.ActionButton(tr("What works where"))
         self.parity_button.clicked.connect(lambda: self._select_page("parity"))
         app_layout.addWidget(self.parity_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _reflect_sidebar_layout(self, enabled: bool) -> None:
+        with QSignalBlocker(self.sidebar_task_switch):
+            self.sidebar_task_switch.setChecked(enabled)
+        if self.sidebar.by_task == enabled:
+            return
+        self.sidebar.set_by_task(enabled)
+        names = {key: tr(title) for key, title, _purpose in pages_win.PAGES}
+        with QSignalBlocker(self.page_choice):
+            selected = self.page_choice.currentData()
+            self.page_choice.clear()
+            for key in self.sidebar.keys:
+                self.page_choice.addItem(names[key], key)
+            self.page_choice.setCurrentIndex(self.page_choice.findData(selected))
+
+    def _set_sidebar_by_task(self, enabled: bool) -> None:
+        try:
+            app_config.set_own(self.config_path, sidebar_by_task=enabled)
+        except (ConfigError, OSError):
+            LOGGER.exception("Sidebar layout could not be saved")
+            self._reflect_sidebar_layout(self.sidebar.by_task)
+            return
+        (self._config or self._ledger_config).sidebar_by_task = enabled
+        self._reflect_sidebar_layout(enabled)
 
     def _change_zoom(self, direction):
         zoom = ui_zoom.step(self._ui_zoom, direction) if direction else 1.0
@@ -4003,8 +4056,9 @@ class WindowsApplication(QWidget):
             peer_kind="computer",
             on_pin=self._set_peer_pin,
             on_screen_view=self.screen_view_feature.toggle,
-            screen_view_info=lambda peer: (self.screen_view_feature.service.available(peer),
-                                          self.screen_view_feature.service.viewing(peer)),
+            screen_view_info=lambda peer: (self.screen_view_feature.can_toggle(peer),
+                                          self.screen_view_feature.service.viewing(peer),
+                                          self.screen_view_feature.caption(peer)),
             on_send_input=(None if platform_parts.WAYLAND else
                            lambda ident: self._send_to_from_tray(protocol.read_id(ident))),
         )
@@ -6065,7 +6119,7 @@ class WindowsApplication(QWidget):
                 'receive_enabled': config.clipboard_receive_enabled,
                 'excluded_apps': list(config.clipboard_excluded_apps)}
 
-    def set_clipboard_settings(self, **changes):
+    def set_clipboard_settings(self, *, author=True, **changes):
         if self._config is None:
             return False
         if set(changes) - {'send_enabled', 'receive_enabled', 'excluded_apps'}:
@@ -6082,6 +6136,11 @@ class WindowsApplication(QWidget):
                 setattr(self._config, 'clipboard_' + key, value)
             return False
         self._clipboard_settings_changed()
+        setup = getattr(self, "paired_setup", None)
+        if author and setup is not None:
+            for field, feature in (("send_enabled", "clipboard_receive"), ("receive_enabled", "clipboard_send")):
+                if field in changes:
+                    setup.change(feature, changes[field])
         return self.clipboard_settings()
 
     def _clipboard_settings_changed(self):
@@ -6217,7 +6276,7 @@ class WindowsApplication(QWidget):
         prompt.finished.connect(finished)
         prompt.show()
 
-    def _save_files_setting(self, key: str, value) -> bool:
+    def _save_files_setting(self, key: str, value, *, author=True) -> bool:
         if self._config is None:
             return False
         previous = getattr(self._config, key)
@@ -6229,6 +6288,10 @@ class WindowsApplication(QWidget):
             self.files.settings_changed()
             if key in ("clipboard_file_paste", "clipboard_file_paste_max_mb") and hasattr(self, "clipboard_file_paste"):
                 self.clipboard_file_paste.forget()
+            setup = getattr(self, "paired_setup", None)
+            feature = {"files_receive": "files_receive", "clipboard_file_paste": "file_staging"}.get(key)
+            if author and setup is not None and feature:
+                setup.change(feature, value)
             return True
         setattr(self._config, key, previous)
         self._config.files_receive_peers = previous_peers
@@ -6236,6 +6299,116 @@ class WindowsApplication(QWidget):
 
     def _send_to(self, peer: bytes, message: dict) -> bool:
         return self.sender.send_to(peer, message) or self.server.send(peer, message)
+
+    def _paired_setup_route(self, peer):
+        ident = protocol.read_id(peer)
+        link = self.sender.links._link(ident)
+        if setup_once.outgoing_link(link):
+            return True, link.post
+        if setup_once.CAPABILITY in self.server.group_caps_of(ident):
+            return True, lambda message: self.server.send(ident, message)
+        return bool((link is not None and link.live()) or ident in self.server.links()), None
+
+    def _paired_setup_label(self, peer):
+        return self._label_of(protocol.read_id(peer)) or tr("Paired computer")
+
+    def _paired_setup_show(self, name, feature, answer):
+        from setup_once_ui import show
+        return not self._closing and show(self, name, feature, answer)
+
+    def _paired_setup_note(self, features):
+        note = files_view.plain_note()
+        if not hasattr(self, "_paired_setup_notes"):
+            self._paired_setup_notes = {}
+        self._paired_setup_notes[features] = note
+        self._paired_setup_changed()
+        return note
+
+    def _paired_setup_changed(self):
+        setup = getattr(self, "paired_setup", None)
+        if setup is None:
+            return
+        timer = self._paired_setup_timer
+        if self._closing or not setup.queue.needs_poll():
+            timer.stop()
+        elif not timer.isActive():
+            timer.start()
+        for features, note in getattr(self, "_paired_setup_notes", {}).items():
+            text = setup.status(features)
+            note.setText(text)
+            note.setVisible(bool(text))
+        revokes = getattr(self, "_paired_setup_screen_revokes", None)
+        peers = tuple((peer, setup.label(peer)) for peer in setup.queue.grants("screen_view"))
+        if revokes is not None and peers != getattr(self, "_paired_setup_last_revokes", None):
+            self._paired_setup_last_revokes = peers
+            while revokes.count():
+                revokes.takeAt(0).widget().deleteLater()
+            for peer, name in peers:
+                button = widgets.ActionButton(tr("Turn off screen access for {computer}").format(computer=name))
+                button.clicked.connect(lambda _checked=False, peer=peer: self._revoke_paired_screen(peer))
+                revokes.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _revoke_paired_screen(self, peer):
+        setup = self.paired_setup
+        if (setup.screen_access(self.screen_view_feature.service, peer, revoke=True)
+                and setup.queue.revoke(peer, "screen_view")):
+            self._paired_setup_changed()
+
+    def _receive_paired_setup(self, *args):
+        if feature_flags.PAIRED_SETUP_ENABLED and not self._closing:
+            self.paired_setup.receive(*args)
+            if hasattr(self, "machines") and self._page == "computers":
+                self._refresh_window()
+
+    def _author_paired_direction(self, token, **changes):
+        setup = getattr(self, "paired_setup", None)
+        if setup is not None:
+            entry = next((entry for entry in self.book.peers() if entry.get("token") == token), None)
+            setup.direction(entry, **changes)
+
+    def _paired_setup_satisfied(self, peer, feature):
+        field = setup_once.LOCAL_FIELDS.get(feature)
+        if feature.startswith("control_"):
+            entry = setup_once.paired_entry(self.book.peers(), peer)
+            return bool(entry and entry.get(field))
+        if feature == "keyboard_layout":
+            field = "sync_keyboard_layout"
+        return field is not None and getattr(self._config, field, False) is True
+
+    def _paired_setup_apply(self, peer, feature, value):
+        if feature in setup_once.PREFERENCES:
+            current = self._pinned_portal_config()
+            if current["peer_id"] not in ("", peer) and current["enabled"]:
+                return True
+            if feature == "portal_arrival":
+                return self._set_pinned_portal(author=False, receive_enabled=value)
+            return self._set_pinned_portal(author=False, peer_id=peer, **value)
+        if feature == "screen_view":
+            return self.paired_setup.screen_access(self.screen_view_feature.service, peer)
+        field = setup_once.LOCAL_FIELDS.get(feature)
+        try:
+            if feature.startswith("control_"):
+                entry = setup_once.paired_entry(self.book.peers(), peer)
+                save = self._set_peer_send if field == "send" else self._set_peer_allow
+                return bool(entry and save(entry["token"], value, author=False))
+            if feature in ("files_receive", "file_staging"):
+                saved = self._save_files_setting(field, value, author=False)
+                if saved and hasattr(self, "files_page"):
+                    self.files_page.reflect_settings(self._config)
+                return saved
+            if feature.startswith("clipboard_"):
+                return self.set_clipboard_settings(author=False, **{field.removeprefix("clipboard_"): value}) is not False
+            if feature in setup_once.CONTROL_FEATURES:
+                field = "sync_keyboard_layout" if feature == "keyboard_layout" else field
+                saved = self._save_paired_control(field, feature, value, author=False)
+                switch = getattr(self, "keyboard_sync_switch" if feature == "keyboard_layout" else "shared_pointer_switch", None)
+                if saved and switch is not None:
+                    with QSignalBlocker(switch):
+                        switch.setChecked(value)
+                return saved
+        except (ConfigError, OSError, ValueError):
+            return False
+        return False
 
     def _start_research_services(self):
         from core.desk_power import CAPABILITY, Runtime
@@ -6426,7 +6599,7 @@ class WindowsApplication(QWidget):
                     supported=supported, reason="" if supported else reason,
                     text=self._pinned_portal_policy().status()["text"])
 
-    def _set_pinned_portal(self, **changes):
+    def _set_pinned_portal(self, *, author=True, **changes):
         from core import pinned_portal
         if self._config is None or set(changes) - set(pinned_portal.DEFAULT_CONFIG):
             return False
@@ -6435,6 +6608,9 @@ class WindowsApplication(QWidget):
         if not self._persist():
             self._config.pinned_portal = previous
             return False
+        setup = getattr(self, "paired_setup", None)
+        if author and setup is not None:
+            setup.portal_changed(pinned_portal.normalise(previous), self._config.pinned_portal)
         self._tick_pinned_portal()
         return True
 
@@ -6719,7 +6895,8 @@ class WindowsApplication(QWidget):
                 and (not sys.platform.startswith("linux") or platform_parts.WAYLAND or _X11_THREADS_READY)):
             caps.append(protocol.HEADLESS_DISPLAY_CAPABILITY)
         if getattr(self, "audio_service", None) is not None and self.audio_service.available:
-            caps.extend(("audio_follow_v1", "audio_refusal_v1", protocol.AUDIO_APPROVAL_CAPABILITY))
+            caps.extend(("audio_follow_v1", "audio_refusal_v1",
+                         protocol.AUDIO_APPROVAL_CAPABILITY, protocol.AUDIO_SWITCH_CAPABILITY))
         if getattr(self, 'video_service', None) is not None:
             caps.append('video-v1')
         stream = getattr(self, 'screen_stream_service', None)
@@ -6738,6 +6915,7 @@ class WindowsApplication(QWidget):
         caps.append(protocol.CLIPBOARD_FILE_PASTE_CAPABILITY)
         caps.append(protocol.SHARED_POINTER_CAPABILITY)
         caps.append(protocol.WIDE_RESISTANCE_CAPABILITY)
+        caps.append(protocol.SETUP_ONCE_CAPABILITY)
         if getattr(getattr(self, "groups", None), "capability_available", False):
             caps.append(group_runtime.CAPABILITY)
         if getattr(getattr(self, 'book', None), 'node_session', None) is not None:
@@ -7459,7 +7637,7 @@ class WindowsApplication(QWidget):
                 displays.append((str(display), data.get("name") or
                     tr("Display {number}").format(number=index), width, height,
                     data.get("notch_span")))
-        from core import desk_zones
+        from core import desk_zones, edge_segments
         automatic = []
         for zone in viewed.get("zones", []):
             side = zone.get("side") or next((entry.get("side") for entry in viewed.get("peers", [])
@@ -7562,7 +7740,7 @@ class WindowsApplication(QWidget):
         return best[1] if best is not None else None
 
     def _easy_shell_options(self):
-        if platform_parts.WAYLAND or not feature_flags.BEAM_ENABLED:
+        if platform_parts.WAYLAND or not feature_flags.edge_actions_enabled():
             return []
         try:
             import shell_windows
@@ -7593,7 +7771,8 @@ class WindowsApplication(QWidget):
         own_tile = self.atlas_canvas.tiles.get(own_id, {})
         separate = self.atlas_canvas._separate_screens(own_tile)
         numbers = display_numbers(own_tile)
-        screen_label = tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else ""
+        custom_name = profiles.screen_name(settings, own_id, display, tile=own_tile)
+        screen_label = custom_name or (tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else "")
         computer_label = self.atlas_canvas.labels.get(own_id, tr("This PC"))
         peers = [(peer, self.atlas_canvas.labels.get(peer, tr("Another computer")))
                  for peer in self.atlas_canvas.tiles
@@ -7639,6 +7818,12 @@ class WindowsApplication(QWidget):
             else:
                 self._profile_event(crossing_state.easy_set_notch, display, job)
 
+        def clear_active_edge():
+            try:
+                self.atlas_canvas.set_active_edge(None)
+            except RuntimeError:
+                pass
+
         import easy_edge_popover
         self.atlas_canvas.set_active_edge((display, kind, target_id, initial_scope))
         popover = easy_edge_popover.EasyEdgePopover(
@@ -7659,7 +7844,172 @@ class WindowsApplication(QWidget):
             on_pick_job=pick_job,
             on_toggle_lock=lambda: self._toggle_screen_lock(own_id, display),
             on_scope_changed=lambda sc: self.atlas_canvas.set_active_edge((display, kind, target_id, sc)),
-            on_closed=lambda: self.atlas_canvas.set_active_edge(None),
+            on_closed=clear_active_edge,
+            zoom=self._ui_zoom,
+        )
+        self._easy_edge_popover = popover
+        popover.show_beside(global_point)
+
+    def _begin_screen_rename(self, machine, display) -> None:
+        cp = getattr(self, "crossing_page", None)
+        if cp is not None and hasattr(cp, "begin_rename"):
+            cp.begin_rename(machine, display)
+
+    def _segment_focus_changed(self, focus) -> None:
+        cp = getattr(self, "crossing_page", None)
+        if cp is not None and hasattr(cp, "segment_bar"):
+            cp.segment_bar.sync_from_focus(focus)
+
+    def _segment_edge_context(self, display, side):
+        return self.atlas_canvas._touching_spans(display, side)
+
+    def _split_edge_segment(self, display, side, position=None, segment_index=None) -> bool:
+        if self._profile_read_only():
+            return False
+        touching = self._segment_edge_context(display, side)
+        ok = self._profile_event(
+            crossing_state.split_edge_segment,
+            display, side, position,
+            segment_index=segment_index, touching=touching,
+        )
+        if ok:
+            self._reflect_ways()
+        return bool(ok)
+
+    def _resize_edge_boundary(self, display, side, boundary_index, position) -> bool:
+        if self._profile_read_only():
+            return False
+        touching = self._segment_edge_context(display, side)
+        ok = self._profile_event(
+            crossing_state.resize_edge_boundary,
+            display, side, boundary_index, position,
+            touching=touching,
+        )
+        if ok:
+            self._reflect_ways()
+        return bool(ok)
+
+    def _merge_edge_boundary(self, display, side, boundary_index) -> bool:
+        if self._profile_read_only():
+            return False
+        touching = self._segment_edge_context(display, side)
+        ok = self._profile_event(
+            crossing_state.merge_edge_boundary,
+            display, side, boundary_index,
+            touching=touching,
+        )
+        if ok:
+            self._reflect_ways()
+        return bool(ok)
+
+    def _reset_edge_segments(self, display, side) -> bool:
+        if self._profile_read_only():
+            return False
+        ok = self._profile_event(crossing_state.reset_edge_segments, display, side)
+        if ok:
+            self._reflect_ways()
+        return bool(ok)
+
+    def _open_segment_popover(self, display, side, segment_index, global_point):
+        if self._profile_read_only():
+            return
+        prev = getattr(self, "_easy_edge_popover", None)
+        if prev is not None:
+            prev.close()
+        settings = self._profile_settings()
+        own_id = self.atlas_canvas._own_id() or settings.get("machine_id", "")
+        if not own_id:
+            return
+        own_tile = self.atlas_canvas.tiles.get(own_id, {})
+        separate = self.atlas_canvas._separate_screens(own_tile)
+        numbers = display_numbers(own_tile)
+        custom_name = profiles.screen_name(settings, own_id, display, tile=own_tile)
+        screen_label = custom_name or (tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else "")
+        computer_label = self.atlas_canvas.labels.get(own_id, tr("This PC"))
+        peers = [(peer, self.atlas_canvas.labels.get(peer, tr("Another computer")))
+                 for peer in self.atlas_canvas.tiles
+                 if peer != own_id and peer not in self.atlas_canvas.shelf_ids]
+        touching = self._segment_edge_context(display, side)
+        doc = profiles.effective_zone_document(settings)
+        segs = edge_segments.segments_for_edge(
+            doc, own_id, display, side,
+            touching=touching,
+        )
+        if not (0 <= segment_index < len(segs)):
+            return
+        seg = segs[segment_index]
+        span = list(seg["span"])
+
+        def touching_for_scope(_scope):
+            return edge_segments.touching_peer_for_span(touching, span)
+
+        def current_for_scope(_scope):
+            fresh = profiles.effective_zone_document(self._profile_settings())
+            fresh_segs = edge_segments.segments_for_edge(
+                fresh, own_id, display, side,
+                touching=touching,
+            )
+            if 0 <= segment_index < len(fresh_segs):
+                cur = fresh_segs[segment_index]
+                if cur.get("automatic"):
+                    return {"status": "automatic"}
+                return {"status": "override", "job": cur.get("job")}
+            return {"status": "automatic"}
+
+        def pick_automatic(_scope):
+            touching_peer = edge_segments.touching_peer_for_span(touching, span)
+            if len(segs) <= 1 and touching_peer is not None:
+                self._reset_edge_segments(display, side)
+            else:
+                ok = self._profile_event(
+                    crossing_state.set_edge_segment,
+                    display, side, segment_index, None,
+                    automatic=True, touching=touching,
+                )
+                if ok:
+                    self._reflect_ways()
+
+        def pick_job(_scope, job):
+            ok = self._profile_event(
+                crossing_state.set_edge_segment,
+                display, side, segment_index, job,
+                automatic=False, touching=touching,
+            )
+            if ok:
+                self._reflect_ways()
+
+        def do_split():
+            mid = edge_segments.snap_position((span[0] + span[1]) / 2.0)
+            self._split_edge_segment(display, side, mid)
+
+        def do_merge():
+            if len(segs) > 1:
+                self._merge_edge_boundary(display, side, min(segment_index, len(segs) - 2))
+
+        import easy_edge_popover
+        popover = easy_edge_popover.EasyEdgePopover(
+            self,
+            kind="segment",
+            target_id=side,
+            display=display,
+            display_label=screen_label,
+            computer_label=computer_label,
+            peers=peers,
+            touching_for_scope=touching_for_scope,
+            current_for_scope=current_for_scope,
+            shell_options=self._easy_shell_options(),
+            locked=self._screen_locked(own_id, display),
+            multi_screen=separate,
+            on_pick_automatic=pick_automatic,
+            on_pick_job=pick_job,
+            on_toggle_lock=lambda: self._toggle_screen_lock(own_id, display),
+            on_closed=lambda: None,
+            segment_index=segment_index,
+            segment_count=len(segs),
+            segment_span=span,
+            on_split_segment=do_split,
+            on_merge_segment=do_merge if len(segs) > 1 else None,
+            on_reset_edge=lambda: self._reset_edge_segments(display, side),
             zoom=self._ui_zoom,
         )
         self._easy_edge_popover = popover
@@ -7674,7 +8024,7 @@ class WindowsApplication(QWidget):
             box.setWindowTitle(tr("Switch back to Easy mode?"))
             box.setText(tr("Switch back to Easy mode?"))
             box.setInformativeText(tr(
-                "Your custom painted zones will be paused — not deleted. "
+                "Your custom edge segments will be paused — not deleted. "
                 "If you turn Advanced edges back on later, they will come straight back."))
             proceed = box.addButton(tr("Switch to Easy mode"), QMessageBox.ButtonRole.AcceptRole)
             box.addButton(tr("Keep Advanced edges"), QMessageBox.ButtonRole.RejectRole)
@@ -7701,12 +8051,12 @@ class WindowsApplication(QWidget):
         if confirm:
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Warning)
-            box.setWindowTitle(tr("Delete all painted zones?"))
-            box.setText(tr("Delete all painted zones?"))
+            box.setWindowTitle(tr("Reset all custom edges?"))
+            box.setText(tr("Reset all custom edges?"))
             box.setInformativeText(tr(
-                "This permanently deletes your painted zones. "
+                "This permanently resets your custom edge segments. "
                 "Automatic touching edges and Easy overrides stay."))
-            confirm_btn = box.addButton(tr("Delete painted zones"), QMessageBox.ButtonRole.DestructiveRole)
+            confirm_btn = box.addButton(tr("Reset custom edges"), QMessageBox.ButtonRole.DestructiveRole)
             box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
             box.exec()
             if box.clickedButton() is not confirm_btn:
@@ -7956,7 +8306,7 @@ class WindowsApplication(QWidget):
         for ident, label, platform_name, status, uses, drives, driven in rows:
             drives_text = tr("Drives others: On") if drives else tr("Drives others: Off")
             driven_text = tr("Can be driven: On") if driven else tr("Can be driven: Off")
-            full_text = f"{label}  ·  {platform_name} · {status} · {uses}"
+            full_text = f"{label} · {platform_name} · {status} · {uses}"
             tooltip = f"{full_text}. {drives_text}. {driven_text}."
             button = widgets.ElidingActionButton(full_text, tooltip=tooltip)
             button.setProperty("vernier", "choice")
@@ -8299,6 +8649,12 @@ class WindowsApplication(QWidget):
             self._profile_settings(), machine, self.atlas_canvas.tiles.get(machine), display)
         self.atlas_canvas.on_toggle_lock = self._toggle_screen_lock
         self.atlas_canvas.on_easy_click = self._open_easy_edge_popover
+        self.atlas_canvas.on_screen_rename = self._begin_screen_rename
+        self.atlas_canvas.on_segment_click = self._open_segment_popover
+        self.atlas_canvas.on_segment_split = self._split_edge_segment
+        self.atlas_canvas.on_segment_resize = self._resize_edge_boundary
+        self.atlas_canvas.on_segment_merge = self._merge_edge_boundary
+        self.atlas_canvas.on_segment_focus = self._segment_focus_changed
         self.atlas_canvas.setMinimumHeight(260)
         self.atlas_canvas.setMaximumHeight(260)
         self.atlas_canvas.ledger_height = True
@@ -8372,10 +8728,7 @@ class WindowsApplication(QWidget):
         module.body.addWidget(self.profile_permissions_note)
         self.crossing_ledger = CrossingLedger(self)
         module.body.addWidget(self.crossing_ledger)
-        self.ways_explained = widgets.label(
-            tr("Each chip is a side of this screen; click one to add or remove it. The side a computer touches "
-            "crosses on its lit thirds; any other free side wraps round to it, arriving on its far side. "
-            "A corner is a diagonal push, shown as a square on the map."), "note", wrap=True)
+        self.ways_explained = widgets.label(edge_segments.editing_help(), "note", wrap=True)
         module.body.addWidget(self.ways_explained)
         return module
 
@@ -8597,7 +8950,7 @@ class WindowsApplication(QWidget):
             self._profile_event(crossing_state.remove_unpaired_peers, self._profile_machine(), peers)
 
     @_crossing_refresh
-    def _profile_event(self, event, *args) -> bool:
+    def _profile_event(self, event, *args, **kwargs) -> bool:
         if self._config is None:
             return False
         profile_events = (crossing_state.new_profile, crossing_state.rename_profile,
@@ -8617,6 +8970,7 @@ class WindowsApplication(QWidget):
             options = dict(now=time.time())
         else:
             options = dict(platform=app_config.CROSSING_PLATFORM, now=time.time())
+        options.update(kwargs)
         try:
             with app_config.SETTINGS_LOCK:
                 settings = app_config.load_settings(self.config_path)
@@ -8624,6 +8978,9 @@ class WindowsApplication(QWidget):
                 if outcome.get("accepted", True):
                     self._carry_crossing(outcome, phase="persist")
             if not outcome.get("accepted", True):
+                if event is crossing_state.set_screen_name and outcome.get("reason") == "profile_changed":
+                    self.crossing_page._cancel_screen_rename()
+                    return False
                 message = {"desk_full": tr("This desk is full. Remove an unused profile before adding more ways."),
                            "invalid_name": tr("Give the profile a name of 1 to 32 characters."),
                            "size_arrangement": tr("That size would overlap a screen or change a crossing."),
@@ -8715,7 +9072,7 @@ class WindowsApplication(QWidget):
         self.profile_archive.setVisible(on and bool(saved) and self.profile_archive_toggle.isChecked())
         self.profile_load_note.setVisible(self._profile_older_note)
         self.profile_ledger_module.eyebrow.setText(tr("Computers"))
-        self.profile_editing.setText(tr("Editing {name}'s ways ·").format(name=name))
+        self.profile_editing.setText(tr("Editing {name}'s ways").format(name=name))
         self.profile_editing_row.setVisible(remote)
         self.profile_editing.setVisible(remote)
         self.profile_back.setVisible(remote)
@@ -9164,7 +9521,15 @@ class WindowsApplication(QWidget):
             if callable(refresh):
                 refresh()
             from physical_sizes import measure
-            self._own_display_map = measure(desktop.display_map(), wayland=platform_parts.WAYLAND)
+            rects = desktop.display_map()
+            stable_reader = getattr(desktop, "stable_display_ids", None)
+            stable_ids = None
+            if callable(stable_reader):
+                try:
+                    stable_ids = stable_reader(rects)
+                except Exception:
+                    stable_ids = None
+            self._own_display_map = measure(rects, wayland=platform_parts.WAYLAND, stable_ids=stable_ids)
         self._refresh_headless_viewer_controls()
 
     def _screen_added(self, screen) -> None:
@@ -9729,11 +10094,19 @@ class WindowsApplication(QWidget):
         self.atlas_canvas.remote = remote
         self.atlas_canvas.read_only = self._profile_read_only()
         canvas_chosen = self.atlas_canvas.selected if self.atlas_canvas.selected in layout else chosen
+        name_map = {}
+        for peer_key, peer_tile in layout.items():
+            for disp_key in (peer_tile.get("displays") or {"0": {}}):
+                custom = profiles.screen_name(full, peer_key, str(disp_key), tile=peer_tile)
+                if custom:
+                    name_map[(peer_key, str(disp_key))] = custom
         self.atlas_canvas.set_tiles(layout, labels, tile_states, canvas_chosen, config.shortcut_goes_to,
                                     {entry["id"]: entry.get("shortcut_cycle", True) for entry in entries},
                                     capable, own_id=viewed_id,
                                     rename_values={entry["id"]: self._shown(entry.get("label") or entry.get("name") or "")
-                                                   for entry in entries})
+                                                   for entry in entries},
+                                    desk_zones=profiles.effective_zone_document(full),
+                                    advanced_edges=profiles.advanced_edges_on(full), screen_names=name_map)
         self.atlas_canvas.set_left_out(left_out, in_use, dormant)
         refresh_map_fixes = getattr(getattr(self, "crossing_page", None), "refresh_map_fixes", None)
         if refresh_map_fixes is not None:
@@ -10246,18 +10619,14 @@ class WindowsApplication(QWidget):
         self.shared_pointer_switch.toggled.connect(self._set_shared_pointer_mode)
         module.body.addWidget(self.shared_pointer_switch)
         self.shared_pointer_note = widgets.label(
-            tr("Enabled computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer. Turn this on on each computer."),
+            tr("Paired computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer."),
             "note", wrap=True,
         )
         module.body.addWidget(self.shared_pointer_note)
         return module
 
     def _set_shared_pointer_mode(self, enabled: bool) -> None:
-        if self._config is None:
-            return
-        self._config.shared_pointer_mode = bool(enabled)
-        self._persist()
-        self.sender.update_config(self._config)
+        self._save_paired_control("shared_pointer_mode", "shared_pointer", enabled)
 
     def _refresh_input_sources(self) -> None:
         if not hasattr(self, "source_choices") or self._config is None:
@@ -10576,18 +10945,28 @@ class WindowsApplication(QWidget):
         self.keyboard_sync_switch.toggled.connect(self._set_keyboard_sync)
         module.body.addWidget(self.keyboard_sync_switch)
         self.keyboard_sync_note = widgets.label(
-            tr("Enable on both computers to match the active input language."),
+            tr("Match the active input language with paired computers."),
             "note", wrap=True,
         )
         module.body.addWidget(self.keyboard_sync_note)
         return module
 
     def _set_keyboard_sync(self, enabled: bool) -> None:
+        self._save_paired_control("sync_keyboard_layout", "keyboard_layout", enabled)
+
+    def _save_paired_control(self, field, feature, enabled, *, author=True) -> bool:
         if self._config is None:
-            return
-        self._config.sync_keyboard_layout = bool(enabled)
-        self._persist()
+            return False
+        previous = getattr(self._config, field)
+        setattr(self._config, field, bool(enabled))
+        if not self._persist():
+            setattr(self._config, field, previous)
+            return False
         self.sender.update_config(self._config)
+        setup = getattr(self, "paired_setup", None)
+        if author and setup is not None:
+            setup.change(feature, bool(enabled))
+        return True
 
     def _set_modifier_style(self, value: str) -> None:
         self.modifier_note.setText(tr(MODIFIER_NOTES[value]))
@@ -11742,7 +12121,7 @@ class WindowsApplication(QWidget):
         self.colour_unlock_button.setText(tr("Stop following to edit colours") if locked else
                                           tr("Customise this crossing") if not own else
                                           tr("Choose Crossing colours") if shaking else
-                                          tr("Edit Shortcut colours") if inherited and supported else
+                                          tr("Edit shortcut colours") if inherited and supported else
                                           tr("Switch to {style} to edit its colours").format(
                         style=tr("Ring") if switching else tr("Glow")))
         self.glow_colour_choice.view.setVisible(not shaking)
@@ -12355,7 +12734,7 @@ class WindowsApplication(QWidget):
             return False
         return True
 
-    def _set_peer_send(self, token: str, enabled: bool) -> None:
+    def _set_peer_send(self, token: str, enabled: bool, *, author=True) -> bool:
         """This PC's input may go to that machine or not. Takes effect at once: the hooks that watch this
         PC's own keyboard are in only while some machine can be sent to."""
         # Home before the save: the links read `send` from the settings themselves, and one that read
@@ -12364,6 +12743,10 @@ class WindowsApplication(QWidget):
             self.sender.set_redirecting(False)
         if self._edit_peer(token, send=bool(enabled)):
             self._after_peers_edit()
+            if author:
+                self._author_paired_direction(token, send=bool(enabled))
+            return True
+        return False
 
     def _input_is_on(self, token: str) -> bool:
         """Whether this PC's input is on the machine paired under `token`."""
@@ -12372,11 +12755,15 @@ class WindowsApplication(QWidget):
             protocol.read_id(entry.get("id")) == on for entry in self._peer_entries if entry.get("token") == token
         )
 
-    def _set_peer_allow(self, token: str, enabled: bool) -> None:
+    def _set_peer_allow(self, token: str, enabled: bool, *, author=True) -> bool:
         """That machine may drive this PC or not. The listener stays up either way, since arrangements and
         settings still travel on its link; off ends its ownership and tells it (section 4)."""
         if self._edit_peer(token, allow_drive=bool(enabled)):
             self._after_peers_edit()
+            if author:
+                self._author_paired_direction(token, allow_drive=bool(enabled))
+            return True
+        return False
 
     def _set_peer_pin(self, token: str, enabled: bool) -> None:
         if self._edit_peer(token, host_pinned=bool(enabled)):
@@ -12452,6 +12839,10 @@ class WindowsApplication(QWidget):
             LOGGER.exception("The machines' settings could not be saved")
             return
         self._after_peers_edit()
+        setup = getattr(self, "paired_setup", None)
+        if setup is not None:
+            for entry in self.book.peers():
+                setup.direction(entry, **{field: bool(enabled)})
 
     def _refresh_tray_directions(self, *, peers=None) -> None:
         """Name each direction's scope and distinguish none, some and all machines being enabled."""
@@ -13807,6 +14198,7 @@ class WindowsApplication(QWidget):
     @_crossing_refresh
     def _reflect_config(self, config: Config, *, profile_only=False) -> None:
         """Every control on every page set from `config`, without any of them saving back."""
+        self._reflect_sidebar_layout(config.sidebar_by_task)
         set_divisor(effects.frame_divisor(config.frame_rate))
         for box in (self.dragging_switch, self.hold_switch, self.glow_toggle,
                     self.landing_toggle, self.tray_switch, self.tray_response_switch, self.pointer_switch,

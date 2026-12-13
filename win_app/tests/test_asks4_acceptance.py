@@ -152,6 +152,8 @@ class Asks4CrossingAcceptanceTests(unittest.TestCase):
 
     def setUp(self):
         actions_on_for(self, "test_wrap_click_saves_and_survives_refresh_then_click_disables_it")
+        if self._testMethodName == "test_select_zone_and_remove_does_not_invent_an_off_notch":
+            self.enterContext(mock.patch.object(feature_flags, "LEGACY_ZONE_EDITOR_ENABLED", True))
         desktop = crossing_fixture.kvm.platform_parts.desktop
         if hasattr(desktop, "local_display_map"):
             self.enterContext(mock.patch.object(desktop,

@@ -98,6 +98,7 @@ NEVER_SHOWN = {
     "crossing/Zone end (%)": "drawn zone range, only while a drawn zone is selected",
     "crossing/Crossing uses": "condition not traced",
     "crossing/Custom painted zones": "only when custom painted zones exist",
+    "crossing/Edge segments": "Reset all is shown only with custom segments (test_crossing_easy_qt)",
     "crossing/Profile": "condition not traced",
     "overview/Profile": "only when at least two shared profiles are available for a paired desktop",
     "design/Gradient stops": "custom colour editor draft in Gradient mode; Apply saves it",
@@ -159,9 +160,16 @@ EXPECTED = {
 
 def unexpected(records):
     """NOSAVE and SKIP records not named in EXPECTED, as failure lines."""
+    def edge_selection(record):
+        # Selecting an edge moves the map focus. Only an edit should save.
+        return (record["row"] == "crossing/main/[capability] Arrange screens"
+                and record["control"] == "Edge" and record["result"] == "NOSAVE"
+                and record["changed"] != record["value_before"] and record["opened"] == OPENS)
+
     return [f"{record['row']} / {record['control']}: {record['result']} ({record['problem']}), "
             f"and not named in EXPECTED" for record in records
-            if record["result"] in ("NOSAVE", "SKIP") and f"{record['row']}|{record['control']}" not in EXPECTED]
+            if record["result"] in ("NOSAVE", "SKIP") and not edge_selection(record)
+            and f"{record['row']}|{record['control']}" not in EXPECTED]
 
 
 def recorded(recorder):

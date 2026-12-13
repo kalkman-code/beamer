@@ -794,14 +794,31 @@ class ND1RowsTests(unittest.TestCase):
                                 text, original.attributesAtIndex_effectiveRange_(0, None)[0]).size().width
                         longest = max((catalogue.gettext(title) for catalogue in translations), key=measure)
                         with self.subTest(width=width, page=page, caption=title):
+                            wrap_width = row.title_wrap_width
                             try:
                                 alternative = AppKit.NSAttributedString.alloc().initWithString_attributes_(
                                     longest, original.attributesAtIndex_effectiveRange_(0, None)[0])
                                 view.setAttributedStringValue_(alternative)
+                                if wrap_width:
+                                    # OptionRow measures the installed language at construction.
+                                    # Swapping only the string left the English breakpoint in use.
+                                    row.title_wrap_width = alternative.size().width + 4
+                                    row.arrange(row.view.bounds().size.width)
                                 settle(self.window)
-                                self.assertGreaterEqual(view.frame().size.width + 1, alternative.size().width)
+                                if wrap_width and view.cell().wraps():
+                                    bounds = view.bounds()
+                                    available = view.cell().drawingRectForBounds_(bounds).size.width
+                                    ink = alternative.boundingRectWithSize_options_(
+                                        (available, 10000), AppKit.NSStringDrawingUsesLineFragmentOrigin)
+                                    self.assertGreaterEqual(bounds.size.height + 1, ink.size.height)
+                                    self.assertGreaterEqual(available + 1, ink.size.width)
+                                else:
+                                    self.assertGreaterEqual(view.frame().size.width + 1, alternative.size().width)
                             finally:
                                 view.setAttributedStringValue_(original)
+                                if wrap_width:
+                                    row.title_wrap_width = wrap_width
+                                    row.arrange(row.view.bounds().size.width)
                                 settle(self.window)
                     if arrow is not None:
                         caption_rect = view.convertRect_toView_(view.bounds(), row.view)

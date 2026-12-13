@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QAbstractButton, QStackedWidget, QSy
 import test_settings_ledger as ledger_fixture
 import kvm_bridge_win
 import pages_win
+from core.tests.audio_page_fixture import switch_on_for
 from core import support_matrix
 
 
@@ -62,7 +63,10 @@ class ApplicationAudioRouteTests(unittest.TestCase):
     def tearDownClass(cls):
         ledger_fixture.SettingsLedgerJourneys.tearDownClass.__func__(cls)
 
-    setUp = ledger_fixture.SettingsLedgerJourneys.setUp
+    def setUp(self):
+        switch_on_for(self, "test_audio_page_and_parity_are_reachable")
+        ledger_fixture.SettingsLedgerJourneys.setUp(self)
+
     tearDown = ledger_fixture.SettingsLedgerJourneys.tearDown
     settle = ledger_fixture.SettingsLedgerJourneys.settle
 
@@ -73,9 +77,14 @@ class ApplicationAudioRouteTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.window._page, "audio")
         self.assertTrue(self.window.audio_page.isVisible())
-        self.assertTrue(self.window.audio_page.automatic.toggle.isVisible())
+        self.assertTrue(self.window.audio_page.local_row.play_on_combo.isVisible())
+        self.assertTrue(self.window.audio_page.output.isVisible())
         self.assertEqual(self.window.stack.currentWidget().verticalScrollBar().value(), 0)
         self.assertFalse(self.window.audio_page.more.is_open)
+        self.assertFalse(self.window.audio_page.automatic.toggle.isVisible())
+        self.window.audio_page.open_more()
+        self.app.processEvents()
+        self.assertTrue(self.window.audio_page.automatic.toggle.isVisible())
         self.assertTrue(self.window.audio_page.automatic.toggle.isEnabled())
         self.assertTrue(self.window.audio_page.automatic.toggle.isChecked())
         self.assertFalse(self.window.audio_page.automatic.mic.isChecked())

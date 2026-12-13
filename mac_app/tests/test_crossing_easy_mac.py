@@ -243,6 +243,19 @@ class CrossingEasyMacTests(Page):
         self.assertEqual(pop.content_size().height, 400)
         self.assertTrue(pop.scroll.hasVerticalScroller())
 
+    def test_advanced_edges_search_reveals_the_map_switch_and_skips_an_empty_reset_section(self):
+        window = self._window()
+        page = window.crossing_page
+        page.show_advanced_edges(True)
+        self.assertTrue(page.sections['advanced-mode'].view.isHidden())
+        window.settings_filter.set_query("Advanced edges")
+        match = window.settings_filter.matches[0]
+        self.assertIs(window.settings_filter.targets[(match.page, match.key)][0], page.advanced_edges_row.view)
+        window.settings_filter.open_result(match)
+        self.assertFalse(page.showing_advanced_edges)
+        self.assertFalse(page.advanced_edges_switch.view.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(page.advanced_edges_switch.value)
+
     def test_advanced_edges_master_switch_pauses_and_restores_custom_zones(self):
         window = self._window()
         page = window.crossing_page
@@ -260,6 +273,7 @@ class CrossingEasyMacTests(Page):
         self.assertTrue(profiles.advanced_edges_on(settings))
         self.assertTrue(page.advanced_active_banner_view.isHidden())
         self.assertTrue(page.advanced_edges_switch.value)
+        self.assertFalse(page.sections['advanced-mode'].view.isHidden())
 
         # Turning Advanced off pauses custom zones without deleting them.
         window._toggle_advanced_edges(False, confirm=False)
@@ -282,9 +296,10 @@ class CrossingEasyMacTests(Page):
         window._reset_custom_zones(confirm=False)
         settings = self.store.current()
         self.assertFalse(profiles.has_own_custom_zones(settings))
+        self.assertTrue(page.sections['advanced-mode'].view.isHidden())
         self.assertEqual(profiles.effective_zone_document(settings)["zones"], [])
 
-    def test_painted_zones_open_crossing_straight_inside_advanced_edges_deck(self):
+    def test_painted_zones_open_crossing_on_map_with_advanced_edges_active(self):
         window = self._window()
         page = window.crossing_page
         custom_doc = desk_zones.paint(
@@ -299,30 +314,25 @@ class CrossingEasyMacTests(Page):
         window._select_page("overview")
         self.assertFalse(page.showing_advanced_edges)
         window._select_page("crossing")
-        self.assertTrue(page.showing_advanced_edges)
-        self.assertFalse(page.advanced_edges.isHidden())
-        self.assertTrue(page.main.isHidden())
-
-        # A link to a map section still lands on the map, with its target shown.
-        window._select_page("overview")
-        window.settings_filter.open_destination("crossing", "map", remember=False)
+        # Granular edge segments stay directly on the Crossing map rather than jumping to a Paint deck.
         self.assertFalse(page.showing_advanced_edges)
         self.assertFalse(page.main.isHidden())
-        # A link into the Advanced deck opens it.
+        self.assertTrue(window.atlas_canvas.advanced_edges)
+        self.assertTrue(page.advanced_edges_switch.value)
+
+        # A link into the secondary deck (VM screen) still opens it cleanly.
         window._select_page("overview")
         window.settings_filter.open_destination("crossing", "vm-screen", remember=False)
         self.assertTrue(page.showing_advanced_edges)
 
-        # Back to Crossing stays on the map until the page is opened again.
+        # Back to Crossing returns to the map.
         page.show_advanced_edges(False)
         self.assertFalse(page.main.isHidden())
 
-        # Switching to Easy pauses the zones, so Crossing then opens on the map.
+        # Switching Advanced edges off pauses custom segments and returns to Easy mode on the map.
         window._toggle_advanced_edges(False, confirm=False)
-        window._select_page("overview")
-        window._select_page("crossing")
-        self.assertFalse(page.showing_advanced_edges)
-        self.assertFalse(page.main.isHidden())
+        self.assertFalse(window.atlas_canvas.advanced_edges)
+        self.assertFalse(page.advanced_edges_switch.value)
 
     def test_narrow_screen_tiles_fit_their_label_whole(self):
         import diagram

@@ -2,6 +2,7 @@
 import math
 
 import AppKit
+import macos_compat
 import objc
 from core import crossing_state, feature_flags, node_mode, node_overview, overview, peerlist, profiles
 from core.i18n import N_, tr, trn
@@ -370,7 +371,7 @@ class OverviewPage:
         actions.setEdgeInsets_(AppKit.NSEdgeInsetsMake(0, 0, 0, 4))
         title = widgets.Label(tr('Profile'), theme.TYPE['body'], 600)
         title.view.setIdentifier_('overview-heading-profile')
-        title.view.setAccessibilityRole_(AppKit.NSAccessibilityHeadingRole)
+        title.view.setAccessibilityRole_(macos_compat.heading_role(AppKit))
         widgets.add(actions, widgets.hug(title.view), full_width=False)
         self.profile_chips = widgets.stack(False, spacing=6)
         self.profile_chips.setIdentifier_('overview-control-profile')
@@ -829,7 +830,7 @@ class OverviewPage:
         card.setIdentifier_('overview-group-' + group)
         content = widgets.stack(spacing=6)
         title = widgets.Label(tr('Response time'), theme.TYPE['body'], weight=700)
-        title.view.setAccessibilityRole_(AppKit.NSAccessibilityHeadingRole)
+        title.view.setAccessibilityRole_(macos_compat.heading_role(AppKit))
         title.view.setIdentifier_('overview-heading-' + group)
         widgets.squeeze(title.view, AppKit.NSLayoutPriorityDefaultHigh)
         # The title takes the row's spare width so the range sits at the card's trailing edge.
@@ -887,7 +888,7 @@ class OverviewPage:
         self.spark.setAccessibilityElement_(True)
         self.spark.setAccessibilityRole_(AppKit.NSAccessibilityImageRole)
         widgets.add(body, self.spark)
-        self.events_legend = widgets.Label(tr('Crossings  ·  Spikes over 20 ms  ·  Reconnects'),
+        self.events_legend = widgets.Label(tr('Crossings · Spikes over 20 ms · Reconnects'),
                                            theme.TYPE['small'], ink='ink_2', wrap=True)
         widgets.add(body, self.events_legend.view)
         self.connection_link = _Link(tr('Connection details'), lambda: self.open('computers', 'connection'),
@@ -947,10 +948,10 @@ class OverviewPage:
         parts = self._readout_parts
         width = self.column_width - 2 * tokens.GROUPED['option_inset']
         count = len(parts)
-        text = '  ·  '.join(parts)
+        text = ' · '.join(parts)
         while count > 1 and widgets.attributed(text, self.readout_line.size).size().width > width:
             count -= 1
-            text = '  ·  '.join(parts[:count])
+            text = ' · '.join(parts[:count])
         self.readout_line.set(text)
 
     def _fit_connection_actions(self):
@@ -1255,7 +1256,7 @@ class OverviewPage:
                 if key != 'p95':
                     compact.append(tr(caption) + ' ' + text)
         self._readout_parts = compact
-        self.readout_line.view.setToolTip_('  ·  '.join(parts))
+        self.readout_line.view.setToolTip_(' · '.join(parts))
         self._fit_connection_fields()
         self.spark.samples = samples or card['samples']
         self.spark.ages = ages or ([0] if card['samples'] else [])

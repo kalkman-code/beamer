@@ -92,6 +92,11 @@ class CornerMarks(Page):
         canvas = self.marked(off=True, notch=True, has_notch=True).atlas_canvas
         self.assertFalse(canvas.states[BEE]["corner_ways"])
         self.assertFalse(canvas.states[BEE].get("notch_way"))
+        # The segment editor only draws active ways. The standard map also
+        # offers inactive corners as dim click targets.
+        self.assertTrue(canvas.advanced_edges and canvas.easy_mode)
+        self.assertEqual(set(canvas.mark_layers), set())
+        canvas.set_advanced_edges(False)
         self.assertEqual(set(canvas.mark_layers), {
             (BEE, "corner", corner)
             for corner in ("top_left", "top_right", "bottom_left", "bottom_right")})
@@ -159,6 +164,11 @@ class CornerMarks(Page):
     def test_turning_ways_off_dims_corner_targets_and_removes_notch_layer(self):
         window = self.marked(notch=True, has_notch=True)
         canvas = window.atlas_canvas
+        # Stay in the corner editor across the settings refresh so the
+        # segment editor cannot remove and recreate the inactive targets.
+        canvas.set_easy_mode(False)
+        self.assertIn((BEE, "corner", "top_right"), canvas.mark_layers)
+        self.assertIn((BEE, "notch"), canvas.mark_layers)
         layers = dict(canvas.mark_layers)
         window._write_ways(BEE, corner=False, notch=False)
         window._load_ways()

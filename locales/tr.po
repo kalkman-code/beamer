@@ -93,6 +93,58 @@ msgstr "Ses · Yanıtınız bekleniyor"
 msgid "Mute this computer's speakers while I'm controlling the other one"
 msgstr "Diğer bilgisayarı kontrol ederken bu bilgisayarın hoparlörlerini sessize al"
 
+#: core/audio_page_model.py win_app/page_homes.py
+msgid "Audio switch"
+msgstr "Ses anahtarı"
+
+#: core/audio_page_model.py core/overview.py mac_app/audio_page.py win_app/audio_page.py win_app/page_homes.py
+msgid "Output device"
+msgstr "Çıkış aygıtı"
+
+#: core/audio_page_model.py win_app/page_homes.py
+msgid "Share microphone"
+msgstr "Mikrofon paylaş"
+
+#: core/audio_page_model.py
+msgid "App mixer"
+msgstr "Uygulama karıştırıcı"
+
+#: core/audio_page_model.py
+msgid "Play on"
+msgstr "Oynatma hedefi"
+
+#: core/audio_page_model.py core/input_sources.py core/node_editor_model.py core/node_runtime.py core/overview.py core/profiles.py mac_app/beam_ui.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/overview_page.py mac_app/settings_ledger.py win_app/beam_page.py win_app/crossing_page_qt.py win_app/diagram.py win_app/feature_previews.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/overview_page.py win_app/page_homes.py win_app/pages_win.py win_app/virtual_desktop_controls.py
+msgid "This computer"
+msgstr "Bu bilgisayar"
+
+#: core/audio_page_model.py
+msgid "Follow keyboard and mouse"
+msgstr "Klavye ve fareyi izle"
+
+#: core/audio_page_model.py
+msgid "Other apps"
+msgstr "Diğer uygulamalar"
+
+#: core/audio_page_model.py
+msgid "Same as computer"
+msgstr "Bilgisayarla aynı"
+
+#: core/audio_page_model.py mac_app/easy_edge_popover.py mac_app/edge_tools.py mac_app/grouped_crossing_pages.py mac_app/shortcut_customiser.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/shortcut_customiser.py
+msgid "Reset"
+msgstr "Sıfırla"
+
+#: core/audio_page_model.py core/key_routes.py
+msgid "Mute"
+msgstr "Sessize al"
+
+#: core/audio_page_model.py
+msgid "Unmute"
+msgstr "Sesi aç"
+
+#: core/audio_page_model.py
+msgid "Volume"
+msgstr "Ses düzeyi"
+
 #: core/audio_page_model.py
 msgid "Audio routing is off."
 msgstr "Ses yönlendirmesi kapalı."
@@ -133,6 +185,10 @@ msgstr "Alıcı bilgisayar zaten ses gönderiyor."
 msgid "Sound plays where your keyboard and mouse are."
 msgstr "Ses, klavye ve fareyi kullandığınız yerde çalar."
 
+#: core/audio_page_model.py
+msgid "Saved computer (unavailable)"
+msgstr "Kaydedilen bilgisayar (kullanılamıyor)"
+
 #: core/audio_page_model.py mac_app/bridge.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/wake.py win_app/pages_win.py
 msgid "the other computer"
 msgstr "diğer bilgisayar"
@@ -144,6 +200,22 @@ msgstr "Yanıtınız bekleniyor"
 #: core/audio_page_model.py
 msgid "Take control of a paired computer to hear its sound"
 msgstr "Sesini duymak için eşleştirilmiş bir bilgisayarı kontrol edin"
+
+#: core/audio_page_model.py
+msgid "Saved output unavailable. Choose another output."
+msgstr "Kaydedilen çıkış kullanılamıyor. Başka bir çıkış seçin."
+
+#: core/audio_page_model.py mac_app/audio_page.py win_app/audio_page.py
+msgid "Muted"
+msgstr "Sessiz"
+
+#: core/audio_page_model.py
+msgid "Uses built-in macOS audio capture. No extra driver needed to hear sound."
+msgstr "Yerleşik macOS ses yakalamayı kullanır. Sesi duymak için ek sürücü gerekmez."
+
+#: core/audio_page_model.py
+msgid "Per-app routing captures each app cleanly. Original speaker mute per app is coming after Windows verification."
+msgstr "Uygulama bazlı yönlendirme her uygulamayı temiz biçimde yakalar. Uygulama bazında yerel hoparlör susturma Windows doğrulamasının ardından gelecektir."
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -176,7 +248,7 @@ msgstr "Diğer bilgisayarlardan gelen ses kapalı"
 msgid "Pair a computer to hear its sound"
 msgstr "Sesini duymak için bir bilgisayar eşleştirin"
 
-#: core/audio_page_model.py mac_app/tray_menu.py win_app/kvm_bridge_win.py
+#: core/audio_page_model.py mac_app/audio_page.py mac_app/tray_menu.py win_app/audio_page.py win_app/kvm_bridge_win.py
 msgid "Open Computers"
 msgstr "Bilgisayarlar'ı aç"
 
@@ -200,7 +272,7 @@ msgstr "Ses için onay gerekiyor."
 msgid "Audio is paused"
 msgstr "Ses duraklatıldı"
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py mac_app/audio_page.py win_app/audio_page.py
 msgid "Choose a device"
 msgstr "Cihaz seç"
 
@@ -208,6 +280,22 @@ msgstr "Cihaz seç"
 #: core/audio_page_model.py core/audio_product.py mac_app/screen_view_window.py win_app/screen_view_window.py
 msgid "Try again"
 msgstr "Yeniden dene"
+
+#: core/audio_page_model.py
+msgid "Waiting for app to open"
+msgstr "Uygulamanın açılması bekleniyor"
+
+#: core/audio_page_model.py
+msgid "Playing here"
+msgstr "Burada çalıyor"
+
+#: core/audio_page_model.py
+msgid "Follows keyboard and mouse"
+msgstr "Klavye ve fareyi izler"
+
+#: core/audio_page_model.py
+msgid "Muted here"
+msgstr "Burada sessizde"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -264,6 +352,11 @@ msgid "Show fix on {name}"
 msgstr "Çözümü {name} bilgisayarında göster"
 
 #: core/audio_page_model.py
+#, python-brace-format
+msgid "Playing on {name}"
+msgstr "{name} üzerinde çalıyor"
+
+#: core/audio_page_model.py
 msgid "Saved choice (unavailable)"
 msgstr "Kaydedilen seçim (kullanılamıyor)"
 
@@ -316,6 +409,14 @@ msgstr "{name} için sanal mikrofon gerekiyor."
 msgid "{name} needs attention. {reason}"
 msgstr "{name} ilgilenmeni gerektiriyor. {reason}"
 
+#: core/audio_page_model.py
+msgid "Playing here · Custom app routing"
+msgstr "Burada çalıyor · Özel uygulama yönlendirmesi"
+
+#: core/audio_page_model.py
+msgid "Following keyboard and mouse · Playing here"
+msgstr "Klavye ve fareyi izliyor · Burada çalıyor"
+
 #: core/audio_page_model.py core/first_setup.py mac_app/kvm_bridge_app.py mac_app/notices.py win_app/audio_page.py win_app/audio_toast_win.py win_app/kvm_bridge_win.py
 msgid "Allow"
 msgstr "İzin ver"
@@ -334,11 +435,55 @@ msgstr "{name} mikrofonunu kapalı tutuyor"
 msgid "{name} has turned off incoming sound"
 msgstr "{name} gelen sesi kapattı"
 
+#: core/audio_page_model.py
+msgid "Playing on this computer"
+msgstr "Bu bilgisayarda çalıyor"
+
 # Machine-translated draft, awaiting native speaker review.
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Microphone in call apps: {name}"
 msgstr "Arama uygulamalarındaki mikrofon: {name}"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Following keyboard and mouse · Playing on {name}"
+msgstr "Klavye ve fareyi izliyor · {name} üzerinde çalıyor"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Waiting for {name} to connect"
+msgstr "{name} bağlantısı bekleniyor"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Follows keyboard and mouse · Playing on {name}"
+msgstr "Klavye ve fareyi izler · {name} üzerinde çalıyor"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Update Beamer on {name} to route audio directly"
+msgstr "Sesi doğrudan yönlendirmek için {name} bilgisayarında Beamer’ı güncelleyin"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Audio approval is needed for {name}"
+msgstr "{name} için ses onayı gerekiyor"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Ask {name} to allow audio"
+msgstr "{name} bilgisayarından ses izni iste"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Connecting to {name}…"
+msgstr "{name} ile bağlantı kuruluyor…"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Ready to play on {name}"
+msgstr "{name} üzerinde çalmaya hazır"
 
 #: core/audio_product.py
 msgid "Choose connected headphones. Audio will not fall back to speakers."
@@ -517,16 +662,16 @@ msgstr "Sistem sesine izin ver"
 
 # Machine-translated, review requested.
 #: core/audio_product.py
-msgid "Open Microphone Settings"
+msgid "Open microphone settings"
 msgstr "Mikrofon ayarlarını aç"
 
 #: core/audio_product.py
-msgid "Open Privacy Settings"
+msgid "Open privacy settings"
 msgstr "Gizlilik ayarlarını aç"
 
 # Machine-translated, review requested.
 #: core/audio_product.py
-msgid "Open Sound Settings"
+msgid "Open sound settings"
 msgstr "Ses ayarlarını aç"
 
 # Machine-translated, review requested.
@@ -829,10 +974,6 @@ msgid "The selected app is not playing audio yet. Play audio in the selected app
 msgstr "Seçili uygulama henüz ses çalmıyor. Seçili uygulamada ses çalın, ardından Uygulama sesine izin ver'i yeniden seçin."
 
 #: core/audio_service.py
-msgid "Audio session ended. Resume audio to try again."
-msgstr "Ses oturumu sona erdi. Yeniden denemek için sesi sürdürün."
-
-#: core/audio_service.py
 msgid "Audio stopped. Check the selected apps and headphones, then resume audio."
 msgstr "Ses durduruldu. Seçili uygulamaları ve kulaklığı kontrol edip sesi sürdürün."
 
@@ -847,6 +988,10 @@ msgstr "Sistem sesi izni verilmedi. Ses paylaşımı durduruldu. Yeniden denemek
 #: core/audio_service.py
 msgid "The destination did not answer the audio request. Check its Audio page and the connection, then resume audio."
 msgstr "Hedef, ses isteğine yanıt vermedi. Hedefin Ses sayfasını ve bağlantıyı kontrol edip sesi sürdürün."
+
+#: core/audio_service.py
+msgid "Audio session ended. Resume audio to try again."
+msgstr "Ses oturumu sona erdi. Yeniden denemek için sesi sürdürün."
 
 #: core/audio_service.py
 msgid "The selected app stopped playing audio or did not start in time. Play audio in the selected app, then select Resume audio."
@@ -877,16 +1022,16 @@ msgid "The other computer stopped audio. Check its Audio page before resuming au
 msgstr "Diğer bilgisayar sesi durdurdu. Sesi sürdürmeden önce onun Ses sayfasını kontrol edin."
 
 #: core/audio_service.py
-msgid "The selected audio output could not be opened. Choose another available output, then select Resume audio here."
-msgstr "Seçili ses çıkışı açılamadı. Başka bir kullanılabilir çıkış seçin, ardından burada Sesi sürdür'ü seçin."
-
-#: core/audio_service.py
 msgid "The audio connection cannot reach the other computer. Check the network and Beamer's Local Network access in System Settings, then select Resume audio."
 msgstr "Ses bağlantısı diğer bilgisayara ulaşamıyor. Ağı ve Sistem Ayarları'nda Beamer'ın Yerel Ağ erişimini kontrol edin, ardından Sesi sürdür'ü seçin."
 
 #: core/audio_service.py
 msgid "Audio stopped because capture, playback or the audio connection failed. Check the selected app and output, then resume audio."
 msgstr "Yakalama, çalma veya ses bağlantısı başarısız olduğu için ses durduruldu. Seçili uygulamayı ve çıkışı kontrol edip sesi sürdürün."
+
+#: core/audio_service.py
+msgid "The selected audio output could not be opened. Choose another available output, then select Resume audio here."
+msgstr "Seçili ses çıkışı açılamadı. Başka bir kullanılabilir çıkış seçin, ardından burada Sesi sürdür'ü seçin."
 
 # Machine-translated draft, awaiting native speaker review.
 #: core/audio_status_copy.py
@@ -2026,6 +2171,56 @@ msgstr "Ana disk kullanımı kullanılamıyor"
 msgid "Home disk · {used} GB used · {free} GB free"
 msgstr "Ana disk · {used} GB kullanılıyor · {free} GB boş"
 
+#: core/edge_segments.py
+msgid "Select an edge on the map to choose where the pointer crosses. Turn on Advanced edges to split an edge, block a section or move a divider."
+msgstr "İşaretçinin nereden geçeceğini belirlemek için haritada bir kenar seçin. Bir kenarı bölmek, bir bölümü engellemek veya bir ayırıcıyı taşımak için “Gelişmiş kenarlar”ı açın."
+
+#: core/edge_segments.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines.py win_app/diagram.py win_app/grouped_crossing_pages.py
+msgid "Blocked"
+msgstr "Engellendi"
+
+#: core/edge_segments.py mac_app/diagram.py win_app/diagram.py win_app/kvm_bridge_win.py
+msgid "Crosses"
+msgstr "Geçiş yapar"
+
+#: core/edge_segments.py mac_app/kvm_bridge_app.py win_app/zone_painter.py
+msgid "Action"
+msgstr "Eylem"
+
+#: core/edge_segments.py mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Wrap"
+msgstr "Karşıya geç"
+
+#: core/edge_segments.py mac_app/mobile_page.py
+msgid "Terminal"
+msgstr "Terminal"
+
+#: core/edge_segments.py win_app/virtual_desktop_controls.py
+msgid "Next"
+msgstr "Sonraki"
+
+#: core/edge_segments.py core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+msgid "Next desktop"
+msgstr "Sonraki masaüstü"
+
+#: core/edge_segments.py win_app/virtual_desktop_controls.py
+msgid "Previous"
+msgstr "Önceki"
+
+#: core/edge_segments.py core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+msgid "Previous desktop"
+msgstr "Önceki masaüstü"
+
+#: core/edge_segments.py mac_app/easy_edge_popover.py mac_app/local_actions_ui.py win_app/easy_edge_popover.py win_app/zone_painter.py
+#, python-brace-format
+msgid "Desktop {number}"
+msgstr "Masaüstü {number}"
+
+#: core/edge_segments.py win_app/diagram.py
+#, python-brace-format
+msgid "Crosses to {computer}"
+msgstr "{computer} bilgisayarına geçer"
+
 #: core/effect_gallery.py mac_app/pages.py
 msgid "Light & Optics"
 msgstr "Işık ve Optik"
@@ -2459,6 +2654,14 @@ msgid "Receiving"
 msgstr "Alma"
 
 #: core/file_transfer.py
+msgid "Ready to paste"
+msgstr "Yapıştırmaya hazır"
+
+#: core/file_transfer.py
+msgid "Exceeds the copy-paste limit. Accept to save instead."
+msgstr "Kopyala-yapıştır sınırını aşıyor. Bunun yerine kaydetmek için kabul edin."
+
+#: core/file_transfer.py
 msgid "Declined"
 msgstr "Reddedildi"
 
@@ -2519,6 +2722,11 @@ msgid "The offer expired"
 msgstr "Teklifin süresi doldu"
 
 #: core/file_transfer.py
+#, python-brace-format
+msgid "Exceeds the {limit} copy-paste limit. Accept to save instead."
+msgstr "{limit} kopyala-yapıştır sınırını aşıyor. Bunun yerine kaydetmek için kabul edin."
+
+#: core/file_transfer.py
 msgid "Files"
 msgstr "Dosyalar"
 
@@ -2529,6 +2737,11 @@ msgstr "Zaten dört dosya aktarımı etkin"
 #: core/file_transfer.py
 msgid "Too many offers are waiting from this computer"
 msgstr "Bu bilgisayardan çok fazla teklif bekliyor"
+
+#: core/file_transfer.py
+#, python-brace-format
+msgid "Exceeds the {limit} copy-paste limit by {excess}. Accept to save instead."
+msgstr "{limit} kopyala-yapıştır sınırını {excess} aşıyor. Bunun yerine kaydetmek için kabul edin."
 
 #: core/file_transfer.py
 msgid "This transfer has ended"
@@ -3027,10 +3240,6 @@ msgstr "Adsız bilgisayar"
 msgid "{keyboard}; {mouse}"
 msgstr "{keyboard}; {mouse}"
 
-#: core/input_sources.py core/node_editor_model.py core/node_runtime.py core/overview.py core/profiles.py mac_app/beam_ui.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/overview_page.py mac_app/settings_ledger.py win_app/beam_page.py win_app/crossing_page_qt.py win_app/diagram.py win_app/feature_previews.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/overview_page.py win_app/page_homes.py win_app/pages_win.py win_app/virtual_desktop_controls.py
-msgid "This computer"
-msgstr "Bu bilgisayar"
-
 #: core/input_sources.py
 #, python-brace-format
 msgid "Keyboard from {name}"
@@ -3069,10 +3278,6 @@ msgstr "Sesi aç"
 #: core/key_routes.py
 msgid "Volume down"
 msgstr "Sesi kıs"
-
-#: core/key_routes.py
-msgid "Mute"
-msgstr "Sessize al"
 
 #: core/key_routes.py
 msgid "Escape"
@@ -3437,7 +3642,7 @@ msgstr "Süreyi karıştır"
 msgid "Favourite effects"
 msgstr "Favori efektler"
 
-#: core/node_editor_model.py core/node_overview.py core/node_runtime.py core/pinned_portal.py mac_app/app_beam_page.py mac_app/feature_previews.py win_app/app_beam_page.py win_app/beam_page.py win_app/feature_previews.py win_app/kvm_bridge_win.py
+#: core/node_editor_model.py core/node_overview.py core/node_runtime.py core/pinned_portal.py mac_app/app_beam_page.py mac_app/feature_previews.py mac_app/kvm_bridge_app.py win_app/app_beam_page.py win_app/beam_page.py win_app/feature_previews.py win_app/kvm_bridge_win.py
 msgid "Paired computer"
 msgstr "Eşleştirilmiş bilgisayar"
 
@@ -3693,10 +3898,6 @@ msgstr "Paylaşılan panoyu kabul et"
 #: core/overview.py mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Allow incoming file offers"
 msgstr "Gelen dosya tekliflerine izin ver"
-
-#: core/overview.py mac_app/audio_page.py win_app/audio_page.py
-msgid "Output device"
-msgstr "Çıkış aygıtı"
 
 #: core/overview.py mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/grouped_design_pages.py win_app/kvm_bridge_win.py win_app/page_homes.py
 msgid "Appearance"
@@ -4561,7 +4762,7 @@ msgstr "Kabul et"
 msgid "Move the pointer across its edge to control it."
 msgstr "Denetlemek için işaretçiyi kenarından geçirin."
 
-#: core/reverse_desktop.py
+#: core/reverse_desktop.py mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Stop"
 msgstr "Durdur"
 
@@ -4849,6 +5050,11 @@ msgstr "Bağlantıyı ve yanıt sürelerini kontrol edin."
 msgid "Configure this computer's connection settings."
 msgstr "Bu bilgisayarın bağlantı ayarlarını yapılandırın."
 
+#: core/screen_names.py mac_app/diagram.py mac_app/display_peer_ui.py mac_app/edge_tools.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/phone_video_ui.py mac_app/screen_view_source.py win_app/diagram.py win_app/display_peer_controls.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/phone_video_ui.py win_app/zone_painter.py
+#, python-brace-format
+msgid "Screen {number}"
+msgstr "Ekran {number}"
+
 #: core/screen_options.py
 msgid "Use default"
 msgstr "Varsayılanı kullan"
@@ -4861,6 +5067,14 @@ msgstr "Kenarda"
 msgid "Always centre"
 msgstr "Her zaman ortala"
 
+#: core/settings_catalogue.py
+msgid "Group sidebar pages by task"
+msgstr "Kenar çubuğundaki sayfaları göreve göre grupla"
+
+#: core/settings_catalogue.py
+msgid "Show related pages together on this computer. Keyboard shortcuts stay the same."
+msgstr "Bu bilgisayarda ilgili sayfaları bir arada gösterir. Klavye kısayolları değişmez."
+
 #: core/settings_catalogue.py mac_app/node_shell_mac.py mac_app/node_window.py win_app/node_shell_qt.py win_app/node_window.py
 msgid "Overview"
 msgstr "Genel bakış"
@@ -4872,6 +5086,22 @@ msgstr "Tuş ve fare"
 #: core/settings_catalogue.py win_app/kvm_bridge_win.py
 msgid "Readiness"
 msgstr "Hazırlık"
+
+#: core/settings_catalogue.py
+msgid "Set up"
+msgstr "Kurulum"
+
+#: core/settings_catalogue.py core/shortcut_customiser.py
+msgid "Move between computers"
+msgstr "Bilgisayarlar arasında geçiş"
+
+#: core/settings_catalogue.py mac_app/settings_ledger.py
+msgid "Share"
+msgstr "Paylaş"
+
+#: core/settings_catalogue.py
+msgid "Look and feel"
+msgstr "Görünüm"
 
 #: core/settings_catalogue.py mac_app/kvm_bridge_app.py
 msgid "Show response time in menu bar"
@@ -5084,6 +5314,88 @@ msgstr "{machines} tarafına gönderildi. Geri al önceki değeri geri yükler."
 msgid "Shared from this Mac with {machines}."
 msgstr "Bu Mac'ten {machines} ile paylaşılıyor."
 
+#: core/setup_once.py
+msgid "file receiving"
+msgstr "dosya alma"
+
+#: core/setup_once.py
+msgid "copied-file staging"
+msgstr "kopyalanan dosyaları hazırlama"
+
+#: core/setup_once.py
+msgid "clipboard sharing"
+msgstr "pano paylaşımı"
+
+#: core/setup_once.py
+msgid "clipboard receiving"
+msgstr "pano içeriğini alma"
+
+#: core/setup_once.py
+msgid "screen viewing"
+msgstr "ekran görüntüleme"
+
+#: core/setup_once.py
+msgid "keyboard layout sync"
+msgstr "klavye düzeni eşitleme"
+
+#: core/setup_once.py
+msgid "shared pointer"
+msgstr "paylaşılan işaretçi"
+
+#: core/setup_once.py
+msgid "control from this computer"
+msgstr "bu bilgisayardan denetim"
+
+#: core/setup_once.py
+msgid "incoming control"
+msgstr "başka bir bilgisayardan denetim"
+
+#: core/setup_once.py
+msgid "This computer can request your main screen. You can turn off access in Computers."
+msgstr "Bu bilgisayar ana ekranınızı görüntülemek için izin isteyebilir. Erişimi Bilgisayarlar bölümünden kapatabilirsiniz."
+
+#: core/setup_once.py
+msgid "This setting applies to this computer and its paired computers."
+msgstr "Bu ayar hem bu bilgisayar hem de eşlendiği bilgisayarlar için geçerlidir."
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "{computer} set up {feature}. Turn it on here too?"
+msgstr "{computer} adlı bilgisayarda “{feature}” ayarlandı. Burada da açılsın mı?"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Setting up on {computer}…"
+msgstr "{computer} üzerinde ayarlanıyor…"
+
+#: core/setup_once.py
+msgid "Set up screen viewing"
+msgstr "Ekran görüntülemeyi ayarla"
+
+#: core/setup_once.py mac_app/machines_panel.py mac_app/screen_view_feature.py win_app/machines_win.py win_app/screen_view_feature.py
+msgid "View screen"
+msgstr "Ekranı görüntüle"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Will set up on {computer} when it's connected"
+msgstr "{computer} bağlandığında ayarlanacak"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Update Beamer on {computer} to finish setup"
+msgstr "Kurulumu tamamlamak için {computer} üzerinde Beamer’ı güncelleyin"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "Waiting for {computer} to approve screen viewing"
+msgstr "{computer} adlı bilgisayarın ekran görüntülemeyi onaylaması bekleniyor"
+
+#: core/setup_once.py
+#, python-brace-format
+msgid "{computer} left screen viewing off"
+msgstr "{computer} adlı bilgisayarda ekran görüntüleme kapalı kaldı"
+
 #: core/shell_send.py
 msgid "Choose between 1 and 256 files or folders."
 msgstr "1 ile 256 arasında dosya veya klasör seçin."
@@ -5200,14 +5512,6 @@ msgstr "Yapıştır"
 msgid "Select all"
 msgstr "Tümünü seç"
 
-#: core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
-msgid "Previous desktop"
-msgstr "Önceki masaüstü"
-
-#: core/shortcut_customiser.py mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
-msgid "Next desktop"
-msgstr "Sonraki masaüstü"
-
 #: core/shortcut_customiser.py
 msgid "Normal desktop"
 msgstr "Normal masaüstü"
@@ -5219,10 +5523,6 @@ msgstr "Önceki ayara dön"
 #: core/shortcut_customiser.py
 msgid "Switch between computers"
 msgstr "Bilgisayarlar arasında geçiş yap"
-
-#: core/shortcut_customiser.py
-msgid "Move between computers"
-msgstr "Bilgisayarlar arasında geçiş"
 
 #: core/shortcut_customiser.py win_app/kvm_bridge_win.py
 msgid "Always return home"
@@ -5404,14 +5704,6 @@ msgid "Windows: UAC prompts, the sign-in screen and the lock screen can be drive
 msgstr "Windows: UAC istemleri, oturum açma ekranı ve kilit ekranı yalnızca Kurulum bölümünde 'Güvenli masaüstü' seçildiğinde ve bir yönetici kontrol eden bilgisayarı onayladığında yönetilebilir. İzleme dörtgeni hareketleri bir Mac üzerinden gelir. Ses için yerel yardımcı uygulama, Opus ve açık yakalama ile alma izinleri gerekir."
 
 #: core/support_matrix.py
-msgid "Linux: native audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Virtual desktop actions depend on the desktop. No trackpad gestures."
-msgstr "Linux: Yerel ses için PipeWire ve Opus gerekir. Flatpak sürümünde ses kullanılamaz. Sanal masaüstü eylemleri masaüstü ortamına bağlıdır. İzleme dörtgeni hareketleri desteklenmez."
-
-#: core/support_matrix.py
-msgid "Wayland: the shortcut only returns input. No crossing animation, local desktop edge actions, full-screen detection, separate keyboard or mouse sending, or global Beam gesture capture. Input controls depend on the desktop portal. Tray support depends on the desktop."
-msgstr "Wayland: Kısayol yalnızca girişi geri getirir. Geçiş animasyonu, yerel masaüstü kenar eylemleri, tam ekran algılama, klavye veya fareyi ayrı gönderme ya da genel Beam hareket yakalama yoktur. Giriş denetimleri masaüstü portalına bağlıdır. Sistem tepsisi desteği masaüstü ortamına bağlıdır."
-
-#: core/support_matrix.py
 msgid "Pair and name computers"
 msgstr "Bilgisayarları eşleştirme ve adlandırma"
 
@@ -5424,8 +5716,8 @@ msgid "Cross at a screen edge"
 msgstr "Ekran kenarından geçiş"
 
 #: core/support_matrix.py
-msgid "Edge parts, corners and drawn zones"
-msgstr "Kenar bölümleri, köşeler ve çizilen bölgeler"
+msgid "Edge segments and corners"
+msgstr "Kenar bölümleri ve köşeler"
 
 #: core/support_matrix.py
 msgid "Cross through the Mac notch"
@@ -5548,6 +5840,22 @@ msgid "Connection diagnostics and Wake-on-LAN"
 msgstr "Bağlantı tanılama ve Wake-on-LAN"
 
 #: core/support_matrix.py
+msgid "Linux: native audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Virtual desktop actions depend on the desktop. No trackpad gestures."
+msgstr "Linux: Yerel ses için PipeWire ve Opus gerekir. Flatpak sürümünde ses kullanılamaz. Sanal masaüstü eylemleri masaüstü ortamına bağlıdır. İzleme dörtgeni hareketleri desteklenmez."
+
+#: core/support_matrix.py
+msgid "On Linux, audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Beamer cannot use trackpad gestures on Linux."
+msgstr "Linux’ta ses için PipeWire ve Opus gerekir. Flatpak’te ses kullanılamaz. Beamer, Linux’ta izleme dörtgeni hareketlerini kullanamaz."
+
+#: core/support_matrix.py
+msgid "Wayland: the shortcut only returns input. No crossing animation, local desktop edge actions, full-screen detection, separate keyboard or mouse sending, or global Beam gesture capture. Input controls depend on the desktop portal. Tray support depends on the desktop."
+msgstr "Wayland: Kısayol yalnızca girişi geri getirir. Geçiş animasyonu, yerel masaüstü kenar eylemleri, tam ekran algılama, klavye veya fareyi ayrı gönderme ya da genel Beam hareket yakalama yoktur. Giriş denetimleri masaüstü portalına bağlıdır. Sistem tepsisi desteği masaüstü ortamına bağlıdır."
+
+#: core/support_matrix.py
+msgid "On Wayland, the shortcut only brings input home. Crossing animations, full-screen detection and sending the keyboard or mouse separately are unavailable. Input controls depend on the desktop portal. Tray support depends on the desktop."
+msgstr "Wayland’de kısayol yalnızca denetimi bu bilgisayara geri getirir. Geçiş animasyonları, tam ekran algılama ve klavye ile fare girdilerini ayrı ayrı gönderme özellikleri kullanılamaz. Girdi denetimleri masaüstü portalına bağlıdır. Sistem tepsisi desteği masaüstü ortamına bağlıdır."
+
+#: core/support_matrix.py
 msgid "Yes describes an implemented desktop feature, not a successful test of your current devices. Permissions and pairing still apply."
 msgstr "Evet, mevcut cihazlarınızda başarılı bir testi değil, uygulanmış bir masaüstü özelliğini belirtir. İzinler ve eşleştirme yine de geçerlidir."
 
@@ -5651,7 +5959,7 @@ msgstr "bu bilgisayar"
 msgid "middle"
 msgstr "orta"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Top"
 msgstr "Üst"
 
@@ -5659,15 +5967,15 @@ msgstr "Üst"
 msgid "Middle"
 msgstr "Orta"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Bottom"
 msgstr "Alt"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Left"
 msgstr "Sol"
 
-#: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
+#: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Right"
 msgstr "Sağ"
 
@@ -6024,19 +6332,53 @@ msgstr "Mikrofon"
 msgid "App to share"
 msgstr "Paylaşılacak uygulama"
 
+#: mac_app/audio_page.py win_app/audio_page.py
+msgid "Pair a computer to route and mix sound between computers."
+msgstr "Bilgisayarlar arasında sesi yönlendirmek ve karıştırmak için bir bilgisayar eşleştirin."
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "{name}, play on"
+msgstr "{name}, oynatma hedefi"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "Volume for {name}"
+msgstr "{name} için ses düzeyi"
+
 #: mac_app/audio_page.py mac_app/automatic_audio.py win_app/audio_page.py win_app/automatic_audio.py
 msgid "The audio setting could not be saved. Try again."
 msgstr "Ses ayarı kaydedilemedi. Yeniden deneyin."
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "Unmute {name}"
+msgstr "{name} sesini aç"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "Mute {name}"
+msgstr "{name} sesini kapat"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "App mixer ({count}) {arrow}"
+msgstr "Uygulama karıştırıcı ({count}) {arrow}"
+
+#: mac_app/audio_page.py win_app/audio_page.py
+#, python-brace-format
+msgid "App mixer {arrow}"
+msgstr "Uygulama karıştırıcı {arrow}"
 
 #: mac_app/automatic_audio.py
 msgid "Waiting for macOS permission…"
 msgstr "macOS izni bekleniyor…"
 
-#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py
+#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/setup_once_ui.py
 msgid "Turn on"
 msgstr "Aç"
 
-#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/screen_view_source.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/screen_view_source_ui.py win_app/secure_settings_ui.py
+#: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/screen_view_source.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/screen_view_source_ui.py win_app/secure_settings_ui.py win_app/setup_once_ui.py
 msgid "Not now"
 msgstr "Şimdi değil"
 
@@ -6092,7 +6434,7 @@ msgstr "Tüm işlem ayrıntıları"
 msgid "Complete action, branches, text values and local bindings"
 msgstr "Tüm eylem, dallar, metin değerleri ve yerel bağlamalar"
 
-#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
+#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
 msgid "Cancel"
 msgstr "İptal"
 
@@ -7018,7 +7360,7 @@ msgstr "Diğer bilgisayar geçiş tutmayı onaylamadı."
 msgid "Crossing is still paused on the other computer."
 msgstr "Geçiş diğer bilgisayarda hâlâ duraklatılmış."
 
-#: mac_app/bridge.py mac_app/kvm_bridge_app.py win_app/files_view.py win_app/kvm_bridge_win.py win_app/node_window.py
+#: mac_app/bridge.py mac_app/kvm_bridge_app.py win_app/files_view.py win_app/kvm_bridge_win.py win_app/node_window.py win_app/setup_once_ui.py
 msgid "Beamer"
 msgstr "Beamer"
 
@@ -7183,12 +7525,12 @@ msgid "Back to Crossing"
 msgstr "Geçiş sayfasına dön"
 
 #: mac_app/crossing_page.py mac_app/kvm_bridge_app.py
-msgid "●  Crosses"
-msgstr "●  Geçiş yapar"
+msgid "● Crosses"
+msgstr "● Geçiş yapar"
 
 #: mac_app/crossing_page.py
-msgid "●  Offline"
-msgstr "●  Çevrimdışı"
+msgid "● Offline"
+msgstr "● Çevrimdışı"
 
 #: mac_app/crossing_page.py win_app/crossing_page_qt.py
 msgid "Done arranging"
@@ -7227,13 +7569,13 @@ msgstr "Hangi bilgisayar seçili olursa olsun bu Mac'e özeldir."
 msgid "Gradient of {count} stops at {angle} degrees: {colours}"
 msgstr "{angle} derecede {count} duraklı degrade: {colours}"
 
+#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
+msgid "Stops"
+msgstr "Duraklar"
+
 #: mac_app/custom_colour_editor.py
 msgid "Remove the last stop"
 msgstr "Son renk durağını kaldır"
-
-#: mac_app/custom_colour_editor.py
-msgid "2 stops"
-msgstr "2 durak"
 
 #: mac_app/custom_colour_editor.py
 msgid "Add stop"
@@ -7277,6 +7619,10 @@ msgid "Solid {colour}"
 msgstr "Düz {colour}"
 
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
+msgid "Angle"
+msgstr "Açı"
+
+#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 msgid "Hex #RRGGBB or RGB 0, 128, 255"
 msgstr "Hex #RRGGBB veya RGB 0, 128, 255"
 
@@ -7309,6 +7655,10 @@ msgstr "Önizleniyor. Durakladığınızda bu renk kaydedilir."
 msgid "Current colour {colour}"
 msgstr "Geçerli renk {colour}"
 
+#: mac_app/custom_colour_editor.py
+msgid "2 stops"
+msgstr "2 durak"
+
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 msgid "Solid colour"
 msgstr "Düz renk"
@@ -7316,14 +7666,6 @@ msgstr "Düz renk"
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 msgid "Gradient"
 msgstr "Gradyan"
-
-#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
-msgid "Stops"
-msgstr "Duraklar"
-
-#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
-msgid "Angle"
-msgstr "Açı"
 
 #: mac_app/custom_colour_editor.py mac_app/kvm_bridge_app.py win_app/colour_choice.py win_app/design_library.py win_app/kvm_bridge_win.py
 msgid "Colour"
@@ -7339,11 +7681,6 @@ msgstr "boş"
 
 #: mac_app/custom_colour_editor.py
 #, python-brace-format
-msgid "{count} stops"
-msgstr "{count} durak"
-
-#: mac_app/custom_colour_editor.py
-#, python-brace-format
 msgid "Colour stop {number}"
 msgstr "Renk durağı {number}"
 
@@ -7351,6 +7688,11 @@ msgstr "Renk durağı {number}"
 #, python-brace-format
 msgid "Pick a colour for stop {number}"
 msgstr "{number}. durak için bir renk seçin"
+
+#: mac_app/custom_colour_editor.py
+#, python-brace-format
+msgid "{count} stops"
+msgstr "{count} durak"
 
 #: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -7369,7 +7711,7 @@ msgstr "Geçerliyi kaydet"
 msgid "Import"
 msgstr "İçe aktar"
 
-#: mac_app/design_library.py mac_app/machines_panel.py win_app/design_library.py win_app/kvm_bridge_win.py win_app/machines_win.py
+#: mac_app/design_library.py mac_app/grouped_crossing_pages.py mac_app/machines_panel.py win_app/design_library.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py
 msgid "Rename"
 msgstr "Yeniden adlandır"
 
@@ -7607,10 +7949,6 @@ msgstr "başlangıç"
 msgid "end"
 msgstr "son"
 
-#: mac_app/diagram.py win_app/diagram.py win_app/kvm_bridge_win.py
-msgid "Crosses"
-msgstr "Geçiş yapar"
-
 #: mac_app/diagram.py win_app/diagram.py
 msgid "Overlaps"
 msgstr "Çakışıyor"
@@ -7638,6 +7976,14 @@ msgstr "bilinmeyen bir bilgisayar"
 #: mac_app/diagram.py mac_app/machines_panel.py win_app/widgets.py
 msgid "Selected"
 msgstr "Seçili"
+
+#: mac_app/diagram.py
+msgid "Return to edit, S to split, Delete to merge"
+msgstr "Düzenle: Enter, böl: S, birleştir: Delete"
+
+#: mac_app/diagram.py
+msgid "Arrow keys to resize, Delete to merge"
+msgstr "Boyut için ok tuşları, birleştirmek için Delete"
 
 #: mac_app/diagram.py
 msgid "Drag a corner to resize, or use Option and the arrow keys."
@@ -7699,6 +8045,16 @@ msgid "{name} third: {detail}"
 msgstr "{name} üçte biri: {detail}"
 
 #: mac_app/diagram.py
+#, python-brace-format
+msgid "{edge}, segment {index} of {count}, {span}, {state}"
+msgstr "{edge}, bölüm {index}/{count}, {span}, {state}"
+
+#: mac_app/diagram.py
+#, python-brace-format
+msgid "{edge}, divider {index} at {percent}%"
+msgstr "{edge}, ayırıcı {index} %{percent} konumunda"
+
+#: mac_app/diagram.py
 msgid "Rename this Mac on Computers."
 msgstr "Bu Mac'i Bilgisayarlar sayfasında yeniden adlandırın."
 
@@ -7744,13 +8100,13 @@ msgstr "{name} kısayol döngüsünün dışında."
 
 #: mac_app/diagram.py win_app/diagram.py
 #, python-brace-format
+msgid "Selected computer: {name}"
+msgstr "Seçili bilgisayar: {name}"
+
+#: mac_app/diagram.py win_app/diagram.py
+#, python-brace-format
 msgid "{name} resized."
 msgstr "{name} yeniden boyutlandırıldı."
-
-#: mac_app/diagram.py mac_app/display_peer_ui.py mac_app/edge_tools.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/phone_video_ui.py mac_app/screen_view_source.py win_app/diagram.py win_app/display_peer_controls.py win_app/kvm_bridge_win.py win_app/phone_video_ui.py win_app/zone_painter.py
-#, python-brace-format
-msgid "Screen {number}"
-msgstr "Ekran {number}"
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -7759,8 +8115,17 @@ msgstr "İtme yok. Geçerli basınç {value} imleç biriminden 0."
 
 #: mac_app/diagram.py
 #, python-brace-format
+msgid "Divider moved to {percent}%."
+msgstr "Ayırıcı %{percent} konumuna taşındı."
+
+#: mac_app/diagram.py
+#, python-brace-format
 msgid "{name}: drag a corner to resize, or use Option and the arrow keys."
 msgstr "{name}: yeniden boyutlandırmak için bir köşeyi sürükleyin ya da Option ile ok tuşlarını kullanın."
+
+#: mac_app/diagram.py
+msgid "Merged segments."
+msgstr "Bölümler birleştirildi."
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -7776,6 +8141,11 @@ msgstr "{label}, {name}, bu Mac."
 #, python-brace-format
 msgid "{label}, this Mac."
 msgstr "{label}, bu Mac."
+
+#: mac_app/diagram.py
+#, python-brace-format
+msgid "Split {edge}."
+msgstr "{edge} bölündü."
 
 #: mac_app/display_peer_ui.py
 msgid "Confirm the current viewer for this session."
@@ -7983,10 +8353,6 @@ msgstr "Sağ alt köşe"
 msgid "Whole"
 msgstr "Tümü"
 
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Stop or other action"
-msgstr "Durdurma veya diğer eylem"
-
 #: mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/zone_painter.py
 msgid "Go to desktop…"
 msgstr "Masaüstüne git…"
@@ -7995,9 +8361,9 @@ msgstr "Masaüstüne git…"
 msgid "Switch to an open terminal…"
 msgstr "Açık bir terminale geç…"
 
-#: mac_app/easy_edge_popover.py mac_app/edge_tools.py mac_app/kvm_bridge_app.py mac_app/ledger.py mac_app/previews.py mac_app/settings_ledger.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/kvm_bridge_win.py win_app/zone_painter.py
-msgid "Notch"
-msgstr "Çentik"
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Rename…"
+msgstr "Yeniden adlandır…"
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Part of this edge"
@@ -8007,13 +8373,13 @@ msgstr "Bu kenarın bölümü"
 msgid "Cross to"
 msgstr "Şuraya geç"
 
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Stop or other action"
+msgstr "Durdurma veya diğer eylem"
+
 #: mac_app/easy_edge_popover.py mac_app/kvm_bridge_app.py win_app/easy_edge_popover.py win_app/zone_painter.py
 msgid "Keep pointer here"
 msgstr "İmleci burada tut"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "1–16 ›"
-msgstr "1–16 ›"
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Unlock this screen’s position"
@@ -8031,6 +8397,10 @@ msgstr "Kilitli"
 msgid "Unlocked"
 msgstr "Kilit açık"
 
+#: mac_app/easy_edge_popover.py mac_app/edge_tools.py mac_app/kvm_bridge_app.py mac_app/ledger.py mac_app/previews.py mac_app/settings_ledger.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/kvm_bridge_win.py win_app/zone_painter.py
+msgid "Notch"
+msgstr "Çentik"
+
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 #, python-brace-format
 msgid "{where} · {computer} ({screen})"
@@ -8041,6 +8411,10 @@ msgstr "{where} · {computer} ({screen})"
 msgid "{where} · {computer}"
 msgstr "{where} · {computer}"
 
+#: mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py
+msgid "Split"
+msgstr "Böl"
+
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Block"
 msgstr "Engelle"
@@ -8048,6 +8422,45 @@ msgstr "Engelle"
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Use automatic crossing here"
 msgstr "Burada otomatik geçişi kullan"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "1–16 ›"
+msgstr "1–16 ›"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+#, python-brace-format
+msgid "Unlock position of {screen}"
+msgstr "{screen} konumunun kilidini aç"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+#, python-brace-format
+msgid "Lock position of {screen}"
+msgstr "{screen} konumunu kilitle"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+#, python-brace-format
+msgid "{edge} · {index}/{count} ({span})"
+msgstr "{edge} · {index}/{count} ({span})"
+
+#: mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py
+msgid "Merge"
+msgstr "Birleştir"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Touching · Active"
+msgstr "Temaslı · Etkin"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Touching"
+msgstr "Temaslı"
+
+#: mac_app/easy_edge_popover.py mac_app/settings_ledger.py win_app/easy_edge_popover.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
+msgid "Active"
+msgstr "Etkin"
+
+#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
+msgid "Swap target"
+msgstr "Hedefi değiştir"
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Wrap round to opposite side"
@@ -8072,41 +8485,6 @@ msgstr "{computer} konumunun kilidini aç"
 #, python-brace-format
 msgid "Lock position of {computer}"
 msgstr "{computer} konumunu kilitle"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Touching · Active"
-msgstr "Temaslı · Etkin"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Touching"
-msgstr "Temaslı"
-
-#: mac_app/easy_edge_popover.py mac_app/settings_ledger.py win_app/easy_edge_popover.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
-msgid "Active"
-msgstr "Etkin"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Swap target"
-msgstr "Hedefi değiştir"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-msgid "Wrap"
-msgstr "Karşıya geç"
-
-#: mac_app/easy_edge_popover.py mac_app/local_actions_ui.py win_app/easy_edge_popover.py win_app/zone_painter.py
-#, python-brace-format
-msgid "Desktop {number}"
-msgstr "Masaüstü {number}"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-#, python-brace-format
-msgid "Unlock position of {screen}"
-msgstr "{screen} konumunun kilidini aç"
-
-#: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
-#, python-brace-format
-msgid "Lock position of {screen}"
-msgstr "{screen} konumunu kilitle"
 
 #: mac_app/edge_tools.py win_app/zone_painter.py
 msgid "Screen edge, corners and notch"
@@ -8135,10 +8513,6 @@ msgstr "{machine} üzerindeki {screen} kilidini aç"
 #, python-brace-format
 msgid "{screen} on {machine} is locked: its zones and position cannot change. Click to unlock."
 msgstr "{machine} üzerindeki {screen} kilitli: bölgeleri ve konumu değişemez. Kilidi açmak için tıklayın."
-
-#: mac_app/edge_tools.py mac_app/shortcut_customiser.py win_app/shortcut_customiser.py
-msgid "Reset"
-msgstr "Sıfırla"
 
 #: mac_app/edge_tools.py
 #, python-brace-format
@@ -8483,21 +8857,17 @@ msgstr "Paylaşılan masada özel boyalı bölgeler var"
 msgid "Screens overlap on the map."
 msgstr "Ekranlar haritada çakışıyor."
 
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/page_homes.py
+#: mac_app/grouped_crossing_pages.py mac_app/settings_filter.py win_app/grouped_crossing_pages.py win_app/page_homes.py
 msgid "Advanced edges"
 msgstr "Gelişmiş kenarlar"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Use Advanced edges"
-msgstr "Gelişmiş kenarları kullan"
+msgid "Custom edges"
+msgstr "Özel kenarlar"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Delete all painted zones…"
-msgstr "Çizilen tüm bölgeleri sil…"
-
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
-msgid "Painted zones"
-msgstr "Boyalı bölgeler"
+msgid "Reset all…"
+msgstr "Tümünü sıfırla…"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/page_homes.py
 msgid "Cross into a virtual machine"
@@ -8575,25 +8945,57 @@ msgstr "Piksel cinsinden yükseklik"
 msgid "Auto"
 msgstr "Otomatik"
 
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Screen name"
+msgstr "Ekran adı"
+
+#: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/grouped_crossing_pages.py win_app/mobile_page.py win_app/overview_page.py
+msgid "Save"
+msgstr "Kaydet"
+
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Pointer landing"
 msgstr "İmleç varış konumu"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Edge segments"
+msgstr "Kenar bölümleri"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Click a segment to edit, or drag handles."
+msgstr "Düzenlemek için bölüme tıklayın veya tutamaçları sürükleyin."
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Edit…"
+msgstr "Düzenle…"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "−5%"
+msgstr "−%5"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "+5%"
+msgstr "+%5"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Move divider back 5%"
+msgstr "Ayırıcıyı %5 geri taşı"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Move divider forward 5%"
+msgstr "Ayırıcıyı %5 ileri taşı"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Crosses to the other computer"
 msgstr "Diğer bilgisayara geçer"
 
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#: mac_app/grouped_crossing_pages.py win_app/diagram.py win_app/grouped_crossing_pages.py
 msgid "Runs an action"
 msgstr "Bir eylem çalıştırır"
 
-#: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines.py win_app/grouped_crossing_pages.py
-msgid "Blocked"
-msgstr "Engellendi"
-
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Custom painted zones"
-msgstr "Özel boyalı bölgeler"
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
+msgid "Painted zones"
+msgstr "Boyalı bölgeler"
 
 #: mac_app/grouped_crossing_pages.py
 msgid "Between this Mac's screens"
@@ -8635,6 +9037,10 @@ msgstr "Uygulama adlarını veya paket kimliklerini virgülle ayırın. Geçiş 
 msgid "Enter a valid push distance."
 msgstr "Geçerli bir itme mesafesi girin."
 
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Could not save that screen name."
+msgstr "Bu ekran adı kaydedilemedi."
+
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Enter a width and height in pixels."
 msgstr "Genişliği ve yüksekliği piksel olarak girin."
@@ -8650,6 +9056,14 @@ msgstr "Algılandı"
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Resolution unavailable"
 msgstr "Çözünürlük kullanılamıyor"
+
+#: mac_app/grouped_crossing_pages.py mac_app/previews.py mac_app/settings_ledger.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
+msgid "Edge"
+msgstr "Kenar"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Segment"
+msgstr "Bölüm"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Manage in Advanced edges…"
@@ -8676,16 +9090,12 @@ msgid "Snap apart"
 msgstr "Ekranları ayır"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "On uses your painted zones and ignores Easy edge choices. Off uses the touching-edge map and its edge menus. Your settings for both modes are kept."
-msgstr "Açıkken çizilen bölgeler kullanılır ve Kolay kenar seçenekleri yok sayılır. Kapalıyken bitişik kenar haritası ve menüleri kullanılır. İki modun ayarları da korunur."
+msgid "Split screen edges into custom segments."
+msgstr "Ekran kenarlarını özel bölümlere ayırın."
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Removes your painted zones. Automatic touching edges and Easy overrides stay."
-msgstr "Çizilen bölgeleri kaldırır. Otomatik bitişik kenarlar ve Kolay mod geçersiz kılmaları korunur."
-
-#: mac_app/grouped_crossing_pages.py win_app/crossing_ledger.py
-msgid "Change animation in Design"
-msgstr "Animasyonu Tasarım bölümünde değiştir"
+msgid "Clears custom segments; automatic edges stay."
+msgstr "Özel bölümleri temizler; otomatik kenarlar kalır."
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Use edges and shortcut"
@@ -8741,8 +9151,17 @@ msgstr "Seçili geçiş"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 #, python-brace-format
-msgid "{computer} · Screen {number} · {status}"
-msgstr "{computer} · Ekran {number} · {status}"
+msgid "Leave blank to use {name}."
+msgstr "{name} adını kullanmak için boş bırakın."
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "{computer} · {screen} · {status}"
+msgstr "{computer} · {screen} · {status}"
+
+#: mac_app/grouped_crossing_pages.py win_app/crossing_ledger.py
+msgid "Change animation in Design"
+msgstr "Animasyonu Tasarım bölümünde değiştir"
 
 #: mac_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Local wrap and desktop actions can still use screen edges."
@@ -8756,9 +9175,34 @@ msgstr "Etkin düğmeler bu fare başka bir bilgisayardayken ayrılır. Ana bilg
 msgid "Manage settings sharing"
 msgstr "Ayar paylaşımını yönet"
 
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "Screen names can be up to {count} characters."
+msgstr "Ekran adları en fazla {count} karakter olabilir."
+
 #: mac_app/grouped_crossing_pages.py
 msgid "Details"
 msgstr "Ayrıntılar"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "{screen} · {edge}"
+msgstr "{screen} · {edge}"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "{index}: {span} · {state}"
+msgstr "{index}: {span} · {state}"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "Divider {percent}%"
+msgstr "Ayırıcı %{percent}"
+
+#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+#, python-brace-format
+msgid "Divider {index}: {percent}%"
+msgstr "Ayırıcı {index}: %{percent}"
 
 #: mac_app/grouped_design_pages.py win_app/grouped_design_pages.py win_app/kvm_bridge_win.py win_app/page_homes.py
 msgid "Selected animation"
@@ -9212,10 +9656,6 @@ msgstr "Bölmek veya gruplamak için ekrana Option-tıklayın · taşımak için
 msgid "Existing terminal window"
 msgstr "Mevcut terminal penceresi"
 
-#: mac_app/kvm_bridge_app.py win_app/zone_painter.py
-msgid "Action"
-msgstr "Eylem"
-
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Wrap the pointer on this screen"
 msgstr "İşaretçiyi bu ekranda karşı kenara sar"
@@ -9313,16 +9753,16 @@ msgid "that computer"
 msgstr "o bilgisayar"
 
 #: mac_app/kvm_bridge_app.py
-msgid "Enable on both computers. A bare Fn tap on this Mac switches Russian and English while controlling Windows. Alt+Shift also works."
-msgstr "İki bilgisayarda da etkinleştirin. Windows’u kontrol ederken bu Mac’te yalnızca Fn’ye basmak Rusça ile İngilizce arasında geçiş yapar. Alt+Shift de çalışır."
+msgid "Match the active input language. A bare Fn tap on this Mac switches Russian and English while controlling Windows. Alt+Shift also works."
+msgstr "Etkin giriş dilini eşitleyin. Windows’u denetlerken bu Mac’te yalnızca Fn tuşuna basarak Rusça ile İngilizce arasında geçiş yapabilirsiniz. Alt+Shift de çalışır."
 
-#: mac_app/kvm_bridge_app.py win_app/grouped_input_pages.py
-msgid "It stays hidden while this computer controls another and after control ends. Move this computer’s mouse or trackpad to show it again."
-msgstr "Bu bilgisayar başka bir bilgisayarı kontrol ederken ve kontrol sona erdikten sonra gizli kalır. Yeniden göstermek için bu bilgisayarın faresini veya izleme dörtgenini hareket ettirin."
+#: mac_app/kvm_bridge_app.py
+msgid "The pointer hides while this Mac controls another computer. When control ends, it stays hidden until you move this Mac’s mouse or trackpad."
+msgstr "Bu Mac başka bir bilgisayarı kontrol ederken işaretçi gizlenir. Kontrol sona erdiğinde bu Mac’in faresini hareket ettirene veya izleme dörtgenini kullanana kadar gizli kalır."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Enabled computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer. Turn this on on each computer."
-msgstr "Etkin bilgisayarlar, fare, izleme dörtgeni ve klavyeleriyle paylaşılan işaretçiye sahip bilgisayarı kontrol edebilir. Her bilgisayarda açın."
+msgid "Paired computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer."
+msgstr "Eşlenmiş bilgisayarlar fare, izleme dörtgeni ve klavyelerini kullanarak paylaşılan işaretçinin bulunduğu bilgisayarı denetleyebilir."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Advanced key to allow"
@@ -9345,16 +9785,16 @@ msgid "Clear always-allowed computers"
 msgstr "Bilgisayarlara verilen kalıcı izinleri temizle"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Maximum transfer size in MiB"
-msgstr "MiB cinsinden en yüksek aktarım boyutu"
+msgid "Maximum transfer size in MB"
+msgstr "MB cinsinden en yüksek aktarım boyutu"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Stage copied files for paste"
 msgstr "Kopyalanan dosyaları yapıştırmaya hazırla"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Staging size limit (MiB)"
-msgstr "Hazırlama boyutu sınırı (MiB)"
+msgid "Staging size limit (MB)"
+msgstr "Hazırlama boyutu sınırı (MB)"
 
 #: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
 msgid "Excluded clipboard apps"
@@ -9797,8 +10237,8 @@ msgid "Files cannot be sent while this screen is locked."
 msgstr "Bu ekran kilitliyken dosya gönderilemez."
 
 #: mac_app/kvm_bridge_app.py
-msgid "Enter a whole number from 1 to 65,536 MiB."
-msgstr "1 ile 65.536 MiB arasında bir tam sayı girin."
+msgid "Enter a whole number from 1 to 65,536 MB."
+msgstr "1 ile 65.536 MB arasında bir tam sayı girin."
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Choose where to save files"
@@ -9829,8 +10269,8 @@ msgid "This computer kept its crossing settings from an older Beamer."
 msgstr "Bu bilgisayar, daha eski bir Beamer sürümündeki geçiş ayarlarını korudu."
 
 #: mac_app/kvm_bridge_app.py
-msgid "●  Offline, ways kept"
-msgstr "●  Çevrimdışı, yollar korundu"
+msgid "● Offline, ways kept"
+msgstr "● Çevrimdışı, yollar korundu"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Back to This Mac"
@@ -9847,10 +10287,6 @@ msgstr "Profili yeniden adlandır"
 #: mac_app/kvm_bridge_app.py mac_app/overview_page.py
 msgid "New profile"
 msgstr "Yeni profil"
-
-#: mac_app/kvm_bridge_app.py win_app/mobile_page.py win_app/overview_page.py
-msgid "Save"
-msgstr "Kaydet"
 
 #: mac_app/kvm_bridge_app.py win_app/overview_page.py
 msgid "Create profile"
@@ -9897,33 +10333,33 @@ msgstr "Değiştirmeden önce"
 msgid "Before a restore"
 msgstr "Geri yüklemeden önce"
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Switch back to Easy mode?"
-msgstr "Kolay moda geri dönülsün mü?"
+#: mac_app/kvm_bridge_app.py
+msgid "Switch off Advanced edges?"
+msgstr "Gelişmiş kenarlar kapatılsın mı?"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Your custom painted zones will be paused — not deleted. If you turn Advanced edges back on later, they will come straight back."
-msgstr "Özel boyanmış bölgeleriniz silinmez, yalnızca duraklatılır. Gelişmiş kenarlar seçeneğini daha sonra yeniden açarsanız hemen geri gelirler."
+msgid "Your custom edge segments will be paused — not deleted. If you turn Advanced edges back on later, they will come straight back."
+msgstr "Özel kenar bölümleriniz silinmez, yalnızca duraklatılır. Gelişmiş kenarları daha sonra tekrar açarsanız hemen geri gelirler."
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Switch to Easy mode"
-msgstr "Kolay moda geç"
+#: mac_app/kvm_bridge_app.py
+msgid "Switch off Advanced edges"
+msgstr "Gelişmiş kenarları kapat"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Keep Advanced edges"
 msgstr "Gelişmiş kenarları koru"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Delete all painted zones?"
-msgstr "Çizilen tüm bölgeler silinsin mi?"
+msgid "Reset all custom edges?"
+msgstr "Tüm özel kenarlar sıfırlansın mı?"
+
+#: mac_app/kvm_bridge_app.py
+msgid "This permanently removes your custom edge segments. Automatic touching edges and Easy overrides stay."
+msgstr "Bu işlem özel kenar bölümlerinizi kalıcı olarak kaldırır. Otomatik temas eden kenarlar ve kolay mod geçersiz kılmaları kalır."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "This permanently deletes your painted zones. Automatic touching edges and Easy overrides stay."
-msgstr "Çizilen bölgeler kalıcı olarak silinir. Otomatik bitişik kenarlar ve Kolay mod geçersiz kılmaları korunur."
-
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Delete painted zones"
-msgstr "Çizilen bölgeleri sil"
+msgid "Reset custom edges"
+msgstr "Özel kenarları sıfırla"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Enable the switching key"
@@ -10253,12 +10689,12 @@ msgid "Incoming size limit"
 msgstr "Gelen dosya boyutu sınırı"
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Maximum size per transfer, in MiB. Enter 1–65,536. This also caps copied-file staging."
-msgstr "Aktarım başına en büyük boyut (MiB). 1–65.536 arasında girin. Bu, hazırlanan kopyaları da sınırlar."
+msgid "Maximum size per transfer, in MB. Enter 1–65,536. This also caps copied-file staging."
+msgstr "Aktarım başına en büyük boyut (MB). 1–65.536 arasında girin. Bu, hazırlanan kopyaları da sınırlar."
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
-msgid "Turn this on on both computers. Small copied files are staged automatically. Choose Paste on the receiving computer to place them."
-msgstr "Bunu iki bilgisayarda da açın. Küçük kopyalanmış dosyalar otomatik olarak hazırlanır. Alıcı bilgisayarda Yapıştır’ı seçin."
+msgid "Small copied files are staged automatically. Choose Paste on the receiving computer to place them."
+msgstr "Kopyalanan küçük dosyalar otomatik olarak hazırlanır. Dosyaları yerleştirmek için alıcı bilgisayarda Yapıştır’ı seçin."
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Staged copies use the lower of this limit and the incoming size limit."
@@ -10279,10 +10715,6 @@ msgstr "Önde tam ekran bir uygulama varken dosya gönderilemez."
 #: mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/clipboard_view.py win_app/kvm_bridge_win.py win_app/page_homes.py
 msgid "Clipboard"
 msgstr "Pano"
-
-#: mac_app/kvm_bridge_app.py
-msgid "These privacy settings apply to this Mac only."
-msgstr "Bu gizlilik ayarları yalnızca bu Mac için geçerlidir."
 
 #: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
 msgid "Share this computer’s clipboard when you cross to a paired computer. Copied files have a separate setting."
@@ -10362,10 +10794,6 @@ msgstr "Kenarlar ve kısayol"
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Shortcut only"
 msgstr "Yalnızca kısayol"
-
-#: mac_app/kvm_bridge_app.py
-msgid "Drag along an edge to add a zone. Click a coloured stretch, corner or notch to change its action or remove it. Precision tools offer separate paint, erase and perimeter controls."
-msgstr "Bölge eklemek için bir kenar boyunca sürükleyin. Eylemini değiştirmek veya kaldırmak için renkli bir bölüme, köşeye ya da çentiğe tıklayın. Hassas araçlar ayrı boyama, silme ve çevre denetimleri sunar."
 
 #: mac_app/kvm_bridge_app.py
 msgid "This computer's pointer"
@@ -10694,8 +11122,8 @@ msgid "High legibility"
 msgstr "Yüksek okunaklılık"
 
 #: mac_app/kvm_bridge_app.py
-msgid "Changing this choice brings input back. Choose the destination, then use Send input or your shortcut."
-msgstr "Bu seçimi değiştirmek girişi geri getirir. Hedefi seçin, ardından Giriş gönder seçeneğini veya kısayolunuzu kullanın."
+msgid "Choose the destination, then use Send input or your shortcut."
+msgstr "Hedefi seçin, ardından Giriş gönder seçeneğini veya kısayolunuzu kullanın."
 
 #: mac_app/kvm_bridge_app.py
 msgid "For separate sources, choose Keyboard only or Mouse only here, then choose sources on the receiving computer."
@@ -10725,6 +11153,11 @@ msgstr "Yönlendirilen tuşlara burada izin ver"
 #, python-brace-format
 msgid "Advanced routes: {routes}"
 msgstr "Gelişmiş rotalar: {routes}"
+
+#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#, python-brace-format
+msgid "Turn off screen access for {computer}"
+msgstr "{computer} için ekran erişimini kapat"
 
 #: mac_app/kvm_bridge_app.py mac_app/phone_zone_mac.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -10789,8 +11222,8 @@ msgstr "{name} kenarları"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
-msgid "Editing {name}'s ways ·"
-msgstr "{name} yolları düzenleniyor ·"
+msgid "Editing {name}'s ways"
+msgstr "{name} yolları düzenleniyor"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -10821,7 +11254,7 @@ msgid "Remove {name}"
 msgstr "{name} bilgisayarını kaldır"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Edit Shortcut colours"
+msgid "Edit shortcut colours"
 msgstr "Kısayol renklerini düzenle"
 
 #: mac_app/kvm_bridge_app.py mac_app/link_state.py
@@ -12082,6 +12515,10 @@ msgstr "Eşleştirilmiş bilgisayarın bağlantısı kesildi. Eşleştirme, giri
 msgid "When on, this computer stays paired and linked but is excluded from pointer crossings. The shortcut, menu and clipboard still reach it."
 msgstr "Açık olduğunda bu bilgisayar eşleştirilmiş ve bağlı kalır ancak imleç geçişlerinden hariç tutulur. Kısayol, menü ve pano ona hâlâ ulaşır."
 
+#: mac_app/machines_panel.py win_app/machines_win.py
+msgid "Stop screen view"
+msgstr "Ekran görüntüsünü durdur"
+
 #: mac_app/machines_panel.py win_app/machines_win.py win_app/pocket_pairing.py
 #, python-brace-format
 msgid "Expires in {n} s"
@@ -12286,8 +12723,8 @@ msgid "Neither direction"
 msgstr "Hiçbir yön"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
-msgid "The other computer must approve and choose a display."
-msgstr "Diğer bilgisayar onay vermeli ve bir ekran seçmelidir."
+msgid "The other computer approves screen access."
+msgstr "Diğer bilgisayar ekran erişimini onaylar."
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Include in the switch shortcut cycle"
@@ -12403,14 +12840,6 @@ msgid "Directions for {name}"
 msgstr "{name} için yönler"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
-msgid "Stop screen view"
-msgstr "Ekran görüntüsünü durdur"
-
-#: mac_app/machines_panel.py win_app/machines_win.py
-msgid "View screen"
-msgstr "Ekranı görüntüle"
-
-#: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Turn on Allow connection for this computer."
 msgstr "Bu bilgisayar için Bağlantıya izin ver seçeneğini açın."
 
@@ -12520,8 +12949,8 @@ msgid "The code is {n} digits."
 msgstr "Kod {n} rakamlıdır."
 
 #: mac_app/machines_panel.py win_app/machines_win.py
-msgid "Allow this direction on both computers."
-msgstr "Bu yöne iki bilgisayarda da izin verin."
+msgid "Allow this direction to send input."
+msgstr "Girdi göndermek için bu yöne izin verin."
 
 #: mac_app/machines_panel.py
 msgid "Complete input setup in Readiness."
@@ -12607,10 +13036,6 @@ msgstr "Yıldız"
 #: mac_app/mobile_page.py win_app/machines_win.py
 msgid "Code"
 msgstr "Kod"
-
-#: mac_app/mobile_page.py
-msgid "Terminal"
-msgstr "Terminal"
 
 #: mac_app/mobile_page.py
 msgid "Cmd (Primary)"
@@ -13168,8 +13593,8 @@ msgid "Response time"
 msgstr "Yanıt süresi"
 
 #: mac_app/overview_page.py
-msgid "Crossings  ·  Spikes over 20 ms  ·  Reconnects"
-msgstr "Geçişler  ·  20 ms üzeri sıçramalar  ·  Yeniden bağlantılar"
+msgid "Crossings · Spikes over 20 ms · Reconnects"
+msgstr "Geçişler · 20 ms üzeri sıçramalar · Yeniden bağlantılar"
 
 #: mac_app/overview_page.py win_app/overview_page.py
 msgid "Connection details"
@@ -13577,10 +14002,6 @@ msgstr "Sabitlenmiş portal"
 msgid "Screen sharing is unavailable. Portals keep their normal appearance."
 msgstr "Ekran paylaşımı kullanılamıyor. Portallar normal görünümlerini korur."
 
-#: mac_app/previews.py mac_app/settings_ledger.py win_app/kvm_bridge_win.py
-msgid "Edge"
-msgstr "Kenar"
-
 #: mac_app/previews.py win_app/kvm_bridge_win.py
 msgid "Effect preview"
 msgstr "Efekt önizlemesi"
@@ -13871,10 +14292,6 @@ msgid "Choose whether to accept offers, the destination and size limit."
 msgstr "Tekliflerin kabul edilip edilmeyeceğini, hedefi ve boyut sınırını seçin."
 
 #: mac_app/settings_ledger.py
-msgid "Share"
-msgstr "Paylaş"
-
-#: mac_app/settings_ledger.py
 msgid "This Mac only"
 msgstr "Yalnızca bu Mac"
 
@@ -14074,8 +14491,8 @@ msgstr "{state} · {size} · {position}"
 
 #: mac_app/settings_ledger.py
 #, python-brace-format
-msgid "Offers {state} · {limit} MiB max"
-msgstr "Teklifler {state} · en fazla {limit} MiB"
+msgid "Offers {state} · {limit} MB max"
+msgstr "Teklifler {state} · en fazla {limit} MB"
 
 #: mac_app/settings_ledger.py
 #, python-brace-format
@@ -14402,8 +14819,8 @@ msgstr "Rakam {n}"
 
 #: mac_app/widgets.py
 #, python-brace-format
-msgid "{name}  ⌘{key}"
-msgstr "{name}  ⌘{key}"
+msgid "{name} ⌘{key}"
+msgstr "{name} ⌘{key}"
 
 #. {name} is a settings page name.
 #: mac_app/widgets.py
@@ -15002,8 +15419,9 @@ msgid "Clipboard changed or could not be read safely"
 msgstr "Pano değişti veya güvenli biçimde okunamadı"
 
 #: win_app/clipboard_view.py
-msgid "These privacy settings apply to this computer only."
-msgstr "Bu gizlilik ayarları yalnızca bu bilgisayar için geçerlidir."
+#, python-brace-format
+msgid "Excluded clipboard apps: {apps}"
+msgstr "Pano dışında bırakılan uygulamalar: {apps}"
 
 #: win_app/clipboard_win.py win_app/clipboard_x11.py
 msgid "Clipboard exceeds the size limit"
@@ -15237,8 +15655,14 @@ msgid "Crosses."
 msgstr "Geçiş yapar."
 
 #: win_app/diagram.py
-msgid "Click to change what this edge or corner does."
-msgstr "Bu kenar veya köşenin ne yapacağını değiştirmek için tıklayın."
+#, python-brace-format
+msgid "{screen}, {edge}, segment {index} of {count} ({span}): {job}"
+msgstr "{screen}, {edge}, bölüm {index}/{count} ({span}): {job}"
+
+#: win_app/diagram.py
+#, python-brace-format
+msgid "{screen}, {edge}, divider {index} at {percent}%"
+msgstr "{screen}, {edge}, ayırıcı {index} %{percent} konumunda"
 
 #. {name} is a machine name; {position} is relative to this PC; {detail} optionally names the third crossed.
 #: win_app/diagram.py
@@ -15250,6 +15674,14 @@ msgstr "{name}, {position}{detail}. {result}"
 msgctxt "list"
 msgid "; "
 msgstr "; "
+
+#: win_app/diagram.py
+msgid "Split segment"
+msgstr "Bölümü böl"
+
+#: win_app/diagram.py
+msgid "Click to change what this edge or corner does."
+msgstr "Bu kenar veya köşenin ne yapacağını değiştirmek için tıklayın."
 
 #: win_app/diagram.py
 msgid "Rename this computer in Computers."
@@ -15280,9 +15712,12 @@ msgid "Not in use"
 msgstr "Kullanımda değil"
 
 #: win_app/diagram.py
-#, python-brace-format
-msgid "Selected computer: {name}"
-msgstr "Seçili bilgisayar: {name}"
+msgid "Drag to resize"
+msgstr "Boyutlandırmak için sürükleyin"
+
+#: win_app/diagram.py
+msgid "Click to edit; + to split"
+msgstr "Düzenlemek için tıklayın; bölmek için +"
 
 #: win_app/display_peer_controls.py
 msgid "Choose Keyboard and mouse in Input to send before hosting a VM screen."
@@ -15551,8 +15986,8 @@ msgid "Receive on this computer"
 msgstr "Bu bilgisayarda al"
 
 #: win_app/files_view.py
-msgid " MiB"
-msgstr " MiB"
+msgid " MB"
+msgstr " MB"
 
 #: win_app/files_view.py
 msgid "Send files"
@@ -15562,10 +15997,6 @@ msgstr "Dosya gönder"
 #, python-brace-format
 msgid "{status} · {done} of {total}"
 msgstr "{status} · {done} / {total}"
-
-#: win_app/files_view.py
-msgid "Ready to paste"
-msgstr "Yapıştırmaya hazır"
 
 #: win_app/files_view.py
 msgid "Connect a paired computer or phone with file transfer support to send."
@@ -15586,10 +16017,6 @@ msgstr "Dosya almadan önce bir klasör seçin."
 #: win_app/files_view.py
 msgid "Choose a destination folder first."
 msgstr "Önce bir hedef klasör seçin."
-
-#: win_app/files_view.py
-msgid "Exceeds the copy-paste limit. Accept to save instead."
-msgstr "Kopyala-yapıştır sınırını aşıyor. Bunun yerine kaydetmek için kabul edin."
 
 #: win_app/files_view.py
 msgid "Files are copied over your encrypted paired connection."
@@ -15616,11 +16043,6 @@ msgstr ""
 #: win_app/files_view.py
 msgid "Could not send files. Check the connection and try again."
 msgstr "Dosyalar gönderilemedi. Bağlantıyı denetleyip yeniden deneyin."
-
-#: win_app/files_view.py
-#, python-brace-format
-msgid "Exceeds the {limit} copy-paste limit. Accept to save instead."
-msgstr "{limit} kopyala-yapıştır sınırını aşıyor. Bunun yerine kaydetmek için kabul edin."
 
 #: win_app/firewall_win.py
 msgid "Windows treats this network as public; if you trust it, change its network profile to Private in Windows Settings."
@@ -15759,6 +16181,10 @@ msgstr "Tasarım kitaplığı"
 #: win_app/grouped_design_pages.py win_app/kvm_bridge_win.py
 msgid "Save, import or apply a complete design."
 msgstr "Eksiksiz bir tasarımı kaydedin, içe aktarın veya uygulayın."
+
+#: win_app/grouped_input_pages.py
+msgid "It stays hidden while this computer controls another and after control ends. Move this computer’s mouse or trackpad to show it again."
+msgstr "Bu bilgisayar başka bir bilgisayarı kontrol ederken ve kontrol sona erdikten sonra gizli kalır. Yeniden göstermek için bu bilgisayarın faresini veya izleme dörtgenini hareket ettirin."
 
 #: win_app/grouped_input_pages.py win_app/kvm_bridge_win.py win_app/settings_filter.py
 msgid "Additional features"
@@ -16256,10 +16682,6 @@ msgid "Back to This PC"
 msgstr "Bu PC'ye dön"
 
 #: win_app/kvm_bridge_win.py
-msgid "Each chip is a side of this screen; click one to add or remove it. The side a computer touches crosses on its lit thirds; any other free side wraps round to it, arriving on its far side. A corner is a diagonal push, shown as a square on the map."
-msgstr "Her etiket bu ekranın bir kenarını temsil eder; eklemek veya kaldırmak için birine tıklayın. Bir bilgisayarın değdiği kenar, aydınlatılmış üçte birlik bölümlerinden geçiş yapar; diğer boş kenarlar ise etrafından dolanarak karşı kenarına ulaşır. Köşe, haritada kare olarak gösterilen çapraz bir itmedir."
-
-#: win_app/kvm_bridge_win.py
 msgid "Earlier crossing routes"
 msgstr "Önceki geçiş rotaları"
 
@@ -16314,8 +16736,8 @@ msgid "Reverse scrolling from other computers"
 msgstr "Diğer bilgisayarlardan gelen kaydırmayı ters çevir"
 
 #: win_app/kvm_bridge_win.py
-msgid "Enable on both computers to match the active input language."
-msgstr "Etkin giriş dilini eşleştirmek için iki bilgisayarda da etkinleştirin."
+msgid "Match the active input language with paired computers."
+msgstr "Etkin giriş dilini eşlenmiş bilgisayarlarla eşitleyin."
 
 #: win_app/kvm_bridge_win.py
 msgid "Stays on this PC"
@@ -16720,6 +17142,18 @@ msgstr "Ekran"
 #: win_app/kvm_bridge_win.py
 msgid "Leave one side and come back in on the opposite side of this display."
 msgstr "Bu ekranın bir kenarından çıkıp karşı kenarından geri girin."
+
+#: win_app/kvm_bridge_win.py
+msgid "Switch back to Easy mode?"
+msgstr "Kolay moda geri dönülsün mü?"
+
+#: win_app/kvm_bridge_win.py
+msgid "Switch to Easy mode"
+msgstr "Kolay moda geç"
+
+#: win_app/kvm_bridge_win.py
+msgid "This permanently resets your custom edge segments. Automatic touching edges and Easy overrides stay."
+msgstr "Bu işlem özel kenar bölümlerinizi kalıcı olarak sıfırlar. Otomatik temas eden kenarlar ve kolay mod geçersiz kılmaları kalır."
 
 #: win_app/kvm_bridge_win.py
 msgid "Wrap zones on this PC remain active"
@@ -18537,14 +18971,6 @@ msgstr "Masaüstü değiştirmek ve aynı ekranın karşı kenarından devam etm
 #: win_app/virtual_desktop_controls.py
 msgid "Escape changes desktop without toggling fullscreen. An exclusive game may minimise or change its presentation when focus leaves. Detection is limited; unknown fullscreen state never activates escape."
 msgstr "Çıkış, tam ekranı kapatmadan masaüstü değiştirir. Tam ekran odaklı bir oyun, odak ayrıldığında simge durumuna küçülebilir veya görüntü modunu değiştirebilir. Algılama sınırlıdır; bilinmeyen tam ekran durumu çıkışı asla etkinleştirmez."
-
-#: win_app/virtual_desktop_controls.py
-msgid "Previous"
-msgstr "Önceki"
-
-#: win_app/virtual_desktop_controls.py
-msgid "Next"
-msgstr "Sonraki"
 
 #: win_app/virtual_desktop_controls.py
 msgid "Returns at the opposite edge of this screen. Retreat before pushing into another action."

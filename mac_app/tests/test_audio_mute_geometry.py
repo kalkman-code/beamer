@@ -29,6 +29,7 @@ class AudioMuteGeometryTests(unittest.TestCase):
         page._settings = lambda: copy.deepcopy(settings)
         page._save = lambda raw: settings.update(audio_follow=copy.deepcopy(raw))
         page._service = page.automatic.service = AudioFixture()
+        page.open_more()
 
         def walk(view):
             if view.isHiddenOrHasHiddenAncestor():

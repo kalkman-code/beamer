@@ -3,13 +3,24 @@
 import ctypes
 from collections import deque
 import logging
+import queue
 import select
 import sys
 import threading
 import time
 
-from core.audio_codec import Opus, FRAME_BYTES, SAMPLES
-from core.audio_engine import AudioMixer, MAX_STALL_DELAY, OutputLead, SPARE_FRAMES
+from core import feature_flags
+from core.audio_codec import Opus, FRAME_BYTES, PERIOD, SAMPLES
+from core.audio_engine import (
+    AudioMixer,
+    MAX_STALL_DELAY,
+    OutputLead,
+    SPARE_FRAMES,
+    SourceBusMixer,
+    _mix_pcm_frames,
+    pcm_level,
+    smooth_level,
+)
 from core.audio_wire import AudioRateLimitError, STREAM_KIND_MIC, STREAM_KIND_PLAYBACK
 from core.audio_windows import WindowsAudioTask
 
@@ -119,12 +130,15 @@ def _mac_audio_wait(stop):
 
 
 class SendStream:
-    def __init__(self, channel, sock, capture, failed, *, start=True, kind=None):
+    def __init__(self, channel, sock, capture, failed, *, start=True, kind=None, gain=1.0, muted=False):
         self.channel, self.sock, self.capture = channel, sock, capture
         self.kind = kind or getattr(channel, 'kind', STREAM_KIND_PLAYBACK)
         self.stop = threading.Event()
+        self._gain = AudioMixer._gain(gain)
+        self._muted = bool(muted)
+        self.level = 0.0
         self.native_sender = None
-        if sys.platform == 'darwin':
+        if sys.platform == 'darwin' and self._gain == 1.0 and not self._muted:
             from core.audio_macos import NativeAudioWorker
             from core.audio_wire import AudioChannel
             if (isinstance(capture, NativeAudioWorker) and getattr(capture, 'capture_gated', False)
@@ -142,6 +156,12 @@ class SendStream:
                                        name=thread_name)
         if start:
             self.start()
+
+    def set_gain(self, gain: float):
+        self._gain = AudioMixer._gain(gain)
+
+    def set_muted(self, muted: bool):
+        self._muted = bool(muted)
 
     def start(self):
         if not self.stop.is_set() and self.thread.ident is None:
@@ -167,6 +187,14 @@ class SendStream:
                     break
                 if len(pcm) != FRAME_BYTES:
                     raise ValueError('native capture returned a partial frame')
+                gain = 0.0 if self._muted else self._gain
+                if gain == 0.0:
+                    pcm = bytes(FRAME_BYTES)
+                    self.level = smooth_level(self.level, 0.0)
+                else:
+                    if gain != 1.0:
+                        pcm = _mix_pcm_frames([(pcm, gain)])
+                    self.level = smooth_level(self.level, pcm_level(pcm))
                 payload = self.codec.encode(pcm)
                 try:
                     self.channel.send(self.sock, self.sent, self.sent * SAMPLES, captured_ns, payload)
@@ -242,6 +270,10 @@ class PlaybackHub:
         self.render_late_ms = deque(maxlen=6000)
         self._measurement_version = 0
         self._source_snapshot = ()
+        self._source_levels = {}
+        self._master_level = 0.0
+        self._gains = {}
+        self._muted = {}
         self._snapshot_at = float('-inf')
         self._prune_at = float('-inf')
         self.max_iteration_ms = 0.0
@@ -257,15 +289,40 @@ class PlaybackHub:
         if not self.stop.is_set() and self.thread.ident is None:
             self.thread.start()
 
-    def add(self, peer, channel, sock, *, wifi_with_awdl=False):
+    def add(self, peer, channel, sock, *, wifi_with_awdl=False, gain=None, muted=None):
         with self.lock:
+            if gain is not None:
+                self._gains[peer] = AudioMixer._gain(gain)
+            if muted is not None:
+                self._muted[peer] = bool(muted)
+            effective_gain = 0.0 if self._muted.get(peer, False) else self._gains.get(peer, 1.0)
             # Prebuffer at least two capture quanta before starting playout.
             reserve = MAC_RECEIVE_RESERVE_FRAMES if wifi_with_awdl and sys.platform == 'darwin' else 0
-            self.mixer.add_source(peer, delay=.040, reserve_frames=reserve)
+            self.mixer.add_source(peer, delay=.040, gain=effective_gain, reserve_frames=reserve)
             stream = ReceiveStream(self, peer, channel, sock)
             self.streams[peer] = stream
             self._publish_sources()
             return stream
+
+    def set_gain(self, peer, gain: float) -> bool:
+        value = AudioMixer._gain(gain)
+        with self.lock:
+            self._gains[peer] = value
+            if peer in self.mixer.sources:
+                effective = 0.0 if self._muted.get(peer, False) else value
+                self.mixer.set_gain(peer, effective)
+                return True
+            return False
+
+    def set_muted(self, peer, muted: bool) -> bool:
+        flag = bool(muted)
+        with self.lock:
+            self._muted[peer] = flag
+            if peer in self.mixer.sources:
+                effective = 0.0 if flag else self._gains.get(peer, 1.0)
+                self.mixer.set_gain(peer, effective)
+                return True
+            return False
 
     def remove(self, peer):
         with self.lock:
@@ -282,9 +339,17 @@ class PlaybackHub:
             source.delay, source.target_delay, tuple(source.transitions),
             source.last_impairment is not None and source.observed_at - source.last_impairment < 2)
             for peer, source in self.mixer.sources.items())
+        self._source_levels = self.mixer.source_levels()
+        self._master_level = round(self.mixer.master_level, 3)
 
     def playing_sources(self):
         return tuple(peer for peer, _, _, active, *_ in self._source_snapshot if active)
+
+    def source_levels(self):
+        return dict(self._source_levels)
+
+    def master_level(self):
+        return self._master_level
 
     def observation(self, *, measurements=False):
         """Copy owner publications without making playback wait for an observer."""
@@ -472,3 +537,204 @@ class PlaybackHub:
                 stream.sock.close()
             self.streams.clear()
             self.mixer.close()
+
+
+class BusCapture:
+    """Capture-compatible reader consuming one destination stereo bus from SourceBusPump."""
+
+    def __init__(self, destination: str, *, maxsize: int = 8):
+        self.destination = destination
+        self._queue: queue.Queue = queue.Queue(maxsize=maxsize)
+        self._closed = threading.Event()
+
+    def push_frame(self, captured_ns: int, pcm: bytes):
+        if self._closed.is_set():
+            return
+        try:
+            self._queue.put_nowait((captured_ns, pcm))
+        except queue.Full:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._queue.put_nowait((captured_ns, pcm))
+            except queue.Full:
+                pass
+
+    def flush(self):
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                return
+
+    def read_frame(self, timeout: float = 0.25):
+        if self._closed.is_set():
+            raise OSError('Bus capture is closed')
+        try:
+            item = self._queue.get(timeout=max(0.01, float(timeout)))
+        except queue.Empty:
+            if self._closed.is_set():
+                raise OSError('Bus capture is closed') from None
+            return time.monotonic_ns(), bytes(FRAME_BYTES)
+        if item is None:
+            raise OSError('Bus capture is closed')
+        return item
+
+    def close(self):
+        if not self._closed.is_set():
+            self._closed.set()
+            self.flush()
+            try:
+                self._queue.put_nowait(None)
+            except queue.Full:
+                pass
+
+
+class SourceBusPump:
+    """Reads per-programme capture workers into SourceBusMixer and feeds per-destination buses."""
+
+    def __init__(self, *, master_gain: float = 1.0, master_muted: bool = False,
+                 local_player=None, on_input_error=None):
+        if not feature_flags.audio_mixer_enabled():
+            raise OSError('Per-programme audio mixing is disabled')
+        self.lock = threading.RLock()
+        self.mixer = SourceBusMixer()
+        self._master_gain = AudioMixer._gain(master_gain)
+        self._master_muted = bool(master_muted)
+        self._local_player = local_player
+        self._on_input_error = on_input_error
+        self._workers: dict[str, tuple] = {}
+        self._buses: dict[str, BusCapture] = {}
+        self._input_levels: dict[str, float] = {}
+        self._bus_levels: dict[str, float] = {}
+        self._stop = threading.Event()
+        self._pump_thread = threading.Thread(target=self._run_pump, daemon=True, name='audio-source-bus')
+        self._pump_thread.start()
+
+    def set_master(self, *, gain: float | None = None, muted: bool | None = None):
+        with self.lock:
+            if gain is not None:
+                self._master_gain = AudioMixer._gain(gain)
+            if muted is not None:
+                self._master_muted = bool(muted)
+
+    def bus_capture(self, destination: str) -> BusCapture:
+        with self.lock:
+            bus = self._buses.get(destination)
+            if bus is None or bus._closed.is_set():
+                bus = BusCapture(destination)
+                self._buses[destination] = bus
+            return bus
+
+    def add_programme(self, app_id: str, capture, destination: str, *,
+                      gain: float = 1.0, muted: bool = False):
+        stop_event = threading.Event()
+        with self.lock:
+            self._remove_locked(app_id)
+            self.mixer.add_input(app_id, destination, gain=gain, muted=muted)
+            reader = threading.Thread(
+                target=self._read_worker, args=(app_id, capture, stop_event),
+                daemon=True, name=f'audio-app-{app_id[:16]}',
+            )
+            self._workers[app_id] = (capture, stop_event, reader)
+            reader.start()
+
+    def update_programme(self, app_id: str, *, destination: str | None = None,
+                         gain: float | None = None, muted: bool | None = None):
+        with self.lock:
+            if app_id in self._workers:
+                self.mixer.set_route(app_id, destination=destination, gain=gain, muted=muted)
+
+    def remove_programme(self, app_id: str):
+        with self.lock:
+            old = self._remove_locked(app_id)
+        if old is not None:
+            capture, stop_event, reader = old
+            stop_event.set()
+            try:
+                capture.close()
+            except Exception:
+                pass
+            if reader.ident is not None and threading.current_thread() is not reader:
+                reader.join(0.5)
+
+    def _remove_locked(self, app_id: str):
+        old = self._workers.pop(app_id, None)
+        if old is not None:
+            old[1].set()
+        self.mixer.remove_input(app_id)
+        return old
+
+    def _read_worker(self, app_id: str, capture, stop_event: threading.Event):
+        try:
+            while not self._stop.is_set() and not stop_event.is_set():
+                try:
+                    _captured_ns, pcm = capture.read_frame(0.1)
+                except TimeoutError:
+                    continue
+                if self._stop.is_set() or stop_event.is_set():
+                    break
+                if len(pcm) != FRAME_BYTES:
+                    raise ValueError('programme capture returned a partial frame')
+                with self.lock:
+                    if not stop_event.is_set() and app_id in self._workers:
+                        self.mixer.push(app_id, pcm)
+        except Exception as error:
+            if not self._stop.is_set() and not stop_event.is_set() and self._on_input_error is not None:
+                self._on_input_error(app_id, error)
+
+    def _run_pump(self):
+        next_tick = time.monotonic() + PERIOD
+        while not self._stop.wait(max(0.0, next_tick - time.monotonic())):
+            now = time.monotonic()
+            next_tick = max(now + PERIOD, next_tick + PERIOD)
+            captured_ns = time.monotonic_ns()
+            with self.lock:
+                buses = self.mixer.render_buses(
+                    master_gain=self._master_gain,
+                    master_muted=self._master_muted,
+                )
+                self._input_levels = self.mixer.input_levels()
+                self._bus_levels = self.mixer.bus_levels()
+                targets = dict(self._buses)
+                local_player = self._local_player
+            for dest, pcm in buses.items():
+                if dest == 'local' and local_player is not None:
+                    try:
+                        local_player.write_frame(pcm, captured_ns + int(PERIOD * 2e9))
+                    except Exception:
+                        pass
+                    continue
+                bus = targets.get(dest)
+                if bus is not None:
+                    bus.push_frame(captured_ns, pcm)
+
+    def programme_levels(self) -> dict[str, float]:
+        return dict(self._input_levels)
+
+    def bus_levels(self) -> dict[str, float]:
+        return dict(self._bus_levels)
+
+    def close(self):
+        self._stop.set()
+        with self.lock:
+            workers = list(self._workers.values())
+            self._workers.clear()
+            buses = list(self._buses.values())
+            self._buses.clear()
+            self.mixer.clear()
+        for capture, stop_event, _reader in workers:
+            stop_event.set()
+            try:
+                capture.close()
+            except Exception:
+                pass
+        for bus in buses:
+            bus.close()
+        if self._pump_thread.ident is not None and threading.current_thread() is not self._pump_thread:
+            self._pump_thread.join(0.5)
+        for _capture, _stop_event, reader in workers:
+            if reader.ident is not None and threading.current_thread() is not reader:
+                reader.join(0.5)

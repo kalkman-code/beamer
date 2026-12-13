@@ -308,11 +308,14 @@ class MacRefreshSchedulingTests(unittest.TestCase):
         self.assertEqual(events, [('dropped', False), 'changed'])
 
     def test_secondary_link_up_notifies_after_registration(self):
-        cls = load_methods('mac_app/bridge.py', 'KVMController', ['_link_up'],
+        cls = load_methods('mac_app/bridge.py', 'KVMController', ['_link_up', '_clear_stopped_retry'],
                            {'protocol': SimpleNamespace(id_text=lambda peer: peer)})
         controller = cls()
         link = SimpleNamespace(token='secondary')
         controller.links = {'secondary': link}
+        controller._links_lock = threading.Lock()
+        timer = Mock()
+        controller._stopped_retry = {'primary': {}, 'secondary': {'timer': timer}}
         controller._primary_token = 'primary'
         controller._up_names, controller._accepts, controller._peers_up = {}, {}, {}
         controller.clipboard_channel = Mock()
@@ -323,6 +326,8 @@ class MacRefreshSchedulingTests(unittest.TestCase):
         seen = []
         controller.on_status_change = lambda: seen.append(controller._peers_up.copy())
         controller._link_up(link, {'id': 'peer-b', 'name': 'Other', 'accepts': True})
+        timer.cancel.assert_called_once_with()
+        self.assertEqual(controller._stopped_retry, {'primary': {}})
         self.assertEqual(seen, [{'peer-b': link}])
 
     def test_forgetting_secondary_link_notifies_after_removal(self):

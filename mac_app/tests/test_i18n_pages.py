@@ -53,7 +53,7 @@ class _Localised(unittest.TestCase):
         cls.control = None
         cls.addClassCleanup(cls._release_control)
         # The fixture closes the window, stops clocks and releases its preview surfaces
-        # before _release_control detaches the view tree and drops the last class reference.
+        # before _release_control removes observers and drops the class reference.
         cls.control = offscreen_control_window(paired=True, cleanup=cls.addClassCleanup)
 
     @classmethod
@@ -66,8 +66,9 @@ class _Localised(unittest.TestCase):
         centre.removeObserver_(control.scroller_style_observer)
         control.scroller_style_observer = None
         control.appearance_watch.callback = None
+        # Detaching the content view can trigger layout on a closed window.
+        # Match the app's close path and leave the view attached.
         control.window.setDelegate_(None)
-        control.window.setContentView_(None)
 
 
 class PseudoLanguageTests(_Localised):

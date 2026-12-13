@@ -58,6 +58,16 @@ class MachinesTabOrderClockTests(unittest.TestCase):
         self.module.set_peers([_item("studio", "Studio")])
         self.app.processEvents()
 
+    def test_removal_confirmation_preserves_the_offline_setup_action(self):
+        row = self.module.rows["studio"]
+        row._screen_view_info = lambda _: (True, False, "Set up screen viewing")
+        self.module.set_peers([_item("studio", "Studio")])
+        row._ask(True)
+        self.assertTrue(row.screen_view.isHidden())
+        row._ask(False)
+        self.assertFalse(row.screen_view.isHidden())
+        self.assertEqual(row.screen_view.text(), "Set up screen viewing")
+
     def test_unchanged_peers_leave_the_tab_order_alone(self):
         with patch.object(widgets, "order_tab_groups", wraps=widgets.order_tab_groups) as order:
             for _ in range(5):

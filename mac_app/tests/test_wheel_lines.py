@@ -39,6 +39,7 @@ class WheelLinesTests(unittest.TestCase):
         injector.release_all()
         injector.reset_scroll_remainders()
         self.responder = receiver.LinkResponder.__new__(receiver.LinkResponder)
+        self.responder._book = types.SimpleNamespace(setup_consent_active=False)
         self.responder._injector = injector
         self.responder.input_scale = None
         self.link = receiver._Link(None, None, b"p", b"k", "host", "PC", [], b"o", [], True, "windows")

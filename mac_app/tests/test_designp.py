@@ -40,8 +40,8 @@ class DesignPageTests(unittest.TestCase):
                     self.assertFalse(view.isHiddenOrHasHiddenAncestor(), section.key)
                     self.assertGreater(view.bounds().size.width, 0, section.key)
                     self.assertGreater(view.bounds().size.height, 0, section.key)
-                # The preview card is the one section that carries no scope.
-                self.assertEqual(section.scope_chip.isHidden(), section.key == "preview", section.key)
+                # Preview and sharing apply across the desk.
+                self.assertEqual(section.scope_chip.isHidden(), section.key in ("preview", "sharing"), section.key)
                 state_well = getattr(section.row, "state_well", None)
                 self.assertTrue(state_well is None or state_well.isHidden(), section.key)
         assert_controls()
@@ -59,11 +59,7 @@ class DesignPageTests(unittest.TestCase):
             self.window.setFrame_display_(((100000, 100000), (width, 980)), False)
             settle(self.window)
             for value, cell, _ in choice.cells:
-                if choice.popup.isHidden():
-                    self.click(cell)
-                else:
-                    choice.popup.selectItemAtIndex_(choice.keys.index(value))
-                    choice.popup.sendAction_to_(choice.popup.action(), choice.popup.target())
+                self.click(cell)
                 self.assertEqual(choice.value, value)
                 self.assertTrue(AppKit.NSContainsRect(choice.view.bounds(), cell.frame()))
         self.assertEqual(sum(cell.accessibilityValue() == 1 for _, cell, _ in choice.cells), 1)
@@ -72,11 +68,7 @@ class DesignPageTests(unittest.TestCase):
         control = self.control
         for target in ("default", control.design_target_select.keys[-1]):
             choice = control.design_target_select
-            if choice.popup.isHidden():
-                self.click(choice.radio_cells[target])
-            else:
-                choice.popup.selectItemAtIndex_(choice.keys.index(target))
-                choice.popup.sendAction_to_(choice.popup.action(), choice.popup.target())
+            self.click(choice.radio_cells[target])
             if target != "default":
                 self.click(control.design_custom_switch.view)
             self.click(control.shuffle_styles_switch.view)
@@ -164,8 +156,7 @@ class DesignPageTests(unittest.TestCase):
     def test_pace_summary_and_shared_values_keep_precision_separate(self):
         control = self.control
         control.length_select.set_numeric(1.7861673810840708)
-        playback = next(section for section in control.design_sections if section.key == "playback")
-        playback.refresh()
+        control.grouped_design_preview.refresh()
         self.assertEqual(effects.format_pace(control.length_select.numeric_value()), "1.79")
         from settings_store import config_to_raw
         raw = config_to_raw(control.controller.cfg)

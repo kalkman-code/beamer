@@ -20,6 +20,7 @@ import motion
 import pages_win
 import theme
 import widgets
+from actions_on_fixture import actions_on_for
 from test_settings_layout_acceptance import SyntheticWindow
 from core import pairing, peerlist
 from core.receiver import ServerState
@@ -62,6 +63,7 @@ def position(widget, root):
 
 class CrossingPageParityTests(unittest.TestCase):
     def setUp(self):
+        actions_on_for(self, "test_ledger_and_modules_match_the_reference_order")
         self.app = QApplication.instance() or QApplication([])
         theme.init_fonts()
         self.app.setFont(theme.font(theme.TYPE["body"]))
@@ -150,6 +152,36 @@ class CrossingPageParityTests(unittest.TestCase):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
+    def test_named_edge_picker_uses_available_space_after_renaming_a_screen(self):
+        from PySide6.QtWidgets import QStyle, QStyleOptionComboBox
+        window = self.window
+        page = window.crossing_page
+        window.resize(1024, 760)
+        window._toggle_advanced_edges(True)
+        window._begin_screen_rename(window._config.machine_id, "0")
+        page.rename_field.setText("Studio Display")
+        page.rename_save.click()
+        settle(window)
+        choice = page.segment_bar.edge_choice
+        self.assertTrue(choice.isVisibleTo(page))
+        self.assertIn("Studio Display", choice.currentText())
+        self.assertIn("Right", choice.currentText())
+        option = QStyleOptionComboBox()
+        choice.initStyleOption(option)
+        field = choice.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, choice)
+        self.assertGreaterEqual(field.width() - 2, choice.fontMetrics().horizontalAdvance(choice.currentText()))
+
+        window._begin_screen_rename(window._config.machine_id, "0")
+        page.rename_field.setText("Wide studio monitor for colour grading at desk")
+        page.rename_save.click()
+        window.resize(640, 540)
+        settle(window)
+        self.assertIn("Wide studio monitor", choice.currentText())
+        self.assertEqual(choice.toolTip(), choice.currentText())
+        self.assertLessEqual(choice.width(), widgets.CHOICE_CAP)
+        self.assertEqual(window.crossing_deck_scroll.horizontalScrollBar().maximum(), 0)
+
     def test_option_changes_keep_widgets_and_paint_one_batch(self):
         window, peer = self.window, self.peers[0]["id"]
         document = window.crossing_document
@@ -198,6 +230,14 @@ class CrossingPageParityTests(unittest.TestCase):
         self.assertFalse(document.updatesEnabled())
         document.setUpdatesEnabled(True)
 
+    def test_release_map_keeps_the_controls_for_crossing_without_desktop_actions(self):
+        sections = self.window.crossing_page.sections
+        self.assertIn("map", sections)
+        self.assertIn("advanced-mode", sections)
+        self.assertIn("desktop-shortcuts", sections)
+        self.assertNotIn("desktop-actions", sections)
+        self.assertNotIn("desktop-permissions", sections)
+
     def test_ledger_and_modules_match_the_reference_order(self):
         window = self.window
         peer = self.peers[0]["id"]
@@ -214,11 +254,11 @@ class CrossingPageParityTests(unittest.TestCase):
         self.assertFalse(hasattr(window, "left_out_shelf"))
         page = window.crossing_page
         self.assertEqual(list(page.sections), [
-            "map", "advanced-mode", "advanced-zones", "vm-display", "display-size",
+            "map", "advanced-mode", "vm-display", "display-size",
             "ways", "mode", "back", "shortcut", "guard", "profiles",
-            "desktop-shortcuts", "headless-screen", "linux-guidance"])
-        for key, control in (("advanced-zones", window.crossing_zone_editor),
-                             ("map", window.atlas_canvas),
+            "desktop-actions", "desktop-shortcuts", "desktop-permissions",
+            "headless-screen", "linux-guidance"])
+        for key, control in (("map", window.atlas_canvas),
                              ("display-size", window.display_size_machine),
                              ("vm-display", window.display_peer_module),
                              ("mode", window.crossing_mode_module),
@@ -229,7 +269,7 @@ class CrossingPageParityTests(unittest.TestCase):
                              ("profiles", window.profile_controls)):
             self.assertTrue(page.sections[key][0].isAncestorOf(control))
         self.assertFalse(page.isAncestorOf(window.overview_page.rows['profile']))
-        self.assertTrue(page.map_editor_row.isAncestorOf(window.crossing_zone_editor))
+        self.assertTrue(window.crossing_zone_editor.isHidden())
         main_sections = [page.main.layout().itemAt(index).widget() for index in range(5)]
         self.assertEqual(main_sections, [page.sections[key][0] for key in
                                        ("map", "mode", "back", "shortcut", "guard")])

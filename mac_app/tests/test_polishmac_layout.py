@@ -15,6 +15,8 @@ SYNTHETIC_SHELL = dict(platform='mac', app='com.apple.Terminal', pid=123,
 
 class PolishMacLayoutTests(unittest.TestCase):
     def setUp(self):
+        if self._testMethodName == 'test_short_crossing_action_titles_keep_their_natural_width':
+            self.enterContext(mock.patch('core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED', True))
         shells = mock.patch.object(shell_windows_mac, 'windows', return_value=[SYNTHETIC_SHELL])
         shells.start()
         self.addCleanup(shells.stop)
@@ -130,8 +132,10 @@ class PolishMacLayoutTests(unittest.TestCase):
         self.control.window.setContentSize_((640, 800))
         self.control.windowDidResize_(None)
         self.control._select_page('crossing')
+        self.control.crossing_page.show_advanced_edges(True)
         settle(self.control)
         popup = self.control.zone_job_choice.popup
+        self.assertFalse(popup.isHiddenOrHasHiddenAncestor())
         ink = popup.attributedTitle().size().width
         available = popup.cell().titleRectForBounds_(popup.bounds()).size.width
         self.assertGreaterEqual(available + 1, ink)

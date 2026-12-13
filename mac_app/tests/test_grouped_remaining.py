@@ -1,5 +1,6 @@
 import unittest
 from unittest import mock
+from core.tests.audio_page_fixture import switch_on_for
 from core.tests.phone_features import phone_features
 from design_offscreen import offscreen_control_window, settle, AppKit
 from test_complayout import click
@@ -11,6 +12,7 @@ PAGES = ('mobile', 'transfers', 'audio', 'computers', 'app', 'parity')
 
 class RemainingPages(unittest.TestCase):
     def setUp(self):
+        switch_on_for(self, "test_retained_controls_stay_on_their_pages")
         self.enterContext(phone_features())
         self.control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(self.control.window.close)
@@ -39,7 +41,8 @@ class RemainingPages(unittest.TestCase):
             'parity': (control.parity_back.view,),
         }
         if hasattr(control, 'audio_page'):
-            controls['audio'] = (control.audio_page.automatic.toggle.view, control.audio_page.automatic.mic.view)
+            audio = control.audio_page
+            controls['audio'] = (audio.local_row.play_on_popup, audio.output, audio.automatic.mic.view)
         for key, views in controls.items():
             control._select_page(key)
             settle(control.window)
@@ -48,6 +51,13 @@ class RemainingPages(unittest.TestCase):
                     self.assertTrue(view.isDescendantOf_(control.window.contentView()))
                     self.assertFalse(view.isHiddenOrHasHiddenAncestor())
                     self.assertGreater(view.bounds().size.width, 0)
+            if key == 'audio':
+                toggle = control.audio_page.automatic.toggle.view
+                self.assertTrue(toggle.isHiddenOrHasHiddenAncestor())
+                control.audio_page.open_more()
+                settle(control.window)
+                self.assertFalse(toggle.isHiddenOrHasHiddenAncestor())
+                self.assertGreater(toggle.bounds().size.width, 0)
 
     def test_emergency_shortcut_field_stays_at_280_points(self):
         control = self.control

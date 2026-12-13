@@ -186,12 +186,12 @@ def apply(owner):
     for key, old, title in (('map', 'map', N_('Map')), ('getting-back', 'back', N_('Getting back')),
                              ('switching', 'shortcut', N_('Switching shortcuts')), ('protection', 'guard', N_('Protection')),
                              ('desktop-actions', 'desktop-actions', N_('Desktop actions')), ('profiles', 'profiles', N_('Saved crossing routes')),
-                             ('advanced-edges', 'advanced-mode', N_('Advanced edges')),
                              ('vm-screen', 'vm-display', N_('Cross into a virtual machine')),
                              ('other-controls', 'ways', N_('Crossing routes by computer'))):
         if old not in crossing.sections:
             continue
         register('crossing', key, crossing.sections[old][0], title)
+    register('crossing', 'advanced-edges', crossing.advanced_edges_row, N_('Advanced edges'))
     size = readiness.resize_row
     widgets.detach_widget(size)
     display_size = crossing.sections['display-size'][0].add(size)
@@ -296,7 +296,12 @@ def apply(owner):
         transfers.sections['pinned-portal'].add(link(owner, N_('Phone zone in Mobile'), 'mobile', 'phone-zone'))
     if hasattr(owner, 'audio_page'):
         audio = owner.audio_page
-        register('audio', 'routing-status', audio.automatic, N_('Hear the computer you control'))
+        if audio.switch_panel is None:
+            register('audio', 'routing-status', audio.automatic, N_('Hear the computer you control'))
+        else:
+            register('audio', 'routing-status', audio.switch_panel, N_('Audio switch'))
+        register('audio', 'output-device', audio.output_panel, N_('Output device'))
+        register('audio', 'microphone', audio.mic_panel, N_('Share microphone'))
         route_media = link(owner, N_('Route media keys'), 'features', 'keyboard/key-routes')
         route_media.setProperty('link_tone', 'signal')
         audio.add_media_link(route_media)

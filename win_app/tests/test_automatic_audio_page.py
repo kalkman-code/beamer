@@ -34,6 +34,19 @@ class AutomaticAudioTest(unittest.TestCase):
         self.panel = self.page.automatic
         self.addCleanup(self.page.close)
 
+    def test_blocked_sound_can_be_fixed_with_more_closed_and_recovery_clears_the_action(self):
+        self.fixture.active(sound=route('blocked', 'output_missing', 'local'))
+        self.page.refresh()
+        issue = self.panel.routes['sound']
+        self.assertFalse(self.page.more.is_open)
+        self.assertTrue(self.panel.isAncestorOf(issue))
+        self.assertTrue(issue.buttons[0].isVisibleTo(self.page))
+        self.fixture.active()
+        self.page.refresh()
+        self.assertTrue(issue.isHidden())
+        self.assertTrue(self.page.preferences.isAncestorOf(self.panel.routes['sound']))
+        self.assertFalse(self.page.more.is_open)
+
     def test_first_crossing_prompt_and_mic_default(self):
         self.assertTrue(self.panel.toggle.isChecked())
         self.assertFalse(self.panel.mic.isChecked())

@@ -88,10 +88,15 @@ class RoomyRowsTests(unittest.TestCase):
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
+        # Like Qt, Selected animation has three compact inline switches.
+        # These are 42 pt with a 30 pt switch, growing for wrapped captions.
+        editor = control.grouped_design_preview
+        inline_switches = (editor.shuffle_row.view, editor.activation_row.view, editor.landing_row.view)
         measurements = []
         counts = {}
         for width in (360, 640, 1400):
             measured = 0
+            measured_switches = 0
             control.window.setFrame_display_(((100000, 100000), (width, 900)), False)
             for page_key in control.grouped_pages:
                 page = control.pages[page_key]
@@ -125,7 +130,14 @@ class RoomyRowsTests(unittest.TestCase):
                                              inline.origin.x, inline.origin.y,
                                              inline.size.width, inline.size.height]})
                     with self.subTest(width=width, page=page_key, title=row.title.text):
-                        self.assertGreaterEqual(height, minimum - tolerance)
+                        if page_key == 'design' and row.view in inline_switches:
+                            measured_switches += 1
+                            self.assertGreaterEqual(height, 42 - tolerance)
+                            self.assertGreaterEqual(inline.size.height, 30 - tolerance)
+                            reading = row.reading.convertRect_toView_(row.reading.bounds(), row.line)
+                            self.assertFalse(AppKit.NSIntersectsRect(reading, inline))
+                        else:
+                            self.assertGreaterEqual(height, minimum - tolerance)
                         self.assertIs(row.control.superview(), row.line)
                         # Edge checks: NSContainsRect never contains an empty rect, and Input capture's
                         # control is empty while its Relaunch button is hidden.
@@ -138,6 +150,7 @@ class RoomyRowsTests(unittest.TestCase):
                     measured += 1
             counts[width] = measured
             self.assertGreater(measured, 0)
+            self.assertEqual(measured_switches, len(inline_switches))
         self.assertTrue(measurements)
         print("ROWSIZE_MAC_INLINE_COUNTS", json.dumps(counts, sort_keys=True), flush=True)
         print("ROWSIZE_MAC_SETTINGS_LISTS", json.dumps(measurements, sort_keys=True), flush=True)

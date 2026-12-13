@@ -14,9 +14,13 @@ import test_winzone as fixture
 
 class QtPort2Wiring(unittest.TestCase):
     setUpClass = classmethod(fixture.WinzoneTests.setUpClass.__func__)
-    setUp = fixture.WinzoneTests.setUp
     settle = fixture.WinzoneTests.settle
     close_window = fixture.WinzoneTests.close_window
+
+    def setUp(self):
+        if self._testMethodName == "test_arranging_after_paint_restores_spatial_dragging":
+            self.enterContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
+        fixture.WinzoneTests.setUp(self)
 
     def test_draw_stays_on_edge_canvas_and_arrangement_stays_closed_on_resize(self):
         window = self.window

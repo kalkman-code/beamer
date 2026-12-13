@@ -36,7 +36,7 @@ flatpak run uk.co.kalkman.beamer
 
 The manifest grants Wayland, fallback X11, network, shared IPC and graphics rendering. RemoteDesktop, InputCapture and Clipboard use `org.freedesktop.portal.Desktop`, which [Flatpak already permits on its filtered D-Bus](https://docs.flatpak.org/en/latest/sandbox-permissions.html#d-bus-access). Qt's tray additionally needs `org.kde.StatusNotifierWatcher`, as its [upstream implementation](https://github.com/qt/qtbase/blob/6.10/src/gui/platform/unix/dbusmenu/qdbusmenuconnection.cpp) shows. The inherited KDE config-file and unrelated bus grants are removed. It grants no host filesystem, input devices, unrestricted device access or unrestricted session bus.
 
-Start at sign-in is currently disabled: this Python installation is not a frozen executable, and the existing XDG autostart backend returns no installed executable. A future Flatpak implementation needs the [Background portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Background.html); granting host config access would not fix it.
+The Flatpak asks your desktop for permission to start at sign-in. Your desktop must support this request.
 
 ## Installed Wayland proof
 

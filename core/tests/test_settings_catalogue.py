@@ -5,6 +5,26 @@ from core.settings_sync import STAMPED_KEYS
 
 
 class SettingsCatalogueTests(unittest.TestCase):
+    def test_sidebar_groups_preserve_feature_order_by_default(self):
+        from core.settings_catalogue import sidebar_groups
+        keys = ("overview", "crossing", "app", "computers")
+        self.assertIs(CONTROL_DEFAULTS["sidebar_by_task"], False)
+        self.assertEqual(sidebar_groups(keys, False), ((None, keys),))
+
+    def test_task_groups_filter_optional_pages_and_keep_new_pages_reachable(self):
+        from core.settings_catalogue import sidebar_groups
+        keys = ("overview", "crossing", "features", "design", "mobile", "transfers",
+                "audio", "app-beam", "computers", "readiness", "app")
+        self.assertEqual(sidebar_groups(keys, True), (
+            ("Set up", ("computers", "mobile", "readiness", "overview")),
+            ("Move between computers", ("crossing", "features")),
+            ("Share", ("transfers", "audio", "app-beam")),
+            ("Look and feel", ("design", "app")),
+        ))
+        self.assertEqual(sidebar_groups(("audio", "computers", "future"), True), (
+            ("Set up", ("computers",)), ("Share", ("audio",)), (None, ("future",))))
+        self.assertNotIn("sidebar_by_task", STAMPED_KEYS)
+
     def test_tray_response_control_has_complete_cross_platform_record(self):
         entry = CONTROL_INVENTORY["tray_response_time"]
         self.assertEqual(entry["page"], {"mac": "app", "windows": "app"})

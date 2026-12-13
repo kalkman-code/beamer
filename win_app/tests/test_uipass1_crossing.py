@@ -14,7 +14,10 @@ from core.tests import responder_harness
 
 
 class CrossingHierarchy(unittest.TestCase):
-    setUp = fixture.CrossingPageParityTests.setUp
+    def setUp(self):
+        self.enterContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
+        fixture.CrossingPageParityTests.setUp(self)
+
     tearDown = fixture.CrossingPageParityTests.tearDown
     _open_window = fixture.CrossingPageParityTests._open_window
     _close_window = fixture.CrossingPageParityTests._close_window
@@ -63,7 +66,7 @@ class CrossingHierarchy(unittest.TestCase):
                     mapping, mode = (page.sections[key][0] for key in ('map', 'mode'))
                     self.assertIs(page.main.layout().itemAt(0).widget(), mapping)
                     self.assertIs(page.main.layout().itemAt(1).widget(), mode)
-                    self.assertTrue(mapping.isAncestorOf(page.advanced_edges_button))
+                    self.assertIs(page.advanced_edges_button.parentWidget(), page.main)
                     self.assertTrue(page.map_editor_row.isAncestorOf(editor))
                     self.assertLess(window.page_subtitles['crossing'].mapTo(window, QPoint()).y(),
                                     editor.mapTo(window, QPoint()).y())

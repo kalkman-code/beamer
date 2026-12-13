@@ -430,6 +430,10 @@ def read_layout_state(data, now=None):
                     if size is None or any(type(rect.get(name)) is not int for name in ("mm_w", "mm_h")):
                         return None
                     accepted_screens[key].update(mm_w=size[0], mm_h=size[1])
+                if "stable_id" in rect:
+                    from core.physical_displays import valid_stable_id
+                    if valid_stable_id(rect.get("stable_id")):
+                        accepted_screens[key]["stable_id"] = rect["stable_id"]
             accepted_tile["displays"] = accepted_screens
             if "display_picture" in tile:
                 from core.physical_displays import valid_picture

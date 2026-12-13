@@ -168,7 +168,7 @@ class ARealControllerTest(unittest.TestCase):
         real = WakingController(make_config(PAIRED_TOKEN), logger=quiet_logger(), quartz=FakeQuartz, clock=FakeClock(),
                              link_factory=FakeLink, desktop_bounds=lambda: (0, 0, 1920, 1080))
         self.addCleanup(stop_controller, real)
-        link = bring_up(real, ident=PEER_ID, name="STUDIO-PC")
+        link = bring_up(real, ident=PEER_ID, name="Studio PC")
         real.responder = SimpleNamespace(links=lambda: {PEER_ID}, caps_of=lambda _peer: frozenset())
         link.stop()
         link.down(real, "This link was stopped", "off")

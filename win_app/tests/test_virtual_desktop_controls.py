@@ -54,6 +54,23 @@ class LocalDesktopControlsTests(unittest.TestCase):
         self.assertEqual(module.config["actions"], [])
         self.assertFalse(module.continuation.isEnabled())
 
+    def test_only_spatial_assignments_show_the_screen_preview(self):
+        saved = dict(id="from-map", display="0", action="next", shape="edge", edge="left", enabled=True)
+        module, app = self.module(config={"actions": [saved]})
+        module.display.setCurrentIndex(module.display.findData("0"))
+        self.assertIn("Disconnected screen", module.display.currentText())
+        self.assertTrue(module.drawing.isHidden())
+        module.refresh_assignments("from-map")
+        self.assertFalse(module.drawing.isHidden())
+        self.assertEqual(module.drawing.row["edge"], "left")
+        module.shape.setCurrentIndex(module.shape.findData("hotkey"))
+        self.assertTrue(module.drawing.isHidden())
+        module.shape.setCurrentIndex(module.shape.findData("edge"))
+        self.assertFalse(module.drawing.isHidden())
+        module.refresh_assignments()
+        self.assertTrue(module.drawing.isHidden())
+        app._save_local_actions.assert_not_called()
+
     def test_wrap_assignment_round_trips_with_stable_identity(self):
         module, app = self.module()
         module.action.setCurrentIndex(module.action.findData("wrap"))

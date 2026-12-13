@@ -8,7 +8,7 @@ from unittest import mock
 import AppKit
 
 from core import profiles, protocol
-from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
+from mac_app.tests.legacy_zone_fixture import setUpModule  # noqa: F401
 from crossing import CrossingEngine
 from test_crossing_page_machines import BEE, Page, token
 
@@ -135,16 +135,17 @@ class PaintTools(Page):
         control = self.build_tools()
         self.assertEqual([value for value, _cell, _words in control.crossing_tool.cells],
                          ["select", "clear", "reset", "draw", "redraw"])
-        # Easy mode Map heading puts Advanced edges… last; Pause crossing stays in the page header.
+        # Advanced edges follows the cards and Pause crossing stays in the page header.
         page_header = control.page_heading_rows["crossing"]
         map_heading = control.crossing_page.sections["map"].heading_row
         self.assertIn(control.pause_button.view, list(page_header.arrangedSubviews()))
         self.assertNotIn(control.crossing_page.advanced_edges_button.view, list(page_header.arrangedSubviews()))
-        self.assertIs(list(map_heading.arrangedSubviews())[-1], control.crossing_page.advanced_edges_button.view)
+        self.assertNotIn(control.crossing_page.advanced_edges_button.view, list(map_heading.arrangedSubviews()))
+        self.assertIs(control.crossing_page.advanced_edges_button.view.superview(), control.crossing_page.main)
         control.window.setFrame_display_(((100000, 100000), (640, 900)), False)
         control.window.contentView().layoutSubtreeIfNeeded()
         # The title is an NSTextField, whose frame sits 2 pt outside its text; the buttons must fit.
-        for view, row in ((control.crossing_page.advanced_edges_button.view, map_heading),
+        for view, row in ((control.crossing_page.advanced_edges_button.view, control.crossing_page.main),
                           (control.pause_button.view, page_header)):
             rect = view.convertRect_toView_(view.bounds(), row)
             self.assertGreaterEqual(AppKit.NSMinX(rect), -1)

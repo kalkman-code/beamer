@@ -67,8 +67,11 @@ class MacLoopRound2Tests(unittest.TestCase):
         sheet = control._design_library_sheet
         for view in (sheet.metadata.view, sheet.buttons['Save current'].view):
             self.assertGreater(view.bounds().size.height, 0)
-            self.assertTrue(AppKit.NSContainsRect(AppKit.NSInsetRect(view.visibleRect(), -1, -1), view.bounds()),
-                            (view.bounds(), view.visibleRect()))
+            # NSTextField's frame extends two points past the text on each side.
+            content = view.alignmentRectForFrame_(view.bounds()) if view == sheet.metadata.view else view.bounds()
+            self.assertGreater(content.size.width, 0)
+            self.assertTrue(AppKit.NSContainsRect(AppKit.NSInsetRect(view.visibleRect(), -1, -1), content),
+                            (content, view.visibleRect()))
         control.settings_store.save.assert_not_called()
         control.settings_store.save_settings.assert_not_called()
 
@@ -203,7 +206,7 @@ class MacLoopRound2Tests(unittest.TestCase):
                             # A Grouped section is always open and carries no summary or state pill.
                             self.assertIsNone(getattr(row, "state", None))
                             self.assertIsNone(getattr(row, "state_well", None))
-                            self.assertEqual(title.view.accessibilityRole(), AppKit.NSAccessibilityHeadingRole)
+                            self.assertEqual(title.view.accessibilityRole(), "AXHeading")
                             self.assertGreaterEqual(title.view.bounds().size.width + 1,
                                                     title.view.attributedStringValue().size().width)
                             self.assertFalse(section.view.hasAmbiguousLayout())

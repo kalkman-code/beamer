@@ -53,6 +53,11 @@ def native_dictionary(values):
     return NSDictionary.dictionaryWithObjects_forKeys_(tuple(values.values()), tuple(values))
 
 
+def heading_role(appkit):
+    # NSAccessibilityHeadingRole is in the macOS 26 SDK only; macOS 13 to 15 lack the constant.
+    return getattr(appkit, "NSAccessibilityHeadingRole", "AXHeading")
+
+
 def system_symbol(appkit, name, description=None):
     create = getattr(appkit.NSImage, "imageWithSystemSymbolName_accessibilityDescription_", None)
     return create(name, description) if create is not None else None

@@ -136,7 +136,11 @@ class ClipboardPrivacyViewTests(unittest.TestCase):
         row = next(r for r in self.view.findChildren(OptionRow) if r.control is field)
         self.assertGreater(field.width(), row.width() * 0.85)
         self.assertIs(row.title.parentWidget(), field.parentWidget())
-        self.assertEqual(field.toolTip(), field.text())
+        self.assertEqual(field.toolTip(), f"Excluded clipboard apps: {field.text()}")
+        field.setText("Private App, org.example.Editor")
+        self.assertEqual(field.toolTip(), "Excluded clipboard apps: Private App, org.example.Editor")
+        field.clear()
+        self.assertEqual(field.toolTip(), "")
 
 
 if __name__ == "__main__":

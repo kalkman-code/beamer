@@ -11,7 +11,7 @@ MATRIX = (
     (N_("Pair and name computers"), (YES, YES, YES, YES)),
     (N_("Share keyboard and mouse"), (YES, YES, YES, YES)),
     (N_("Cross at a screen edge"), (YES, YES, YES, YES)),
-    (N_("Edge parts, corners and drawn zones"), (YES, YES, YES, YES)),
+    (N_("Edge segments and corners"), (YES, YES, YES, YES)),
     (N_("Cross through the Mac notch"), (YES, NO, NO, NO)),
     (N_("Shared desk layouts and crossing ways"), (YES, YES, YES, YES)),
     (N_("Move between local screens"), (YES, YES, YES, YES)),
@@ -47,8 +47,7 @@ MATRIX = (
     (N_("Connection diagnostics and Wake-on-LAN"), (YES, YES, YES, YES)),
 )
 
-# Beam and the desktop actions return in 1.6.1 (feature_flags.BEAM_ENABLED). MATRIX keeps every row
-# so the pages' row numbers stay put; a page skips a row whose title is_shown() says is not.
+# Keep row numbers stable across builds. Each comparison page skips hidden rows.
 ACTION_ROWS = ("Virtual desktop actions and shortcuts", "Wrap round local screen edges",
                "Beam gestures, library and drafts")
 
@@ -60,8 +59,10 @@ def is_shown(title):
 PLATFORM_FEATURES = (
     N_("macOS: notch crossings require a notched screen. Trackpad ticks require a supported trackpad. Audio needs the native helper, Opus and your explicit capture permission."),
     N_("Windows: UAC prompts, the sign-in screen and the lock screen can be driven only when you select ‘Secure desktop’ in Setup and an administrator approves the controlling computer. Trackpad gestures arrive from a Mac. Audio needs the native helper, Opus and explicit capture and receiving permissions."),
-    N_("Linux: native audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Virtual desktop actions depend on the desktop. No trackpad gestures."),
-    N_("Wayland: the shortcut only returns input. No crossing animation, local desktop edge actions, full-screen detection, separate keyboard or mouse sending, or global Beam gesture capture. Input controls depend on the desktop portal. Tray support depends on the desktop."),
+    N_("Linux: native audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Virtual desktop actions depend on the desktop. No trackpad gestures.")
+    if feature_flags.BEAM_ENABLED else N_("On Linux, audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Beamer cannot use trackpad gestures on Linux."),
+    N_("Wayland: the shortcut only returns input. No crossing animation, local desktop edge actions, full-screen detection, separate keyboard or mouse sending, or global Beam gesture capture. Input controls depend on the desktop portal. Tray support depends on the desktop.")
+    if feature_flags.BEAM_ENABLED else N_("On Wayland, the shortcut only brings input home. Crossing animations, full-screen detection and sending the keyboard or mouse separately are unavailable. Input controls depend on the desktop portal. Tray support depends on the desktop."),
 )
 
 DEVICE_ONLY = (

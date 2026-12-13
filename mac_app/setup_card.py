@@ -5,6 +5,8 @@ the Computers pairing sheet, and System Settings for Local Network and Screen Re
 macOS grants only there. Steps come from core.first_setup; each one can be skipped.
 """
 
+import logging
+
 import AppKit
 import Quartz
 
@@ -17,6 +19,11 @@ from core.i18n import tr
 
 LOCAL_NETWORK_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
 SCREEN_RECORDING_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+PERMISSION_URLS = {
+    "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "input_monitoring": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+    "screen_recording": SCREEN_RECORDING_URL,
+}
 
 
 def screen_recording_granted():
@@ -37,7 +44,32 @@ def setup_needs(control):
 
 
 def open_settings(url):
-    AppKit.NSWorkspace.sharedWorkspace().openURL_(AppKit.NSURL.URLWithString_(url))
+    opened = AppKit.NSWorkspace.sharedWorkspace().openURL_(AppKit.NSURL.URLWithString_(url))
+    if not opened:
+        logging.getLogger(__name__).warning("macOS did not open privacy settings")
+    return bool(opened)
+
+
+def request_permission(record, key, request):
+    # A declined request may never prompt again. The request's return value
+    # cannot distinguish denial from a prompt that is still on screen.
+    if key in record.asked:
+        open_settings(PERMISSION_URLS[key])
+    else:
+        request()
+        record.mark_asked(key)
+
+
+def permission_title(record, key):
+    if key in record.asked:
+        if key == "screen_recording":
+            return tr("Open Screen Recording settings")
+        return tr("Open {page} settings").format(page=tr(first_setup.TITLES[key]))
+    if key == "accessibility":
+        return tr("Request Accessibility access…")
+    if key == "input_monitoring":
+        return tr("Request Input Monitoring access…")
+    return tr("Request Screen Recording access…")
 
 
 class SetupCard:
@@ -94,18 +126,16 @@ class SetupCard:
             return
         self.count.set(tr(first_setup.STEP_COUNT).format(number=view.number, total=view.total))
         self.title.set(tr(first_setup.TITLES[view.key]))
-        self.text.set(tr(first_setup.TEXTS[view.key]))
+        description = tr(first_setup.TEXTS[view.key])
+        if view.key in self.flow.record.asked:
+            if view.key == "accessibility":
+                description = tr("Lets Beamer move this Mac's pointer and type on it when another computer drives.")
+            elif view.key == "input_monitoring":
+                description = tr("Lets Beamer read this keyboard and trackpad, to send them to another computer.")
+        self.text.set(description)
         shown = self.actions[view.key]
         if shown is self.grant:
-            if view.key == "accessibility":
-                title = tr("Request Accessibility access…")
-            elif view.key == "input_monitoring":
-                title = tr("Request Input Monitoring access…")
-            elif view.key in self.flow.record.asked:
-                title = tr("Open Screen Recording settings")
-            else:
-                title = tr("Request Screen Recording access…")
-            self.grant.set_title(title)
+            self.grant.set_title(permission_title(self.flow.record, view.key))
         self.skip_help.set(tr(first_setup.SKIP_ALL_HELP if view.total == 1 else first_setup.SKIP_HELP))
         for button in (self.grant, self.local_network, self.pair):
             motion.set_hidden(button.view, button is not shown)
@@ -126,19 +156,14 @@ class SetupCard:
         elif key == "input_monitoring":
             self.control.requestInputMonitoring_(None)
         elif key == "screen_recording":
-            # macOS asks once per install; after that only System Settings can grant it.
-            if key in self.flow.record.asked:
-                open_settings(SCREEN_RECORDING_URL)
-            else:
-                Quartz.CGRequestScreenCaptureAccess()
-                self.flow.record.mark_asked(key)
+            request_permission(self.flow.record, key, Quartz.CGRequestScreenCaptureAccess)
         self.refresh()
 
     def _local_network(self):
         # macOS reports no Local Network state, so opening its settings completes the step;
         # pairing proves the access, and Run setup again shows the step while still unpaired.
-        open_settings(LOCAL_NETWORK_URL)
-        self.flow.skip("local_network")
+        if open_settings(LOCAL_NETWORK_URL):
+            self.flow.skip("local_network")
         self.refresh()
 
     def _pair(self):

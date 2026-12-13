@@ -38,8 +38,9 @@ class GroupedCrossing(unittest.TestCase):
         control = self.control
         page = control.crossing_page
         self.assertEqual(tuple(page.grouped_panels), ('map', 'mode', 'back', 'shortcut', 'guard'))
-        for key in ('advanced-mode', 'advanced-zones', 'vm-display', 'display-size', 'ways'):
+        for key in ('advanced-mode', 'vm-display', 'display-size', 'ways'):
             self.assertIn(key, page.sections)
+        self.assertNotIn('advanced-zones', page.sections)
         self.assertNotIn(control.map_display_size_row, page.grouped_panels['map'].rows)
         self.assertIn(control.map_display_size_row, page.sections['display-size'].rows)
         for width in (640, 900, 1800):
@@ -77,21 +78,6 @@ class GroupedCrossing(unittest.TestCase):
                 rect = row.control.convertRect_toView_(row.control.bounds(), row.view)
                 self.assertGreaterEqual(rect.origin.x, 0)
                 self.assertLessEqual(AppKit.NSMaxX(rect), row.view.bounds().size.width + 1)
-            for _value, cell, words in control.crossing_tool.cells:
-                bounds = words.view.bounds()
-                fitting = words.view.attributedStringValue().boundingRectWithSize_options_(
-                    (bounds.size.width, 10000), AppKit.NSStringDrawingUsesLineFragmentOrigin)
-                self.assertGreaterEqual(bounds.size.height + 1, fitting.size.height, words.text)
-                self.assertTrue(AppKit.NSContainsRect(cell.bounds(), words.view.frame()), words.text)
-            choice = control.zone_job_choice
-            import widgets
-            import theme
-            needed = widgets.attributed(choice.popup.titleOfSelectedItem(), theme.TYPE['small'], 600).size().width + 30
-            print(dict(width=width, title=choice.popup.titleOfSelectedItem(), face=choice.popup.bounds().size.width,
-                       needed=needed, natural=choice.view._natural_width), flush=True)
-            self.assertGreaterEqual(choice.popup.bounds().size.width + 1, needed,
-                                    (width, choice.popup.titleOfSelectedItem(), choice.view.minimum_width.constant(),
-                                     choice.view.preferred_width.constant(), choice.view._natural_width))
             vm.button.view.performClick_(None)
 
     def test_disclosure_events_survive_refresh_and_page_return(self):

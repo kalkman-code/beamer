@@ -1,6 +1,10 @@
 """Grouped inset lists. Section titles belong to the page; rows own their padding."""
 
+from functools import cache
+
 import AppKit
+import macos_compat
+import Quartz
 import objc
 import weakref
 import importlib
@@ -50,6 +54,106 @@ def destination_link(owner, title, page, section, *, text_alignment=AppKit.NSTex
     return link
 
 
+# One point between the rounded corners can stretch without distorting either cap.
+_SHADOW_MARGIN = 10
+_SHADOW_CAP = _SHADOW_MARGIN + int(tokens.RADIUS["section"]) + 1
+_SHADOW_SCALE = 2
+
+
+@cache
+def _section_shadow():
+    """Share four thin shadow strips across all cards, leaving their controls untouched."""
+    radius = int(tokens.RADIUS["section"])
+    cap, scale = _SHADOW_CAP, _SHADOW_SCALE
+    size = 2 * cap + 1
+    pixels = size * scale
+    context = Quartz.CGBitmapContextCreate(None, pixels, pixels, 8, 0, Quartz.CGColorSpaceCreateDeviceRGB(),
+                                           Quartz.kCGImageAlphaPremultipliedLast)
+    if context is None:
+        return None
+    edge = _SHADOW_MARGIN * scale
+    shape = Quartz.CGPathCreateWithRoundedRect(((edge, edge), (pixels - 2 * edge,) * 2),
+                                              radius * scale, radius * scale, None)
+    # Cast the shadow into the bitmap from outside it. Clear the middle so the panel's
+    # existing border, fill and controls keep their colours in either appearance.
+    Quartz.CGContextSaveGState(context)
+    Quartz.CGContextTranslateCTM(context, -pixels, 0)
+    Quartz.CGContextSetShadowWithColor(context, (pixels, -scale), 6 * scale,
+                                       Quartz.CGColorCreateGenericRGB(0, 0, 0, 0.08))
+    Quartz.CGContextAddPath(context, shape)
+    Quartz.CGContextFillPath(context)
+    Quartz.CGContextRestoreGState(context)
+    Quartz.CGContextSetBlendMode(context, Quartz.kCGBlendModeClear)
+    Quartz.CGContextAddPath(context, shape)
+    Quartz.CGContextFillPath(context)
+    image = Quartz.CGBitmapContextCreateImage(context)
+    if image is None:
+        return None
+    strip = cap * scale
+    # Image crops use a top-left origin. The layer positions below start at the bottom.
+    rects = (((0, pixels - strip), (pixels, strip)), ((0, 0), (pixels, strip)),
+             ((0, strip), (edge, scale)), ((pixels - edge, strip), (edge, scale)))
+    pieces = tuple(Quartz.CGImageCreateWithImageInRect(image, rect) for rect in rects)
+    if any(piece is None for piece in pieces):
+        return None
+    return pieces, ((cap / size, 0), (1 / size, 1))
+
+
+class _SectionCard(AppKit.NSView):
+    _outline = None
+
+    def layout(self):
+        objc.super(_SectionCard, self).layout()
+        if self._outline is None or self.layer() is None:
+            return
+        # Use the current bounds every time. Autoresizing accumulates half-point
+        # errors when the window changes width or zoom repeatedly.
+        outline, bottom, top, left, right = self._outline
+        margin = _SHADOW_MARGIN
+        bounds = Quartz.CGRectInset(self.layer().bounds(), -margin, -margin)
+        if Quartz.CGRectEqualToRect(outline.frame(), bounds):
+            return
+        outline.setFrame_(bounds)
+        width, height = bounds.size
+        band = min(_SHADOW_CAP, height / 2)
+        centre = max(0, height - 2 * band)
+        bottom.setFrame_(((0, 0), (width, band)))
+        top.setFrame_(((0, height - band), (width, band)))
+        left.setFrame_(((0, band), (margin, centre)))
+        right.setFrame_(((width - margin, band), (margin, centre)))
+
+
+def _shadow_panel(panel):
+    # AppKit otherwise blurs the entire list of controls whenever the page is painted.
+    backing = panel.layer()
+    tile = _section_shadow() if backing is not None and hasattr(panel, "setClipsToBounds_") else None
+    if tile is not None:
+        images, centre = tile
+        panel.setClipsToBounds_(False)
+        outline = Quartz.CALayer.layer()
+        actions = {k: AppKit.NSNull.null() for k in ("position", "bounds", "hidden")}
+        outline.setActions_(actions)
+        edges = []
+        for index, image in enumerate(images):
+            layer = Quartz.CALayer.layer()
+            layer.setActions_(actions)
+            layer.setContentsScale_(_SHADOW_SCALE)
+            layer.setContents_(image)
+            if index < 2:
+                layer.setContentsCenter_(centre)
+            outline.addSublayer_(layer)
+            edges.append(layer)
+        panel._outline = (outline, *edges)
+        backing.insertSublayer_atIndex_(outline, 0)
+        return
+    # Preserve the native effect on macOS versions without view clipping control.
+    shadow = AppKit.NSShadow.alloc().init()
+    shadow.setShadowOffset_((0, -1))
+    shadow.setShadowBlurRadius_(3)
+    shadow.setShadowColor_(AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.08))
+    panel.setShadow_(shadow)
+
+
 class SectionPanel:
     def __init__(self, title, scope="", *, heading_width=0, inline_width=0, wrap_title=True, inset_heading=True,
                  fit_heading_frame=False):
@@ -58,7 +162,7 @@ class SectionPanel:
             self.heading.addArrangedSubview_(widgets.size(
                 widgets.box(), tokens.CARD_PADDING - self.heading.spacing(), 1))
         self.title = widgets.Label(title, tokens.TYPE["section"], 600, wrap=wrap_title)
-        self.title.view.setAccessibilityRole_(AppKit.NSAccessibilityHeadingRole)
+        self.title.view.setAccessibilityRole_(macos_compat.heading_role(AppKit))
         self.heading.addArrangedSubview_(self.title.view)
         self.scope = widgets.Label(scope, tokens.TYPE["small"], ink="ink_3", wrap=True)
         widgets.centre_badge_text(self.scope)
@@ -77,12 +181,8 @@ class SectionPanel:
         self.heading.setContentHuggingPriority_forOrientation_(
             AppKit.NSLayoutPriorityRequired, AppKit.NSLayoutConstraintOrientationVertical)
         widgets.squeeze(self.title.view)
-        self.panel = widgets.card(radius=tokens.RADIUS["section"])
-        shadow = AppKit.NSShadow.alloc().init()
-        shadow.setShadowOffset_((0, -1))
-        shadow.setShadowBlurRadius_(3)
-        shadow.setShadowColor_(AppKit.NSColor.blackColor().colorWithAlphaComponent_(0.08))
-        self.panel.setShadow_(shadow)
+        self.panel = widgets.card(radius=tokens.RADIUS["section"], cls=_SectionCard)
+        _shadow_panel(self.panel)
         self.body = widgets.stack(spacing=0)
         self.panel.addSubview_(self.body)
         AppKit.NSLayoutConstraint.activateConstraints_([

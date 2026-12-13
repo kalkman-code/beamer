@@ -12,17 +12,10 @@ from PySide6.QtWidgets import (
 import widgets
 import tokens
 from core import feature_flags
-from core.file_transfer import DEFAULT_CLIPBOARD_PASTE_MAX_MB, receive_prompt_text, send_status_text
+from core.file_transfer import (DEFAULT_CLIPBOARD_PASTE_MAX_MB, byte_count, clipboard_status_suffix,
+                                receive_prompt_text, send_status_text)
 from core.i18n import N_, tr
 import theme
-
-
-def byte_count(value):
-    amount = max(0, float(value or 0))
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if amount < 1024 or unit == "TiB":
-            return f"{amount:.0f} {unit}" if unit == "B" else f"{amount:.1f} {unit}"
-        amount /= 1024
 
 
 def make_receive_prompt(parent, peer, name, size):
@@ -201,15 +194,7 @@ class TransferRow(QWidget):
         detail = tr("{status} · {done} of {total}").format(status=status, done=byte_count(done), total=byte_count(total))
         if state == "transferring":
             detail += f" · {byte_count(item.get('speed', 0))}/s"
-        if incoming and state == "complete" and item.get("clipboard_populated"):
-            detail += " · " + tr("Ready to paste")
-        if incoming and state == "offered" and item.get("clipboard_over_limit"):
-            limit = item.get("clipboard_limit")
-            if limit:
-                detail += "\n" + tr("Exceeds the {limit} copy-paste limit. Accept to save instead.").format(
-                    limit=byte_count(limit))
-            else:
-                detail += "\n" + tr("Exceeds the copy-paste limit. Accept to save instead.")
+        detail += clipboard_status_suffix(item)
         if state == "error":
             detail += "\n" + tr("Check the connection and destination folder, then send the files again.")
         if item.get("error") and not send_status:
@@ -337,28 +322,28 @@ class FilesPage(QWidget):
         receive.body.addWidget(self.clear_receive_exceptions)
         self.maximum = QSpinBox()
         self.maximum.setRange(1, 65536)
-        self.maximum.setSuffix(tr(" MiB"))
+        self.maximum.setSuffix(tr(" MB"))
         self.maximum.setValue(current.files_max_mib)
-        self.maximum.setAccessibleName(tr("Maximum transfer size in MiB"))
+        self.maximum.setAccessibleName(tr("Maximum transfer size in MB"))
         self.maximum.setKeyboardTracking(False)
         self.maximum.valueChanged.connect(self.maximum_changed)
         receive.body.addWidget(widgets.FormRow(widgets.label(tr("Incoming size limit"), "key"), self.maximum,
-            notes=(plain_note(tr("Maximum size per transfer, in MiB. Enter 1–65,536. This also caps copied-file staging.")),)))
+            notes=(plain_note(tr("Maximum size per transfer, in MB. Enter 1–65,536. This also caps copied-file staging.")),)))
         self.clipboard_paste = widgets.Switch(tr("Stage copied files for paste"))
         self.clipboard_paste.setChecked(self._clipboard_paste_requested and bool(self.destination))
         self.clipboard_paste.toggled.connect(self.clipboard_paste_changed)
         receive.body.addWidget(self.clipboard_paste)
         receive.body.addWidget(plain_note(
-            tr("Turn this on on both computers. Small copied files are staged automatically. Choose Paste on the receiving computer to place them.")
+            tr("Small copied files are staged automatically. Choose Paste on the receiving computer to place them.")
         ))
         self.clipboard_paste_max = QSpinBox()
         self.clipboard_paste_max.setRange(1, 65536)
-        self.clipboard_paste_max.setSuffix(tr(" MiB"))
+        self.clipboard_paste_max.setSuffix(tr(" MB"))
         self.clipboard_paste_max.setValue(self._clipboard_paste_max_saved)
-        self.clipboard_paste_max.setAccessibleName(tr("Staging size limit (MiB)"))
+        self.clipboard_paste_max.setAccessibleName(tr("Staging size limit (MB)"))
         self.clipboard_paste_max.setKeyboardTracking(False)
         self.clipboard_paste_max.valueChanged.connect(self.clipboard_paste_max_changed)
-        receive.body.addWidget(widgets.FormRow(widgets.label(tr("Staging size limit (MiB)"), "key"), self.clipboard_paste_max,
+        receive.body.addWidget(widgets.FormRow(widgets.label(tr("Staging size limit (MB)"), "key"), self.clipboard_paste_max,
             notes=(plain_note(tr("Staged copies use the lower of this limit and the incoming size limit.")),)))
         self.destination_note = _DestinationNote()
         receive.body.addWidget(self.destination_note)

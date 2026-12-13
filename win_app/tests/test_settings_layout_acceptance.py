@@ -31,6 +31,7 @@ import tokens
 import widgets
 import feature_ledger
 import app_config
+from core.tests.audio_page_fixture import switch_on_for
 from core import protocol
 from core.tests import responder_harness
 from grouped_settings import OptionRow
@@ -215,6 +216,7 @@ class SettingsLayoutAcceptance(unittest.TestCase):
 
     def setUp(self):
         actions_on_for(self, "test_desktop_action_preview_and_wrapped_caption_do_not_overlap")
+        switch_on_for(self, "test_audio_minimum_exposes_routing_output_and_microphone_before_more")
         self.assertTrue(self.effective_font.family().lower().startswith("hanken"),
                         f"tests must use the bundled Hanken Grotesk font, got {self.effective_font.family()!r}")
         scratch = Path(tempfile.gettempdir())
@@ -564,15 +566,19 @@ class SettingsLayoutAcceptance(unittest.TestCase):
         self.assertFalse(self.window.page_choice.isVisible())
         self.assertTrue(self.window.sidebar.isVisible())
 
-    def test_audio_minimum_exposes_the_two_primary_switches_without_an_intro(self):
+    def test_audio_minimum_exposes_routing_output_and_microphone_before_more(self):
         self.set_size(640, 540)
         scroll = self.page_scroll("audio")
         self.assertEqual(scroll.verticalScrollBar().value(), 0)
         audio = self.window.audio_page
-        self.assertTrue(audio.automatic.toggle.isVisibleTo(scroll))
+        self.assertTrue(audio.local_row.play_on_combo.isVisibleTo(scroll))
+        self.assertTrue(audio.output.isVisibleTo(scroll))
         self.assertTrue(audio.automatic.mic.isVisibleTo(scroll))
         self.assertFalse(audio.more.is_open)
-        self.assertFalse(audio.output.isVisibleTo(scroll))
+        self.assertFalse(audio.automatic.toggle.isVisibleTo(scroll))
+        audio.open_more()
+        self.app.processEvents()
+        self.assertTrue(audio.automatic.toggle.isVisibleTo(scroll))
 
     def test_compact_navigation_keeps_44_dip_targets_without_scrollbar_chrome(self):
         sidebar = self.window.sidebar

@@ -12,4 +12,4 @@ from core import feature_flags
 
 def actions_on_for(case, *names):
     if case._testMethodName in names:
-        case.enterContext(mock.patch.object(feature_flags, "BEAM_ENABLED", True))
+        case.enterContext(mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True))

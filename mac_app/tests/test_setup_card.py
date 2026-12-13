@@ -20,8 +20,8 @@ class SetupCardTests(Base):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.opened = []
-        patcher = mock.patch.object(setup_card, "open_settings", side_effect=self.opened.append)
-        patcher.start()
+        patcher = mock.patch.object(setup_card, "open_settings", side_effect=lambda url: self.opened.append(url) or True)
+        self.open_settings = patcher.start()
         self.addCleanup(patcher.stop)
         self.card = self.window.setup_card
 
@@ -104,6 +104,37 @@ class SetupCardTests(Base):
             relaunched._grant()
         request.assert_called_once_with()
         self.assertEqual(self.opened, [setup_card.SCREEN_RECORDING_URL])
+
+    def test_repeat_permission_presses_open_the_correct_settings_and_keep_the_step_pending(self):
+        self.grants.update(access=False, listening=False)
+        self.show()
+        with mock.patch.object(kvm_bridge_app.ApplicationServices, "AXIsProcessTrustedWithOptions",
+                               return_value=False) as ax, \
+             mock.patch.object(kvm_bridge_app.macos_compat, "input_monitoring", return_value=False) as monitoring:
+            self.click(self.card.grant)
+            self.assertEqual(self.card.grant.title, "Open Accessibility settings")
+            self.click(self.card.grant)
+            self.assertEqual(self.card.current.key, "accessibility")
+            self.click(self.window.input_button)
+            self.assertEqual(self.window.input_button.title, "Open Input Monitoring settings")
+            self.grants["access"] = True
+            self.card.refresh()
+            self.click(self.card.grant)
+            self.assertEqual(self.card.current.key, "input_monitoring")
+        ax.assert_called_once()
+        monitoring.assert_called_once()
+        self.assertEqual(self.opened, [setup_card.PERMISSION_URLS["accessibility"],
+                                       setup_card.PERMISSION_URLS["input_monitoring"]])
+        self.assertEqual(first_setup.SetupRecord(self.card.flow.record.path).asked,
+                         {"accessibility", "input_monitoring"})
+
+    def test_local_network_step_stays_open_if_system_settings_did_not_launch(self):
+        self.unpair()
+        self.show()
+        self.open_settings.side_effect = None
+        self.open_settings.return_value = False
+        self.click(self.card.local_network)
+        self.assertEqual(self.card.current.key, "local_network")
 
     def test_active_permission_step_does_not_repeat_the_permission_row(self):
         self.grants.update(access=False, listening=False)

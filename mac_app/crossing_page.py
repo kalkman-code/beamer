@@ -281,7 +281,7 @@ class CrossingPage:
         status.addArrangedSubview_(spacer)
         # The legend lives in the strip, where the colours it explains are, on one line.
         legend = widgets.stack(vertical=False, spacing=8)
-        for text, ink in ((tr("●  Crosses"), "signal"), (tr("●  Offline"), "ink_3")):
+        for text, ink in ((tr("● Crosses"), "signal"), (tr("● Offline"), "ink_3")):
             word = widgets.Label(text, theme.TYPE["note"], 500, ink).view
             widgets.hug(word)
             legend.addArrangedSubview_(word)

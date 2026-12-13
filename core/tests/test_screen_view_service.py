@@ -1036,8 +1036,9 @@ class ScreenViewServiceTests(unittest.TestCase):
 
     def test_shared_injection_boundary_drops_input_during_pending_consent(self):
         service = SimpleNamespace(input_suppressed=threading.Event())
-        service.input_suppressed.set()
+        book = SimpleNamespace(setup_consent_active=False)
         responder = object.__new__(receiver.LinkResponder)
+        responder._book = book
         responder._screen_view_service = service
         calls = []
         responder._check_available = lambda: True
@@ -1046,10 +1047,17 @@ class ScreenViewServiceTests(unittest.TestCase):
         responder._links = {}
         responder._pending_releases = {}
         link = SimpleNamespace(pointer_gesture=[])
-        responder._inject_locked(link, dict(
-            type=receiver.protocol.MSG_KEYDOWN, key="a", us="a"))
-        responder._on_key_route(link, receiver.key_routes.key_message("f1", True))
-        self.assertEqual(calls, [])
+        for prompt in ("screen", "setup"):
+            with self.subTest(prompt=prompt):
+                book.setup_consent_active = prompt == "setup"
+                if prompt == "screen":
+                    service.input_suppressed.set()
+                else:
+                    service.input_suppressed.clear()
+                responder._inject_locked(link, dict(
+                    type=receiver.protocol.MSG_KEYDOWN, key="a", us="a"))
+                responder._on_key_route(link, receiver.key_routes.key_message("f1", True))
+                self.assertEqual(calls, [])
 
     def test_pending_consent_releases_held_input_and_routed_keys(self):
         service = SimpleNamespace(input_suppressed=threading.Event())

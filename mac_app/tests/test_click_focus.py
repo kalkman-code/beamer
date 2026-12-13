@@ -200,8 +200,8 @@ class ClickFocusTests(unittest.TestCase):
 
     def test_other_keys_after_a_click_leave_the_ring_off(self):
         self.show('design')
-        section = self.control.grouped_design_panels['playback']
-        section.set_open(True)
+        playback = self.control.grouped_design_anchors['playback'][1]
+        self.assertTrue(self.control.length_row.isDescendantOf_(playback))
         settle(self.window)
         slider = self.control.length_select.slider
         self.click(slider)
@@ -211,8 +211,8 @@ class ClickFocusTests(unittest.TestCase):
 
     def test_tab_shows_a_ring_and_the_next_click_clears_it(self):
         self.show('design')
-        section = self.control.grouped_design_panels['playback']
-        section.set_open(True)
+        playback = self.control.grouped_design_anchors['playback'][1]
+        self.assertTrue(self.control.length_row.isDescendantOf_(playback))
         settle(self.window)
         slider = self.control.length_select.slider
         self.assertIs(self.click(slider), slider)

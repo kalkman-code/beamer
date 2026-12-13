@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -130,6 +131,7 @@ class MobilePolishGeometryTests(unittest.TestCase):
         self.assertTrue(any(view.accessibilityLabel() == tr("Allow supported apps to share context with {name}").format(name="Synthetic phone") for view in switches))
 
     @phone_features()
+    @patch("core.feature_flags.PAIRING_QR_VISIBLE", True)
     def test_pairing_qr_remains_square_with_a_full_pairing_payload(self):
         window = offscreen_control_window(cleanup=self.addCleanup)
         window.settings_store._cache["peers"].append(pairing.peer_entry(

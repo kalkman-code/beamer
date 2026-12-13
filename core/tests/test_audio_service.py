@@ -652,6 +652,25 @@ class AudioServiceTests(unittest.TestCase):
         adapter.capture.assert_not_called()
         adapter.playback.assert_not_called()
 
+    def test_output_fallback_takes_priority_over_playback_quality(self):
+        service = self.make_service(platform='windows')
+        hub = mock.Mock()
+        hub.observation.return_value = dict(sources={'left': dict(quality='degraded')})
+        with service.lock, mock.patch.object(service.backend, 'hub', hub), \
+                mock.patch.object(service, '_trace_drop_counts'), \
+                mock.patch.dict(service.product.streams, {('receive', 'left'): mock.Mock()}):
+            service._fallback_output = ('TV', 'Headphones')
+            view = service.snapshot(discover=False)
+            self.assertEqual(view['quality'], 'degraded')
+            self.assertTrue(view['output_status'])
+            self.assertIn('TV', view['status'])
+            self.assertIn('Headphones', view['status'])
+
+            service._fallback_output = None
+            view = service.snapshot(discover=False)
+            self.assertFalse(view['output_status'])
+            self.assertEqual(view['status'], 'Audio is breaking up. Check the connection.')
+
     def test_snapshot_translates_raw_diagnostics_once_and_preserves_product_status(self):
         adapter = mock.Mock()
         missing = 'Audio forwarding is unavailable: the Opus audio codec is missing.'

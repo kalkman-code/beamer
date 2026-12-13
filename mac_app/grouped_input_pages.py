@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import AppKit
+import feature_details
 import feature_previews
 import widgets
 import tokens
@@ -56,7 +57,8 @@ def _details(root):
     result = []
     while pending:
         view = pending.pop(0)
-        if hasattr(view, 'feature_body'):
+        # Looking up a missing selector through PyObjC on every control stalls page warming.
+        if isinstance(view, feature_details._DisclosureStack):
             view.feature_body.setHidden_(False)
             result.append(view.feature_body)
         elif (isinstance(view, AppKit.NSTextField) and not view.isEditable()

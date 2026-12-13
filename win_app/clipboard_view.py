@@ -23,7 +23,6 @@ class ClipboardPrivacy(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         module = widgets.Module(tr("Clipboard"))
         layout.addWidget(module)
-        module.body.addWidget(plain_note(tr("These privacy settings apply to this computer only.")))
         self.send = widgets.Switch(tr("Send my clipboard"))
         self.receive = widgets.Switch(tr("Accept shared clipboard"))
         module.body.addWidget(self.send)
@@ -84,8 +83,12 @@ class ClipboardPrivacy(QWidget):
         values = (value.strip() for value in self.exclusions.text().split(","))
         return self.save(excluded_apps=[value for value in values if value])
 
+    def _update_exclusions_tip(self):
+        apps = self.exclusions.text()
+        self.exclusions.setToolTip(tr("Excluded clipboard apps: {apps}").format(apps=apps) if apps else "")
+
     def _queue_exclusions(self):
-        self.exclusions.setToolTip(self.exclusions.text())
+        self._update_exclusions_tip()
         self._exclusion_timer.start()
 
     def flush_exclusions(self):
@@ -111,7 +114,7 @@ class ClipboardPrivacy(QWidget):
                 blocked = self.exclusions.blockSignals(True)
                 joined = ", ".join(prefs[2])
                 self.exclusions.setText(joined)
-                self.exclusions.setToolTip(joined)
+                self._update_exclusions_tip()
                 self.exclusions.setCursorPosition(0)
                 self.exclusions.blockSignals(blocked)
         status = self.controller.clipboard_status()

@@ -322,7 +322,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
     @unittest.skipUnless(os.environ.get("BEAMER_STRESS_LARGE") == "1", "set BEAMER_STRESS_LARGE=1 for 1 GiB")
     def test_one_gib_sparse_source_is_verified_end_to_end(self):
         size = 1024 ** 3
-        self.a_settings["files_max_mib"] = self.b_settings["files_max_mib"] = 1025
+        self.a_settings["files_max_mib"] = self.b_settings["files_max_mib"] = 1074
         source = self.root / "sparse.bin"
         with source.open("wb") as stream:
             stream.write(b"start")

@@ -43,7 +43,7 @@ from instance_signal import (
 import shell_send_mac
 import config as config_module
 import crossing
-from core import crossing_gate, desk_zones, identify_screens, return_edge, feature_flags, overview, readiness, shell_targets
+from core import crossing_gate, desk_zones, edge_segments, identify_screens, return_edge, feature_flags, overview, readiness, shell_targets
 import desktop_mac
 import local_actions_ui
 import shortcut_customiser
@@ -101,11 +101,11 @@ import feature_details
 from core import updates, update_runtime
 import update_install as update_install_module
 from core import protocol
-from core.file_transfer import send_status_text
+from core.file_transfer import byte_count, clipboard_status_suffix, send_status_text
 from file_receive_prompt import make_prompt as make_file_receive_prompt
 from core import pairing
 from core import peerlist
-from core import settings_sync
+from core import settings_sync, setup_once
 from core import node_mode, node_runtime
 from core import group_runtime
 from core import ways as core_ways
@@ -113,6 +113,7 @@ from core import crossing_state
 from core import profiles
 from core import ui_font
 from core import ui_zoom
+from core.settings_catalogue import TASK_HELP, TASK_LABEL
 from window_zoom import ZoomContentView
 from home_pill import HomePill
 import support_matrix
@@ -1248,6 +1249,14 @@ class TitlebarStrip(AppKit.NSView):
 
 
 class SettingsWindow(AppKit.NSWindow):
+    key_loop_pending = False
+
+    @objc.python_method
+    def prepare_key_loop(self):
+        if self.key_loop_pending:
+            self.key_loop_pending = False
+            self.recalculateKeyViewLoop()
+
     def performKeyEquivalent_(self, event):
         search = getattr(self.delegate(), "settings_filter", None)
         if search is not None and search.has_query() and event.keyCode() == 53:
@@ -1282,6 +1291,7 @@ class SettingsWindow(AppKit.NSWindow):
 
     @objc.python_method
     def navigate_key_view(self, backwards, sender):
+        self.prepare_key_loop()
         self.keyboard_navigation = True
         sidebar = self.delegate().sidebar
         sidebar_rows = [values[1] for values in sidebar.rows.values()]
@@ -1335,6 +1345,7 @@ class SettingsWindow(AppKit.NSWindow):
 
     def sendEvent_(self, event):
         if event.type() == AppKit.NSEventTypeKeyDown and widgets.is_navigation_key(event):
+            self.prepare_key_loop()
             self.keyboard_navigation = True
         elif event.type() in (AppKit.NSEventTypeLeftMouseDown, AppKit.NSEventTypeRightMouseDown):
             self.keyboard_navigation = False
@@ -1373,7 +1384,13 @@ def design_readout():
 def design_slider_row(title, choice, readout):
     row = widgets.stack(False, spacing=10)
     caption = widgets.Label(title, theme.TYPE["note"], ink="ink_2", wrap=True)
-    caption.view.widthAnchor().constraintEqualToConstant_(tokens.DESIGN_EDITOR_LABEL_WIDTH).setActive_(True)
+    # At the column breakpoint, let the wrapping caption give up a few
+    # points before the slider loses its usable track.
+    label_width = caption.view.widthAnchor().constraintEqualToConstant_(tokens.DESIGN_EDITOR_LABEL_WIDTH)
+    label_width.setPriority_(998)
+    track = choice.view.widthAnchor().constraintGreaterThanOrEqualToConstant_(64)
+    track.setPriority_(999)
+    AppKit.NSLayoutConstraint.activateConstraints_([label_width, track])
     widgets.hug(choice.view, AppKit.NSLayoutPriorityDefaultLow)
     for view in (caption.view, choice.view, readout.view):
         row.addArrangedSubview_(view)
@@ -1624,6 +1641,7 @@ class ControlWindow(AppKit.NSObject):
         ])
         self.page_choice = widgets.MenuChoice(
             [(key, tr(name)) for key, name, _symbol, _purpose in pages.PAGES], self._sidebar_select)
+        self._reflect_sidebar_layout()
         self.page_choice.popup.setAccessibilityLabel_(tr("Settings page"))
         self.page_choice.view.setHidden_(True)
         widgets.add(pane, self.page_choice.view)
@@ -1775,6 +1793,8 @@ class ControlWindow(AppKit.NSObject):
         yield
         import grouped_settings
         yield from grouped_settings.page_adapter_steps(self, key, scroll)
+        if feature_flags.PAIRED_SETUP_ENABLED:
+            self._mount_paired_setup(key, body)
         self._index_page_disclosures(key, scroll)
         yield
         self.pages[key] = scroll
@@ -2062,13 +2082,15 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _fit_design_stage(self):
+        if self.page != "design":
+            return
         grouped = getattr(self, '_grouped_fit_design_preview', None)
         if grouped is not None:
             grouped()
             return
         if getattr(self, "design_studio", False):
             return
-        if self.page != "design" or not hasattr(self, "design_stage_host"):
+        if not hasattr(self, "design_stage_host"):
             return
         stage = self.design_preview_stage
         self.window.contentView().layoutSubtreeIfNeeded()
@@ -2526,8 +2548,12 @@ class ControlWindow(AppKit.NSObject):
         if key != "features" and "features" in self.pages:
             self.ignored_recorder.cancel()
         self._run_previews()
-        # A changed page needs a fresh key loop; hidden controls must not retain focus.
-        self.window.recalculateKeyViewLoop()
+        # A newly mounted page needs its controls in the key loop immediately.
+        # Coalesce pointer visits to existing pages until the next navigation key.
+        self.window.key_loop_pending = not first_visit and not self.window.keyboard_navigation
+        if not self.window.key_loop_pending:
+            self.window.recalculateKeyViewLoop()
+        # A hidden control must never retain focus, even between pointer visits.
         responder = self.window.firstResponder()
         if (isinstance(responder, AppKit.NSView)
                 and responder is not self.window.contentView()
@@ -3121,7 +3147,14 @@ class ControlWindow(AppKit.NSObject):
                 if isinstance(binding, dict)}},
             read_only=self._editing_other() and "profiles" not in self._profile_caps().get(own, ()))
         authoritative = self.settings_store.current()
+        from core import screen_names as core_screen_names
+        self.atlas_canvas.set_screen_names(core_screen_names.display_name_map(authoritative, tiles))
+        self.atlas_canvas.set_advanced_edges(
+            profiles.advanced_edges_on(authoritative) and not self._editing_other()
+        )
         crossing_page = getattr(self, "crossing_page", None)
+        if hasattr(crossing_page, "segment_bar"):
+            crossing_page.segment_bar.refresh(authoritative)
         if hasattr(crossing_page, "resistance_editor"):
             crossing_page.resistance_editor.refresh(authoritative)
         if hasattr(crossing_page, "screen_editor"):
@@ -3927,7 +3960,7 @@ class ControlWindow(AppKit.NSObject):
         response = self._header_response_time()
         peer, milliseconds, connected = response
         identity = getattr(self, '_response_peer_id', None)
-        if connected and identity is not None and not self.controller.connected:
+        if connected and identity is not None and not getattr(self.controller, "connected", connected):
             state = link_state.describe(self.controller, peer=identity)
         # Unpaired there is no computer to name: the status word stands alone, as on Qt, rather
         # than over a lone dash.
@@ -4446,7 +4479,7 @@ class ControlWindow(AppKit.NSObject):
         inline_header = key == 'overview'
         header = widgets.stack(vertical=not inline_header, spacing=12 if inline_header else 6)
         heading = widgets.Label(title, theme.PAGE_TITLE, 700, tracking=-0.01)
-        heading.view.setAccessibilityRole_(AppKit.NSAccessibilityHeadingRole)
+        heading.view.setAccessibilityRole_(macos_compat.heading_role(AppKit))
         self.page_titles[key] = heading
         if key == "crossing":
             heading_row = widgets.stack(vertical=False, spacing=8)
@@ -4710,6 +4743,8 @@ class ControlWindow(AppKit.NSObject):
             control.view.widthAnchor().constraintEqualToConstant_(44).setActive_(True)
             return row(title, control.view, help_text)
 
+        self.sidebar_task_switch = widgets.Switch(tr(TASK_LABEL), on_change=self._set_sidebar_by_task)
+        self.sidebar_task_switch.value = self.sidebar.by_task
         self.appearance_select.set_cap(208)
         self.appearance_select.set_available_width(208)
         self.appearance_select.view.heightAnchor().constraintEqualToConstant_(32).setActive_(True)
@@ -4719,6 +4754,7 @@ class ControlWindow(AppKit.NSObject):
                     N_("System follows your Mac's light or dark setting.")),
                 row(N_("Settings text and controls size"), self.zoom_select.view,
                     N_("Changes the scale of the contents in this window.")),
+                switch(TASK_LABEL, self.sidebar_task_switch, TASK_HELP),
                 row(N_("Interface font"), self.ui_font_select.view,
                     N_("Choose Beamer’s font, your system font or a font designed for easier reading."))]),
             "language": app_settings.module([
@@ -4990,8 +5026,9 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _reveal_same_home(self, page, group):
         if page == "crossing" and hasattr(self, "crossing_page"):
-            # Shared desk profiles, and the Ways switch with them, are among Crossing's extras.
-            self.crossing_page.show_extras(group == "ways")
+            # Route sharing now lives under the map on the main Crossing page.
+            self.crossing_page.show_extras(False)
+            self.crossing_page.show_advanced_edges(False)
             self.window.contentView().layoutSubtreeIfNeeded()
         if group == "design":
             target = self.design_shared_heading
@@ -4999,7 +5036,7 @@ class ControlWindow(AppKit.NSObject):
             target = self.panel.own_name_module_view
         else:
             target = {"crossing": self.resistance_module.view, "shortcut": self.crossing_modules["shortcut"],
-                      "ways": self.crossing_profile_module.view}[group]
+                      "ways": self.ways_switch.view}[group]
         target.scrollRectToVisible_(target.bounds())
 
     def displaySizeChoice_(self, _sender):
@@ -5648,8 +5685,30 @@ class ControlWindow(AppKit.NSObject):
         self.tray_switch.set_enabled(show_in_dock)
 
     @objc.python_method
+    def _reflect_sidebar_layout(self):
+        enabled = self.settings_store.current().get("sidebar_by_task", False)
+        if hasattr(self, "sidebar_task_switch"):
+            self.sidebar_task_switch.value = enabled
+        if self.sidebar.by_task == enabled:
+            return
+        self.sidebar.set_by_task(enabled)
+        self.page_choice.set_choices([(key, self.sidebar.rows[key][0]) for key in self.sidebar.keys])
+
+    @objc.python_method
+    def _set_sidebar_by_task(self, enabled):
+        try:
+            with self.settings_store.lock:
+                settings = copy.deepcopy(self.settings_store.current())
+                settings["sidebar_by_task"] = bool(enabled)
+                self.settings_store.save_settings(settings)
+        except (SettingsError, OSError, TypeError, ValueError) as exc:
+            self.logger.warning("Sidebar layout not saved: %s", exc)
+        self._reflect_sidebar_layout()
+
+    @objc.python_method
     def _reflect_app_visibility(self):
-        """The Dock, menu bar and response-time switches from the saved file, after a reload."""
+        """Reflect local window and visibility settings after a reload."""
+        self._reflect_sidebar_layout()
         self._reflect_visibility()
         switch = getattr(self, "tray_response_switch", None)
         if switch is not None:
@@ -6773,8 +6832,10 @@ class ControlWindow(AppKit.NSObject):
         self.keyboard_sync_box = widgets.Switch(
             tr("Synchronise keyboard layouts"), on_change=self._changed)
         self.keyboard_sync_note = widgets.note(tr(
-            "Enable on both computers. A bare Fn tap on this Mac switches Russian and English while controlling Windows. Alt+Shift also works."
+            "Match the active input language. A bare Fn tap on this Mac switches Russian and English while controlling Windows. Alt+Shift also works."
         ))
+        input_sources.add(self.keyboard_sync_box.view)
+        input_sources.add(self.keyboard_sync_note.view)
         yield
         speed = self._speed_module()
         yield
@@ -6783,15 +6844,17 @@ class ControlWindow(AppKit.NSObject):
                                           on_change=self._set_hide_idle_pointer)
         self.pointer_box.value = self.controller.cfg.hide_idle_pointer
         self.pointer_note = widgets.note(tr(
-            "It stays hidden while this computer controls another and after control ends. Move this computer’s mouse or trackpad to show it again."
+            "The pointer hides while this Mac controls another computer. When control ends, it stays hidden until you move this Mac’s mouse or trackpad."
         ))
         idle_pointer.add(self.pointer_box.view)
         idle_pointer.add(self.pointer_note.view)
         self.shared_pointer_box = widgets.Switch(
             tr("Let paired computers share control"), on_change=self._changed)
         self.shared_pointer_note = widgets.note(tr(
-            "Enabled computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer. Turn this on on each computer."
+            "Paired computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer."
         ))
+        input_sources.add(self.shared_pointer_box.view)
+        input_sources.add(self.shared_pointer_note.view)
         yield
         self.media_policy = widgets.Segmented(
             [("local", tr("This computer")), ("follow", tr("Follow the pointer")),
@@ -6823,7 +6886,7 @@ class ControlWindow(AppKit.NSObject):
         self.input_mode_select.view.setAccessibilityLabel_(tr("Input to send"))
         module.add(self.input_mode_select.view)
         module.add(feature_details.disclosure(N_("Input sending details"),
-            widgets.note(tr("Changing this choice brings input back. Choose the destination, then use Send input or your shortcut.")).view,
+            widgets.note(tr("Choose the destination, then use Send input or your shortcut.")).view,
             widgets.note(tr("For separate sources, choose Keyboard only or Mouse only here, then choose sources on the receiving computer.")).view))
         return module
 
@@ -7132,22 +7195,22 @@ class ControlWindow(AppKit.NSObject):
         self.files_limit.setTarget_(self)
         self.files_limit.setAction_("filesLimitChanged:")
         self.files_limit.cell().setSendsActionOnEndEditing_(True)
-        self.files_limit.setAccessibilityLabel_(tr("Maximum transfer size in MiB"))
+        self.files_limit.setAccessibilityLabel_(tr("Maximum transfer size in MB"))
         receive.add(widgets.field_row(tr("Incoming size limit"), limit_box, label_max=None)[0])
-        receive.add(widgets.note(tr("Maximum size per transfer, in MiB. Enter 1–65,536. This also caps copied-file staging.")).view)
+        receive.add(widgets.note(tr("Maximum size per transfer, in MB. Enter 1–65,536. This also caps copied-file staging.")).view)
         self.clipboard_file_paste_switch = widgets.Switch(
             tr("Stage copied files for paste"), on_change=self._clipboard_file_paste_changed)
         receive.add(self.clipboard_file_paste_switch.view)
         receive.add(widgets.note(tr(
-            "Turn this on on both computers. Small copied files are staged automatically. Choose Paste on the receiving computer to place them."
+            "Small copied files are staged automatically. Choose Paste on the receiving computer to place them."
         ), setting_note=True).view)
         paste_limit_box, self.clipboard_file_paste_limit = widgets.field(mono=False)
         widgets.cap_field_width(paste_limit_box, 96)
         self.clipboard_file_paste_limit.setTarget_(self)
         self.clipboard_file_paste_limit.setAction_("clipboardFilePasteLimitChanged:")
         self.clipboard_file_paste_limit.cell().setSendsActionOnEndEditing_(True)
-        self.clipboard_file_paste_limit.setAccessibilityLabel_(tr("Staging size limit (MiB)"))
-        receive.add(widgets.field_row(tr("Staging size limit (MiB)"), paste_limit_box, label_max=None)[0])
+        self.clipboard_file_paste_limit.setAccessibilityLabel_(tr("Staging size limit (MB)"))
+        receive.add(widgets.field_row(tr("Staging size limit (MB)"), paste_limit_box, label_max=None)[0])
         receive.add(widgets.note(tr("Staged copies use the lower of this limit and the incoming size limit.")).view)
         self.files_destination = widgets.note("")
         receive.add(self.files_destination.view)
@@ -7156,6 +7219,99 @@ class ControlWindow(AppKit.NSObject):
         # first so a waiting offer sits above the receiving settings.
         self.transfers_modules["receiving"] = self._feature_stack(transfers.view, receive.view)
         yield from self._mount_capability_page(body, "transfers", self.transfers_modules)
+
+    @objc.python_method
+    def _mount_paired_setup(self, key, body):
+        features = {"computers": setup_once.COMPUTER_FEATURES, "features": setup_once.CONTROL_FEATURES,
+                    "transfers": setup_once.TRANSFER_FEATURES}.get(key)
+        if features is None:
+            return
+        # The page adapters detach the original modules but retain the heading.
+        heading = body.arrangedSubviews()[0]
+        if key == "computers":
+            self._paired_setup_screen_revokes = widgets.stack(spacing=6)
+            self._paired_setup_screen_revokes.setHidden_(True)
+            widgets.add(heading, self._paired_setup_screen_revokes)
+        note = widgets.note("")
+        note.view.setHidden_(True)
+        widgets.add(heading, note.view)
+        if not hasattr(self, "_paired_setup_notes"):
+            self._paired_setup_notes = {}
+        self._paired_setup_notes[features] = note
+        setup = getattr(self.controller, "paired_setup", None)
+        if setup is not None:
+            self._reflect_paired_setup()
+
+    @objc.python_method
+    def _reflect_paired_setup(self):
+        setup = self.controller.paired_setup
+        for features, note in getattr(self, "_paired_setup_notes", {}).items():
+            text = setup.status(features)
+            note.set(text)
+            note.view.setHidden_(not text)
+        revokes = getattr(self, "_paired_setup_screen_revokes", None)
+        if revokes is None:
+            return
+        peers = setup.queue.grants("screen_view")
+        if peers == getattr(self, "_paired_setup_last_revokes", None):
+            return
+        self._paired_setup_last_revokes = peers
+        revokes.setHidden_(not peers)
+        for view in list(revokes.arrangedSubviews()):
+            view.removeFromSuperview()
+        for peer in peers:
+            button = widgets.action_button(tr("Turn off screen access for {computer}").format(
+                computer=setup.label(peer)), lambda peer=peer: self._revoke_paired_screen(peer))
+            widgets.add(revokes, button.view, full_width=False)
+
+    @objc.python_method
+    def _revoke_paired_screen(self, peer):
+        setup = self.controller.paired_setup
+        if (setup.screen_access(self.controller.screen_view_feature.service, peer, revoke=True)
+                and setup.queue.revoke(peer, "screen_view")):
+            self._reflect_paired_setup()
+
+    @objc.python_method
+    def _paired_setup_satisfied(self, peer, feature):
+        raw = self.settings_store.current()
+        field = setup_once.LOCAL_FIELDS.get(feature)
+        if feature.startswith("control_"):
+            entry = setup_once.paired_entry(raw.get("peers", ()), peer)
+            return bool(entry and entry.get(field))
+        return raw.get(field, feature in ("clipboard_send", "clipboard_receive")) is True
+
+    @objc.python_method
+    def _paired_setup_apply(self, peer, feature, value):
+        if feature in setup_once.PREFERENCES:
+            current = self._pinned_portal_config()
+            if current["peer_id"] not in ("", peer) and current["enabled"]:
+                return True
+            if feature == "portal_arrival":
+                return self._set_pinned_portal(author=False, receive_enabled=value)
+            return self._set_pinned_portal(author=False, peer_id=peer, **value)
+        if feature == "screen_view":
+            return self.controller.paired_setup.screen_access(self.controller.screen_view_feature.service, peer)
+        field = setup_once.LOCAL_FIELDS.get(feature)
+        try:
+            if feature.startswith("control_"):
+                entry = setup_once.paired_entry(self.controller.book.peers(), peer)
+                return bool(entry and self._setup_peer_direction(entry["token"], _setup_author=False, **{field: value}))
+            if feature in ("files_receive", "file_staging"):
+                return self._save_files(author=False, **{field: value})
+            if feature.startswith("clipboard_"):
+                return self._save_clipboard(author=False, **{field.removeprefix("clipboard_"): value})
+            if feature in setup_once.CONTROL_FEATURES:
+                self._flush()
+                raw = config_to_raw(self.controller.cfg)
+                raw[field] = value
+                self.controller.apply_settings(self.settings_store.save(raw))
+                if hasattr(self, "keyboard_sync_box"):
+                    self.keyboard_sync_box.value = self.controller.cfg.keyboard_sync
+                    self.shared_pointer_box.value = self.controller.cfg.shared_pointer_mode
+                return True
+        except (SettingsError, OSError, ValueError):
+            return False
+        return False
 
     @objc.python_method
     def _pinned_portal_config(self):
@@ -7256,14 +7412,19 @@ class ControlWindow(AppKit.NSObject):
                     displays=displays(), supported=True, reason="", text=self._pinned_portal_policy().status()["text"])
 
     @objc.python_method
-    def _set_pinned_portal(self, **changes):
+    def _set_pinned_portal(self, *, author=True, **changes):
         from core import pinned_portal
         if set(changes) - set(pinned_portal.DEFAULT_CONFIG):
             return False
+        before = self._pinned_portal_config()
+        after = pinned_portal.normalise({**before, **changes})
         try:
-            self.settings_store.set_pinned_portal({**self._pinned_portal_config(), **changes})
+            self.settings_store.set_pinned_portal(after)
         except (SettingsError, ValueError, OSError):
             return False
+        setup = getattr(self.controller, "paired_setup", None)
+        if author and setup is not None:
+            setup.portal_changed(before, after)
         self._tick_pinned_portal()
         return True
 
@@ -7291,7 +7452,6 @@ class ControlWindow(AppKit.NSObject):
     def _clipboard_module(self):
         module = widgets.Module()
         module.add(widgets.Label(tr("Clipboard"), theme.TYPE["body"], 600).view)
-        module.add(widgets.note(tr("These privacy settings apply to this Mac only.")).view)
         self.clipboard_send = widgets.Switch(tr("Send my clipboard"), on_change=lambda on: self._save_clipboard(send_enabled=bool(on)))
         self.clipboard_receive = widgets.Switch(tr("Accept shared clipboard"), on_change=lambda on: self._save_clipboard(receive_enabled=bool(on)))
         module.add(self.clipboard_send.view)
@@ -7329,15 +7489,25 @@ class ControlWindow(AppKit.NSObject):
         return module
 
     @objc.python_method
-    def _save_clipboard(self, **changes):
+    def _save_clipboard(self, *, author=True, **changes):
+        saved = False
         try:
             if self.controller.set_clipboard_settings(**changes) is False:
                 raise SettingsError(tr("The clipboard setting could not be saved. Try again."))
-            self.clipboard_feedback.set("")
+            saved = True
+            setup = getattr(self.controller, "paired_setup", None)
+            if author and setup is not None:
+                for field, feature in (("send_enabled", "clipboard_receive"), ("receive_enabled", "clipboard_send")):
+                    if field in changes:
+                        setup.change(feature, changes[field])
+            if hasattr(self, "clipboard_feedback"):
+                self.clipboard_feedback.set("")
         except (SettingsError, OSError, ValueError) as exc:
-            self.clipboard_feedback.set(str(exc), ink="fault")
+            if hasattr(self, "clipboard_feedback"):
+                self.clipboard_feedback.set(str(exc), ink="fault")
         self._clipboard_prefs = None
         self._refresh_clipboard()
+        return saved
 
     def clipboardExclusionsChanged_(self, _sender):
         values = [value.strip() for value in self.clipboard_exclusions.stringValue().split(",") if value.strip()]
@@ -7397,24 +7567,35 @@ class ControlWindow(AppKit.NSObject):
         self._save_files(clipboard_file_paste=bool(on))
 
     @objc.python_method
-    def _save_files(self, **values):
+    def _save_files(self, *, author=True, **values):
+        saved = False
         try:
             self.settings_store.set_files(**values)
             self.controller.files_settings_changed()
-            self.files_feedback.set("")
+            saved = True
+            setup = getattr(self.controller, "paired_setup", None)
+            if author and setup is not None:
+                for field, feature in (("files_receive", "files_receive"), ("clipboard_file_paste", "file_staging")):
+                    if field in values:
+                        setup.change(feature, values[field])
+            if hasattr(self, "files_feedback"):
+                self.files_feedback.set("")
         except (SettingsError, OSError, ValueError) as exc:
-            self.files_feedback.set(str(exc), ink="fault")
+            if hasattr(self, "files_feedback"):
+                self.files_feedback.set(str(exc), ink="fault")
             self._files_prefs = None
-        self._refresh_files()
+        if hasattr(self, "files_receive"):
+            self._refresh_files()
+        return saved
 
     def filesLimitChanged_(self, _sender):
         try:
             limit = int(self.files_limit.stringValue().strip())
         except ValueError:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MiB."), ink="fault")
+            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             return
         if not 1 <= limit <= 65536:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MiB."), ink="fault")
+            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             self._files_prefs = None
             self._refresh_files()
             return
@@ -7424,10 +7605,10 @@ class ControlWindow(AppKit.NSObject):
         try:
             limit = int(self.clipboard_file_paste_limit.stringValue().strip())
         except ValueError:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MiB."), ink="fault")
+            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             return
         if not 1 <= limit <= 65536:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MiB."), ink="fault")
+            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             self._files_prefs = None
             self._refresh_files()
             return
@@ -7569,11 +7750,9 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _file_size(self, size):
         size = max(0, size)
-        if size < 1024:
+        if size < 1000:
             return trn("{size} byte", "{size} bytes", int(size)).format(size=f"{int(size):,}")
-        for unit, factor in (("GiB", 1073741824), ("MiB", 1048576), ("KiB", 1024)):
-            if size >= factor:
-                return f"{size / factor:.1f} {unit}"
+        return byte_count(size)
 
     def fileTransferAction_(self, sender):
         ident, action = str(sender.identifier()).rsplit(":", 1)
@@ -7691,7 +7870,8 @@ class ControlWindow(AppKit.NSObject):
                 for position, button in enumerate(buttons):
                     button.view.setHidden_(position >= len(offered_actions))
                 if offered_actions and actions.superview() is None:
-                    widgets.add(row, actions)
+                    # Keep fixed-size buttons from setting the width of the progress bar and text.
+                    widgets.add(row, actions, full_width=False)
                 elif not offered_actions and actions.superview() is not None:
                     row.removeArrangedSubview_(actions)
                     actions.removeFromSuperview()
@@ -7721,6 +7901,7 @@ class ControlWindow(AppKit.NSObject):
             except (KeyError, TypeError, ValueError):
                 send_status = ""
             status += f" · {progress}" + (f" · {self._file_size(speed)}/s" if speed else "")
+            status += clipboard_status_suffix(item)
             busy = item["state"] in ("preparing", "transferring") and not total
             bar.setHidden_(item["state"] not in ("preparing", "transferring", "paused", "complete"))
             bar.setIndeterminate_(busy)
@@ -7905,7 +8086,13 @@ class ControlWindow(AppKit.NSObject):
         self.atlas_canvas.on_leave_out = lambda peer: self.settings_filter.open_destination(
             'computers', 'paired', peer=peer, focus='left_out')
         self.atlas_canvas.on_screen_lock = self._toggle_screen_lock
+        self.atlas_canvas.on_screen_rename = self._begin_screen_rename
         self.atlas_canvas.on_easy_click = self._open_easy_edge_popover
+        self.atlas_canvas.on_segment_click = self._open_segment_popover
+        self.atlas_canvas.on_segment_split = self._split_edge_segment
+        self.atlas_canvas.on_segment_resize = self._resize_edge_boundary
+        self.atlas_canvas.on_segment_merge = self._merge_edge_boundary
+        self.atlas_canvas.on_segment_focus = self._segment_focus_changed
         module.add(self.atlas_canvas)
         yield
         self._mount_zone_editor(module)
@@ -7922,8 +8109,8 @@ class ControlWindow(AppKit.NSObject):
         self.atlas_canvas_hint = widgets.note(
             tr(core_ways.MAP_HELP))
         module.body.setCustomSpacing_afterView_(8, self.atlas_canvas)
-        crosses = widgets.Label(tr("●  Crosses"), theme.TYPE["note"], 500, "signal").view
-        offline = widgets.Label(tr("●  Offline, ways kept"), theme.TYPE["note"], 500, "ink_3").view
+        crosses = widgets.Label(tr("● Crosses"), theme.TYPE["note"], 500, "signal").view
+        offline = widgets.Label(tr("● Offline, ways kept"), theme.TYPE["note"], 500, "ink_3").view
         self.atlas_legend_pair = widgets.SideBySide(crosses, offline, 80, 125, gap=18)
         for view, width in ((crosses, 80), (offline, 125)):
             preferred = view.widthAnchor().constraintEqualToConstant_(width)
@@ -7969,7 +8156,7 @@ class ControlWindow(AppKit.NSObject):
         self.crossing_ledger = ledger.Ledger.alloc().init().setup(self)
         self.ways_ledger_module.add(self.crossing_ledger)
         self.ways_explained = feature_details.disclosure(N_("How to edit edges"),
-            widgets.note(tr("Drag along an edge to add a zone. Click a coloured stretch, corner or notch to change its action or remove it. Precision tools offer separate paint, erase and perimeter controls.")).view,
+            widgets.note(edge_segments.editing_help()).view,
             reveal=True)
         self.ways_ledger_module.add(self.ways_explained)
         return module
@@ -8223,7 +8410,7 @@ class ControlWindow(AppKit.NSObject):
         if hasattr(self, "crossing_page"):
             # Shared, the ways belong to the desk; otherwise they are this Mac's own.
             self.crossing_page.sections["ways"].set_scope(crossing_page.SHARED if on else crossing_page.LOCAL)
-        self.edit_notice.set(tr("Editing {name}'s ways ·").format(name=name) if remote else "")
+        self.edit_notice.set(tr("Editing {name}'s ways").format(name=name) if remote else "")
         self.edit_header.setHidden_(not remote)
         self.edit_notice.view.setHidden_(not remote)
         self.back_ways_button.setHidden_(not remote)
@@ -8460,7 +8647,7 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _easy_shell_options(self):
-        if not feature_flags.BEAM_ENABLED:
+        if not feature_flags.edge_actions_enabled():
             return []
         try:
             import shell_windows_mac
@@ -8492,7 +8679,8 @@ class ControlWindow(AppKit.NSObject):
         own_tile = self.atlas_canvas.tiles.get(own_id, {})
         separate = len(own_tile.get("displays") or {}) > 1
         numbers = identify_screens.display_numbers(own_tile)
-        screen_label = tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else ""
+        custom_name = profiles.screen_name(settings, own_id, display, tile=own_tile)
+        screen_label = custom_name or (tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else "")
         computer_label = self.atlas_canvas.labels.get(own_id, tr("This Mac"))
         peers = []
         for peer, tile in self.atlas_canvas.tiles.items():
@@ -8592,16 +8780,171 @@ class ControlWindow(AppKit.NSObject):
         popover.show_relative_to(anchor_rect, self.atlas_canvas, preferred)
 
     @objc.python_method
+    def _begin_screen_rename(self, computer, display):
+        page = getattr(self, "crossing_page", None)
+        editor = getattr(page, "screen_editor", None)
+        if editor is not None:
+            editor.begin_rename(computer, display)
+
+    @objc.python_method
+    def _segment_focus_changed(self, focus):
+        page = getattr(self, "crossing_page", None)
+        bar = getattr(page, "segment_bar", None)
+        if bar is not None:
+            bar.sync_from_focus(focus)
+
+    @objc.python_method
+    def _segment_edge_context(self, display, side):
+        from core import edge_segments
+        own_id = self.atlas_canvas.own_id or self.own_id()
+        excluded = self.atlas_canvas._excluded_peers()
+        touching = edge_segments.touching_spans_for_edge(
+            self.atlas_canvas.tiles, own_id, display, side, shelf_ids=excluded)
+        notch_span, width_px = (self.atlas_canvas._notch_for_display(display)
+                                if side == "top" else (None, None))
+        return own_id, touching, notch_span, width_px
+
+    @objc.python_method
+    def _split_edge_segment(self, display, side, position=None, segment_index=None):
+        if self.atlas_canvas.read_only or self._editing_other():
+            return False
+        _own_id, touching, notch_span, width_px = self._segment_edge_context(display, side)
+        outcome = self._profile_event(
+            crossing_state.split_edge_segment, display, side, position,
+            segment_index=segment_index, touching=touching,
+            notch_span=notch_span, display_width_px=width_px,
+        )
+        return outcome is not None and outcome["accepted"]
+
+    @objc.python_method
+    def _resize_edge_boundary(self, display, side, boundary_index, new_position):
+        if self.atlas_canvas.read_only or self._editing_other():
+            return False
+        _own_id, touching, notch_span, width_px = self._segment_edge_context(display, side)
+        outcome = self._profile_event(
+            crossing_state.resize_edge_boundary, display, side, boundary_index, new_position,
+            touching=touching, notch_span=notch_span, display_width_px=width_px,
+        )
+        return outcome is not None and outcome["accepted"]
+
+    @objc.python_method
+    def _merge_edge_boundary(self, display, side, boundary_index, *, keep="left"):
+        if self.atlas_canvas.read_only or self._editing_other():
+            return False
+        _own_id, touching, notch_span, width_px = self._segment_edge_context(display, side)
+        outcome = self._profile_event(
+            crossing_state.merge_edge_boundary, display, side, boundary_index,
+            keep=keep, touching=touching, notch_span=notch_span, display_width_px=width_px,
+        )
+        return outcome is not None and outcome["accepted"]
+
+    @objc.python_method
+    def _reset_edge_segments(self, display, side):
+        if self.atlas_canvas.read_only or self._editing_other():
+            return False
+        _own_id, touching, _notch_span, _width_px = self._segment_edge_context(display, side)
+        touching_peer = touching[0][1] if touching else None
+        outcome = self._profile_event(
+            crossing_state.reset_edge_segments, display, side, touching_peer=touching_peer)
+        return outcome is not None and outcome["accepted"]
+
+    @objc.python_method
+    def _open_segment_popover(self, display, side, seg_index, seg, anchor_rect):
+        if self.atlas_canvas.read_only or self._editing_other():
+            return
+        prev = getattr(self, "_easy_edge_popover", None)
+        if prev is not None:
+            prev.close()
+        from core import edge_segments
+        settings = self.settings_store.current()
+        own_id, touching, notch_span, width_px = self._segment_edge_context(display, side)
+        if not own_id:
+            return
+        own_tile = self.atlas_canvas.tiles.get(own_id, {})
+        separate = len(own_tile.get("displays") or {}) > 1
+        numbers = identify_screens.display_numbers(own_tile)
+        custom_name = profiles.screen_name(settings, own_id, display, tile=own_tile)
+        screen_label = custom_name or (tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else "")
+        computer_label = self.atlas_canvas.labels.get(own_id, tr("This Mac"))
+        peers = []
+        for peer, tile in self.atlas_canvas.tiles.items():
+            if peer == own_id:
+                continue
+            state = self.atlas_canvas.states.get(peer, {})
+            if (any(tile.get(flag) or state.get(flag) for flag in ("left_out", "shelved", "dormant"))
+                    or tile.get("in_use") is False or state.get("in_use") is False):
+                continue
+            peers.append((peer, self.atlas_canvas.labels.get(peer, tr("Another computer"))))
+        segs = self.atlas_canvas._segments_for_edge(display, side)
+        if not 0 <= seg_index < len(segs):
+            return
+        live_seg = segs[seg_index]
+        touching_peer = edge_segments.touching_peer_for_span(touching, live_seg["span"])
+
+        def current_state(_scope):
+            return {"status": live_seg["status"], "job": live_seg["job"]}
+
+        def pick_automatic(_scope):
+            self._profile_event(
+                crossing_state.set_edge_segment, display, side, seg_index,
+                automatic=True, touching=touching, touching_peer=touching_peer,
+                notch_span=notch_span, display_width_px=width_px,
+            )
+
+        def pick_job(_scope, job):
+            self._profile_event(
+                crossing_state.set_edge_segment, display, side, seg_index, job,
+                automatic=False, touching=touching,
+                notch_span=notch_span, display_width_px=width_px,
+            )
+
+        merge_idx = min(seg_index, len(segs) - 2) if len(segs) > 1 else None
+        import easy_edge_popover
+        self.atlas_canvas.set_active_edge((display, "segment", side, seg_index))
+        popover = easy_edge_popover.EasyEdgePopover(
+            kind="segment",
+            target_id=side,
+            display=display,
+            display_label=screen_label,
+            computer_label=computer_label,
+            peers=peers,
+            touching_for_scope=lambda _s: touching_peer,
+            current_for_scope=current_state,
+            shell_options=self._easy_shell_options(),
+            locked=self._screen_locked(own_id, display),
+            multi_screen=separate,
+            segment_index=seg_index,
+            segment_count=len(segs),
+            segment_span=live_seg["span"],
+            on_pick_automatic=pick_automatic,
+            on_pick_job=pick_job,
+            on_toggle_lock=lambda: self._toggle_screen_lock(own_id, display),
+            on_split_segment=lambda: self._split_edge_segment(display, side, None, seg_index),
+            on_merge_segment=(lambda b=merge_idx: self._merge_edge_boundary(display, side, b)) if merge_idx is not None else None,
+            on_reset_edge=lambda: self._reset_edge_segments(display, side),
+            on_closed=lambda: self.atlas_canvas.set_active_edge(None),
+            zoom=self._ui_zoom,
+        )
+        self._easy_edge_popover = popover
+        preferred = {
+            "left": AppKit.NSRectEdgeMinX,
+            "right": AppKit.NSRectEdgeMaxX,
+            "top": AppKit.NSRectEdgeMinY,
+            "bottom": AppKit.NSRectEdgeMaxY,
+        }.get(side, AppKit.NSRectEdgeMaxX)
+        popover.show_relative_to(anchor_rect, self.atlas_canvas, preferred)
+
+    @objc.python_method
     def _toggle_advanced_edges(self, enabled, *, confirm=True):
         enabled = bool(enabled)
         settings = self.settings_store.current()
         if not enabled and confirm and profiles.has_own_custom_zones(settings):
             alert = AppKit.NSAlert.alloc().init()
-            alert.setMessageText_(tr("Switch back to Easy mode?"))
+            alert.setMessageText_(tr("Switch off Advanced edges?"))
             alert.setInformativeText_(tr(
-                "Your custom painted zones will be paused — not deleted. "
+                "Your custom edge segments will be paused — not deleted. "
                 "If you turn Advanced edges back on later, they will come straight back."))
-            alert.addButtonWithTitle_(tr("Switch to Easy mode"))
+            alert.addButtonWithTitle_(tr("Switch off Advanced edges"))
             alert.addButtonWithTitle_(tr("Keep Advanced edges"))
             def finish(response):
                 if response == AppKit.NSAlertFirstButtonReturn:
@@ -8624,16 +8967,11 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _apply_advanced_edges(self, enabled):
-        if self._profile_event(crossing_state.set_advanced_edges, bool(enabled)):
-            self._show_arrangement()
-            if hasattr(self, "crossing_page"):
-                self.crossing_page.refresh()
+        self._profile_event(crossing_state.set_advanced_edges, bool(enabled))
 
     @objc.python_method
     def _dismiss_advanced_upgrade_notice(self):
-        if self._profile_event(crossing_state.dismiss_advanced_upgrade_notice):
-            if hasattr(self, "crossing_page"):
-                self.crossing_page.refresh()
+        self._profile_event(crossing_state.dismiss_advanced_upgrade_notice)
 
     @objc.python_method
     def _reset_custom_zones(self, *, confirm=True):
@@ -8642,24 +8980,18 @@ class ControlWindow(AppKit.NSObject):
         if confirm and self.window is not None:
             alert = AppKit.NSAlert.alloc().init()
             alert.setAlertStyle_(AppKit.NSAlertStyleWarning)
-            alert.setMessageText_(tr("Delete all painted zones?"))
+            alert.setMessageText_(tr("Reset all custom edges?"))
             alert.setInformativeText_(tr(
-                "This permanently deletes your painted zones. "
+                "This permanently removes your custom edge segments. "
                 "Automatic touching edges and Easy overrides stay."))
-            alert.addButtonWithTitle_(tr("Delete painted zones"))
+            alert.addButtonWithTitle_(tr("Reset custom edges"))
             alert.addButtonWithTitle_(tr("Cancel"))
             def finish(response):
                 if response == AppKit.NSAlertFirstButtonReturn:
-                    if self._profile_event(crossing_state.reset_custom_zones):
-                        self._show_arrangement()
-                        if hasattr(self, "crossing_page"):
-                            self.crossing_page.refresh()
+                    self._reset_custom_zones(confirm=False)
             alert.beginSheetModalForWindow_completionHandler_(self.window, finish)
             return
-        if self._profile_event(crossing_state.reset_custom_zones):
-            self._show_arrangement()
-            if hasattr(self, "crossing_page"):
-                self.crossing_page.refresh()
+        self._profile_event(crossing_state.reset_custom_zones)
 
     def _clear_drawing_from_map(self, computer):
         own = self.own_id()
@@ -9362,7 +9694,7 @@ class ControlWindow(AppKit.NSObject):
         recovery = (tr("Stop following to edit colours") if getattr(self, "_design_locked", False) else
                     tr("Customise this crossing") if not override else
                     tr("Choose Crossing colours") if moment == "shake" else
-                    tr("Edit Shortcut colours") if inherited and supported else
+                    tr("Edit shortcut colours") if inherited and supported else
                     tr("Switch to {style} to edit its colours").format(
                         style=tr("Ring") if moment == "switch" else tr("Glow")))
         self.colour_unlock_button.set_title(recovery)
@@ -9927,6 +10259,7 @@ class ControlWindow(AppKit.NSObject):
         self._save_pending = False
         from core import design_browser
         raw = config_to_raw(self.controller.cfg)
+        before_setup = {field: raw.get(field) for field in ("keyboard_sync", "shared_pointer_mode")}
         try:
             crossing = raw["crossing"]
             if "features" in self.pages:
@@ -10039,6 +10372,11 @@ class ControlWindow(AppKit.NSObject):
             self._say(str(exc), "fault")
             return
         self.controller.apply_settings(cfg)
+        setup = getattr(self.controller, "paired_setup", None)
+        if setup is not None:
+            for field, feature in (("keyboard_sync", "keyboard_layout"), ("shared_pointer_mode", "shared_pointer")):
+                if before_setup[field] != raw.get(field):
+                    setup.change(feature, raw[field])
         set_divisor(effects.frame_divisor(cfg.crossing.get("frame_rate", "display")))
         if self.previews is not None:
             # The tiles' renderers read the colour from the applied settings, which land only now.
@@ -10127,13 +10465,18 @@ class ControlWindow(AppKit.NSObject):
         show_about_panel()
 
     def requestAccessibility_(self, _sender):
-        ApplicationServices.AXIsProcessTrustedWithOptions(
-            {ApplicationServices.kAXTrustedCheckOptionPrompt: True}
-        )
+        from setup_card import request_permission
+        request_permission(self.setup_flow.record, "accessibility", lambda:
+                           ApplicationServices.AXIsProcessTrustedWithOptions(
+                               {ApplicationServices.kAXTrustedCheckOptionPrompt: True}))
+        self._refresh_key = None
         self.refresh()
 
     def requestInputMonitoring_(self, _sender):
-        macos_compat.input_monitoring(Quartz, request=True)
+        from setup_card import request_permission
+        request_permission(self.setup_flow.record, "input_monitoring",
+                           lambda: macos_compat.input_monitoring(Quartz, request=True))
+        self._refresh_key = None
         self.refresh()
 
     def relaunch_(self, _sender):
@@ -10719,6 +11062,16 @@ class TrayApp(rumps.App):
         super().__init__("Beamer", title=tr("Beamer • Local"), quit_button=None)
         self.tray_menu = TrayMenu.alloc().initWithOwner_menu_(self, self.menu._menu)
         self._quitting = False
+        if feature_flags.PAIRED_SETUP_ENABLED:
+            self._paired_setup_timer = AppTimer(lambda _timer: self.controller.paired_setup.poll(), 1.0)
+            controller.paired_setup = setup_once.DesktopSetup(
+                setup_once.journal(settings_store.path), controller.book, protocol.id_text(identity["id"]),
+                self._paired_setup_route, self._paired_setup_label,
+                self.control_window._paired_setup_apply, self.control_window._paired_setup_satisfied,
+                self._paired_setup_show, self._paired_setup_changed, lambda: controller.responder)
+            controller.book.setup_once_received = lambda *args: AppHelper.callAfter(self._receive_paired_setup, *args)
+            self.control_window._setup_peer_direction = self._switch_one_setup_direction
+            self._paired_setup_changed()
         self._status_refresh_pending = False
         self.status_timer = AppTimer(self.refresh_status, 1.0)
         from file_drag_mac import NativeFileDrag
@@ -11162,7 +11515,10 @@ class TrayApp(rumps.App):
         self.control_window._load_ways()
         self.control_window._reflect()
 
-    def _switch(self, tokens, **change):
+    def _switch_one_setup_direction(self, token, **change):
+        return self._switch([token], **change)
+
+    def _switch(self, tokens, *, _setup_author=True, **change):
         controller = self.controller
         entries = []
         try:
@@ -11178,7 +11534,7 @@ class TrayApp(rumps.App):
             # flipped shows a state that is not saved: read it all again.
             self.control_window.panel.invalidate()
             self.control_window.peers_changed()
-            return
+            return False
         if ((change.get("send") is False or change.get("in_use") is False)
                 and any(entry.get("id") == controller.owner.on for entry in entries)):
             # Input comes home by this switch, and shows where the pointer is as any switch does.
@@ -11189,6 +11545,45 @@ class TrayApp(rumps.App):
             f"send {'on' if entry['send'] else 'off'} drive {'on' if entry['allow_drive'] else 'off'}"
             for entry in entries))
         self.refresh_status(None)
+        setup = getattr(controller, "paired_setup", None)
+        if _setup_author and setup is not None:
+            for entry in entries:
+                setup.direction(entry, **change)
+        return bool(entries)
+
+    def _paired_setup_route(self, peer):
+        controller = self.controller
+        link = controller._peers_up.get(peer)
+        if setup_once.outgoing_link(link):
+            return True, link.post
+        responder = controller.responder
+        ident = protocol.read_id(peer)
+        if responder is not None and setup_once.CAPABILITY in responder.group_caps_of(ident):
+            return True, lambda message: responder.send(ident, message)
+        return bool((link is not None and link.live())
+                    or (responder is not None and ident in responder.links())), None
+
+    def _paired_setup_label(self, peer):
+        settings = self.settings_store.current()
+        return peerlist.label_for(settings.get("peers", ()), peer_id=peer,
+                                  hide=settings.get("hide_addresses", False)) or tr("Paired computer")
+
+    def _paired_setup_show(self, name, feature, answer):
+        from setup_once_ui import show
+        return not self._quitting and show(self.control_window.window, name, feature, answer)
+
+    def _paired_setup_changed(self):
+        self.control_window._reflect_paired_setup()
+        timer = self._paired_setup_timer
+        if self._quitting or not self.controller.paired_setup.queue.needs_poll():
+            if timer.is_alive():
+                timer.stop()
+        elif not timer.is_alive():
+            timer.start()
+
+    def _receive_paired_setup(self, *args):
+        if feature_flags.PAIRED_SETUP_ENABLED and not self._quitting:
+            self.controller.paired_setup.receive(*args)
 
     def _hosted_pairing(self, entry):
         """A machine paired with the code this Mac showed. On the pairing thread, after the entry
@@ -11926,6 +12321,8 @@ class TrayApp(rumps.App):
                 _safe("portal_feature.close", self.portal_feature.close)
             if getattr(self.control_window, "screen_ink_overlay", None) is not None:
                 _safe("screen_ink_overlay.hide", self.control_window.screen_ink_overlay.hide)
+            if getattr(self, "_paired_setup_timer", None) is not None:
+                _safe("paired_setup_timer.stop", self._paired_setup_timer.stop)
             if getattr(self, "screen_view_feature", None) is not None:
                 _safe("screen_view_feature.close", self.screen_view_feature.close)
             watcher = getattr(self, "local_displays", None)

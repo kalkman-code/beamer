@@ -332,7 +332,9 @@ class SettingsPolishTests(unittest.TestCase):
             ink = AppKit.NSString.stringWithString_(label).sizeWithAttributes_(attributes).width
             with self.subTest(width=width, label=label):
                 self.assertLessEqual(ink, width / 2 - 16)
-        self.assertGreaterEqual(control.push_strip.bounds().size.height, 72)
+                # The single resistance slider replaced the two-machine drawing.
+                # Its labels finish at y=40 with four points of bottom padding.
+                self.assertAlmostEqual(control.push_strip.bounds().size.height, 44, delta=.5)
 
     def test_narrow_resistance_push_always_moves_towards_the_other_machine(self):
         control = self.control

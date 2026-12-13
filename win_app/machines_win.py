@@ -1117,7 +1117,7 @@ class PeerRow(QWidget):
         self.direction_group.setVisible(False)
         self.context_group.setVisible(not asking and self._context_phone)
         self.power_group.setVisible(not asking and not self._phone and bool(self.power_switches))
-        enabled, _viewing = self._screen_view_info(self._entry.get('id'))
+        enabled = self._screen_view_info(self._entry.get('id'))[0]
         self.screen_view.setVisible(not asking and (not self._phone
                                    or self._entry.get('platform') == 'ios' and bool(enabled)))
         if not self._phone:
@@ -1214,11 +1214,11 @@ class PeerRow(QWidget):
             self._toggles.setVisible(not asking)
         self.directions.setVisible(False)
         self.direction_group.setVisible(False)
-        enabled, viewing = self._screen_view_info(entry.get('id'))
+        enabled, viewing, *caption = self._screen_view_info(entry.get('id'))
         self.screen_view.setVisible(not asking and (not self._phone
                                    or entry.get('platform') == 'ios' and bool(enabled)))
         self.screen_view.setEnabled(bool(enabled) and not dormant and not asking)
-        self.screen_view.setText(tr('Stop screen view') if viewing else tr('View screen'))
+        self.screen_view.setText(tr('Stop screen view') if viewing else caption[0] if caption else tr('View screen'))
         self.screen_view.setAccessibleName(tr('View screen of {name}').format(name=label))
         self.context_screen_note.setText(tr('Shares Beamer Pocket only, after approval on your iPhone.')
                                         if entry.get('platform') == 'ios'
@@ -1246,14 +1246,14 @@ class PeerRow(QWidget):
                     elif state.tone != "signal" or dormant:
                         help_text.append(tr("Connect this computer first."))
                     elif not entry.get("send"):
-                        help_text.append(tr("Allow this direction on both computers."))
+                        help_text.append(tr("Allow this direction to send input."))
                 # "Connect this computer first" already covers viewing its screen.
                 if not enabled and not (state.tone != "signal" and tr("Connect this computer first.") in help_text):
                     help_text.append(tr("Connect this computer to check whether it supports screen viewing.")
                                      if state.tone != "signal" else tr("Screen viewing is unavailable on this computer."))
                 self._computer_action_help.setText(" ".join(help_text))
                 self._computer_action_help.setVisible(bool(help_text) and not asking)
-                self.screen_view.setToolTip(tr("The other computer must approve and choose a display.") if enabled else "")
+                self.screen_view.setToolTip(tr("The other computer approves screen access.") if enabled else "")
         if hasattr(self, "context_group"):
             self.send.setVisible(not self._phone)
             self.allow.setVisible(not self._phone)

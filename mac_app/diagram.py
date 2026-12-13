@@ -20,7 +20,7 @@ from core import crossing_resistance
 from core import ways as core_ways
 from core import identify_screens
 from core import i18n
-from core import desk_zones, drawn
+from core import desk_zones, drawn, edge_segments, feature_flags
 from core.i18n import N_, tr, trc
 
 POSITION_WORDS = {"right of": N_("right of"), "left of": N_("left of"),
@@ -65,11 +65,13 @@ def _text_width(text, font):
     ).size().width
 
 
-def fitted_screen_label(label, number, width):
-    """Text and size for a screen tile label that fits whole: smaller type, then the number alone."""
+def fitted_screen_label(label, number, width, *, custom=False):
+    """Text and size for a screen tile label that fits whole: smaller type, then the number alone (or elided custom name)."""
     for size in (theme.TYPE["note"], theme.TYPE["small"], 10.0):
         if _text_width(label, theme.font(size, 600)) <= width:
             return label, size
+    if custom:
+        return label, 10.0
     return str(number), theme.TYPE["note"]
 
 
@@ -369,12 +371,20 @@ class AtlasAccessibleElement(AppKit.NSObject):
         return self
 
     def accessibilityRole(self):
-        return AppKit.NSAccessibilityCheckBoxRole if self.kind == "cycle" else AppKit.NSAccessibilityButtonRole
+        if self.kind == "cycle":
+            return AppKit.NSAccessibilityCheckBoxRole
+        if self.kind == "segment_handle":
+            return AppKit.NSAccessibilitySliderRole
+        return AppKit.NSAccessibilityButtonRole
 
     def accessibilityLabel(self):
         if self.kind == "recentre":
             name = self.canvas.labels.get(self.canvas.selected, tr("computer"))
             return tr("Recentre {name}").format(name=name)
+        if self.kind == "segment":
+            return self.canvas._segment_accessibility_label(self.key)
+        if self.kind == "segment_handle":
+            return self.canvas._handle_accessibility_label(self.key)
         name = self.canvas.labels.get(self.key, tr("an unknown computer"))
         if self.kind == "cycle":
             return tr("{name}, In the shortcut's cycle").format(name=name)
@@ -384,9 +394,17 @@ class AtlasAccessibleElement(AppKit.NSObject):
     def accessibilityValue(self):
         if self.kind == "cycle":
             return self.canvas.cycle.get(self.key, True) is True
+        if self.kind == "segment":
+            return tr("Selected") if self.canvas.segment_focus == ("segment", *self.key) else ""
+        if self.kind == "segment_handle":
+            return self.canvas._handle_accessibility_value(self.key)
         return tr("Selected") if self.canvas.selected == self.key else ""
 
     def accessibilityHelp(self):
+        if self.kind == "segment":
+            return tr("Return to edit, S to split, Delete to merge")
+        if self.kind == "segment_handle":
+            return tr("Arrow keys to resize, Delete to merge")
         if self.kind == "tile" and self.canvas._can_resize(self.key):
             return tr("Drag a corner to resize, or use Option and the arrow keys.")
         return ""
@@ -397,6 +415,10 @@ class AtlasAccessibleElement(AppKit.NSObject):
     def accessibilityFrame(self):
         if self.kind == "recentre":
             return self.canvas._recentre_screen_frame()
+        if self.kind == "segment":
+            return self.canvas._segment_screen_frame(self.key)
+        if self.kind == "segment_handle":
+            return self.canvas._handle_screen_frame(self.key)
         frames, _scale = self.canvas._map()
         frame = frames.get(self.key)
         if frame is None:
@@ -413,11 +435,29 @@ class AtlasAccessibleElement(AppKit.NSObject):
         if self.kind == "recentre":
             self.canvas.recentre_selected()
             return True
+        if self.kind == "segment":
+            self.canvas._activate_segment_key(self.key)
+            return True
+        if self.kind == "segment_handle":
+            self.canvas.set_segment_focus(("handle", *self.key))
+            return True
         if self.kind == "cycle":
             self.canvas.toggle_cycle(self.key)
         else:
             self.canvas.select_tile(self.key)
         return True
+
+    def accessibilityPerformIncrement(self):
+        if self.kind == "segment_handle":
+            self.canvas._nudge_handle(self.key, edge_segments.SNAP_STEP)
+            return True
+        return False
+
+    def accessibilityPerformDecrement(self):
+        if self.kind == "segment_handle":
+            self.canvas._nudge_handle(self.key, -edge_segments.SNAP_STEP)
+            return True
+        return False
 
 
 class AtlasCanvas(AppKit.NSView):
@@ -452,7 +492,25 @@ class AtlasCanvas(AppKit.NSView):
         self.read_only = False
         self.arranging = True
         self.easy_mode = True
+        self.advanced_edges = False
         self.identifying = False
+        self.screen_names = {}
+        self.on_screen_rename = None
+        self.on_segment_click = None
+        self.on_segment_split = None
+        self.on_segment_resize = None
+        self.on_segment_merge = None
+        self.on_segment_focus = None
+        self.segment_layers = []
+        self.segment_handle_layers = []
+        self.segment_split_layer = None
+        self.segment_drag_badge = None
+        self.segment_hover = None
+        self.segment_focus = None
+        self.segment_drag = None
+        self.segment_press = None
+        self.segment_press_point = None
+        self._segment_hit_cache = {"segments": [], "handles": [], "split": None}
         self.fixed_machine_id = ""
         self.older = set()
         self.selected = None
@@ -675,6 +733,19 @@ class AtlasCanvas(AppKit.NSView):
                 "recentre", AtlasAccessibleElement.alloc().initWithCanvas_key_kind_(self, self.selected, "recentre")))
         if self.arranging:
             children.extend(button for button in self.padlocks.values() if not button.isHidden())
+        if self.advanced_edges and self.easy_mode and not self.read_only:
+            for item in self._segment_hit_cache.get("segments", ()):
+                seg_key = (item["display"], item["side"], item["index"])
+                children.append(self.accessible_elements.setdefault(
+                    ("segment", seg_key),
+                    AtlasAccessibleElement.alloc().initWithCanvas_key_kind_(self, seg_key, "segment"),
+                ))
+            for item in self._segment_hit_cache.get("handles", ()):
+                h_key = (item["display"], item["side"], item["boundary_index"])
+                children.append(self.accessible_elements.setdefault(
+                    ("segment_handle", h_key),
+                    AtlasAccessibleElement.alloc().initWithCanvas_key_kind_(self, h_key, "segment_handle"),
+                ))
         return children
 
     @objc.python_method
@@ -1001,8 +1072,48 @@ class AtlasCanvas(AppKit.NSView):
         if not self.easy_mode:
             self.hover_edge = None
             self.active_edge = None
+            self.segment_hover = None
+            self.segment_drag = None
         self.place_padlocks()
         self._draw(False)
+
+    @objc.python_method
+    def set_advanced_edges(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self.advanced_edges:
+            return
+        self.advanced_edges = enabled
+        self.segment_hover = None
+        self.segment_drag = None
+        self.segment_press = None
+        if not self.advanced_edges:
+            self.segment_focus = None
+        self._draw(False)
+
+    @objc.python_method
+    def set_screen_names(self, names):
+        cleaned = {tuple(k): str(v) for k, v in (names or {}).items() if v}
+        if cleaned == self.screen_names:
+            return
+        self.screen_names = cleaned
+        self._draw(False)
+
+    @objc.python_method
+    def set_segment_focus(self, focus, *, notify=True):
+        if focus == self.segment_focus:
+            return
+        self.segment_focus = focus
+        if notify and callable(self.on_segment_focus):
+            self.on_segment_focus(focus)
+        self._draw(False)
+
+    @objc.python_method
+    def _screen_name(self, computer, display):
+        return self.screen_names.get((computer, str(display)), "")
+
+    @objc.python_method
+    def _screen_label(self, computer, display, number):
+        return self._screen_name(computer, display) or tr("Screen {number}").format(number=number)
 
     @objc.python_method
     def set_identifying(self, active):
@@ -1112,7 +1223,7 @@ class AtlasCanvas(AppKit.NSView):
                 rect = (screen["x"] * scale + map_x, screen["y"] * scale + map_y,
                         screen["w"] * scale, screen["h"] * scale)
                 yield (computer, display, self.labels.get(computer, tr("Computer")),
-                       tr("Screen {number}").format(number=numbers.get(display, 1)), rect)
+                       self._screen_label(computer, display, numbers.get(display, 1)), rect)
 
     @objc.python_method
     def padlock_pressed(self, computer, display):
@@ -1325,11 +1436,13 @@ class AtlasCanvas(AppKit.NSView):
                     sx, sy, sw, sh = screen_frames[index]
                     disp_id = screens[index].get("display") or "0"
                     snum = all_numbers.get(disp_id, index + 1)
+                    custom_name = self._screen_name(key, disp_id)
+                    raw_label = custom_name or tr("Screen {number}").format(number=snum)
                     pad_x = 12.0 if sw >= 68 else 6.0
                     right_pad = max(pad_x, 22.0 if (self.easy_mode and self._is_screen_locked(key, str(disp_id))) else pad_x)
                     name.setHidden_(False)
-                    label, size = fitted_screen_label(tr("Screen {number}").format(number=snum), snum,
-                                                      sw - pad_x - right_pad)
+                    label, size = fitted_screen_label(raw_label, snum,
+                                                      sw - pad_x - right_pad, custom=bool(custom_name))
                     name.setString_(f"{cname}\n{label}")
                     name.setWrapped_(True)
                     name.setFont_(theme.font(size, 600))
@@ -1353,7 +1466,8 @@ class AtlasCanvas(AppKit.NSView):
                 title.setTruncationMode_(Quartz.kCATruncationEnd)
                 title_rect = self._title_rect(key, frame)
                 _set_layer_frame_if_changed(title, _rect(title_rect))
-                state_layer.setString_(tr("Screen {number}").format(number=1))
+                first_disp = str(next(iter(self.tiles[key].get("displays") or {"0": {}}), "0"))
+                state_layer.setString_(self._screen_label(key, first_disp, 1))
                 state_layer.setAlignmentMode_(Quartz.kCAAlignmentLeft)
                 words = self._label_frame(key, frame)
                 _set_layer_frame_if_changed(state_layer, _rect(_beside_tile_overlays(
@@ -1443,6 +1557,7 @@ class AtlasCanvas(AppKit.NSView):
         self._draw_guides(frames.get(self.own_id))
         self._draw_contacts(frames)
         self._draw_marks(frames)
+        self._draw_advanced_segments(frames)
         self._draw_perimeter_ticks(frames)
         self._draw_snap_preview(frames, _scale)
         self._draw_resistance()
@@ -1480,15 +1595,16 @@ class AtlasCanvas(AppKit.NSView):
         self.seam_segments = []
         contacts = {}
         own = self.own_id
-        for peer, state in self.states.items():
-            if (peer != own and own in frames and peer in frames
-                    and state.get("state") in ("edge", "part", "corner") and state.get("crosses")
-                    and state.get("picked_thirds", ["start"])):
-                found = [(screen, stretch, self._third_breaks(contact, screen) if self.machine_picker or peer == self.selected else set())
-                         for screen, contact in self._side_contacts(peer)
-                         for stretch in core_ways.crossing_stretches(contact, screen, state.get("lit_thirds", []))]
-                if found:
-                    contacts[(own, peer, "signal")] = found
+        if not (self.advanced_edges and self.easy_mode):
+            for peer, state in self.states.items():
+                if (peer != own and own in frames and peer in frames
+                        and state.get("state") in ("edge", "part", "corner") and state.get("crosses")
+                        and state.get("picked_thirds", ["start"])):
+                    found = [(screen, stretch, self._third_breaks(contact, screen) if self.machine_picker or peer == self.selected else set())
+                             for screen, contact in self._side_contacts(peer)
+                             for stretch in core_ways.crossing_stretches(contact, screen, state.get("lit_thirds", []))]
+                    if found:
+                        contacts[(own, peer, "signal")] = found
         peers = [key for key, state in self.states.items()
                  if key in frames and state.get("state") in ("between", "set-elsewhere")]
         for index, one in enumerate(peers):
@@ -1563,6 +1679,9 @@ class AtlasCanvas(AppKit.NSView):
         wanted = set()
         for index, zone in enumerate(self.desk_zone_document.get("zones", [])):
             machine, display = zone.get("computer"), zone.get("display")
+            if (self.advanced_edges and self.easy_mode
+                    and machine == self.own_id and zone.get("shape") != "corner"):
+                continue
             if machine not in frames or machine not in self.tiles:
                 continue
             tile = self.tiles[machine]
@@ -1992,7 +2111,9 @@ class AtlasCanvas(AppKit.NSView):
             for peer, state in self.states.items():
                 if peer == self.own_id or peer not in frames or state.get("in_use") is False:
                     continue
-                for corner in state.get("corner_options", state.get("corner_ways", [])):
+                corners = (state.get("corner_ways", []) if (self.advanced_edges and self.easy_mode)
+                           else state.get("corner_options", state.get("corner_ways", [])))
+                for corner in corners:
                     if corner not in core_ways.CORNERS:
                         continue
                     px, py = self._corner_point(frames, peer, corner)
@@ -2163,7 +2284,7 @@ class AtlasCanvas(AppKit.NSView):
     def _draw_perimeter_ticks(self, frames):
         """Show 5 pt perimeter ticks on the outer border only while hovering or editing an edge."""
         focus = self.active_edge or self.hover_edge
-        if not self.easy_mode or focus is None:
+        if not self.easy_mode or self.advanced_edges or focus is None:
             for layer in self.perimeter_tick_layers:
                 layer.setHidden_(True)
             for layer in self.perimeter_corner_layers:
@@ -2231,6 +2352,384 @@ class AtlasCanvas(AppKit.NSView):
                        border="signal" if active_c else "edge")
             _set_layer_frame_if_changed(layer, ((vx - r, vy - r), (2 * r, 2 * r)))
             layer.setHidden_(False)
+
+    @objc.python_method
+    def _excluded_peers(self):
+        return {key for key, state in self.states.items()
+                if state.get("in_use") is False or state.get("shelved") or state.get("left_out")
+                or any(self.tiles.get(key, {}).get(flag) for flag in ("left_out", "shelved", "dormant"))}
+
+    @objc.python_method
+    def _notch_for_display(self, display):
+        notch = self.states.get(self.own_id, {}).get("notch_span")
+        if notch and str(notch[0]) == str(display):
+            tile = self.tiles.get(self.own_id, {})
+            disp_info = (tile.get("displays") or {}).get(str(display), {})
+            width_px = disp_info.get("w") or disp_info.get("width_px") or 1920
+            return (notch[1], notch[2]), width_px
+        return None, None
+
+    @objc.python_method
+    def _segments_for_edge(self, display, side):
+        touching = edge_segments.touching_spans_for_edge(
+            self.tiles, self.own_id, display, side, shelf_ids=self._excluded_peers())
+        notch_span, width_px = self._notch_for_display(display) if side == "top" else (None, None)
+        segs = edge_segments.segments_for_edge(
+            self.desk_zone_document, self.own_id, display, side,
+            touching=touching, notch_span=notch_span, display_width_px=width_px)
+        drag = self.segment_drag
+        if (drag is not None and str(drag["display"]) == str(display) and drag["side"] == side
+                and 0 <= drag["boundary_index"] < len(segs) - 1):
+            b = drag["boundary_index"]
+            segs = [dict(s, span=list(s["span"])) for s in segs]
+            segs[b]["span"][1] = drag["pos"]
+            segs[b + 1]["span"][0] = drag["pos"]
+        return segs
+
+    @staticmethod
+    def _edge_point(rect, side, fraction):
+        rx, ry, rw, rh = rect
+        if side == "left":
+            return rx, ry + fraction * rh
+        if side == "right":
+            return rx + rw, ry + fraction * rh
+        if side == "top":
+            return rx + fraction * rw, ry
+        return rx + fraction * rw, ry + rh
+
+    @objc.python_method
+    def _draw_advanced_segments(self, frames):
+        for layer in self.segment_layers:
+            layer.removeFromSuperlayer()
+        self.segment_layers = []
+        for layer in self.segment_handle_layers:
+            layer.removeFromSuperlayer()
+        self.segment_handle_layers = []
+        if self.segment_split_layer is not None:
+            self.segment_split_layer.setHidden_(True)
+        if self.segment_drag_badge is not None:
+            self.segment_drag_badge.setHidden_(True)
+        self._segment_hit_cache = {"segments": [], "handles": [], "split": None}
+        if not (self.advanced_edges and self.easy_mode) or self.own_id not in frames:
+            return
+        actions_on = feature_flags.edge_actions_enabled()
+        entries = self._own_screen_entries(frames)
+        hover = self.segment_hover
+        focus = self.segment_focus
+        active = self.active_edge
+        drag = self.segment_drag
+        split_target = None
+
+        for display, rect in entries:
+            rx, ry, rw, rh = rect
+            for side in ("top", "right", "bottom", "left"):
+                vertical = side in ("left", "right")
+                edge_len = rh if vertical else rw
+                segs = self._segments_for_edge(display, side)
+                multi = len(segs) > 1
+                for seg in segs:
+                    idx = seg["index"]
+                    low, high = seg["span"]
+                    p1 = self._edge_point(rect, side, low)
+                    p2 = self._edge_point(rect, side, high)
+                    is_hovered = hover == ("segment", display, side, idx)
+                    is_focused = focus == ("segment", display, side, idx)
+                    is_active = (active is not None and len(active) == 4
+                                 and active == (display, "segment", side, idx))
+                    kind = seg["kind"]
+                    if kind == "action" and not actions_on:
+                        kind = "blocked"
+                    explicit = not seg["automatic"]
+                    should_draw = (kind == "cross" or kind == "action" or explicit or multi
+                                   or is_hovered or is_focused or is_active)
+                    self._segment_hit_cache["segments"].append({
+                        "display": display, "side": side, "index": idx, "seg": seg,
+                        "count": len(segs), "rect": rect, "p1": p1, "p2": p2,
+                    })
+                    if should_draw:
+                        gap_start = 4.5 if idx > 0 else 1.5
+                        gap_end = 4.5 if idx < len(segs) - 1 else 1.5
+                        if vertical:
+                            y1, y2 = p1[1] + gap_start, p2[1] - gap_end
+                            if y2 <= y1:
+                                y1, y2 = p1[1], p2[1]
+                            start_pt, end_pt = (p1[0], y1), (p2[0], y2)
+                        else:
+                            x1, x2 = p1[0] + gap_start, p2[0] - gap_end
+                            if x2 <= x1:
+                                x1, x2 = p1[0], p2[0]
+                            start_pt, end_pt = (x1, p1[1]), (x2, p2[1])
+                        layer = Quartz.CAShapeLayer.layer()
+                        layer.setFillColor_(AppKit.NSColor.clearColor().CGColor())
+                        layer.setLineCap_(Quartz.kCALineCapRound)
+                        path = Quartz.CGPathCreateMutable()
+                        Quartz.CGPathMoveToPoint(path, None, *start_pt)
+                        Quartz.CGPathAddLineToPoint(path, None, *end_pt)
+                        layer.setPath_(path)
+                        if kind == "cross":
+                            colour = "signal"
+                        elif kind == "action":
+                            colour = "amber"
+                        elif explicit or multi:
+                            colour = "ink_3"
+                        else:
+                            colour = "signal"
+                        width = 6.0 if (is_hovered or is_focused or is_active) else (4.5 if kind in ("cross", "action") else 4.0)
+                        opacity = 1.0 if (is_hovered or is_focused or is_active) else (0.92 if (kind in ("cross", "action") or explicit or multi) else 0.45)
+                        layer.setStrokeColor_(theme.cg(colour))
+                        layer.setLineWidth_(width)
+                        layer.setOpacity_(opacity)
+                        if kind == "blocked" and (explicit or multi):
+                            layer.setLineDashPattern_([4, 3])
+                        layer.setZPosition_(25.5 if (is_hovered or is_focused or is_active) else 24.5)
+                        self.layer().addSublayer_(layer)
+                        self.segment_layers.append(layer)
+
+                    can_split = (not self.read_only and drag is None
+                                 and (high - low) >= 2 * edge_segments.MIN_SEGMENT_SPAN - 1e-6
+                                 and len(segs) < edge_segments.MAX_SEGMENTS
+                                 and edge_len * (high - low) >= 18.0)
+                    if can_split and (is_hovered or is_focused):
+                        mid = round((low + high) / 2.0, drawn.SPAN_PLACES)
+                        mx, my = self._edge_point(rect, side, mid)
+                        offset = 12.0
+                        if side == "left":
+                            sx, sy = mx - offset, my
+                        elif side == "right":
+                            sx, sy = mx + offset, my
+                        elif side == "top":
+                            sx, sy = mx, my - offset
+                        else:
+                            sx, sy = mx, my + offset
+                        split_target = {"display": display, "side": side, "index": idx,
+                                        "pos": mid, "cx": sx, "cy": sy}
+
+                for b_idx in range(len(segs) - 1):
+                    pos = segs[b_idx]["span"][1]
+                    hx, hy = self._edge_point(rect, side, pos)
+                    self._segment_hit_cache["handles"].append({
+                        "display": display, "side": side, "boundary_index": b_idx,
+                        "pos": pos, "hx": hx, "hy": hy, "rect": rect,
+                        "min_pos": segs[b_idx]["span"][0] + edge_segments.MIN_SEGMENT_SPAN,
+                        "max_pos": segs[b_idx + 1]["span"][1] - edge_segments.MIN_SEGMENT_SPAN,
+                    })
+                    is_h_hover = hover == ("handle", display, side, b_idx)
+                    is_h_focus = focus == ("handle", display, side, b_idx)
+                    is_h_drag = (drag is not None and str(drag["display"]) == str(display)
+                                 and drag["side"] == side and drag["boundary_index"] == b_idx)
+                    active_h = is_h_hover or is_h_focus or is_h_drag
+                    r = 6.5 if active_h else 5.0
+                    knob = Quartz.CAShapeLayer.layer()
+                    kpath = Quartz.CGPathCreateMutable()
+                    Quartz.CGPathAddEllipseInRect(kpath, None, Quartz.CGRectMake(hx - r, hy - r, 2 * r, 2 * r))
+                    knob.setPath_(kpath)
+                    knob.setFillColor_(theme.cg("signal" if active_h else "panel"))
+                    knob.setStrokeColor_(theme.cg("ground" if active_h else "ink"))
+                    knob.setLineWidth_(1.8 if active_h else 1.5)
+                    knob.setZPosition_(28.0)
+                    self.layer().addSublayer_(knob)
+                    self.segment_handle_layers.append(knob)
+
+                    # Crisp inner orientation bar perpendicular to the edge.
+                    tick = Quartz.CAShapeLayer.layer()
+                    tpath = Quartz.CGPathCreateMutable()
+                    if vertical:
+                        Quartz.CGPathMoveToPoint(tpath, None, hx - 2.5, hy)
+                        Quartz.CGPathAddLineToPoint(tpath, None, hx + 2.5, hy)
+                    else:
+                        Quartz.CGPathMoveToPoint(tpath, None, hx, hy - 2.5)
+                        Quartz.CGPathAddLineToPoint(tpath, None, hx, hy + 2.5)
+                    tick.setPath_(tpath)
+                    tick.setStrokeColor_(theme.cg("ground" if active_h else "ink_2"))
+                    tick.setLineWidth_(1.4)
+                    tick.setLineCap_(Quartz.kCALineCapRound)
+                    tick.setZPosition_(28.5)
+                    self.layer().addSublayer_(tick)
+                    self.segment_handle_layers.append(tick)
+
+        if split_target is not None:
+            self._segment_hit_cache["split"] = split_target
+            if self.segment_split_layer is None:
+                badge = Quartz.CAShapeLayer.layer()
+                badge.setZPosition_(29.0)
+                plus = Quartz.CAShapeLayer.layer()
+                plus.setFillColor_(AppKit.NSColor.clearColor().CGColor())
+                plus.setLineWidth_(1.6)
+                plus.setLineCap_(Quartz.kCALineCapRound)
+                badge.addSublayer_(plus)
+                self.layer().addSublayer_(badge)
+                self.segment_split_layer = badge
+            cx, cy = split_target["cx"], split_target["cy"]
+            sr = 7.5
+            bpath = Quartz.CGPathCreateMutable()
+            Quartz.CGPathAddEllipseInRect(bpath, None, Quartz.CGRectMake(cx - sr, cy - sr, 2 * sr, 2 * sr))
+            self.segment_split_layer.setPath_(bpath)
+            is_split_hover = hover is not None and hover[0] == "split"
+            self.segment_split_layer.setFillColor_(theme.cg("signal" if is_split_hover else "panel"))
+            self.segment_split_layer.setStrokeColor_(theme.cg("signal"))
+            self.segment_split_layer.setLineWidth_(1.4)
+            plus_layer = self.segment_split_layer.sublayers()[0]
+            ppath = Quartz.CGPathCreateMutable()
+            Quartz.CGPathMoveToPoint(ppath, None, cx - 3.2, cy)
+            Quartz.CGPathAddLineToPoint(ppath, None, cx + 3.2, cy)
+            Quartz.CGPathMoveToPoint(ppath, None, cx, cy - 3.2)
+            Quartz.CGPathAddLineToPoint(ppath, None, cx, cy + 3.2)
+            plus_layer.setPath_(ppath)
+            plus_layer.setStrokeColor_(theme.cg("ground" if is_split_hover else "signal"))
+            self.segment_split_layer.setHidden_(False)
+
+        if drag is not None:
+            hx, hy = self._edge_point(drag["rect"], drag["side"], drag["pos"])
+            if self.segment_drag_badge is None:
+                pill = _box("panel", "signal", 4)
+                pill.setBorderWidth_(1.2)
+                pill.setZPosition_(31.0)
+                txt = _text_layer(theme.TYPE["small"], "ink")
+                txt.setFont_(theme.font(theme.TYPE["small"], 700))
+                pill.addSublayer_(txt)
+                self.layer().addSublayer_(pill)
+                self.segment_drag_badge = pill
+            pct = f"{int(round(drag['pos'] * 100))}%"
+            bw, bh = 36.0, 18.0
+            bx = min(max(4.0, hx + (10.0 if drag["side"] != "right" else -bw - 10.0)), self.bounds().size.width - bw - 4.0)
+            by = min(max(4.0, hy - bh / 2.0), self.bounds().size.height - bh - 4.0)
+            theme.tint(self.segment_drag_badge, background="panel", border="signal")
+            _set_layer_frame_if_changed(self.segment_drag_badge, ((bx, by), (bw, bh)))
+            txt = self.segment_drag_badge.sublayers()[0]
+            txt.setString_(pct)
+            theme.tint(txt, foreground="ink")
+            _set_layer_frame_if_changed(txt, ((0, 2), (bw, bh - 2)))
+            self.segment_drag_badge.setHidden_(False)
+
+    @objc.python_method
+    def _segment_hit_at(self, point):
+        if not (self.advanced_edges and self.easy_mode) or self.read_only:
+            return None
+        split = self._segment_hit_cache.get("split")
+        if split is not None:
+            if math.hypot(point.x - split["cx"], point.y - split["cy"]) <= 10.0:
+                return ("split", split["display"], split["side"], split["index"], split["pos"])
+        best_h = None
+        for h in self._segment_hit_cache.get("handles", ()):
+            d = math.hypot(point.x - h["hx"], point.y - h["hy"])
+            if d <= 9.5 and (best_h is None or d < best_h[0]):
+                best_h = (d, h)
+        if best_h is not None:
+            h = best_h[1]
+            return ("handle", h["display"], h["side"], h["boundary_index"])
+        best_s = None
+        for s in self._segment_hit_cache.get("segments", ()):
+            x1, y1 = s["p1"]
+            x2, y2 = s["p2"]
+            dx = max(min(x1, x2) - point.x, 0.0, point.x - max(x1, x2))
+            dy = max(min(y1, y2) - point.y, 0.0, point.y - max(y1, y2))
+            dist = math.hypot(dx, dy)
+            if dist <= 8.0 and (best_s is None or dist < best_s[0]):
+                best_s = (dist, s)
+        if best_s is not None:
+            s = best_s[1]
+            return ("segment", s["display"], s["side"], s["index"])
+        return None
+
+    @objc.python_method
+    def _segment_nav_items(self):
+        items = []
+        for display, _rect in self._own_screen_entries():
+            for side in ("top", "right", "bottom", "left"):
+                segs = self._segments_for_edge(display, side)
+                for idx in range(len(segs)):
+                    items.append(("segment", display, side, idx))
+                    if idx < len(segs) - 1:
+                        items.append(("handle", display, side, idx))
+        return items
+
+    @objc.python_method
+    def _segment_accessibility_label(self, key):
+        display, side, idx = key
+        segs = self._segments_for_edge(display, side)
+        if not 0 <= idx < len(segs):
+            return ""
+        seg = segs[idx]
+        desc = edge_segments.describe_segment(seg, peer_labels=self.labels)
+        span_text = edge_segments.format_span_percent(seg["span"])
+        return tr("{edge}, segment {index} of {count}, {span}, {state}").format(
+            edge=tr(core_ways.EDGE_NAMES[side]), index=idx + 1, count=len(segs),
+            span=span_text, state=desc,
+        )
+
+    @objc.python_method
+    def _handle_accessibility_label(self, key):
+        display, side, b_idx = key
+        segs = self._segments_for_edge(display, side)
+        if not 0 <= b_idx < len(segs) - 1:
+            return ""
+        pct = int(round(segs[b_idx]["span"][1] * 100))
+        return tr("{edge}, divider {index} at {percent}%").format(
+            edge=tr(core_ways.EDGE_NAMES[side]), index=b_idx + 1, percent=pct,
+        )
+
+    @objc.python_method
+    def _handle_accessibility_value(self, key):
+        display, side, b_idx = key
+        segs = self._segments_for_edge(display, side)
+        if not 0 <= b_idx < len(segs) - 1:
+            return 0
+        return int(round(segs[b_idx]["span"][1] * 100))
+
+    @objc.python_method
+    def _segment_screen_frame(self, key):
+        display, side, idx = key
+        item = next((s for s in self._segment_hit_cache.get("segments", ())
+                     if s["display"] == display and s["side"] == side and s["index"] == idx), None)
+        if item is None:
+            return AppKit.NSZeroRect
+        x1, y1 = item["p1"]
+        x2, y2 = item["p2"]
+        rect = AppKit.NSMakeRect(min(x1, x2) - 5, min(y1, y2) - 5, abs(x2 - x1) + 10, abs(y2 - y1) + 10)
+        window = self.window()
+        return rect if window is None else window.convertRectToScreen_(self.convertRect_toView_(rect, None))
+
+    @objc.python_method
+    def _handle_screen_frame(self, key):
+        display, side, b_idx = key
+        item = next((h for h in self._segment_hit_cache.get("handles", ())
+                     if h["display"] == display and h["side"] == side and h["boundary_index"] == b_idx), None)
+        if item is None:
+            return AppKit.NSZeroRect
+        rect = AppKit.NSMakeRect(item["hx"] - 7, item["hy"] - 7, 14, 14)
+        window = self.window()
+        return rect if window is None else window.convertRectToScreen_(self.convertRect_toView_(rect, None))
+
+    @objc.python_method
+    def _activate_segment_key(self, key):
+        display, side, idx = key
+        segs = self._segments_for_edge(display, side)
+        if not 0 <= idx < len(segs) or not callable(self.on_segment_click):
+            return
+        self.set_segment_focus(("segment", display, side, idx))
+        entries = dict(self._own_screen_entries())
+        rect = entries.get(str(display))
+        if rect is None:
+            return
+        mid = (segs[idx]["span"][0] + segs[idx]["span"][1]) / 2.0
+        mx, my = self._edge_point(rect, side, mid)
+        anchor = AppKit.NSMakeRect(mx - 4, my - 4, 8, 8)
+        self.on_segment_click(display, side, idx, segs[idx], anchor)
+
+    @objc.python_method
+    def _nudge_handle(self, key, delta):
+        display, side, b_idx = key
+        if self.read_only or self._locked(self.own_id, display):
+            return
+        segs = self._segments_for_edge(display, side)
+        if not 0 <= b_idx < len(segs) - 1:
+            return
+        low_bound = segs[b_idx]["span"][0] + edge_segments.MIN_SEGMENT_SPAN
+        high_bound = segs[b_idx + 1]["span"][1] - edge_segments.MIN_SEGMENT_SPAN
+        target = round(max(low_bound, min(high_bound, segs[b_idx]["span"][1] + delta)), drawn.SPAN_PLACES)
+        if (target != segs[b_idx]["span"][1] and callable(self.on_segment_resize)
+                and self.on_segment_resize(display, side, b_idx, target)):
+            self.announce(tr("Divider moved to {percent}%.").format(percent=int(round(target * 100))))
 
     @objc.python_method
     def _recentre_frame(self):
@@ -2374,17 +2873,28 @@ class AtlasCanvas(AppKit.NSView):
     def mouseMoved_(self, event):
         point = self.convertPoint_fromView_(event.locationInWindow(), None)
         recentre_hovered = self._recentre_hit(point)
-        easy_edge = self._easy_edge_at(point)
+        seg_hit = self._segment_hit_at(point) if (self.advanced_edges and self.easy_mode) else None
+        easy_edge = None if seg_hit is not None else self._easy_edge_at(point)
+        if self.advanced_edges and easy_edge is not None and easy_edge[1] == "edge":
+            easy_edge = None
         hovered, display = self.display_at(point)
         if hovered is None:
             hovered = self.tile_at(point)
         # Hover first: the resize hit answers only for the hovered or selected tile.
         changed = (hovered != self.hovered or recentre_hovered != self.recentre_hovered
-                   or easy_edge != self.hover_edge)
+                   or easy_edge != self.hover_edge or seg_hit != self.segment_hover)
         self.hovered = hovered
         self.recentre_hovered = recentre_hovered
         self.hover_edge = easy_edge
-        if easy_edge is not None:
+        self.segment_hover = seg_hit
+        if seg_hit is not None:
+            if seg_hit[0] == "handle":
+                cursor = (AppKit.NSCursor.resizeUpDownCursor() if seg_hit[2] in ("left", "right")
+                          else AppKit.NSCursor.resizeLeftRightCursor())
+                cursor.set()
+            else:
+                AppKit.NSCursor.pointingHandCursor().set()
+        elif easy_edge is not None:
             AppKit.NSCursor.pointingHandCursor().set()
         elif self._resize_hit(point) is not None:
             self._resize_cursor().set()
@@ -2405,12 +2915,13 @@ class AtlasCanvas(AppKit.NSView):
         self.hovered = None
         self.recentre_hovered = False
         self.hover_edge = None
-        if self.dragging is None:
+        self.segment_hover = None
+        if self.dragging is None and self.segment_drag is None:
             AppKit.NSCursor.arrowCursor().set()
         self._draw(False)
 
     def rightMouseDown_(self, event):
-        if self.read_only or not callable(self.on_screen_lock):
+        if self.read_only or not (callable(self.on_screen_lock) or callable(self.on_screen_rename)):
             return
         point = self.convertPoint_fromView_(event.locationInWindow(), None)
         peer, display = self.display_at(point)
@@ -2423,7 +2934,8 @@ class AtlasCanvas(AppKit.NSView):
         if not separate or display is None:
             display = str(next(iter(tile.get("displays") or {"0": {}}), "0"))
         numbers = identify_screens.display_numbers(tile)
-        screen_label = tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else ""
+        custom_name = self._screen_name(peer, display)
+        screen_label = custom_name or (tr("Screen {number}").format(number=numbers.get(display, 1)) if separate else "")
         locked = self._is_screen_locked(peer, display)
         import easy_edge_popover
         easy_edge_popover.show_tile_context_menu(
@@ -2432,8 +2944,11 @@ class AtlasCanvas(AppKit.NSView):
             screen_label=screen_label,
             locked=locked,
             multi_screen=separate,
-            can_toggle_lock=not self.read_only,
-            on_toggle_lock=lambda m=peer, d=display: self.on_screen_lock(m, d),
+            has_custom_name=bool(custom_name),
+            can_toggle_lock=not self.read_only and callable(self.on_screen_lock),
+            on_toggle_lock=(lambda m=peer, d=display: self.on_screen_lock(m, d)) if callable(self.on_screen_lock) else None,
+            can_rename=not self.read_only and callable(self.on_screen_rename),
+            on_rename=(lambda m=peer, d=display: self.on_screen_rename(m, d)) if callable(self.on_screen_rename) else None,
         )
 
     def view_stringForToolTip_point_userData_(self, _view, _tag, point, _data):
@@ -2480,9 +2995,39 @@ class AtlasCanvas(AppKit.NSView):
             if key is not None:
                 editor.select(key, bool(event.modifierFlags() & AppKit.NSEventModifierFlagShift))
                 return
+        if self.advanced_edges and self.easy_mode and not self.read_only:
+            seg_hit = self._segment_hit_at(point)
+            if seg_hit is not None:
+                kind = seg_hit[0]
+                if kind == "split":
+                    _k, display, side, seg_idx, pos = seg_hit
+                    if not self._locked(self.own_id, display) and callable(self.on_segment_split):
+                        self.on_segment_split(display, side, pos, seg_idx)
+                    return
+                if kind == "handle":
+                    _k, display, side, b_idx = seg_hit
+                    if self._locked(self.own_id, display):
+                        return
+                    h = next((item for item in self._segment_hit_cache.get("handles", ())
+                              if item["display"] == display and item["side"] == side and item["boundary_index"] == b_idx), None)
+                    if h is not None:
+                        self.segment_drag = {
+                            "display": display, "side": side, "boundary_index": b_idx,
+                            "rect": h["rect"], "min_pos": h["min_pos"], "max_pos": h["max_pos"],
+                            "pos": h["pos"], "original_pos": h["pos"],
+                        }
+                        self.set_segment_focus(("handle", display, side, b_idx))
+                        self._draw(False)
+                    return
+                if kind == "segment":
+                    _k, display, side, seg_idx = seg_hit
+                    self.segment_press = (display, side, seg_idx)
+                    self.segment_press_point = (point.x, point.y)
+                    self.set_segment_focus(("segment", display, side, seg_idx))
+                    return
         if getattr(self, "easy_mode", False) and callable(getattr(self, "on_easy_click", None)):
             easy_hit = self._easy_edge_at(point)
-            if easy_hit is not None:
+            if easy_hit is not None and not (self.advanced_edges and easy_hit[1] == "edge"):
                 self.easy_press = easy_hit
                 self.easy_press_point = (point.x, point.y)
                 return
@@ -2596,6 +3141,17 @@ class AtlasCanvas(AppKit.NSView):
         self._draw(False)
 
     def mouseDragged_(self, event):
+        if self.segment_drag is not None:
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            drag = self.segment_drag
+            rx, ry, rw, rh = drag["rect"]
+            raw = ((point.y - ry) / max(1.0, rh) if drag["side"] in ("left", "right")
+                   else (point.x - rx) / max(1.0, rw))
+            free = bool(event.modifierFlags() & AppKit.NSEventModifierFlagOption)
+            drag["pos"] = edge_segments.snap_position(
+                raw, free=free, low_bound=drag["min_pos"], high_bound=drag["max_pos"])
+            self._draw(False)
+            return
         if self.dragging is None:
             return
         point = self.convertPoint_fromView_(event.locationInWindow(), None)
@@ -2630,6 +3186,27 @@ class AtlasCanvas(AppKit.NSView):
         self._draw(False)
 
     def mouseUp_(self, event):
+        if self.segment_drag is not None:
+            drag, self.segment_drag = self.segment_drag, None
+            AppKit.NSCursor.arrowCursor().set()
+            if abs(drag["pos"] - drag["original_pos"]) > 1e-6 and callable(self.on_segment_resize):
+                self.on_segment_resize(drag["display"], drag["side"], drag["boundary_index"], drag["pos"])
+            self._draw(False)
+            return
+        if self.segment_press is not None:
+            pressed, start_pt = self.segment_press, self.segment_press_point
+            self.segment_press = None
+            self.segment_press_point = None
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            if (start_pt is not None
+                    and abs(point.x - start_pt[0]) + abs(point.y - start_pt[1]) <= 8
+                    and callable(self.on_segment_click)):
+                display, side, seg_idx = pressed
+                segs = self._segments_for_edge(display, side)
+                if 0 <= seg_idx < len(segs):
+                    anchor = AppKit.NSMakeRect(point.x - 4, point.y - 4, 8, 8)
+                    self.on_segment_click(display, side, seg_idx, segs[seg_idx], anchor)
+            return
         if getattr(self, "easy_press", None) is not None:
             pressed, start_pt = self.easy_press, getattr(self, "easy_press_point", None)
             self.easy_press = None
@@ -2707,7 +3284,83 @@ class AtlasCanvas(AppKit.NSView):
                 and event.keyCode() in (36, 49)):
             self.on_clear_drawing(self.selected)
             return
-        if self.machine_picker and event.keyCode() in (36, 49):
+        picking = getattr(self, "machine_picker", False)
+        editing_segments = (not picking and not self.read_only
+                            and self.advanced_edges and self.easy_mode)
+        if editing_segments and event.keyCode() == 53 and self.segment_focus is not None:
+            self.set_segment_focus(None)
+            return
+        if (editing_segments and event.keyCode() == 14 and not event.modifierFlags() & (
+                    AppKit.NSEventModifierFlagCommand | AppKit.NSEventModifierFlagControl)):
+            items = self._segment_nav_items()
+            if items:
+                self.set_segment_focus(items[0])
+                if items[0][0] == "segment":
+                    self.announce(self._segment_accessibility_label(items[0][1:]))
+            return
+        if editing_segments and self.segment_focus is not None:
+            code = event.keyCode()
+            mods = event.modifierFlags()
+            focus_kind, f_disp, f_side, f_idx = self.segment_focus
+            if code == 48:
+                items = self._segment_nav_items()
+                if self.segment_focus in items:
+                    backwards = bool(mods & AppKit.NSEventModifierFlagShift)
+                    nxt = items.index(self.segment_focus) + (-1 if backwards else 1)
+                    if 0 <= nxt < len(items):
+                        self.set_segment_focus(items[nxt])
+                        if items[nxt][0] == "segment":
+                            self.announce(self._segment_accessibility_label(items[nxt][1:]))
+                        else:
+                            self.announce(self._handle_accessibility_label(items[nxt][1:]))
+                        return
+                self.set_segment_focus(None)
+                objc.super(AtlasCanvas, self).keyDown_(event)
+                return
+            if focus_kind == "handle":
+                vertical = f_side in ("left", "right")
+                step = edge_segments.FINE_STEP if (mods & (AppKit.NSEventModifierFlagOption | AppKit.NSEventModifierFlagShift)) else edge_segments.SNAP_STEP
+                if (vertical and code == 126) or (not vertical and code == 123):
+                    self._nudge_handle((f_disp, f_side, f_idx), -step)
+                    return
+                if (vertical and code == 125) or (not vertical and code == 124):
+                    self._nudge_handle((f_disp, f_side, f_idx), step)
+                    return
+                if code in (51, 117):
+                    if (not self._locked(self.own_id, f_disp) and callable(self.on_segment_merge)
+                            and self.on_segment_merge(f_disp, f_side, f_idx)):
+                        self.set_segment_focus(("segment", f_disp, f_side, f_idx))
+                        self.announce(tr("Merged segments."))
+                    return
+            elif focus_kind == "segment":
+                if code in (36, 49):
+                    self._activate_segment_key((f_disp, f_side, f_idx))
+                    return
+                if code in (1, 24):
+                    if (not self._locked(self.own_id, f_disp) and callable(self.on_segment_split)
+                            and self.on_segment_split(f_disp, f_side, None, f_idx)):
+                        self.announce(tr("Split {edge}.").format(edge=tr(core_ways.EDGE_NAMES[f_side])))
+                    return
+                if code in (51, 117):
+                    segs = self._segments_for_edge(f_disp, f_side)
+                    if len(segs) > 1 and not self._locked(self.own_id, f_disp) and callable(self.on_segment_merge):
+                        b_idx = min(f_idx, len(segs) - 2)
+                        if self.on_segment_merge(f_disp, f_side, b_idx):
+                            self.set_segment_focus(("segment", f_disp, f_side, max(0, b_idx)))
+                            self.announce(tr("Merged segments."))
+                    return
+                if code in (123, 124, 125, 126):
+                    items = self._segment_nav_items()
+                    if self.segment_focus in items:
+                        delta = -1 if code in (123, 126) else 1
+                        nxt = (items.index(self.segment_focus) + delta) % len(items)
+                        self.set_segment_focus(items[nxt])
+                        if items[nxt][0] == "segment":
+                            self.announce(self._segment_accessibility_label(items[nxt][1:]))
+                        else:
+                            self.announce(self._handle_accessibility_label(items[nxt][1:]))
+                        return
+        if picking and event.keyCode() in (36, 49):
             self.select_tile(self.selected)
             return
         if event.keyCode() == 8 and self._show_recentre():
@@ -2715,7 +3368,7 @@ class AtlasCanvas(AppKit.NSView):
             return
         vectors = {123: (-1, 0), 124: (1, 0), 125: (0, 1), 126: (0, -1)}
         vector = vectors.get(event.keyCode())
-        if (not self.read_only and not self.machine_picker and event.keyCode() in (36, 120)
+        if (not self.read_only and not picking and event.keyCode() in (36, 120)
                 and self.selected not in (None, self.own_id) and self.on_rename):
             self.on_rename(self.selected)
             return
@@ -2727,7 +3380,7 @@ class AtlasCanvas(AppKit.NSView):
             backwards = bool(event.modifierFlags() & AppKit.NSEventModifierFlagShift)
             next_index = ordered.index(self.selected) + (-1 if backwards else 1) if self.selected in ordered else 0
             if 0 <= next_index < len(ordered):
-                if self.machine_picker:
+                if picking:
                     self._focus_tile(ordered[next_index])
                     self._draw(False)
                 else:
@@ -2739,7 +3392,7 @@ class AtlasCanvas(AppKit.NSView):
             return
         if self.read_only and vector is not None:
             return
-        if vector is not None and not self.machine_picker and self._locked(self.selected, None):
+        if vector is not None and not picking and self._locked(self.selected, None):
             return
         if vector is not None and event.modifierFlags() & AppKit.NSEventModifierFlagOption:
             if not self._can_resize(self.selected):

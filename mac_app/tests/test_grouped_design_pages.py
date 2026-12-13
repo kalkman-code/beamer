@@ -1,7 +1,6 @@
 """Design Grouped ownership, native events and final component geometry."""
 import unittest
 import tokens
-import widgets
 from design_offscreen import offscreen_control_window, settle, AppKit
 import test_row_interaction as row_interaction
 import grouped_settings as grouped
@@ -15,6 +14,7 @@ class GroupedDesign(unittest.TestCase):
     def setUp(self):
         self.control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.window = self.control.window
+        self.control._select_page('design')
         self.addCleanup(self.window.close)
         self.addCleanup(self.control.previews.stop)
         self.addCleanup(self.control.appearance_watch.stop)
@@ -37,13 +37,12 @@ class GroupedDesign(unittest.TestCase):
                         rect = title.superview().convertRect_toView_(title.alignmentRectForFrame_(title.frame()), panel.view)
                         self.assertAlmostEqual(rect.origin.x, tokens.CARD_PADDING, delta=1)
                         self.assertEqual(panel.title.size, 15)
-                    panel = control.grouped_design_panels['on-screen']
-                    child = panel.landing_well.rows[0]
+                    child = control.grouped_design_preview.landing_row
                     title = child.title.view
-                    rect = title.superview().convertRect_toView_(title.alignmentRectForFrame_(title.frame()), panel.panel)
-                    self.assertAlmostEqual(rect.origin.x, 28, delta=1)
-                    self.assertEqual(child.title.size, 12.5)
-                    self.assertEqual(child.description.size, 11.5)
+                    rect = title.superview().convertRect_toView_(title.alignmentRectForFrame_(title.frame()), child.view)
+                    self.assertAlmostEqual(rect.origin.x, 0, delta=1)
+                    self.assertEqual(child.title.size, tokens.TYPE['option'])
+                    self.assertEqual(child.description.size, tokens.TYPE['note'])
                     self.assertFalse(control.pages['design'].hasHorizontalScroller())
                     self.assertFalse(self.window.isVisible())
         self.assertTrue(control.design_appearance_link.view.isDescendantOf_(
@@ -83,60 +82,60 @@ class GroupedDesign(unittest.TestCase):
         appearance = self.control.grouped_design_panels['appearance']
         appearance.set_open(True)
         self.assertEqual(labels(appearance.view).count('Window appearance'), 1)
-        on_screen = self.control.grouped_design_panels['on-screen']
-        copy = labels(on_screen.view)
-        self.assertIn('Marks the pointer after shortcuts, menu switches and jump keys.', copy)
+        on_screen = self.control.grouped_design_anchors['on-screen'][1]
+        copy = labels(on_screen)
+        self.assertIn('Marks arrivals from keys and menus.', copy)
         self.assertFalse(any('requires Animate crossings on this screen.' in item for item in copy))
-        shuffle = self.control.grouped_design_panels['shuffle']
+        shuffle = self.control.grouped_design_preview.shuffle_row
         # One visible heading: the switch keeps its words hidden and only its accessibility name.
         self.assertEqual(shuffle.title.text, 'Shuffle crossing animations')
         self.assertTrue(self.control.shuffle_styles_switch.words.view.isHidden())
         self.assertEqual(self.control.shuffle_styles_switch.view.accessibilityLabel(),
                          'Shuffle crossing animations')
 
-    def test_saved_designs_has_the_same_card_surface_as_other_sections(self):
-        saved = self.control.grouped_design_panels['saved-designs'].panel
-        styles = self.control.grouped_design_panels['appearance'].panel
-        self.assertIsNotNone(saved.layer().backgroundColor())
-        self.assertIsNotNone(styles.layer().backgroundColor())
-        self.assertGreater(saved.layer().borderWidth(), 0)
+    def test_saved_designs_shares_the_preview_card_surface(self):
+        saved = self.control.grouped_design_anchors['saved-designs'][1]
+        panel = self.control.grouped_design_preview.panel
+        self.assertIs(saved, self.control.saved_designs_row)
+        self.assertTrue(saved.isDescendantOf_(panel))
+        self.assertIsNotNone(panel.layer().backgroundColor())
+        self.assertGreater(panel.layer().borderWidth(), 0)
 
-    def test_playback_rows_hide_their_legacy_dividers(self):
+    def test_playback_rows_share_one_stack_without_legacy_fields(self):
         control = self.control
-        self.assertTrue(control.length_row.field_owner.rule.isHidden())
-        self.assertTrue(control.size_row.field_owner.rule.isHidden())
-        self.assertTrue(control.effect_method_view.field_owner.rule.isHidden())
+        playback = control.grouped_design_anchors['playback'][1]
+        for row in (control.length_row, control.size_row, control.effect_method_view):
+            self.assertIs(row.superview(), playback)
+            self.assertFalse(hasattr(row, 'field_owner'))
 
-    def test_match_design_choice_uses_the_available_card_width(self):
-        panel = self.control.grouped_design_panels['follow-design']
+    def test_match_design_choice_uses_the_available_column_width(self):
+        panel = self.control.grouped_design_anchors['follow-design'][1]
         for width in (640, 1227):
             self.window.setFrame_display_(((100000, 100000), (width, 900)), False)
             settle(self.window)
             with self.subTest(width=width):
                 self.assertGreaterEqual(self.control.follow_select.view.frame().size.width,
-                                        panel.body.bounds().size.width * .8)
+                                        panel.bounds().size.width * .8)
 
     def test_playback_length_slider_uses_the_available_row_width(self):
         control = self.control
-        row = control.length_row.field_owner
-        for width, height in ((640, 540), (1227, 1333)):
+        row = control.length_row
+        for width, height in ((640, 540), (1227, 1333), (840, 860), (760, 860), (640, 540)):
             control.window.setFrame_display_(((100000, 100000), (width, height)), False)
             settle(control.window)
             with self.subTest(window=(width, height)):
-                host = row.control
-                slider_view = control.length_select.view
-                readout_view = control.length_readout.view
-                slider = slider_view.alignmentRectForFrame_(slider_view.frame())
-                readout = readout_view.alignmentRectForFrame_(readout_view.frame())
-                self.assertGreaterEqual(slider.size.width, row.view.bounds().size.width * .7)
-                self.assertAlmostEqual(slider.origin.x, 0, delta=1)
-                self.assertAlmostEqual(readout.origin.x - AppKit.NSMaxX(slider), host.spacing(), delta=1)
-                self.assertAlmostEqual(AppKit.NSMaxX(readout), host.bounds().size.width, delta=1)
-                self.assertAlmostEqual(AppKit.NSMaxX(host.frame()), row.view.bounds().size.width, delta=1)
-                label = row.words.view
-                caption = label.alignmentRectForFrame_(label.frame())
-                leading = 0 if row.stacked else AppKit.NSMaxX(caption) + widgets.SETTINGS_CONTROL_GAP
-                self.assertAlmostEqual(host.frame().origin.x, leading, delta=1)
+                page = control.pages["design"]
+                self.assertLessEqual(page.documentView().bounds().size.width,
+                                     page.contentView().bounds().size.width + 1)
+                caption, slider, readout = row.arrangedSubviews()
+                self.assertIs(slider, control.length_select.view)
+                self.assertIs(readout, control.length_readout.view)
+                frames = [view.alignmentRectForFrame_(view.frame()) for view in (caption, slider, readout)]
+                self.assertGreaterEqual(frames[1].size.width, 64)
+                self.assertAlmostEqual(frames[0].origin.x, 0, delta=1)
+                for first, second in zip(frames, frames[1:]):
+                    self.assertAlmostEqual(second.origin.x - AppKit.NSMaxX(first), row.spacing(), delta=1)
+                self.assertAlmostEqual(AppKit.NSMaxX(frames[-1]), row.bounds().size.width, delta=1)
 
     def test_edits_and_search_use_current_grouped_roots(self):
         control = self.control

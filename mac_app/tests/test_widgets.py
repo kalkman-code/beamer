@@ -274,6 +274,12 @@ class WidthTests(unittest.TestCase):
         with objc.autorelease_pool():
             self.assertIsNone(target())
 
+    def test_zero_width_layout_does_not_turn_segment_labels_into_vertical_text(self):
+        choice = widgets.Segmented([("named", "Colour packs"), ("custom", "Custom colour")])
+        widths = [label.view.preferredMaxLayoutWidth() for _, _, label in choice.cells]
+        choice.arrange(0)
+        self.assertEqual([label.view.preferredMaxLayoutWidth() for _, _, label in choice.cells], widths)
+
     def test_segment_labels_keep_every_line_inside_their_cells(self):
         choice = widgets.Segmented([("both", "Keyboard and mouse"),
                                     ("keyboard", "Keyboard only"), ("mouse", "Mouse only")])

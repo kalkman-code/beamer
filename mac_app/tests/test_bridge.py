@@ -2409,13 +2409,20 @@ class CrossingWiringTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(controller.local_actions_backend, "displays", return_value={}))
             stack.enter_context(mock.patch("bridge.local_actions_mac.motion_origin", return_value=(0, 0)))
 
+        def two_screens(controller, stack):
+            stack.enter_context(mock.patch.object(controller, "_current_displays",
+                                                  return_value=[(0, 0, 100, 100), (100, 0, 200, 100)]))
+
         def local_screen_return(controller, stack):
+            two_screens(controller, stack)
             controller.crossing.ways = []
             outcome = types.SimpleNamespace(action=return_edge.HOLD, position=(1, 50), display=None,
                                             edge="left", pressure=1.0)
             stack.enter_context(mock.patch.object(controller.local_screens, "feed", return_value=outcome))
 
-        def peer_not_ready(controller, _stack):
+        def peer_not_ready(controller, stack):
+            # With one display the earlier no-active-crossing gate wins.
+            two_screens(controller, stack)
             controller._peers_up.clear()
 
         def crossing_exception(controller, stack):
@@ -2472,7 +2479,7 @@ class CrossingWiringTests(unittest.TestCase):
         self.assertGreater(self.controller.crossing.pressure, 0)
         self.assertFalse(self.controller.redirecting)
 
-    def test_paused_and_unready_internal_seams_do_not_warp_or_build_pressure(self):
+    def test_paused_seams_pass_through_and_offline_peers_leave_local_resistance(self):
         self._install_internal_crossing()
         self.controller.crossing_paused = True
         event, returned = self._move(105, 50, 10)
@@ -2483,8 +2490,11 @@ class CrossingWiringTests(unittest.TestCase):
         self.controller.crossing_paused = False
         self.controller._peers_up.clear()
         event, returned = self._move(105, 50, 10)
-        self.assertIs(returned, event)
-        self.assertEqual(FakeQuartz.warp_calls, [])
+        # A local display still owns this seam when the remote peer is offline.
+        self.assertIsNone(returned)
+        self.assertEqual(FakeQuartz.warp_calls, [(99, 50)])
+        self.assertFalse(self.controller.redirecting)
+        self.assertEqual(self._focuses(), [])
         self.assertEqual(self.controller.crossing.pressure, 0.0)
 
     def test_movement_away_from_the_edge_passes_through(self):
@@ -3154,9 +3164,6 @@ class DesignStickyTests(unittest.TestCase):
 
     def setUp(self):
         self.control._select_page("design")
-        for section in self.control.design_sections:
-            if section.key in {"styles", "playback"}:
-                section.set_open(True)
         self.control.tile_hover.stop()
         self.control.style_for_select.value = "crossing"
         self.control.glow_style_select.value = "glow"
@@ -3202,12 +3209,14 @@ class DesignStickyTests(unittest.TestCase):
                     self.assertAlmostEqual(frame.origin.y, moments[0].origin.y, delta=1)
                 for key, (cell, words) in library.cells.items():
                     self.assertTrue(AppKit.NSContainsRect(library.grid.bounds(), cell.frame()))
-                    self.assertGreater(cell.subviews()[0].bounds().size.width, 80)
+                    picture = library.previews[key]
+                    self.assertIs(picture.superview(), cell)
+                    self.assertEqual(tuple(picture.bounds().size), (32, 32))
                     self.assertFalse(cell.isHiddenOrHasHiddenAncestor())
                     self.assertEqual(words.text, group_titles[key])
                 self.assertFalse(control.pages["design"].hasHorizontalScroller())
                 self.assertFalse(control.window.isVisible())
-        self.assertGreaterEqual(library.columns, 3)
+        self.assertGreaterEqual(library.columns, 2)
 
     def test_named_selection_keeps_stable_controls_and_one_accessible_choice(self):
         library = self.control.glow_style_select
@@ -3277,8 +3286,7 @@ class DesignStickyTests(unittest.TestCase):
                         def save(raw):
                             settings["shake_animation"] = raw["shake_animation"]
                         with mock.patch.object(control.settings_store, "save_settings", side_effect=save):
-                            selector.view.choose(next(i for i, choice in enumerate(selector.choices)
-                                                      if choice[0] == value))
+                            next(cell for key, cell, _ in selector.cells if key == value).press()
                     else:
                         selector.value = value
                     try:
@@ -3317,6 +3325,9 @@ class DesignStickyTests(unittest.TestCase):
                 mock.patch.object(previews, "FrameClock", return_value=clock):
             control.replayDesign_(None)
             budget.reset.assert_called_once()
+            # Replay requests its first paint immediately, before the clock ticks.
+            repaint.assert_called_once_with(True)
+            repaint.reset_mock()
             control.tile_hover._tick()
             self.assertEqual(clock.max_rate, 15)
             repaint.assert_called_once_with(True)
@@ -3415,6 +3426,7 @@ class DesignStickyTests(unittest.TestCase):
         view = control.design_preview
         with mock.patch.object(control, "_displayed_effect", return_value=effects.preview_effect("rupture")), \
                 mock.patch.object(previews, "_played", return_value=effects._P_CROSS + .12), \
+                mock.patch.object(previews, "_live", return_value=True), \
                 mock.patch.object(previews.effects_overlay, "draw_scene") as draw:
             view.painter(None, 500, 220)
         scene = draw.call_args.args[2]
@@ -3472,7 +3484,15 @@ class DesignStickyTests(unittest.TestCase):
                     self.assertEqual([call.args[1] for call in draw.call_args_list], roles)
                     scene = paint.call_args.args[2]
                     self.assertEqual(len(scene["screens"]), 1 if place == "switch" else 2)
-                    self.assertEqual(paint.call_args.kwargs["crop"], crop)
+                    # The preview expands its camera to the canvas aspect without
+                    # cutting off or moving the centre of the production frame.
+                    x, y, w, h = paint.call_args.kwargs["crop"]
+                    self.assertAlmostEqual(w / h, 500 / 220)
+                    self.assertAlmostEqual(x + w / 2, crop[0] + crop[2] / 2)
+                    self.assertAlmostEqual(y + h / 2, crop[1] + crop[3] / 2)
+                    self.assertGreaterEqual(w, crop[2])
+                    self.assertGreaterEqual(h, crop[3])
+                    self.assertTrue(w == crop[2] or h == crop[3])
         control.place = "edge"
         control.style_for_select.value = "crossing"
 

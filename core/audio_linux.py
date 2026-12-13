@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 
+from core import feature_flags
 from core.audio_apps import ALL_APPS
 from core.audio_devices import OUTPUT_MONITOR_RETRY_SECONDS
 from core.i18n import tr
@@ -819,7 +820,11 @@ class PipeWireAdapter:
                                      available=True)
                                 for props in _nodes(document).values()
                                 if props.get('media.class') == 'Audio/Source'
-                                and _identity(props) and _physical_node(document, props)])
+                                and _identity(props) and _physical_node(document, props)],
+                    supports_duplex_all_apps=feature_flags.AUDIO_SWITCH_ENABLED and ready,
+                    supports_per_app_routing=feature_flags.audio_mixer_enabled() and ready,
+                    supports_per_app_remote_only=feature_flags.audio_mixer_enabled() and ready,
+                    supports_other_apps_exclusion=feature_flags.audio_mixer_enabled() and ready)
         if automatic_role == 'controller':
             state.update(default_output=self._automatic_default(document),
                          default_mic=self._automatic_default(document, mic=True))
@@ -950,6 +955,40 @@ class PipeWireAdapter:
 
     def capture_approved_app(self, nodes, _endpoint):
         return self.capture(nodes)
+
+    def capture_program(self, nodes, *, mute_local=False):
+        """Capture one programme's PipeWire stream nodes independently."""
+        if not feature_flags.audio_mixer_enabled():
+            raise OSError('Per-programme audio capture is disabled')
+        clean = tuple(dict.fromkeys(nodes))
+        if not 1 <= len(clean) <= MAX_SOURCES:
+            raise ValueError('Choose between one and four PipeWire playback nodes')
+        workers = []
+        try:
+            for identity in clean:
+                workers.append(self._start(identity, True))
+        except BaseException:
+            for worker in workers:
+                worker.close()
+            raise
+        return workers[0] if len(workers) == 1 else MixedCapture(workers)
+
+    def capture_other_apps(self, excluded_nodes=(), *, mute_local=False):
+        """Capture eligible non-Beamer stream nodes excluding overridden programmes (feedback-safe)."""
+        if not feature_flags.audio_mixer_enabled():
+            raise OSError('Per-programme audio capture is disabled')
+        document = self._document()
+        excluded = set(excluded_nodes)
+        eligible = []
+        for props in _nodes(document).values():
+            if not _capture_node(props):
+                continue
+            identity = _identity(props)
+            if identity and identity not in excluded:
+                eligible.append(identity)
+        if not eligible:
+            raise ValueError('No eligible other-app PipeWire streams are playing')
+        return self.capture_program(eligible[:MAX_SOURCES], mute_local=mute_local)
 
     def capture_automatic_mic(self, endpoint, *, selected=False):
         return self._start(endpoint, True, mic=True, automatic=True, selected=selected)

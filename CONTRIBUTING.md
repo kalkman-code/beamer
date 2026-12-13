@@ -13,7 +13,7 @@ Open log folder from Beamer's menu.
 ## Feature requests
 
 Use the feature request form, or add a reaction to an existing request rather than a "+1"
-comment. There is no roadmap and no promise that anything gets built. Beamer 1.5.0 supports Intel
+comment. There is no roadmap and no promise that anything gets built. Beamer supports Intel
 Macs, experimental Linux on GNOME Wayland or X11, Mac-to-Mac and Windows-to-Windows pairs, and three machines
 at once. Test builds appear on the releases page as pre-releases.
 

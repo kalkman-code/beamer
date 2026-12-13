@@ -61,7 +61,7 @@ class MacBeamIdleBudgetTests(unittest.TestCase):
         self.assertEqual(self.worker(captured=SimpleNamespace(anchor=(0, 0))), [.1])
 
     def test_shutdown_enqueues_wake_even_before_the_worker_marks_itself_resting(self):
-        cls = load_methods('mac_app/bridge.py', 'KVMController', ['stop'],
+        cls = load_methods('mac_app/bridge.py', 'KVMController', ['stop', '_clear_stopped_retry'],
                            dict(time=time, threading=threading, queue=queue,
                                 _OUTBOUND_WAKE={'type': '_outbound_wake'}))
         controller = cls()
@@ -75,12 +75,17 @@ class MacBeamIdleBudgetTests(unittest.TestCase):
         controller.local_actions = controller.idle_pointer = SimpleNamespace(cancel=lambda: None)
         controller.file_transfers = SimpleNamespace(close=lambda: None)
         controller.links = {}
+        controller._links_lock = threading.Lock()
+        retry = Mock()
+        controller._stopped_retry = {'peer': {'timer': retry}}
         controller.stop_event = threading.Event()
         controller._beam_results = queue.Queue()
         controller.outbound = queue.Queue()
         controller.threads = []
         controller.stop()
         self.assertTrue(controller.stop_event.is_set())
+        retry.cancel.assert_called_once_with()
+        self.assertFalse(controller._stopped_retry)
         self.assertEqual(controller._beam_results.get_nowait(), ('wake',))
         self.assertEqual(controller.outbound.get_nowait(), {'type': '_outbound_wake'})
 

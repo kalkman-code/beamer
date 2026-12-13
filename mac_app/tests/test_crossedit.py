@@ -9,7 +9,7 @@ import AppKit
 
 import test_paint_tools
 from test_crossing_page_machines import BEE
-from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
+from mac_app.tests.legacy_zone_fixture import setUpModule  # noqa: F401
 from mac_app.tests.design_offscreen import settle, rect_list
 from mac_app.tests.render_gate5 import opaque_capture
 import theme

@@ -6,10 +6,10 @@ from unittest import mock
 
 
 class ReleaseFlagSetTests(unittest.TestCase):
-    """1.6.0 ships the Mobile tab and invited-tester Pocket; these features stay off."""
+    """Default feature switches for the desktop release."""
 
     def test_shipping_flags_are_on(self):
-        for name in ('PAIRING_QR_VISIBLE', 'AUDIO_FOLLOW_ENABLED',
+        for name in ('AUDIO_FOLLOW_ENABLED',
                      'HEADLESS_ENABLED', 'VM_DISPLAY_ENABLED',
                      'LOCAL_CONTROL_ENABLED', 'MULTI_INTERFACE_FAILOVER_ENABLED',
                      'NATIVE_LINUX_PACKAGES_ENABLED'):
@@ -17,7 +17,10 @@ class ReleaseFlagSetTests(unittest.TestCase):
                 self.assertIs(getattr(feature_flags, name), True)
 
     def test_release_disabled_flags_are_off(self):
-        for name in ('BEAM_ENABLED', 'PHONE_VIDEO_ENABLED', 'INTERNATIONAL_TYPING_ENABLED',
+        for name in ('PHONE_VIDEO_ENABLED', 'PAIRING_QR_VISIBLE', 'ANDROID_REVERSE_ENABLED',
+                     'BEAM_ENABLED', 'EDGE_ACTIONS_ENABLED', 'AUDIO_SWITCH_ENABLED',
+                     'AUDIO_MIXER_ENABLED', 'PAIRED_SETUP_ENABLED', 'LEGACY_ZONE_EDITOR_ENABLED',
+                     'INTERNATIONAL_TYPING_ENABLED',
                      'MODIFIER_CROSSING_ENABLED', 'KEEP_AWAKE_ENABLED',
                      'LIVE_PORTALS_ENABLED', 'APP_BEAM_ENABLED',
                      'SECURE_SIGN_IN_TYPING_ENABLED'):
@@ -36,8 +39,10 @@ class MobileWorkbenchDefaultsTests(unittest.TestCase):
         self.assertIs(feature_flags.SECURE_DESKTOP_SERVICE_ENABLED, True)
         self.assertIs(feature_flags.SECURE_SIGN_IN_TYPING_ENABLED, False)
 
-    def test_mobile_tab_allows_explicit_invited_phone_pairing(self):
-        self.assertIs(feature_flags.PAIRING_QR_VISIBLE, True)
+    def test_release_keeps_invited_phone_pairing_and_reverse_control_hidden(self):
+        self.assertFalse(feature_flags.PAIRING_QR_VISIBLE)
+        self.assertFalse(feature_flags.ANDROID_REVERSE_ENABLED)
+        self.assertEqual(feature_flags.headless_capabilities(['android_reverse_v1']), [])
 
     def test_mobile_is_off_for_the_1_6_launch(self):
         self.assertIs(feature_flags.PHONE_FEATURES, False)

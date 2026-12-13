@@ -5,8 +5,7 @@ from PySide6.QtGui import QIntValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout, QSizePolicy, QScrollArea, QSpinBox, QComboBox, QLineEdit
 
 from core.i18n import N_, tr
-from core import feature_flags
-from core import crossing_resistance, protocol, crossing_state, drawn, identify_screens, profiles, screen_options, screen_sizes, ways
+from core import crossing_resistance, protocol, crossing_state, drawn, edge_segments, feature_flags, identify_screens, profiles, screen_names, screen_options, screen_sizes, ways
 from crossing_ledger import _Flow
 from crossing_page_qt import CrossingPage
 from grouped_settings import (SectionPanel, OptionRow, ChildWell, GroupCaption, DisclosureRow, details,
@@ -44,16 +43,259 @@ def _take_contents(layout):
     return contents
 
 
-def _switch(switch, *, child=False):
+def _switch(switch, *, child=False, description=""):
     unavailable = switch.isHidden() and switch.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide)
     title = switch.text() or switch.accessibleName()
     switch.setAccessibleName(title)
     switch.setText('')
     switch.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-    row = OptionRow(title, switch, child=child)
+    row = OptionRow(title, switch, description=description, child=child)
     if unavailable:
         row.hide()
     return row
+
+
+class SegmentControlsBar(QWidget):
+    """Compact keyboard-accessible editor for granular edge segments under the Crossing map."""
+
+    def __init__(self, owner, parent=None):
+        super().__init__(parent)
+        self.setProperty('vernier', 'plain')
+        self.owner = owner
+        self.atlas = owner.atlas_canvas
+        self.selected_edge = None  # (display, side)
+        self.selected_index = 0
+        self._seg_count = 1
+        self._refreshing = False
+        body = QVBoxLayout(self)
+        body.setContentsMargins(0, 6, 0, 2)
+        body.setSpacing(6)
+        self.title = widgets.label(tr('Edge segments'), 'body-strong')
+        body.addWidget(self.title)
+        self.hint = widgets.label(
+            tr('Click a segment to edit, or drag handles.'),
+            'note', wrap=True,
+        )
+        body.addWidget(self.hint)
+
+        pickers = QWidget(self)
+        pickers.setProperty('vernier', 'plain')
+        row1 = QHBoxLayout(pickers)
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.setSpacing(8)
+        self.edge_choice = QComboBox(pickers)
+        self.edge_choice.setAccessibleName(tr('Edge'))
+        self.edge_choice.setMinimumWidth(120)
+        widgets.cap_choice_to_contents(self.edge_choice, 120, elide=Qt.TextElideMode.ElideMiddle)
+        self.edge_choice.currentTextChanged.connect(self.edge_choice.setToolTip)
+        self.edge_choice.activated.connect(self._edge_picked)
+        self.segment_choice = QComboBox(pickers)
+        self.segment_choice.setAccessibleName(tr('Segment'))
+        self.segment_choice.setMinimumWidth(180)
+        widgets.cap_choice_to_contents(self.segment_choice, 180)
+        self.segment_choice.currentTextChanged.connect(self.segment_choice.setToolTip)
+        self.segment_choice.activated.connect(self._segment_picked)
+        row1.addWidget(self.edge_choice, 1)
+        row1.addWidget(self.segment_choice, 1)
+        row1.addStretch()
+        body.addWidget(pickers)
+
+        actions = QWidget(self)
+        actions.setProperty('vernier', 'plain')
+        row2 = _Flow(actions, gap=6)
+        self.edit_button = widgets.ActionButton(tr('Edit…'))
+        self.edit_button.setProperty('vernier', 'small')
+        self.edit_button.clicked.connect(self._edit_clicked)
+        self.split_button = widgets.ActionButton(tr('Split'))
+        self.split_button.setProperty('vernier', 'small')
+        self.split_button.clicked.connect(self._split_clicked)
+        self.merge_button = widgets.ActionButton(tr('Merge'))
+        self.merge_button.setProperty('vernier', 'small')
+        self.merge_button.clicked.connect(self._merge_clicked)
+        self.reset_button = widgets.ActionButton(tr('Reset'))
+        self.reset_button.setProperty('vernier', 'small')
+        self.reset_button.clicked.connect(self._reset_clicked)
+        for btn in (self.edit_button, self.split_button, self.merge_button, self.reset_button):
+            row2.addWidget(btn)
+        self.divider_group = QWidget(actions)
+        self.divider_group.setProperty('vernier', 'plain')
+        div_row = QHBoxLayout(self.divider_group)
+        div_row.setContentsMargins(4, 0, 0, 0)
+        div_row.setSpacing(6)
+        self.divider_label = widgets.label('', 'note')
+        self.divider_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        self.nudge_minus = widgets.ActionButton(tr('−5%'))
+        self.nudge_minus.setProperty('vernier', 'small')
+        self.nudge_minus.setAccessibleName(tr('Move divider back 5%'))
+        self.nudge_minus.clicked.connect(lambda: self._nudge(-edge_segments.SNAP_STEP))
+        self.nudge_plus = widgets.ActionButton(tr('+5%'))
+        self.nudge_plus.setProperty('vernier', 'small')
+        self.nudge_plus.setAccessibleName(tr('Move divider forward 5%'))
+        self.nudge_plus.clicked.connect(lambda: self._nudge(edge_segments.SNAP_STEP))
+        div_row.addWidget(self.divider_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        div_row.addWidget(self.nudge_minus, 0, Qt.AlignmentFlag.AlignVCenter)
+        div_row.addWidget(self.nudge_plus, 0, Qt.AlignmentFlag.AlignVCenter)
+        row2.addWidget(self.divider_group)
+        body.addWidget(actions)
+        self.hide()
+
+    def sync_from_focus(self, focus):
+        if focus is None:
+            return
+        _kind, display, side, idx = focus
+        self.selected_edge = (str(display), side)
+        self.selected_index = int(idx)
+        self.refresh(self.owner._profile_settings())
+
+    def _edge_picked(self, index):
+        if self._refreshing:
+            return
+        value = self.edge_choice.itemData(index)
+        if not value or ':' not in value:
+            return
+        display, side = value.split(':', 1)
+        self.selected_edge = (display, side)
+        self.selected_index = 0
+        self.atlas.set_segment_focus(('segment', display, side, 0))
+        self.refresh(self.owner._profile_settings())
+
+    def _segment_picked(self, index):
+        if self._refreshing or self.selected_edge is None:
+            return
+        value = self.segment_choice.itemData(index)
+        try:
+            idx = int(value)
+        except (TypeError, ValueError):
+            return
+        self.selected_index = idx
+        display, side = self.selected_edge
+        self.atlas.set_segment_focus(('segment', display, side, idx))
+        self.refresh(self.owner._profile_settings())
+
+    def _edit_clicked(self):
+        if self.selected_edge is None:
+            return
+        display, side = self.selected_edge
+        segs = self.atlas._segments_for(display, side)
+        if 0 <= self.selected_index < len(segs):
+            pt = self.atlas._segment_midpoint_global(display, side, segs[self.selected_index]['span'])
+            self.owner._open_segment_popover(display, side, self.selected_index, pt)
+
+    def _split_clicked(self):
+        if self.selected_edge is None:
+            return
+        display, side = self.selected_edge
+        segs = self.atlas._segments_for(display, side)
+        if 0 <= self.selected_index < len(segs):
+            span = segs[self.selected_index]['span']
+            pos = edge_segments.snap_position((span[0] + span[1]) / 2.0)
+            self.owner._split_edge_segment(display, side, pos)
+
+    def _merge_clicked(self):
+        if self.selected_edge is None or self._seg_count <= 1:
+            return
+        display, side = self.selected_edge
+        b_idx = min(self.selected_index, self._seg_count - 2)
+        self.selected_index = max(0, b_idx)
+        self.owner._merge_edge_boundary(display, side, b_idx)
+
+    def _reset_clicked(self):
+        if self.selected_edge is None:
+            return
+        display, side = self.selected_edge
+        self.selected_index = 0
+        self.owner._reset_edge_segments(display, side)
+
+    def _nudge(self, delta):
+        if self.selected_edge is None or self._seg_count <= 1:
+            return
+        display, side = self.selected_edge
+        segs = self.atlas._segments_for(display, side)
+        if len(segs) <= 1:
+            return
+        b_idx = min(self.selected_index, len(segs) - 2)
+        low_lim = segs[b_idx]['span'][0] + edge_segments.MIN_SEGMENT_SPAN
+        high_lim = segs[b_idx + 1]['span'][1] - edge_segments.MIN_SEGMENT_SPAN
+        new_pos = max(low_lim, min(high_lim, round(segs[b_idx]['span'][1] + delta, 4)))
+        self.owner._resize_edge_boundary(display, side, b_idx, new_pos)
+
+    def refresh(self, settings):
+        adv_on = profiles.advanced_edges_on(settings)
+        editable = not self.atlas.read_only and not self.owner._profile_remote()
+        own_id = self.atlas._own_id() or settings.get('machine_id', '')
+        own_tile = self.atlas.tiles.get(own_id, {}) if own_id else {}
+        visible = bool(adv_on and editable and own_tile)
+        if self.isHidden() == visible:
+            self.setVisible(visible)
+        if not visible:
+            return
+        displays = list(own_tile.get('displays') or {'0': {}})
+        multi = len(displays) > 1
+        side_titles = {
+            'left': tr('Left'), 'right': tr('Right'),
+            'top': tr('Top'), 'bottom': tr('Bottom'),
+        }
+        edge_options = []
+        default_edge = None
+        for disp in displays:
+            disp_str = str(disp)
+            slabel = profiles.screen_label(settings, own_id, disp_str, tile=own_tile)
+            has_custom = bool(profiles.screen_name(settings, own_id, disp_str, tile=own_tile))
+            for side in ('right', 'left', 'top', 'bottom'):
+                key = f'{disp_str}:{side}'
+                text = (tr('{screen} · {edge}').format(screen=slabel, edge=side_titles[side])
+                        if (multi or has_custom) else side_titles[side])
+                edge_options.append((key, text))
+                if default_edge is None and len(self.atlas._segments_for(disp_str, side)) > 1:
+                    default_edge = (disp_str, side)
+        valid_keys = [k for k, _ in edge_options]
+        if self.selected_edge is None or f'{self.selected_edge[0]}:{self.selected_edge[1]}' not in valid_keys:
+            self.selected_edge = default_edge or (str(displays[0]), 'right')
+            self.selected_index = 0
+        display, side = self.selected_edge
+        segs = self.atlas._segments_for(display, side)
+        self._seg_count = len(segs)
+        if self.selected_index >= len(segs):
+            self.selected_index = max(0, len(segs) - 1)
+        seg_options = []
+        for seg in segs:
+            idx = seg['index']
+            desc = edge_segments.describe_segment(seg, peer_labels=self.atlas.labels, short=True)
+            span_txt = edge_segments.format_span_percent(seg['span'])
+            seg_options.append((str(idx), tr('{index}: {span} · {state}').format(
+                index=idx + 1, span=span_txt, state=desc)))
+        self._refreshing = True
+        try:
+            # Rebuilding unchanged models posts a layout request on each revisit.
+            for combo, options, selected in (
+                (self.edge_choice, edge_options, f'{display}:{side}'),
+                (self.segment_choice, seg_options, str(self.selected_index)),
+            ):
+                if options != [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())]:
+                    combo.clear()
+                    for key, text in options:
+                        combo.addItem(text, key)
+                combo.setCurrentIndex(max(0, combo.findData(selected)))
+        finally:
+            self._refreshing = False
+        seg = segs[self.selected_index] if segs else {'span': [0.0, 1.0], 'automatic': True}
+        can_split = ((seg['span'][1] - seg['span'][0]) >= 2 * edge_segments.MIN_SEGMENT_SPAN - 1e-6
+                     and len(segs) < edge_segments.MAX_SEGMENTS)
+        self.split_button.setEnabled(can_split)
+        self.merge_button.setEnabled(len(segs) > 1)
+        self.reset_button.setEnabled(len(segs) > 1 or not seg.get('automatic', True))
+        show_divider = len(segs) > 1
+        self.divider_group.setVisible(show_divider)
+        self.divider_label.setVisible(show_divider)
+        self.nudge_minus.setVisible(show_divider)
+        self.nudge_plus.setVisible(show_divider)
+        if show_divider:
+            b_idx = min(self.selected_index, len(segs) - 2)
+            pct = int(round(segs[b_idx]['span'][1] * 100))
+            if len(segs) == 2:
+                self.divider_label.setText(tr('Divider {percent}%').format(percent=pct))
+            else:
+                self.divider_label.setText(tr('Divider {index}: {percent}%').format(index=b_idx + 1, percent=pct))
 
 
 class GroupedCrossingPage(CrossingPage):
@@ -155,8 +397,12 @@ class GroupedCrossingPage(CrossingPage):
         self.mapping_tools.setMinimumHeight(0)
         self.mapping_tools.setMaximumHeight(16777215)
         editor = owner.crossing_zone_editor
-        editor.layout().removeWidget(self.mapping_tools)
-        editor.layout().insertWidget(1, self.mapping_tools)
+        if feature_flags.LEGACY_ZONE_EDITOR_ENABLED:
+            editor.layout().removeWidget(self.mapping_tools)
+            editor.layout().insertWidget(1, self.mapping_tools)
+        else:
+            editor.hide()
+            self.mapping_tools.hide()
         self.map_stage.body.addWidget(owner.atlas_canvas)
         footer_bar = QWidget()
         footer_bar.setProperty('vernier', 'plain')
@@ -174,6 +420,7 @@ class GroupedCrossingPage(CrossingPage):
         owner.atlas_canvas_hint.setMaximumWidth(tokens.READING_WIDTH)
         footer_layout.addWidget(widgets.detach_widget(owner.atlas_canvas_hint))
         self.easy_legend = self._build_easy_legend()
+        self.action_legend_item = self.easy_legend.action_item
         footer_layout.addWidget(self.easy_legend)
         self.overlap_fix = self._banner_row(
             tr('Screens overlap on the map.'),
@@ -182,6 +429,8 @@ class GroupedCrossingPage(CrossingPage):
         )
         self.overlap_fix.hide()
         footer_layout.addWidget(self.overlap_fix)
+        self.segment_bar = SegmentControlsBar(owner, footer_bar)
+        footer_layout.addWidget(self.segment_bar)
         owner.match_real_sizes_button.hide()
         self.resistance_selection = set()
         self.resistance_editing = False
@@ -207,6 +456,7 @@ class GroupedCrossingPage(CrossingPage):
         self.resistance_panel.hide()
         footer_layout.addWidget(self.resistance_panel)
         self.selected_screen = None
+        self._renaming_screen = False
         self.screen_panel = _column()
         self.screen_caption = widgets.label("", "note", wrap=True)
         self.screen_panel.layout().addWidget(self.screen_caption)
@@ -232,8 +482,33 @@ class GroupedCrossingPage(CrossingPage):
         self.resolution_auto = widgets.ActionButton(tr("Auto"))
         self.resolution_auto.clicked.connect(lambda: self._save_resolution(None))
         resolution_line.addWidget(self.resolution_auto)
+        self.rename_button = widgets.ActionButton(tr("Rename"))
+        self.rename_button.clicked.connect(self._open_screen_rename)
+        resolution_line.addWidget(self.rename_button)
         resolution_line.addStretch()
         self.screen_panel.layout().addWidget(resolution)
+        self.rename_row = QWidget()
+        self.rename_row.setProperty("vernier", "plain")
+        rename_line = QHBoxLayout(self.rename_row)
+        rename_line.setContentsMargins(0, 4, 0, 0)
+        rename_line.setSpacing(6)
+        self.rename_field = QLineEdit()
+        self.rename_field.setAccessibleName(tr("Screen name"))
+        self.rename_field.setMinimumWidth(180)
+        self.rename_field.returnPressed.connect(self._save_screen_rename)
+        self.rename_save = widgets.ActionButton(tr("Save"))
+        self.rename_save.clicked.connect(self._save_screen_rename)
+        self.rename_cancel = widgets.ActionButton(tr("Cancel"))
+        self.rename_cancel.clicked.connect(self._cancel_screen_rename)
+        rename_line.addWidget(self.rename_field)
+        rename_line.addWidget(self.rename_save)
+        rename_line.addWidget(self.rename_cancel)
+        rename_line.addStretch()
+        self.rename_row.hide()
+        self.screen_panel.layout().addWidget(self.rename_row)
+        self.rename_hint = widgets.label("", "note", wrap=True)
+        self.rename_hint.hide()
+        self.screen_panel.layout().addWidget(self.rename_hint)
         self.resolution_feedback = widgets.label("", "note-amber", wrap=True)
         self.resolution_feedback.hide()
         self.screen_panel.layout().addWidget(self.resolution_feedback)
@@ -251,6 +526,12 @@ class GroupedCrossingPage(CrossingPage):
         self.map_stage.body.addWidget(footer_bar)
         self.map_stage_row = map_panel.add(OptionRow(content=self.map_stage))
         map_panel.add(OptionRow(content=owner.crossing_pair_button))
+        self.advanced_edges_switch = widgets.Switch(tr('Advanced edges'))
+        self.advanced_edges_switch.toggled.connect(owner._toggle_advanced_edges)
+        self.advanced_edges_row = map_panel.add(_switch(
+            self.advanced_edges_switch,
+            description=tr('Split screen edges into custom segments.'),
+        ))
         self.same_resistance = widgets.Switch(tr("Same for every crossing"))
         self.same_resistance.setChecked(True)
         self.same_resistance.toggled.connect(
@@ -258,28 +539,22 @@ class GroupedCrossingPage(CrossingPage):
         map_panel.add(_switch(self.same_resistance))
         self.crossing_sharing = map_panel.add(_switch(owner.same_ways_switch))
 
-        # Secondary deck: Advanced edges (master override switch + painter + table + VM + Display size + ledger).
+        # Secondary deck: Custom edges reset + VM + Display size + ledger (Paint UI removed).
         self.advanced_back_button = widgets.ActionButton(tr('Back to Crossing'))
         self.advanced_back_button.clicked.connect(lambda: self.show_advanced_edges(False))
         self.advanced_edges.layout().addWidget(self.advanced_back_button, 0, Qt.AlignmentFlag.AlignLeft)
 
-        adv_mode = self._section('advanced-mode', tr('Advanced edges'), tr('This PC'), advanced=True)
-        self.advanced_edges_switch = widgets.Switch(tr('Use Advanced edges'))
-        self.advanced_edges_switch.toggled.connect(owner._toggle_advanced_edges)
-        adv_switch_row = adv_mode.add(_switch(self.advanced_edges_switch))
-        attach_note(adv_switch_row, widgets.label(
-            tr("On uses your painted zones and ignores Easy edge choices. "
-               "Off uses the touching-edge map and its edge menus. Your settings for both modes are kept."),
-            'note', wrap=True))
-        self.reset_custom_zones_button = widgets.ActionButton(tr('Delete all painted zones…'))
+        adv_mode = self._section('advanced-mode', tr('Custom edges'), tr('This PC'), advanced=True)
+        self.reset_custom_zones_button = widgets.ActionButton(tr('Reset all…'))
         self.reset_custom_zones_button.setProperty('vernier', 'small')
         self.reset_custom_zones_button.clicked.connect(owner._reset_custom_zones)
         self.reset_custom_zones_row = adv_mode.add(OptionRow(
-            tr('Custom painted zones'), self.reset_custom_zones_button,
-            description=tr('Removes your painted zones. Automatic touching edges and Easy overrides stay.')))
-
-        adv_zones = self._section('advanced-zones', tr('Painted zones'), '', advanced=True)
-        self.map_editor_row = adv_zones.add(OptionRow(content=editor))
+            tr('Edge segments'), self.reset_custom_zones_button,
+            description=tr('Clears custom segments; automatic edges stay.')))
+        self.map_editor_row = None
+        if feature_flags.LEGACY_ZONE_EDITOR_ENABLED:
+            zones = self._section('advanced-zones', tr('Painted zones'), '', advanced=True)
+            self.map_editor_row = zones.add(OptionRow(content=editor))
 
         vm_panel = self._section('vm-display', tr('Cross into a virtual machine'), tr('This PC'), advanced=True)
         owner.display_peer_module.setVisible(feature_ledger.is_available(owner.display_peer_module))
@@ -308,6 +583,10 @@ class GroupedCrossingPage(CrossingPage):
         if not owner.own_screens_drag_bypass_switch.isEnabled():
             attach_note(drag, owner.own_screens_platform_note)
 
+        # The local strip still receives live pressure and settings updates. Keep its
+        # layout and visibility together in the retained module. The map now owns
+        # the distance setting, so don't mount the legacy switch a second time.
+        self._convert_module(owner.own_screens_module)
 
         mode = self._section('mode', tr('How you cross'), '')
         self._convert_module(owner.crossing_mode_module)
@@ -410,18 +689,23 @@ class GroupedCrossingPage(CrossingPage):
         legend = QWidget()
         legend.setProperty('vernier', 'plain')
         row = _Flow(legend, gap=14)
-        for role, text in (
-            ('note-live', N_('Crosses to the other computer')),
-            *((('note-amber', N_('Runs an action')),) if feature_flags.BEAM_ENABLED else ()),
-            ('note-quiet', N_('Blocked')),
+        legend.action_item = None
+        for key, role, text in (
+            ('cross', 'note-live', N_('Crosses to the other computer')),
+            *((('action', 'note-amber', N_('Runs an action')),) if feature_flags.BEAM_ENABLED else ()),
+            ('blocked', 'note-quiet', N_('Blocked')),
         ):
-            item = QWidget()
+            # A visible widget without its parent would flash as a separate window.
+            item = QWidget(legend)
             item.setProperty('vernier', 'plain')
             pair = QHBoxLayout(item)
             pair.setContentsMargins(0, 0, 0, 0)
             pair.setSpacing(4)
             pair.addWidget(widgets.label('━', role), 0, Qt.AlignmentFlag.AlignVCenter)
             pair.addWidget(widgets.label(tr(text), 'note'))
+            if key == 'action':
+                legend.action_item = item
+                item.setVisible(feature_flags.edge_actions_enabled())
             row.addWidget(item)
         return legend
 
@@ -607,10 +891,67 @@ class GroupedCrossingPage(CrossingPage):
         atlas.update()
 
     def select_screen(self, machine, display):
+        if (machine, display) != self.selected_screen:
+            self._renaming_screen = False
         self.selected_screen = (machine, display) if machine is not None else None
         self._resolution_readback = None
         self.resistance_selection.clear()
         self.refresh_map_fixes()
+
+    def begin_rename(self, machine, display):
+        self.selected_screen = (machine, display)
+        self._resolution_readback = None
+        self._renaming_screen = True
+        self.resistance_selection.clear()
+        settings = self.owner._profile_settings()
+        tile = self.owner.atlas_canvas.tiles.get(machine, {})
+        self.rename_display_id = screen_names.hardware_id(tile, display)
+        self.rename_profile_id = profiles.active_id(settings)
+        number = identify_screens.display_numbers(tile).get(display, 1)
+        default_name = tr("Screen {number}").format(number=number)
+        current = profiles.screen_name(settings, machine, display, tile=tile)
+        self.rename_field.setPlaceholderText(default_name)
+        self.rename_field.setText(current)
+        self.rename_hint.setText(tr("Leave blank to use {name}.").format(name=default_name))
+        self.resolution_feedback.clear()
+        self.resolution_feedback.hide()
+        self.refresh_map_fixes()
+        self.rename_field.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.rename_field.selectAll()
+
+    def _open_screen_rename(self):
+        if self.selected_screen is not None:
+            self.begin_rename(*self.selected_screen)
+
+    def _cancel_screen_rename(self):
+        self._renaming_screen = False
+        self.rename_row.hide()
+        self.rename_hint.hide()
+        self.resolution_feedback.clear()
+        self.resolution_feedback.hide()
+
+    def _save_screen_rename(self):
+        if not self._renaming_screen or self.selected_screen is None:
+            return
+        machine, display = self.selected_screen
+        text = self.rename_field.text()
+        if screen_names.normalise_name(text) is None:
+            self.resolution_feedback.show()
+            self.resolution_feedback.setText(
+                tr("Screen names can be up to {count} characters.").format(count=screen_names.MAX_NAME_LENGTH))
+            return
+        ok = self.owner._profile_event(crossing_state.set_screen_name, machine, display, text,
+                                       stable_id=self.rename_display_id, expected_profile_id=self.rename_profile_id)
+        if ok:
+            self._renaming_screen = False
+            self.rename_row.hide()
+            self.rename_hint.hide()
+            self.resolution_feedback.clear()
+            self.resolution_feedback.hide()
+            self.owner._reflect_ways()
+        elif self._renaming_screen:
+            self.resolution_feedback.show()
+            self.resolution_feedback.setText(tr("Could not save that screen name."))
 
     def _save_screen_landing(self, index):
         if self.selected_screen is not None:
@@ -635,7 +976,6 @@ class GroupedCrossingPage(CrossingPage):
             self.resolution_feedback.setText(tr("That size would overlap a screen or change a crossing."))
 
     def _refresh_screen_editor(self):
-
         atlas = self.owner.atlas_canvas
         machine, display = self.selected_screen or (None, None)
         tile = atlas.tiles.get(machine, {})
@@ -644,14 +984,23 @@ class GroupedCrossingPage(CrossingPage):
                    and not atlas.read_only and not self.owner._profile_remote())
         self.screen_panel.setVisible(visible)
         if not visible:
+            self._renaming_screen = False
+            self.rename_row.hide()
+            self.rename_hint.hide()
             return
+        settings = self.owner._profile_settings()
+        if self._renaming_screen and profiles.active_id(settings) != self.rename_profile_id:
+            self._cancel_screen_rename()
         manual = screen_sizes.saved_resolution(tile, display)
         detected = screen_sizes.detected(tile, display)
         status = tr("Custom") if manual else tr("Detected") if detected else tr("Resolution unavailable")
-        self.screen_caption.setText(tr("{computer} · Screen {number} · {status}").format(
+        screen_label = profiles.screen_label(settings, machine, display, tile=tile)
+        self.screen_caption.setText(tr("{computer} · {screen} · {status}").format(
             computer=atlas.labels.get(machine, ""),
-            number=identify_screens.display_numbers(tile).get(display, 1), status=status))
+            screen=screen_label, status=status))
         self.resolution_auto.setEnabled(detected is not None)
+        self.rename_row.setVisible(self._renaming_screen)
+        self.rename_hint.setVisible(self._renaming_screen)
         readback = (machine, display, manual or detected)
         if readback != self._resolution_readback:
             self._resolution_readback = readback
@@ -666,7 +1015,6 @@ class GroupedCrossingPage(CrossingPage):
         self.landing_choice.setCurrentIndex(max(0, self.landing_choice.findData(choice)))
 
     def refresh_map_fixes(self):
-
         atlas = self.owner.atlas_canvas
         tiles = {peer: tile for peer, tile in atlas.tiles.items() if peer not in atlas.shelf_ids}
         local = not self.owner._profile_remote()
@@ -675,6 +1023,8 @@ class GroupedCrossingPage(CrossingPage):
         self._set_control_visible(self.overlap_fix, overlap)
         self._refresh_resistance_editor()
         self._refresh_screen_editor()
+        if hasattr(self, "segment_bar"):
+            self.segment_bar.refresh(self.owner._profile_settings())
 
     def _arrange(self, arranging):
         # Easy mode always keeps the cleaned-up Arrange map active on the main Crossing page.
@@ -685,10 +1035,9 @@ class GroupedCrossingPage(CrossingPage):
             atlas.set_arranging(self.arranging)
             atlas.set_easy_mode(True)
         self.map_stage.setVisible(available)
-        self.owner.crossing_zone_editor.setVisible(available)
+        self._show_zone_editor(available)
         self.owner.atlas_canvas_hint.setVisible(available)
         self.map_stage_row.refresh_visibility()
-        self.map_editor_row.refresh_visibility()
         self.owner._refresh_crossing_tools()
         self.schedule_fit()
 
@@ -770,12 +1119,16 @@ class GroupedCrossingPage(CrossingPage):
             self.advanced_edges_switch.blockSignals(False)
         available = feature_ledger.is_available(self.owner.arrangement_module)
         shortcut_map_hidden = profiles.runtime_mode(settings) == 'shortcut' and not available
-        self._set_control_visible(self.advanced_active_banner_body, explicit_advanced)
+        self._set_control_visible(self.shortcut_map_hidden_view, shortcut_map_hidden)
+        self._set_control_visible(self.advanced_active_banner_body, False)
         self._set_control_visible(self.upgrade_notice_banner_body, False)
         self._set_control_visible(self.shared_custom_banner_body, shared_custom)
-        self._set_control_visible(self.shortcut_map_hidden_view, shortcut_map_hidden)
+        if getattr(self, 'action_legend_item', None) is not None:
+            self._set_control_visible(self.action_legend_item, feature_flags.edge_actions_enabled())
         self._set_control_visible(self.reset_custom_zones_row, has_custom)
         self.reset_custom_zones_button.setEnabled(has_custom and not self.owner._profile_read_only())
+        if hasattr(self, 'segment_bar'):
+            self.segment_bar.refresh(settings)
         for row in self.module_rows:
             row.refresh_visibility()
         for panel, _, _, _ in self.sections.values():
@@ -786,10 +1139,10 @@ class GroupedCrossingPage(CrossingPage):
             if key != 'crossing-overview' and control.parentWidget() is not None:
                 self._set_control_visible(control, feature_ledger.is_available(control))
         for original, rows in self.extracted_rows.items():
-            available = feature_ledger.is_available(original)
+            row_available = feature_ledger.is_available(original)
             for row in rows:
                 content = row.content_only if isinstance(row, OptionRow) else None
-                self._set_control_visible(row, available and (content is None or not content.isHidden()))
+                self._set_control_visible(row, row_available and (content is None or not content.isHidden()))
         self._set_control_visible(self.vm_disclosure, feature_ledger.is_available(self.owner.display_peer_module))
         for panel, _, _, _ in self.sections.values():
             self._set_control_visible(panel, any(not row.isHidden() for row in panel.rows))
@@ -807,14 +1160,18 @@ class GroupedCrossingPage(CrossingPage):
         self._set_control_visible(self.advanced_edges_button, available)
         self._set_control_visible(self.sections['map'][0], available)
         self._set_control_visible(self.map_stage, available)
-        self._set_control_visible(self.owner.crossing_zone_editor, available)
-        self._set_control_visible(self.sections['advanced-zones'][0], available)
+        self._show_zone_editor(available)
         self.map_stage_row.refresh_visibility()
-        self.map_editor_row.refresh_visibility()
         self.advanced_active_banner.refresh_visibility()
         self.upgrade_notice_banner.refresh_visibility()
         self.shared_custom_banner.refresh_visibility()
         self.shortcut_map_hidden_row.refresh_visibility()
+
+    def _show_zone_editor(self, available):
+        self._set_control_visible(self.owner.crossing_zone_editor, available and self.map_editor_row is not None)
+        if self.map_editor_row is not None:
+            self._set_control_visible(self.sections['advanced-zones'][0], available)
+            self.map_editor_row.refresh_visibility()
 
     @staticmethod
     def _set_control_visible(control, visible):

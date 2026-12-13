@@ -31,6 +31,12 @@ class ScreenViewCapture:
         except ImportError:
             return False
 
+    def main_display_binding(self):
+        import Quartz
+        from desktop_mac import stable_display_key
+        display = Quartz.CGMainDisplayID()
+        return stable_display_key(display) if self._physical(display) else None
+
     def request(self, name, callback, *, remembered=None, persist=False):
         self.stop()
         generation = self._generation

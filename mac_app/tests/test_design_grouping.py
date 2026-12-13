@@ -9,7 +9,7 @@ from mac_app.tests.design_offscreen import AppKit, capture, settle
 from mac_app.tests import test_design_studio_interaction
 from mac_app.tests.test_window_geometry import offscreen_control_window
 from core import effect_gallery
-from grouped_design_pages import EDITOR_VIEWPORT_MIN
+import tokens
 
 
 class DesignGroupingTests(unittest.TestCase):
@@ -32,16 +32,8 @@ class DesignGroupingTests(unittest.TestCase):
             self.window.setFrame_display_(((100000, 100000), (width, height)), False)
             settle(self.window)
             preview = control.grouped_design_preview.view
-            # Since b03212a64 the preview pins above the scroll view when the editors keep
-            # EDITOR_VIEWPORT_MIN; otherwise it belongs to the scrolling document.
-            if preview.superview() == control.design_stage_host:
-                self.assertIs(control.design_stage_host.superview(), control.page_host)
-                clip = control.pages['design'].contentView()
-                self.assertGreaterEqual(clip.bounds().size.height, EDITOR_VIEWPORT_MIN - 1, width)
-            else:
-                self.assertIs(preview.superview(), control.page_bodies['design'], width)
-            if height <= 540:
-                self.assertIs(preview.superview(), control.page_bodies['design'], width)
+            self.assertIs(preview.superview(), control.page_bodies['design'], width)
+            self.assertIsNone(control.design_stage_host.superview())
 
     def test_type_headings_order_families_and_tiles_remain_keyboard_accessible(self):
         control = self.control
@@ -73,7 +65,8 @@ class DesignGroupingTests(unittest.TestCase):
                         y = library.cells[key][0].frame().origin.y
                         row_counts[y] = row_counts.get(y, 0) + 1
                     row_sizes = list(row_counts.values())
-                    self.assertLessEqual(max(row_sizes) - min(row_sizes), 1)
+                    self.assertTrue(all(size == library.columns for size in row_sizes[:-1]))
+                    self.assertLessEqual(row_sizes[-1], library.columns)
                     if prior_bottom is not None:
                         self.assertGreaterEqual(heading.frame().origin.y - prior_bottom, 12)
                     prior_bottom = max(
@@ -118,7 +111,7 @@ class DesignGroupingTests(unittest.TestCase):
             Path(destination.replace(".png", "-effects.png")).write_bytes(capture(self.window.contentView()))
 
     def test_style_headings_keep_sixteen_point_insets_at_640_and_900(self):
-        styles = next(section for section in self.control.design_sections if section.key == "styles")
+        styles = self.control.grouped_design_preview
         for width in (640, 900):
             with self.subTest(width=width):
                 self.window.setFrame_display_(((100000, 100000), (width, 900)), False)
@@ -145,31 +138,27 @@ class DesignGroupingTests(unittest.TestCase):
             settle(self.window)
             header = control.design_target_header
             preview = control.design_preview
-            self.assertIs(header.superview(), control.design_preview_details)
+            self.assertIs(header.superview(), control.design_browse)
             frame = header.frame()
-            if control.design_preview_details.isFlipped():
-                self.assertLessEqual(frame.origin.y + frame.size.height, preview.frame().origin.y)
+            picture = preview.convertRect_toView_(preview.bounds(), control.design_browse)
+            if control.design_browse.isFlipped():
+                self.assertLessEqual(AppKit.NSMaxY(frame), AppKit.NSMinY(picture))
             else:
-                self.assertGreaterEqual(frame.origin.y, preview.frame().origin.y + preview.frame().size.height)
+                self.assertGreaterEqual(AppKit.NSMinY(frame), AppKit.NSMaxY(picture))
             choice = control.design_target_select
-            self.assertAlmostEqual(frame.size.height,
-                                   max(choice.view.frame().size.height,
-                                       control.design_reset_button.view.frame().size.height), delta=1)
+            self.assertTrue(AppKit.NSContainsRect(header.bounds(), choice.view.frame()))
             for _key, cell, _words in choice.cells:
                 self.assertTrue(AppKit.NSContainsRect(choice.view.bounds(), cell.frame()))
             self.assertGreater(control.design_target_select.view.frame().size.width, 80)
-            styles = control.grouped_design_panels["styles"].view
+            styles = control.grouped_design_anchors["styles"][1]
             self.assertAlmostEqual(styles.frame().size.width, styles.superview().bounds().size.width, delta=1)
             self.assertGreaterEqual(control.design_preview.frame().size.width,
                                     control.design_preview_details.frame().size.width - 1)
             self.assertAlmostEqual(control.design_preview.frame().size.height,
-                                   control.design_preview.frame().size.width / 2, delta=1)
+                                   control.design_preview.frame().size.width / tokens.DESIGN_EDITOR_PREVIEW_ASPECT,
+                                   delta=1)
             self.assertGreater(len(choice.keys), 1)
-            if choice.popup.isHidden():
-                self.click(choice.radio_cells[choice.keys[1]])
-            else:
-                choice.popup.selectItemAtIndex_(1)
-                choice.popup.sendAction_to_(choice.popup.action(), choice.popup.target())
+            self.click(choice.radio_cells[choice.keys[1]])
             selected = control.design_target_select.value
             self.assertNotEqual(selected, "default")
             control._refresh_design_targets()
@@ -179,7 +168,6 @@ class DesignGroupingTests(unittest.TestCase):
             self.click(control.style_for_select.radio_cells["crossing"])
             self.assertFalse(header.isHidden())
             print("TARGET", width, frame.size.width, frame.size.height, selected)
-        self.click(control.design_sections[0].row.view)
         destination = os.environ.get("BEAMER_DESIGN_RENDER")
         if destination:
             control.design_target_header.scrollRectToVisible_(control.design_target_header.bounds())
@@ -192,7 +180,9 @@ class DesignGroupingTests(unittest.TestCase):
         _name, row, *_rest = self.control.sidebar.rows["features"]
         self.assertLessEqual(row.frame().size.height, 33)
         self.assertLessEqual(self.control.message_label.view.frame().size.height, 24)
-        self.assertEqual(self.control.frame_rate_row.list_row_owner.title.weight, 400)
+        frame_rate = self.control.frame_rate_row
+        self.assertTrue(self.control.frame_rate_select.view.isDescendantOf_(frame_rate))
+        self.assertLessEqual(frame_rate.bounds().size.height, 36)
 
 
 if __name__ == "__main__":

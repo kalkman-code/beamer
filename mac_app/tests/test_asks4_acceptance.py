@@ -38,7 +38,13 @@ class Asks4AcceptanceTests(unittest.TestCase):
         offer = protocol.hello_v6(bytes([1]) * 16, "Synthetic Mac", "macos", "1.6", bridge.CAPABILITIES, 24820)
         self.assertTrue(offer["data"]["caps_extra"])
         self.assertLessEqual(len(offer["data"]["caps"]), protocol.MAX_CAPS)
-        self.assertEqual(set(protocol.read_hello(offer)["caps"]), set(bridge.CAPABILITIES))
+        # The bridge lists supported capabilities. The release handshake must
+        # withhold paired setup while preserving every other offered capability.
+        self.assertFalse(feature_flags.PAIRED_SETUP_ENABLED)
+        self.assertIn(protocol.SETUP_ONCE_CAPABILITY, bridge.CAPABILITIES)
+        self.assertNotIn(protocol.SETUP_ONCE_CAPABILITY, offer["data"]["caps_extra"])
+        self.assertEqual(set(protocol.read_hello(offer)["caps"]),
+                         set(bridge.CAPABILITIES) - {protocol.SETUP_ONCE_CAPABILITY})
 
     def test_all_sidebar_rows_remain_separate_from_build_footer_after_clicks(self):
         control = self.control

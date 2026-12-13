@@ -15,6 +15,7 @@ import threading
 import time
 import weakref
 
+from core import feature_flags
 from core.audio_devices import OutputMonitor, OUTPUT_MONITOR_RETRY_SECONDS, default_endpoint
 from core.audio_apps import ALL_APPS
 
@@ -275,6 +276,15 @@ class PCMResampler:
             result.byteswap()
         return result.tobytes()
 
+    def finish(self):
+        """Finish this capture interval without interpolating into the next one."""
+        # Hold the last stereo pair for the interpolator's one-sample lookahead.
+        # This also covers the final fractional position at 44.1 kHz.
+        tail = self.feed(struct.pack('<hh', *self.samples[-2:])) if self.samples else b''
+        del self.samples[:]
+        self.position = 0
+        return tail
+
 
 def _exact(stream, size):
     data = bytearray()
@@ -419,6 +429,19 @@ class WindowsCaptureWorker:
     def _read(self, rate):
         expected, origin, produced = None, None, 0
         resampler, pending = PCMResampler(rate), bytearray()
+
+        def emit(data):
+            nonlocal produced
+            pending.extend(data)
+            while len(pending) >= FRAME_BYTES:
+                block = bytes(pending[:FRAME_BYTES])
+                del pending[:FRAME_BYTES]
+                try:
+                    self.records.put_nowait((origin + produced * 1_000_000_000 // 48000, block))
+                except queue.Full:
+                    raise OSError('Windows capture queue exceeded 32 frames') from None
+                produced += 480
+
         try:
             while not self.closed.is_set():
                 stamp, count, pcm, jump = _read_record(self.process.stdout, rate, expected)
@@ -428,19 +451,13 @@ class WindowsCaptureWorker:
                 if origin is None:
                     origin = stamp
                 elif jump:
-                    # Drop the part-frame and restart the timeline, never earlier than the last frame's end.
+                    # The last sample can complete a 10 ms frame. Keep its old
+                    # timestamp, then discard any partial frame before resuming.
+                    emit(resampler.finish())
+                    pending.clear()
                     origin = max(stamp, origin + produced * 1_000_000_000 // 48000)
                     produced = 0
-                    resampler, pending = PCMResampler(rate), bytearray()
-                pending.extend(resampler.feed(pcm))
-                while len(pending) >= FRAME_BYTES:
-                    block = bytes(pending[:FRAME_BYTES])
-                    del pending[:FRAME_BYTES]
-                    try:
-                        self.records.put_nowait((origin + produced * 1_000_000_000 // 48000, block))
-                    except queue.Full:
-                        raise OSError('Windows capture queue exceeded 32 frames') from None
-                    produced += 480
+                emit(resampler.feed(pcm))
         except (EOFError, OSError, ValueError) as error:
             self._error = error
             self._fatal = not isinstance(error, EOFError)
@@ -676,6 +693,35 @@ class WindowsPlaybackWorker:
                         break
 
 
+PROCESS_LOOPBACK_MIN_BUILD = 20348
+PROCESS_LOOPBACK_EXCLUDE_BUILD = 20438
+
+
+def windows_build_number():
+    """Return the Windows OS build number, or None off Windows."""
+    if sys.platform != 'win32':
+        return None
+    version = getattr(sys, 'getwindowsversion', None)
+    if callable(version):
+        try:
+            return int(version().build)
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+    return None
+
+
+def windows_process_loopback_capability(build=None):
+    """Report WASAPI process-loopback availability and include/exclude build distinction."""
+    number = windows_build_number() if build is None else build
+    if number is None:
+        return dict(build=None, supported=False, exclude_verified=False)
+    return dict(
+        build=int(number),
+        supported=int(number) >= PROCESS_LOOPBACK_MIN_BUILD,
+        exclude_verified=int(number) >= PROCESS_LOOPBACK_EXCLUDE_BUILD,
+    )
+
+
 class WindowsAudioAdapter:
     def __init__(self, helper=None, *, local_mute_factory=None):
         self.helper = str(helper or Path(getattr(sys, '_MEIPASS', Path(sys.executable).parent)) / 'windows_audio.exe')
@@ -858,16 +904,29 @@ class WindowsAudioAdapter:
                 ready = False
             if not ready:
                 self._consented = False
-            return dict(capture_available=available, playback_available=available and bool(outputs),
+            cap = windows_process_loopback_capability()
+            # When running unit tests with a synthetic helper or on Windows 11+, gate process
+            # loopback on the build probe when an actual Windows build number is reported.
+            loopback_ok = available and (not feature_flags.AUDIO_SWITCH_ENABLED
+                                         or cap['build'] is None or cap['supported'])
+            return dict(capture_available=loopback_ok, playback_available=available and bool(outputs),
                         outputs=outputs, route=self.sources,
                         default_output=default_endpoint(outputs, allowed=lambda row:
                             not row.get('virtual') and not is_virtual_mic_device(row['name'])),
-                        permission='ready' if ready else 'not_determined' if available else 'unavailable',
+                        permission='ready' if ready else 'not_determined' if loopback_ok else 'unavailable',
                         mic_capture_available=available,
                         mic_playback_available=available and bool(mic_outputs),
                         mic_permission='ready' if available else 'unavailable',
                         mic_outputs=mic_outputs,
-                        mic_inputs=[row for row in self.enumerate_mic_inputs() if _physical_endpoint(row)] if available else [])
+                        mic_inputs=[row for row in self.enumerate_mic_inputs() if _physical_endpoint(row)] if available else [],
+                        windows_build=cap['build'],
+                        windows_exclude_verified=cap['exclude_verified'],
+                        supports_duplex_all_apps=feature_flags.AUDIO_SWITCH_ENABLED and loopback_ok,
+                        supports_per_app_routing=feature_flags.audio_mixer_enabled() and loopback_ok,
+                        # Selective original-output suppression on Windows requires real-device
+                        # verification before advertising remote-only per-programme routing.
+                        supports_per_app_remote_only=False,
+                        supports_other_apps_exclusion=False)
 
     def snapshot_automatic(self, role):
         with self._lock:
@@ -916,6 +975,33 @@ class WindowsAudioAdapter:
                 raise
             self._automatic_workers.add(worker)
             return worker
+
+    def capture_program(self, pids, *, mute_local=False):
+        """Capture one programme's PID set via WASAPI process loopback."""
+        if not feature_flags.audio_mixer_enabled():
+            raise OSError('Per-programme audio capture is disabled')
+        with self._lock:
+            if self._closed or not self._available():
+                raise OSError('Windows process loopback capture is unavailable')
+            clean = tuple(sorted({pid for pid in pids
+                                  if type(pid) is int and 0 < pid <= 2**32 - 1
+                                  and pid not in (os.getpid(), os.getppid())}))
+            if not 1 <= len(clean) <= MAX_SOURCES:
+                raise ValueError('Choose between one and four source process IDs')
+            workers = []
+            try:
+                for pid in clean:
+                    workers.append(WindowsCaptureWorker(self.helper, pid))
+            except BaseException:
+                for worker in workers:
+                    worker.close()
+                raise
+            if len(workers) == 1:
+                self._automatic_workers.add(workers[0])
+                return workers[0]
+            mixed = _MixedCapture(workers)
+            self._automatic_workers.add(mixed)
+            return mixed
 
     def control_speaker_mute(self):
         return self._local_mute_factory()

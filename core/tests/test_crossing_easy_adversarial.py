@@ -4,7 +4,8 @@ import copy
 import json
 import unittest
 
-from core import crossing_state, desk_zones, profiles, protocol, return_edge, settings_sync
+from core import crossing_state, desk_zones, edge_segments, profiles, protocol, return_edge, settings_sync
+from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 
 
 A, B, C = (protocol.id_text(bytes([number]) * 16) for number in (1, 2, 3))
@@ -109,9 +110,14 @@ class EasyCrossingAdversarialTests(unittest.TestCase):
         restored = self._apply(crossing_state.set_advanced_edges, reloaded, True, now=113)
         self.assertFalse(profiles.custom_zones_paused(restored))
         self.assertNotIn("paused_zones", restored["crossing_own"])
-        self.assertEqual(_document(restored), before)
+        expected_migrated, _ = edge_segments.migrate_painted_document(before)
+        self.assertEqual(desk_zones.zone_values(_document(restored)),
+                         desk_zones.zone_values(expected_migrated))
         self.assertEqual(restored["zones"], advanced["zones"])
-        self.assertEqual(_actions(restored), _actions(advanced))
+        self.assertCountEqual(
+            [(a["display"], a["action"], a.get("edge"), tuple(a.get("span", ()))) for a in _actions(restored)],
+            [(a["display"], a["action"], a.get("edge"), tuple(a.get("span", ()))) for a in _actions(advanced)],
+        )
 
     def test_editing_a_paused_span_does_not_activate_its_now_exact_third(self):
         settings = _settings(A, {A: _tile(0, 0), B: _tile(120, 0)})

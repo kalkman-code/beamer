@@ -14,7 +14,7 @@ threshold. That mechanism is what keeps a slow lean against the edge from ever b
 from dataclasses import dataclass
 import logging
 
-from core import crossing_resistance
+from core import crossing_resistance, screen_options
 from core import return_edge
 from core.settings_catalogue import CONTROL_DEFAULTS
 
@@ -53,7 +53,8 @@ DEFAULT_CROSSING = {
     "hold_full_screen": CONTROL_DEFAULTS["hold_full_screen"],
     # Local monitor seams belong to this Mac and are never part of peer settings sync.
     "own_screens_resistance": False,
-    crossing_resistance.KEY: None,
+    crossing_resistance.KEY: crossing_resistance.normalise(None),
+    screen_options.LANDING: screen_options.normalise_landing(None),
     "own_screens_resistance_px": 120,
     "own_screens_hold_full_screen": False,
     # "Part of the edge": the thirds of `edge` that cross, as return_edge.PARTS names them.

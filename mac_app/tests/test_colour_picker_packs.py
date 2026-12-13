@@ -37,7 +37,6 @@ class ColourPacksTests(unittest.TestCase):
         self.control.previews.stop()
         self.control.appearance_watch.stop()
         self.window.close()
-        self.window.setContentView_(None)
 
     def type_text(self, field, text):
         field.scrollRectToVisible_(field.bounds())
@@ -140,8 +139,11 @@ class ColourPacksTests(unittest.TestCase):
         self.assertTrue(control.custom_colour_editor.enabled)
         held_style = control.glow_style_select.value
         self.click(control.style_for_select.radio_cells["shake"])
-        self.assertEqual(control.colour_title.text, "Colour locked")
-        self.click(control.colour_unlock_button.view)
+        # Shake has its own animation selector. Colour editing returns with Crossing.
+        self.assertTrue(control.colour_module.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(control.shake_animation.view.isHiddenOrHasHiddenAncestor())
+        self.click(control.style_for_select.radio_cells["crossing"])
+        self.assertFalse(control.colour_module.isHiddenOrHasHiddenAncestor())
         self.assertEqual(control.style_for_select.value, "crossing")
         self.assertEqual(control.glow_style_select.value, held_style)
 
@@ -189,6 +191,68 @@ class ColourPacksTests(unittest.TestCase):
         self.wait(1)
         control._reflect()
         self.assertTrue(control.custom_colour_editor.fields[0].isEnabled())
+
+    def test_colour_source_stays_one_row_as_the_inspector_changes_width(self):
+        choice = self.control.colour_source_select
+        for width in (960, 840, 760, 640, 840, 1100):
+            self.window.setFrame_display_(((100000, 100000), (width, 860)), False)
+            self.control.windowDidResize_(None)
+            for value in ("named", "custom", "named"):
+                choice._choose(value)
+                settle(self.window)
+                with self.subTest(width=width, source=value):
+                    self.assertFalse(choice.view.isHiddenOrHasHiddenAncestor())
+                    self.assertEqual(choice.value, value)
+                    self.assertAlmostEqual(choice.view.bounds().size.height, 32, delta=1)
+                    for _, cell, words in choice.cells:
+                        self.assertGreaterEqual(cell.bounds().size.height, words.view.intrinsicContentSize().height)
+                    self.assertFalse(self.window.isVisible())
+
+    def test_instrument_and_colour_choices_keep_their_height_in_a_tall_window(self):
+        library = self.control.glow_style_select
+        library.value = "gauge"
+        self.control._reflect()
+        colour = self.control.colour_source_select
+        for width in (1440, 640, 1440):
+            self.window.setFrame_display_(((100000, 100000), (width, 1800)), False)
+            self.control.windowDidResize_(None)
+            for source in ("named", "custom"):
+                colour._choose(source)
+                settle(self.window)
+                with self.subTest(width=width, source=source):
+                    self.assertEqual(library.value, "gauge")
+                    self.assertEqual(colour.value, source)
+                    for choice in (library.variant_picker, colour):
+                        self.assertFalse(choice.view.isHiddenOrHasHiddenAncestor())
+                        self.assertAlmostEqual(choice.view.bounds().size.height, 32, delta=1)
+                        for _, cell, _ in choice.cells:
+                            self.assertEqual(cell.accessibilityRole(), AppKit.NSAccessibilityRadioButtonRole)
+                    self.assertEqual(colour.cells[0][1].accessibilityLabel(), "Colour packs")
+                    self.assertFalse(self.window.isVisible())
+
+    def test_gradient_controls_fit_beside_the_preview(self):
+        control = self.control
+        page = control.pages["design"]
+        editor = control.custom_colour_editor
+        control.colour_source_select._choose("custom")
+        editor.load(custom_colours.make(["#224466", "#886644"], 135))
+        for width in (1100, 840, 760, 640, 840):
+            self.window.setFrame_display_(((100000, 100000), (width, 860)), False)
+            control.windowDidResize_(None)
+            settle(self.window)
+            with self.subTest(width=width):
+                self.assertLessEqual(page.documentView().bounds().size.width,
+                                     page.contentView().bounds().size.width + 1)
+                self.assertAlmostEqual(editor.mode.view.bounds().size.height, 32, delta=1)
+                for view in (editor.count.remove.view, editor.count.label.view, editor.count.add.view,
+                             editor.dial, editor.angle, editor.fields[0]):
+                    self.assertFalse(view.isHiddenOrHasHiddenAncestor())
+                    frame = view.convertRect_toView_(view.bounds(), editor.view)
+                    self.assertTrue(AppKit.NSContainsRect(editor.view.bounds(), frame))
+                self.assertEqual(editor.count.label.view.accessibilityValue(), "2 stops")
+                for label in (editor.count.label.view, editor.angle_row.arrangedSubviews()[0]):
+                    self.assertGreaterEqual(label.bounds().size.width + 1, label.intrinsicContentSize().width)
+                self.assertFalse(self.window.isVisible())
 
     def test_minimum_wide_light_dark_geometry_and_renders(self):
         destination = os.environ.get("BEAMER_COLOURS_RENDER")
