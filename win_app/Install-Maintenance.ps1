@@ -16,12 +16,12 @@ function Resolve-BeamerUserSid([string]$Identity) {
 
 function Get-BeamerAdministratorPreference([string]$UserSid) {
     $key = [Microsoft.Win32.Registry]::Users.OpenSubKey("$UserSid\Software\KalkmanCode\Beamer")
-    if ($null -eq $key) { return $false }
+    if ($null -eq $key) { return $null }
     try {
         if ($key.GetValueKind('RunAsAdministrator') -ne [Microsoft.Win32.RegistryValueKind]::DWord) { return $false }
         return $key.GetValue('RunAsAdministrator', 0) -eq 1
     } catch [System.IO.IOException] {
-        return $false
+        return $null
     } finally {
         $key.Dispose()
     }
@@ -29,7 +29,8 @@ function Get-BeamerAdministratorPreference([string]$UserSid) {
 
 function Update-BeamerAutostart([string]$ExePath, [string]$UserSid, [switch]$Remove) {
     $expectedPath = [IO.Path]::GetFullPath($ExePath)
-    $runLevel = if (-not $Remove -and (Get-BeamerAdministratorPreference -UserSid $UserSid)) { 'HighestAvailable' } else { 'LeastPrivilege' }
+    $preference = if (-not $Remove) { Get-BeamerAdministratorPreference -UserSid $UserSid }
+    $runLevel = if ($preference) { 'HighestAvailable' } else { 'LeastPrivilege' }
     # -TaskPath throws when that folder holds no task, so a PC with an empty root folder failed
     # maintenance with exit code 1 (GitHub #46). Every Windows has tasks somewhere.
     foreach ($task in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' })) {
@@ -52,6 +53,8 @@ function Update-BeamerAutostart([string]$ExePath, [string]$UserSid, [switch]$Rem
             Unregister-ScheduledTask -TaskName $task.TaskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
             continue
         }
+        # Older per-account tasks can carry the only record of an administrator's choice.
+        if ($null -eq $preference -and $task.TaskName -ne 'Beamer') { continue }
         $runLevelNode = $principal.SelectSingleNode('t:RunLevel', $ns)
         $currentRunLevel = if ($null -eq $runLevelNode) { 'LeastPrivilege' } else { $runLevelNode.InnerText }
         if ($currentRunLevel -eq $runLevel) { continue }

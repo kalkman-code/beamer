@@ -1,5 +1,7 @@
-"""Scripted authenticated peers from pinned 1.5.20 and 1.6.0 source; synthetic audio only."""
+"""Scripted authenticated peers from pinned 1.5.20, 1.6.0 and 1.6.1 source; synthetic audio only."""
 
+from collections import deque
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import subprocess
@@ -10,14 +12,17 @@ import unittest
 from unittest import mock
 
 import core
-from core import protocol
+from core import audio_product, protocol
+from core.audio_engine import pcm_level
 from core.audio_service import AudioService
+from core.tests import test_audio_control_visits as visits, test_audio_switch_service as switch
 from core.tests.test_audio_security import A, B, TOKEN
 from core.tests.test_audio_service import Adapter, SyntheticCodec, SyntheticMixer
 
 
 LEGACY_15 = 'd1f0276cdf6e7e08980ba6969bb49dcffb61b60d'
 LEGACY_16 = '85a3268e214a3ac043c804a5da9824b4b366950a'
+LEGACY_161 = 'a9127b8971ee2d0a6f4f87290705d5eb05f7d70a'
 
 
 def frozen_module(sha, path, name):
@@ -47,7 +52,8 @@ class AudioMuteCompatibilityTests(unittest.TestCase):
         self.enterContext(mock.patch('core.audio_runtime.Opus', SyntheticCodec))
         self.enterContext(mock.patch('core.audio_runtime.AudioMixer', SyntheticMixer))
 
-    def sessions(self, legacy_protocol, current_initiates=True):
+    @staticmethod
+    def sessions(legacy_protocol, current_initiates=True):
         initiator = protocol if current_initiates else legacy_protocol
         responder = legacy_protocol if current_initiates else protocol
         a = initiator.LinkSession(TOKEN, protocol.ROLE_INITIATOR)
@@ -150,3 +156,95 @@ class AudioMuteCompatibilityTests(unittest.TestCase):
 
     def test_16_sends_to_current_without_changing_the_wire(self):
         self.exercise_16(current_sends=False)
+
+
+class FollowMuteCompatibilityTests(visits.ControlVisitFixture):
+    """A released 1.6.1 peer supports Follow and does not advertise Audio switch."""
+
+    @classmethod
+    def setUpClass(cls):
+        with ExitStack() as scope:
+            for name in ('feature_flags', 'protocol', 'audio_approval', 'audio_runtime', 'audio_product',
+                         'audio_service'):
+                legacy = frozen_module(LEGACY_161, f'core/{name}.py', f'peer161_{name}')
+                scope.enter_context(mock.patch.dict(sys.modules, {'core.' + name: legacy}))
+                scope.enter_context(mock.patch.object(core, name, legacy))
+                setattr(cls, 'legacy_' + name, legacy)
+
+    def setUp(self):
+        self.assertFalse(self.legacy_feature_flags.AUDIO_SWITCH_ENABLED)
+        for service in (core.audio_service, self.legacy_audio_service):
+            self.enterContext(mock.patch.object(service, 'library_path', return_value='synthetic'))
+        for runtime in (core.audio_runtime, self.legacy_audio_runtime):
+            self.enterContext(mock.patch.multiple(runtime, Opus=switch._EchoCodec, AudioMixer=switch._EchoMixer))
+        self.a = AudioService(platform='windows', adapter=switch._SharedApps())
+        self.b = self.legacy_audio_service.AudioService(platform='macos', adapter=switch._SwitchAdapter())
+        self.addCleanup(self.a.close)
+        self.addCleanup(self.b.close)
+        self.messages = []
+
+    def connect(self, *, current_sends):
+        self.sa, self.sb = AudioMuteCompatibilityTests.sessions(self.legacy_protocol, current_sends)
+        self.sa.bind_media_peer(A, B)
+        self.sb.bind_media_peer(B, A)
+        self.to_a, self.to_b = deque(), deque()
+        self.a_id, self.b_id = protocol.id_text(A), protocol.id_text(B)
+        caps = (audio_product.CAPABILITY, audio_product.REFUSAL_CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY)
+        self.assertTrue(self.a.attach('a', self.sa, self.b_id, '127.0.0.1', caps, self._post(self.sa, self.to_b)))
+        self.assertTrue(self.b.attach('b', self.sb, self.a_id, '127.0.0.1', caps, self._post(self.sb, self.to_a)))
+        self.approve()
+        self.a.configure(audio_product.set_local_route({}, 'follow'))
+        self.b.configure(self.legacy_audio_product.desktop_preferences(None))
+        self.confirm(1, reverse=current_sends)
+
+    def _post(self, session, box):
+        enqueue = super()._post(session, box)
+
+        def send(message):
+            self.messages.append((message['type'], set(message)))
+            return enqueue(message)
+
+        return send
+
+    def assert_follow_only(self):
+        self.assertIn('audio_accept', [kind for kind, _ in self.messages])
+        for kind, keys in self.messages:
+            self.assertNotIn(kind, protocol.AUDIO_SWITCH_TYPES)
+            self.assertTrue(keys.isdisjoint({'volume', 'limit', 'listen_only', 'incoming_muted', 'mute_shared_here'}))
+
+    @staticmethod
+    def audible(receiver, *, after=None):
+        players = receiver.adapter.players
+        return (players and players[-1] is not after and players[-1].frames
+                and pcm_level(players[-1].frames[-1][0]) > .01)
+
+    def test_161_keeps_hearing_the_pc_during_local_mute_and_resumes_after_send_mute(self):
+        self.connect(current_sends=True)
+        self.until(lambda: self.audible(self.b))
+        original = self.b.adapter.players[-1]
+        self.a.configure(audio_product.set_local_mix(self.a.raw, mute_shared_here=True, volume=60))
+        self.until(lambda: self.a.adapter.monitors() == {101: True, 202: True}
+                   and self.audible(self.b, after=original))
+        player = self.b.adapter.players[-1]
+        self.a.configure(audio_product.set_local_mix(self.a.raw, muted=True))
+        self.until(lambda: not self.a.product.streams and not self.b.product.streams)
+        self.a.configure(audio_product.set_local_mix(self.a.raw, muted=False))
+        self.until(lambda: self.audible(self.b, after=player))
+        self.assertEqual(self.a.raw['local_volume'], 60)
+        self.assert_follow_only()
+
+    def test_current_mutes_and_restores_incoming_sound_from_161(self):
+        self.connect(current_sends=False)
+        self.until(lambda: self.audible(self.a))
+        player = self.a.adapter.players[-1]
+        self.a.configure(audio_product.set_output_mix(self.a.raw, volume=48, limit=61, muted=True))
+        before = len(player.frames)
+        self.until(lambda: len(player.frames) > before + 8 and not any(player.frames[-1][0]))
+        self.a.configure(audio_product.set_output_mix(self.a.raw, muted=False))
+        self.until(lambda: self.audible(self.a))
+        self.assertIs(self.a.adapter.players[-1], player)
+        self.a.configure(audio_product.set_peer_route(self.a.raw, self.b_id, muted=True))
+        self.until(lambda: not self.a.product.streams and not self.b.product.streams)
+        self.a.configure(audio_product.set_peer_route(self.a.raw, self.b_id, muted=False))
+        self.until(lambda: self.audible(self.a, after=player))
+        self.assert_follow_only()

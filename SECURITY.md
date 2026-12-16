@@ -1,11 +1,10 @@
 # Security
 
-Beamer sends your keystrokes, pointer and clipboard between machines, so the link between them
-matters. This is what it protects, what it does not, and how to report a problem.
+Beamer sends your keystrokes, pointer, clipboard and, when you turn them on, files, system sound and microphone audio between paired computers, so the link between them matters. This is what it protects, what it does not, and how to report a problem.
 
 ## What the link protects
 
-- **Every frame is encrypted and authenticated.** Beamer 1.6 beta uses wire version 6. Each connection
+- **Every frame is encrypted and authenticated.** Beamer uses wire version 6. Each connection
   exchanges fresh X25519 public keys and random nonce prefixes. The two directions get separate
   keys, derived with HKDF-SHA256 from the shared token and the X25519 result. PyNaCl provides
   X25519 and ChaCha20-Poly1305 through libsodium; HKDF-SHA256 uses Python's standard library.
@@ -24,7 +23,7 @@ matters. This is what it protects, what it does not, and how to report a problem
 - **Traffic stays on your network.** Paired machines talk directly. There is no account, relay
   server or telemetry. The update check makes an ordinary HTTPS request to GitHub's public releases
   API once a day; it sends no Beamer data, though GitHub sees the address the request comes from.
-  Check for updates on Overview turns it off. Windows firewall rules apply to Private networks
+  Automatic update checks can be switched off under App -> Updates. Windows firewall rules apply to Private networks
   only.
 - **Unauthenticated connections are limited.** A peer has five seconds and a 4KB first frame to
   authenticate, and Beamer holds only a small number of unauthenticated connections at once.

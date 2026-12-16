@@ -90,7 +90,8 @@ class AutomaticAudioTest(unittest.TestCase):
         sound, mic = self.panel.routes['sound'], self.panel.routes['mic']
         self.assertEqual(sound.description.text(), 'Studio PC’s sound plays here')
         self.assertTrue(sound.buttons[0].isHidden())
-        self.assertEqual(mic.description.text(), 'Studio PC needs a virtual microphone.')
+        self.assertEqual(mic.description.text(),
+                         'Audio is blocked on Studio PC. Install a virtual microphone from Beamer’s Audio settings.')
         self.assertEqual(len(mic.buttons), 1)
         mic.buttons[0].click()
         self.assertEqual(self.fixture.calls[-1], ('show_fix', 'mic'))

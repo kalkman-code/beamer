@@ -247,6 +247,8 @@ class SameWhereItActsTests(unittest.TestCase):
                 self.assertIn("Revert", text)
 
     def home_link(self, group):
+        self.control.sharing_more.set_open(True)
+        settle(self.window)
         return self.control.same_group_rows[group].home_link.view
 
     def test_S11_table_names_where_each_choice_lives_and_its_state(self):
@@ -341,6 +343,8 @@ class SameWhereItActsTests(unittest.TestCase):
                                 self.control._same_undo.offer(group, {})
                                 self.control._show_same()
                         self.control._select_page(page)
+                        if name == "sharing":
+                            self.control.sharing_more.set_open(True)
                         settle(self.window)
                         view = surface()
                         view.scrollRectToVisible_(view.bounds())

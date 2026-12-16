@@ -49,6 +49,16 @@ class LocalActionControls(unittest.TestCase):
         self.assertFalse(self.editor.enabled.value)
         self.assertEqual(self.editor.config["actions"], [])
 
+    def test_map_assignment_selects_the_connected_screen_without_rewriting_its_index(self):
+        rect = return_edge.Rect(0, 0, 100, 100)
+        self.window.controller.local_actions_backend.displays = lambda: {"screen": rect, "0": rect}
+        saved = dict(id="map", display="0", action="next", shape="edge", edge="left", enabled=True)
+        self.editor.load({"actions": [saved]})
+        self.editor.select_row("map")
+        self.assertEqual(self.editor.display.value, "screen")
+        self.assertEqual(self.editor.display.popup.numberOfItems(), 1)
+        self.assertEqual(self.editor.config["actions"][0]["display"], "0")
+
     def test_independent_wrap_stretch_roundtrips_and_draws_preview(self):
         self.editor.action.value = "wrap"
         self.editor.edge.value = "left"

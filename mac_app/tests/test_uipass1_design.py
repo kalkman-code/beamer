@@ -116,22 +116,27 @@ class DesignRowsTests(unittest.TestCase):
             control._apply_settings = lambda: None
 
     def test_one_scope_row_and_real_picker_action(self):
+        from design_studio import TargetChoice
+        choices = [("default", "For all crossings")] + [
+            (f"scope-{index}", f"Right edge → Synthetic computer {index}") for index in range(6)]
         choice = self.control.design_target_select
-        choice.set_choices([("default", "For all crossings")] + [
-            (f"scope-{index}", f"Right edge → Synthetic computer {index}") for index in range(6)])
+        choice.set_choices(choices)
         for width in (640, 720, 900, 1440):
             self.window.setFrame_display_(((100000, 100000), (width, 860)), False)
             settle(self.window)
-            visible = [cell for _key, cell, _words in choice.cells if not cell.isHidden()]
-            self.assertEqual(len({cell.frame().origin.y for cell in visible}), min(1, len(visible)))
             self.assertEqual(sum(title == "For all crossings" for _key, title in choice.choices), 1)
-            self.assertLessEqual(choice.view.bounds().size.height, 34)
-            self.assertTrue(visible or not choice.popup.isHidden())
+            visible = [cell for _key, cell, _words in choice.cells if not cell.isHidden()]
+            self.assertEqual(len(visible), len(choices))
         changed = mock.Mock()
-        choice.on_change = changed
-        choice.popup.selectItemAtIndex_(1)
-        choice.popup.sendAction_to_(choice.popup.action(), choice.popup.target())
-        self.assertEqual(choice.value, "scope-0")
+        single = TargetChoice(choices, on_change=changed, single_row=True)
+        for width in (640, 720, 900, 1440):
+            single.arrange(width)
+            visible = [cell for _key, cell, _words in single.cells if not cell.isHidden()]
+            self.assertEqual(len({cell.frame().origin.y for cell in visible}), min(1, len(visible)))
+            self.assertTrue(visible or not single.popup.isHidden())
+        single.popup.selectItemAtIndex_(1)
+        single.popup.sendAction_to_(single.popup.action(), single.popup.target())
+        self.assertEqual(single.value, "scope-0")
         changed.assert_called_once_with("scope-0")
 
 

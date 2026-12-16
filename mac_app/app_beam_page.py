@@ -5,7 +5,7 @@ import objc
 
 from core.app_beam import dimensions
 from core import peerlist
-from core.i18n import tr
+from core.i18n import approval_countdown, tr
 import theme
 import widgets
 import tokens
@@ -192,6 +192,8 @@ class AppBeamPage:
             text = tr('View only. Stop clears the picture.')
         else:
             text = tr('Incoming requests appear here. Pair and connect a computer to receive.')
+        if incoming and incoming.get('expires_at') is not None:
+            text = '\n'.join((text, approval_countdown(incoming['expires_at'])))
         self.incoming.set(text)
         self.allow.set_enabled(incoming is not None)
         self.decline.set_enabled(incoming is not None)

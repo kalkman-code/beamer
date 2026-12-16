@@ -223,6 +223,8 @@ class Batch02RowGeometryTests(unittest.TestCase):
                                     break
                             if failures and failures[-1].startswith(f"{label}:"):
                                 break
+                        if well.body.contentsMargins().left() == 0:
+                            continue
                         left = well.x() + min(2, well.width() - 1)
                         # The first line is the well's top rule.
                         for y in range(well.y() + 2, well.y() + well.height() - 1, 4):

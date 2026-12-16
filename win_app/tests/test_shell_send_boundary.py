@@ -21,17 +21,21 @@ class ShellSendBoundaryTests(unittest.TestCase):
         security.ImpersonateLoggedOnUser.side_effect = None
         security.RevertToSelf.side_effect = None
 
-    def test_connection_requires_same_account_session_and_at_least_medium_integrity(self):
-        for client, own, allowed in ((("user", 1, 0x2000), ("user", 1, 0x3000), True),
-                                     (("user", 1, 0x1000), ("user", 1, 0x2000), False),
-                                     (("other", 1, 0x2000), ("user", 1, 0x2000), False),
-                                     (("user", 2, 0x2000), ("user", 1, 0x2000), False)):
+    def test_only_same_account_medium_or_higher_gets_cross_session_quit(self):
+        for client, own, scope in ((("user", 1, 0x2000), ("user", 1, 0x3000), 'session'),
+                                   (("user", 1, 0x1000), ("user", 1, 0x2000), None),
+                                   (("other", 1, 0x2000), ("user", 1, 0x2000), None),
+                                   (("other", 0, 0x3000), ("user", 1, 0x2000), None),
+                                   (("user", 0, 0x1000), ("user", 1, 0x3000), None),
+                                   (("user", 2, 0x2000), ("user", 1, 0x2000), 'quit'),
+                                   (("user", 0, 0x2000), ("user", 1, 0x3000), 'quit'),
+                                   (("user", 1, 0x3000), ("user", 0, 0x2000), 'quit')):
             with self.subTest(client=client, own=own):
                 process, client_token, own_token = Mock(), Mock(), Mock()
                 api.OpenProcess.return_value = process
                 security.OpenProcessToken.side_effect = [client_token, own_token]
                 seam.token_identity.side_effect = [client, own]
-                self.assertEqual(shell.connection_allowed("synthetic-pipe"), allowed)
+                self.assertEqual(shell.connection_scope("synthetic-pipe"), scope)
                 process.Close.assert_called_once()
                 client_token.Close.assert_called_once()
                 own_token.Close.assert_called_once()
@@ -39,8 +43,13 @@ class ShellSendBoundaryTests(unittest.TestCase):
     def test_failed_client_token_read_closes_process_and_denies_connection(self):
         process = api.OpenProcess.return_value
         security.OpenProcessToken.side_effect = OSError("token unavailable")
-        self.assertFalse(shell.connection_allowed("synthetic-pipe"))
+        self.assertIsNone(shell.connection_scope("synthetic-pipe"))
         process.Close.assert_called_once()
+
+    def test_pinned_quit_checks_the_server_pid_before_using_the_pipe(self):
+        self.assertIsNone(shell.connection_scope("synthetic-pipe", server=True, pid=43))
+        seam.pipe_pid.assert_called_with("synthetic-pipe", False)
+        api.OpenProcess.assert_not_called()
 
     def test_source_exception_always_reverts_identity_and_closes_token(self):
         token = Mock()

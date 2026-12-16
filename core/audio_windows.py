@@ -22,6 +22,10 @@ from core.audio_apps import ALL_APPS
 FRAME_BYTES = 1920
 NO_WINDOW = 0x08000000
 MAX_SOURCES = 4
+# Process loopback leaves short holes in its capture clock where a render stream stops or
+# starts. Fill holes up to this length with silence so each 10 ms frame still stands for
+# 10 ms; anything longer is a clock reset and restarts the timeline.
+MAX_CAPTURE_HOLE_NS = 100_000_000
 VIRTUAL_MIC_TOKENS = (
     'vb-audio',
     'vb-cable',
@@ -56,6 +60,21 @@ def _physical_endpoint(row):
         for name in names)
 
 
+def _windows_default_output(outputs):
+    """Return the Windows default physical render endpoint, or a deterministic
+    physical fallback when Windows has promoted a virtual device (such as
+    VB-Cable) to default while physical outputs are still connected."""
+    chosen = default_endpoint(outputs, allowed=_physical_endpoint)
+    if chosen:
+        return chosen
+    defaults = [row for row in outputs if row.get('available') is True and row.get('default') is True]
+    if len(defaults) == 1 and not _physical_endpoint(defaults[0]):
+        physical = [row for row in outputs if row.get('available') is True and _physical_endpoint(row)]
+        if physical:
+            return sorted(physical, key=lambda row: (row.get('name', '').casefold(), row['id']))[0]['id']
+    return ''
+
+
 def _cable_pair(outputs, inputs):
     def group(rows):
         devices = {}
@@ -70,9 +89,30 @@ def _cable_pair(outputs, inputs):
     candidates = [key for key in renders if key in recordings]
     if len(candidates) == 1:
         key = candidates[0]
-        if len(renders[key]) == len(recordings[key]) == 1 and renders[key][0]['id'] != recordings[key][0]['id']:
-            return renders[key][0], recordings[key][0]
+        if len(recordings[key]) == 1:
+            recording = recordings[key][0]
+            render = _cable_render(renders[key], recording)
+            if render is not None and render['id'] != recording['id']:
+                return render, recording
     return None
+
+
+def _endpoint_channels(row):
+    """The channel layout an endpoint advertises. The device helper publishes no format, so this
+    reads the "<n>ch" marker VB-Cable puts on its multichannel endpoints (unmarked means stereo)."""
+    marker = re.search(r'(?<![0-9a-z])(\d{1,2})\s*ch(?![0-9a-z])', row.get('name', '').casefold())
+    return int(marker.group(1)) if marker else 2
+
+
+def _cable_render(renders, recording):
+    """One cable container can expose several render endpoints (VB-Cable ships "CABLE Input" and
+    "CABLE In 16ch" feeding one "CABLE Output"). Keep the one whose layout matches the capture
+    endpoint; anything still tied is ambiguous."""
+    if len(renders) == 1:
+        return renders[0]
+    wanted = _endpoint_channels(recording)
+    matching = [row for row in renders if _endpoint_channels(row) == wanted]
+    return matching[0] if len(matching) == 1 else None
 
 
 class _WindowsLocalSpeakerMute:
@@ -189,7 +229,7 @@ def _window_pids():
     return result
 
 
-def _audio_pids():
+def _audio_pids(*, active_only=False):
     from comtypes import CoInitialize, CoUninitialize, COMError
     from pycaw.api.audiopolicy import IAudioSessionControl2
     from pycaw.pycaw import AudioUtilities
@@ -202,16 +242,56 @@ def _audio_pids():
                 for index in range(sessions.GetCount()):
                     session = sessions.GetSession(index).QueryInterface(IAudioSessionControl2)
                     pid = session.GetProcessId()
-                    if pid and session.GetState() != 2:
+                    # Keep paused sessions in the picker, but never wait for
+                    # frames from them alongside a playing sibling.
+                    state = session.GetState()
+                    if pid and (state == 1 if active_only else state != 2):
                         pids.add(pid)
-            except COMError:
-                # A device can disappear between endpoint and session enumeration.
+            except COMError as error:
+                # A partial mixer snapshot could omit an excluded descendant.
+                if active_only:
+                    raise OSError('Incomplete render session list') from error
                 continue
         return pids
-    except COMError:
+    except COMError as error:
+        if active_only:
+            raise OSError('Cannot enumerate render sessions') from error
         return set()
     finally:
         CoUninitialize()
+
+
+def _process_parents():
+    """One process snapshot to detect overlapping WASAPI inclusion trees."""
+    class Entry(ctypes.Structure):
+        _fields_ = [('size', wintypes.DWORD), ('usage', wintypes.DWORD), ('pid', wintypes.DWORD),
+                    ('heap', ctypes.c_size_t), ('module', wintypes.DWORD), ('threads', wintypes.DWORD),
+                    ('parent', wintypes.DWORD), ('priority', wintypes.LONG), ('flags', wintypes.DWORD),
+                    ('image', wintypes.WCHAR * 260)]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    for function in (kernel.Process32FirstW, kernel.Process32NextW):
+        function.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+        function.restype = wintypes.BOOL
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if not snapshot or snapshot == wintypes.HANDLE(-1).value:
+        raise OSError('Cannot verify process tree')
+    try:
+        entry = Entry(size=ctypes.sizeof(Entry))
+        parents = {}
+        if not kernel.Process32FirstW(snapshot, ctypes.byref(entry)):
+            raise OSError('Cannot read process tree')
+        while True:
+            parents[entry.pid] = entry.parent
+            if not kernel.Process32NextW(snapshot, ctypes.byref(entry)):
+                if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+                    raise OSError('Incomplete process tree')
+                return parents
+    finally:
+        kernel.CloseHandle(snapshot)
 
 
 def _process_app(pid):
@@ -257,6 +337,9 @@ class PCMResampler:
     def feed(self, pcm):
         if len(pcm) % 4:
             raise ValueError('Partial stereo PCM frame')
+        if self.rate == 48000:
+            # Lookahead would hold an entire 10 ms packet for one more sample.
+            return pcm
         incoming = array('h', pcm)
         if sys.byteorder != 'little':
             incoming.byteswap()
@@ -340,6 +423,60 @@ def _stop_process(process):
             process.wait(timeout=.25)
 
 
+class _LocalPlayback:
+    """A separate helper owns restoration even if the capture pipe stalls."""
+
+    def __init__(self, helper, capture_pid, source_pid):
+        self.process = subprocess.Popen(
+            [helper, 'local-playback', str(capture_pid), str(source_pid)],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            creationflags=NO_WINDOW, bufsize=0, close_fds=True)
+        self._stderr = bytearray()
+        self._stderr_reader = threading.Thread(
+            target=self._drain_stderr, name='beamer-audio-win-mute-errors', daemon=True)
+        self._stderr_reader.start()
+
+    def _drain_stderr(self):
+        try:
+            pipe = getattr(self.process, 'stderr', None)
+            if pipe is None:
+                return
+            while True:
+                block = pipe.read(1024)
+                if not block or not isinstance(block, (bytes, bytearray)):
+                    return
+                self._stderr.extend(block)
+                del self._stderr[:-4096]
+        except (OSError, ValueError):
+            pass
+
+    def error_detail(self):
+        return bytes(self._stderr).decode('utf-8', 'replace').strip()[:512]
+
+    def close(self):
+        # EOF asks the native owner to restore before leaving. Never terminate it.
+        if self.process.stdin is not None:
+            try:
+                self.process.stdin.close()
+            except OSError:
+                pass
+        try:
+            self.process.wait(timeout=1.)
+        except subprocess.TimeoutExpired:
+            pass
+        if (self._stderr_reader is not None and threading.current_thread() is not self._stderr_reader
+                and self.process.poll() is not None):
+            self._stderr_reader.join(timeout=.25)
+        pipe = getattr(self.process, 'stderr', None)
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        if self._stderr_reader is not None and threading.current_thread() is not self._stderr_reader:
+            self._stderr_reader.join(timeout=.25)
+
+
 class WindowsCaptureWorker:
     def _initialise_state(self):
         self.closed = threading.Event()
@@ -353,6 +490,7 @@ class WindowsCaptureWorker:
         self._mic_start = None
         self._mic_ready = False
         self._mic_denied = False
+        self._local_playback = None
 
     def __init__(self, helper, pid, *, rate=48000, guard=None, owns_guard=True,
                  exclude_tree=False, mic=False, mic_endpoint=None, mic_selected=False, on_close=None):
@@ -389,6 +527,9 @@ class WindowsCaptureWorker:
         self.reader = threading.Thread(target=lambda: self._read(rate), name='beamer-audio-win-capture', daemon=True)
         self.stderr_reader.start()
         self.reader.start()
+
+    def mute_programme(self, helper, pid):
+        self._local_playback = _LocalPlayback(helper, self.process.pid, pid)
 
     def _drain_stderr(self):
         try:
@@ -447,9 +588,17 @@ class WindowsCaptureWorker:
                 stamp, count, pcm, jump = _read_record(self.process.stdout, rate, expected)
                 if not self.guard.alive():
                     raise OSError('Selected source process exited')
+                hole = stamp - expected if jump else 0
                 expected = stamp + count * 1_000_000_000 // rate
                 if origin is None:
                     origin = stamp
+                elif jump and -1_000_000 <= hole <= MAX_CAPTURE_HOLE_NS:
+                    # The sender numbers frames by captured audio and the receiver plays
+                    # them on a fixed clock. A hole left unfilled would cost the receiver
+                    # its jitter margin for good, one edge at a time, until every sound
+                    # starting or stopping forced a held slot (live run 8, 15-12-2026).
+                    # Keep the timeline and any partial frame; fill the hole with silence.
+                    emit(resampler.feed(bytes((max(hole, 0) * rate + 500_000_000) // 1_000_000_000 * 4)))
                 elif jump:
                     # The last sample can complete a 10 ms frame. Keep its old
                     # timestamp, then discard any partial frame before resuming.
@@ -474,6 +623,11 @@ class WindowsCaptureWorker:
         while True:
             if self.closed.is_set():
                 raise EOFError('Windows capture is stopped')
+            if self._local_playback is not None and self._local_playback.process.poll() is not None:
+                local_playback = self._local_playback
+                self.close()
+                details = local_playback.error_detail() if hasattr(local_playback, 'error_detail') else ''
+                raise EOFError('Programme mute helper stopped' + (': ' + details if details else ''))
             if self._fatal or (self._error is not None and self.records.empty()):
                 error = self._error
                 details = bytes(self._stderr).decode('utf-8', 'replace').strip()[:512]
@@ -495,6 +649,8 @@ class WindowsCaptureWorker:
             try:
                 _stop_process(self.process)
             finally:
+                if self._local_playback is not None:
+                    self._local_playback.close()
                 if self._owns_guard:
                     self.guard.close()
                 for pipe in (self.process.stdout, self.process.stderr):
@@ -745,15 +901,20 @@ class WindowsAudioAdapter:
     def _available(self):
         return sys.platform == 'win32' and os.path.isfile(self.helper)
 
+    def _helper_images(self):
+        return frozenset(('windows_audio.exe', Path(self.helper).name.casefold()))
+
     def enumerate_sources(self):
         if sys.platform != 'win32':
             return []
+        helper_images = self._helper_images()
         groups = {}
         for row in self._application_processes():
             pid, identity = int(row['id']), row['app_id'].replace('\\', '/').casefold()
             image = identity.rsplit('/', 1)[-1]
             if (pid in (0, 4, os.getpid(), os.getppid()) or image in SYSTEM_IMAGES
-                    or image.startswith('beamer') or not (row.get('audio') or row.get('window'))):
+                    or image in helper_images or image.startswith('beamer')
+                    or not (row.get('audio') or row.get('window'))):
                 continue
             key = 'windows:' + identity
             if key not in groups:
@@ -767,6 +928,44 @@ class WindowsAudioAdapter:
                 group['window'] = bool(group.get('window') or row.get('window'))
         return sorted(groups.values(), key=lambda row: (not row.get('audio', False),
                                                         row['name'].casefold(), row['app_id']))
+
+    def mixer_sources(self):
+        """Use audio-session PIDs, never a browser's whole window tree.
+
+        A WASAPI include request also includes descendants. Omit any root
+        containing a second audio session or Beamer, and any descendant of
+        Beamer (such as windows_audio.exe capture or playback helpers).
+        """
+        audio = _audio_pids(active_only=True)
+        parents = _process_parents()
+        self_pid = os.getpid()
+        helper_images = self._helper_images()
+        unsafe = {0, 4, self_pid, os.getppid()}
+        for pid in audio | {self_pid}:
+            child = pid
+            visited = set()
+            while child in parents and child not in visited:
+                visited.add(child)
+                parent = parents[child]
+                unsafe.add(parent)
+                if parent == self_pid:
+                    unsafe.add(pid)
+                child = parent
+        rows = []
+        for pid in sorted(audio - unsafe):
+            if pid not in parents:
+                continue
+            process = _process_app(pid)
+            if process is None:
+                continue
+            path, name = process
+            path = path.replace('\\', '/').casefold()
+            image = path.rsplit('/', 1)[-1]
+            if image in SYSTEM_IMAGES or image in helper_images or image.startswith('beamer'):
+                continue
+            rows.append(dict(id=str(pid), app_id='windows:' + path, name=name[:512],
+                             audio=True, available=True))
+        return rows
 
     def _application_processes(self):
         windows = _window_pids()
@@ -905,14 +1104,11 @@ class WindowsAudioAdapter:
             if not ready:
                 self._consented = False
             cap = windows_process_loopback_capability()
-            # When running unit tests with a synthetic helper or on Windows 11+, gate process
-            # loopback on the build probe when an actual Windows build number is reported.
-            loopback_ok = available and (not feature_flags.AUDIO_SWITCH_ENABLED
-                                         or cap['build'] is None or cap['supported'])
+            loopback_ok = available and (not feature_flags.AUDIO_SWITCH_ENABLED or cap['supported'])
+            mixer_ok = feature_flags.audio_mixer_enabled() and loopback_ok and cap['exclude_verified']
             return dict(capture_available=loopback_ok, playback_available=available and bool(outputs),
                         outputs=outputs, route=self.sources,
-                        default_output=default_endpoint(outputs, allowed=lambda row:
-                            not row.get('virtual') and not is_virtual_mic_device(row['name'])),
+                        default_output=_windows_default_output(outputs),
                         permission='ready' if ready else 'not_determined' if loopback_ok else 'unavailable',
                         mic_capture_available=available,
                         mic_playback_available=available and bool(mic_outputs),
@@ -921,25 +1117,27 @@ class WindowsAudioAdapter:
                         mic_inputs=[row for row in self.enumerate_mic_inputs() if _physical_endpoint(row)] if available else [],
                         windows_build=cap['build'],
                         windows_exclude_verified=cap['exclude_verified'],
-                        supports_duplex_all_apps=feature_flags.AUDIO_SWITCH_ENABLED and loopback_ok,
-                        supports_per_app_routing=feature_flags.audio_mixer_enabled() and loopback_ok,
-                        # Selective original-output suppression on Windows requires real-device
-                        # verification before advertising remote-only per-programme routing.
-                        supports_per_app_remote_only=False,
-                        supports_other_apps_exclusion=False)
+                        supports_duplex_all_apps=(feature_flags.AUDIO_SWITCH_ENABLED and loopback_ok
+                                                  and cap['exclude_verified']),
+                        supports_per_app_routing=mixer_ok,
+                        supports_per_app_remote_only=mixer_ok,
+                        supports_other_apps_exclusion=mixer_ok)
 
     def snapshot_automatic(self, role):
         with self._lock:
             state = self.snapshot()
-            available = state['capture_available']
+            # All-app capture must exclude Beamer's process tree. Playback can still
+            # use the device monitor when this host cannot safely send.
+            available = state['capture_available'] and (
+                not feature_flags.AUDIO_SWITCH_ENABLED or bool(state.get('windows_exclude_verified')))
             # A single native publication contains both sides of the current cable pair.
-            if available and self._output_monitor is not None:
+            if self._output_monitor is not None:
                 state['outputs'], inputs = self._output_monitor.device_snapshot()
                 discovery_failed = self._output_monitor.failed
             else:
                 inputs, discovery_failed = [], True
         if role == 'controller':
-            state.update(default_output=default_endpoint(state['outputs'], allowed=_physical_endpoint),
+            state.update(default_output=_windows_default_output(state['outputs']),
                          default_mic=default_endpoint(inputs, allowed=_physical_endpoint),
                          mic_inputs=[row for row in inputs if _physical_endpoint(row)])
             if discovery_failed:
@@ -961,6 +1159,8 @@ class WindowsAudioAdapter:
 
     def capture_automatic(self, endpoint, *, mute_local_speaker=False):
         with self._lock:
+            if feature_flags.AUDIO_SWITCH_ENABLED and not windows_process_loopback_capability()['exclude_verified']:
+                raise OSError('Windows process loopback exclusion is unavailable')
             if self._closed or not self._available() or endpoint != 'wasapi-all-apps':
                 raise OSError('Windows All apps capture is unavailable')
             mute_guard = self._local_mute_factory() if mute_local_speaker else None
@@ -981,7 +1181,7 @@ class WindowsAudioAdapter:
         if not feature_flags.audio_mixer_enabled():
             raise OSError('Per-programme audio capture is disabled')
         with self._lock:
-            if self._closed or not self._available():
+            if self._closed or not self._available() or not windows_process_loopback_capability()['exclude_verified']:
                 raise OSError('Windows process loopback capture is unavailable')
             clean = tuple(sorted({pid for pid in pids
                                   if type(pid) is int and 0 < pid <= 2**32 - 1
@@ -992,6 +1192,8 @@ class WindowsAudioAdapter:
             try:
                 for pid in clean:
                     workers.append(WindowsCaptureWorker(self.helper, pid))
+                    if mute_local:
+                        workers[-1].mute_programme(self.helper, pid)
             except BaseException:
                 for worker in workers:
                     worker.close()

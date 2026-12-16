@@ -66,14 +66,16 @@ class NodeStartupTests(unittest.TestCase):
     def qt_startup(self, **flags):
         self.qt_patches.close()
         arguments = SimpleNamespace(identify_x11=None, config=self.path, relaunched=False, hidden=True,
-                                    node_qualify=None, node_relaunch=False, quit=False, quit_pid=None)
+                                    node_qualify=None, node_relaunch=False, quit=False, quit_pid=None,
+                                    task_start=False)
         vars(arguments).update(flags)
         forbidden = lambda name: Mock(side_effect=AssertionError(name + ' must not run'))
         self.release = Mock()
         self.run_node = Mock()
         self.receiver_run = Mock()
         self.migrate = forbidden('Full startup migration')
-        self.admin = SimpleNamespace(relaunch_if_required=forbidden('Full administrator relaunch'))
+        self.admin = SimpleNamespace(accept_task_start=Mock(return_value=False),
+                                     relaunch_if_required=forbidden('Full administrator relaunch'))
         self.portable = SimpleNamespace(initialise=Mock(), enabled=lambda: False, close=Mock())
         self.namespace = dict(
             sys=SimpleNamespace(argv=['Beamer'], platform='win32', exit=Mock()),
@@ -95,7 +97,7 @@ class NodeStartupTests(unittest.TestCase):
         tree = ast.parse((ROOT / 'win_app/kvm_bridge_win.py').read_text(encoding='utf-8'))
         helpers = [item for item in tree.body if isinstance(item, ast.FunctionDef)
                    and item.name in ('prepare_windows_startup', '_require_full_portable',
-                                     '_delete_top_level_widgets')]
+                                     '_delete_top_level_widgets', '_run_exit_step')]
         exec(compile(ast.Module(body=helpers, type_ignores=[]), '<startup-helpers>', 'exec'), self.namespace)
         self.qt_patches.enter_context(patch.dict('sys.modules', {
             'node_window': SimpleNamespace(run=self.run_node),
@@ -180,7 +182,7 @@ class NodeStartupTests(unittest.TestCase):
                     main()
                 self.assertEqual(order, ['migration', 'admin'])
                 self.migrate.assert_called_once_with()
-                self.admin.relaunch_if_required.assert_called_once_with(self.path.resolve(), hidden=True)
+                self.admin.relaunch_if_required.assert_called_once_with(self.path.resolve(), hidden=True, task_start=False)
                 self.namespace['_claim_instance'].assert_called_once_with()
                 self.release.assert_called_once_with()
                 self.portable.close.assert_called_once_with()
@@ -194,7 +196,7 @@ class NodeStartupTests(unittest.TestCase):
         self.admin.relaunch_if_required.return_value = True
         main()
         self.migrate.assert_called_once_with()
-        self.admin.relaunch_if_required.assert_called_once_with(self.path.resolve(), hidden=True)
+        self.admin.relaunch_if_required.assert_called_once_with(self.path.resolve(), hidden=True, task_start=False)
         self.release.assert_called_once_with()
         self.namespace['QApplication'].assert_not_called()
         self.run_node.assert_not_called()

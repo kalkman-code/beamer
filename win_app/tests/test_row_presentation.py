@@ -187,7 +187,9 @@ class RowPresentationTests(unittest.TestCase):
             self.settle()
             self.assertTrue(ledger.always_open)
             if not hasattr(ledger, "register"):
-                # Grouped Keyboard and mouse (f05af31a1) mounts each switch in its own row.
+                # The separate source switch lives inside Sharing's More row.
+                ledger.select("input-sources")
+                self.settle()
                 toggles = 0
                 for root, capability in ledger._records:
                     if root.isHidden() or capability.toggle is None:
@@ -294,11 +296,20 @@ class RowPresentationTests(unittest.TestCase):
                 self.assertTrue(control.isVisibleTo(capability.controls))
 
     def assert_grouped_input_sources(self, ledger, row, capability, toggle):
-        # Grouped Keyboard and mouse (f05af31a1): the row title labels the switch bare in its
-        # header, and the two source selectors sit in the row's always-open well.
-        from grouped_settings import OptionRow
-        self.assertIsInstance(row, OptionRow)
+        from unittest import mock
+        import motion
+        from grouped_settings import DisclosureRow, OptionRow
+        with mock.patch.object(motion, "reduced", return_value=True):
+            ledger.collapse_all()
+        self.settle()
+        self.assertIsInstance(row, DisclosureRow)
         self.assertIs(capability.controls, row)
+        self.assertFalse(toggle.isVisibleTo(ledger))
+        with mock.patch.object(motion, "reduced", return_value=True):
+            ledger.select(capability.key)
+        self.settle()
+        self.assertTrue(toggle.isVisibleTo(ledger))
+        row = next(child for child in row.well.findChildren(OptionRow) if child.control is toggle)
         self.assertIs(row.control, toggle)
         self.assertIs(toggle.parentWidget(), row.header)
         self.assertTrue(row.header.isAncestorOf(toggle))

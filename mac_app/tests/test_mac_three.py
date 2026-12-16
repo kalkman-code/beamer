@@ -84,6 +84,7 @@ class EachZoneTakesItsMachine(Three):
         self.assertEqual(self.takes(self.sea), [])
         self.controller.set_redirecting(False)
         settle(self.controller)
+        self.push(960, 500, -10, times=1)
         self.push(0, 500, -30)
         self.assertEqual(self.controller.owner.on, protocol.id_text(SEA))
         self.assertEqual(self.takes(self.sea)[-1]["edge"], "right")
@@ -124,6 +125,7 @@ class EachZoneTakesItsMachine(Three):
         self.push(1919, 500, 30)
         self.assertFalse(self.controller.redirecting)
         self.assertEqual(FakeQuartz.warp_calls, [])
+        self.push(960, 500, -10, times=1)
         self.push(0, 500, -30)
         self.assertEqual(self.controller.owner.on, protocol.id_text(SEA))
 

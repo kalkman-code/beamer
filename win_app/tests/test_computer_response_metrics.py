@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 import unittest
 
+from PySide6.QtTest import QTest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout
 import kvm_bridge_win as kvm
@@ -76,6 +77,8 @@ class ComputerResponseBase(unittest.TestCase):
 
     def refresh(self):
         kvm.WindowsApplication._set_machine_peers(self.host, self.entries)
+        for row in self.machines.rows.values():
+            row.more.set_open(True)
         self.app.processEvents()
         return [self.machines.rows[item["token"]] for item in self.entries if item.get("port") != 0]
 
@@ -159,7 +162,9 @@ class ComputerResponseGeometryTests(ComputerResponseBase):
                     with self.subTest(computers=count, appearance=appearance, width=width):
                         self.window.resize(width, 700)
                         rows = self.refresh()
+                        QTest.qWait(250)
                         for _ in range(8):
+                            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
                             self.app.processEvents()
                         self.assertEqual(len(rows), count)
                         for row in rows:

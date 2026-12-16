@@ -188,6 +188,16 @@ def _window_apps():
     return result
 
 
+@lru_cache(maxsize=1)
+def _raw_options():
+    """PipeWire 1.0 (Ubuntu 24.04) always streams raw PCM and refuses --raw. Later releases require it."""
+    try:
+        text = subprocess.run(['pw-record', '--help'], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ('--raw',)
+    return ('--raw',) if '--raw' in text else ()
+
+
 def _stop_process(process):
     if process.poll() is None:
         process.terminate()
@@ -390,8 +400,9 @@ class GraphMonitor:
     pw-dump line-buffers its JSON change arrays; object info fields are incremental.
     """
 
-    def __init__(self, process, verify):
+    def __init__(self, process, verify, *, update_seconds=.05):
         self.process, self.verify = process, verify
+        self._update_seconds = update_seconds
         os.set_blocking(process.stdout.fileno(), False)
         self._objects = {}
         self._text = ''
@@ -444,7 +455,7 @@ class GraphMonitor:
         with self._lock:
             if self._closed or self._revoked or self.process.poll() is not None:
                 raise ValueError('PipeWire graph monitor stopped or route was revoked')
-            deadline = time.monotonic() + (.05 if self._initial else .5)
+            deadline = time.monotonic() + (self._update_seconds if self._initial else .5)
             while True:
                 while self._text.lstrip():
                     self._text = self._text.lstrip()
@@ -669,8 +680,9 @@ class PipeWireAdapter:
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 try:
                     # Discovery accepts every valid graph, including a temporarily empty one.
-                    # Stream-specific monitors retain their strict route-revocation latch.
-                    self._graph_monitor = GraphMonitor(process, lambda _document: True)
+                    # Stream-specific monitors retain their strict route-revocation latch and time bound.
+                    # A busy computer must not lose the list of apps and outputs over one slow update.
+                    self._graph_monitor = GraphMonitor(process, lambda _document: True, update_seconds=.5)
                 except BaseException:
                     _stop_process(process)
                     process.stdout.close()
@@ -869,7 +881,7 @@ class PipeWireAdapter:
         properties = json.dumps({'node.name': name, 'node.dont-fallback': True,
                                  'node.dont-reconnect': True, 'stream.capture.sink': bool(monitor)})
         command = ['pw-record' if capture else 'pw-play', '--target', str(target['object.serial']),
-                   '--properties', properties, '--latency=480', '--raw', '--rate=48000', '--channels=2',
+                   '--properties', properties, '--latency=480', *_raw_options(), '--rate=48000', '--channels=2',
                    '--format=s16', '-']
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL if capture else subprocess.PIPE,
                                    stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
@@ -1009,7 +1021,7 @@ class PipeWireAdapter:
             'node.dont-reconnect': True,
         })
         command = ['pw-play', '--target', '0', '--properties', properties, '--latency=480',
-                   '--raw', '--rate=48000', '--channels=2', '--format=s16', '-']
+                   *_raw_options(), '--rate=48000', '--channels=2', '--format=s16', '-']
         process = subprocess.Popen(command, stdin=subprocess.PIPE,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         monitor_proc = None

@@ -465,7 +465,7 @@ def set_crossing_resistance(settings, same=None, selected=(), distance=None, *, 
 
 
 def set_screen_resolution(settings, machine, display, pixels, *, platform, live, gone, now, capable=()):
-    """Change a screen's resolution on the map without losing any of its existing contacts."""
+    """Change a screen's resolution on the map, re-placing it if needed to keep crossings and avoid overlaps."""
     from core import screen_sizes
 
     saved = _initial(settings, capable, fill=False)
@@ -475,12 +475,22 @@ def set_screen_resolution(settings, machine, display, pixels, *, platform, live,
         return _outcome(settings, accepted=False, reason="size_arrangement")
     auto = pixels is None
     frame = next((item for item in ways._display_frames(tile) if item["display"] == display), None)
+    detected = screen_sizes.detected(tile, display)
     if auto:
-        pixels = screen_sizes.detected(tile, display)
-    if frame is None or not screen_sizes.valid_pixels(pixels):
-        return _outcome(settings, accepted=False, reason="invalid_resolution")
-    others = [other for peer, item in saved["layout"].items() if peer not in shelf
-              for other in ways._display_frames(item) if peer != machine or other["display"] != display]
+        pixels = detected
+        if frame is None or not screen_sizes.valid_pixels(pixels):
+            return _outcome(settings, accepted=False, reason="invalid_resolution")
+    else:
+        if frame is None:
+            return _outcome(settings, accepted=False, reason="invalid_resolution")
+        problem = screen_sizes.validate_custom_pixels(pixels, detected)
+        if problem:
+            return _outcome(settings, accepted=False, reason=problem)
+
+    own_id = saved.get("machine_id")
+    other_entries = [(peer, other) for peer, item in saved["layout"].items() if peer not in shelf
+                     for other in ways._display_frames(item) if peer != machine or other["display"] != display]
+    others = [other for _peer, other in other_entries]
 
     def contact(a, b):
         found = ways._rect_contact(a, b, ways.DISPLAY_CONTACT_TOLERANCE)
@@ -489,33 +499,184 @@ def set_screen_resolution(settings, machine, display, pixels, *, platform, live,
     linked = [contact(frame, other) for other in others]
     anchored = {side for relation in linked for side in (
         relation[1].split("_") if relation and relation[0] == "corner" else relation)}
-    own_tile = saved["layout"].get(saved.get("machine_id"), tile)
+    own_tile = saved["layout"].get(own_id, tile)
     scale = screen_sizes.pixel_scale(own_tile, ways._display_frames(own_tile))
-    resized = screen_sizes.resized(tile, frame, display, pixels, anchored, auto=auto, desk_scale=scale)
-    if not ways._valid_tile_displays(resized):
-        return _outcome(settings, accepted=False, reason="invalid_resolution")
-    updated = next(item for item in ways._display_frames(resized) if item["display"] == display)
-    if any(relation != contact(updated, other) or screen_sizes.overlaps_increased(frame, updated, other)
-           for relation, other in zip(linked, others)):
-        return _outcome(settings, accepted=False, reason="size_arrangement")
-    if resized == tile:
-        return _outcome(settings)
-    baseline = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
-    saved["layout"][machine] = resized
-    _stamp(saved, now)
-    result = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
-    if (not baseline["accepted"] or not result["accepted"]
-            or profiles.advanced_edges_on(result["settings"]) != profiles.advanced_edges_on(settings)):
-        return _outcome(settings, accepted=False, reason="size_arrangement")
+    width, height, _scale = screen_sizes.scaled_dimensions(tile, frame, display, pixels, desk_scale=scale)
+    shrinking = width <= frame["w"] + 1e-6 and height <= frame["h"] + 1e-6
+    restoring_detected = auto or (detected is not None and tuple(pixels) == tuple(detected))
 
     def routes(configuration):
-        return {(z.get("peer"), z.get("display"), z.get("target_display"), z.get("side"), z.get("kind"),
-                 z.get("corner"), tuple(z.get("parts", ()))) for z in configuration.get("zones", [])}
+        # Crossing spans may scale with screen size; the connected screens, sides and corners must stay.
+        return {(z.get("peer"), z.get("display"), z.get("target_display"), z.get("side"),
+                 "edge" if z.get("kind") in ("edge", "part") else z.get("kind"),
+                 z.get("corner"))
+                for z in configuration.get("zones", [])}
 
-    if routes(baseline["settings"]) != routes(result["settings"]):
-        return _outcome(settings, accepted=False, reason="size_arrangement")
-    return _outcome(settings, result["settings"], result, tell=_tells(settings, result["settings"]),
-                    send_picture=True)
+    def other_routes(configuration):
+        return {route for route in routes(configuration)
+                if (machine != own_id and route[0] != machine)
+                or (machine == own_id and route[1] != display)}
+
+    baseline = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
+    baseline_routes = routes(baseline["settings"]) if baseline["accepted"] else None
+    baseline_other_routes = other_routes(baseline["settings"]) if baseline["accepted"] else None
+    baseline_advanced = profiles.advanced_edges_on(settings)
+
+    single_display = len(tile.get("displays", {})) <= 1
+    positions = screen_sizes.candidate_positions(
+        frame, width, height, anchored, others, linked, single_display=single_display)
+
+    candidates = []
+    for index, position in enumerate(positions):
+        resized = screen_sizes.resized(
+            tile, frame, display, pixels, anchored, auto=auto, desk_scale=scale,
+            position=None if index == 0 else position)
+        if not ways._valid_tile_displays(resized):
+            continue
+        updated = next(item for item in ways._display_frames(resized) if item["display"] == display)
+        candidates.append((index, resized, updated))
+
+    if not candidates:
+        return _outcome(settings, accepted=False, reason="invalid_resolution")
+
+    compiled_cache = {}
+
+    def compile_candidate(index, resized):
+        if index in compiled_cache:
+            return compiled_cache[index]
+        if resized == tile:
+            out = _outcome(settings)
+            compiled_cache[index] = out
+            return out
+        attempt = copy.deepcopy(saved)
+        attempt["layout"][machine] = resized
+        _stamp(attempt, now)
+        result = _compile(attempt, platform, capable=capable, live=live, gone=gone, now=now)
+        compiled_cache[index] = result
+        return result
+
+    def accept_compiled(result):
+        if "changed" in result:
+            return result
+        return _outcome(settings, result["settings"], result, tell=_tells(settings, result["settings"]),
+                        send_picture=True)
+
+    def no_overlap(updated):
+        return not any(ways._overlaps(updated, other, ways.DISPLAY_CONTACT_TOLERANCE) for other in others)
+
+    def overlaps_ok(index, updated):
+        if no_overlap(updated):
+            return True
+        if index == 0:
+            return not any(screen_sizes.overlaps_increased(frame, updated, other) for other in others)
+        return False
+
+    def same_machine_contacts_ok(updated):
+        return all(relation == contact(updated, other)
+                   for relation, (peer, other) in zip(linked, other_entries) if peer == machine)
+
+    def all_contacts_ok(updated):
+        return all(relation == contact(updated, other) for relation, other in zip(linked, others))
+
+    def crossing_contacts_ok(updated):
+        return all(relation == contact(updated, other)
+                   for relation, (peer, other) in zip(linked, other_entries)
+                   if relation and (peer == own_id or machine == own_id))
+
+    def compiled_ok(result, *, require_routes=True, require_other_routes=True):
+        if "changed" in result:
+            return True
+        if (not baseline["accepted"] or not result["accepted"]
+                or profiles.advanced_edges_on(result["settings"]) != baseline_advanced):
+            return False
+        if require_routes and routes(result["settings"]) != baseline_routes:
+            return False
+        if require_other_routes and other_routes(result["settings"]) != baseline_other_routes:
+            return False
+        return True
+
+    # Tier 1: strict — prefer overlap-free placement keeping every existing contact and all crossings.
+    for require_clear in (True, False):
+        for index, resized, updated in candidates:
+            if require_clear and not no_overlap(updated):
+                continue
+            if not require_clear and not overlaps_ok(index, updated):
+                continue
+            if not all_contacts_ok(updated):
+                continue
+            result = compile_candidate(index, resized)
+            if compiled_ok(result, require_routes=True):
+                return accept_compiled(result)
+
+    # Tier 2: shrinking or returning to detected size — allow dropping incidental peer-to-peer
+    # contacts while keeping same-machine seams, avoiding overlaps, and preserving all crossings.
+    if shrinking or restoring_detected:
+        for index, resized, updated in candidates:
+            if not overlaps_ok(index, updated) or not same_machine_contacts_ok(updated):
+                continue
+            result = compile_candidate(index, resized)
+            if compiled_ok(result, require_routes=True):
+                return accept_compiled(result)
+
+    # Tier 3: shrinking or returning to detected size when a small screen stays flush on its
+    # crossing edge with no overlap, even if its shorter span falls below a third threshold.
+    if shrinking or restoring_detected:
+        for index, resized, updated in candidates:
+            if (not overlaps_ok(index, updated) or not same_machine_contacts_ok(updated)
+                    or not crossing_contacts_ok(updated)):
+                continue
+            result = compile_candidate(index, resized)
+            if compiled_ok(result, require_routes=False, require_other_routes=True):
+                return accept_compiled(result)
+
+    # Auto rescue: Auto must always restore the detected size and a valid non-overlapping placement.
+    if auto:
+        attempt = copy.deepcopy(saved)
+        resized = screen_sizes.resized(tile, frame, display, pixels, anchored, auto=True, desk_scale=scale)
+        if ways._valid_tile_displays(resized):
+            attempt["layout"][machine] = resized
+            active = {peer: item for peer, item in attempt["layout"].items() if peer not in shelf}
+            if single_display and machine != own_id:
+                others_layout = {peer: item for peer, item in active.items() if peer != machine}
+                if any(ways._overlaps(resized, other_frame, ways.DISPLAY_CONTACT_TOLERANCE)
+                       for item in others_layout.values() for other_frame in ways._display_frames(item)):
+                    snapped = ways.snap_position(resized, own_id, others_layout, radius=math.inf)
+                    attempt["layout"][machine] = {**resized, **snapped}
+            elif not single_display and machine != own_id:
+                snapped = ways.snap_display(active, machine, display, radius=math.inf)
+                if ways._valid_tile_displays(snapped):
+                    attempt["layout"][machine] = snapped
+                    active[machine] = snapped
+                others_layout = {peer: item for peer, item in active.items() if peer != machine}
+                if any(ways._overlaps(my_f, other_f, ways.DISPLAY_CONTACT_TOLERANCE)
+                       for my_f in ways._display_frames(attempt["layout"][machine])
+                       for item in others_layout.values() for other_f in ways._display_frames(item)):
+                    snapped_tile = ways.snap_position(attempt["layout"][machine], own_id, others_layout, radius=math.inf)
+                    attempt["layout"][machine] = {**attempt["layout"][machine], **snapped_tile}
+            else:
+                if not single_display:
+                    own_frames = ways._display_frames(attempt["layout"][own_id], strict=True)
+                    if any(ways._overlaps(own_frames[i], own_frames[j], ways.DISPLAY_CONTACT_TOLERANCE)
+                           for i in range(len(own_frames)) for j in range(i + 1, len(own_frames))):
+                        snapped = ways.snap_display(active, own_id, display, radius=math.inf)
+                        if ways._valid_tile_displays(snapped):
+                            attempt["layout"][own_id] = snapped
+                            active[own_id] = snapped
+                for peer, item in list(active.items()):
+                    if peer == own_id:
+                        continue
+                    if any(ways._overlaps(own_f, peer_f, ways.DISPLAY_CONTACT_TOLERANCE)
+                           for own_f in ways._display_frames(attempt["layout"][own_id])
+                           for peer_f in ways._display_frames(item)):
+                        others_layout = {k: v for k, v in attempt["layout"].items() if k not in shelf and k != peer}
+                        snapped = ways.snap_position(item, own_id, others_layout, radius=math.inf)
+                        attempt["layout"][peer] = {**item, **snapped}
+            _stamp(attempt, now)
+            result = _compile(attempt, platform, capable=capable, live=live, gone=gone, now=now)
+            if result["accepted"]:
+                return accept_compiled(result)
+
+    return _outcome(settings, accepted=False, reason="size_arrangement")
 
 
 def match_real_sizes(settings, *, platform, live, gone, now, capable=()):

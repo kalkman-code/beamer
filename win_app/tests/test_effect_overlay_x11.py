@@ -160,6 +160,220 @@ class HelperWindowTests(unittest.TestCase):
                         for widget in (helper, native, glow):
                             widget.close()
 
+    def _mock_screen(self, geometry, scale=1.0, refresh=60.0):
+        screen = mock.Mock()
+        screen.geometry.return_value = QRect(geometry)
+        screen.devicePixelRatio.return_value = scale
+        screen.refreshRate.return_value = refresh
+        return screen
+
+    def test_hidpi_and_large_desktops_fall_back_to_frame_sized_helper_surfaces(self):
+        from core import design_policy
+
+        cases = (
+            ("hidpi_3200x1800_2x", [QRect(0, 0, 1600, 900)], 2.0, {"XDG_CURRENT_DESKTOP": "GNOME"}),
+            ("hidpi_3200x1800_2x_hyprland", [QRect(0, 0, 1600, 900)], 2.0, HYPRLAND),
+            ("single_2880x1800_1x", [QRect(0, 0, 2880, 1800)], 1.0, HYPRLAND),
+            ("single_4k_1x", [QRect(0, 0, 3840, 2160)], 1.0, {"XDG_CURRENT_DESKTOP": "GNOME"}),
+            ("dual_2560x1440_1x", [QRect(0, 0, 2560, 1440), QRect(2560, 0, 2560, 1440)], 1.0, HYPRLAND),
+        )
+        for name, rects, scale, env in cases:
+            with self.subTest(case=name):
+                desk = QRect()
+                for rect in rects:
+                    desk = desk.united(rect)
+                self.assertGreater(
+                    design_policy.surface_bytes(desk.width(), desk.height(), scale, 2),
+                    design_policy.SURFACE_BYTES,
+                )
+                screens = [self._mock_screen(rect, scale) for rect in rects]
+                now = [10.0]
+                overlay, glow = effect_overlay_x11.create_overlays(environ=env)
+                try:
+                    overlay.configure("rupture", "signal")
+                    with mock.patch.object(effect_overlay.QGuiApplication, "screens", return_value=screens), \
+                         mock.patch.object(effect_overlay.QGuiApplication, "screenAt", return_value=None), \
+                         mock.patch.object(effect_overlay, "desktop_box", return_value=QRect(desk)), \
+                         mock.patch.object(effect_overlay.time, "monotonic", side_effect=lambda: now[0]), \
+                         mock.patch.object(effect_overlay, "system_reduced_motion", return_value=False), \
+                         mock.patch.object(effect_overlay, "system_dark", return_value=True), \
+                         mock.patch.object(design_policy, "check_surfaces",
+                                           wraps=design_policy.check_surfaces) as checked:
+                        for event_kind in ("departure", "arrival", "switch"):
+                            drawn = False
+                            now[0] += 10.0
+                            start = now[0]
+                            if event_kind == "departure":
+                                overlay.push("right", 1.0, True, QPointF(desk.width() - 2, desk.height() * 0.4))
+                            elif event_kind == "arrival":
+                                overlay.arrive("edge", "left", QPointF(1, desk.height() * 0.4))
+                            else:
+                                overlay.switched(QPointF(desk.width() * 0.5, desk.height() * 0.5), "locator")
+                            for step in range(1, 100):
+                                now[0] = start + step * 0.05
+                                overlay._tick()
+                                if overlay._pens:
+                                    drawn = True
+                                    self.assertFalse(overlay.isHidden())
+                                    self.assertFalse(overlay._using_fixed_geometry)
+                                    self.assertNotEqual(overlay.geometry(), desk)
+                                    self.assertLessEqual(design_policy.SURFACES.used, design_policy.SURFACE_BYTES)
+                                if not overlay.player.busy:
+                                    break
+                            self.assertTrue(drawn, (name, event_kind))
+                            self.assertFalse(overlay.failed)
+                            self.assertFalse(overlay._budget.omitted)
+                            self.assertTrue(overlay.isHidden())
+                            self.assertNotIn(overlay, design_policy.SURFACES.reservations)
+                        self.assertGreater(checked.call_count, 0)
+                finally:
+                    overlay.stop()
+                    overlay.close()
+                    glow.close()
+
+    def test_helper_remaps_and_clears_surface_on_3200x1800_desktop(self):
+        desk = QRect(0, 0, 3200, 1800)
+        screen = self._mock_screen(desk, scale=1.0)
+        overlay, glow = effect_overlay_x11.create_overlays(environ=HYPRLAND)
+        try:
+            overlay.configure("discharge", "signal")
+            overlay.show = mock.Mock(wraps=overlay.show)
+            now = [10.0]
+            with mock.patch.object(effect_overlay.QGuiApplication, "screens", return_value=[screen]), \
+                 mock.patch.object(effect_overlay.QGuiApplication, "screenAt", return_value=None), \
+                 mock.patch.object(effect_overlay, "desktop_box", return_value=QRect(desk)), \
+                 mock.patch.object(effect_overlay.time, "monotonic", side_effect=lambda: now[0]), \
+                 mock.patch.object(effect_overlay, "system_reduced_motion", return_value=False):
+                for start in (10.0, 20.0):
+                    now[0] = start
+                    overlay.arrive("edge", "left", QPointF(1, 100))
+                    self.assertFalse(overlay.isHidden())
+                    self.assertNotEqual(overlay.geometry(), desk)
+                    for step in range(1, 100):
+                        now[0] = start + step * 0.05
+                        overlay._tick()
+                        if not overlay.player.busy:
+                            break
+                    self.assertFalse(overlay.player.busy)
+                    image = QImage(overlay.size(), QImage.Format.Format_ARGB32_Premultiplied)
+                    image.fill(0xffffffff)
+                    painter = QPainter(image)
+                    overlay.render(painter, QPoint(0, 0))
+                    painter.end()
+                    self.assertEqual(image, transparent_image(image.size()))
+                    self.assertTrue(overlay.isHidden())
+            self.assertEqual(overlay.show.call_count, 2)
+        finally:
+            overlay.stop()
+            overlay.close()
+            glow.close()
+
+    def test_desktop_within_budget_keeps_fixed_surface_and_switches_cleanly_on_hotplug(self):
+        from core import design_policy
+
+        small_desk = QRect(0, 0, 1920, 1080)
+        large_desk = QRect(0, 0, 5760, 2160)
+        small_screens = [self._mock_screen(small_desk, scale=1.0)]
+        large_screens = [self._mock_screen(small_desk, scale=1.0),
+                         self._mock_screen(QRect(1920, 0, 3840, 2160), scale=1.0)]
+        current = {"desk": small_desk, "screens": small_screens}
+        now = [10.0]
+        overlay, glow = effect_overlay_x11.create_overlays(environ={"XDG_CURRENT_DESKTOP": "GNOME"})
+        try:
+            overlay.configure("discharge", "signal")
+            with mock.patch.object(effect_overlay.QGuiApplication, "screens",
+                                   side_effect=lambda: current["screens"]), \
+                 mock.patch.object(effect_overlay.QGuiApplication, "screenAt", return_value=None), \
+                 mock.patch.object(effect_overlay, "desktop_box", side_effect=lambda: QRect(current["desk"])), \
+                 mock.patch.object(effect_overlay.time, "monotonic", side_effect=lambda: now[0]), \
+                 mock.patch.object(effect_overlay, "system_reduced_motion", return_value=False):
+                # Fits 32 MiB: fixed desktop surface, stays mapped on GNOME after finishing.
+                overlay.arrive("edge", "left", QPointF(1, 100))
+                self.assertTrue(overlay._using_fixed_geometry)
+                self.assertEqual(overlay.geometry(), small_desk)
+                for step in range(1, 100):
+                    now[0] = 10.0 + step * 0.05
+                    overlay._tick()
+                    if not overlay.player.busy:
+                        break
+                self.assertFalse(overlay.isHidden())
+
+                # Plug in a 4K display: switches to frame-sized surface and hides when done.
+                current["desk"] = large_desk
+                current["screens"] = large_screens
+                now[0] = 20.0
+                overlay.arrive("edge", "left", QPointF(1, 100))
+                self.assertFalse(overlay._using_fixed_geometry)
+                self.assertFalse(overlay.isHidden())
+                self.assertNotEqual(overlay.geometry(), large_desk)
+                for step in range(1, 100):
+                    now[0] = 20.0 + step * 0.05
+                    overlay._tick()
+                    if not overlay.player.busy:
+                        break
+                self.assertTrue(overlay.isHidden())
+                self.assertNotIn(overlay, design_policy.SURFACES.reservations)
+
+                # Unplug back to 1080p: returns to fixed desktop surface.
+                current["desk"] = small_desk
+                current["screens"] = small_screens
+                now[0] = 30.0
+                overlay.arrive("edge", "left", QPointF(1, 100))
+                self.assertTrue(overlay._using_fixed_geometry)
+                self.assertEqual(overlay.geometry(), small_desk)
+        finally:
+            overlay.stop()
+            overlay.close()
+            glow.close()
+
+    def test_frame_sized_fallback_still_omits_a_single_over_budget_frame(self):
+        from core import design_policy
+        from types import SimpleNamespace
+
+        desk = QRect(0, 0, 1600, 900)
+        screen = self._mock_screen(desk, scale=2.0)
+        overlay, glow = effect_overlay_x11.create_overlays(environ=HYPRLAND)
+        try:
+            overlay.configure("rupture", "signal")
+            huge = effects.Pen()
+            huge.rect(0, 0, 1600, 900)
+            huge.fill()
+            small = effects.Pen()
+            small.rect(0, 0, 100, 100)
+            small.fill()
+            now = [10.0]
+            with mock.patch.object(effect_overlay.QGuiApplication, "screens", return_value=[screen]), \
+                 mock.patch.object(effect_overlay.QGuiApplication, "screenAt", return_value=None), \
+                 mock.patch.object(effect_overlay, "desktop_box", return_value=QRect(desk)), \
+                 mock.patch.object(effect_overlay.time, "monotonic", side_effect=lambda: now[0]), \
+                 mock.patch.object(effect_overlay, "system_reduced_motion", return_value=False):
+                overlay.player = SimpleNamespace(depart={"crossed_at": None}, arrival=None, busy=True,
+                                                 cursor_snapshot=None, frames=lambda *a, **k: [huge])
+                overlay._drain = mock.Mock()
+                self.assertTrue(overlay._start(now[0]))
+                with mock.patch.object(overlay, "setGeometry") as allocate:
+                    overlay._tick()
+                allocate.assert_not_called()
+                self.assertFalse(overlay.failed)
+                self.assertEqual(overlay._budget.rate, 0)
+                self.assertTrue(overlay._budget.omitted)
+                self.assertTrue(overlay.isHidden())
+                self.assertNotIn(overlay, design_policy.SURFACES.reservations)
+
+                # The next crossing starts afresh and draws within budget.
+                overlay.player = SimpleNamespace(depart={"crossed_at": None}, arrival=None, busy=True,
+                                                 cursor_snapshot=None, frames=lambda *a, **k: [small])
+                now[0] = 20.0
+                self.assertTrue(overlay._start(now[0]))
+                overlay._tick()
+                self.assertFalse(overlay.isHidden())
+                self.assertFalse(overlay._budget.omitted)
+                self.assertLessEqual(design_policy.SURFACES.used, design_policy.SURFACE_BYTES)
+        finally:
+            overlay.stop()
+            overlay.close()
+            glow.close()
+
 
 class FakeStdin:
     def __init__(self):

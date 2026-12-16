@@ -30,7 +30,7 @@ class ActionButtonLifetimeTests(unittest.TestCase):
         logger = logging.getLogger(__name__)
         controller = SimpleNamespace(redirecting=False, input_ready=False, logger=logger,
                                      set_redirecting=Mock())
-        window = SimpleNamespace(controller=controller, _say=Mock(), refresh=Mock())
+        window = SimpleNamespace(controller=controller, _say=Mock(), refresh=Mock(), _explain_capture=Mock())
         with self.assertLogs(logger, level="INFO") as logs:
             method(window, "private-peer")
         self.assertEqual([record.getMessage() for record in logs.records], [

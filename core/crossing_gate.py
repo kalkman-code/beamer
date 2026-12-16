@@ -1,7 +1,55 @@
 """Local crossing gates: physical modifier requirement and per-app crossing exclusions."""
 
 import fnmatch
+import time
 from typing import Optional
+
+from .i18n import N_, tr
+
+BLOCKED = {
+    "paused": N_("Crossing to {name} is paused. Choose Resume crossing in Beamer."),
+    "drawing": N_("Drawing stops crossing to {name}. Finish drawing to cross."),
+    "drag": N_("Drag protection stopped crossing to {name}. Release the mouse button and push again."),
+    "full_screen": N_("Full-screen crossing is paused. Leave full screen to cross to {name}."),
+    "excluded": N_("This app pauses crossing to {name}. Remove it from Pause edge crossing for these apps."),
+    "modifier": N_("Crossing to {name} needs a key. Hold {key} while pushing through the edge."),
+    "disabled": N_("Sending input to {name} is off. In Computers, change Input direction for {name}."),
+    "offline": N_("Crossing to {name} is unavailable. Open Beamer on {name} to reconnect."),
+    "held": N_("{name} just returned control. Wait a moment before crossing again."),
+    "viewer": N_("The screen for {name} is unavailable. Choose the screen again in Crossing."),
+    "display": N_("The display link to {name} is no longer active. Confirm the display in Crossing."),
+    "driven": N_("Another computer is controlling this one. Bring input back before switching to {name}."),
+    "starting": N_("Beamer is still starting. Try switching to {name} again when it connects."),
+    "receive": N_("{name} isn't accepting input. On {name}, change Input direction in Computers."),
+    "split": N_("Crossing to {name} needs both devices. Choose Keyboard and mouse under Input to send."),
+}
+
+
+def explanation(reason, name, modifier="", *, mac=False):
+    keys = {"shift": tr("Shift"), "ctrl": tr("Control"), "alt": tr("Option") if mac else tr("Alt"),
+            "cmd": tr("Command") if mac else tr("Win")}
+    return tr(BLOCKED[reason]).format(name=name, key=keys.get(modifier, modifier))
+
+
+class BlockedPush:
+    """A deliberate push at a configured edge, independent of actual crossing pressure."""
+
+    def __init__(self):
+        self.contact = None
+        self.last = self.distance = 0
+        self.shown = {}
+
+    def allow(self, peer, reason, outward):
+        now = time.monotonic()
+        contact = (peer, reason)
+        if self.contact != contact or now - self.last > .4 or outward <= 0:
+            self.distance = 0
+        self.contact, self.last = contact, now
+        self.distance += max(0, outward)
+        if self.distance < 40 or now - self.shown.get(contact, float("-inf")) < 30:
+            return False
+        self.shown[contact] = now
+        return True
 
 MODIFIERS = ("", "shift", "ctrl", "alt", "cmd")
 DEFAULT_EXCLUDED_APPS = ()

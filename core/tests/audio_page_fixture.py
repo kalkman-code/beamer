@@ -131,6 +131,13 @@ class AudioFixture:
     def sound_capture_setup(self):
         return None
 
+    def mic_capture_setup(self):
+        return getattr(self, 'mic_setup_fix', None)
+
+    def request_mic_capture_setup(self, *, confirmed=False):
+        self.calls.append(('request_mic_setup', confirmed))
+        return True
+
     def take_audio_fix_highlight(self):
         return None
 

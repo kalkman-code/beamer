@@ -39,7 +39,7 @@ class Polish16MTests(unittest.TestCase):
         control = self.control
         control._select_page("features")
         root = control.feature_modules["idle-pointer"]
-        row = root.arrangedSubviews()[0].list_row_owner
+        row = getattr(root, "list_row_owner", None) or root.arrangedSubviews()[0].list_row_owner
         self.assertIs(row.control, control.pointer_box.view)
         for width in (640, 900, 1300, 640):
             control.window.setContentSize_((width, 720))
@@ -53,7 +53,8 @@ class Polish16MTests(unittest.TestCase):
                 block = row.reading.convertRect_toView_(row.reading.bounds(), row.line)
                 self.assertAlmostEqual(AppKit.NSMidY(block), AppKit.NSMidY(control_rect), delta=1)
                 self.assertLessEqual(max(block.size.height, control_rect.size.height), 80)
-                self.assertEqual(row.view.bounds().size.height, settings_ledger.SETTINGS_ROW_HEIGHT)
+                self.assertGreaterEqual(row.view.bounds().size.height, settings_ledger.SETTINGS_ROW_HEIGHT)
+                self.assertLessEqual(row.view.bounds().size.height, 80)
                 self.assertFalse(control.window.isVisible())
 
 

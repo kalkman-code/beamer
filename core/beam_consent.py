@@ -14,6 +14,7 @@ from dataclasses import replace
 from functools import wraps
 
 from .beam_execution import ExecutionStoreError
+from .i18n import CONSENT_SECONDS
 from .beam_runner import FlowRunner, RunAbort, RunResult, StepFailure, _DeadlineExceeded
 
 
@@ -53,7 +54,7 @@ def audit_report(rows):
 
 
 class ReceiverConfirmation:
-    def __init__(self, present, dismiss, *, timeout=30, clock=time.monotonic):
+    def __init__(self, present, dismiss, *, timeout=CONSENT_SECONDS, clock=time.monotonic):
         if not 0 < timeout <= 30:
             raise ValueError('Invalid Beam confirmation timeout')
         self._present = present
@@ -68,6 +69,11 @@ class ReceiverConfirmation:
         with self._lock:
             return self._active is not None
 
+    @property
+    def deadline(self):
+        with self._lock:
+            return self._active['deadline'] if self._active is not None else None
+
     def cancel(self):
         with self._lock:
             if self._active is None:
@@ -81,17 +87,20 @@ class ReceiverConfirmation:
         if current() is not True: return 'unsupported_context'
         with self._lock:
             if self._active is not None: return 'busy'
-            state = {'choice': None, 'chosen': threading.Event(), 'closed': threading.Event()}
+            deadline = self._clock() + self._timeout
+            state = {'choice': None, 'chosen': threading.Event(), 'closed': threading.Event(),
+                     'deadline': deadline}
             self._active = state
-        deadline = self._clock() + self._timeout
 
         def choose(approved):
             with self._lock:
                 if self._active is not state or state['choice'] is not None:
                     return False
                 state['choice'] = ('success' if approved is True else 'permission_denied')
-                if cancel_event.is_set() or self._clock() >= deadline:
+                if cancel_event.is_set():
                     state['choice'] = 'cancelled'
+                elif self._clock() >= deadline:
+                    state['choice'] = 'permission_denied'
                 state['chosen'].set()
                 return True
 
@@ -111,7 +120,8 @@ class ReceiverConfirmation:
                 state['chosen'].set()
         if not state['chosen'].wait(max(0, deadline - self._clock())):
             with self._lock:
-                state['choice'] = 'cancelled'
+                if state['choice'] is None:
+                    state['choice'] = 'cancelled' if cancel_event.is_set() else 'permission_denied'
 
         def closed():
             with self._lock:

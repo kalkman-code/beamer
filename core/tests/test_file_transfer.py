@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import subprocess
 import tempfile
@@ -59,6 +58,22 @@ class PeerGenerationTests(unittest.TestCase):
             key = next(iter(self.endpoint._local))
             action, args = self.endpoint._local.pop(key)
             action(*args)
+
+    def test_sender_receives_paste_outcome_only_for_the_current_file_offer(self):
+        peer, ident = b"p" * 16, "a" * 32
+        self.endpoint.peer_up(peer, ["files_v1"])
+        self.drain_local()
+        notices = []
+        self.endpoint._send_notice = notices.append
+        transfer = self.endpoint._new(ident, peer, "send")
+        transfer.update(clipboard=True, manifest=[{}], digest="b" * 64, state="awaiting_accept")
+        for _ in range(2):
+            self.endpoint._receive(peer, dict(kind="manifest_ack", id=ident, next=1, paste="limit"))
+        transfer.update(accepted=True, state="transferring")
+        for _ in range(2):
+            self.endpoint._receive(peer, dict(kind="complete", id=ident, manifest="b" * 64, paste="failed"))
+        self.assertEqual([row["state"] for row in notices], ["paste_limit", "paste_failed"])
+        self.assertEqual(transfer["state"], "complete")
 
     def test_dragged_desktop_omits_implicit_metadata_but_keeps_explicit_selection(self):
         with tempfile.TemporaryDirectory() as work:
@@ -124,7 +139,9 @@ class PeerGenerationTests(unittest.TestCase):
 
 class TransfersTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="files-test-", dir=Path(__file__).parent))
+        self.temporary = tempfile.TemporaryDirectory(prefix="files-test-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
         self.a_id, self.b_id = b"a" * 16, b"b" * 16
         self.frames = []
         self.hold = []
@@ -146,13 +163,14 @@ class TransfersTest(unittest.TestCase):
             return True
         self.a = FileTransfers(send_a, lambda: self.settings.copy())
         self.b = FileTransfers(send_b, lambda: self.settings.copy())
+        self.addCleanup(self.a.close)
+        self.addCleanup(self.b.close)
         self.a.peer_up(self.b_id, ["files_v1"])
         self.b.peer_up(self.a_id, ["files_v1"])
 
-    def tearDown(self):
-        self.a.close()
-        self.b.close()
-        shutil.rmtree(self.root)
+    def test_temp_root_uses_system_temp_directory(self):
+        self.assertEqual(self.root.resolve().parent, Path(tempfile.gettempdir()).resolve())
+        self.assertNotEqual(self.root.resolve().parent, Path(__file__).resolve().parent)
 
     def test_decimal_limits_preserve_profile_keys_and_cap_staging(self):
         self.assertEqual(self.a._limit(), 2_000_000)
@@ -495,6 +513,8 @@ class TransfersTest(unittest.TestCase):
         self.assertEqual([], list((self.root / "received").iterdir()))
 
     def test_disabled_receiving_and_old_peer_send_nothing(self):
+        notices = []
+        self.a._send_notice = notices.append
         source = self.root / "data"
         source.write_text("test")
         self.a.peer_up(self.b_id, [])
@@ -506,6 +526,22 @@ class TransfersTest(unittest.TestCase):
         ident = self.a.offer(self.b_id, [str(source)])
         self.wait(lambda: self.row(self.a, ident).get("state") == "rejected")
         self.assertFalse((self.root / "received").exists())
+        self.wait(lambda: notices and notices[-1]["state"] == "rejected")
+        self.assertEqual([row["state"] for row in notices], ["error", "awaiting_accept", "rejected"])
+        self.assertIn("On Office, turn on Allow incoming file offers", file_transfer.send_status_text(
+            "rejected", "Office", notices[-1]["error"]))
+
+    def test_sender_notices_explain_limits_without_repeating_arbitrary_remote_text(self):
+        for reason, words in (("Files exceed the configured size or entry limit", "smaller selection"),
+                              ("Invalid file offer or size limit exceeded", "Incoming size limit"),
+                              ("No destination folder", "Choose a folder"),
+                              ("[Errno 5] Cannot protect received folder permissions", "another folder"),
+                              ("There is not enough free space", "Free up space")):
+            message = file_transfer.send_status_text("error", "Office", reason)
+            self.assertIn("Office", message)
+            self.assertIn(words, message)
+        self.assertNotIn("private", file_transfer.send_status_text("error", "Office", "/private/file"))
+        self.assertFalse(file_transfer.send_status_text("cancelled", "Office"))
 
     def test_when_off_decline_and_allow_once_leave_receiving_off(self):
         self.settings["files_receive"] = False

@@ -332,12 +332,13 @@ class Asks3Rows(unittest.TestCase):
                     expected = retained.setdefault((page, key), retained_controls)
                     self.assert_values_retained(retained_controls, expected)
                     controls[page] += len(retained_controls)
-                    if disclosure is getattr(ledger, "pending_disclosure", None) \
+                    if disclosure in (getattr(ledger, "pending_disclosure", None),
+                                      getattr(self.window, "groups_more", None)) \
                             and not disclosure.button.isVisibleTo(ledger):
-                        # 8cb28a7a3: Shared desk shows its chevron only while a group request
-                        # waits; a chevron a user cannot reach must hide an empty well. Any other
-                        # hidden chevron still goes through the clicks below, and fails there.
-                        self.assertFalse(retained_controls, f"{page}/{key}: hidden chevron hides controls")
+                        # Shared desk hides pending_disclosure until a group request waits, and
+                        # Computers hides groups_more while the group form itself is hidden.
+                        if disclosure is getattr(ledger, "pending_disclosure", None):
+                            self.assertFalse(retained_controls, f"{page}/{key}: hidden chevron hides controls")
                         self.assertFalse(disclosure.is_open, f"{page}/{key}: hidden chevron left open")
                         continue
                     if disclosure.is_open:

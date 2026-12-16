@@ -3,6 +3,7 @@ import io
 import json
 import unittest
 
+from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 from probes import ssh_corner_probe
 
 

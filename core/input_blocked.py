@@ -52,8 +52,8 @@ def text(read_message: dict, name: str) -> str:
                   "cannot control. Close it with that computer's own mouse or keyboard. Esc closes a "
                   "menu.").format(name=name, app=app)
     if read_message.get("admin_setting"):
-        return tr("{name} blocked input to an administrator window. "
-                  "Turn on administrator control on {name}.").format(name=name)
+        return tr("Your pointer came back from {name}. Windows blocked input to an administrator window. "
+                  "On {name}, choose Restart with admin in Readiness.").format(name=name)
     return tr("Your pointer came back from {name}. {app} on {name} runs as administrator, so Windows "
               "blocks Beamer. Close it with that computer's own mouse or keyboard. Esc closes a "
               "menu.").format(name=name, app=app)
@@ -68,7 +68,7 @@ def home_text(kind: str, app: str, *, admin_setting: bool = False) -> str:
                   "back here. Close it, then cross again. Esc closes a menu.").format(app=app)
     if admin_setting:
         return tr("{app} runs as administrator and took this PC's mouse and keyboard, so Beamer brought them "
-                  "back here. Close it, then cross again, or turn on Run Beamer as administrator.").format(app=app)
+                  "back here. Close it, then cross again, or choose Restart with admin in Readiness.").format(app=app)
     return tr("{app} runs as administrator and took this PC's mouse and keyboard, so Beamer brought them "
               "back here. Close it, then cross again.").format(app=app)
 

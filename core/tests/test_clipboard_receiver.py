@@ -196,6 +196,9 @@ class ClipboardReceiverTests(unittest.TestCase):
         self.source.send(A, {"representations": {"text/plain": b"private"}}, CAPS)
         self.pump()
         self.assertEqual(self.adapter.writes, [])
+        status = self.source.status()
+        self.assertEqual(status["peer"], A)
+        self.assertIn("On Office, turn on Accept shared clipboard", clipboard.send_problem_text(status["detail"], "Office"))
 
     def test_rich_messages_require_both_peers_to_advertise_support(self):
         for caps, own_caps in ((CAPS - {clipboard.CAPABILITY}, CAPS), (CAPS, CAPS - {clipboard.CAPABILITY})):

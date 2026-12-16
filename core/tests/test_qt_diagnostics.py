@@ -18,11 +18,12 @@ class State(Enum):
 
 
 class QtDiagnosticTests(unittest.TestCase):
-    def app(self, platform="win32", release="10.0.26100"):
+    def app(self, platform="win32", release="10.0.26100", build=None):
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication",
                            ["_diagnostic_export", "_record_diagnostic_connection", "_set_status", "_on_sending",
                             "_refresh_redirect_controls"], dict(
                                ServerState=State, VERSION="1.5.0-rc.1",
+                               packaged_build=lambda: build,
                                sys=SimpleNamespace(platform=platform),
                                platform=SimpleNamespace(release=lambda: release, win32_ver=lambda: ("11", release, "", "")),
                                protocol=SimpleNamespace(LINK_VERSION=6)))

@@ -9,6 +9,7 @@ from time import monotonic
 
 from core import protocol
 from core.group_store import GroupStore, PortableGroupStore
+from core.i18n import CONSENT_SECONDS
 
 MAX_REQUESTS_PER_LINK = 64
 APPROVAL_TIMEOUT = 60
@@ -272,8 +273,12 @@ class AudioApprovals:
             if self._dirty and monotonic() >= self._retry_save_at:
                 self._save()
             expired = []
-            for peer, pending in self._pending.items():
-                if pending.state != 'expired' and pending.expired():
+            for peer, pending in tuple(self._pending.items()):
+                if pending.state == 'incoming' and pending.expired():
+                    if self._send(pending.link, 'decline', pending.request):
+                        del self._pending[peer]
+                        expired.append(peer)
+                elif pending.state != 'expired' and pending.expired():
                     pending.state = 'expired'
                     expired.append(peer)
             for link in self._links.values():
@@ -494,6 +499,7 @@ class AudioApprovals:
             state = 'confirming'
         else:
             state = 'incoming'
-        self._pending[peer] = _Pending(link, request, state,
-                                       local_request=pending.local_request if pending else None)
+        self._pending[peer] = _Pending(
+            link, request, state, local_request=pending.local_request if pending else None,
+            expires_at=monotonic() + (CONSENT_SECONDS if state == 'incoming' else APPROVAL_TIMEOUT))
         return True

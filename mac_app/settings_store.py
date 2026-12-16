@@ -253,6 +253,7 @@ def config_to_raw(cfg):
         "pointer_source": cfg.pointer_source,
         "key_routes": copy.deepcopy(cfg.key_routes),
         "key_route_sources": copy.deepcopy(cfg.key_route_sources),
+        "media_route_mode": cfg.media_route_mode,
         "mouse_back_home": cfg.mouse_back_home,
         "home_pill": cfg.home_pill,
         "mouse_forward_cycle": cfg.mouse_forward_cycle,
@@ -968,6 +969,9 @@ class SettingsStore:
             raise SettingsError("tray_response_time must be true or false")
         if not isinstance(settings["sidebar_by_task"], bool):
             raise SettingsError("sidebar_by_task must be true or false")
+        if ("centre_pointer_on_leave" in settings["crossing"]
+                and not return_edge.valid_centre_pointer_on_leave(settings["crossing"]["centre_pointer_on_leave"])):
+            raise SettingsError("crossing.centre_pointer_on_leave must be true or false")
         if "display_peers" in settings:
             _validate_display_peers(settings["display_peers"])
         if settings["phone_zone"] != _normalise_phone_zone(settings["phone_zone"]):
@@ -1162,8 +1166,9 @@ class SettingsStore:
             return self._complete(settings)
 
     def _validate(self, cfg):
-        from core.key_routes import validate_routes, validate_sources
+        from core.key_routes import validate_media_mode, validate_routes, validate_sources
         try:
+            validate_media_mode(cfg.media_route_mode)
             validate_routes(cfg.key_routes)
             validate_sources(cfg.key_route_sources)
         except ValueError as exc:
@@ -1232,6 +1237,9 @@ class SettingsStore:
             raise SettingsError("crossing.local_displays must be true or false")
         if "cursor_centering" in crossing and not return_edge.valid_cursor_centering(crossing["cursor_centering"]):
             raise SettingsError(f"crossing.cursor_centering must be one of: {', '.join(return_edge.CURSOR_CENTERING_MODES)}")
+        if ("centre_pointer_on_leave" in crossing
+                and not return_edge.valid_centre_pointer_on_leave(crossing["centre_pointer_on_leave"])):
+            raise SettingsError("crossing.centre_pointer_on_leave must be true or false")
         if "crossing_excluded_apps" in crossing:
             try:
                 crossing_gate_module.validate_exclusions(crossing["crossing_excluded_apps"])

@@ -17,8 +17,9 @@ class AudioRow:
 
 
 def audio_menu(settings, service, _online):
-    raw, _peer, sound, _mic, prompt, incoming = audio_page_model(settings, service)
-    status = prompt[1] if prompt else incoming[2] if incoming else sound.message
+    raw, _peer, sound, mic, prompt, incoming = audio_page_model(settings, service)
+    status = (prompt[1] if prompt else incoming[2] if incoming else
+              sound.message if sound.needs_attention or not mic.needs_attention else mic.message)
     return status, (AudioRow(tr(HEAR), 'hear_controlled', not raw['hear_controlled'],
                              raw['hear_controlled'], service is not None),)
 

@@ -36,7 +36,7 @@ def content(card):
         elif isinstance(view, (AppKit.NSControl, AppKit.NSTextView)):
             yield view
             return
-        elif (type(view).__name__ != '_CapabilityHeader' and not isinstance(view, overview_page._Hover)
+        elif (type(view).__name__ not in ('_CapabilityHeader', '_DisclosureHeader') and not isinstance(view, overview_page._Hover)
               and (isinstance(view, widgets.Pressable) and view.accessibilityRole() != AppKit.NSAccessibilityGroupRole
                    or _takes_mouse(type(view)) or isinstance(view, widgets._PreviewCaption))):
             yield view
@@ -163,6 +163,10 @@ class CardContentInsetsTests(unittest.TestCase):
                 for page in control.pages:
                     fixture.click(control.sidebar.rows[page][1]) if page in control.sidebar.rows else control._select_page(page)
                     self.assertEqual(control.page, page)
+                    if page == 'computers':
+                        control.groups_more.set_open(True)
+                        control.sharing_more.set_open(True)
+                        control.connection_more.set_open(True)
                     for state in page_states(control, page):
                         fixture.fixture.settle(control.window)
                         if page == 'computers':

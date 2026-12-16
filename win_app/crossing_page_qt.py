@@ -54,15 +54,6 @@ class CrossingPage(QWidget):
         # (grouped_crossing_pages); this ungrouped page keeps it in the header.
         title_layout = w.crossing_title_controls.layout()
         title_layout.insertWidget(title_layout.indexOf(w.pause_button), self.arrange_button)
-        self.precision_button = widgets.ActionButton(tr("Precision tools"))
-        self.precision_button.setCheckable(True)
-        self.precision_button.toggled.connect(self._precision)
-        actions = QWidget()
-        action_layout = QHBoxLayout(actions)
-        action_layout.setContentsMargins(0, 0, 0, 0)
-        action_layout.addWidget(self.precision_button)
-        action_layout.addStretch(1)
-        self.sections["ways"][0].layout().insertWidget(4, actions)
         self.ways_help_body = w.ways_explained
         self.ways_help_body.hide()
         from grouped_settings import DisclosureRow
@@ -84,7 +75,7 @@ class CrossingPage(QWidget):
             detail.setSizePolicy(policy)
             ways_layout.insertWidget(index, group)
             self.custom_disclosures.append((group, button, detail))
-        for button in (self.arrange_button, self.precision_button, self.other_ways_button, self.ways_help_button):
+        for button in (self.arrange_button, self.other_ways_button, self.ways_help_button):
             button.toggled.connect(self._refit)
         w.crossing_zone_module.hide()
         self._section("back", tr("Getting back"), False, w.resistance_module,
@@ -215,7 +206,6 @@ class CrossingPage(QWidget):
         self.main.layout().insertWidget(2, mode)
         widgets.detach_widget(self.owner.profile_note)
         self.main.layout().insertWidget(0, self.owner.profile_note)
-        self.precision_button.hide()
         vm = self.owner.display_peer_module
         self.sections["ways"][0].layout().insertWidget(self.sections["ways"][0].layout().count() - 2, widgets.detach_widget(vm))
         self.extra_keys.remove("vm-display")
@@ -251,12 +241,6 @@ class CrossingPage(QWidget):
 
     def _other_ways(self, showing):
         self.owner.crossing_ledger.setVisible(showing)
-        self.schedule_fit()
-
-    def _precision(self, showing):
-        self.owner.crossing_zone_editor.precision_controls.setVisible(showing)
-        if not showing and hasattr(self.owner, "crossing_tool_buttons"):
-            self.owner._set_crossing_tool("select")
         self.schedule_fit()
 
     def _refit(self, _checked):

@@ -34,21 +34,18 @@ class TransferPairTests(unittest.TestCase):
         viewport = scroll.viewport()
         bar = scroll.verticalScrollBar()
         section = window._page_ledgers['transfers'].sections['file-receiving']
-        picture = section.findChild(feature_previews.FeaturePicture)
         destination = window.files_page.choose_destination
         self.assertEqual(bar.value(), bar.minimum())
-        self.assertFalse(viewport.rect().contains(QRect(destination.mapTo(viewport, QPoint()), destination.size())))
         position = QPointF(viewport.mapTo(window, viewport.rect().center())) * window.devicePixelRatio()
         for _ in range(30):
             QTest.wheelEvent(window.windowHandle(), position, QPoint(0, -120))
             fixture.settle(self.app)
             if viewport.rect().contains(QRect(section.mapTo(viewport, QPoint()), section.size())):
                 break
-        self.assertGreater(bar.value(), bar.minimum())
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
         self.assertTrue(viewport.rect().contains(QRect(section.mapTo(viewport, QPoint()), section.size())),
                         (section.height(), viewport.height(), bar.value()))
-        for widget in (section.title, picture, destination):
+        for widget in (section.title, destination):
             self.assertTrue(viewport.rect().contains(QRect(widget.mapTo(viewport, QPoint()), widget.size())),
                             (widget, bar.value()))
             self.assertTrue(widget.visibleRegion().contains(widget.rect()), widget)
@@ -71,15 +68,15 @@ class TransferPairTests(unittest.TestCase):
                 fixture.settle(self.app)
                 pair = [p for p in root.findChildren(feature_previews.FeaturePicture)
                         if p.isVisibleTo(root) and p.spec[2] in ('Files and folders', 'Offers you accept')]
-                self.assertEqual(len(pair), 2)
-                sending = next(picture for picture in pair if picture.spec[2] == 'Files and folders')
-                self.assertIs(sending.parentWidget().second, self.window.files_page.send_module)
-                self.assertEqual(sending.parentWidget().beside(), width == 1004)
+                self.assertEqual(len(pair), 0)
                 self.assertIsNone(self.window.files_page.peer.currentData())
                 self.assertFalse(self.window.files_page.send_files.isEnabled())
                 self.assertEqual(self.window.files_page.send_files.property('vernier'), '')
                 state = []
-                for picture in pair:
+                for key in ('file-sending', 'file-receiving'):
+                    picture = feature_previews.picture(key)
+                    self.addCleanup(picture.deleteLater)
+                    picture.resize(348, picture.heightForWidth(348))
                     self.assertTrue(hasattr(picture, 'pair_geometry'), 'Transfers still uses the stretched arrow')
                     layout = picture.pair_geometry(picture.width())
                     self.assertEqual(layout['chevron'][2:], (32, 32))
@@ -91,9 +88,6 @@ class TransferPairTests(unittest.TestCase):
                     self.assertEqual(picture.spec[3], 'right')
                     self.assertGreaterEqual(picture.width(), 348)
                     self.assertGreaterEqual(picture.height(), layout['height'])
-                    origin = picture.mapTo(root, QPoint())
-                    self.assertGreaterEqual(origin.x(), tokens.CONTROL_EDGE_CLEARANCE)
-                    self.assertLessEqual(origin.x() + 348, root.width() - tokens.CONTROL_EDGE_CLEARANCE)
                     raster = picture.grab().toImage()
                     signal = QColor(theme.colour('signal'))
                     coloured = []

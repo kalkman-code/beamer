@@ -85,7 +85,7 @@ class HeadlessPickerRefreshTests(unittest.TestCase):
         window = self.window
         window.headless_viewer_output.setCurrentIndex(window.headless_viewer_output.findData('1'))
         desktop = SimpleNamespace(display_map=lambda: {}, refresh_qt_screens=lambda: None)
-        with patch.object(kvm.platform, 'system', return_value='Windows'), \
+        with patch.object(kvm, '_NATIVE_PLATFORM', 'win32'), \
                 patch.object(window.sender, '_desktop_module', return_value=desktop), \
                 patch('physical_sizes.measure', side_effect=lambda *_args, **_kwargs: dict(self.outputs)):
             self.native_refresh(window)

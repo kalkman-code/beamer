@@ -69,7 +69,7 @@ class AsymmetricConnectionTests(unittest.TestCase):
         forward.start()
         self.assertTrue(wait_for(lambda: forward.live() and bool(incoming.states)))
         self.assertFalse(reverse.live())
-        self.assertIn("timed out", incoming.last_text())
+        self.assertIn("did not answer in time", incoming.last_text())
         self.assertEqual(first.responder.links(), set())
         self.assertEqual(second.responder.links(), {HERE})
 

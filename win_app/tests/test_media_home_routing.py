@@ -33,16 +33,18 @@ def policy_callbacks(app):
     return {item.arg: eval(compile(ast.Expression(item.value), "kvm_bridge_win.py", "eval"),
                            {"self": app, "media_key_policy": media_key_policy})
             for item in call.keywords if item.arg in (
-                "media_keys_allowed", "media_keys_send_allowed", "media_keys_follow_pointer")}
+                "media_keys_allowed", "media_keys_send_allowed", "media_keys_follow_pointer",
+                "key_route_links", "away")}
 
 
 class MediaHomeRoutingTests(unittest.TestCase):
-    def pair(self, policy, negotiated_hold=False):
+    def pair(self, policy, negotiated_hold=False, receiver_policy="follow"):
         caps = [cap for cap in h.CAPS if cap != protocol.CROSSING_HOLD_CAPABILITY]
         if negotiated_hold:
             caps.append(protocol.CROSSING_HOLD_CAPABILITY)
         machine = h.Machine([h.entry(h.B, "Near", platform="windows")], caps=caps).start()
         self.addCleanup(machine.stop)
+        machine.responder._media_keys_allowed = lambda: media_key_policy.permits_receive(receiver_policy)
         settings = h.Settings([h.entry(h.HERE, "Far", token=h.TOKENS[h.B],
                                      host="127.0.0.1", port=machine.port, platform="macos")], own=h.B)
         book = receiver.PeerBook(settings.load, settings.save)
@@ -66,6 +68,8 @@ class MediaHomeRoutingTests(unittest.TestCase):
         app.sender = link
         app.server = h.Machine([]).responder
         callbacks = policy_callbacks(app)
+        app.server._away = callbacks["away"]
+        app.server._key_route_links = callbacks["key_route_links"]
         app.server._media_keys_send_allowed = callbacks["media_keys_send_allowed"]
         app.server._media_keys_allowed = callbacks["media_keys_allowed"]
         app.server._media_keys_follow_pointer = callbacks["media_keys_follow_pointer"]
@@ -74,6 +78,22 @@ class MediaHomeRoutingTests(unittest.TestCase):
         app._configure_trigger(app._config)
         app._refresh_tray_state = app._refresh_pause_controls = app._refresh_window = lambda: None
         return app, machine
+
+    def test_media_stays_on_windows_when_the_mac_declines_keyboard_media(self):
+        app, machine = self.pair("follow", receiver_policy="local")
+        for name, vk in (("volume_up", 0xAF), ("media_play_pause", 0xB3)):
+            with self.subTest(key=name):
+                consumed = [app._on_hook_key(name, down, vk) for down in (True, False)]
+                self.barrier(app)
+                self.assertEqual(self.seen(machine), [])
+                self.assertEqual(consumed, [False, False])
+        machine.responder._media_keys_allowed = lambda: True
+        machine.responder.key_routes_changed()
+        self.barrier(app)
+        for down in (True, False):
+            self.assertTrue(app._on_hook_key("volume_up", down, 0xAF))
+        self.barrier(app)
+        self.assertEqual(self.seen(machine), [("key", "volume_up", True), ("key", "volume_up", False)])
 
     def test_follow_pointer_ignores_fixed_media_destination_when_pointer_is_home(self):
         app, machine = self.pair("follow")

@@ -40,6 +40,26 @@ def allowing(value, direction):
     return value
 
 
+def route_mode(policy, mode):
+    """Before the split, Follow ignored both fixed destinations and grants."""
+    return mode or {"send": "send", "receive": "receive"}.get(policy, "off")
+
+
+def follows_pointer(policy, mode):
+    return permits_send(policy) and route_mode(policy, mode) not in ("send", "both")
+
+
+def grants_allowed(policy, mode):
+    return permits_receive(policy) and route_mode(policy, mode) in ("receive", "both")
+
+
+def changed_mode(policy, mode, direction, enabled):
+    current = route_mode(policy, mode)
+    send = enabled if direction == "send" else current in ("send", "both")
+    receive = enabled if direction == "receive" else current in ("receive", "both")
+    return ("both" if receive else "send") if send else ("receive" if receive else "off")
+
+
 def after_destination(policy, before, picked, routed):
     """One Media keys go to change: (the policy to restore or None, the policy to remember).
 
@@ -53,7 +73,3 @@ def after_destination(policy, before, picked, routed):
     if before is not None and before != policy and policy == allowing(before, "send"):
         return before, None
     return None, None
-
-
-def for_peer(value):
-    return {"send": "receive", "receive": "send"}.get(value, value)

@@ -179,7 +179,7 @@ class ScreenViewServiceTests(unittest.TestCase):
         self.assertTrue(self.service.handle(self.peer, request_message('a' * 32, 'small')))
         self.assertEqual(self.messages[-1]['status'], 'busy')
         source.request_approval.assert_not_called()
-        self.assertFalse(self.service.input_suppressed.is_set())
+        self.assertFalse(self.service.consent_pending.is_set())
 
     def test_viewer_limit_and_source_negotiation_cannot_be_overwritten(self):
         peers = [self.peer]
@@ -470,6 +470,7 @@ class ScreenViewServiceTests(unittest.TestCase):
         item.request_deadline = 10
         self.service._source_peer = self.peer.hex()
         self.service._source_request = request
+        self.service.consent_pending.set()
         self.service._source_generation = 3
         channel = SimpleNamespace(
             binding={"stream": "b" * 32, "source": self.local.hex(),
@@ -512,6 +513,7 @@ class ScreenViewServiceTests(unittest.TestCase):
         item.request_profile = "expanded"
         self.service._source_peer = self.peer.hex()
         self.service._source_request = request
+        self.service.consent_pending.set()
         self.service._source_generation = 7
         item.video.offer = lambda *_args, **_kwargs: {"type": "video_offer"}
         fake_socket = SimpleNamespace(getsockname=lambda: ("0.0.0.0", 12345), close=lambda: None)
@@ -967,7 +969,7 @@ class ScreenViewServiceTests(unittest.TestCase):
         source.request_approval = lambda *args: prompts.append(args)
         service = ScreenViewService(source=source, start_worker=False)
         request_id = "e" * 32
-        service.set_input_suppression_callback(
+        service.set_consent_callback(
             lambda _suppressed: service.cancel(self.peer, "cancelled-during-cleanup",
                                                request_id=request_id))
         try:
@@ -978,11 +980,11 @@ class ScreenViewServiceTests(unittest.TestCase):
             self.assertTrue(service.handle(
                 self.peer, request_message(request_id, "expanded")))
             self.assertEqual(prompts, [])
-            self.assertFalse(service.input_suppressed.is_set())
+            self.assertFalse(service.consent_pending.is_set())
         finally:
             service.close()
 
-    def test_pending_source_consent_exposes_input_suppression(self):
+    def test_source_consent_stays_pending_until_an_answer_or_remote_input(self):
         source = _Source()
         source.observe_safety = lambda: True
         service = ScreenViewService(source=source, start_worker=False)
@@ -993,7 +995,7 @@ class ScreenViewServiceTests(unittest.TestCase):
             ))
             message = request_message("a" * 32, "expanded")
             self.assertTrue(service.handle(self.peer, message))
-            self.assertTrue(service.input_suppressed.is_set())
+            self.assertTrue(service.consent_pending.is_set())
         finally:
             service.close()
 
@@ -1001,7 +1003,7 @@ class ScreenViewServiceTests(unittest.TestCase):
         source = _Source()
         service = ScreenViewService(source=source, start_worker=False)
         callbacks = []
-        service.set_input_suppression_callback(
+        service.set_consent_callback(
             lambda suppressed: callbacks.append((suppressed, service.lock._is_owned())))
         try:
             self.assertTrue(service.attach(
@@ -1019,7 +1021,7 @@ class ScreenViewServiceTests(unittest.TestCase):
         started = []
         source.request_approval = lambda *_args: started.append(True)
         service = ScreenViewService(source=source, start_worker=False)
-        service.set_input_suppression_callback(
+        service.set_consent_callback(
             lambda _suppressed: (_ for _ in ()).throw(RuntimeError("release failed")))
         try:
             self.assertTrue(service.attach(
@@ -1029,99 +1031,43 @@ class ScreenViewServiceTests(unittest.TestCase):
             self.assertTrue(service.handle(
                 self.peer, request_message("c" * 32, "expanded")))
             self.assertFalse(started)
-            self.assertFalse(service.input_suppressed.is_set())
+            self.assertFalse(service.consent_pending.is_set())
             self.assertEqual(self.messages[-1]["status"], "unavailable")
         finally:
             service.close()
 
-    def test_shared_injection_boundary_drops_input_during_pending_consent(self):
-        service = SimpleNamespace(input_suppressed=threading.Event())
-        book = SimpleNamespace(setup_consent_active=False)
+    def test_input_interrupts_screen_approval_without_releasing_or_dropping_keys(self):
         responder = object.__new__(receiver.LinkResponder)
-        responder._book = book
-        responder._screen_view_service = service
-        calls = []
-        responder._check_available = lambda: True
-        responder._lock = threading.RLock()
-        responder._injector = SimpleNamespace(inject_key=lambda *args, **kwargs: calls.append(args))
-        responder._links = {}
-        responder._pending_releases = {}
-        link = SimpleNamespace(pointer_gesture=[])
-        for prompt in ("screen", "setup"):
-            with self.subTest(prompt=prompt):
-                book.setup_consent_active = prompt == "setup"
-                if prompt == "screen":
-                    service.input_suppressed.set()
-                else:
-                    service.input_suppressed.clear()
-                responder._inject_locked(link, dict(
-                    type=receiver.protocol.MSG_KEYDOWN, key="a", us="a"))
-                responder._on_key_route(link, receiver.key_routes.key_message("f1", True))
-                self.assertEqual(calls, [])
-
-    def test_pending_consent_releases_held_input_and_routed_keys(self):
-        service = SimpleNamespace(input_suppressed=threading.Event())
-        service.input_suppressed.set()
-        responder = object.__new__(receiver.LinkResponder)
-        responder._screen_view_service = service
+        responder._book = SimpleNamespace(setup_consent_active=True)
         responder._lock = threading.RLock()
         responder._pending_releases = {}
         responder._lease_modes = {}
-        responder._independent_mode = False
-        responder._gamepad = None
-        responder._gamepad_failed = set()
-        responder._injector = SimpleNamespace(
-            inject_key=lambda name, down, **_kw: calls.append((name, down)),
-            inject_mouse_button=lambda name, down: calls.append((name, down)),
-            release_all=lambda: None,
-        )
-        calls = []
-        link = reset_receiver_cursor(_HashableLink(
-            pointer_gesture=[{"type": receiver.protocol.MSG_KEYDOWN}],
-            key_route_held={"f1"},
-            swallowed_keys=set(),
-            held={("key", "a"): "a"}, category_held={"keyboard": {}, "mouse": {}},
-            peer_id=b"p" * 16, name="peer", closed=threading.Event(),
-        ))
-        responder._links = {link.peer_id: link}
-        responder._screen_consent(True)
-        self.assertEqual(calls, [("f1", False), ("a", False)])
+        responder._claiming = responder._owner = None
+        responder._injector = mock.Mock()
+        link = _HashableLink(pointer_gesture=[], held={("key", "a"): "a"}, key_route_held={"f1"})
+        responder._links = {self.peer: link}
+        with self.assertRaises(RuntimeError):
+            responder._screen_consent(True)
+        responder._injector.inject_key.assert_not_called()
+        self.assertEqual(link.held, {("key", "a"): "a"})
+        self.assertEqual(link.key_route_held, {"f1"})
+        source = _Source()
+        source.request_approval = mock.Mock()
+        service = ScreenViewService(source=source, start_worker=False)
+        self.addCleanup(service.close)
+        responder._screen_stream_service = service
+        self.assertTrue(service.attach(self.peer, _Session(self.local, self.peer), "127.0.0.1",
+                                       self.caps, self.caps, self._post))
+        self.assertTrue(service.handle(self.peer, request_message("a" * 32, "expanded")))
+        approve = source.request_approval.call_args.args[2]
+        responder._inject_locked(link, dict(type=receiver.protocol.MSG_KEYUP, key="a", us="a"))
+        responder._injector.inject_key.assert_called_once_with("a", down=False, us="a")
         self.assertFalse(link.held)
-        self.assertFalse(link.key_route_held)
-        self.assertFalse(link.pointer_gesture)
-
-    def test_pending_consent_rejects_swallowed_injection_release_failures(self):
-        service = SimpleNamespace(input_suppressed=threading.Event())
-        service.input_suppressed.set()
-        responder = object.__new__(receiver.LinkResponder)
-        responder._screen_view_service = service
-        responder._lock = threading.RLock()
-        responder._pending_releases = {}
-        responder._lease_modes = {}
-        responder._independent_mode = False
-        responder._gamepad = None
-        responder._gamepad_failed = set()
-        error = OSError("injector unavailable")
-        def fail(*_args, **_kwargs):
-            raise error
-        responder._injector = SimpleNamespace(
-            inject_key=fail, inject_mouse_button=fail, release_all=fail)
-        link = reset_receiver_cursor(_HashableLink(
-            pointer_gesture=[{"type": receiver.protocol.MSG_KEYDOWN}],
-            key_route_held={"f1"}, held={("key", "a"): "a"},
-            swallowed_keys=set(),
-            category_held={"keyboard": {}, "mouse": {}},
-            peer_id=b"p" * 16, name="peer", closed=threading.Event(),
-        ))
-        responder._links = {link.peer_id: link}
-        with self.assertLogs(receiver.LOGGER, level="ERROR") as logged:
-            with self.assertRaises(RuntimeError):
-                responder._screen_consent(True)
-        self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
-                         [("core.receiver", "ERROR", "Could not release selected key %r for %s", ("f1", "peer"), OSError, error)] * 2
-                         + [("core.receiver", "ERROR", "Could not release %r for %s", ("a", "peer"), OSError, error)] * 2)
-        self.assertTrue(link.key_route_held)
-        self.assertTrue(responder._pending_releases)
+        self.assertFalse(responder._book.setup_consent_active)
+        self.assertFalse(service.consent_pending.is_set())
+        approve(mock.Mock())
+        self.assertEqual(self.messages[-1]["status"], "declined")
+        self.assertFalse(service.peers[self.peer.hex()].media_pending)
 
     def test_admitted_responder_dispatches_requests_to_shared_service(self):
         source = _Source()

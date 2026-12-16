@@ -34,6 +34,7 @@ LANDING_CLEAR_PX = CORNER_PX + 2
 PARTS = ("start", "middle", "end")
 CURSOR_CENTERING_MODES = ("off", "shortcut", "always")
 CURSOR_CENTERING_DEFAULT = "off"
+CENTRE_POINTER_ON_LEAVE_DEFAULT = False
 
 
 def valid_cursor_centering(mode) -> bool:
@@ -42,6 +43,14 @@ def valid_cursor_centering(mode) -> bool:
 
 def normalise_cursor_centering(mode) -> str:
     return mode if valid_cursor_centering(mode) else CURSOR_CENTERING_DEFAULT
+
+
+def valid_centre_pointer_on_leave(value) -> bool:
+    return type(value) is bool
+
+
+def normalise_centre_pointer_on_leave(value) -> bool:
+    return value is True
 
 
 def should_centre_arrival(mode, *, via_edge: bool) -> bool:
@@ -171,6 +180,35 @@ def monitor_centre(monitor: Rect) -> Tuple[int, int]:
     cx = _clear(monitor.x + monitor.width // 2, monitor.x, monitor.right)
     cy = _clear(monitor.y + monitor.height // 2, monitor.y, monitor.bottom)
     return int(cx), int(cy)
+
+
+def leave_monitor(monitors: List[Rect], pointer: Optional[Tuple[int, int]] = None) -> Optional[Rect]:
+    """The monitor the pointer left from: containing `pointer`, else nearest (for boundary rounding),
+    else the primary monitor."""
+    if not monitors:
+        return None
+    if pointer is not None:
+        px, py = int(round(pointer[0])), int(round(pointer[1]))
+        home = next((monitor for monitor in monitors if _contains(monitor, (px, py))), None)
+        if home is not None:
+            return home
+
+        def distance(monitor: Rect) -> int:
+            dx = max(monitor.x - px, 0, px - monitor.right)
+            dy = max(monitor.y - py, 0, py - monitor.bottom)
+            return dx + dy
+
+        return min(monitors, key=distance)
+    return primary_monitor(monitors)
+
+
+def leave_park_position(
+    monitors: List[Rect],
+    pointer: Optional[Tuple[int, int]] = None,
+) -> Optional[Tuple[int, int]]:
+    """Where to park this computer's pointer when control leaves: the centre of the screen it left from."""
+    screen = leave_monitor(monitors, pointer)
+    return monitor_centre(screen) if screen is not None else None
 
 
 def arrival_monitor(

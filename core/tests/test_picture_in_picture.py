@@ -40,14 +40,22 @@ class PictureInPictureTests(unittest.TestCase):
 
     def test_source_requires_current_local_approval_before_any_frame(self):
         self.service.handle(self.key, {'type': pip.MESSAGE, 'action': 'request', 'request': '1' * 32})
-        self.assertTrue(self.service.input_suppressed.is_set())
+        self.assertTrue(self.service.consent_pending.is_set())
         self.service.tick()
         self.assertFalse(any(m['action'] == 'frame' for m in self.sent))
         self.capture.approve(True)
-        self.assertFalse(self.service.input_suppressed.is_set())
+        self.assertFalse(self.service.consent_pending.is_set())
         self.tick()
         self.assertEqual([m['action'] for m in self.sent], ['status', 'status', 'frame'])
         self.assertEqual(self.sent[-1]['data'], base64.b64encode(JPEG).decode('ascii'))
+
+    def test_input_invalidates_consent_before_a_late_share_click(self):
+        self.service.handle(self.key, {'type': pip.MESSAGE, 'action': 'request', 'request': '1' * 32})
+        self.service.consent_pending.clear()
+        self.capture.approve(True, "private-display")
+        self.tick()
+        self.assertEqual(self.sent[-1]['status'], 'declined')
+        self.assertFalse(any(m['action'] == 'frame' for m in self.sent))
 
     def test_cancel_fences_late_approval_and_stops_capture(self):
         req = {'type': pip.MESSAGE, 'action': 'request', 'request': '1' * 32}
@@ -56,7 +64,7 @@ class PictureInPictureTests(unittest.TestCase):
         self.capture.approve(True)
         self.tick()
         self.assertFalse(any(m['action'] == 'frame' for m in self.sent))
-        self.assertFalse(self.service.input_suppressed.is_set())
+        self.assertFalse(self.service.consent_pending.is_set())
         self.assertGreater(self.capture.stops, 0)
 
     def test_viewer_close_passes_actual_writer_authority_gate(self):
@@ -136,7 +144,7 @@ class PictureInPictureTests(unittest.TestCase):
         approve(True)
         self.service.handle(self.key, message)
         self.assertIs(self.capture.approve, approve)
-        self.assertFalse(self.service.input_suppressed.is_set())
+        self.assertFalse(self.service.consent_pending.is_set())
 
     def test_incoming_request_publishes_waiting_before_local_consent(self):
         pending = []

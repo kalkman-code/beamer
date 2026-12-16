@@ -76,18 +76,23 @@ class Asks4AcceptanceTests(unittest.TestCase):
         window._select_page("features")
         window._page_ledgers["features"].select("media-keys")
         self.app.processEvents()
-        for policy in ("local", "send", "follow"):
-            button = window.media_policy_choice._buttons[policy]
-            self.assertTrue(button.isVisibleTo(window))
-            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        menu = window.route_media_target
+        self.assertTrue(menu.isVisibleTo(window))
+        self.assertFalse(window.features_page.route_disclosure.is_open)
+        self.assertFalse(window.route_source.isVisibleTo(window))
+        for target, policy in ((window._peer_entries[0]["id"], "send"), ("local", "local"), ("follow", "send")):
+            menu.setCurrentIndex(menu.findData(target))
             self.app.processEvents()
             self.assertEqual(window._config.media_policy, policy)
             self.assertEqual(app_config.load_config(window.config_path, unpaired_ok=True).media_policy, policy)
+            self.assertEqual(menu.currentData(), target)
+        QTest.mouseClick(window.media_receive, Qt.MouseButton.LeftButton)
+        self.assertEqual(app_config.load_config(window.config_path, unpaired_ok=True).media_policy, "follow")
         window._select_page("computers")
         window._select_page("features")
         window._page_ledgers["features"].select("media-keys")
         self.app.processEvents()
-        self.assertEqual(window.media_policy_choice.value, "follow")
+        self.assertEqual(window.route_media_target.currentData(), "follow")
 
     def test_navigation_clicks_remain_above_footer_at_minimum_height(self):
         window = self.window

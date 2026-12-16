@@ -700,7 +700,7 @@ class WlClipboardBackend:
                     proc.kill()
                     proc.wait(timeout=1.0)
                     LOGGER.warning("The clipboard is larger than Beamer sends; leaving it")
-                    return None
+                    raise OverflowError("Clipboard exceeds the size limit")
                 chunks.append(chunk)
             proc.wait(timeout=max(0.1, deadline - time.monotonic()))
             if proc.returncode != 0:
@@ -911,6 +911,8 @@ def _read_fd(fd: int, timeout: float = TIMEOUT_SECONDS, maximum: int = MAX_REPRE
             size += len(chunk)
             if size > min(MAX_BYTES, maximum):
                 LOGGER.warning("The clipboard is larger than Beamer sends; leaving it")
+                if strict:
+                    raise OverflowError("Clipboard exceeds the size limit")
                 return None
             chunks.append(chunk)
     finally:
@@ -1037,6 +1039,8 @@ def get_bundle(exclusions=(), *, strict=False):
         if ours_after or changes_after != changes or after != offered:
             return _empty_bundle(N_("Clipboard changed while reading"))
         return normalise_bundle({"representations": representations, "files": files})
+    except OverflowError:
+        return _empty_bundle(N_("Clipboard exceeds the size limit"))
     except Exception:
         if strict:
             raise OSError("the portal clipboard could not be read")

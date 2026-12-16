@@ -131,7 +131,7 @@ class QtPortKeypageTests(unittest.TestCase):
         ledger.select("settings-sharing")
         checks = self.window.same_checks
         self.assertEqual(set(checks), {"crossing", "design", "ways", "shortcut", "names", "everything"})
-        self.assertTrue(self.window.ways_module.isAncestorOf(checks["ways"]))
+        self.assertTrue(self.window.crossing_page.crossing_sharing.isAncestorOf(checks["ways"]))
         self.assertTrue(self.window.same_table.isAncestorOf(self.window.same_state_labels["ways"]))
         checks["everything"].click()
         self.settle()
@@ -191,10 +191,9 @@ class QtPortKeypageTests(unittest.TestCase):
         self.assertGreater(len(colours), 5, context)
 
     def assert_grouped_pictures(self):
-        # The Grouped pages (f05af31a1, 9b8133da6) mount a picture only above Transfers' sending and
-        # receiving sections, as the AppKit Grouped pages do; Keyboard and mouse carries none.
+        # Transfers (1b6d2116d) no longer mounts inline FeaturePicture diagrams on the page.
         before = self.path.read_bytes()
-        mounted = {"file-sending", "file-receiving"}
+        mounted = set()
         shown = set()
         for width in (640, 1300):
             self.window.resize(width, 720)

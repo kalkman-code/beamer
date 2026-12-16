@@ -53,7 +53,7 @@ class InputHelp(unittest.TestCase):
                 while parent is not None and parent is not page:
                     self.assertNotIsInstance(parent, grouped_settings.DisclosureRow)
                     parent = parent.parentWidget()
-                window.settings_filter.set_query('after control ends')
+                window.settings_filter.set_query('after you return')
                 entry = next(entry for entry in window.settings_filter.matches
                              if entry.page == 'features' and entry.key == 'idle-pointer')
                 window.settings_filter.open_result(entry)
@@ -93,8 +93,7 @@ class InputHelp(unittest.TestCase):
         control.toggled.connect(calls.append)
         interactive.layout().addWidget(widgets.label('Short control guidance.', 'note', wrap=True))
         interactive.layout().addWidget(control)
-        rows = [page._details(section, title, content) for title, content in
-                (('Long help', long), ('Interactive help', interactive))]
+        rows = [page._more(section, content) for content in (long, interactive)]
         self.window._select_page('features')
         fixture.settle(self.app)
         for row in rows:

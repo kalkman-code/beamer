@@ -66,7 +66,7 @@ class IOSScreenReceiverTests(unittest.TestCase):
         self.phone.key('keydown', 'a')
         self.barrier()
         self.assertIsNone(self.capture.approve)
-        self.assertFalse(self.service.input_suppressed.is_set())
+        self.assertFalse(self.service.consent_pending.is_set())
         self.assertFalse(self.service.needs_tick())
         self.assertEqual(self.machine.injected(), [])
 

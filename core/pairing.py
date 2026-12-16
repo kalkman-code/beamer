@@ -571,13 +571,15 @@ class PairingHost:
     `wall` gives unix seconds for `paired_at`."""
 
     def __init__(self, clock=time.monotonic, name: str = "", identity: bytes = b"", entropy=secrets.token_bytes,
-                 *, version: int = PAIRING_VERSION, platform: str = "", port: int = 0, peers=None, store=None, wall=time.time):
+                 *, version: int = PAIRING_VERSION, platform: str = "", port: int = 0, peers=None, store=None, wall=time.time,
+                 peer_allowed=None):
         if version in (PAIRING_V3, PAIRING_SERVER):
             _check_own(identity, platform, port)
         self.clock = clock
         self.name = name[:MAX_NAME_CHARS]
         self.identity = identity
         self._entropy = entropy
+        self.peer_allowed = peer_allowed
         self.version = version
         self.platform = platform
         self.port = port
@@ -802,6 +804,10 @@ class PairingHost:
             there = self.v3 and message.get("error") == ERROR_KNOWN
             return self._end(MSG_PAIR_DONE, sent, pair_id, ERROR_REFUSED, "known_there" if there else "refused")
         if self.v3:
+            # Confirmations carry no platform. Recheck the authenticated start
+            # before persisting trust if the desktop gate closed mid-exchange.
+            if self.peer_allowed is not None and not self.peer_allowed(bound):
+                return self._end(MSG_PAIR_DONE, sent, pair_id, ERROR_REFUSED, "refused")
             return self._keep(bound, sent, pair_id)
         self.paired = (bound["token"], bound["name"])
         return self._done(sent, pair_id, bound)
@@ -1976,7 +1982,8 @@ class PairingService(Discovery):
         self.announce_to = announce_to
         self.wall = wall
         self.host = PairingHost(clock, self.name, identity, version=pairing_version, platform=platform, port=port_getter(),
-                                peers=self._peer_entries, store=store, wall=wall)
+                                peers=self._peer_entries, store=store, wall=wall,
+                                peer_allowed=feature_flags.phone_peer_allowed)
         self._host_lock = threading.Lock()
         self._listener = None
         self._listener_lock = threading.Lock()
@@ -2176,7 +2183,7 @@ class PairingService(Discovery):
 
         Reading these never starts or renews the explicit 60-second session.
         """
-        if not feature_flags.PHONE_FEATURES:
+        if not feature_flags.phone_qr_enabled():
             return {}
         inner = self.qr_text(address)
         return {platform: pocket_qr_text(inner, platform) if inner else url
@@ -2185,7 +2192,7 @@ class PairingService(Discovery):
     def machines(self) -> list:
         """Every machine heard from recently: pcs()'s fields, with `platform` and, while its code
         is up, `id`."""
-        return self.pcs()
+        return feature_flags.runtime_peers(self.pcs())
 
     def stop(self) -> None:
         super().stop()

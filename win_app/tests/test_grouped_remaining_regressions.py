@@ -19,6 +19,7 @@ class ComputerMetrics(fixture.QtPortPages):
             self.window._select_page('computers')
             fixture.settle(self.app)
             for row in self.window.machines.rows.values():
+                row.more.set_open(True)
                 row.set_disk_usage('12 GB free')
                 row.set_response_metrics(12, 15, 3)
             fixture.settle(self.app)
@@ -108,8 +109,46 @@ class UISweepRegressions(unittest.TestCase):
                        for x in range(pixels.width()) for y in range(pixels.height())}
             self.assertGreater(len(colours), 1)
 
+    def test_transfer_details_keep_feedback_and_everyday_choices_visible(self):
+        from pathlib import Path
+        window = self.window
+        window._select_page('transfers')
+        fixture.settle(self.app)
+        files = window.files_page
+        clipboard = window.clipboard_privacy
+        portal = window.pinned_portal_settings
+        page = window._page_ledgers['transfers']
+        before = Path(window.config_path).read_bytes()
+        self.assertEqual(len(page.disclosures), 3)
+        self.assertEqual(len({row.button.accessibleName() for row in page.disclosures}), 3)
+        for row, controls in zip(page.disclosures, (
+                (clipboard.exclusions,), (files.maximum, files.clipboard_paste, files.clipboard_paste_max),
+                (portal.peer, portal.screen, portal.position, portal.idle_opacity, portal.receive))):
+            self.assertFalse(row.is_open)
+            for control in controls:
+                self.assertFalse(control.isVisibleTo(window))
+            row.button.click()
+            fixture.settle(self.app)
+            for control in controls:
+                self.assertTrue(control.isVisibleTo(window))
+            row.button.click()
+            fixture.settle(self.app)
+        for control in (clipboard.send, clipboard.receive, clipboard.status, files.receive, files.destination_note,
+                        files.choose_destination, files.send_files, files.send_folder, files.paste, files.transfers,
+                        portal.enabled, portal.status):
+            self.assertTrue(control.isVisibleTo(window), control)
+        previous = files.receive.isChecked()
+        with patch.object(files, 'save', return_value=False):
+            files.receive_changed(not previous)
+        self.assertEqual(files.receive.isChecked(), previous)
+        self.assertTrue(files.receive_feedback.isVisibleTo(window))
+        self.assertIn('could not be saved', files.receive_feedback.text())
+        self.assertEqual(Path(window.config_path).read_bytes(), before)
+
     def test_transferred_field_keeps_focus_while_typing(self):
         self.window._select_page('computers')
+        self.window.connection_more.set_open(True)
+        QTest.qWait(250)
         fixture.settle(self.app)
         field = self.window.port_entry
         page = self.window._page_ledgers['computers']
@@ -158,6 +197,15 @@ class UISweepRegressions(unittest.TestCase):
             self.window._select_page(key)
             if key == 'audio':
                 self.window.audio_page.open_more()
+            if key == 'computers':
+                self.window.connection_more.set_open(True)
+            for control in views:
+                parent = control.parentWidget()
+                while parent is not None:
+                    if isinstance(parent, DisclosureRow):
+                        parent.set_open(True)
+                    parent = parent.parentWidget()
+            QTest.qWait(250)
             fixture.settle(self.app)
             root = self.window.stack.currentWidget()
             for control in views:
@@ -179,10 +227,13 @@ class UISweepRegressions(unittest.TestCase):
                     self.assertGreater(len(colours), 1, (key, control.accessibleName(), chain))
 
     def test_grouped_reading_uses_available_width_and_has_one_caption(self):
-        for key, captions in (('features', ('Input to send', 'Visiting pointer speed', 'Visiting scroll speed')),
+        for key, captions in (('features', ('Send from this computer', 'Pointer speed', 'Scroll speed')),
                               ('crossing', ('How you press it', 'Shortcut goes to', 'Shake sensitivity')),
                               ('computers', ('Group to manage', 'Member computer', 'Introduce to'))):
             self.window._select_page(key)
+            if key == 'computers':
+                self.window.groups_more.set_open(True)
+                self.window.sharing_more.set_open(True)
             fixture.settle(self.app)
             root = self.window.stack.currentWidget()
             for caption in captions:

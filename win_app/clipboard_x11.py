@@ -306,7 +306,9 @@ def _read_bundle(exclusions=()):
         if counter != _change_counter or _selection_owner()[0] != owner:
             return _empty_bundle(N_("Clipboard changed while reading"))
         return normalise_bundle({"representations": representations, "files": files})
-    except (ValueError, UnicodeError, RuntimeError):
+    except (ValueError, UnicodeError, RuntimeError) as error:
+        if str(error) == "Clipboard exceeds the size limit":
+            return _empty_bundle(N_("Clipboard exceeds the size limit"))
         return _empty_bundle(N_("Clipboard could not be read safely"))
 
 

@@ -7,7 +7,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from core.i18n import tr
-from grouped_settings import ChildWell, DisclosureRow, OptionRow, SectionPanel, details
+from grouped_settings import ChildWell, DisclosureRow, OptionRow, SectionPanel
 import theme
 import tokens
 import widgets
@@ -27,7 +27,7 @@ def _column(page):
 
 
 class InputPage(QWidget):
-    def __init__(self, owner, legacy):
+    def __init__(self, owner, groups):
         super().__init__()
         self.setProperty('vernier', 'plain')
         self.owner = owner
@@ -44,34 +44,15 @@ class InputPage(QWidget):
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(round(tokens.GROUPED['section_gap']))
-        # Anonymous live-refresh slots retain the original capabilities. Their roots must
-        # remain retired hosts, so those slots cannot reshape the newly mounted controls.
-        retired_capabilities = [cap for _item, cap in legacy._records]
+        # Retire the original capability objects onto hidden hosts so retained references
+        # cannot reshape the newly mounted controls.
+        retired_capabilities = [cap for _title, items in groups for cap in items]
         capabilities = {cap.key: replace(cap) for cap in retired_capabilities}
         self.legacy_hosts = [cap.controls for cap in capabilities.values()]
-
-        # The register can own single controls and header switches outside their modules.
-        legacy._adapt_timer.stop()
-        legacy.back_shortcut.setEnabled(False)
-        for item in list(legacy._inline_controls):
-            legacy._restore_inline(item)
-        for slot in legacy._header_toggles.values():
-            control, _parent, _layout, _position, _marker, caption, minimum, maximum = slot
-            control.setText(caption)
-            control.setMinimumWidth(minimum)
-            control.setMaximumWidth(maximum)
         for host in self.legacy_hosts:
-            for control in (host, *host.findChildren(QWidget)):
-                control.removeEventFilter(legacy)
             widgets.detach_widget(host)
-            host.setParent(legacy)
+            host.setParent(self)
             host.hide()
-        legacy._records = []
-        legacy._active_capability = None
-        legacy._inline_controls.clear()
-        legacy._header_toggles.clear()
-        legacy._adapt_timer.stop()
-        self.legacy = legacy
 
         self.notes = {}
         protected = (owner.route_summary, owner.route_status, owner.modifier_note, owner.ignored_note,
@@ -84,61 +65,62 @@ class InputPage(QWidget):
                                     and not label.property('row_repeat_was_hidden'))
                                and not any(label is control for control in protected)]
 
-        sending = self._section('sending', tr('Input to send'))
+        sending = self._section('sending', tr('Sharing'))
         mode = sending.add(OptionRow(tr('Send from this computer'),
-                                     description=tr('Devices you leave out stay here. Changing this choice brings input back.'), content=self._take(owner.input_mode_choice.view)))
+            description=(tr('Wayland can only send the keyboard and mouse together.') if platform_parts.WAYLAND
+                         else tr('When you change this, your keyboard and mouse work here again.')),
+            content=self._take(owner.input_mode_choice.view)))
         self._record(capabilities['input-mode'], mode)
-        mode_help = self._details(sending, tr('Input sending details'), self._note_body('input-mode'))
-        self._record_group(capabilities['input-mode'], sending, mode, mode_help)
-        self._targets['input-mode'] = mode_help
-        sources = sending.add(OptionRow(self._switch_title(owner.independent_sources_switch),
-                                       self._take(owner.independent_sources_switch)))
-        self._record(capabilities['input-sources'], sources)
-        self.sources_well = sources.add_well(ChildWell())
-        for key, title in (('keyboard', tr('Keyboard source')), ('pointer', tr('Mouse source'))):
-            self.sources_well.add(OptionRow(title, self._take(owner.source_choices[key]), child=True))
-        self.sources_well.add(OptionRow(content=self._note_body('input-sources'), child=True))
-        owner.independent_sources_switch.toggled.connect(self.sources_well.set_enabled)
-        self.sources_well.set_enabled(owner.independent_sources_switch.isChecked())
         self.shared_pointer_row = sending.add(OptionRow(
             self._switch_title(owner.shared_pointer_switch),
-            self._take(owner.shared_pointer_switch),
-            content=self._take(owner.shared_pointer_note),
-        ))
+            self._take(owner.shared_pointer_switch), owner.shared_pointer_note.text()))
+        sources = OptionRow(self._switch_title(owner.independent_sources_switch),
+                            self._take(owner.independent_sources_switch), child=True)
+        self.sources_well = sources.add_well(ChildWell(nested=True))
+        for key, title in (('keyboard', tr('Keyboard source')), ('pointer', tr('Mouse source'))):
+            self.sources_well.add(OptionRow(title, self._take(owner.source_choices[key]), child=True))
+        owner.independent_sources_switch.toggled.connect(self.sources_well.set_enabled)
+        self.sources_well.set_enabled(owner.independent_sources_switch.isChecked())
+        source_row = self._more(sending, sources)
+        for key in ('input-sources', 'input-mode'):
+            source_row.well.add(OptionRow(content=self._note_body(key), child=True))
+            self._targets[key] = source_row
+        self._record_group(capabilities['input-mode'], sending, mode, source_row)
+        self._record(capabilities['input-sources'], source_row)
 
-        keyboard = self._section('keyboard', tr('Keyboard'))
-        media = keyboard.add(OptionRow(tr('Default behaviour for media keys'),
-            description=tr('This applies when there’s no specific route. Use Media key destination to send these keys to a particular computer.'),
-            content=self._take(owner.media_policy_choice.view)))
+        media_panel = self._section('media', tr('Media keys'))
+        media = media_panel.add(OptionRow(tr('Media keys go to'), self._take(owner.route_media_target),
+            (tr('Wayland cannot send individual keys.') if platform_parts.WAYLAND else
+             tr('Beamer asks each computer for permission the first time.')), full_caption="large-text"))
+        self.media_row = media
         self._record(capabilities['media-keys'], media)
-        route = keyboard.add(OptionRow(tr('Media key destination'), self._take(owner.route_media_target),
-            tr('Follow keyboard uses the normal keyboard route. A chosen computer must allow these media keys.'),
-            full_caption="large-text"))
-        self._record(capabilities['key-routes'], route)
-        self.route_disclosure = self._details(keyboard, tr('Route individual keys'), self._plain())
+        receiving = media_panel.add(OptionRow(self._switch_title(owner.media_receive), self._take(owner.media_receive),
+            tr('Choose which paired computers and keys to allow in More.')))
+        owner.media_receive_note = receiving.description
+        owner._refresh_key_routes()
+        self._record(capabilities['key-source'], receiving)
+        self.route_disclosure = self._more(media_panel, self._plain())
         placeholder = self.route_disclosure.well.rows.pop()
         self.route_disclosure.well.body.removeWidget(placeholder)
         placeholder.setParent(self)
         placeholder.hide()
-        for title, control in ((tr('Key to send'), owner.route_key), (tr('Send this key to'), owner.route_custom_target)):
-            self.route_disclosure.well.add(OptionRow(title, self._take(control), child=True))
+        well = self.route_disclosure.well
+        well.add(OptionRow(tr('Allow routed keys from'), self._take(owner.route_source), child=True))
+        well.add(OptionRow(self._switch_title(owner.route_media_allow), self._take(owner.route_media_allow), child=True))
+        well.add(OptionRow(tr('Key to allow'), self._take(owner.route_receive_key), child=True))
+        well.add(OptionRow(self._switch_title(owner.route_custom_allow), self._take(owner.route_custom_allow), child=True))
+        well.add(OptionRow(content=self._note_body('key-source'), child=True))
+        well.add(OptionRow(tr('Key to send'), self._take(owner.route_key), child=True))
+        well.add(OptionRow(tr('Send this key to'), self._take(owner.route_custom_target), child=True))
         advanced = self._plain()
         for control in (owner.route_summary, owner.route_status):
             advanced.layout().addWidget(self._take(control))
         advanced.layout().addWidget(self._note_body('key-routes'))
-        self.route_disclosure.well.add(OptionRow(content=advanced, child=True))
-        self._record_group(capabilities['key-routes'], keyboard, route, self.route_disclosure)
-        self._targets['key-routes'] = self.route_disclosure
-        receiving = keyboard.add(OptionRow(tr('Allow routed keys from'), self._take(owner.route_source),
-                                           full_caption="large-text"))
-        self._record(capabilities['key-source'], receiving)
-        receive_well = receiving.add_well(ChildWell())
-        receive_well.add(OptionRow(self._switch_title(owner.route_media_allow), self._take(owner.route_media_allow), child=True))
-        receive_well.add(OptionRow(tr('Key to allow'), self._take(owner.route_receive_key), child=True))
-        receive_well.add(OptionRow(self._switch_title(owner.route_custom_allow), self._take(owner.route_custom_allow), child=True))
-        receive_help = self._details(keyboard, tr('Routed key permissions'), self._note_body('key-source'))
-        self._record_group(capabilities['key-source'], keyboard, receiving, receive_help)
-        self._targets['key-source'] = receive_help
+        well.add(OptionRow(content=advanced, child=True))
+        self._record_group(capabilities['key-source'], media_panel, receiving, self.route_disclosure)
+        self._record(capabilities['key-routes'], self.route_disclosure)
+        self._targets['key-routes'] = self._targets['key-source'] = self.route_disclosure
+        keyboard = self._section('keyboard', tr('Keyboard'))
         modifier_content = self._plain()
         modifier_content.layout().addWidget(self._take(owner.modifier_choice.view))
         modifier_content.layout().addWidget(self._take(owner.modifier_note))
@@ -146,8 +128,7 @@ class InputPage(QWidget):
         self._record(capabilities['modifiers'], modifiers)
         self.keyboard_sync_row = keyboard.add(OptionRow(
             self._switch_title(owner.keyboard_sync_switch),
-            self._take(owner.keyboard_sync_switch),
-            content=self._take(owner.keyboard_sync_note),
+            self._take(owner.keyboard_sync_switch), owner.keyboard_sync_note.text(),
         ))
         ignored = self._plain()
         ignored.layout().addWidget(self._take(owner.ignored_note))
@@ -160,21 +141,22 @@ class InputPage(QWidget):
         owner.ignored_list = list_holder.layout()
         ignored.layout().addWidget(list_holder)
         ignored.layout().addWidget(self._take(owner.ignored_recorder))
-        self.local_disclosure = self._details(keyboard, tr('Keep keys and mouse buttons on this computer'), ignored)
+        self.local_disclosure = self._more(keyboard, OptionRow(
+            tr('Keep keys and mouse buttons on this computer'), content=ignored, child=True))
         self._record(capabilities['ignored-inputs'], self.local_disclosure)
         self._targets['ignored-inputs'] = self.local_disclosure
 
-        pointer = self._section('pointer', tr('Pointer'))
+        pointer = self._section('pointer', tr('Mouse and trackpad'))
         speed_root = self._plain()
         speed_rows = []
-        for key, title in (('pointer_speed', tr('Visiting pointer speed')), ('scroll_speed', tr('Visiting scroll speed'))):
+        for key, title in (('pointer_speed', tr('Pointer speed')), ('scroll_speed', tr('Scroll speed'))):
             line = QWidget()
             line.setProperty('vernier', 'plain')
             layout = QHBoxLayout(line)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(self._take(owner.speed_sliders[key]), 1)
             layout.addWidget(self._take(owner.speed_readouts[key]))
-            description = tr('Changes pointer speed when another computer’s mouse or trackpad drives this computer.') if key == 'pointer_speed' else ''
+            description = tr('Both speeds apply when another computer controls this one.') if key == 'pointer_speed' else ''
             speed_rows.append(OptionRow(title, description=description, content=line))
             speed_root.layout().addWidget(speed_rows[-1])
         speed_root.layout().addWidget(OptionRow(self._switch_title(owner.reverse_scroll_switch),
@@ -184,14 +166,14 @@ class InputPage(QWidget):
         # The note says whose trackpad or mouse the two speeds are for; it reads under the first of them.
         self._targets['pointer-speed'] = speed_rows[0]
         idle = pointer.add(OptionRow(self._switch_title(owner.pointer_switch), self._take(owner.pointer_switch),
-            tr('It stays hidden while this computer controls another and after control ends. Move this computer’s mouse or trackpad to show it again.')))
+            tr('It stays hidden after you return until you move this computer’s mouse or trackpad.')))
         idle.setVisible(not platform_parts.WAYLAND)
         self._record(capabilities['idle-pointer'], idle)
 
         self.idle_group = capabilities['idle-pointer'].controls
         self._targets['idle-pointer'] = idle
 
-        protection = self._section('protection', tr('Protection'))
+        protection = self._section('protection', tr('Shortcuts and protection'))
         self.fullscreen_row = protection.add(OptionRow(self._switch_title(owner.hold_switch),
             self._take(owner.hold_switch), content=self._take(owner.fullscreen_hold_note)))
         self.fullscreen_row.setVisible(not platform_parts.WAYLAND)
@@ -212,14 +194,14 @@ class InputPage(QWidget):
                 controls.show()
                 self._record(capability, extra_section.add(OptionRow(tr(capability.title), content=controls)))
         for capability in retired_capabilities:
-            retired = QWidget(legacy)
+            retired = QWidget(self)
             retired.hide()
             capability.controls = retired
             capability.toggle = None
         self.refresh_states()
 
     def _section(self, key, title):
-        result = SectionPanel(title, tr('This PC'))
+        result = SectionPanel(title)
         self.body.addWidget(result)
         self.sections[key] = result
         return result
@@ -270,13 +252,10 @@ class InputPage(QWidget):
             result.layout().addWidget(self._take(label))
         return result
 
-    def _details(self, section, title, content, after=None):
-        last = after or (section.rows[-1] if getattr(section, 'rows', None) else None)
-        row = details(title, content, after=last)
-        if row is not last:
-            section.add(row)
-        if isinstance(row, DisclosureRow):
-            self.disclosures.append(row)
+    def _more(self, section, content):
+        row = section.add(DisclosureRow(tr('More'), content))
+        row.button.setAccessibleName(tr('More about {section}').format(section=section.title.text()))
+        self.disclosures.append(row)
         return row
 
     def select(self, key, reveal=True):
@@ -328,14 +307,8 @@ def apply(owner, page_key, page):
     heading.addWidget(title)
     heading.addWidget(subtitle)
     layout.insertWidget(0, header)
-    legacy = owner.features_page
-    replacement = InputPage(owner, legacy)
-    layout.removeWidget(legacy)
-    legacy.setParent(owner._zoom_content)
-    legacy.hide()
-    owner._input_legacy = legacy
+    replacement = InputPage(owner, owner._features_groups)
     layout.addWidget(replacement)
     owner.features_page = replacement
     owner._page_ledgers['features'] = replacement
-    owner._capability_ledgers = [replacement if ledger is legacy else ledger
-                                 for ledger in owner._capability_ledgers]
+    owner._capability_ledgers.append(replacement)

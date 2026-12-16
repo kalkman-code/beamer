@@ -40,7 +40,7 @@ class LeftOutRowTests(unittest.TestCase):
         # The Left out toggle row handles both actions. Its help explains the shortcut.
         self.assertTrue(row.left_out.isChecked())
         self.assertEqual(row.left_out.accessibleName(), "Studio: Exclude from pointer crossings")
-        self.assertTrue(any(note.text() == "When on, this computer stays paired and linked but is excluded from pointer crossings. The shortcut, menu and clipboard still reach it."
+        self.assertTrue(any(note.text() == "Skip this computer at screen edges. Shortcuts and the clipboard still work."
                             for note in row._toggles.findChildren(QLabel)))
         row.left_out.click()
         self.assertEqual(calls, [("token", False)])

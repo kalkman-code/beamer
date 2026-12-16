@@ -52,6 +52,7 @@ class AdminPolicyTests(unittest.TestCase):
                 patch.object(admin, "enabled", return_value=True), \
                 patch.object(admin, "unavailable_reason", return_value=""), \
                 patch.object(admin, "_token_information", return_value=0) as token, \
+                patch.object(admin, "_start_task", return_value=False), \
                 patch.object(admin, "_run_elevated_helper") as helper:
             self.assertTrue(admin.relaunch_if_required(config, hidden=False))
             helper.assert_called_once_with(True, config, hidden=False)

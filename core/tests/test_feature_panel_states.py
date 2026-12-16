@@ -13,7 +13,7 @@ from core.tests.test_mobile_pairing_config import selected_nodes
 
 
 MEDIA_POLICIES = (("local", "This computer"), ("follow", "Follow the pointer"),
-                  ("send", "Send only"), ("receive", "Receive only"))
+                  ("send", "Follow the pointer"), ("receive", "This computer"))
 
 
 class FeaturePanelStateTests(unittest.TestCase):
@@ -63,8 +63,7 @@ class FeaturePanelStateTests(unittest.TestCase):
                            controller=NS(cfg=NS(key_map=config["DEFAULT_KEY_MAP"], trigger_key="cmd_r",
                                                 hide_idle_pointer=False)),
                            input_mode_select=NS(choices=(("both", "Keyboard and mouse"),)),
-                           home_chord=NS(_title=lambda: "Ctrl+Alt+Shift+H"),
-                           media_policy=NS(choices=MEDIA_POLICIES))
+                           home_chord=NS(_title=lambda: "Ctrl+Alt+Shift+H"))
         ledger.page = "features"
         mac_source = str(Path(__file__).resolve().parents[2] / "mac_app")
         with mock.patch.object(sys, "path", [mac_source, *sys.path]):

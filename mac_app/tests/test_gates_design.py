@@ -103,11 +103,7 @@ class FixedChoiceTests(unittest.TestCase):
         self.click(control.switch_style_select.cells["two_portals"][0])
         shortcut = control.switch_style_select.value
         self.click(control.style_for_select.radio_cells["shake"])
-        popup = control.shake_animation.popup
-        index = next(index for index, pair in enumerate(control.shake_animation.choices)
-                     if pair[0] == "cloud-dust")
-        popup.selectItemAtIndex_(index)
-        popup.sendAction_to_(popup.action(), popup.target())
+        self.click(next(cell for value, cell, _words in control.shake_animation.cells if value == "cloud-dust"))
         control._flush()
         saved = copy.deepcopy(control.settings_store.current())
         self.assertEqual(saved["crossing"]["glow_style"], crossing)

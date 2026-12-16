@@ -166,6 +166,7 @@ class ComplayoutQtTests(unittest.TestCase):
     def test_computer_identity_and_flowing_action_groups_fit_at_both_widths(self):
         self.window._select_page("computers")
         row = next(iter(self.window.machines.rows.values()))
+        row.more.set_open(True)
         for width in WIDTHS:
             with self.subTest(width=width):
                 self.window.resize(width, 640)
@@ -242,6 +243,8 @@ class ComplayoutQtTests(unittest.TestCase):
             self.window._refresh_peers()
             self.window._select_page('computers')
             self.assertEqual(len(self.window.machines.rows), count)
+            for row in self.window.machines.rows.values():
+                row.more.set_open(True)
             for width in WIDTHS:
                 self.window.resize(width, 640)
                 settle(self.app)

@@ -46,9 +46,7 @@ class TaskSidebarTests(unittest.TestCase):
         self.assertEqual(buttons, sidebar._buttons)
         self.assertEqual(sorted(order, key=lambda key: buttons[key].y()), list(order))
         self.assertEqual(sidebar._selected, "app")
-        choice = self.window.page_choice
-        self.assertEqual(choice.currentData(), "app")
-        self.assertEqual(tuple(choice.itemData(i) for i in range(choice.count())), order)
+        self.assertFalse(hasattr(self.window, "page_choice"))
         self.assertEqual([h.text() for h in sidebar._task_headings], [title for title, _ in groups])
         wide_heights = []
         for width in (900, 710, 640, 900):
@@ -69,7 +67,7 @@ class TaskSidebarTests(unittest.TestCase):
         self.assertFalse(app_config.load_settings(self.fixture.path)["sidebar_by_task"])
         self.assertEqual(tuple(sidebar._buttons), pages_win.KEYS)
         self.assertFalse(sidebar._task_headings)
-        self.assertEqual(choice.currentData(), "app")
+        self.assertEqual(sidebar._selected, "app")
 
     def test_restore_layout_does_not_write_or_navigate(self):
         from dataclasses import replace

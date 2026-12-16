@@ -23,7 +23,7 @@ class DeskSmallTests(unittest.TestCase):
 
     def test_visible_family_catalogue_is_four_columns_at_sufficient_width(self):
         gallery = self.control.glow_style_select
-        gallery.arrange(568)
+        gallery.arrange(584)
         self.assertEqual(gallery.columns, 4)
         self.assertTrue(gallery.visible_keys)
 

@@ -392,7 +392,8 @@ class WindowsUpdateInstallTests(unittest.TestCase):
         run = text[text.index('[Run]'):text.index('[UninstallRun]')]
         self.assertIn('#ifdef SignInstaller', run)
         self.assertIn('Check: IsUpdateRelaunch', run)
-        self.assertIn('Parameters: "--hidden"', run)
+        self.assertRegex(run, r'Parameters: "--task-start --hidden";.*Check: IsUpdateRelaunch')
+        self.assertIn('Check: IsUpdateRelaunch', run.split('#endif')[0])
         self.assertIn('runasoriginaluser', run)
         self.assertIn('{param:RELAUNCH|0}', text)
         self.assertIn('{param:UPDATEEXE|}', text)

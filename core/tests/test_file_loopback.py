@@ -131,9 +131,9 @@ class PhoneInitiatedFileTests(unittest.TestCase):
     """Synthetic phone uses core storage; native phone publication is a separate gate."""
 
     def pair(self, platform="ios", v2=True, receiving=True):
-        temporary = tempfile.TemporaryDirectory(prefix="phone-loopback-", dir=Path(__file__).parent)
+        temporary = tempfile.TemporaryDirectory(prefix="phone-loopback-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         caps = (*CAPS, "files_v1", *(("files_v2",) if v2 else ()))
         self.desktop = Machine([entry(B, "Pocket", platform=platform, port=0,
                                       allow_drive=False)], caps=caps).start()
@@ -264,6 +264,11 @@ class PhoneInitiatedFileTests(unittest.TestCase):
         self.state(self.sender, ident, "cancelled")
         self.phone.accept(ident)
         self.assertFalse((self.root / "downloads").exists())
+
+    def test_temp_root_uses_system_temp_directory(self):
+        self.pair()
+        self.assertEqual(self.root.resolve().parent, Path(tempfile.gettempdir()).resolve())
+        self.assertNotEqual(self.root.resolve().parent, Path(__file__).resolve().parent)
 
     def test_two_pending_offers_from_one_peer_refuse_the_third(self):
         self.pair()

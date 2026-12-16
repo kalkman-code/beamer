@@ -154,8 +154,38 @@ def _clear_font_cache() -> None:
     _font_cache.clear()
 
 
-def font(size: float, weight: int = 400):
-    key = ("sans", _sans, size, weight)
+def _tabular_nsfont(face, size: float):
+    import CoreText
+
+    descriptor = face.fontDescriptor().fontDescriptorByAddingAttributes_({
+        AppKit.NSFontFeatureSettingsAttribute: [{
+            AppKit.NSFontFeatureTypeIdentifierKey: CoreText.kNumberSpacingType,
+            AppKit.NSFontFeatureSelectorIdentifierKey: CoreText.kMonospacedNumbersSelector,
+        }]
+    })
+    return AppKit.NSFont.fontWithDescriptor_size_(descriptor, size) or face
+
+
+def _is_tabular_nsfont(nsfont) -> bool:
+    descriptor_fn = getattr(nsfont, "fontDescriptor", None)
+    if not callable(descriptor_fn):
+        return False
+    descriptor = descriptor_fn()
+    attrs_fn = getattr(descriptor, "fontAttributes", None)
+    if not callable(attrs_fn):
+        return False
+    import CoreText
+
+    features = (attrs_fn() or {}).get(AppKit.NSFontFeatureSettingsAttribute) or ()
+    return any(
+        item.get(AppKit.NSFontFeatureTypeIdentifierKey) == CoreText.kNumberSpacingType
+        and item.get(AppKit.NSFontFeatureSelectorIdentifierKey) == CoreText.kMonospacedNumbersSelector
+        for item in features
+    )
+
+
+def font(size: float, weight: int = 400, *, tabular: bool = False):
+    key = ("sans", _sans, size, weight, bool(tabular))
     cached = _font_cache.get(key)
     if cached is not None:
         return cached
@@ -164,6 +194,8 @@ def font(size: float, weight: int = 400):
         face = AppKit.NSFont.systemFontOfSize_weight_(size, _SYSTEM_WEIGHTS[mapped])
     else:
         face = _named(_sans, size, mapped) or AppKit.NSFont.systemFontOfSize_weight_(size, _SYSTEM_WEIGHTS[mapped])
+    if face is not None and tabular:
+        face = _tabular_nsfont(face, size)
     if face is not None:
         _font_cache[key] = face
     return face
@@ -395,7 +427,9 @@ def _refaced(nsfont):
     if nsfont is None or not _is_managed_nsfont(nsfont):
         return None
     size, weight = float(nsfont.pointSize()), _weight_from_nsfont(nsfont)
-    return mono_font(size, weight) if _is_mono_nsfont(nsfont) else font(size, weight)
+    if _is_mono_nsfont(nsfont):
+        return mono_font(size, weight)
+    return font(size, weight, tabular=_is_tabular_nsfont(nsfont))
 
 
 def refaced_attributed(text):
@@ -458,7 +492,8 @@ def refresh_fonts(view, *, seen=None, visible_only: bool = False) -> None:
         if current is not None and _is_managed_nsfont(current):
             size = float(current.pointSize())
             weight = _weight_from_nsfont(current)
-            updated = mono_font(size, weight) if _is_mono_nsfont(current) else font(size, weight)
+            updated = (mono_font(size, weight) if _is_mono_nsfont(current)
+                       else font(size, weight, tabular=_is_tabular_nsfont(current)))
             if updated is not None:
                 view.setFont_(updated)
     for setter, text in texts:

@@ -1,6 +1,11 @@
 #define NOMINMAX
 #include <windows.h>
 #include <audioclient.h>
+#include <audiopolicy.h>
+#include "local_playback_target.h"
+#include <map>
+#include <memory>
+#include <set>
 #include <avrt.h>
 #include <audioclientactivationparams.h>
 #include <endpointvolume.h>
@@ -187,6 +192,93 @@ struct LocalSpeakerMuteGuard {
         }
     }
 };
+
+// Process loopback is upstream of the programme's render session. Pin the
+// session itself, never the default endpoint or a similarly named application.
+struct SessionMute {
+    ComPtr<ISimpleAudioVolume> volume;
+    bool changed = false;
+    SessionMute() = default;
+    static std::unique_ptr<SessionMute> try_create(IAudioSessionControl* session) {
+        auto mute = std::make_unique<SessionMute>();
+        if (FAILED(session->QueryInterface(IID_PPV_ARGS(&mute->volume))) || !mute->volume)
+            return nullptr;
+        BOOL muted = FALSE;
+        float level = 0;
+        if (FAILED(mute->volume->GetMute(&muted)) ||
+            FAILED(mute->volume->GetMasterVolume(&level)))
+            return nullptr;
+        const auto target = local_playback_target(level, muted != FALSE, 0);
+        if (muted != target.mute) {
+            if (FAILED(mute->volume->SetMute(target.mute, nullptr)))
+                return nullptr;
+            mute->changed = true;
+        }
+        return mute;
+    }
+    ~SessionMute() {
+        BOOL muted = FALSE;
+        if (changed && volume && SUCCEEDED(volume->GetMute(&muted)) && muted)
+            volume->SetMute(FALSE, nullptr);
+    }
+};
+
+// EOF or capture exit restores the sessions even if the sender disappears.
+// Re-enumerate on device changes, holding each original session only once.
+static void local_playback(DWORD capturePid, DWORD sourcePid) {
+    ProcessWatch capture(capturePid), source(sourcePid);
+    const HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+    if (GetFileType(pipe) != FILE_TYPE_PIPE) throw std::runtime_error("local playback control pipe");
+    auto enumerator = endpoints();
+    std::map<std::wstring, std::unique_ptr<SessionMute>> owned;
+    while (capture.alive() && source.alive()) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) return;
+        ComPtr<IMMDeviceCollection> devices;
+        if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || !devices) {
+            if (WaitForSingleObject(capture.handle, 200) != WAIT_TIMEOUT) return;
+            continue;
+        }
+        UINT count = 0;
+        if (FAILED(devices->GetCount(&count))) {
+            if (WaitForSingleObject(capture.handle, 200) != WAIT_TIMEOUT) return;
+            continue;
+        }
+        std::set<std::wstring> current;
+        for (UINT i = 0; i < count; ++i) {
+            ComPtr<IMMDevice> device;
+            ComPtr<IAudioSessionManager2> manager;
+            ComPtr<IAudioSessionEnumerator> sessions;
+            int n = 0;
+            if (FAILED(devices->Item(i, &device)) ||
+                FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                                        reinterpret_cast<void**>(manager.GetAddressOf()))) ||
+                FAILED(manager->GetSessionEnumerator(&sessions)) || FAILED(sessions->GetCount(&n))) continue;
+            for (int j = 0; j < n; ++j) {
+                ComPtr<IAudioSessionControl> session;
+                ComPtr<IAudioSessionControl2> detail;
+                DWORD pid = 0;
+                LPWSTR raw = nullptr;
+                // AUDCLNT_S_NO_SINGLE_PROCESS means shared ownership. Skip it.
+                if (FAILED(sessions->GetSession(j, &session)) || FAILED(session.As(&detail)) ||
+                    detail->GetProcessId(&pid) != S_OK || pid != sourcePid ||
+                    FAILED(detail->GetSessionInstanceIdentifier(&raw)) || !raw) continue;
+                std::wstring key(raw);
+                CoTaskMemFree(raw);
+                current.insert(key);
+                if (owned.count(key) || !source.alive() || !capture.alive()) continue;
+                if (auto mute = SessionMute::try_create(session.Get())) {
+                    owned.emplace(key, std::move(mute));
+                }
+            }
+        }
+        for (auto it = owned.begin(); it != owned.end();) {
+            if (!current.count(it->first)) it = owned.erase(it);
+            else ++it;
+        }
+        if (WaitForSingleObject(capture.handle, 200) != WAIT_TIMEOUT) return;
+    }
+}
 
 static void mute_local_get() {
     auto enumerator = endpoints();
@@ -671,6 +763,14 @@ int main(int argc, char** argv) {
             if (std::strcmp(argv[2], "0") != 0 && std::strcmp(argv[2], "1") != 0)
                 throw std::runtime_error("mute-local-set expects 0 or 1");
             mute_local_set(std::strcmp(argv[2], "1") == 0);
+            return 0;
+        }
+        if (argc == 4 && std::strcmp(argv[1], "local-playback") == 0) {
+            DWORD capturePid = std::strtoul(argv[2], nullptr, 10);
+            DWORD sourcePid = std::strtoul(argv[3], nullptr, 10);
+            if (!capturePid || !sourcePid || capturePid == sourcePid)
+                throw std::runtime_error("invalid programme playback arguments");
+            local_playback(capturePid, sourcePid);
             return 0;
         }
         const bool selectedMic = argc == 6 && std::strcmp(argv[5], "--selected") == 0;

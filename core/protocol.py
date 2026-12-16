@@ -591,6 +591,7 @@ ERROR_INVALID_HELLO = "invalid_hello"
 ERROR_WRONG_ID = "wrong_id"
 WELCOME_ERRORS = (ERROR_INVALID_HELLO, ERROR_WRONG_ID)
 REFUSE_REASONS = ("owned", "not_allowed", "busy", "sent_home", "malformed")
+INPUT_PERMISSIONS = ("accessibility", "remote_desktop", "input_sources")
 
 PLATFORMS = ("macos", "windows", "linux", "ios", "android")
 EDGES = ("left", "right", "top", "bottom")
@@ -606,6 +607,7 @@ MAX_PEERS = 32
 MAX_CAPS = 16
 MAX_EXTENDED_CAPS = 64
 SETUP_ONCE_CAPABILITY = "setup_once_v1"
+MEDIA_SETUP_CAPABILITY = "media_setup_v1"
 AUDIO_APPROVAL_CAPABILITY = "audio_approval_v1"
 AUDIO_SWITCH_CAPABILITY = "audio_switch_v1"
 AUDIO_APPROVAL_SCOPE = "sound_and_mic_both_roles"
@@ -616,6 +618,10 @@ AUDIO_APPROVAL_TYPES = frozenset(
 )
 AUDIO_STATUS_TYPES = frozenset(('audio_follows_status', 'audio_follows_highlight'))
 AUDIO_SWITCH_TYPES = frozenset(('audio_switch_route', 'audio_switch_state'))
+AUDIO_CONTROL_TYPES = (AUDIO_STATUS_TYPES | AUDIO_SWITCH_TYPES
+                       | frozenset(('audio_offer', 'audio_accept', 'audio_stop', 'audio_route',
+                                    'audio_mute', 'audio_device_change', 'audio_renew', 'audio_renew_accept')))
+AUDIO_MESSAGE_TYPES = AUDIO_CONTROL_TYPES | AUDIO_APPROVAL_TYPES
 AUDIO_ROWS = ('sound', 'mic')
 # First actionable blocker, in priority order. Wire values are fixed codes, never native errors.
 AUDIO_BLOCKERS = (
@@ -630,6 +636,7 @@ _EXTENSION_ONLY_CAPABILITIES = frozenset((
     'audio_refusal_v1',
     AUDIO_APPROVAL_CAPABILITY,
     SETUP_ONCE_CAPABILITY,
+    MEDIA_SETUP_CAPABILITY,
     AUDIO_SWITCH_CAPABILITY,
     SHARED_POINTER_CAPABILITY,
     CAPS_CASE_CAPABILITY,
@@ -1608,7 +1615,7 @@ def caps_for_peer(caps, platform, *, extended=False):
     if not extended:
         omitted.add('audio_refusal_v1')
     if not extended or platform not in ('macos', 'windows', 'linux'):
-        omitted.update((AUDIO_APPROVAL_CAPABILITY, SETUP_ONCE_CAPABILITY, AUDIO_SWITCH_CAPABILITY))
+        omitted.update((AUDIO_APPROVAL_CAPABILITY, SETUP_ONCE_CAPABILITY, MEDIA_SETUP_CAPABILITY, AUDIO_SWITCH_CAPABILITY))
     if 'group_intro_v1' in caps and platform in ('ios', 'android'):
         omitted.update(('settings', 'design_sync', 'layout', 'profiles', 'displays'))
     result = [cap for cap in caps if cap not in omitted]
@@ -2123,6 +2130,8 @@ def crossing_hold_msg(request_id, route, visit_route, held, *, accepted=None, lo
 
 
 def refuse_msg(route: int, why: str, other=None) -> dict:
+    if why in INPUT_PERMISSIONS:
+        return {"type": MSG_REFUSE, "data": {"route": route, "why": "not_allowed", "input_permission": why}}
     if why not in REFUSE_REASONS:
         raise ValueError(f"not a refusal: {why!r}")
     data = {"route": route, "why": why}
@@ -2167,6 +2176,8 @@ def read_refuse(message):
     if not _int(route, 1, MAX_SAFE_INTEGER):
         return None
     result = {"route": route, "why": why if isinstance(why, str) else None}
+    if why == "not_allowed" and parsed[1].get("input_permission") in INPUT_PERMISSIONS:
+        result["input_permission"] = parsed[1]["input_permission"]
     other = read_id(parsed[1].get("other")) if why in ("owned", "busy") else None
     if other is not None:
         result["other"] = other

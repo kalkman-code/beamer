@@ -54,7 +54,9 @@ class GroupedSearchReveal(unittest.TestCase):
         search.highlighted = None
         search._highlight_chain = ()
         search.targets = {(entry.page, entry.key): (matched, None)}
-        search.window = SimpleNamespace(_page='app', _select_page=selected.append)
+        search.window = SimpleNamespace(_page='app', _select_page=selected.append,
+                                        stack=SimpleNamespace(currentWidget=lambda: scroll))
+        search._remember = lambda: None
         search.set_query = lambda query: setattr(search, 'query', query)
         search.open_result(entry)
         for _ in range(8):

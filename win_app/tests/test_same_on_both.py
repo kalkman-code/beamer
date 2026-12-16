@@ -1000,7 +1000,10 @@ class SameOnBothTest(unittest.TestCase):
             return found
 
         switches = self.window.same_switches
-        self.assertIn(tr("Push distance to cross"), [row.title.text() for row in ancestors(switches["crossing"], OptionRow)])
+        self.assertIn(tr("Share crossing resistance and drag protection"),
+                      [row.title.text() for row in ancestors(switches["crossing"], OptionRow)])
+        self.assertIn(tr("How you cross"),
+                      [section.title.text() for section in ancestors(switches["crossing"], SectionPanel)])
         shortcut_section = self.window.crossing_page.sections["shortcut"][0]
         self.assertTrue(shortcut_section.isAncestorOf(switches["shortcut"]))
         self.assertTrue(shortcut_section.isAncestorOf(self.window.shortcut_tile))

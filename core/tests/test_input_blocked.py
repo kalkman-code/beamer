@@ -41,8 +41,8 @@ class InputBlockedMessageTests(unittest.TestCase):
     def test_administrator_text_offers_the_setting_only_when_it_can_be_turned_on(self):
         offered = input_blocked.text(input_blocked.read(
             input_blocked.message("admin", "Taskmgr.exe", admin_setting=True)), "Desk")
-        self.assertEqual(offered, "Desk blocked input to an administrator window. "
-                         "Turn on administrator control on Desk.")
+        self.assertEqual(offered, "Your pointer came back from Desk. Windows blocked input to an administrator window. "
+                         "On Desk, choose Restart with admin in Readiness.")
         plain = input_blocked.text(input_blocked.read(input_blocked.message("admin", "")), "Desk")
         self.assertIn("A window on Desk runs as administrator", plain)
         self.assertNotIn("Control administrator windows", plain)

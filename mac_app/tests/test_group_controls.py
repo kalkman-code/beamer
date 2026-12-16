@@ -108,6 +108,9 @@ class GroupControlsTests(unittest.TestCase):
         group.refresh(force=True)
         group.member.value = 'member'
         self.assertTrue(control.sidebar.rows['computers'][1].accessibilityPerformPress())
+        self.assertFalse(control.groups_more.view.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(control.groups_more.is_open)
+        control.groups_more.set_open(True)
         section = control.computer_settings_panels['groups']
         self.assertFalse(section.view.isHiddenOrHasHiddenAncestor())
         for width in (640, 960):
@@ -148,6 +151,9 @@ class GroupControlsTests(unittest.TestCase):
         group.refresh(force=True)
         control.window.setFrame_display_(((100000, 100000), (640, 900)), False)
         self.assertTrue(control.sidebar.rows['computers'][1].accessibilityPerformPress())
+        self.assertFalse(control.groups_more.view.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(control.groups_more.is_open)
+        control.groups_more.set_open(True)
         settle(control.window)
         section = control.computer_settings_panels['groups']
         self.assertFalse(section.view.isHiddenOrHasHiddenAncestor())

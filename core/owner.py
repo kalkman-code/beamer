@@ -124,6 +124,7 @@ class Moved:
     side: Optional[str] = None
     notch_return: bool = False
     route: Optional[int] = field(default=None, compare=False)
+    desktop_switch: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -699,6 +700,8 @@ class Owner:
     def refuse(self, peer, data):
         route = data.get("route")
         why = data.get("why") if data.get("why") in REFUSALS else "refused"
+        if why == "not_allowed" and data.get("input_permission") in ("accessibility", "remote_desktop", "input_sources"):
+            why = data["input_permission"]
         wait = self._wait
         if wait is not None and wait.chain:
             if peer == wait.peer and route == wait.route:
@@ -1010,6 +1013,7 @@ class Owner:
         self._swallow.update(self._pressed.pop(peer, {}))
 
     def _come_home(self, why, edge=None, offset=None, other=None, display=None, side=None, notch_return=False):
+        desktop_switch = why == "link_lost" and self.resume_mode == "desktop"
         self._resume = None
         self._clear_crossing_remote()
         notch_return = notch_return and self._notch_return_peer == self.on
@@ -1032,7 +1036,8 @@ class Owner:
         self.on = None
         self._chain = (self.own_id,)
         self.reach_sent = []
-        actions.append(Moved(None, left, why, edge, offset, other, display, side, notch_return, route=self.route))
+        actions.append(Moved(None, left, why, edge, offset, other, display, side, notch_return,
+                             route=self.route, desktop_switch=desktop_switch))
         return actions + ([] if headless else self._replay_held())
 
     def _abandon(self, unless=None):

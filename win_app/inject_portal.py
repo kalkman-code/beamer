@@ -34,6 +34,8 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 import desktop_portal
 import portal
 from capture_x11 import KEYCODE_OFFSET, LOCK_MASK, NUM_LOCK_MASK
+from core import peerlist
+from core.i18n import tr
 from core.return_edge import Rect
 from inject_x11 import (
     MAP,
@@ -81,9 +83,9 @@ DISCRETE_PER_CLICK = 120
 PIXELS_PER_CLICK = 40.0
 
 NO_PORTAL = ('This desktop cannot give Beamer remote keyboard and mouse control. This computer cannot receive input or share its clipboard.')
-REFUSED = ('The desktop did not allow Beamer to control this computer. Choose Ask again and allow keyboard and pointer access.')
+REFUSED = peerlist.REMOTE_REFUSED
 ENDED = 'The desktop stopped letting Beamer control this computer: {detail}'
-CLOSED = ('The desktop stopped remote control. This computer cannot receive input or share its clipboard until Beamer restarts.')
+CLOSED = peerlist.REMOTE_CLOSED
 MISSING = 'Beamer cannot control this computer: {detail}'
 
 # Called with one of the sentences above when the session cannot start or ends; set by the app.
@@ -423,13 +425,13 @@ class Remote:
             ended = not problem.terminal
             self._terminal = problem.terminal
             self._report(problem.sentence)
-            _report_permission("refused" if problem.sentence == REFUSED else "unavailable", problem.sentence,
-                               problem.sentence == CLOSED)
+            _report_permission("refused" if problem.sentence == tr(REFUSED) else "unavailable", problem.sentence,
+                               problem.sentence == tr(CLOSED))
         except portal.Refused:
             self._tokens.write("")
             self._terminal = True
-            self._report(REFUSED)
-            _report_permission("refused", REFUSED)
+            self._report(tr(REFUSED))
+            _report_permission("refused", tr(REFUSED))
         except Exception as exc:
             if not self._stopping.is_set():
                 LOGGER.exception("Remote control stopped")
@@ -484,10 +486,10 @@ class Remote:
                 self.handle, "", {"handle_token": ("s", handle_token)}))
         except portal.Refused:
             self._tokens.write("")
-            raise _Problem(REFUSED, terminal=True) from None
+            raise _Problem(tr(REFUSED), terminal=True) from None
         if started.get("devices", 0) & (DEVICE_KEYBOARD | DEVICE_POINTER) != DEVICE_KEYBOARD | DEVICE_POINTER:
             self._tokens.write("")
-            raise _Problem(REFUSED, terminal=True)
+            raise _Problem(tr(REFUSED), terminal=True)
         self._tokens.write(started.get("restore_token", ""))
         self.clipboard_enabled = bool(started.get("clipboard_enabled"))
         fd = portal_.call(INTERFACE, "ConnectToEIS", "oa{sv}", (self.handle, {}))[0]
@@ -590,7 +592,7 @@ class Remote:
     def _signal(self, path, interface, member, body) -> None:
         if interface == portal.SESSION and member == "Closed" and path == self.handle:
             # The user stopped it from the desktop's indicator: it is not opened again behind them.
-            raise _Problem(CLOSED, terminal=True)
+            raise _Problem(tr(CLOSED), terminal=True)
         if interface != CLIPBOARD or not body or body[0] != self.handle:
             return
         if member == "SelectionOwnerChanged":

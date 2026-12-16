@@ -286,7 +286,7 @@ class I18nCoverageTests(unittest.TestCase):
         self.assertEqual(len(languages) + 1, 9)
         self.assertEqual(set(i18n.LANGUAGES), set(languages) | {"en"})
         self.assertEqual(len(source), len(source_entries), "beamer.pot contains duplicate keys")
-        self.assertEqual(len(REVIEWED_FALLBACKS), 414, "reviewed fallback key list changed")
+        self.assertEqual(len(REVIEWED_FALLBACKS), 410, "reviewed fallback key list changed")
         self.assertTrue(REVIEWED_FALLBACKS <= {key[1] for key in source},
                         "reviewed fallback key list contains a key missing from beamer.pot")
         fields = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)")

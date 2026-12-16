@@ -312,6 +312,8 @@ class HideAddressesWindowTests(unittest.TestCase):
             window.refresh()
             self.assertIn("example-host", rendered_text(window.sidebar.header))
             click(window.sidebar.rows["computers"][1])
+            for more in window.panel.computer_more.values():
+                more.set_open(True)
             settle(window.window)
             self.assertIn("192.0.2.20", rendered_text(window.panel.list))
             self.click_privacy()
@@ -334,9 +336,14 @@ class HideAddressesWindowTests(unittest.TestCase):
                         self.assertIn("Computer 2", rendered_text(window.atlas_canvas))
                         self.assertNotIn("example-host", rendered_text(window.atlas_canvas))
             click(window.sidebar.rows["computers"][1])
+            for more in window.panel.computer_more.values():
+                more.set_open(True)
             settle(window.window)
             self.click_privacy()
             self.assertFalse(window.controller.cfg.hide_addresses)
+            for more in window.panel.computer_more.values():
+                more.set_open(True)
+            settle(window.window)
             self.assertIn("192.0.2.20", rendered_text(window.panel.list))
 
     def test_keyboard_and_mouse_source_menus_follow_privacy_with_unchanged_peers(self):

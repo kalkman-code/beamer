@@ -17,6 +17,93 @@ windows_pywin32 = unittest.skipUnless(
 )
 
 
+@windows_pywin32
+class TaskStartTests(unittest.TestCase):
+    def setUp(self):
+        import uuid
+        prefix = r"Local\Beamer.Test." + uuid.uuid4().hex
+        self.enterContext(patch.object(admin_mode, "_handover_name", side_effect=lambda hidden: prefix + str(hidden)))
+        self.enterContext(patch.object(autostart_win, "installed_exe", return_value=EXE))
+        self.enterContext(patch.object(autostart_win, "current_user", return_value=USER))
+        self.enterContext(patch.object(autostart_win, "can_run_for_current_user", return_value=True))
+        self.enterContext(patch.object(admin_mode, "_administrator_account", return_value=True))
+        self.elevated = self.enterContext(patch.object(admin_mode, "_is_elevated", return_value=False))
+        self.preference = self.enterContext(patch.object(admin_mode, "_read_preference", return_value=None))
+        self.enterContext(patch.object(admin_mode, "unavailable_reason", return_value=""))
+        self.helper = self.enterContext(patch.object(admin_mode, "_run_elevated_helper"))
+        self.xml = autostart_win.task_xml(EXE, USER, run_level="HighestAvailable")
+        self.calls = []
+        self.enterContext(patch.object(autostart_win, "_run", side_effect=self.scheduler))
+
+    def scheduler(self, args):
+        self.assertEqual(args[2:4], ["/tn", "Beamer-PC-owner"])
+        if args[1] == "/query":
+            return subprocess.CompletedProcess(args, 0, self.xml)
+        self.assertEqual(args[1], "/run")
+        self.calls.append(args)
+        child = SimpleNamespace(hidden=True, relaunched=False, task_start=False)
+        with patch.object(admin_mode, "_is_elevated", return_value=True):
+            self.assertTrue(admin_mode.accept_task_start(child))
+        self.child = child
+        return subprocess.CompletedProcess(args, 0)
+
+    def test_installer_update_shortcut_and_bare_exe_handover(self):
+        import kvm_bridge_win
+        from pathlib import Path
+        import re
+        setup = Path(__file__).parents[1].joinpath("Beamer-Setup.iss").read_text(encoding="utf-8")
+        launches = re.findall(r'Parameters: "(--task-start[^"]*)"', setup)
+        self.assertEqual(len(launches), 4)
+        from core import node_receiver_runtime, node_storage
+        self.enterContext(patch.object(node_receiver_runtime, "startup_role", return_value={"role": "full"}))
+        self.enterContext(patch.object(node_storage, "startup_role", return_value="full"))
+        self.enterContext(patch.object(kvm_bridge_win, "prepare_windows_startup"))
+        self.enterContext(patch.object(kvm_bridge_win, "configure_logging",
+                                       side_effect=AssertionError("Launcher continued as receiver")))
+        for command in launches + ["", "--relaunched"]:
+            release = Mock()
+            with self.subTest(command=command), patch.object(sys, "argv", [EXE, *command.split()]), \
+                    patch.object(kvm_bridge_win, "_claim_instance", return_value=release):
+                self.elevated.return_value = bool(command)
+                kvm_bridge_win.main()
+                release.assert_called_once_with()
+                self.assertEqual(self.child.hidden, "--hidden" in command)
+                self.assertTrue(self.child.relaunched)
+        self.assertEqual(len(self.calls), 6)
+        self.helper.assert_not_called()
+
+    def test_explicit_off_and_wrong_task_never_run(self):
+        self.preference.return_value = (0, 4)
+        self.assertFalse(admin_mode.relaunch_if_required())
+        self.preference.return_value = None
+        original = self.xml
+        for old, new in ((EXE, r"C:\Other.exe"), ("--hidden", "--quit"),
+                         ("HighestAvailable", "LeastPrivilege"), ("InteractiveToken", "Password")):
+            self.xml = original.replace(old, new)
+            self.assertFalse(admin_mode.relaunch_if_required())
+        self.assertEqual(self.calls, [])
+        self.helper.assert_not_called()
+
+    def test_no_elevated_acknowledgement_and_cancel_keeps_original(self):
+        self.preference.return_value = (1, 4)
+        self.helper.side_effect = OSError(1223, "cancelled")
+        with patch.object(autostart_win, "_run", return_value=subprocess.CompletedProcess([], 0, self.xml)), \
+                patch("win32event.WaitForSingleObject", return_value=258):
+            self.assertFalse(admin_mode.relaunch_if_required())
+        self.helper.assert_called_once()
+
+    def test_repair_uses_task_before_direct_elevated_fallback(self):
+        with patch.object(admin_mode.subprocess, "Popen") as launch:
+            admin_mode._launch_replacement(EXE, True, hidden=False)
+        self.assertFalse(self.child.hidden)
+        launch.assert_not_called()
+
+    def test_limited_child_cannot_acknowledge_handover(self):
+        child = SimpleNamespace(hidden=True, relaunched=False, task_start=False)
+        self.assertFalse(admin_mode.accept_task_start(child))
+        self.assertFalse(child.relaunched)
+
+
 class AdminModeTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(admin_mode, "enabled", return_value=False))
@@ -333,6 +420,8 @@ class AdminModeTests(unittest.TestCase):
         helper.assert_called_once_with(True, config_path, hidden=False)
 
     def test_manual_medium_launch_honours_the_existing_preference(self):
+        import app_config  # load platform_parts for the real host before mocking sys.platform
+        _ = app_config
         with patch.object(admin_mode.sys, "platform", "win32"), \
                 patch.object(admin_mode, "enabled", return_value=True), \
                 patch.object(admin_mode, "unavailable_reason", return_value=""), \
@@ -488,12 +577,30 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(self.saved, [])
         write.assert_not_called()
 
+    def test_unexpected_arguments_are_rejected_before_registering_highest(self):
+        self.task = self.task.replace("--hidden", "--quit")
+        with patch.object(admin_mode, "_read_preference", return_value=None), \
+                self.assertRaisesRegex(OSError, "arguments"):
+            admin_mode._transition(True, EXE, USER, self.runner)
+        self.assertEqual(self.saved, [])
+
     def test_ordinary_upgrade_keeps_opted_in_task_without_registering_it_again(self):
         self.task = self.task.replace("LeastPrivilege", "HighestAvailable")
         with patch.object(admin_mode, "enabled", return_value=True), \
                 patch.object(autostart_win, "can_run_for_current_user", return_value=True):
             autostart_win.set_enabled(True, EXE, USER, self.runner)
         self.assertEqual(self.saved, [])
+
+    def test_turning_off_sign_in_keeps_admin_demand_start(self):
+        self.task = self.task.replace("LeastPrivilege", "HighestAvailable")
+        with patch.object(admin_mode, "enabled", return_value=True), \
+                patch.object(admin_mode, "_is_elevated", return_value=True), \
+                patch.object(autostart_win, "remove_legacy_task"):
+            autostart_win.set_enabled(False, EXE, USER, self.runner)
+        root = ET.fromstring(self.task)
+        self.assertEqual(root.findtext("{*}Settings/{*}Enabled"), "true")
+        self.assertEqual(root.findtext("{*}Triggers/{*}LogonTrigger/{*}Enabled"), "false")
+        self.assertEqual(root.findtext("{*}Principals/{*}Principal/{*}RunLevel"), "HighestAvailable")
 
     def test_medium_startup_update_requests_consent_without_relaunching(self):
         for start_at_sign_in in (False, True):

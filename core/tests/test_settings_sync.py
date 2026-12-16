@@ -126,30 +126,41 @@ class MessageTests(unittest.TestCase):
         settings_sync.apply_pc(pc, {"resistance_px": 230})
         self.assertEqual((pc.crossing_resistance_px, pc.own_screens_resistance_px), (230, 230))
 
-    def test_media_and_home_controls_round_trip_between_platforms(self):
+    def test_home_shortcut_round_trips_without_changing_media_consent_on_either_end(self):
         for policy in ("local", "follow", "send", "receive"):
             with self.subTest(policy=policy):
                 raw = mac_raw(media_policy=policy, home_chord="ctrl+shift+f12")
                 message = settings_sync.message_data(True, 50, settings_sync.mac_values(raw))
+                self.assertNotIn("media_policy", message["crossing"])
+                message["crossing"]["media_policy"] = policy  # Legacy sender.
                 received = settings_sync.read(message, KEYS)[2]
+                self.assertNotIn("media_policy", received)
                 pc = pc_config()
                 settings_sync.apply_pc(pc, received)
-                self.assertEqual((pc.media_policy, pc.home_chord), (policy, "ctrl+shift+f12"))
-                back = settings_sync.apply_mac(mac_raw(), settings_sync.pc_values(pc))
+                self.assertEqual((pc.media_policy, pc.home_chord), ("local", "ctrl+shift+f12"))
+                reply = settings_sync.message_data(True, 60, settings_sync.pc_values(pc))
+                self.assertNotIn("media_policy", reply["crossing"])
+                back = settings_sync.apply_mac(mac_raw(media_policy=policy), settings_sync.read(reply, KEYS)[2])
                 self.assertEqual((back["crossing"]["media_policy"], back["crossing"]["home_chord"]),
                                  (policy, "ctrl+shift+f12"))
 
-    def test_directional_media_policy_changes_perspective_once_without_mutating_source(self):
+    def test_legacy_media_policy_cannot_be_relayed_or_reauthorised_by_settings_sync(self):
         author, relay = b64(b"\x01" * 16), b64(b"\x02" * 16)
-        original = settings_sync.message_data(True, 50, {"media_policy": "send"}, by=author)
+        original = settings_sync.message_data(True, 50, {"home_chord": "ctrl+shift+f12"}, by=author)
+        original["crossing"]["media_policy"] = "send"
+        original["stamps"] = {"media_policy": [50, author]}
         delivered = settings_sync.for_capabilities(original, (), own_id=author)
         self.assertEqual(original["crossing"]["media_policy"], "send")
-        self.assertEqual(delivered["crossing"]["media_policy"], "receive")
+        self.assertNotIn("media_policy", delivered["crossing"])
+        self.assertNotIn("media_policy", delivered["stamps"])
         forwarded = settings_sync.for_capabilities(delivered, (), own_id=relay)
-        self.assertEqual(forwarded["crossing"]["media_policy"], "receive")
+        self.assertEqual(forwarded["crossing"], {"home_chord": "ctrl+shift+f12"})
+        original["crossing"]["media_policy"] = "receive"
+        self.assertNotIn("media_policy", settings_sync.merge(original, {}, 0, KEYS)["values"])
 
     def test_invalid_media_and_home_values_do_not_replace_local_preferences(self):
         message = settings_sync.message_data(True, 50, {"media_policy": "invalid", "home_chord": []})
+        message["crossing"]["media_policy"] = "invalid"
         received = settings_sync.read(message, KEYS)[2]
         pc = pc_config(media_policy="receive", home_chord="ctrl+shift+f12")
         settings_sync.apply_pc(pc, received)

@@ -356,7 +356,12 @@ def create_overlays(on_failure=None, environ=None):
                 self._timer.stop()
 
     keep_mapped = linux_desktop.desktop(environ) == "gnome"
-    overlay = (MappedOverlay if keep_mapped else EffectOverlay)(on_failure=on_failure, fixed_geometry=True)
+    # Keep a fixed desktop-sized surface when it fits the 32 MiB policy ceiling so XWayland
+    # does not flash black on per-frame resizes, and fall back to frame-sized surfaces on
+    # HiDPI or multi-monitor desktops over ~4.19 Mpx instead of leaving crossings dark.
+    overlay = (MappedOverlay if keep_mapped else EffectOverlay)(
+        on_failure=on_failure, fixed_geometry=True, frame_sized_fallback=True,
+    )
     glow = EdgeGlow()
     for widget in (overlay, glow):
         # Identify an overlay rather than a utility window to the shell; the bypass

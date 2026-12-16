@@ -66,7 +66,8 @@ class NoCopiesTests(unittest.TestCase):
                 # content must still differ from the shared core protocol test below.
                 expected = {"test_shortcut_customiser.py", "test_uifix.py",
                                            "test_settings_search.py",
-                                           "test_presentation_laser.py", "test_tray_response.py"}
+                                           "test_presentation_laser.py", "test_tray_response.py",
+                                           "test_beam_actions_off.py"}
                 if app == 'mac_app':
                     expected.add('test_scroll_phases.py')
                 self.assertEqual(overlap, expected)

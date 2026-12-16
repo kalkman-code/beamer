@@ -271,6 +271,10 @@ class StyleSheet:
         filter_height.setPriority_(AppKit.NSLayoutPriorityDefaultHigh - 1)
         filter_height.setActive_(True)
         widgets.add(self.view, self.filter.view)
+        # Keep the standalone filter bar at its preferred width when the sheet has room;
+        # leaving it at priority 255 allowed Auto Layout to crush it to its 19 pt minimum
+        # during cross-page resizes, wrapping "All animations" into a 4 pt column.
+        self.filter.preference.setPriority_(AppKit.NSLayoutPriorityDragThatCannotResizeWindow)
         yield
         self.grid = _Sheet.alloc().init()
         self.grid.setTranslatesAutoresizingMaskIntoConstraints_(False)

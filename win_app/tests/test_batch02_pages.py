@@ -43,8 +43,11 @@ class Batch02QtPageTests(unittest.TestCase):
         machines = self.window.machines
         machines.groups.runtime = runtime
         machines.groups.refresh(force=True)
+        self.assertFalse(self.window.groups_more.is_open)
         machines.groups_button.click()
         self.settle()
+        self.assertTrue(self.window.groups_more.is_open)
+        self.assertTrue(machines.groups.form.isVisible())
 
         for width, height in ((900, 640), (480, 300)):
             with self.subTest(width=width):
@@ -95,6 +98,7 @@ class Batch02QtPageTests(unittest.TestCase):
         groups.group.setCurrentIndex(groups.group.findData("g1"))
         self.set_size(480, 640)
         readiness.select("groups")
+        self.window.groups_more.set_open(True)
         self.settle()
         column = groups.parentWidget()
         while column is not None and not hasattr(column, "column_fit"):

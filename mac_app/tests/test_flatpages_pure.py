@@ -228,12 +228,20 @@ class FlatPagesTests(unittest.TestCase):
 
     def test_send_still_requires_capture_permissions(self):
         send = method("kvm_bridge_app.py", "_send_input_to")
-        owner = Mock()
-        owner.controller.input_ready = False
-        owner.controller.redirecting = False
-        send(owner, "second-peer")
-        owner.controller.set_redirecting.assert_not_called()
-        owner._say.assert_called_once_with("Grant both Mac permissions first.", "fault")
+        explain = method("kvm_bridge_app.py", "_explain_capture")
+        for grants, step in (((False, True), "Allow Beamer in Accessibility."),
+                             ((True, False), "Allow Beamer in Input Monitoring."),
+                             ((True, True), "Relaunch Beamer to start capturing input.")):
+            owner = Mock()
+            owner._setup_grants.return_value = grants
+            owner._explain_capture = lambda: explain(owner)
+            owner.controller.input_ready = False
+            owner.controller.redirecting = False
+            send(owner, "second-peer")
+            owner.controller.set_redirecting.assert_not_called()
+            owner._sidebar_select.assert_called_once_with("readiness")
+            prefix = "This Mac cannot send input yet. " if all(grants) else "This Mac cannot send input. "
+            owner._say.assert_called_once_with(prefix + step, "fault")
 
 
 if __name__ == "__main__":

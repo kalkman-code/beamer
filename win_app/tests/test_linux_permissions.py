@@ -32,6 +32,16 @@ class LinuxPermissionsTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_permission_notices_name_the_retry_button_and_match_readiness_templates(self):
+        from core.i18n import tr
+        for direction, messages in (("capture", (capture_portal.REFUSED, capture_portal.SESSION_CLOSED)),
+                                    ("remote", (inject_portal.REFUSED, inject_portal.CLOSED))):
+            for text in messages:
+                self.assertIn(tr(pages_win.PERMISSION_ROWS[direction][1]), text)
+                self.assertEqual(peerlist.notice_page(text), "readiness")
+        self.assertEqual(peerlist.notice_page(tr(peerlist.CAPTURE_FAILED).format(name="Desk")), "readiness")
+        self.assertIsNone(peerlist.notice_page(peerlist.refusal_text("remote_desktop", "Desk", None)))
+
     def test_card_is_only_visible_on_linux_wayland(self):
         visible = pages_win.linux_permissions_visible
         self.assertTrue(visible("linux", True))

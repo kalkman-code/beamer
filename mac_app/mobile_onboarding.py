@@ -26,7 +26,7 @@ class PairingCards:
         self.status = 'idle'
 
     def open(self, service, *, refresh=False):
-        if not feature_flags.PHONE_FEATURES:
+        if not feature_flags.phone_qr_enabled():
             return
         if self.opened and not refresh:
             return

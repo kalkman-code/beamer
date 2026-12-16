@@ -59,6 +59,9 @@ class DesktopWire(unittest.TestCase):
                   _enqueue=lambda message, **_: messages.append(message) or True)
         message = protocol.desktop_action_msg('next')
         self.assertTrue(OutboundLink.post(link, message))
+        link._locked = True
+        self.assertFalse(OutboundLink.post(link, message))
+        link._locked = False
         link._caps = set()
         self.assertFalse(OutboundLink.post(link, message))
         link._caps = {cap}
@@ -67,6 +70,19 @@ class DesktopWire(unittest.TestCase):
         link._own_caps = {cap}
         self.assertFalse(OutboundLink.post(link, {'type': 'desktop_action', 'data': {'action': 'wrap'}}))
         self.assertEqual(messages, [message])
+
+    def test_unlock_does_not_restore_the_session_for_a_waiting_hotkey(self):
+        link = Side().link()
+        link._reset_link_state()
+        link._caps = link._own_caps = {protocol.DESKTOP_ACTION_CAPABILITY}
+        link._live = True
+        original = link.desktop_action_session()
+        self.assertIsNotNone(original)
+        link._ack(dict(seq=0, held_us=0, locked=True))
+        self.assertIsNone(link.desktop_action_session())
+        link._ack(dict(seq=0, held_us=0, locked=False))
+        self.assertIsNotNone(link.desktop_action_session())
+        self.assertIsNot(link.desktop_action_session(), original)
 
     def test_authenticated_round_trip_negotiates_without_expanding_legacy_limit(self):
         caps = ['cap'+str(i) for i in range(15)] + ['desktop_context_v1', 'desktop_actions_v1']
@@ -82,6 +98,8 @@ class DesktopWire(unittest.TestCase):
         link.start()
         self.assertTrue(wait_for(lambda: bool(side.ups)), side.states)
         self.assertEqual(len(side.ups[0]['caps']), protocol.MAX_CAPS)
+        self.assertIsNotNone(link.desktop_action_session())
+        self.assertIsNotNone(machine.responder.desktop_action_session(B))
         message = protocol.desktop_action_msg('desktop', 3)
         self.assertTrue(link.post(message))
         self.assertTrue(wait_for(lambda: bool(calls)))

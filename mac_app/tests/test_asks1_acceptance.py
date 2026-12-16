@@ -31,6 +31,7 @@ class OlderAskAcceptanceTests(unittest.TestCase):
         # Each group's own switch lives on the page it governs.
         for key in ("design", "ways"):
             self.visit("computers")
+            self.control.sharing_more.set_open(True)
             link = self.control.same_group_rows[key].home_link.view
             self.assertFalse(link.isHiddenOrHasHiddenAncestor())
             self.assertTrue(link.isEnabled())

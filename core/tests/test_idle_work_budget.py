@@ -183,8 +183,10 @@ class IdleWorkBudget(unittest.TestCase):
             wide=True, _design_peer_caps=lambda: {'one': ['settings']}, _design_states={},
             _peer_too_old=lambda: False, panel=SimpleNamespace(shortcut_destination=lambda: 'last'),
             # 9af622f8a reads the Screen Recording grant through ControlWindow._grant, once per refresh.
-            _grant=lambda name: name == 'screen_recording')
-        args = (window, 'idle', (), ('one', None, False), True, True, ('Ready', 'ready', False), True)
+            _grant=lambda name: name == 'screen_recording',
+            _audio_permissions_available=lambda: False,
+            _audio_permission_state=lambda _name: 'ready')
+        args = (window, 'idle', (), ('one', None, False), True, True, True, ('Ready', 'ready', False), True)
         before = key(*args)
         with mock.patch.object(copy, 'deepcopy', wraps=copy.deepcopy) as copies:
             for _ in range(150):

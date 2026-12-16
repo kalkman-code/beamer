@@ -270,7 +270,7 @@ class PairCodeRenderingTests(unittest.TestCase):
                 self.assertIn("IP\u00a0address", prompt)
                 error = peerlist.pairing_error_text(Exception(pairing.ERROR_VERSION), "PC")
                 nearby = peerlist.nearby_pairing_message("expired")
-                self.assertIn("pair\u00a0again", error)
+                self.assertIn("to\u00a0pair.", error)
                 self.assertIn("another\u00a0method", nearby)
                 self.sheet.host_note.setText(error)
                 self.sheet.host_note.show()

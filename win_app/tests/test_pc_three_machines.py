@@ -113,7 +113,7 @@ class ShortcutMachineTests(unittest.TestCase):
 
         requests[0][1]()
 
-        self.assertEqual(rig.alerts, ["Cannot switch — the desktop did not let Beamer send input to Bee"])
+        self.assertEqual(rig.alerts, ["Cannot send input to Bee. Check Input Capture under Linux permissions in Readiness."])
 
     def test_no_push_out_keeps_the_existing_wayland_alert(self):
         rig = self.rig(up=(B, C))
@@ -489,6 +489,8 @@ class ShortcutCycleRefreshTests(WindowTests):
         self.window._refresh_peers()
         rows = [row for row in self.window.machines.rows.values() if not row._phone]
         self.assertEqual(len(rows), 2)
+        for row in rows:
+            row.more.set_open(True)
         self.assertTrue(all(row.shortcut_cycle.isVisibleTo(self.window.machines) for row in rows))
 
         self.window._refresh_peer_states()
@@ -817,17 +819,17 @@ class CrossingPageTests(WindowTests):
         self.assertEqual(self.window.same_group_notes["design"].text(),
                          tr("Style, colour, length, size and landing animation"))
         self.assertEqual(self.window.same_group_notes["shortcut"].text(),
-                         "Shortcut key, where it goes and how you press it, plus the Home shortcut and media keys")
+                         "Shortcut key, destination and Home shortcut. Set up media keys separately.")
         # Grouped settings moves a switch's own text to its row title (grouped_crossing_pages._switch).
         from grouped_settings import OptionRow
         switch = self.window.same_checks["ways"]
-        self.assertEqual(switch.accessibleName(), "Share crossing routes across computers")
+        self.assertEqual(switch.accessibleName(), "Share crossing settings with paired computers")
         row = switch.parentWidget()
         while row is not None and not isinstance(row, OptionRow):
             row = row.parentWidget()
         self.assertIsInstance(row, OptionRow)
         self.assertIs(row.control, switch)
-        self.assertEqual(row.title.text(), "Share crossing routes across computers")
+        self.assertEqual(row.title.text(), "Share crossing settings with paired computers")
         self.assertIs(self.window.same_checks["everything"], self.window.same_master_switch)
 
 

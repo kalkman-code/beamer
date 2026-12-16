@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from core import audio_linux as audio
 
@@ -231,7 +231,8 @@ class LinuxAudioTests(unittest.TestCase):
                           'import os,time; os.write(1, bytes(1920)); time.sleep(30)'], **options)
 
         adapter = audio.PipeWireAdapter(graph_provider=lambda: document)
-        with patch.object(audio.subprocess, 'Popen', side_effect=start):
+        with patch.object(audio, '_raw_options', return_value=('--raw',)), \
+                patch.object(audio.subprocess, 'Popen', side_effect=start):
             worker = adapter.capture(('pipewire:101:music',))
         try:
             self.assertEqual(worker.read_frame(.5)[1], bytes(1920))
@@ -399,6 +400,65 @@ class LinuxAudioTests(unittest.TestCase):
             worker.read_frame(.2)
         self.assertEqual(lost, [True])
         self.assertIsNotNone(process.poll())
+
+    def test_raw_pcm_option_matches_the_installed_pipewire(self):
+        self.addCleanup(audio._raw_options.cache_clear)
+        for text, expected in (('  --target  Set node target', ()), ('  -a, --raw  RAW mode', ('--raw',))):
+            audio._raw_options.cache_clear()
+            with patch.object(audio.subprocess, 'run', return_value=Mock(stdout=text)):
+                self.assertEqual(audio._raw_options(), expected)
+
+    @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
+    def test_pipewire_1_0_omits_raw_flag_for_capture_and_playback(self):
+        popen = subprocess.Popen
+        commands = []
+        document = graph()
+
+        def start(command, **options):
+            commands.append(command)
+            props = json.loads(command[command.index('--properties') + 1])
+            is_capture = command[0] == 'pw-record'
+            node_id = 10 + len(commands)
+            if props.get('media.class') == 'Audio/Source/Virtual':
+                document.append(node(node_id, props['node.name'], 110 + len(commands), 'Audio/Source/Virtual'))
+            else:
+                document.append(node(node_id, props['node.name'], 110 + len(commands),
+                                     'Stream/Input/Audio' if is_capture else 'Stream/Output/Audio'))
+                document[-1]['info']['props']['target.object'] = '101' if is_capture else '102'
+                document.append({'type': 'PipeWire:Interface:Link', 'info': {
+                    'state': 'active',
+                    'output-node-id': 1 if is_capture else node_id,
+                    'input-node-id': node_id if is_capture else 2}})
+            script = ('import os,time; os.write(1, bytes(1920)); time.sleep(30)'
+                      if is_capture else 'import time; time.sleep(30)')
+            return popen([sys.executable, '-c', script], **options)
+
+        adapter = audio.PipeWireAdapter(graph_provider=lambda: document)
+        with patch.object(audio, '_raw_options', return_value=()), \
+                patch.object(audio.subprocess, 'Popen', side_effect=start):
+            capture_worker = adapter.capture(('pipewire:101:music',))
+            playback_worker = adapter.playback('pipewire:102:headphones')
+            mic_worker = adapter.playback_mic(audio.VIRTUAL_MIC_ID)
+        try:
+            self.assertEqual(len(commands), 3)
+            for command in commands:
+                self.assertNotIn('--raw', command)
+        finally:
+            capture_worker.close()
+            playback_worker.close()
+            mic_worker.close()
+
+    def test_a_slow_update_is_tolerated_for_discovery_but_not_for_a_live_stream(self):
+        adapter = audio.PipeWireAdapter(defer_setup=True)
+        with patch.object(audio, 'flatpak_pipewire_available', return_value=True), \
+                patch.object(audio.subprocess, 'Popen'), \
+                patch.object(audio, 'GraphMonitor') as monitor:
+            monitor.return_value._lock, monitor.return_value._objects = threading.Lock(), {}
+            adapter._document()
+            self.assertEqual(monitor.call_args.kwargs, dict(update_seconds=.5))
+        process = Mock()
+        with patch.object(audio.os, 'set_blocking', create=True):
+            self.assertEqual(audio.GraphMonitor(process, None)._update_seconds, .05)
 
 
 if __name__ == '__main__':

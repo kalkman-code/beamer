@@ -69,6 +69,12 @@ class GuardTests(unittest.TestCase):
         self.guard.blocked(TASK_MANAGER, "admin")
         self.assertTrue(input_blocked.read(self.calls[0][2])["admin_setting"])
 
+    def test_broken_notification_still_returns_input(self):
+        self.guard._send = mock.Mock(side_effect=OSError("link closing"))
+        with self.assertLogs(blocked_input.LOGGER, level="ERROR"):
+            self.assertTrue(self.guard.blocked(TASK_MANAGER, "admin"))
+        self.assertEqual(self.calls, [("home",)])
+
     def test_nothing_happens_when_nobody_drives_this_pc(self):
         self.driver = None
         self.assertFalse(self.guard.blocked(NVIDIA_MENU, "system"))
@@ -157,6 +163,14 @@ class ForegroundWatchTests(unittest.TestCase):
         self.hwnd = 0x999
         self.current = NVIDIA_MENU
         self.assertIsNone(self.watch.check())
+        self.current = ForegroundBlocker(hwnd=self.hwnd, elevated=True)
+        self.assertEqual(self.watch.check(), (self.current, "admin"))
+
+    def test_temporary_token_failure_does_not_mask_an_admin_window(self):
+        self.current = ForegroundBlocker(hwnd=self.hwnd, query_error=5)
+        self.assertIsNone(self.watch.check())
+        self.current = ForegroundBlocker(hwnd=self.hwnd, query_error=5, elevated=True)
+        self.assertEqual(self.watch.check(), (self.current, "admin"))
 
     def test_no_foreground_and_reset(self):
         self.hwnd = 0
@@ -171,7 +185,7 @@ class ForegroundWatchTests(unittest.TestCase):
     def test_home_text_says_what_happened_on_this_pc(self):
         text = input_blocked.home_text("admin", "Taskmgr.exe", admin_setting=True)
         self.assertIn("Taskmgr runs as administrator and took this PC's mouse and keyboard", text)
-        self.assertIn("turn on Run Beamer as administrator", text)
+        self.assertIn("choose Restart with admin in Readiness", text)
         self.assertNotIn("Control administrator", input_blocked.home_text("admin", "Taskmgr.exe"))
         self.assertIn("Esc closes a menu", input_blocked.home_text("system", "NVIDIA Container"))
 

@@ -124,6 +124,7 @@ class GroupControls:
         self.view = widgets.stack(spacing=8)
         self.note = widgets.note(tr("Pair once, then join the group. Each new pair needs approval on both devices. Clipboard and files stay off."))
         widgets.add(self.view, self.note.view)
+        self.disclosure = None
         self.form = widgets.stack(spacing=8)
         self.form.setDetachesHiddenViews_(True)
         widgets.add(self.view, self.form)
@@ -253,6 +254,8 @@ class GroupControls:
         self._key = key
         enabled = view.get("enabled", False)
         self.form.setHidden_(not enabled)
+        if self.disclosure is not None:
+            self.disclosure.view.setHidden_(not enabled)
         if not enabled:
             self.note.set(tr(view.get("reason") or N_("Groups unavailable.")))
             for child in list(self.pending.arrangedSubviews()):

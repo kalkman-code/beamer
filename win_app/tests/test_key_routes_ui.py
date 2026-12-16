@@ -19,7 +19,7 @@ class KeyRouteControls(unittest.TestCase):
         self.application = QApplication.instance() or QApplication([])
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication",
             ["_key_routes_module", "_key_route_sources_module", "_refresh_key_routes", "_save_key_routes",
-             "_key_route_target_changed", "_key_route_source_changed", "_refresh_key_route_status",
+             "_key_route_target_changed", "_key_route_source_changed", "_media_receive_changed", "_refresh_key_route_status",
              "_hide_addresses"],
             {"QWidget": app_module.QWidget, "QComboBox": app_module.QComboBox,
              "QSizePolicy": app_module.QSizePolicy, "widgets": app_module.widgets,
@@ -29,9 +29,6 @@ class KeyRouteControls(unittest.TestCase):
              "platform_parts": app_module.platform_parts})
         self.app = cls()
         self.app._config = app_config.default_config()
-        self.app.media_policy_choice = app_module.widgets.Choice(
-            [(value, value) for value in media_key_policy.POLICIES], 2, self.app._config.media_policy)
-        self.addCleanup(self.app.media_policy_choice.view.deleteLater)
         self.app._peer_entries = [peer(3, "windows", 24820), peer(4, "mac", 24820)]
         self.app._shown = lambda title: title
         self.app._persist = lambda: True
@@ -45,13 +42,14 @@ class KeyRouteControls(unittest.TestCase):
     def test_media_preset_and_advanced_destination_save_then_refresh_runtime(self):
         app = self.app
         target = protocol.id_text(bytes([3]) * 16)
-        self.assertEqual(app.route_media_target.currentData(), "")
+        self.assertEqual(app.route_media_target.currentData(), "local")
         with mock.patch.object(sys, "platform", "win32"), \
                 mock.patch.object(app_module.platform_parts, "WAYLAND", False):
             app.route_media_target.setCurrentIndex(app.route_media_target.findData(target))
             self.assertEqual(app._config.key_routes, {key: target for key in key_routes.MEDIA_KEYS})
             self.assertEqual(app._config.media_policy, "send")
-            self.assertEqual(app.media_policy_choice.value, "send")
+            self.assertEqual(app.route_media_target.currentData(), target)
+            self.assertFalse(app.media_receive.isChecked())
             app.route_custom_target.setCurrentIndex(app.route_custom_target.findData(target))
         self.assertEqual(app._config.key_routes["f8"], target)
         self.assertEqual(self.changed, ["sender", "receiver", "sender", "receiver"])
@@ -99,9 +97,44 @@ class KeyRouteControls(unittest.TestCase):
         app.route_media_allow.click()
         self.assertEqual(app._config.key_route_sources, {})
         self.assertEqual(app._config.media_policy, "local")
-        self.assertEqual(app.media_policy_choice.value, "local")
+        self.assertFalse(app.media_receive.isChecked())
         self.assertFalse(app.route_media_allow.isChecked())
         self.assertEqual(self.changed, [])
+
+    def test_receive_switch_keeps_destination_and_only_grants_paired_desktops(self):
+        app = self.app
+        target = app._peer_entries[0]["id"]
+        app._config.key_routes = {"f8": protocol.id_text(bytes([9]) * 16)}
+        app._refresh_key_routes()
+        app.route_media_target.setCurrentIndex(app.route_media_target.findData(target))
+        app.media_receive.click()
+        self.assertTrue(app.media_receive.isChecked())
+        self.assertEqual(app.route_media_target.currentData(), target)
+        self.assertEqual(app._config.key_route_sources,
+                         {key: [peer["id"] for peer in app._peer_entries] for key in key_routes.MEDIA_KEYS})
+        self.assertEqual(app._config.media_route_mode, "both")
+        app._persist = lambda: False
+        app.media_receive.click()
+        self.assertTrue(app.media_receive.isChecked())
+        self.assertEqual(app._config.media_route_mode, "both")
+
+    def test_approved_peer_is_visible_and_can_be_revoked_without_enabling_global_receive(self):
+        app = self.app
+        peer, other = (entry["id"] for entry in app._peer_entries)
+        grants = {peer}
+        queue = SimpleNamespace(active_grants=lambda feature: tuple(grants))
+        app.paired_setup = SimpleNamespace(queue=queue, revoke_media=grants.discard)
+        app._refresh_key_routes()
+        self.assertTrue(app.media_receive.isChecked())
+        app.route_source.setCurrentIndex(app.route_source.findData(other))
+        self.assertFalse(app.route_media_allow.isChecked())
+        app.route_source.setCurrentIndex(app.route_source.findData(peer))
+        self.assertTrue(app.route_media_allow.isChecked())
+        app.route_media_allow.click()
+        self.assertEqual(grants, set())
+        self.assertFalse(app.media_receive.isChecked())
+        self.assertEqual(app._config.media_policy, "local")
+        self.assertEqual(app._config.key_route_sources, {})
 
     def test_offline_destination_remains_selected_without_writing(self):
         app = self.app

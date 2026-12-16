@@ -152,11 +152,14 @@ class CardContentInsetsTests(unittest.TestCase):
     setUp = fixture.ComplayoutQtTests.setUp
     dispose = fixture.ComplayoutQtTests.dispose
 
-    def overview_measurements(self, width):
+    def overview_measurements(self, width, *, open_more=False):
         self.window._apply_appearance('light')
         self.window.resize(width, 860)
         button = self.window.sidebar._buttons.get('overview')
         QTest.mouseClick(button, Qt.MouseButton.LeftButton) if button is not None else self.window._select_page('overview')
+        if open_more and hasattr(self.window, 'overview_page'):
+            self.window.overview_page.more.set_open(True)
+            QTest.qWait(250)
         fixture.settle(self.app)
         _scroll, document = fixture.page_document(self.window)
         return list(measurements(document))
@@ -228,13 +231,13 @@ class CardContentInsetsTests(unittest.TestCase):
             self.assert_card_inset(rows, f'Overview OptionRow at {width}')
 
     def test_overview_live_fields_keep_the_card_inset(self):
-        rows = [row for row in self.overview_measurements(1227)
+        rows = [row for row in self.overview_measurements(1227, open_more=True)
                 if row['card_id'].startswith('overview-field-')]
         self.assert_card_inset(rows, 'Overview live fields at 1227')
 
     def test_overview_node_status_keeps_the_card_inset(self):
         for width in (640, 1227):
-            rows = [row for row in self.overview_measurements(width)
+            rows = [row for row in self.overview_measurements(width, open_more=True)
                     if row['text'] == 'Waiting for an offer from a paired computer.']
             self.assert_card_inset(rows, f'Overview node status at {width}')
 
@@ -252,6 +255,10 @@ class CardContentInsetsTests(unittest.TestCase):
                     button = self.window.sidebar._buttons.get(page)
                     QTest.mouseClick(button, Qt.MouseButton.LeftButton) if button is not None else self.window._select_page(page)
                     self.assertEqual(self.window._page, page)
+                    if page == 'computers':
+                        self.window.groups_more.set_open(True)
+                        self.window.sharing_more.set_open(True)
+                        self.window.connection_more.set_open(True)
                     for state in page_states(self.window, page):
                         fixture.settle(self.app)
                         _scroll, document = fixture.page_document(self.window)

@@ -113,16 +113,14 @@ def overview_viewport(control, *, profile=True, attention=False):
     assert page.attention.isHidden() != attention
 
     compact = page.column_width < 650 or viewport.size.height < 490
-    groups = tuple(group for group, _title, _rows in model.GROUPS
-                   if group == 'computers'
-                   or (group != 'mobile' or feature_flags.PHONE_FEATURES)
-                   and (group != 'audio' or page._audio_available))
-    keys = [key for group, _title, rows in model.GROUPS if group in groups for key, _caption, _kind in rows]
-    if 'app' in groups and 'tray' in page.controls:
-        keys.append('tray')
+    groups = tuple(group for group, _title, _rows in model.GROUPS)
+    keys = [key for _group, _title, rows in model.GROUPS for key, _caption, _kind in rows]
     actual = {key for key, row in page.rows.items() if not row.isHiddenOrHasHiddenAncestor()}
     assert actual == set(keys) | {'computers', 'profile'} | ({'readiness'} if attention else set()), actual
-    views = {'panel': page.panel, 'pair': page.pair.view, 'chart': page.spark, 'node': page.node_switch.view}
+    views = {'panel': page.panel, 'pair': page.pair.view, 'chart': page.spark, 'more': page.more.button.view}
+    assert page.node_switch.view.isHiddenOrHasHiddenAncestor() != page.more.is_open
+    if page.more.is_open:
+        views['node'] = page.node_switch.view
     if profile:
         keys.insert(0, 'profile')
         views.update({'group/profile': page.groups['profile'], 'heading/profile': page.headings['profile'].view,
@@ -188,7 +186,7 @@ def overview_viewport(control, *, profile=True, attention=False):
 
 class OverviewDefaultTests(unittest.TestCase):
     def setUp(self):
-        # These layouts include the Mobile group.
+        # Even a build with phone support keeps phone pairing off Overview.
         self.enterContext(phone_features())
 
     maxDiff = None
@@ -242,9 +240,12 @@ class OverviewDefaultTests(unittest.TestCase):
             page.refresh()
             settle(control.window)
         status = page.node_status_detail.view
+        self.assertTrue(page.more.is_open)
         self.assertTrue(page.node_status.view.isHidden())
         self.assertFalse(status.isHiddenOrHasHiddenAncestor())
         self.assertEqual(status.stringValue(), message)
+        status.scrollRectToVisible_(status.bounds())
+        settle(control.window)
         self.assertTrue(AppKit.NSContainsRect(status.visibleRect(), status.bounds()))
 
     def test_default_overview_exposes_every_group_in_responsive_columns(self):
@@ -296,23 +297,21 @@ class OverviewDefaultTests(unittest.TestCase):
                 window.setFrame_display_(((100000, 100000), DEFAULT_SIZE), False)
                 control.windowDidResize_(None)
                 settle(window)
-                links_only = {key for key, kind in kinds.items() if kind == 'link'}
-                self.assertEqual(set(page.controls), (set(kinds) - links_only) | {'tray'})
-                self.assertTrue(links_only.issubset(page.links))
+                self.assertEqual(tuple(page.controls), ('crossing', 'send', 'receive'))
+                self.assertEqual(tuple(page.links), ('computers',))
                 self.assertTrue(page.profile_buttons)
                 self.assertTrue(all(button.view.isEnabled() for button in page.profile_buttons))
                 self.assertTrue(page.profile_manage.view.isEnabled())
-                for key, kind in kinds.items():
-                    link = page.links[key].view
-                    self.assertFalse(link.isHiddenOrHasHiddenAncestor(), key)
-                    link.scrollRectToVisible_(link.bounds())
+                for key in kinds:
+                    switch = page.controls[key]
+                    self.assertIsInstance(switch, app.widgets.Switch, key)
+                    self.assertFalse(switch.view.isHiddenOrHasHiddenAncestor(), key)
+                    switch.view.scrollRectToVisible_(switch.view.bounds())
                     settle(window)
-                    self.assertTrue(AppKit.NSContainsRect(link.visibleRect(), link.bounds()), key)
-                    self.assertEqual(str(page.links[key].chevron.view.stringValue()), '›')
-                    self.assertGreaterEqual(link.frame().size.height, 28, key)
-                    self.assertTrue(page.links[key].words.text, key)
-                    if kind == 'switch':
-                        self.assertIsInstance(page.controls[key], app.widgets.Switch, key)
+                    self.assertTrue(AppKit.NSContainsRect(switch.view.visibleRect(), switch.view.bounds()), key)
+                    self.assertEqual(str(switch.view.accessibilityLabel()), page.captions[key].text)
+                    self.assertEqual(str(switch.view.accessibilityHelp()), page.reasons[key].text)
+                    self.assertGreaterEqual(switch.view.frame().size.height, 28, key)
                 for group, heading in page.headings.items():
                     self.assertFalse(heading.view.isHiddenOrHasHiddenAncestor(), group)
                     self.assertEqual(heading.view.accessibilityRole(), "AXHeading", group)
@@ -339,7 +338,7 @@ class OverviewDefaultTests(unittest.TestCase):
         settle(control.window)
         self.assertEqual(page.reasons['audio'].text, status)
         self.assertFalse(page.reasons['audio'].view.isHidden())
-        self.assertEqual(page.controls['audio'].view.accessibilityHelp(), status)
+        self.assertEqual(page.feedback.accessibilityHelp(), status)
 
     def test_response_time_title_and_chart_share_the_card_content_edges(self):
         control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
@@ -481,6 +480,8 @@ class OverviewDefaultTests(unittest.TestCase):
             self.assertEqual(view.ring.frame(), highlight_style.focus_frame(box, view.ring_inset))
             window.makeFirstResponder_(None)
 
+        page.more.set_open(True)
+        settle(window)
         links = (*page.links.items(), ('node', page.node_link), ('attention', page.attention_link))
         for name, link in links:
             with self.subTest(control=name):
@@ -583,25 +584,23 @@ class OverviewDefaultTests(unittest.TestCase):
                     self.assertTrue(page.readout_line.view.isHiddenOrHasHiddenAncestor())
                     if width >= 1440:
                         self.assertTrue({'average', 'range', 'jitter'}.issubset(fields), fields)
+                self.assertFalse(page.more.is_open)
+                self.assertTrue(page.fields.isHiddenOrHasHiddenAncestor())
+                page.more.set_open(True)
+                settle(window)
                 live = tuple(key for key, (card, _) in page.live_fields.items()
                              if card.superview() is not None and not card.isHiddenOrHasHiddenAncestor())
-                facts_height = (page.fields.fittingSize().height + model.FACT_GAP
-                                if live else 0)
-                room = (page.body_height - page.body.frame().size.height + chart.frame().size.height
-                        + facts_height - 2 * model.PAGE_PADDING - 5)
-                minimum = max((app.widgets.attributed(control._shown(value), theme.TYPE['body'], 600).size().width
-                               for key, _, value in page._field_data if key == 'input'), default=0)
-                _, capacity, _ = model.dashboard_space(page.column_width, room,
-                                                       minimum + 2 * (app.tokens.CARD_PADDING + 2) + 2,
-                                                       len(page._field_data), True)
-                self.assertEqual(live, tuple(key for key, _, _ in page._field_data[:capacity]))
-                if (width, height) == (1840, 2000):
-                    self.assertTrue({'input', 'address'}.issubset(live), live)
+                self.assertCountEqual(live, [key for key, _, _ in page._field_data])
+                self.assertTrue({'input', 'address'}.issubset(live), live)
+                self.assertEqual(page.live_fields['address'][1].text, page.endpoint.text)
                 for key in live:
                     card = page.live_fields[key][0]
+                    card.scrollRectToVisible_(card.bounds())
+                    settle(window)
                     self.assertTrue(AppKit.NSContainsRect(card.visibleRect(), card.bounds()), key)
-                if 'address' in live:
-                    self.assertEqual(page.live_fields['address'][1].text, page.endpoint.text)
+                page.more.set_open(False)
+                control.pages['overview'].documentView().scrollPoint_((0, 0))
+                settle(window)
                 for key in fields:
                     view = page.latency_fields[key].view
                     self.assertTrue(AppKit.NSContainsRect(view.visibleRect(), view.bounds()), key)
@@ -631,8 +630,7 @@ class OverviewDefaultTests(unittest.TestCase):
         import link_state
 
         narrow_sizes = ((640, 540), (680, 800), (700, 800), (840, 600))
-        expected_cards = ('profile', 'computers', 'crossing', 'features',
-                          'design', 'mobile', 'transfers', 'audio', 'app')
+        expected_cards = ('profile', 'computers', 'quick')
 
         def assert_card_visible_and_unclipped(window, scroll, view, name):
             document = scroll.documentView()
@@ -654,7 +652,7 @@ class OverviewDefaultTests(unittest.TestCase):
                             (name, rect_list(in_clip), rect_list(clip.bounds())))
 
         # 1. Unpaired dark mode with default audio routing enabled:
-        # every card stacks cleanly and the audio prompt stays inside the Audio card.
+        # The pairing action already explains the next step.
         unpaired = offscreen_control_window(paired=False, cleanup=self.addCleanup)
         for stop in (unpaired.window.close, unpaired.previews.stop,
                      unpaired.appearance_watch.stop, unpaired.tile_hover.stop):
@@ -684,32 +682,22 @@ class OverviewDefaultTests(unittest.TestCase):
                             quick_xs.add(round(card.convertRect_toView_(card.bounds(), page.quick).origin.x))
                     self.assertEqual(len(quick_xs), 1, 'Narrow quick cards must stack into one column')
                     reason = page.reasons['audio'].view
-                    self.assertEqual(page.reasons['audio'].text, 'Pair a computer to hear its sound')
-                    self.assertTrue(page.feedback.isHidden(), 'Routine audio prompt must not float between cards')
-                    self.assertTrue(reason.isDescendantOf_(page.groups['audio']))
-                    self.assertFalse(page.rows['audio'].isHiddenOrHasHiddenAncestor())
-                    assert_card_visible_and_unclipped(window, scroll, reason, 'audio-caption')
+                    self.assertTrue(reason.isHiddenOrHasHiddenAncestor())
+                    self.assertNotIn('audio', page.groups)
+                    self.assertIn('Pair', str(page.pair.view.title()))
 
-            # 2. The audio caption must never be visible without its row or card.
             with patch.object(feature_flags, 'AUDIO_FOLLOW_ENABLED', False):
                 page.refresh()
                 settle(window)
-                self.assertTrue(page.groups['audio'].isHiddenOrHasHiddenAncestor())
-                self.assertTrue(page.reasons['audio'].view.isHiddenOrHasHiddenAncestor())
                 self.assertTrue(page.feedback.isHidden())
-            page.refresh()
-            settle(window)
-            self.assertFalse(page.groups['audio'].isHiddenOrHasHiddenAncestor())
-            page.rows['audio'].setHidden_(True)
-            try:
-                with patch.object(type(unpaired.audio_page._service), 'available', new_callable=PropertyMock, return_value=False):
-                    page._set_save_fault('The setting could not be saved. Try again.')
-                    page.refresh()
-                    settle(window)
-                    self.assertTrue(page.reasons['audio'].view.isHiddenOrHasHiddenAncestor())
-                    self.assertTrue(page.feedback.isHidden())
-            finally:
-                page.rows['audio'].setHidden_(False)
+            with patch.object(unpaired.audio_page._service, 'automatic_status',
+                              return_value={'state': 'unavailable', 'reason': 'Sound unavailable'}):
+                page._set_save_fault('The setting could not be saved. Try again.')
+                page.refresh()
+                settle(window)
+                self.assertEqual(page.reasons['audio'].text, 'Sound unavailable')
+                self.assertFalse(page.feedback.isHiddenOrHasHiddenAncestor())
+                self.assertFalse(page.save_fault.isHiddenOrHasHiddenAncestor())
                 page._set_save_fault()
 
         # 3. Paired with measured latency at narrow widths: readings row and all cards are visible and unclipped.

@@ -706,6 +706,16 @@ class Answers(unittest.TestCase):
     def test_accept_refuse_accepts(self):
         self.assertEqual(protocol.read_accept(protocol.accept_msg(5)), {"route": 5})
         self.assertEqual(protocol.read_refuse(protocol.refuse_msg(5, "owned")), {"route": 5, "why": "owned"})
+        for permission in ("accessibility", "remote_desktop"):
+            hint = protocol.refuse_msg(5, permission)
+            self.assertEqual(protocol.read_refuse(hint),
+                             {"route": 5, "why": "not_allowed", "input_permission": permission})
+            hint["data"]["why"] = "owned"
+            self.assertEqual(protocol.read_refuse(hint), {"route": 5, "why": "owned"})
+        for bad in (None, False, [], "private"):
+            hint = protocol.refuse_msg(5, "not_allowed")
+            hint["data"]["input_permission"] = bad
+            self.assertEqual(protocol.read_refuse(hint), {"route": 5, "why": "not_allowed"})
         self.assertEqual(protocol.read_refuse({"type": "refuse", "data": {"route": 5, "why": "new_reason"}})["why"], "new_reason")
         self.assertIsNone(protocol.read_accept({"type": "accept", "data": {"route": 0}}))
         self.assertEqual(protocol.read_accepts(protocol.accepts_msg(False)), {"accepts": False})

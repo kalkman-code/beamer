@@ -269,6 +269,33 @@ class QtPortPages(unittest.TestCase):
                     for record in records for issue in record["issues"]]
         self.assertEqual([], failures, json.dumps(failures, indent=2))
 
+    def test_sender_notices_show_once_in_the_footer_and_open_only_local_settings(self):
+        from core import clipboard, key_routes
+        window = self.window
+        window.tray = mock.Mock()
+        window._select_page("features")
+        with mock.patch.object(window, "show_window") as show:
+            for message, page in (
+                (key_routes.refusal_text("volume_up", "not_allowed", "Desk"), None),
+                (key_routes.refusal_text("volume_up", "send_disabled", "Desk"), "features"),
+                (clipboard.send_problem_text("Sending clipboard is off.", "Desk"), "transfers"),
+            ):
+                for _ in range(2):
+                    window._on_alert("Beamer", message)
+                settle(self.app)
+                self.assertTrue(window.footer_note.isVisible())
+                self.assertEqual(window.footer_note.text(), message)
+                window.tray.showMessage.assert_called_once()
+                self.assertEqual(window.tray.showMessage.call_args.args[1], message)
+                window.tray.showMessage.reset_mock()
+                window._open_audio_notification()
+                window._open_audio_notification()
+                if page:
+                    show.assert_called_once_with(page=page, activation_token=None)
+                    show.reset_mock()
+                else:
+                    show.assert_not_called()
+
     def test_new_page_selection_starts_at_the_top_of_its_content(self):
         self.window.resize(640, 540)
         for outgoing, incoming in (("features", "app"), ("app", "transfers")):

@@ -87,7 +87,7 @@ class QtRefreshSchedulingTests(unittest.TestCase):
 
     def test_fullscreen_changes_invalidate_ui_without_unchanged_poll_refreshes(self):
         cls = load_methods('win_app/kvm_bridge_win.py', 'WindowsApplication', ['_check_full_screen'],
-                           {'platform': SimpleNamespace(system=lambda: 'Windows'),
+                           {'_NATIVE_PLATFORM': 'win32',
                             'desktop_win': SimpleNamespace(full_screen_app=lambda: 'Movie'),
                             'platform_parts': SimpleNamespace(WAYLAND=False), 'LOGGER': Mock()})
         window = cls()
@@ -139,7 +139,7 @@ class QtRefreshSchedulingTests(unittest.TestCase):
 
     def test_missing_settings_watches_keep_mobile_revocation_fallback(self):
         cls = load_methods('win_app/kvm_bridge_win.py', 'WindowsApplication', ['_check_full_screen'],
-                           {'platform': SimpleNamespace(system=lambda: 'Windows'),
+                           {'_NATIVE_PLATFORM': 'win32',
                             'platform_parts': SimpleNamespace(WAYLAND=False), 'LOGGER': Mock()})
         window = cls()
         window.config_path = Path('/synthetic/settings.json')
@@ -160,7 +160,7 @@ class QtRefreshSchedulingTests(unittest.TestCase):
                            ['_sync_mobile_services', '_check_full_screen'],
                            {'app_config': SimpleNamespace(SETTINGS_LOCK=threading.RLock(), load_settings=load),
                             'mobile_access': SimpleNamespace(paired=lambda saved: False), 'ConfigError': ValueError,
-                            'platform': SimpleNamespace(system=lambda: 'Windows'),
+                            '_NATIVE_PLATFORM': 'win32',
                             'platform_parts': SimpleNamespace(WAYLAND=False), 'LOGGER': Mock()})
         window = cls()
         window.config_path = Path('/synthetic/settings.json')

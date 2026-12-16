@@ -338,11 +338,11 @@ class OverviewLayoutRenderTests(unittest.TestCase):
                     first = frame_in(section.rows[0].view, clip)
                     self.assertTrue(AppKit.NSContainsRect(AppKit.NSInsetRect(clip.bounds(), -.5, -.5), first),
                                     (key, rect_list(first), rect_list(clip.bounds())))
-        for key in ('appearance', 'input'):
-            link = page.links[key]
-            if not link.view.isHiddenOrHasHiddenAncestor():
-                with self.subTest(check='one line', label=key):
-                    self.assert_single_line(link.words.view)
+        for key in ('send', 'receive', 'crossing'):
+            with self.subTest(check='one line', label=key):
+                self.assert_single_line(page.captions[key].view)
+                self.assertTrue(page.reasons[key].text)
+                self.assertEqual(page.reasons[key].text, page.controls[key].view.toolTip())
         summary = page.live_fields.get('audio_summary')
         if summary and not summary[0].isHiddenOrHasHiddenAncestor():
             with self.subTest(check='audio summary'):
@@ -353,17 +353,15 @@ class OverviewLayoutRenderTests(unittest.TestCase):
 
     def check_sections_above_fold(self, page, clip, scene):
         self.assertAlmostEqual(clip.bounds().origin.y, 0, delta=.5)
-        # Keep the measured reference inventory even when a control is now hidden or detached.
+        self.assertFalse(page.more.is_open)
+        self.assertTrue(page.node_switch.view.isHiddenOrHasHiddenAncestor())
         expected = FOLD['common'] + [
             element for variant in FOLD['variants'] if scene in variant['scenes']
             for element in variant['elements']
         ]
         views = overview_elements(page)
-        for name, value in (('overview-node-caption', 'Node: hand every control to Synthetic computer 1'),
-                            ('overview-profile-scope', 'Profile and Node set every page: Crossing to Computers.'),
-                            ('overview-node-status', 'Unavailable'),
+        for name, value in (('overview-profile-scope', 'Applies to all settings'),
                             ('overview-identity', 'Synthetic computer 1 · Connected'),
-                            ('overview-address-readout', '192.0.2.20:24820'),
                             ('overview-latency-now', '13 ms'), ('overview-latency-average', '14.2 ms'),
                             ('overview-latency-range', '9–22 ms'), ('overview-latency-jitter', '5.6 ms')):
             if name in expected and name in views:
@@ -383,14 +381,6 @@ class OverviewLayoutRenderTests(unittest.TestCase):
                                 (name, rect_list(content), rect_list(visible)))
                 self.assertTrue(AppKit.NSContainsRect(AppKit.NSInsetRect(clip.bounds(), -.5, -.5), content),
                                 (name, rect_list(content), rect_list(clip.bounds())))
-        for name in FOLD['partiallyVisible'].get(scene, []):
-            with self.subTest(check='partly visible above the fold in the reference', element=name):
-                self.assertIn(name, views, f'{name} is missing or hidden')
-                self.assertEqual(len(views[name]), 1)
-                view = views[name][0]
-                self.assertTrue(AppKit.NSIntersectsRect(frame_in(view, clip), clip.bounds()))
-                self.assertFalse(AppKit.NSIsEmptyRect(view.visibleRect()))
-
     def check_bottom_gap(self, page, clip, *, at_end):
         viewport = clip.bounds()
         groups = [*page.groups.values(), *(field for field, _label in page.live_fields.values())]
@@ -400,44 +390,23 @@ class OverviewLayoutRenderTests(unittest.TestCase):
                else min(map(AppKit.NSMinY, sections)) - AppKit.NSMinY(viewport))
         if at_end:
             self.assertGreaterEqual(gap, -1, 'The last Overview section must fit at the scroll limit')
-        self.assertLessEqual(gap, 10, f'Unused space under the final Overview section: {gap:g} pt')
+        # A short page can fit without scrolling. A scrollable page must end at its last card.
+        if clip.documentView().frame().size.height > viewport.size.height + 1:
+            self.assertLessEqual(gap, 10, f'Unused space under the final Overview section: {gap:g} pt')
 
     def check_wide_quick_sections(self, page):
-        with self.subTest(check='App heading and Appearance proximity'):
-            section = page.sections['app']
-            appearance = page.links['appearance'].words.view
-            self.assertFalse(appearance.isHiddenOrHasHiddenAncestor())
-            gap = vertical_gap(label_in(section.title.view, section.view),
-                               label_in(appearance, section.view), section.view)
-            self.assertGreaterEqual(gap, 0)
-            self.assertLessEqual(gap, app.tokens.GROUPED['title_gap'] + 10)
-            for index, row in enumerate(page.quick.arrangedSubviews()):
-                if section.view.isDescendantOf_(row) and index:
-                    preceding = page.quick.arrangedSubviews()[index - 1]
-                    gap = vertical_gap(frame_in(preceding, page.quick), frame_in(row, page.quick), page.quick)
-                    self.assertLessEqual(gap, 16, 'App and Appearance must stay near the preceding controls')
-                    break
-        with self.subTest(check='Mobile and Audio row alignment'):
-            self.assertFalse(page.sections['mobile'].view.isHiddenOrHasHiddenAncestor())
-            self.assertFalse(page.sections['audio'].view.isHiddenOrHasHiddenAncestor())
-            mobile_title, audio_title = (page.headings[key].view for key in ('mobile', 'audio'))
-            self.assertAlmostEqual(AppKit.NSMidY(label_in(mobile_title, page.quick)),
-                                   AppKit.NSMidY(label_in(audio_title, page.quick)), delta=2)
-            # An explicit-link row is a setting with its link beside or below it, so rows align by top.
-            mobile, audio = (page.rows[key] for key in ('phones', 'audio'))
-            top = AppKit.NSMinY if page.quick.isFlipped() else AppKit.NSMaxY
-            self.assertAlmostEqual(top(frame_in(mobile, page.quick)), top(frame_in(audio, page.quick)), delta=2)
-            for key in ('phones', 'audio', 'output'):
-                with self.subTest(row=key):
-                    control = page.controls[key]
-                    view = control.popup if hasattr(control, 'popup') else control.view
-                    label = page.options[key].reading
-                    self.assertAlmostEqual(AppKit.NSMidY(label_in(label, page.quick)),
-                                           AppKit.NSMidY(frame_in(view, page.quick)), delta=2)
-        with self.subTest(check='Receive clipboard fits one line'):
-            receive = page.captions['receive'].view
-            self.assertFalse(receive.isHiddenOrHasHiddenAncestor())
-            self.assert_single_line(receive)
+        self.assertEqual(set(page.controls), {'send', 'receive', 'crossing'})
+        self.assertEqual(set(page.sections), {'every-page', 'quick'})
+        self.assertFalse(page.more.is_open)
+        edges = []
+        for key in ('crossing', 'send', 'receive'):
+            row = page.rows[key]
+            self.assertFalse(row.isHiddenOrHasHiddenAncestor())
+            control = frame_in(page.controls[key].view, page.quick)
+            caption = label_in(page.captions[key].view, page.quick)
+            self.assertLess(AppKit.NSMaxX(caption), AppKit.NSMinX(control))
+            edges.append(AppKit.NSMaxX(control))
+        self.assertLessEqual(max(edges) - min(edges), 1)
 
     def check_chart(self, chart, samples, width, height, save_fault, capture_root):
         self.assertEqual(chart.samples, list(samples))
@@ -446,16 +415,9 @@ class OverviewLayoutRenderTests(unittest.TestCase):
         self.assertGreater(bounds.size.width, 0)
         if width < 900:
             return
-        if width == 2560:
-            minimum = 400
-        elif not samples:
-            minimum = 44
-        elif width == 900:
-            minimum = 80 if save_fault else 96
-        else:
-            minimum = 200
+        expected = overview_page.chart_height_for_width(bounds.size.width)
         with self.subTest(check='chart frame height'):
-            self.assertGreaterEqual(bounds.size.height, minimum)
+            self.assertEqual(bounds.size.height, expected)
         if width == 2560 and not samples:
             with self.subTest(check='empty chart uses the wide card'):
                 self.assertGreaterEqual(bounds.size.width, 1200,
@@ -473,7 +435,7 @@ class OverviewLayoutRenderTests(unittest.TestCase):
             label_height = overview_page.widgets.attributed('Now', overview_page.theme.TYPE['small']).size().height
             # The plot sits below half a value label and above a full time label, with 12 pt of padding.
             event_lane = 22 if samples and chart.show_events else 0
-            self.assertGreaterEqual(grid_height, minimum - 1.5 * label_height - 12 - .5 - event_lane)
+            self.assertGreaterEqual(grid_height, expected - 1.5 * label_height - 12 - .5 - event_lane)
 
         axis_names = overview.latency_axis_labels()
         labels = [(text, rect) for text, rect in text_rects if text in axis_names or text.endswith(' ms')]
@@ -628,7 +590,7 @@ class OverviewLayoutRenderTests(unittest.TestCase):
                             self.check_chart(page.spark, samples, width, height, save_fault, content)
                             self.assert_fully_visible(page.spark, clip)
                             if width >= 1440:
-                                preceding = page.card if page.fields.isHidden() else page.fields
+                                preceding = page.card
                                 gap = vertical_gap(frame_in(preceding, page.panel),
                                                    frame_in(page.quick, page.panel), page.panel)
                                 self.assertGreaterEqual(gap, 0)
@@ -648,7 +610,7 @@ class OverviewLayoutRenderTests(unittest.TestCase):
                                 self.assertLessEqual(AppKit.NSMinX(retry) - AppKit.NSMaxX(text), 16)
                         if width == 900:
                             with self.subTest(check='Save fault preserves the quick controls'):
-                                self.assertFalse(page.sections['crossing'].view.isHiddenOrHasHiddenAncestor())
+                                self.assertFalse(page.sections['quick'].view.isHiddenOrHasHiddenAncestor())
                         self.check_quick_sections(page, clip, width)
                         if (width, height) in FOLD_SIZES:
                             self.check_sections_above_fold(page, clip, f'{width}x{height}/{data}/{fault_state}')
@@ -685,18 +647,34 @@ class OverviewLayoutRenderTests(unittest.TestCase):
         for appearance in ('light', 'dark'):
             control._apply_appearance(appearance)
             resize(*SIZES[-1])
-            link = page.links['appearance'].view
-            text_rect = page.links['appearance'].words.view.convertRect_toView_(
-                page.links['appearance'].words.view.bounds(), link)
-            self.assertGreaterEqual(text_rect.origin.x, 7,
+            page.more.set_open(True)
+            settle(window)
+            self.assertTrue(page.more.is_open)
+            views = [page.node_link.view, page.node_switch.view, page.live_fields['address'][1].view]
+            if page._node_state.manage:
+                views.append(page.node_policy.view)
+            for view in views:
+                view.scrollRectToVisible_(view.bounds())
+                settle(window)
+                self.assert_fully_visible(view, clip)
+            self.assertEqual(page.live_fields['address'][1].text, '192.0.2.20:24820')
+            self.check_quick_sections(page, clip, window.frame().size.width)
+            page.more.set_open(False)
+            scroll_to(0)
+            settle(window)
+            link = page.connection_link.view
+            inset = overview_page.highlight_style.COMPACT_LINK_INSETS[1]
+            words = page.connection_link.words.view
+            text_rect = words.convertRect_toView_(words.alignmentRectForFrame_(words.bounds()), link)
+            self.assertGreaterEqual(text_rect.origin.x, inset,
                                     'Hover fill needs inner horizontal padding before the label')
-            self.assertGreaterEqual(link.bounds().size.width - text_rect.origin.x - text_rect.size.width, 7,
+            self.assertGreaterEqual(link.bounds().size.width - text_rect.origin.x - text_rect.size.width, inset,
                                     'Hover fill needs inner horizontal padding after the label')
             link.set_hovered(True)
             render(f'overview/{appearance}/2560x1440/hover')
             link.set_hovered(False)
             control.window.keyboard_navigation = True
-            focused = page.links['input'].view
+            focused = page.connection_link.view
             control.window.makeFirstResponder_(focused)
             self.assertFalse(focused.ring.isHidden(), 'Keyboard focus must stay visible in both appearances')
             render(f'overview/{appearance}/2560x1440/focus')

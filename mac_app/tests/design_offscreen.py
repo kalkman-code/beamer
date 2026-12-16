@@ -148,7 +148,7 @@ def settle(window):
     assert not window.isVisible()
 
 
-def raster(view):
+def raster(view, size=None):
     import effects_overlay
     from Quartz import (
         CGBitmapContextCreate, CGBitmapContextCreateImage, CGContextFillRect,
@@ -157,7 +157,7 @@ def raster(view):
     )
     preview = view.current() if isinstance(view, __import__("previews").TileStack) else view
     if isinstance(preview, effects_overlay.EffectsCanvas):
-        width, height = preview.bounds().size
+        width, height = preview.bounds().size if size is None else size
         scale = 2
         context = CGBitmapContextCreate(
             None, round(width * scale), round(height * scale), 8, 0,
@@ -203,7 +203,10 @@ def lit_pixels(view):
 
 def tiles(control):
     """The stable catalogue/editor geometry, independent of the browsed effect."""
-    return {name: rect_list(view.convertRect_toView_(view.bounds(), control.design_browse))
+    # Measure in the flipped Design document view: design_browse is unflipped, so
+    # right-column text wrapping grows it downward without moving top-aligned views.
+    page = control.pages["design"].documentView()
+    return {name: rect_list(view.convertRect_toView_(view.bounds(), page))
             for name, view in (("library", control.glow_style_select.view),
                                ("preview", control.design_preview))}
 

@@ -73,6 +73,7 @@ class ResizeAndNavigationTests(unittest.TestCase):
     def test_native_computers_link_activates_through_appkit_accessibility(self):
         window = self.window
         window._select_page('computers')
+        window.sharing_more.set_open(True)
         link = next(row.home_link.view for row in window.same_well.rows
                     if hasattr(row, 'home_link') and str(row.home_link.view.title()).startswith('Change in Crossing'))
         self.assertTrue(link.isEnabled())

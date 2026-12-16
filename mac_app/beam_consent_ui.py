@@ -6,6 +6,7 @@ from PyObjCTools import AppHelper
 from core.beam_consent import ReceiverConfirmation
 from core.beam_review import review_report
 from core.i18n import tr
+from setup_once_ui import countdown
 
 
 class _Buttons(AppKit.NSObject):
@@ -24,7 +25,7 @@ class Prompt:
     def __init__(self):
         self.runtime = None
         self.panel = None
-        self.previous = None
+        self.timer = None
         self.confirmation = ReceiverConfirmation(self.present, self.dismiss)
 
     def present(self, record, choose):
@@ -33,7 +34,6 @@ class Prompt:
     def _present(self, record, choose):
         self.choose = choose
         self.serial = self.runtime.physical_serial()
-        self.previous = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
         style = AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskClosable
         panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             ((0, 0), (640, 500)), style, AppKit.NSBackingStoreBuffered, False)
@@ -80,8 +80,12 @@ class Prompt:
         panel.setDelegate_(self.buttons)
         self.panel = panel
         panel.center()
-        AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
-        panel.makeKeyAndOrderFront_(None)
+        label = AppKit.NSTextField.labelWithString_('')
+        label.setFrame_(((205, 26), (225, 22)))
+        view.addSubview_(label)
+        self.timer = countdown(label.setStringValue_, lambda: choose(False),
+                               deadline=self.confirmation.deadline)
+        panel.orderFrontRegardless()
 
     def dismiss(self, closed):
         AppHelper.callAfter(self._dismiss, closed)
@@ -90,7 +94,7 @@ class Prompt:
         if self.panel is not None:
             self.panel.close()
             self.panel = None
-        if self.previous is not None:
-            self.previous.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
-            self.previous = None
+        if self.timer is not None:
+            self.timer.invalidate()
+            self.timer = None
         AppHelper.callAfter(closed)

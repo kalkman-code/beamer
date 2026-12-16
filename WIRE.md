@@ -832,6 +832,11 @@ one of `"owned"`, `"not_allowed"`, `"busy"`, `"sent_home"` and `"malformed"`. A 
 all a `refuse` needs: one whose `why` is missing, not a string, or another string is not
 malformed, and the initiator acts on it at once as a refusal it cannot name.
 
+With `not_allowed`, an optional `input_permission` of `accessibility` (macOS),
+`remote_desktop` (Linux) or `input_sources` (keyboard or mouse selection) tells the
+sender which setting to check on the receiver.
+Ignore other values and ignore this field on any other refusal.
+
 A `refuse` may also carry **`other`**, a machine id: with `owned`, the owner that holds the
 responder; with `busy`, the machine the responder's own input is on. The responder includes it
 whenever it knows that machine's id, and never with any other `why`. It is there so the initiator
@@ -1010,6 +1015,10 @@ digests and applies the representations together. Its final acknowledgement conf
 `cancel` discards partial state. Disconnection, policy changes, ownership changes, newer local
 copies or 60 seconds without progress invalidate a transfer; reconnecting never resumes a
 stale clipboard. No partial representation is published and no clipboard data is saved to disk.
+
+A receiver may include a `reason` in `cancel`. Only `receive_off`, `apply`, `format` and
+`size` on a matching outgoing transfer explain a failure to its sender. A superseded copy
+(`changed`) stays quiet. Never display arbitrary peer text.
 
 The responder accepts an offer only from the actual current owner connection and visit. The
 initiator accepts a return only when its offer began in that peer's existing 10-second let-go
@@ -1875,6 +1884,11 @@ against its digest, total and local size limit before the offer can be accepted.
 no destination folder or file is created. Unsupported, disabled or over-capacity receivers answer
 `reject` with a short `reason`.
 
+For clipboard files the last `manifest_ack` may include `paste` set to `limit` or `manual`
+when the receiver needs explicit acceptance. On `complete`, `paste` set to `failed` means the
+receiver saved the files but could not place them on its clipboard. These optional hints
+do not change acceptance, transfer status or retry behaviour.
+
 Paths are relative forward-slash paths, at most 1024 UTF-8 bytes and 32 components; each component
 is at most 240 UTF-8 bytes. Empty, dot, parent, absolute, drive-qualified and backslash paths,
 control/format/surrogate characters, Windows-forbidden punctuation, trailing dots/spaces and Windows
@@ -2441,6 +2455,17 @@ from that peer; it grants no keyboard or pointer lease. An empty list revokes al
 Legacy peers ignore the unknown control and never emit grants, so a new source keeps its keys
 local. A source cannot treat the `media_keys` capability alone as permission.
 
+The optional top-level boolean `keyboard_media` on `key_route_grants` reports whether the
+receiver accepts media keys with normal keyboard input. When false, the sender keeps new
+media presses local while controlling that peer. Absence preserves legacy behaviour.
+This flag grants no selected keys. Their exact list stays in `data.keys` for older peers.
+
+Two optional notices on the same link do not alter those grants. Before refreshing grants,
+`media_receive_enabled` carries just a boolean `enabled` to distinguish the main switch from
+per-computer permissions. A rejected press can return `key_refused` with just the key name
+and a reason from `core.key_routes.REFUSALS`. Only a matching press sent on this connection
+within five seconds can produce a notice. Older versions ignore these messages.
+
 The source then sends `{"type":"key_route","data":{"key":"f8","down":true}}`, followed
 by the same key with `down:false`. These are bounded control messages, without input sequence
 numbers or focus acknowledgements. Only the six media/volume keys and the function/navigation
@@ -2617,12 +2642,17 @@ local decision and never carry an OS permission, file path, screen identifier or
 device selection. A false permission value withdraws a pending request. It cannot
 revoke permission the recipient granted locally. Replayed edits are acknowledged
 without asking again. Each accepted or declined setup decision belongs to that
-pairing alone. Group-only, mobile and server links do not carry these messages.
+pairing alone. A restored unanswered request must be repeated on a capable link
+before the recipient presents it. A local revocation retries its declined receipt
+after reconnect. A late approval for that revision cannot supersede the decline.
+Group-only, mobile and server links do not carry these messages.
 
 The setup features are `portal` and `portal_arrival` (visual preferences), plus
 `files_receive`, `file_staging`, `clipboard_send`, `clipboard_receive`, `screen_view`,
 `keyboard_layout`, `shared_pointer`, `control_send` and `control_receive` (consent).
 Direction names describe the recipient's setting. Screen access uses the viewer's
-local display approval for this pairing. Automatic sound and microphone routing
+local display approval for this pairing. A binding created by setup is separate
+from a manual viewer approval and requires negotiated setup on the viewing link.
+Automatic sound and microphone routing
 continue to use the separate `audio_approval_v1` exchange on first control.
 Setup messages cannot grant audio permission or select a device.

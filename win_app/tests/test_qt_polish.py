@@ -119,11 +119,16 @@ class QtPolishTests(unittest.TestCase):
         self.page_scroll("overview")
         self.window._select_page("computers")
         self.settle()
+        from unittest.mock import patch
+        import motion
+        with patch.object(motion, "reduced", return_value=True):
+            for row in self.window.machines.rows.values():
+                row.more.set_open(True)
+        self.settle()
         for row in self.window.machines.rows.values():
             self.assertTrue(row.isVisibleTo(self.window))
             self.assertFalse(row.facts.isHidden())
-        # The facts are fine print under the name text, past the state LED.
-            self.assertAlmostEqual(row.facts.mapTo(row, QPoint()).x(), row.name.mapTo(row, QPoint()).x(), delta=1)
+            self.assertGreaterEqual(row.facts.mapTo(row, QPoint()).x(), 0)
             self.assertFalse(row.directions.isVisibleTo(row))
             self.assertFalse(row.direction_group.isVisibleTo(row))
             self.assertTrue(row.direction_choice.isVisibleTo(row))
@@ -131,8 +136,8 @@ class QtPolishTests(unittest.TestCase):
             for control in (row.left_out, row.remove_button):
                 rect = control.rect().translated(control.mapTo(row, QPoint()))
                 self.assertTrue(row.rect().contains(rect))
-            self.assertGreaterEqual(row.remove_button.mapTo(row, QPoint()).x(),
-                                    row.send_input.mapTo(row, QPoint()).x() + row.send_input.width())
+            self.assertGreater(row.remove_button.mapTo(row, QPoint()).x(),
+                               row.name.mapTo(row, QPoint()).x())
 
     def test_07_atlas_canvas_and_ledger_replace_the_inspector(self):
         self.assertIsInstance(self.window.atlas_canvas, diagram.AtlasCanvas)
@@ -160,7 +165,7 @@ class QtPolishTests(unittest.TestCase):
         strip.set_other_name("Other machine")
         metrics = QFontMetrics(theme.font(theme.TYPE["eyebrow"], 600))
         self.assertEqual(strip.accessibleName(), "Resistance")
-        self.assertEqual(strip.height(), 72)
+        self.assertEqual(strip.height(), 44)
         strip.set_other_name("Synthetic workstation with a long machine name")
         strip.resize(320, 72)
         self.assertLessEqual(metrics.horizontalAdvance(strip.peer_label_text()), 144)

@@ -646,7 +646,7 @@ class AudioServiceTests(unittest.TestCase):
                                         ['audio_follow_v1'], lambda message: True))
         self.assertFalse(service.select_sources(pids=(123,)))
         self.assertFalse(service.request_capture_permission(confirmed=True))
-        self.assertIn('codec is missing', service.snapshot()['status'])
+        self.assertEqual(service.snapshot()['status'], 'Beamer is missing a part it needs to share sound. Reinstall Beamer on this computer.')
         self.assertIsNone(service.thread)
         adapter.snapshot.assert_not_called()
         adapter.capture.assert_not_called()
@@ -673,7 +673,7 @@ class AudioServiceTests(unittest.TestCase):
 
     def test_snapshot_translates_raw_diagnostics_once_and_preserves_product_status(self):
         adapter = mock.Mock()
-        missing = 'Audio forwarding is unavailable: the Opus audio codec is missing.'
+        missing = 'Beamer is missing a part it needs to share sound. Reinstall Beamer on this computer.'
         failed = "Audio is busy. Resume audio to try again."
         with mock.patch('core.audio_service.library_path', return_value=None), \
                 mock.patch.object(i18n, '_translations', i18n.load('qps')), \
@@ -1129,6 +1129,225 @@ class AudioServiceTests(unittest.TestCase):
             self.assertFalse(service.product._paused)
         finally:
             finish_snapshot.set()
+
+    def _automatic_mac_pair(self, mac_adapter):
+        from collections import deque
+        from core.audio_product import CAPABILITY, desktop_preferences
+
+        class WinAdapter(Adapter):
+            def snapshot(self):
+                return dict(super().snapshot(), default_output='phones', default_mic='mic',
+                            virtual_mic_output='virtual', sound_capture_endpoint='system',
+                            mic_capture_available=True, mic_playback_available=True, mic_permission='ready')
+
+            def capture_mic(self):
+                return Capture()
+
+            def playback_mic(self, output):
+                return Player()
+
+        win = AudioService(platform='windows', adapter=WinAdapter(), feature_enabled=True)
+        mac = AudioService(platform='macos', adapter=mac_adapter, feature_enabled=True)
+        self.addCleanup(win.close)
+        self.addCleanup(mac.close)
+        sa, sb = pair()
+        sa.bind_media_peer(A, B)
+        sb.bind_media_peer(B, A)
+        to_win, to_mac, sent_from_mac = deque(), deque(), []
+        a_id, b_id = protocol.id_text(A), protocol.id_text(B)
+        caps = (CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY)
+
+        def post_to_mac(message):
+            to_mac.append(sa.seal(message)[4:])
+            return True
+
+        def post_to_win(message):
+            sent_from_mac.append(dict(message))
+            to_win.append(sb.seal(message)[4:])
+            return True
+
+        self.assertTrue(win.attach('a', sa, b_id, '127.0.0.1', caps, post_to_mac))
+        self.assertTrue(mac.attach('b', sb, a_id, '127.0.0.1', caps, post_to_win))
+        win.configure(desktop_preferences(dict(hear_controlled=True, mic_enabled=False)))
+        mac.configure(desktop_preferences(dict(hear_controlled=True, mic_enabled=False)))
+
+        def until(condition):
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                for key, service, session, box in (('a', win, sa, to_win), ('b', mac, sb, to_mac)):
+                    while box:
+                        service.handle(key, session.open(box.popleft()))
+                if condition():
+                    return
+                time.sleep(.01)
+            self.fail('Automatic audio pair did not reach the expected state')
+
+        self.assertTrue(win.approvals.request(b_id))
+        until(lambda: mac.approvals.snapshot(a_id).state == 'incoming')
+        req = mac.approvals.snapshot(a_id).request
+        self.assertTrue(mac.respond_to_audio_approval(a_id, req, allow=True))
+        until(lambda: win.approvals.active_grant('a') and mac.approvals.active_grant('b'))
+        self.assertTrue(win.confirm_control('a', sa, 1, role='controller'))
+        self.assertTrue(mac.confirm_control('b', sb, 1, role='controlled'))
+        return win, mac, a_id, b_id, sent_from_mac, until
+
+    def test_mac_unsupported_tap_format_maps_to_audio_page_blocker_and_stays_wire_safe(self):
+        from core.audio_macos import UnsupportedTapFormatError
+        from core.audio_page_model import audio_page_model
+
+        class MacFormatAdapter(Adapter):
+            def __init__(self):
+                super().__init__()
+                self.bad_format = True
+
+            def snapshot(self):
+                return dict(super().snapshot(), default_output='phones', default_mic='mic',
+                            virtual_mic_output='virtual', sound_capture_endpoint='speakers',
+                            automatic_permission='ready', mic_capture_available=True,
+                            mic_playback_available=True, mic_permission='ready')
+
+            def capture_automatic(self, endpoint, *, mute_local_speaker=False, tap_only_clock=False):
+                if self.bad_format:
+                    raise UnsupportedTapFormatError('Tap format is not stereo float PCM: 6 ch')
+                worker = Capture()
+                self.captures.append(worker)
+                return worker
+
+        adapter = MacFormatAdapter()
+        win, mac, a_id, b_id, sent_from_mac, until = self._automatic_mac_pair(adapter)
+        until(lambda: mac.automatic_status()['rows'].get('sound', {}).get('reason') == 'unsupported_sound_format'
+              and win.automatic_status()['rows'].get('sound', {}).get('reason') == 'worker_failed')
+
+        self.assertEqual(mac.automatic_status()['rows']['sound'],
+                         dict(state='blocked', reason='unsupported_sound_format', owner='local'))
+        self.assertEqual(win.automatic_status()['rows']['sound'],
+                         dict(state='blocked', reason='worker_failed', owner='remote'))
+
+        mac_settings = dict(audio_follow=mac.raw, peers=[dict(id=a_id, name='Studio PC', platform='windows')])
+        sound = audio_page_model(mac_settings, mac)[2]
+        self.assertEqual((sound.reason, sound.owner, sound.action, sound.label),
+                         ('unsupported_sound_format', 'local', 'fix', 'Try again'))
+        self.assertTrue(sound.needs_attention)
+        self.assertIn('stereo format', sound.message)
+        self.assertIn('Sound settings', sound.message)
+        self.assertNotIn('audio connection failed', sound.message)
+
+        status_messages = [msg for msg in sent_from_mac
+                           if msg.get('type') == 'audio_follows_status' and msg.get('row') == 'sound'
+                           and msg.get('state') == 'blocked']
+        self.assertTrue(status_messages)
+        for msg in status_messages:
+            self.assertEqual(msg['reason'], 'worker_failed')
+            self.assertTrue(protocol.read_audio_status(msg))
+
+        self.assertTrue(win.show_remote_audio_fix('sound'))
+        highlights = []
+        until(lambda: (task := mac.take_audio_fix_highlight()) and highlights.append(task) is None)
+        self.assertEqual(highlights, [(a_id, 'sound', 'unsupported_sound_format')])
+
+        adapter.bad_format = False
+        self.assertTrue(mac.retry_automatic('sound'))
+        until(lambda: mac.automatic_status()['rows']['sound']['state'] == 'live'
+              and win.automatic_status()['rows']['sound']['state'] == 'live')
+
+    def test_mac_runtime_unsupported_capture_format_maps_to_audio_page_blocker(self):
+        from core.audio_macos import UnsupportedTapFormatError
+        from core.audio_page_model import audio_page_model
+
+        class FailingFormatCapture(Capture):
+            def read_frame(self, timeout):
+                raise UnsupportedTapFormatError('Capture format is not 48 kHz stereo float PCM')
+
+        class MacRuntimeFormatAdapter(Adapter):
+            def snapshot(self):
+                return dict(super().snapshot(), default_output='phones', default_mic='mic',
+                            virtual_mic_output='virtual', sound_capture_endpoint='speakers',
+                            automatic_permission='ready', mic_capture_available=True,
+                            mic_playback_available=True, mic_permission='ready')
+
+            def capture_automatic(self, endpoint, *, mute_local_speaker=False, tap_only_clock=False):
+                return FailingFormatCapture()
+
+        win, mac, a_id, _b_id, sent_from_mac, until = self._automatic_mac_pair(MacRuntimeFormatAdapter())
+        until(lambda: mac.automatic_status()['rows'].get('sound', {}).get('reason') == 'unsupported_sound_format'
+              and win.automatic_status()['rows'].get('sound', {}).get('reason') == 'worker_failed')
+
+        mac_settings = dict(audio_follow=mac.raw, peers=[dict(id=a_id, name='Studio PC', platform='windows')])
+        sound = audio_page_model(mac_settings, mac)[2]
+        self.assertEqual(sound.reason, 'unsupported_sound_format')
+        self.assertIn('stereo format', sound.message)
+        status_messages = [msg for msg in sent_from_mac
+                           if msg.get('type') == 'audio_follows_status' and msg.get('row') == 'sound'
+                           and msg.get('state') == 'blocked']
+        self.assertTrue(status_messages)
+        self.assertTrue(all(msg['reason'] == 'worker_failed' and protocol.read_audio_status(msg)
+                            for msg in status_messages))
+
+    def test_mac_manual_unsupported_tap_format_reports_stereo_blocker_status(self):
+        from core.audio_macos import UnsupportedTapFormatError
+
+        class ManualFormatAdapter(Adapter):
+            def capture(self, sources):
+                raise UnsupportedTapFormatError('Tap format is not stereo float PCM: 6 ch')
+
+        left, _right, _qa, _qb, pump = self.connected_pair(left_adapter=ManualFormatAdapter())
+        pump()
+        status = left.snapshot(discover=False)['status']
+        self.assertIn('stereo format', status)
+        self.assertIn('Sound settings', status)
+
+    def test_mac_request_capture_permission_maps_unsupported_tap_format_to_stereo_blocker(self):
+        from core.audio_status_copy import BLOCKER_COPY
+
+        class FormatPermissionAdapter(Adapter):
+            def __init__(self):
+                super().__init__()
+                self.permission = 'not_determined'
+                self.last_error = ''
+
+            def snapshot(self):
+                return dict(super().snapshot(), permission=self.permission,
+                            capture_available=bool(self.selected), route=self.selected)
+
+            def request_permission(self):
+                self.last_error = 'Tap format is not stereo float PCM: 1 ch'
+                return self.permission
+
+        adapter = FormatPermissionAdapter()
+        service = self.make_service(platform='macos', adapter=adapter)
+        service.configure(self.settings(), [])
+        self.assertTrue(service.select_sources(pids=(123,)))
+        self.assertFalse(service.request_capture_permission(confirmed=True))
+        snap = service.snapshot(discover=False)
+        self.assertEqual(snap['permission'], 'not_determined')
+        self.assertEqual(snap['status'], BLOCKER_COPY['unsupported_sound_format'])
+        self.assertNotIn('permission was not granted', snap['status'])
+
+    def test_cancelled_in_flight_manual_open_error_does_not_record_error_hold(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class FailingCancelledAdapter(Adapter):
+            def capture(self, sources):
+                entered.set()
+                if not release.wait(4):
+                    raise TimeoutError('capture was not released')
+                raise OSError('capture interrupted by mute')
+
+        self.addCleanup(release.set)
+        left, right, qa, _qb, pump = self.connected_pair(left_adapter=FailingCancelledAdapter())
+        pump()
+        self.assertTrue(entered.wait(1))
+        qa.clear()
+        left.configure(dict(left.raw, send_muted=True))
+        release.set()
+        deadline = time.monotonic() + 1
+        while left._opening and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertFalse(left._opening)
+        self.assertEqual(left._error, '')
+        self.assertFalse(left.product._paused)
+        sent = [right.links['b'].session.open(frame) for frame in list(qa)]
+        self.assertFalse(any(msg.get('type') == 'audio_device_change' for msg in sent))
 
 
 if __name__ == '__main__':

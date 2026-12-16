@@ -20,14 +20,14 @@ def relative_luminance(rgb):
     return sum(x * weight for x, weight in zip(linear, (.2126, .7152, .0722)))
 
 
-def picture_metrics(preview, scale):
+def picture_metrics(preview, scale, size=None):
     """Contrast and coverage in the real minimum-width preview, excluding screens and pointer."""
     import previews
     import effects_overlay
 
     if isinstance(preview, previews.TileStack):
         preview = preview.current()
-    width, height = preview.bounds().size
+    width, height = preview.bounds().size if size is None else size
     ground = tuple(round(channel * 255) for channel in theme.rgb(theme.T["ground"]))
 
     def paint():
@@ -105,25 +105,31 @@ class DesignTileMeasurements(unittest.TestCase):
 
     def test_playback_sliders_and_follow_choice_use_the_design_column(self):
         control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
-        for width, height in ((640, 540), (1227, 1333)):
+        playback = control.grouped_design_anchors["playback"][1]
+        for width, height, slider_min, follow_min in ((640, 540, 260, 400), (1227, 1333, 140, 340)):
             control.window.setFrame_display_(((100000, 100000), (width, height)), False)
             settle(control.window)
             with self.subTest(window=(width, height)):
-                self.assertGreater(control.length_select.view.frame().size.width, 260)
-                self.assertGreater(control.size_select.view.frame().size.width, 260)
+                column_width = playback.bounds().size.width
+                self.assertGreater(control.length_select.view.frame().size.width, slider_min)
+                self.assertGreater(control.size_select.view.frame().size.width, slider_min)
+                self.assertAlmostEqual(control.length_select.view.frame().size.width,
+                                       control.size_select.view.frame().size.width, delta=1)
                 control._refresh_design_follow()
                 settle(control.window)
-                self.assertGreaterEqual(control.follow_select.view.frame().size.width, 400)
+                self.assertGreaterEqual(control.follow_select.view.frame().size.width, follow_min)
+                self.assertAlmostEqual(control.follow_select.view.frame().size.width, column_width, delta=1)
 
     def test_edge_placement_hides_the_notch_control_well(self):
         control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
+        playback = control.grouped_design_anchors["playback"][1]
+        self.assertTrue(control.notch_row.isDescendantOf_(playback))
         control._place_picked("notch")
         settle(control.window)
-        playback = next(section for section in control.design_sections if section.key == "playback")
-        self.assertFalse(playback.notch_well.view.isHidden())
+        self.assertFalse(control.notch_row.isHidden())
         control._place_picked("edge")
         settle(control.window)
-        self.assertTrue(playback.notch_well.view.isHidden())
+        self.assertTrue(control.notch_row.isHidden())
 
     def test_notch_disabled_hint_uses_warning_ink(self):
         control = offscreen_control_window(cleanup=self.addCleanup)
@@ -141,10 +147,16 @@ class DesignTileMeasurements(unittest.TestCase):
             library = control.glow_style_select
             library.arrange(library.grid.bounds().size.width)
             for key, (cell, caption) in library.cells.items():
+                preview = library.previews[key]
+                star = library.favourite_cells[key]
+                text = caption.view.alignmentRectForFrame_(caption.view.frame())
                 with self.subTest(window=(width, height), style=key):
-                    self.assertGreaterEqual(cell.frame().size.height, 104)
-                    self.assertGreaterEqual(caption.view.frame().size.height, 30)
-                    self.assertGreaterEqual(library.previews[key].frame().size.height, 62)
+                    self.assertGreaterEqual(cell.frame().size.height, 42)
+                    self.assertGreaterEqual(caption.view.frame().size.height, 16)
+                    self.assertGreaterEqual(preview.frame().size.width, 32)
+                    self.assertGreaterEqual(preview.frame().size.height, 32)
+                    self.assertLessEqual(AppKit.NSMaxX(preview.frame()), text.origin.x)
+                    self.assertLessEqual(AppKit.NSMaxX(text), star.frame().origin.x + .5)
 
     def test_style_titles_keep_an_inset_under_their_previews(self):
         control = offscreen_control_window(cleanup=self.addCleanup)
@@ -182,11 +194,15 @@ class DesignTileMeasurements(unittest.TestCase):
     def test_style_sections_share_a_four_column_ceiling(self):
         control = offscreen_control_window(cleanup=self.addCleanup)
         library = control.glow_style_select
-        for width, expected in ((640, 3), (1227, 4)):
+        # Stacked at 640 (full single column -> 3 cols), side-by-side at 1227 (left column -> 2 cols).
+        for width, expected in ((640, 3), (1227, 2)):
             control.window.setFrame_display_(((100000, 100000), (width, 1333)), False)
             settle(control.window)
             library.arrange(library.grid.bounds().size.width)
             self.assertEqual(library.columns, expected)
+        for grid_width in (700, 1200):
+            library.arrange(grid_width)
+            self.assertEqual(library.columns, 4)
 
     def test_selected_notch_preview_uses_the_effect_fitted_camera(self):
         import previews
@@ -201,9 +217,15 @@ class DesignTileMeasurements(unittest.TestCase):
             preview.painter(None, 320, 360)
         crop = draw.call_args.kwargs["crop"]
         effect = control._displayed_effect()
-        expected = effects.still_view(effect, "notch", control.size_select.value,
-                                      control.length_select.numeric_value(),
-                                      control.size_select.numeric_value(), resting=True)
+        base = effects.still_view(effect, "notch", control.size_select.value,
+                                  control.length_select.numeric_value(),
+                                  control.size_select.numeric_value(), resting=True)
+        # library_still expands the fitted still_view symmetrically to fill the canvas aspect ratio.
+        x, y, crop_width, crop_height = base
+        extra_width = max(0, crop_height * 320 / 360 - crop_width)
+        extra_height = max(0, crop_width * 360 / 320 - crop_height)
+        expected = (x - extra_width / 2, y - extra_height / 2,
+                    crop_width + extra_width, crop_height + extra_height)
         self.assertEqual(crop, expected)
         self.assertLess(crop[2], effects.preview_size("notch")[0] * 1.5)
 
@@ -299,7 +321,8 @@ class DesignTileMeasurements(unittest.TestCase):
             for name, preview in cards.items():
                 with self.subTest(place=place, style=name):
                     preview.setNeedsDisplay_(True)
-                    rep = raster(preview)
+                    # Compare full-size 2:1 specimen rasters; separate geometry tests cover the 32x32 mounts.
+                    rep = raster(preview, (160, 80))
                     data = bytes(rep.bitmapData())
                     channels = rep.samplesPerPixel()
                     stride = rep.bytesPerRow()
@@ -393,9 +416,11 @@ class DesignTileMeasurements(unittest.TestCase):
                         preview = choices.previews[effect_gallery.family_id(style)]
                         preview.playing_since = None
                         for scale in (1, 2):
-                            contrast, coverage = picture_metrics(preview, scale)
+                            # Measure at the 2:1 specimen floor (124x62); compact 32x32 thumbnails
+                            # letterbox the 2:1 scene into 32x16 for row-icon scannability.
+                            contrast, coverage = picture_metrics(preview, scale, size=(124, 62))
                             with self.subTest(family=family, style=style, appearance=appearance, scale=scale,
-                                              canvas=tuple(preview.bounds().size)):
+                                              canvas=(124, 62)):
                                 with self.subTest(metric="contrast", measured=contrast):
                                     self.assertGreaterEqual(contrast, 3.0)
                                 floor = {("switch", "rule"): .005, ("crossing", "flint"): .004}.get((family, style), .01)

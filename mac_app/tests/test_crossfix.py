@@ -216,17 +216,13 @@ class CrossfixTests(Page):
 
     def test_other_crossing_switches_survive_save_and_reload(self):
         window = self.build_one()
-        for name in ("hold_box", "dragging_box", "own_screens_resistance_box",
+        for name in ("hold_box", "dragging_box",
                      "mouse_back_home_switch", "mouse_forward_cycle_switch", "home_pill_switch",
                      "shake_switch", "pointer_box"):
             with self.subTest(switch=name):
                 if name == "pointer_box":
                     window._select_page("features")
                     window.capability_ledgers["features"].select("idle-pointer")
-                elif name == "own_screens_resistance_box":
-                    window.crossing_page.show_advanced_edges(True)
-                    with mock.patch.object(window, "_local_wrap_displays", return_value=[("0", "Display 1"), ("1", "Display 2")]):
-                        window._show_local_wrap()
                 else:
                     window.crossing_page.show_advanced_edges(False)
                 switch = getattr(window, name)

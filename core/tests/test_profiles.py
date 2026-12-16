@@ -213,7 +213,8 @@ class ProfilesTests(unittest.TestCase):
         with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):
             saved = crossing_state.set_zone_document(saved, document, now=101)["settings"]
             self.assertEqual([row["id"] for row in saved["virtual_desktops"]["actions"]], ["saved-wrap"])
-        hidden, _ = p.after_load(saved, platform="mac", now=102)
+        with mock.patch.multiple(feature_flags, BEAM_ENABLED=False, EDGE_ACTIONS_ENABLED=False):
+            hidden, _ = p.after_load(saved, platform="mac", now=102)
         self.assertFalse(hidden["virtual_desktops"]["actions"])
         self.assertEqual(p.effective_zone_document(hidden)["zones"], document["zones"])
         with mock.patch.multiple(feature_flags, BEAM_ENABLED=True, EDGE_ACTIONS_ENABLED=True):

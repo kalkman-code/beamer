@@ -245,7 +245,7 @@ class AlertAndWakeTests(unittest.TestCase):
         rig.links.up_set.discard(B)
         rig.sender.on_key("a", True, 0x41, "a")
         self.assertFalse(rig.sender.redirecting)
-        self.assertEqual(rig.alerts, ["Lost the link to Mac"])
+        self.assertEqual(rig.alerts, ["Lost the link to Mac. Check that Beamer is open there. It will reconnect automatically."])
 
 
 class ModifierStyleTests(unittest.TestCase):

@@ -133,6 +133,7 @@ class CaptureStatusTests(unittest.TestCase):
             dict(threading=threading, gestures=SimpleNamespace(GESTURE_EVENT_TYPES=()),
                  media_keys=SimpleNamespace(NX_SYSDEFINED_EVENT_TYPE=14)))
         capture = SimpleNamespace(logger=mock.Mock(), _return_local=mock.Mock(),
+            started=True, _waiting_for_interior_motion=False,
             capture_lock=threading.Lock(), capture_thread=threading.current_thread(),
             _capture_activation_lock=threading.Lock(),
             _capture_permissions_changed=False, tap_ready=threading.Event(),

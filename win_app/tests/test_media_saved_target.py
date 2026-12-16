@@ -53,7 +53,6 @@ class SavedMediaTargetTests(unittest.TestCase):
         app.config_path, app._config = path, app_config.load_config(path)
         app._same_seen, app._design_seen = app._same_fields(), app._design_fields()
         app.route_media_target = SimpleNamespace(currentData=lambda: protocol.id_text(h.HERE))
-        app.media_policy_choice = SimpleNamespace(set_value=lambda value: None)
         app._refresh_key_routes = app._refresh_design_follow = lambda: None
         app._configure_shake = app._window_settings = lambda **kwargs: None
         app.server = SimpleNamespace(peers_changed=lambda: None, key_routes_changed=lambda: None)
@@ -126,6 +125,14 @@ class SavedMediaTargetTests(unittest.TestCase):
         path, own, machine = self.prepare('send')
         self.prove_saved_route(path, own, machine)
 
+    def test_fixed_target_survives_restart_with_receiving_enabled(self):
+        path, own, machine = self.prepare("receive")
+        self.editor(path)._key_route_target_changed("media")
+        cfg = app_config.load_config(path)
+        self.assertEqual(cfg.media_route_mode, "both")
+        self.assertEqual(cfg.media_policy, "follow")
+        self.prove_saved_route(path, own, machine)
+
     def test_enabled_and_reaffirmed_targets_survive_older_shared_policy_after_reload(self):
         for policy in ('local', 'send'):
             with self.subTest(policy=policy):
@@ -137,8 +144,9 @@ class SavedMediaTargetTests(unittest.TestCase):
                 data = settings_sync.message_data(True, 200, {'media_policy': 'local'},
                     by=protocol.id_text(h.HERE), groups=['shortcut'],
                     stamps={'media_policy': (200, protocol.id_text(h.HERE))})
+                data.update(crossing={'media_policy': 'local'}, stamps={'media_policy': [200, protocol.id_text(h.HERE)]})
                 self.prove_saved_route(path, own, machine, data)
-                self.assertEqual(len(app.sent), 1)
+                self.assertEqual(app.sent, [])
 
     def test_failed_reaffirmation_save_keeps_disk_policy_and_author_metadata(self):
         path, _own, _machine = self.prepare('send')

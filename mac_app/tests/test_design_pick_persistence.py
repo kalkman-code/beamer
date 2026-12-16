@@ -54,6 +54,7 @@ class DesignPickPersistenceTests(Page):
         target = next(value for value in control._design_target_map if value != 'default')
         control.design_target_select.value = target
         control._design_target_changed(target)
+        row_interaction.settle(control.window)
         self.assertFalse(control.design_custom_switch.value)
         self.assertTrue(control.glow_style_select.enabled)
 

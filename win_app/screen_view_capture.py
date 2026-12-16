@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, Q
 
 from core import picture_in_picture as pip
 from core.i18n import tr
+from setup_once_ui import wait_for_decision
 from core.portal_peek import Frame
 from portal_capture_qt import _Invoker, desktop_safe
 from portal_physical import physical_displays
@@ -21,6 +22,7 @@ class ScreenViewCapture:
         self._binding = None
         self._generation = 0
         self._indicator = None
+        self._consent_dialog = None
         self._indicator_name = ""
         self._invoker = _Invoker()
         self._wayland = None
@@ -84,10 +86,13 @@ class ScreenViewCapture:
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         try:
-            if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._consent_dialog = dialog
+            if wait_for_decision(dialog) == QDialog.DialogCode.Accepted:
                 return (*screens[chooser.currentIndex()], always.isChecked())
             return None
         finally:
+            if self._consent_dialog is dialog:
+                self._consent_dialog = None
             dialog.deleteLater()
 
     def main_display_binding(self):
@@ -171,10 +176,13 @@ class ScreenViewCapture:
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
+            self._consent_dialog = dialog
+            if wait_for_decision(dialog) != QDialog.DialogCode.Accepted:
                 return False
             return "always" if always.isChecked() else True
         finally:
+            if self._consent_dialog is dialog:
+                self._consent_dialog = None
             dialog.deleteLater()
 
     def _show_indicator(self, name):
@@ -232,6 +240,12 @@ class ScreenViewCapture:
 
     def stop(self):
         self._generation += 1
+        dialog = self._consent_dialog
+        if dialog is not None:
+            def dismiss():
+                if self._consent_dialog is dialog:
+                    dialog.reject()
+            self._invoker.invoke.emit(dismiss)
         self._approved, self._display, self._binding = False, None, None
         if self._wayland is not None:
             self._wayland.stop()

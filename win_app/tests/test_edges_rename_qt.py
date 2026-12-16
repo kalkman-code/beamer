@@ -155,20 +155,21 @@ class EdgesAndRenameQtTests(unittest.TestCase):
             "0": {"x": 0, "y": 0, "w": 2560, "h": 1440, "stable_id": "win:studio"},
         }
         app_config.write_settings(self.path, saved)
-        window._read_crossing()
-        window._reflect_ways()
-        parity.settle(window)
-        page.begin_rename(own, "0")
-        page.rename_field.setText("Studio Display")
+        with mock.patch.object(window, "_own_displays", return_value={}):
+            window._read_crossing()
+            window._reflect_ways()
+            parity.settle(window)
+            page.begin_rename(own, "0")
+            page.rename_field.setText("Studio Display")
 
-        # The settings store can receive a display change before the map.
-        saved = app_config.load_settings(self.path)
-        displays = saved["layout"][own]["displays"]
-        displays["1"] = displays.pop("0")
-        displays["0"] = {"x": 2560, "y": 0, "w": 1920, "h": 1080, "stable_id": "win:other"}
-        app_config.write_settings(self.path, saved)
-        page.rename_save.click()
-        parity.settle(window)
+            # The settings store can receive a display change before the map.
+            saved = app_config.load_settings(self.path)
+            displays = saved["layout"][own]["displays"]
+            displays["1"] = displays.pop("0")
+            displays["0"] = {"x": 2560, "y": 0, "w": 1920, "h": 1080, "stable_id": "win:other"}
+            app_config.write_settings(self.path, saved)
+            page.rename_save.click()
+            parity.settle(window)
         saved = app_config.load_settings(self.path)
         self.assertEqual(profiles.screen_name(saved, own, "1"), "Studio Display")
         self.assertEqual(profiles.screen_name(saved, own, "0"), "")
@@ -185,37 +186,38 @@ class EdgesAndRenameQtTests(unittest.TestCase):
             "0": {"x": 0, "y": 0, "w": 2560, "h": 1440, "stable_id": "win:dell-u2723qe"},
         }
         app_config.write_settings(self.path, settings)
-        window._read_crossing()
-        window._reflect_ways()
-        parity.settle(window)
+        with mock.patch.object(window, "_own_displays", return_value={}):
+            window._read_crossing()
+            window._reflect_ways()
+            parity.settle(window)
 
-        # Right-click context menu includes Rename… and Lock position.
-        menu = easy_edge_popover.build_tile_context_menu(
-            canvas,
-            machine_label="This PC",
-            screen_label="",
-            locked=False,
-            multi_screen=False,
-            has_custom_name=False,
-            can_toggle_lock=True,
-            on_toggle_lock=lambda: None,
-            can_rename=True,
-            on_rename=lambda: window._begin_screen_rename(own, "0"),
-        )
-        texts = [a.text() for a in menu.actions()]
-        self.assertIn("Rename…", texts)
+            # Right-click context menu includes Rename… and Lock position.
+            menu = easy_edge_popover.build_tile_context_menu(
+                canvas,
+                machine_label="This PC",
+                screen_label="",
+                locked=False,
+                multi_screen=False,
+                has_custom_name=False,
+                can_toggle_lock=True,
+                on_toggle_lock=lambda: None,
+                can_rename=True,
+                on_rename=lambda: window._begin_screen_rename(own, "0"),
+            )
+            texts = [a.text() for a in menu.actions()]
+            self.assertIn("Rename…", texts)
 
-        # Rename from Resolution row.
-        page.select_screen(own, "0")
-        parity.settle(window)
-        self.assertTrue(page.screen_panel.isVisibleTo(page))
-        self.assertTrue(page.rename_button.isVisibleTo(page))
-        page.rename_button.click()
-        parity.settle(window)
-        self.assertTrue(page.rename_row.isVisibleTo(page))
-        page.rename_field.setText("Ultrawide")
-        page.rename_save.click()
-        parity.settle(window)
+            # Rename from Resolution row.
+            page.select_screen(own, "0")
+            parity.settle(window)
+            self.assertTrue(page.screen_panel.isVisibleTo(page))
+            self.assertTrue(page.rename_button.isVisibleTo(page))
+            page.rename_button.click()
+            parity.settle(window)
+            self.assertTrue(page.rename_row.isVisibleTo(page))
+            page.rename_field.setText("Ultrawide")
+            page.rename_save.click()
+            parity.settle(window)
 
         saved = app_config.load_settings(self.path)
         pid = profiles.active_id(saved)

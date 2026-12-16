@@ -301,7 +301,8 @@ class SettingsSearchTests(unittest.TestCase):
 
         search = self.window.settings_filter
         ledger = self.window._page_ledgers['features']
-        row, cap = next((row, cap) for row, cap in ledger._records if cap.key == 'media-keys')
+        row, cap = next((row, cap) for row, cap in ledger._records
+                        if isinstance(row, OptionRow) and row.control is None)
         self.assertIsInstance(row, OptionRow)
         self.assertIsNone(row.control)
         handler = type(self.window).keyPressEvent

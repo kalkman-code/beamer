@@ -94,14 +94,15 @@ class DesignStageGeometry(unittest.TestCase):
         overview = self.window.overview_page
         for key in ("animation", "shuffle"):
             self.assertNotIn(key, overview.controls)
-            self.assertIn(key, overview.links)
-        for key, target in (("animation", self.window.glow_toggle), ("shuffle", self.window.shuffle_styles_toggle)):
-            self.window.design_moment_choice.set_value("shake")
-            self.window._design_moment_changed("shake")
-            overview.links[key].click()
-            fixture.settle(self.app)
-            self.assertEqual(self.window._page, "design")
-            self.assertEqual(self.window._design_scope, "crossing")
+        self.assertIn("computers", overview.links)
+        overview.links["computers"].click()
+        fixture.settle(self.app)
+        self.assertEqual(self.window._page, "computers")
+        self.window._select_page("design")
+        self.window.design_moment_choice.set_value("crossing")
+        self.window._design_moment_changed("crossing")
+        fixture.settle(self.app)
+        for target in (self.window.glow_toggle, self.window.shuffle_styles_toggle):
             self.assertTrue(target.isVisible())
 
 

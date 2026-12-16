@@ -209,7 +209,18 @@ class ClipboardFilePasteTests(unittest.TestCase):
         ))
         self.assertIn("switched off", rejected["error"])
 
+    def test_paste_failure_reports_saved_files_to_sender(self):
+        notices = []
+        self.a._send_notice = notices.append
+        self.b._clipboard_ready = lambda *_: False
+        ident = self.a.offer_clipboard(self.b_id, [str(self.make_source("notes.txt", b"hello"))])
+        self.wait(lambda: notices)
+        self.assertEqual([(row["id"], row["state"]) for row in notices], [(ident, "paste_failed")])
+        self.assertTrue(any(item["id"] == ident and item["state"] == "complete" for item in self.a.snapshot()))
+
     def test_size_cap_falls_back_to_manual_accept_prompt_and_permanent_destination(self):
+        notices = []
+        self.a._send_notice = notices.append
         # One byte over the 1 MB clipboard cap, within the 10 MB transfer limit.
         payload = b"X" * 1_000_001
         src = self.make_source("big-video.bin", payload)
@@ -226,6 +237,8 @@ class ClipboardFilePasteTests(unittest.TestCase):
         self.assertEqual(self.b_adapter.writes, [])
         self.wait(lambda: len(self.b_offers) == 1)
         self.assertTrue(self.b_offers[0].get("clipboard_over_limit"))
+        self.wait(lambda: notices)
+        self.assertEqual(notices[0]["state"], "paste_limit")
 
         # User clicks Accept in Files UI -> completes into permanent files_destination, not clipboard temp dir.
         self.b.accept(ident)

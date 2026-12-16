@@ -9,7 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 
-from core import local_actions, protocol, return_edge, virtual_desktops
+from core import desk_zones, local_actions, protocol, return_edge, virtual_desktops
+from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,6 +48,35 @@ class QtAdapterSourceTests(unittest.TestCase):
                         injector=NS(inject_key=lambda key, down: self.keys.append((key, down))))
         self.backend = backend_class()(self.app, self.parts)
         self.backend.runtime = NS(config=virtual_desktops.normalise(None, platform="windows"))
+
+    def test_map_edge_fires_only_on_its_monitor_and_span(self):
+        doc = desk_zones.paint(desk_zones.empty(), "pc", "1",
+                               [{"side": "left", "span": [.6, 1]}], {"kind": "next"}, zone_id="next")
+        doc = desk_zones.paint(doc, "pc", "1", [{"side": "left", "span": [0, .3]}],
+                               {"kind": "cross", "target": self.peer}, zone_id="cross")
+        compiled = desk_zones.compile_runtime(doc, "pc")
+        self.sender._zone_list = compiled["zones"]
+        for point, expected in (((0, 75), False), ((100, 29), False), ((100, 31), False),
+                                ((100, 59), False), ((100, 61), True), ((100, 99), True)):
+            with self.subTest(point=point):
+                self.desktop.cursor_position = lambda: point
+                self.keys.clear()
+                runtime = local_actions.Runtime(self.backend, compiled, platform="windows")
+                runtime.motion(-150, 0)
+                self.assertEqual(self.keys.count(("right", True)), int(expected))
+                self.assertEqual(runtime.config["actions"][0]["display"], "1")
+
+    def test_unmatched_and_ambiguous_map_screens_stay_unavailable(self):
+        self.desktop.local_display_map = lambda: {"A": self.rect, "B": self.rect}
+        self.assertEqual(self.backend.displays(), {"A": self.rect, "B": self.rect})
+
+    def test_reused_index_cannot_drive_a_different_monitor(self):
+        self.config.machine_id = "pc"
+        self.config.layout = {"pc": {"displays": {"0": {"stable_id": "B"}, "1": {"stable_id": "A"}}}}
+        self.assertEqual(self.backend.displays(), {"A": self.rect, "B": self.other})
+        self.desktop.display_map = lambda: {"0": self.other, "1": self.rect}
+        self.assertEqual(list(self.backend.displays()), ["A", "B", "0", "1"])
+        self.assertEqual(self.backend.displays()["0"], self.other)
 
     def test_shortcut_is_only_accepted_and_uses_owned_reverse_key_releases(self):
         decision = virtual_desktops.Decision("switch", dict(action="next"), chord="ctrl+cmd+right")
@@ -96,8 +126,8 @@ class QtAdapterSourceTests(unittest.TestCase):
     def test_offline_machine_contact_owns_only_intersection_of_its_thirds(self):
         self.sender._zone_list = [dict(peer=self.peer, kind="part", display="0", contact_span=[.2, .5], parts=["start", "middle"])]
         rows = self.backend.machine_zones(self.backend.displays())
-        self.assertEqual([row["display"] for row in rows], ["A", "A"])
-        self.assertEqual([row["span"] for row in rows], [(.2, 1/3), (1/3, .5)])
+        self.assertEqual([row["display"] for row in rows], ["A", "A", "0", "0"])
+        self.assertEqual([row["span"] for row in rows], [(.2, 1/3), (1/3, .5)] * 2)
 
     def test_shortcut_feedback_does_not_claim_peer_crossing(self):
         row = dict(action="next", display="A", edge="left")

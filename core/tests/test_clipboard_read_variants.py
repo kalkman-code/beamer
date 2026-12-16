@@ -46,6 +46,7 @@ class WindowsClipboardReadTests(unittest.TestCase):
         self.memory.GlobalSize = lambda handle: len(self.text.raw) - 1 if handle == 13 else 1025
         bundle = self.namespace["_get_bundle"](self.win32, self.memory)
         self.assertTrue(bundle["blocked"])
+        self.assertIn("size limit", bundle["reason"])
         self.assertEqual(bundle["representations"], {})
 
     def test_unavailable_privacy_marker_memory_allows_retry_without_reading_content(self):

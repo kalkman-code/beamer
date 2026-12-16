@@ -1,7 +1,7 @@
 """Open the real Overview combo popups and check each row has room to paint."""
 
 import unittest
-from unittest.mock import PropertyMock, patch
+from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QAccessible
@@ -22,53 +22,34 @@ def load_tests(loader, tests, pattern):
 class OverviewPopupWidth(test_map160.PageMap):
     def test_overview_combo_popups_fit_their_items(self):
         window = self.window
-        service = window.audio_service
-        outputs = [
-            dict(id='studio', name='Studio headphones', available=True),
-            dict(id='usb', name='Headphones (USB Audio Interface with Surround Sound)', available=True),
-        ]
-        snapshot = service.snapshot
-        with patch.object(service, 'snapshot', side_effect=lambda *a, **k: dict(snapshot(*a, **k), outputs=outputs)), \
-                patch.object(type(service), 'available', new_callable=PropertyMock, return_value=True), \
-                patch.object(service, 'configure'):
-            window.audio_page._change(enabled=True, output='usb')
-            page = self.overview()
+        page = self.overview()
+        name = 'Home office with a shared display'
+        with patch('overview_page.overview.profile_choices', return_value=([('home', name), ('desk', 'Desk')], 'home')):
             page.refresh()
-
-        keys = ['output', 'appearance', 'profile']
-        if not platform_parts.WAYLAND:
-            keys.insert(0, 'input')
         for appearance in ('light', 'dark'):
             window._apply_appearance(appearance)
             for width in (640, 1004):
                 window.resize(width, 720)
                 fixture.settle(self.app)
                 self.assertEqual(window.width(), width)
-                with self.subTest(appearance=appearance, width=width, control='closed output'):
-                    self.assert_output_inline(page, outputs[1]['name'])
-                for key in keys:
-                    with self.subTest(appearance=appearance, width=width, control=key):
-                        self.assert_popup_fits(page.controls[key])
+                with self.subTest(appearance=appearance, width=width):
+                    self.assert_profile_inline(page, name)
+                    self.assert_popup_fits(page.controls['profile'])
 
-    def assert_output_inline(self, page, device):
-        row = page.rows['output']
-        caption = page.captions['output']
-        combo = page.controls['output']
-        chevron = next(label for label in page.links['output'].findChildren(type(caption))
-                       if label.property('vernier') == 'overview-chevron')
+    def assert_profile_inline(self, page, name):
+        row = page.rows['profile']
+        caption = page.headings['profile']
+        combo = page.controls['profile']
         self.scroll_to_control(row, margin=4)
         self.assertTrue(row.visibleRegion().contains(row.rect()))
         self.assertFalse(row.grab().isNull())
-
-        caption_bounds, chevron_bounds, combo_bounds = (
-            QRect(widget.mapTo(row, QPoint()), widget.size()) for widget in (caption, chevron, combo))
+        caption_bounds, combo_bounds, manage_bounds = (
+            QRect(widget.mapTo(row, QPoint()), widget.size()) for widget in (caption, combo, page.profile_manage))
         self.assertGreaterEqual(caption.contentsRect().width(), caption.fontMetrics().horizontalAdvance(caption.text()))
-        self.assertLess(caption.height(), 2 * caption.fontMetrics().lineSpacing())
-        self.assertAlmostEqual(caption_bounds.center().y(), chevron_bounds.center().y(), delta=1)
-        self.assertAlmostEqual(caption_bounds.center().y(), combo_bounds.center().y(), delta=1)
-        self.assertLess(caption_bounds.right(), chevron_bounds.left())
-        self.assertLess(chevron_bounds.right(), combo_bounds.left())
-        for bounds in (caption_bounds, chevron_bounds, combo_bounds):
+        self.assertLess(caption_bounds.right(), combo_bounds.left())
+        self.assertLess(combo_bounds.right(), manage_bounds.left())
+        self.assertAlmostEqual(combo_bounds.center().y(), manage_bounds.center().y(), delta=1)
+        for bounds in (caption_bounds, combo_bounds, manage_bounds):
             self.assertTrue(row.rect().contains(bounds), bounds)
 
         option = QStyleOptionComboBox()
@@ -79,15 +60,15 @@ class OverviewPopupWidth(test_map160.PageMap):
             QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxArrow, combo)
         self.assertTrue(combo.rect().contains(arrow))
         self.assertTrue(arrow.isValid())
-        elided = combo.fontMetrics().elidedText(device, Qt.TextElideMode.ElideRight, field.width() - 2)
-        self.assertTrue(elided.startswith('Headphones'), elided)
+        elided = combo.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, field.width() - 2)
+        self.assertTrue(elided.startswith('Home'), elided)
         self.assertTrue(elided.endswith('\u2026'), elided)
-        self.assertEqual(combo.currentData(), 'usb')
-        self.assertEqual(combo.currentText(), device)
-        self.assertEqual(combo.toolTip(), device)
-        self.assertEqual(combo.accessibleName(), f'Output device, {device}')
+        self.assertEqual(combo.currentData(), 'home')
+        self.assertEqual(combo.currentText(), name)
+        self.assertEqual(combo.toolTip(), name)
+        self.assertEqual(combo.accessibleName(), 'Profile')
         accessible = QAccessible.queryAccessibleInterface(combo)
-        self.assertIn(device, accessible.text(QAccessible.Text.Name))
+        self.assertEqual(accessible.text(QAccessible.Text.Value), name)
 
     def assert_popup_fits(self, combo):
         self.scroll_to_control(combo)

@@ -56,6 +56,25 @@ class JitterTests(unittest.TestCase):
         self.assertEqual((state['delay_ms'], state['buffer_holds']), (140, 0))
         self.assertLess(state['peak_queue'], 22)
 
+    def test_slower_source_clock_does_not_use_up_the_stall_budget(self):
+        # Accelerate the mismatch to one 10 ms slip every two seconds.
+        with AudioMixer(decoder_factory=Decoder, spare_frames=4) as mixer:
+            mixer.add_source('a', reserve_frames=14)
+            seq = 0
+            for tick in range(12000):
+                now = tick * .01
+                if seq * .01005 <= now:
+                    self.push(mixer, seq, seq * .01005)
+                    seq += 1
+                mixer.render(now)
+            state = mixer.stats('a')
+            self.assertGreater(state['buffer_holds'], 38)
+            self.assertGreater(state['drift_corrections'], 0)
+            self.assertGreaterEqual(state['delay_ms'], 140)
+            self.assertLessEqual(state['delay_ms'], 150)
+            self.assertEqual((state['late'], state['missing'], state['resets']), (0, 0, 0))
+            self.assertEqual(state['played'] + state['queued'], seq)
+
     def test_overdue_queued_audio_advances_decoder_state_and_crossfades_the_splice(self):
         class StatefulDecoder:
             def __init__(self):

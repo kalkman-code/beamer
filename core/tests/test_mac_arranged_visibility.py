@@ -27,7 +27,7 @@ class FakeObjc:
 
 
 def load(path, name, namespace):
-    tree = ast.parse((ROOT / path).read_text())
+    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     selected = [node for node in tree.body
                 if isinstance(node, (ast.FunctionDef, ast.Assign))
                 and (getattr(node, "name", None) == name
@@ -45,7 +45,7 @@ def visibility_helper(runtime):
 class ArrangedVisibilityTests(unittest.TestCase):
     def test_native_views_and_labels_do_not_keep_grid_layout_owners_alive(self):
         path = ROOT / "mac_app/widgets.py"
-        selected = [node for node in ast.parse(path.read_text()).body
+        selected = [node for node in ast.parse(path.read_text(encoding="utf-8")).body
                     if isinstance(node, ast.ClassDef) and node.name == "_CellLayout"]
         namespace = {"weakref": weakref, "_TileContent": type("TileContent", (), {})}
         exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), "exec"), namespace)

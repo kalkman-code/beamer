@@ -339,14 +339,15 @@ class Editor:
             for key, title, available in rows])
 
     def refresh_displays(self):
-        displays = desktop_mac.stable_display_map()
+        displays = self.controller.local_actions_backend.displays()
+        self.display_aliases = local_actions.display_aliases(displays)
         self.display_signature = tuple(sorted(displays.items()))
         screens = {desktop_mac.stable_display_key(int(screen.deviceDescription().get("NSScreenNumber", -1))): screen.localizedName()
                    for screen in AppKit.NSScreen.screens() or ()}
         choices = [(key, screens.get(key) or tr("Screen {number}").format(number=index+1))
-                   for index, key in enumerate(displays)]
+                   for index, key in enumerate(displays) if key not in self.display_aliases]
         for row in self.config["actions"]:
-            if row["display"] not in dict(choices):
+            if row["display"] not in displays and row["display"] not in dict(choices):
                 choices.append((row["display"], tr("Disconnected screen: {name}").format(name=row["display"][-8:])))
         self.display.set_choices(choices or [("", tr("No screen available"))])
 
@@ -438,7 +439,8 @@ class Editor:
 
     def select_row(self, identity):
         row = next((row for row in self.config["actions"] if row["id"] == identity), {})
-        self.display.value = row.get("display", self.display.value)
+        display = row.get("display", self.display.value)
+        self.display.value = self.display_aliases.get(display, display)
         self.action.value = (shell_targets.option(row['shell']) if row.get('action') == 'shell'
                              else row.get("action", "none"))
         self.enabled.value = row.get("enabled", False)
@@ -693,7 +695,7 @@ class Editor:
             return
         if time.monotonic() - getattr(self, 'shell_checked_at', 0) > 1:
             self.refresh_shell_choices()
-        displays = desktop_mac.stable_display_map()
+        displays = self.controller.local_actions_backend.displays()
         if tuple(sorted(displays.items())) != self.display_signature:
             self.refresh_displays()
         separate = AppKit.NSScreen.screensHaveSeparateSpaces()

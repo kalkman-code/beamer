@@ -70,6 +70,7 @@ class ResumeCase(unittest.TestCase):
         self.assertEqual(self.o.deadline(), self.clock.now)
         found = moved(self.o.tick())
         self.assertEqual((found.to, found.left, found.why), (None, "B", "link_lost"))
+        self.assertTrue(found.desktop_switch)
         self.assertIsNone(self.o.resuming)
 
     def test_a_failed_redial_comes_home_at_once(self):

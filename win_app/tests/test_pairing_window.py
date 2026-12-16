@@ -194,11 +194,45 @@ class MachinesWindowTest(_WindowTest):
     def settings(self):
         return json.loads(self.path.read_text())
 
+    def test_connect_and_wake_target_only_the_named_computer(self):
+        second = peer(ID_B, "Laptop", TOKEN_B, "192.0.2.11")
+        second.update(hw="00:00:5e:00:53:01", send=True)
+        window = self.open(peer(ID_A, "Studio", TOKEN_A, "192.0.2.10", in_use=False), second)
+        window._select_page("computers")
+        row = window.machines.rows[TOKEN_B]
+        self.assertFalse(row.more.is_open)
+        self.assertTrue(row.wake_button.isVisibleTo(row))
+        self.assertIn("Laptop", row.more.button.accessibleName())
+        link = mock.Mock(kind="timeout")
+        link.live.return_value = False
+        before = self.settings()
+        with mock.patch.dict(window.sender.links._links, {TOKEN_B: link}), \
+                mock.patch.object(window.sender, "wake", return_value=True) as wake:
+            row.connect_button.click()
+            link.redial_now.assert_called_once_with()
+            row.wake_button.click()
+            wake.assert_called_once_with(ID_B)
+        self.assertEqual(self.settings(), before)
+        window.machines.rows[TOKEN_A].connect_button.click()
+        self.assertTrue(self.settings()["peers"][0]["in_use"])
+        self.assertEqual(self.settings()["peers"][1], before["peers"][1])
+
+    def test_connect_explains_a_missing_pairing_or_failed_save(self):
+        window = self.open(peer(ID_A, "Studio", TOKEN_A, "192.0.2.10", in_use=False))
+        with mock.patch.object(window, "_on_alert") as alert:
+            self.assertFalse(window._edit_peer(TOKEN_B, in_use=True))
+            alert.assert_called_once_with("Beamer", "This computer is no longer paired.")
+            with mock.patch.object(app_config, "write_settings", side_effect=OSError):
+                window.machines.rows[TOKEN_A].connect_button.click()
+            self.assertIn("Could not save", alert.call_args.args[1])
+        self.assertFalse(self.settings()["peers"][0]["in_use"])
+
     def test_address_pin_can_be_released_and_restored_per_machine(self):
         first = peer(ID_A, "Studio", TOKEN_A, "192.0.2.10")
         first["host_pinned"] = True
         self.open(first, peer(ID_B, "Laptop", TOKEN_B, "192.0.2.11"))
         row = self.window.machines.rows[TOKEN_A]
+        row.more.set_open(True)
         self.assertTrue(row.pin_address.isChecked())
         row.pin_address.click()
         self.assertIs(self.settings()["peers"][0]["host_pinned"], False)
@@ -236,6 +270,7 @@ class MachinesWindowTest(_WindowTest):
 
         window = self.open(peer(ID_A, "Studio Mac", TOKEN_A, "192.0.2.10"))
         row = next(iter(window.machines.rows.values()))
+        row.more.set_open(True)
         for width, height in ((982, 866), (1227, 1333)):
             with self.subTest(width=width, height=height):
                 window.resize(width, height)
@@ -299,6 +334,7 @@ class MachinesWindowTest(_WindowTest):
         row = next(iter(window.machines.rows.values()))
         self.assertTrue(row.directions.isHidden())
         self.assertTrue(row.direction_group.isHidden())
+        row.more.set_open(True)
         self.assertFalse(row.direction_choice.isHidden())
         self.assertEqual(row.direction_choice.currentData(), 3)
         self.assertIs(row._direction_row.control, row.direction_choice)
@@ -337,8 +373,8 @@ class MachinesWindowTest(_WindowTest):
                 row.remove_button.click()
             self.assertEqual(TOKEN_A in window.machines.rows, not confirm)
         self.assertEqual(snapshots, [
-            ("Remove <Studio>?", "This removes the pairing from this computer. If <Studio> still lists this computer, remove it there before pairing again.",
-             Qt.TextFormat.PlainText, "Cancel", True, "Remove")
+            ("Forget <Studio>?", "This removes the pairing from this computer. If <Studio> still lists this computer, remove it there before pairing again.",
+             Qt.TextFormat.PlainText, "Cancel", True, "Forget")
         ] * 2)
 
     def test_repeated_machine_controls_name_the_machine_they_change(self):
@@ -377,6 +413,7 @@ class MachinesWindowTest(_WindowTest):
         row = window.machines.rows[TOKEN_A]
         self.assertTrue(row.directions.isHidden())
         self.assertTrue(row.direction_group.isHidden())
+        row.more.set_open(True)
         self.assertFalse(row.direction_choice.isHidden())
         self.assertEqual(row.direction_choice.currentData(), 1)
         QTest.keyClick(row.direction_choice, Qt.Key.Key_Up)

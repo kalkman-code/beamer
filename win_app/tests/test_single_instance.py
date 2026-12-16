@@ -15,6 +15,70 @@ import kvm_bridge_win
 
 
 class SingleInstanceTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows named pipes')
+    def test_quit_finds_another_session_and_requires_an_acknowledgement(self):
+        import json
+        import shell_send_windows
+        from PySide6 import QtNetwork
+        suffix = '.Portable.test'
+        pipes = ['Beamer.Receiver.1', 'Beamer.Receiver.5.Portable.other',
+                 'Beamer.Receiver.bad' + suffix, 'Beamer.Receiver.7' + suffix]
+        with mock.patch.object(kvm_bridge_win.portable_runtime, 'instance_suffix', return_value=suffix), \
+                mock.patch.object(os, 'listdir', return_value=pipes), \
+                mock.patch.object(kvm_bridge_win, '_instance_server_name', return_value='Beamer.Receiver.0' + suffix), \
+                mock.patch.object(shell_send_windows, 'connection_scope', return_value='quit') as scope, \
+                mock.patch.object(shell_send_windows, 'report_quit_failure') as report, \
+                mock.patch.object(QtNetwork, 'QLocalSocket') as factory:
+            for pid in (None, 42):
+                with self.subTest(pid=pid):
+                    socket = factory.return_value = mock.Mock()
+                    socket.readLine.return_value = b'{"ok":true}\n'
+                    socket.write.side_effect = len
+                    self.assertTrue(kvm_bridge_win.send_instance_quit(pid=pid))
+                    self.assertEqual(socket.connectToServer.call_args.args[0], pipes[-1])
+                    scope.assert_called_with(socket.socketDescriptor(), server=True, pid=pid)
+                    request = json.loads(socket.write.call_args.args[0])
+                    self.assertEqual(request['op'], 'quit')
+                    self.assertEqual(request.get('pid'), pid)
+            socket.readLine.return_value = b'{"ok":false}\n'
+            self.assertFalse(kvm_bridge_win.send_instance_quit(pid=42))
+            self.assertIn('refused', report.call_args.args[0])
+            socket.canReadLine.return_value = False
+            socket.waitForReadyRead.return_value = False
+            self.assertFalse(kvm_bridge_win.send_instance_quit(pid=42))
+            self.assertIn('acknowledge', report.call_args.args[0])
+            socket.reset_mock()
+            scope.return_value = None
+            self.assertFalse(kvm_bridge_win.send_instance_quit(pid=42))
+            socket.write.assert_not_called()
+            self.assertIn('PID 42', report.call_args.args[0])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows windowed executable')
+    def test_windowed_quit_error_reaches_redirected_stderr_without_python_stream(self):
+        code = (
+            "import sys, shell_send_windows\n"
+            "sys.stderr = None\n"
+            "shell_send_windows.report_quit_failure('No listener')\n"
+        )
+        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('No listener', result.stderr)
+        self.assertIn('Choose Quit', result.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows named pipes')
+    def test_missing_listener_is_a_visible_cli_failure(self):
+        import io
+        with mock.patch.object(sys, 'argv', ['Beamer', '--quit']), \
+                mock.patch.object(kvm_bridge_win.portable_runtime, 'instance_suffix',
+                                  return_value='.Missing.' + str(os.getpid())), \
+                mock.patch.object(sys, 'stderr', io.StringIO()) as error, \
+                self.assertRaises(SystemExit) as stopped:
+            kvm_bridge_win.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn('quit', error.getvalue())
+        self.assertIn('listener', error.getvalue())
+        self.assertIn('Quit', error.getvalue())
+
     def test_quit_cli_bypasses_settings_migration_and_instance_claim(self):
         with mock.patch.object(sys, 'argv', ['Beamer', '--quit']), \
                 mock.patch.object(kvm_bridge_win, 'send_instance_quit', return_value=True) as quit, \
@@ -47,8 +111,31 @@ class SingleInstanceTests(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(connection.response, {'ok': True})
             self.assertEqual(received, [True])
+            received.clear()
+            server._read(connection, quit_only=True)
+            self.app.processEvents()
+            self.assertEqual(connection.response, {'ok': True})
+            self.assertEqual(received, [True])
+            received.clear()
+            connection.readLine = lambda: b'{"op":"quit","pid":0}'
+            server._read(connection, quit_only=True)
+            self.app.processEvents()
+            self.assertEqual(connection.response, {'ok': False})
+            self.assertEqual(received, [])
         finally:
             server.close()
+
+    def test_cross_session_requests_cannot_activate_send_or_control(self):
+        for raw in (b'{"activation_token":"token"}', b'{"version":1,"op":"peers"}',
+                    b'{"version":1,"op":"send"}', b'{"command":"home"}'):
+            with self.subTest(raw=raw):
+                listener, socket = mock.Mock(), mock.Mock()
+                socket.bytesAvailable.return_value = len(raw)
+                socket.readLine.return_value = raw
+                kvm_bridge_win.InstanceSignal._read(listener, socket, quit_only=True)
+                socket.abort.assert_called_once()
+                socket.write.assert_not_called()
+                self.assertEqual(listener.mock_calls, [])
 
     @classmethod
     def setUpClass(cls):

@@ -46,7 +46,7 @@ class ScreenViewSourceSafetyTests(unittest.TestCase):
     class Consent:
         def __init__(self): self.visible = True
         def confirm(self, _name, completion, **_kwargs): completion(True)
-        def choose_display(self, displays, **_kwargs): return displays[0][0]
+        def choose_display(self, displays, completion, **_kwargs): completion(displays[0][0])
         def show_indicator(self, _name, _stop): return object()
         def indicator_is_visible(self, _indicator): return self.visible
         def hide_indicator(self, _indicator): return None

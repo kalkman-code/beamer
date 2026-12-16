@@ -63,6 +63,10 @@ class MovedPages(unittest.TestCase):
                  'app': (next(iter(control.app_shortcut_customiser.rows.values()))['view'],)}
         for page, controls in homes.items():
             self.select(page)
+            if page == 'computers':
+                control.connection_more.set_open(True)
+                control.groups_more.set_open(True)
+                settle(control.window)
             for view in controls:
                 with self.subTest(page=page, view=str(view.accessibilityLabel())):
                     self.assertTrue(view.isDescendantOf_(control.page_bodies[page]), (page, view))
@@ -96,6 +100,16 @@ class MovedPages(unittest.TestCase):
         self.reveal(profiles.view)
         self.assertEqual(control.settings_store.current(), before)
 
+    def test_invalid_port_explains_the_range_without_saving(self):
+        self.select('computers')
+        control = self.control
+        control.connection_more.set_open(True)
+        for text in ('', 'abc', '0', '65536'):
+            control.port_field.setStringValue_(text)
+            control.connect_(None)
+            self.assertEqual(control._footer_message, 'Enter a port number from 1 to 65535.')
+            control.settings_store.save.assert_not_called()
+
     def test_connection_privacy_uses_existing_action_and_keeps_pending_endpoint(self):
         control = self.control
         self.select('computers')
@@ -112,6 +126,17 @@ class MovedPages(unittest.TestCase):
         self.select('app')
         self.select('computers')
         self.assertEqual(str(control.host_secret.stringValue()), '192.0.2.125')
+
+    def test_keys_links_reveal_the_existing_shortcut_editors(self):
+        for page, section in (('crossing', 'switching'), ('app', 'keyboard-shortcuts')):
+            self.select('features')
+            link = next(view for view in walk(self.control.input_panels['protection'].view)
+                        if widgets.view_metadata(view).get('settings_destination', ())[:2] == (page, section))
+            self.reveal(link)
+            click(link)
+            settle(self.control.window)
+            self.assertEqual(self.control.page, page)
+            self.assertIsNone(self.control.ignored_recorder.monitor)
 
     def test_crossing_protection_and_shake_links_reveal_canonical_controls(self):
         control = self.control
@@ -183,6 +208,44 @@ class MovedPages(unittest.TestCase):
         self.assertFalse(control.frame_rate_select.enabled)
         control._lock_followed_design(None, '')
         self.assertTrue(control.frame_rate_select.enabled)
+
+    def test_overview_daily_switches_and_node_details(self):
+        control = self.control
+        self.select('overview')
+        page = control.overview_page
+        self.assertEqual(set(page.controls), {'crossing', 'send', 'receive'})
+        self.assertEqual(set(page.links), {'computers'})
+        self.assertTrue(page.node_switch.view.isHiddenOrHasHiddenAncestor())
+        for key in page.controls:
+            self.assertFalse(page.controls[key].view.isHiddenOrHasHiddenAncestor())
+            self.assertTrue(page.reasons[key].text)
+        self.reveal(page.more.button.view)
+        click(page.more.button.view)
+        settle(control.window)
+        self.assertFalse(page.node_switch.view.isHiddenOrHasHiddenAncestor())
+        self.assertTrue(page.more.is_open)
+
+    def test_portal_disclosure_keeps_layout_owners_when_reopened(self):
+        import gc
+        self.select('transfers')
+        portal = self.control.pinned_portal_settings
+        more = next(row for row in self.control.grouped_disclosures['transfers']
+                    if portal.peer.isDescendantOf_(row.view))
+        self.assertFalse(more.is_open)
+        for width in (640, 1100):
+            gc.collect()
+            views = [view for view in walk(more.view) if getattr(view, 'list_row_owner', None) is not None]
+            self.assertGreaterEqual(len(views), 5)
+            for view in views:
+                self.assertIs(view.list_row_owner.view, view)
+            self.control.window.setFrame_display_(((100000, 100000), (width, 800)), False)
+            more.set_open(True)
+            settle(self.control.window)
+            for view in (portal.peer, portal.screen, portal.position, portal.receive.view):
+                self.reveal(view)
+            more.set_open(False)
+            settle(self.control.window)
+            self.assertTrue(portal.peer.isHiddenOrHasHiddenAncestor())
 
     def test_clipboard_save_failure_does_not_present_previous_success(self):
         control = self.control
@@ -374,8 +437,7 @@ class MovedPages(unittest.TestCase):
         del control._apply_settings
         self.select('overview')
         self.assertFalse(control.custom_colour_editor.navigation_state()['dirty'])
-        self.reveal(control.overview_page.links['animation'].view)
-        click(control.overview_page.links['animation'].view)
+        control.settings_filter.open_destination('design', 'on-screen', moment='crossing')
         self.assertEqual(control.page, 'design')
         control._colour_source_changed('custom')
         editor = control.custom_colour_editor

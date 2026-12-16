@@ -10,20 +10,56 @@ import logging
 import AppKit
 import Quartz
 
+import macos_compat
 import motion
 import theme
 import tokens
 import widgets
 from core import first_setup
-from core.i18n import tr
+from core.i18n import N_, tr
 
 LOCAL_NETWORK_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
 SCREEN_RECORDING_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+SYSTEM_AUDIO_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
+MICROPHONE_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 PERMISSION_URLS = {
     "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "post_event": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     "input_monitoring": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+    "system_audio": SYSTEM_AUDIO_URL,
+    "microphone": MICROPHONE_URL,
     "screen_recording": SCREEN_RECORDING_URL,
 }
+ACCESSIBILITY_PANE_TITLES = {
+    "accessibility": N_("Accessibility"),
+    "device_control": N_("Device Control and Data Access"),
+    "protection_override": N_("System & App Protection Override"),
+}
+
+
+def accessibility_pane_name(version=None):
+    return tr(ACCESSIBILITY_PANE_TITLES[macos_compat.accessibility_pane_variant(version)])
+
+
+def permission_pane_name(key, version=None):
+    if key in ("accessibility", "post_event"):
+        return accessibility_pane_name(version)
+    if key == "system_audio":
+        return tr("System Audio Recording")
+    if key == "microphone":
+        return tr("Microphone")
+    return tr(first_setup.TITLES[key])
+
+
+def permission_step_title(key, version=None):
+    if key == "accessibility":
+        return accessibility_pane_name(version)
+    return tr(first_setup.TITLES[key])
+
+
+def post_event_description(version=None):
+    return tr("Lets another computer click and type on this Mac, and lets local actions run. Managed in {pane}.").format(
+        pane=accessibility_pane_name(version))
 
 
 def screen_recording_granted():
@@ -37,10 +73,11 @@ def setup_flow(control):
 
 def setup_needs(control):
     access, listening = control._setup_grants()
+    post_event = control._grant("post_event")
     paired = control._paired()
-    return {"accessibility": not access, "input_monitoring": not listening,
-            "local_network": not paired, "screen_recording": not control._grant("screen_recording"),
-            "pair": not paired}
+    return {"accessibility": not access, "post_event": not post_event,
+            "input_monitoring": not listening, "local_network": not paired,
+            "screen_recording": not control._grant("screen_recording"), "pair": not paired}
 
 
 def open_settings(url):
@@ -50,25 +87,33 @@ def open_settings(url):
     return bool(opened)
 
 
-def request_permission(record, key, request):
+def request_permission(record, key, request, *, denied=False):
     # A declined request may never prompt again. The request's return value
     # cannot distinguish denial from a prompt that is still on screen.
-    if key in record.asked:
+    if key in record.asked or denied:
         open_settings(PERMISSION_URLS[key])
     else:
         request()
         record.mark_asked(key)
 
 
-def permission_title(record, key):
-    if key in record.asked:
+def permission_title(record, key, *, denied=False, version=None):
+    if key in record.asked or denied:
         if key == "screen_recording":
             return tr("Open Screen Recording settings")
-        return tr("Open {page} settings").format(page=tr(first_setup.TITLES[key]))
+        return tr("Open {page} settings").format(page=permission_pane_name(key, version=version))
     if key == "accessibility":
-        return tr("Request Accessibility access…")
+        if macos_compat.accessibility_pane_variant(version) == "accessibility":
+            return tr("Request Accessibility access…")
+        return tr("Request {page} access…").format(page=accessibility_pane_name(version))
+    if key == "post_event":
+        return tr("Request control access…")
     if key == "input_monitoring":
         return tr("Request Input Monitoring access…")
+    if key == "system_audio":
+        return tr("Request System Audio Recording access…")
+    if key == "microphone":
+        return tr("Request Microphone access…")
     return tr("Request Screen Recording access…")
 
 
@@ -87,11 +132,11 @@ class SetupCard:
         module.add(self.title.view)
         self.text = widgets.note("")
         module.add(self.text.view)
-        self.grant = widgets.action_button(tr("Request Accessibility access…"), self._grant, style="primary")
+        self.grant = widgets.action_button(permission_title(self.flow.record, "accessibility"), self._grant, style="primary")
         self.local_network = widgets.action_button(
             tr("Open Local Network settings"), self._local_network, style="primary")
         self.pair = widgets.action_button(tr("Pair a computer"), self._pair, style="primary")
-        self.actions = {"accessibility": self.grant, "input_monitoring": self.grant,
+        self.actions = {"accessibility": self.grant, "post_event": self.grant, "input_monitoring": self.grant,
                         "screen_recording": self.grant, "local_network": self.local_network, "pair": self.pair}
         line = widgets.stack(vertical=False, spacing=8)
         for button in (self.grant, self.local_network, self.pair):
@@ -125,11 +170,13 @@ class SetupCard:
         if view is None:
             return
         self.count.set(tr(first_setup.STEP_COUNT).format(number=view.number, total=view.total))
-        self.title.set(tr(first_setup.TITLES[view.key]))
+        self.title.set(permission_step_title(view.key))
         description = tr(first_setup.TEXTS[view.key])
         if view.key in self.flow.record.asked:
             if view.key == "accessibility":
                 description = tr("Lets Beamer move this Mac's pointer and type on it when another computer drives.")
+            elif view.key == "post_event":
+                description = post_event_description()
             elif view.key == "input_monitoring":
                 description = tr("Lets Beamer read this keyboard and trackpad, to send them to another computer.")
         self.text.set(description)
@@ -153,6 +200,8 @@ class SetupCard:
         key = self.current.key if self.current is not None else None
         if key == "accessibility":
             self.control.requestAccessibility_(None)
+        elif key == "post_event":
+            self.control.requestPostEvent_(None)
         elif key == "input_monitoring":
             self.control.requestInputMonitoring_(None)
         elif key == "screen_recording":

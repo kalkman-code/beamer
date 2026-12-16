@@ -1,10 +1,13 @@
 """Windows SettingsCards and attached SettingsExpander bodies."""
 
-from PySide6.QtCore import Qt, QSize, QEvent
-from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QBoxLayout,
-                               QToolButton, QScrollArea, QSizePolicy, QComboBox, QLabel)
+from PySide6.QtCore import Qt, QSize, QEvent, QRect, QRectF
+from PySide6.QtGui import (QAccessible, QAccessibleStateChangeEvent, QColor,
+                           QKeySequence, QPainter, QPen, QShortcut)
+from PySide6.QtWidgets import (QAccessibleWidget, QWidget, QFrame, QVBoxLayout, QHBoxLayout,
+                               QBoxLayout, QToolButton, QScrollArea, QSizePolicy, QComboBox,
+                               QLabel, QStyle, QStyleOption)
 from shiboken6 import isValid
+import weakref
 import widgets
 import theme
 import tokens
@@ -140,7 +143,7 @@ class OptionRow(QFrame):
     def __init__(self, title="", control=None, description="", *, content=None, child=False, full_caption=False,
                  row_height=SETTINGS_ROW_HEIGHT, padding=None, reading_minimum=SETTINGS_CAPTION_MINIMUM,
                  inline_spacing=SETTINGS_GROUPED_CONTROL_GAP, stacked_spacing=None, compact=False, caption=None,
-                 disclosure=None):
+                 disclosure=None, header=None):
         super().__init__()
         for view in (control, content):
             if view is not None:
@@ -177,7 +180,7 @@ class OptionRow(QFrame):
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(0)
-        self.header = QWidget()
+        self.header = QWidget() if header is None else header
         self.header.setProperty("vernier", "plain")
         self.header.setProperty("balanced_value_well", True)
         self.line = QHBoxLayout(self.header)
@@ -407,20 +410,210 @@ class GroupCaption(QWidget):
         layout.addWidget(self.label)
 
 
+class _AccessibleDisclosure(QAccessibleWidget):
+    def __init__(self, widget):
+        super().__init__(widget, QAccessible.Role.Button)
+
+    def _disclosure_row(self):
+        widget = self.object()
+        if widget is None or not isValid(widget):
+            return None
+        row_ref = getattr(widget, "_row", None)
+        if row_ref is not None:
+            row = row_ref()
+            return row if row is not None and isValid(row) else None
+        parent = widget.parentWidget()
+        while parent is not None and isValid(parent):
+            if isinstance(parent, DisclosureRow):
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    @theme.qt_override
+    def text(self, which):
+        if which == QAccessible.Text.Name:
+            row = self._disclosure_row()
+            if row is not None and isValid(row.button):
+                name = row.button.accessibleName() or row.title.text()
+                if name:
+                    return name
+        return super().text(which)
+
+    @theme.qt_override
+    def state(self):
+        state = super().state()
+        row = self._disclosure_row()
+        if row is not None and isValid(row.button):
+            opened = bool(row.is_open)
+            enabled = bool(row.isEnabled() and row.button.isEnabled())
+            state.expandable = True
+            state.expanded = opened
+            state.collapsed = not opened
+            state.disabled = not enabled
+            state.focusable = enabled
+        return state
+
+
+def _accessible_disclosure(_name, obj):
+    if isinstance(obj, QWidget) and obj.property("accessible_disclosure"):
+        obj._accessible_disclosure = _AccessibleDisclosure(obj)
+        return obj._accessible_disclosure
+
+
+_disclosure_factory_installed = False
+
+
+def _install_disclosure_accessibility(widget):
+    global _disclosure_factory_installed
+    widget.setProperty("accessible_disclosure", True)
+    if not _disclosure_factory_installed:
+        QAccessible.installFactory(_accessible_disclosure)
+        _disclosure_factory_installed = True
+
+
+class _DisclosureHeader(QWidget):
+    def __init__(self, row):
+        super().__init__()
+        self._row = weakref.ref(row)
+        self._pressing = False
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setProperty("grouped", "disclosure-header")
+        self.setProperty("hovered", False)
+        self.setProperty("pressed", False)
+
+    def _interactive(self):
+        row = self._row()
+        return (row is not None and isValid(row) and isValid(row.button)
+                and self.isEnabled() and row.button.isEnabled())
+
+    def sync_interactive(self):
+        active = self._interactive()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if active else Qt.FocusPolicy.NoFocus)
+        cursor = Qt.CursorShape.PointingHandCursor if active else Qt.CursorShape.ArrowCursor
+        self.setCursor(cursor)
+        row = self._row()
+        if row is not None and isValid(row) and isValid(row.button):
+            row.button.setCursor(cursor)
+        if not active:
+            self._pressing = False
+            self.set_hovered(False)
+            self.set_pressed(False)
+
+    def _repolish_row(self):
+        theme.repolish(self)
+        row = self._row()
+        if row is not None and isValid(row):
+            for child in (row.title, row.button):
+                if child is not None and isValid(child):
+                    theme.repolish(child)
+
+    def set_hovered(self, hovered):
+        hovered = bool(hovered) and self._interactive()
+        if bool(self.property("hovered")) != hovered:
+            self.setProperty("hovered", hovered)
+            self._repolish_row()
+
+    def set_pressed(self, pressed):
+        pressed = bool(pressed) and self._interactive()
+        if bool(self.property("pressed")) != pressed:
+            self.setProperty("pressed", pressed)
+            self._repolish_row()
+
+    @theme.qt_override
+    def enterEvent(self, event):
+        self.set_hovered(True)
+        super().enterEvent(event)
+
+    @theme.qt_override
+    def leaveEvent(self, event):
+        self._pressing = False
+        self.set_pressed(False)
+        self.set_hovered(False)
+        super().leaveEvent(event)
+
+    @theme.qt_override
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._interactive():
+            self._pressing = True
+            self.set_pressed(True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    @theme.qt_override
+    def mouseDoubleClickEvent(self, event):
+        self.mousePressEvent(event)
+
+    @theme.qt_override
+    def mouseMoveEvent(self, event):
+        if self._pressing:
+            self.set_pressed(self.rect().contains(event.position().toPoint()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    @theme.qt_override
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._pressing:
+            self._pressing = False
+            inside = self.rect().contains(event.position().toPoint())
+            self.set_pressed(False)
+            if inside and self._interactive():
+                self._row().button.click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    @theme.qt_override
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and not event.isAutoRepeat() and self._interactive()):
+            self._row().button.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    @theme.qt_override
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self.sync_interactive()
+
+    @theme.qt_override
+    def paintEvent(self, event):
+        option = QStyleOption()
+        option.initFrom(self)
+        painter = QPainter(self)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, option, painter, self)
+        if self.hasFocus() and self.property("keyboard_ring"):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QPen(QColor(theme.colour("signal")), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 3, 3)
+
+
 class DisclosureRow(OptionRow):
     def __init__(self, title, content, *, opened=False, nested=False):
+        self._frame_pressing = False
         self.button = QToolButton()
         self.button.setAutoRaise(True)
         self.button.setCheckable(True)
+        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.button.setAccessibleName(title)
         self.button.setProperty("grouped", "disclosure")
         self.has_content = content is not None
         self.button.setEnabled(self.has_content)
-        super().__init__(title, disclosure=self.button)
+        header = _DisclosureHeader(self)
+        super().__init__(title, disclosure=self.button, header=header)
+        self.header.setAccessibleName(title)
+        self.header.sync_interactive()
+        _install_disclosure_accessibility(self.header)
+        _install_disclosure_accessibility(self.button)
+        self.button.installEventFilter(self)
         self.title.setProperty("vernier", "grouped-disclosure")
         self.title.setFont(theme.font(tokens.TYPE["option"], 500))
-        self.well = ChildWell(nested=nested)
-        if self.has_content:
+        self.well = content if isinstance(content, ChildWell) else ChildWell(nested=nested)
+        if self.has_content and self.well is not content:
             self.well.add(OptionRow(content=content, child=True))
         self.add_well(self.well)
         self.button.toggled.connect(self.set_open)
@@ -429,6 +622,48 @@ class DisclosureRow(OptionRow):
     @property
     def is_open(self):
         return self.button.isChecked()
+
+    def _header_hit_rect(self):
+        return QRect(0, 0, self.width(), self.header.geometry().bottom() + 2)
+
+    @theme.qt_override
+    def eventFilter(self, watched, event):
+        if isValid(self.button) and watched is self.button:
+            kind = event.type()
+            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self.header.set_pressed(True)
+            elif kind in (QEvent.Type.MouseButtonRelease, QEvent.Type.Leave):
+                self.header.set_pressed(False)
+            elif kind == QEvent.Type.EnabledChange:
+                self.header.sync_interactive()
+            return False
+        return super().eventFilter(watched, event)
+
+    @theme.qt_override
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and self.header._interactive()
+                and self._header_hit_rect().contains(event.position().toPoint())):
+            self._frame_pressing = True
+            self.header.set_pressed(True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    @theme.qt_override
+    def mouseDoubleClickEvent(self, event):
+        self.mousePressEvent(event)
+
+    @theme.qt_override
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._frame_pressing:
+            self._frame_pressing = False
+            inside = self._header_hit_rect().contains(event.position().toPoint())
+            self.header.set_pressed(False)
+            if inside and self.header._interactive():
+                self.button.click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def set_open(self, opened):
         started_at = time.monotonic()
@@ -441,6 +676,11 @@ class DisclosureRow(OptionRow):
         self.button.setArrowType(arrow)
         import motion
         motion.set_shown(self.well, opened, fade=False, started_at=started_at)
+        if QAccessible.isActive():
+            change = QAccessible.State()
+            change.expanded = True
+            change.collapsed = True
+            QAccessible.updateAccessibility(QAccessibleStateChangeEvent(self.header, change))
         self.updateGeometry()
 
     def toggle(self):

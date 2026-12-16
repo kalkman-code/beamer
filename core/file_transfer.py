@@ -408,11 +408,50 @@ def receive_prompt_text(peer, name, size):
 
 
 def send_status_text(state, peer, error=""):
+    if state == "paused":
+        return tr("The transfer to {peer} paused when the connection was interrupted. Choose Resume in Transfers.").format(peer=peer)
+    if state == "paste_limit":
+        return tr("These files are too large to paste on {peer}. On {peer}, choose Accept in Transfers.").format(peer=peer)
+    if state == "paste_manual":
+        return tr("{peer} needs permission to save these files. On {peer}, choose Accept in Transfers.").format(peer=peer)
+    if state == "paste_failed":
+        return tr("{peer} saved the files but couldn’t copy them to its clipboard. Open Transfers on {peer} to find them.").format(peer=peer)
     if state in ("offered", "awaiting_accept"):
         return tr("Waiting for {peer} to accept").format(peer=peer)
     if state == "rejected" and error == N_("Declined"):
         return tr("{peer} declined").format(peer=peer)
-    return ""
+    if state not in ("error", "rejected"):
+        return ""
+    if error == "Receiving files is switched off":
+        return tr("{peer} isn’t accepting files. On {peer}, turn on Allow incoming file offers in Transfers.").format(peer=peer)
+    if error == "No destination folder":
+        return tr("{peer} has nowhere to save the files. Choose a folder in Transfers on {peer}.").format(peer=peer)
+    if error == "Invalid file offer or size limit exceeded":
+        return tr("These files exceed the Incoming size limit on {peer}. Send a smaller selection.").format(peer=peer)
+    if error in ("Files exceed the configured size or entry limit", "Files exceed the configured size limit",
+                 "Too many files", "File manifest is too large", "Too many files or an empty manifest",
+                 "Choose at least one file or folder"):
+        return tr("This transfer to {peer} exceeds Beamer’s limit. Send a smaller selection.").format(peer=peer)
+    if error == "There is not enough free space":
+        return tr("{peer} is short of space. Free up space on {peer} before sending the files again.").format(peer=peer)
+    if "Cannot protect received folder permissions" in error or "Cannot protect the destination folder" in error:
+        return tr("{peer} couldn’t save the files securely. Choose another folder in Transfers on {peer}.").format(peer=peer)
+    if error == "Too many offers are waiting from this computer":
+        return tr("{peer} has too many waiting offers. Accept or decline one in Transfers on {peer}.").format(peer=peer)
+    if error in ("Four file transfers are already active", "Too many file transfers"):
+        return tr("Too many transfers are active. Wait for one to finish before sending to {peer}.").format(peer=peer)
+    if error == "The offer expired":
+        return tr("{peer} didn’t accept the files in time. Send them again.").format(peer=peer)
+    if error == "This device cannot receive files":
+        return tr("File sharing with {peer} is unavailable. Check that Beamer is connected on {peer}.").format(peer=peer)
+    if error in ("File name is not portable between computers", "File names collide on another platform",
+                 "Invalid file path", "Folder nesting is too deep", "Send files, or zip folders first."):
+        return tr("{peer} can’t use these file names or folders. Zip the selection and send the zip file.").format(peer=peer)
+    if error == "Symbolic links, special files and reparse points cannot be transferred":
+        return tr("A shortcut or special file can’t be sent to {peer}. Choose the original file.").format(peer=peer)
+    if error.startswith(("A source file changed", "A source folder changed")):
+        return tr("The files changed while sending to {peer}. Send them again when editing has finished.").format(peer=peer)
+    return tr("Beamer couldn’t copy the files to {peer}. Check that both computers can access the folders.").format(peer=peer)
 
 
 class FileTransfers:
@@ -557,18 +596,22 @@ class FileTransfers:
     def offer(self, peer, paths, *, regular_files_only=False, drag=False, clipboard=False, source_context=nullcontext):
         ident = uuid.uuid4().hex
         event = threading.Event()
+        failed = None
         with self._lock:
             if self._closed:
                 return ident
             if (len(self._pending_offers) >= MAX_ACTIVE
                     or sum(not event.is_set() for event in self._events.values()) >= MAX_ACTIVE):
-                self._views[ident] = dict(id=ident, peer=peer.hex(), direction="send", state="error",
+                failed = self._views[ident] = dict(id=ident, peer=peer.hex(), direction="send", state="error",
                                          name=N_("Files"), total=0, done=0, speed=0, path="",
                                          error=N_("Four file transfers are already active"))
                 self._trim_views()
-                return ident
-            self._events[ident] = event
-            self._pending_offers[ident] = peer
+            else:
+                self._events[ident] = event
+                self._pending_offers[ident] = peer
+        if failed:
+            self._announce_send_status(failed)
+            return ident
         self._put(self._offer, ident, peer, list(paths), event, regular_files_only, drag,
                   bool(clipboard and not drag), source_context)
         return ident
@@ -738,6 +781,8 @@ class FileTransfers:
                 self._views[transfer["id"]]["receive_consent"] = True
             self._trim_views()
         if previous_state != transfer["state"]:
+            if transfer["direction"] == "send" and transfer["state"] in ("rejected", "error", "paused"):
+                self._announce_send_status(transfer)
             LOGGER.info("File transfer %s %s: %s -> %s (%s/%s bytes)",
                         transfer["id"], transfer["direction"], previous_state or "new",
                         transfer["state"], transfer["done"], transfer["total"])
@@ -932,6 +977,11 @@ class FileTransfers:
             return False
 
     def _emit(self, transfer, kind, **data):
+        if kind == "complete" and transfer.get("clipboard_auto") and not transfer.get("clipboard_populated"):
+            data["paste"] = "failed"
+        if (kind == "manifest_ack" and transfer.get("clipboard") and transfer["state"] == "offered"
+                and not transfer.get("clipboard_auto")):
+            data["paste"] = "limit" if transfer.get("clipboard_over_limit") else "manual"
         transfer["last_sent"] = self._clock()
         ok = self._body(transfer["peer_id"], dict(kind=kind, id=transfer["id"], **data))
         if not ok and transfer["state"] not in TERMINAL:
@@ -949,9 +999,10 @@ class FileTransfers:
             with self._lock:
                 self._pending_offers.pop(ident, None)
                 self._events.pop(ident, None)
-                self._views[ident] = dict(id=ident, peer=peer.hex(), direction="send", state="error",
+                failed = self._views[ident] = dict(id=ident, peer=peer.hex(), direction="send", state="error",
                                          name=N_("Files"), total=0, done=0, speed=0, path="", error=str(error))
                 self._trim_views()
+            self._announce_send_status(failed)
             return
         with self._lock:
             self._pending_offers.pop(ident, None)
@@ -1132,9 +1183,6 @@ class FileTransfers:
             if kind in ("reject", "error"):
                 self._terminate(transfer, "rejected" if kind == "reject" else "error",
                                 str(data.get("reason", N_("Transfer refused")))[:240])
-                if (transfer["direction"] == "send" and kind == "reject"
-                        and transfer["error"] == N_("Declined")):
-                    self._announce_send_status(transfer)
             elif transfer["direction"] == "receive":
                 self._receive_data(transfer, kind, data)
             else:
@@ -1171,7 +1219,8 @@ class FileTransfers:
         needs_consent = (not receive_ok and not is_clipboard and self._receive_consent is not None
                          and settings.get("files_receive_available", True))
         if not (receive_ok or needs_consent):
-            self._body(peer, dict(kind="reject", id=ident, reason=N_("Receiving files is switched off")))
+            reason = N_("Receiving files is switched off") if settings.get("files_receive_available", True) else N_("No destination folder")
+            self._body(peer, dict(kind="reject", id=ident, reason=reason))
             return
         waiting = sum(t["direction"] == "receive" and t["peer_id"] == peer and not t["accepted"]
                       and t["state"] not in TERMINAL for t in self._states.values())
@@ -1438,6 +1487,10 @@ class FileTransfers:
             if not _integer(next_entry, len(transfer["manifest"])):
                 raise ValueError("Invalid manifest acknowledgement")
             self._page(transfer, next_entry)
+            if (transfer.get("clipboard") and next_entry == len(transfer["manifest"])
+                    and data.get("paste") in ("limit", "manual") and not transfer.get("waiting_announced")):
+                transfer["waiting_announced"] = True
+                self._announce_send_status({**transfer, "state": "paste_" + data["paste"]})
         elif kind == "ready":
             if transfer["accepted"] and transfer["state"] != "paused":
                 return
@@ -1480,6 +1533,8 @@ class FileTransfers:
             transfer.update(done=transfer["total"], state="complete")
             transfer["event"].set()
             self._publish(transfer)
+            if transfer.get("clipboard") and data.get("paste") == "failed":
+                self._announce_send_status({**transfer, "state": "paste_failed"})
 
     def _next(self, transfer):
         if (transfer["event"].is_set() or transfer["state"] != "transferring"

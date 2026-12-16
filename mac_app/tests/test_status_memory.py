@@ -67,7 +67,7 @@ class FollowRefresh(Page):
                            if stat.traceback[0].filename == widgets.__file__)
             self.assertLess(retained, 2048)
             row.refresh(settings, {**entry, "left_out": True}, True)
-            self.assertEqual(row.leave.title(), "Exclusion ›")
+            self.assertEqual(row.leave.title(), "Change crossing exclusion in Computers")
             self.assertEqual(row.leave.accessibilityLabel(), "Put back Bee")
         finally:
             tracemalloc.stop()
@@ -111,7 +111,7 @@ class FollowRefresh(Page):
         self.assertIn((BEE, "Renamed"), window.follow_select.choices)
         self.store.remove_peer(token(100))
         window._refresh_design_follow()
-        self.assertEqual(window.follow_select.choices, [("", "None")])
+        self.assertEqual(window.follow_select.choices, [("", "None (use this computer’s design)")])
 
     def test_changed_capabilities_and_arriving_design_update_availability(self):
         window = self.build([(BEE, token(100), "Bee")])

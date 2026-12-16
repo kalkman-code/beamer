@@ -22,6 +22,7 @@ class WindowsAudioTests(unittest.TestCase):
             self.guards.append(guard)
             return guard
         self.open_guard = self.enterContext(patch('core.audio_windows._ProcessGuard', side_effect=opened))
+        self.enterContext(patch('core.audio_windows.windows_build_number', return_value=22631))
 
     def adapter(self):
         adapter = WindowsAudioAdapter(helper='synthetic-windows-audio.exe')
@@ -194,6 +195,14 @@ class WindowsAudioTests(unittest.TestCase):
         self.assertIsInstance(worker._error, EOFError)
         return list(worker.records.queue)
 
+    def test_native_48k_capture_releases_every_complete_frame_without_lookahead(self):
+        pcm = array('h', range(-960, 960)).tobytes()
+        records = (struct.pack('<QII', 1_000_000_000, 240, 0) + pcm[:960]
+                   + struct.pack('<QII', 1_005_000_000, 720, 0) + pcm[960:])
+        frames = self._capture_packets(48000, records)
+        self.assertEqual([stamp for stamp, _ in frames], [1_000_000_000, 1_010_000_000])
+        self.assertEqual(b''.join(block for _, block in frames), pcm)
+
     def test_capture_keeps_complete_audio_before_a_discontinuity(self):
         # A 50 Hz cycle lasts two 10 ms frames. Losing the second half makes
         # the next cycle start with a sharp step instead of a smooth join.
@@ -207,9 +216,32 @@ class WindowsAudioTests(unittest.TestCase):
                            + struct.pack('<QII', resumed, 960, flags) + tone
                            + struct.pack('<QII', resumed + 20_000_000, 240, 0) + tone[:960])
                 frames = self._capture_packets(48000, records)
+                # A short hole keeps the timeline and becomes exact silence.
                 self.assertEqual([stamp for stamp, _ in frames],
-                                 [start, start + 10_000_000, resumed, resumed + 10_000_000])
-                self.assertEqual(b''.join(block for _, block in frames), tone * 2)
+                                 [start + index * 10_000_000 for index in range(4)])
+                silence = bytes(gap * 48000 // 1_000_000_000 * 4)
+                self.assertEqual(b''.join(block for _, block in frames), (tone + silence + tone * 2)[:7680])
+
+    def test_capture_fills_only_short_forward_holes(self):
+        from core.audio_windows import MAX_CAPTURE_HOLE_NS
+        sound = struct.pack('<hh', 3000, -3000)
+        start = 1_000_000_000
+        for hole, filled in ((MAX_CAPTURE_HOLE_NS, True), (MAX_CAPTURE_HOLE_NS + 1_000_000, False),
+                             (-2_000_000, False), (-500_000, True)):
+            with self.subTest(hole=hole):
+                # 240 samples leave half a frame pending when the hole arrives.
+                resumed = start + 5_000_000 + hole
+                records = (struct.pack('<QII', start, 240, 0) + sound * 240
+                           + struct.pack('<QII', resumed, 480, 1) + sound * 480)
+                frames = self._capture_packets(48000, records)
+                if filled:
+                    padding = max(hole, 0) * 48000 // 1_000_000_000
+                    audio = (sound * 240 + bytes(padding * 4) + sound * 480)
+                    self.assertEqual([stamp for stamp, _ in frames],
+                                     [start + index * 10_000_000 for index in range(len(audio) // 1920)])
+                    self.assertEqual(b''.join(block for _, block in frames), audio[:len(frames) * 1920])
+                else:
+                    self.assertEqual(frames, [(max(resumed, start), sound * 480)])
 
     def test_capture_discards_only_partial_frames_and_never_blends_across_a_reset(self):
         before, after = struct.pack('<hh', -9000, 123), struct.pack('<hh', 9000, -123)
@@ -243,15 +275,108 @@ class WindowsAudioTests(unittest.TestCase):
         with patch('core.audio_windows.subprocess.Popen', return_value=process):
             worker = WindowsCaptureWorker('helper.exe', 42, guard=guard)
             try:
-                frames = [worker.read_frame(1) for _ in range(3)]
+                frames = [worker.read_frame(1) for _ in range(4)]
                 with self.assertRaisesRegex(EOFError, 'session ended'):
                     worker.read_frame(1)
             finally:
                 worker.close()
-        self.assertEqual([stamp for stamp, _ in frames], [start, loud, loud + 10_000_000])
+        self.assertEqual([stamp for stamp, _ in frames],
+                         [start, loud, loud + 10_000_000, loud + 20_000_000])
         self.assertEqual(frames[0][1], bytes(1920))
         self.assertEqual(frames[1][1], tone)
         self.assertEqual(frames[2][1], tone)
+        self.assertEqual(frames[3][1], tone)
+
+    def _chime_loop_records(self, rate, cycles, *, hole_ns=10_000_000, quiet_ns=450_000_000):
+        """Native records for sound, a stopped render stream, then sound again.
+
+        Process loopback marks both edges with DATA_DISCONTINUITY. At each edge
+        the capture clock skips `hole_ns` that no packet covers, and the quiet
+        stretch uses a different packet size from the sound, as the engine does.
+        Each record is delivered once its last sample exists."""
+        loud, quiet = rate // 100, rate * 448 // 48000
+        tone = struct.pack('<hh', 6000, -6000) * loud
+        records, stamp = [], 1_000_000_000
+
+        def add(count, flags, pcm):
+            nonlocal stamp
+            records.append((stamp + count * 1_000_000_000 // rate,
+                            struct.pack('<QII', stamp, count, flags) + pcm))
+            stamp += count * 1_000_000_000 // rate
+
+        for cycle in range(cycles):
+            for index in range(120):
+                add(loud, 1 if cycle and not index else 0, tone)
+            stamp += hole_ns
+            end = stamp + quiet_ns
+            add(quiet, 3, bytes(quiet * 4))
+            while stamp < end:
+                add(quiet, 2, bytes(quiet * 4))
+            stamp += hole_ns
+        return records
+
+    def _deliver(self, rate, records):
+        """Run the real reader over timed records; return (arrival_s, frame) pairs."""
+        class Timed(io.RawIOBase):
+            def __init__(self):
+                self.index, self.offset, self.now = 0, 0, None
+
+            def readable(self):
+                return True
+
+            def read(self, size=-1):
+                if self.index >= len(records):
+                    return b''
+                self.now, data = records[self.index]
+                block = data[self.offset:self.offset + size]
+                self.offset += len(block)
+                if self.offset == len(data):
+                    self.index, self.offset = self.index + 1, 0
+                return block
+
+        stream, delivered = Timed(), []
+        worker = WindowsCaptureWorker.__new__(WindowsCaptureWorker)
+        worker._initialise_state()
+        worker.guard = Mock()
+        worker.guard.alive.return_value = True
+        worker.process = Mock(stdout=stream)
+        worker.records = Mock(put_nowait=lambda item: delivered.append((stream.now / 1e9, item)))
+        worker._read(rate)
+        self.assertIsInstance(worker._error, EOFError)
+        return delivered
+
+    def test_sound_stopping_and_restarting_keeps_the_receiver_clock_whole(self):
+        # Live run 8 (15-12-2026): a chime, 450 ms quiet, repeat. The Mac held
+        # about two 10 ms slots per cycle. Every capture edge cost the sender
+        # its share of the capture clock, so the sequence fell behind real time
+        # and the receiver's margin drained until each edge forced a hold.
+        from core.audio_engine import AudioMixer
+
+        class Decoder:
+            def decode(self, payload):
+                return bytes(1920)
+
+        for rate in (48000, 44100):
+            with self.subTest(rate=rate):
+                delivered = self._deliver(rate, self._chime_loop_records(rate, cycles=10))
+                first = delivered[0][0]
+                mixer = AudioMixer(decoder_factory=Decoder, spare_frames=4)
+                mixer.add_source('pc', delay=.04)
+                pending, tick = list(enumerate(delivered)), first
+                # Stop with the last frame: a stream that has ended would hold after it.
+                while pending or mixer.stats('pc')['played'] < len(delivered):
+                    self.assertLess(tick, delivered[-1][0] + 1)
+                    while pending and pending[0][1][0] + .002 <= tick:
+                        seq, (_, (captured, _)) = pending.pop(0)
+                        mixer.push('pc', (seq, seq * 480, captured, b'opus'), tick)
+                    mixer.render(tick)
+                    tick = round(tick + .001, 6)
+                stats = mixer.stats('pc')
+                self.assertEqual((stats['buffer_holds'], stats['missing'], stats['late']), (0, 0, 0))
+                self.assertEqual(stats['played'], len(delivered))
+                # One 10 ms frame per 10 ms of capture clock, holes filled with silence.
+                stamps = [frame[0] for _, frame in delivered]
+                self.assertEqual(stamps, [stamps[0] + seq * 10_000_000 for seq in range(len(stamps))])
 
     def test_resampler_preserves_non_48k_tone_across_chunks(self):
         source = array('h', (round(4000 * math.sin(2 * math.pi * 997 * sample / 44100))
@@ -265,6 +390,26 @@ class WindowsAudioTests(unittest.TestCase):
                                                math.sin(2 * math.pi * 997 * sample / 48000))
                                 for sample, value in enumerate(values))) / len(values)
         self.assertGreater(amplitude, 3900)
+
+    def test_resampler_48k_fast_path_passes_through_and_finishes(self):
+        source = array('h', (index % 32767 for index in range(960 * 3)))
+        raw = source.tobytes()
+        single = PCMResampler(48000)
+        self.assertEqual(single.feed(raw), raw)
+        self.assertEqual(single.finish(), b'')
+        self.assertEqual(single.finish(), b'')
+
+        chunked = PCMResampler(48000)
+        parts = [chunked.feed(b'')]
+        for size in (4, 12, 400, 1920, len(raw)):
+            if not raw:
+                break
+            parts.append(chunked.feed(raw[:size]))
+            raw = raw[size:]
+        parts.append(chunked.finish())
+        self.assertEqual(b''.join(parts), source.tobytes())
+        with self.assertRaises(ValueError):
+            PCMResampler(48000).feed(b'odd')
 
     def test_worker_uses_process_capture_only_and_returns_fixed_frames(self):
         process = Mock()
@@ -316,6 +461,40 @@ class WindowsAudioTests(unittest.TestCase):
             with self.assertRaisesRegex(EOFError, 'process exited'):
                 worker.read_frame(1)
             self.assertTrue(worker.records.empty())
+
+    def test_worker_closes_and_reports_mute_helper_stderr_when_local_playback_exits(self):
+        from pathlib import Path
+        from core.audio_windows import _LocalPlayback
+
+        capture_proc = Mock()
+        capture_proc.pid = 420
+        capture_proc.poll.return_value = None
+        capture_proc.stdout = io.BytesIO(b'')
+        capture_proc.stderr = io.BytesIO(b'')
+
+        mute_proc = Mock()
+        mute_proc.poll.return_value = 1
+        mute_proc.stdin = Mock()
+        mute_proc.stderr = io.BytesIO(b'COM session disappeared\n')
+
+        guard = Mock()
+        guard.alive.return_value = True
+
+        with patch('core.audio_windows.subprocess.Popen', side_effect=[capture_proc, mute_proc]) as launch:
+            worker = WindowsCaptureWorker('helper.exe', 42, guard=guard)
+            worker.mute_programme('helper.exe', 42)
+            self.assertIsInstance(worker._local_playback, _LocalPlayback)
+            self.assertEqual(launch.call_args_list[1].kwargs['stderr'], subprocess.PIPE)
+            with self.assertRaisesRegex(EOFError, 'Programme mute helper stopped: COM session disappeared'):
+                worker.read_frame(1)
+            self.assertTrue(worker.closed.is_set())
+            self.assertTrue(guard.close.called)
+            mute_proc.stdin.close.assert_called_once()
+
+        # Verify the native local-playback helper skips transient COM session failures instead of throwing.
+        cpp = (Path(__file__).resolve().parents[2] / 'tools' / 'audio_follow' / 'windows_audio.cpp').read_text(encoding='utf-8')
+        self.assertIn('SessionMute::try_create', cpp)
+        self.assertNotIn('std::make_unique<SessionMute>(session.Get())', cpp)
 
 
 if __name__ == '__main__':

@@ -329,7 +329,7 @@ class QtWindowAdapterTests(unittest.TestCase):
 
     def test_locked_qt_background_tick_keeps_crossing_and_tray(self):
         cls = load_methods('win_app/kvm_bridge_win.py', 'WindowsApplication', ['_check_full_screen'],
-                           {'platform': SimpleNamespace(system=lambda: 'Windows')})
+                           {'_NATIVE_PLATFORM': 'win32'})
         self.state['desktop'] = 'Winlogon'
         app = self.window
         app._config = SimpleNamespace(hold_full_screen=False, own_screens_hold_full_screen=False)

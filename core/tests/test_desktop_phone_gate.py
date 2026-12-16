@@ -15,6 +15,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopPhoneGateTests(unittest.TestCase):
+    def test_gate_closing_after_start_refuses_a_phone_confirmation(self):
+        from core.tests.test_pairing_v3 import Rig
+        rig = Rig()
+        rig.host.peer_allowed = feature_flags.phone_peer_allowed
+        rig.begin()
+        client = rig.client(platform="ios", port=0)
+        with phone_features(True):
+            answer = rig.host.handle(client.start(), "192.0.2.1")
+            confirm = client.accept(answer)
+        with phone_features(False):
+            reply = rig.host.handle(confirm, "192.0.2.1")
+        self.assertEqual(reply["error"], pairing.ERROR_REFUSED)
+        self.assertFalse(rig.host_book.stored)
+
     def test_both_sidebars_and_saved_destination_hide_mobile_without_phone_features(self):
         for module, opening_args in (("mac_app.pages", (True, True, True)),
                                      ("win_app.pages_win", (False,))):
@@ -71,6 +85,7 @@ class DesktopPhoneGateTests(unittest.TestCase):
                     owner._refresh_phone_offer.assert_not_called()
 
     @patch.object(feature_flags, "PHONE_FEATURES", True)
+    @patch.object(feature_flags, "PAIRING_QR_VISIBLE", True)
     def test_mac_onboarding_requires_current_trust_and_explicit_pairing_starts_once(self):
         from mac_app.mobile_onboarding import PairingCards, unlocked
         self.assertFalse(unlocked({"mobile_ever_paired": True}))

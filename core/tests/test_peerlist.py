@@ -25,6 +25,30 @@ def settings(*peers, zones=()):
     return {"peers": [dict(entry) for entry in peers], "zones": [dict(zone) for zone in zones]}
 
 
+class ComputerActions(unittest.TestCase):
+    def test_retry_and_wake_only_the_selected_pairing(self):
+        from core.tests import responder_harness
+        entry = responder_harness.entry(responder_harness.C, "Laptop", hw="00:00:5e:00:53:01")
+        link = mock.Mock(kind="timeout")
+        link.live.return_value = False
+        wake = mock.Mock(return_value=True)
+        self.assertEqual(peerlist.try_connection(entry, link), "")
+        link.redial_now.assert_called_once_with()
+        self.assertEqual(peerlist.try_connection(entry, link, wake=wake), "")
+        wake.assert_called_once_with(entry["id"])
+        wake.reset_mock()
+        for changed in (dict(hw=""), dict(in_use=False), dict(id=""), dict(from_1_4=True)):
+            self.assertTrue(peerlist.try_connection(dict(entry, **changed), link, wake=wake))
+        link.kind = "wrong_id"
+        self.assertTrue(peerlist.try_connection(entry, link, wake=wake))
+        wake.assert_not_called()
+        self.assertIn("Input direction", peerlist.try_connection(dict(entry, send=False), link))
+        self.assertTrue(peerlist.try_connection(entry, None))
+        link.live.return_value = True
+        self.assertTrue(peerlist.try_connection(entry, link))
+        link.redial_now.assert_called_once_with()
+
+
 class LabelTests(unittest.TestCase):
     def test_a_name_is_its_own_label_while_nothing_shares_it(self):
         labels = peerlist.labels([peer(A, "Desk"), peer(B, "Laptop")])
@@ -310,9 +334,11 @@ class WordsTests(unittest.TestCase):
             self.assertIn("Desk", text, reason)
             self.assertTrue(text.endswith("."), reason)
 
-    def test_an_old_beamer_is_told_to_update_to_1_5_0(self):
+    def test_mismatched_versions_do_not_guess_which_computer_is_older(self):
         text = peerlist.pairing_error_text(pairing.PairingError(pairing.ERROR_VERSION), "Desk")
-        self.assertEqual(text, "Desk runs an older Beamer. Update it, then pair\u00a0again.")
+        self.assertEqual(text, "Beamer on Desk uses a different version. Update Beamer on both computers to\u00a0pair.")
+        self.assertEqual(peerlist.host_outcome_text("version", None),
+                         "The two versions of Beamer cannot pair. Update Beamer on both computers.")
 
     def test_known_names_the_entry_and_the_day_it_was_paired(self):
         entry = peer(A, "Desk", paired_at=int(time.mktime((2026, 9, 24, 12, 0, 0, 0, 0, -1))))
@@ -341,8 +367,13 @@ class WordsTests(unittest.TestCase):
         self.assertIn("could not save", peerlist.pairing_error_text(pairing.PairingError("not_saved"), "Desk"))
         self.assertIn("moment", peerlist.pairing_error_text(pairing.PairingError("busy"), "Desk"))
 
-    def test_a_reason_nobody_has_seen_is_still_said(self):
-        self.assertEqual(peerlist.pairing_error_text(pairing.PairingError("strange"), "Desk"), "Pairing failed:\u00a0strange.")
+    def test_unknown_failures_offer_recovery_without_printing_exception_details(self):
+        self.assertEqual(peerlist.pairing_error_text(pairing.PairingError("strange"), "Desk"),
+                         "Pairing with Desk did not finish. Show a fresh code there and try\u00a0again.")
+        hidden = peerlist.pairing_error_text(pairing.PairingError("strange"), "Desk", hide=True)
+        self.assertNotIn("Desk", hidden)
+        self.assertNotIn("strange", hidden)
+        self.assertIn("new code", peerlist.pairing_error_text(pairing.PairingError(pairing.ERROR_BAD_QR), "Desk"))
 
     def test_every_outcome_a_code_can_end_in_has_a_sentence(self):
         for outcome in ("paired", "refused", "version", "expired", "known", "known_there", "full", "not_saved"):
@@ -409,8 +440,16 @@ class RefusalTextTests(unittest.TestCase):
                          "Can't cross to Desk-PC: it is driving another computer.")
 
     def test_other_reasons_are_left_to_the_apps_own_words(self):
-        for why in ("not_allowed", "sent_home", "malformed", "refused", "no_answer", "link_lost"):
+        for why in ("not_allowed", "sent_home", "malformed", "refused"):
             self.assertIsNone(peerlist.refusal_text(why, "Bee", "Sea"))
+
+    def test_permissions_and_lost_links_name_the_peer_and_a_recovery_step(self):
+        for why, step in (("accessibility", "Accessibility"), ("remote_desktop", "Remote Desktop"),
+                          ("link_lost", "Check that Beamer is open"), ("no_answer", "try again"),
+                          ("desktop_switch", "use the keyboard on Bee")):
+            text = peerlist.refusal_text(why, "Bee", None)
+            self.assertIn("Bee", text)
+            self.assertIn(step, text)
 
     def test_a_repeated_refusal_notice_is_suppressed_during_the_same_push(self):
         throttle = peerlist.RefusalThrottle()

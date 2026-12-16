@@ -29,16 +29,16 @@ class UIFixTests(unittest.TestCase):
         self.assertFalse(hasattr(c, 'portal_peek_switch'))
         self.assertEqual(kvm_bridge_app.effects.format_pace(c.length_select.numeric_value()), '1.79')
         self.assertTrue(any(key == 'two_portals' for key, *_ in c.glow_style_select.entries))
-        section = next(section for section in c.design_sections if section.key == 'playback')
+        section = next(section for section in c.design_sections if section.key == 'preview')
         scroll = c.pages['design']
         clip = scroll.contentView()
-        target = section.row.view.convertRect_toView_(section.row.view.bounds(), scroll.documentView())
+        playback = c.grouped_design_anchors['playback'][1]
+        target = playback.convertRect_toView_(playback.bounds(), scroll.documentView())
         clip.scrollToPoint_((0, max(0, target.origin.y - 40)))
         scroll.reflectScrolledClipView_(clip)
         settle(self.window)
-        # The grouped heading, with its scope chip, is the line the section keeps in view.
-        rect = section.scope_chip.convertRect_toView_(section.scope_chip.bounds(), clip)
-        self.assertTrue(AppKit.NSContainsRect(clip.bounds(), rect), (clip.bounds(), rect))
+        rect = playback.convertRect_toView_(playback.bounds(), clip)
+        self.assertTrue(AppKit.NSIntersectsRect(clip.bounds(), rect), (clip.bounds(), rect))
         (OUT / 'mac-design.png').write_bytes(capture(self.window.contentView()))
 
     def test_saved_on_does_not_start_runtime_or_ask_permission(self):

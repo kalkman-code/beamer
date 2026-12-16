@@ -23,6 +23,7 @@ class QtConsentTests(unittest.TestCase):
             'bindings': {}, 'content_hash': 'a' * 64, 'revision': 1}
         with patch.object(native, 'QDialog'), patch.object(native, 'QVBoxLayout'), \
              patch.object(native, 'QPlainTextEdit'), patch.object(native, 'QLabel'), \
+             patch.object(native, 'time_dialog'), \
              patch.object(native, 'QDialogButtonBox', return_value=buttons):
             prompt._present(record, choices.append)
         approve = buttons.accepted.connect.call_args.args[0]

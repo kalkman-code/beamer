@@ -340,7 +340,9 @@ def _get_bundle(win32, mem32, exclusions=()):
             dib = optional_bytes(CF_DIB)
         if win32.GetClipboardSequenceNumber() != sequence:
             return _empty_bundle(N_("Clipboard changed while reading"))
-    except (ValueError, UnicodeError, OverflowError):
+    except (ValueError, UnicodeError, OverflowError) as error:
+        if str(error) == "Clipboard exceeds the size limit":
+            return _empty_bundle(N_("Clipboard exceeds the size limit"))
         return _empty_bundle(N_("Clipboard could not be read safely"))
     finally:
         win32.CloseClipboard()

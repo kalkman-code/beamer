@@ -381,16 +381,16 @@ def _paragraph_style(align, wrap):
 _text_sizes = {}
 
 
-def text_size(text, size, weight=400, mono=False, tracking=0.0, upper=False, align=None, wrap=False):
+def text_size(text, size, weight=400, mono=False, tracking=0.0, upper=False, align=None, wrap=False, tabular=False):
     """attributed(...).size(), remembered per face: the same titles are measured again on every
     restyle, menu refresh and page build. Ink never changes the size, so it is not part of the key."""
-    key = (str(text), size, weight, mono, tracking, upper, align, bool(wrap),
+    key = (str(text), size, weight, mono, tracking, upper, align, bool(wrap), bool(tabular),
            theme.mono() if mono else theme.sans())
     measured = _text_sizes.get(key)
     if measured is None:
         if len(_text_sizes) > 8192:
             _text_sizes.clear()
-        value = attributed(text, size, weight, "ink", mono, tracking, upper, align, wrap).size()
+        value = attributed(text, size, weight, "ink", mono, tracking, upper, align, wrap, tabular).size()
         measured = _text_sizes[key] = (value.width, value.height)
     return measured
 
@@ -399,12 +399,14 @@ def text_width(text, size, weight=400, **options):
     return text_size(text, size, weight, **options)[0]
 
 
-def attributed(text, size, weight=400, ink="ink", mono=False, tracking=0.0, upper=False, align=None, wrap=False):
+def attributed(text, size, weight=400, ink="ink", mono=False, tracking=0.0, upper=False, align=None, wrap=False,
+               tabular=False):
     paragraph = _paragraph_style(align, wrap)
+    face = theme.mono_font(size, weight) if mono else theme.font(size, weight, tabular=tabular)
     return AppKit.NSAttributedString.alloc().initWithString_attributes_(
         i18n.upper(text) if upper else text,
         macos_compat.native_dictionary({
-            AppKit.NSFontAttributeName: theme.mono_font(size, weight) if mono else theme.font(size, weight),
+            AppKit.NSFontAttributeName: face,
             AppKit.NSForegroundColorAttributeName: theme.colour(ink),
             AppKit.NSKernAttributeName: size * tracking,
             AppKit.NSParagraphStyleAttributeName: paragraph,
@@ -533,7 +535,7 @@ class Label:
     NSFont has no letter spacing, so tracking is NSKern in the attributed string."""
 
     def __init__(self, text="", size=None, weight=400, ink="ink", wrap=False, mono=False, tracking=0.0,
-                 upper=False, align=None, preview=False):
+                 upper=False, align=None, preview=False, tabular=False, view_cls=None):
         self.text = text
         self.size = size or theme.TYPE["body"]
         self.weight = weight
@@ -543,9 +545,13 @@ class Label:
         self.tracking = tracking
         self.upper = upper
         self.align = align
+        self.tabular = tabular
         self._metadata_text = ""
         self._cell_layout = None
-        maker = _WrappingLabel.wrappingLabelWithString_ if wrap else AppKit.NSTextField.labelWithString_
+        if view_cls is not None:
+            maker = view_cls.wrappingLabelWithString_ if wrap else view_cls.labelWithString_
+        else:
+            maker = _WrappingLabel.wrappingLabelWithString_ if wrap else AppKit.NSTextField.labelWithString_
         self.view = _autolayout(_PreviewCaption.alloc().init() if preview else maker(""))
         if wrap and not preview:
             # The empty string's frame is a few points wide. Measured at that width, the first
@@ -576,7 +582,7 @@ class Label:
         text = self.text
         self.view.setAttributedStringValue_(attributed(
             text, self.size, self.weight, self.ink, self.mono, self.tracking,
-            self.upper, self.align, self.wrap
+            self.upper, self.align, self.wrap, self.tabular
         ))
         if not self.wrap:
             _update_full_text_metadata(self.view, text, self._metadata_text)
@@ -1664,7 +1670,8 @@ def cap_field_width(view, width):
 
 
 class FieldRow:
-    def __init__(self, caption, control, compact=False, balanced=True, label_max=180, *, inline_control_width=0):
+    def __init__(self, caption, control, compact=False, balanced=True, label_max=180, *,
+                 inline_control_width=0, inline_padding=0):
         self.view = _autolayout(_ResponsiveView.alloc().init())
         self.view.owner = self
         self.view.field_owner = self
@@ -1672,6 +1679,7 @@ class FieldRow:
         self.caption = caption
         self.compact = compact
         self.inline_control_width = inline_control_width
+        self.inline_padding = inline_padding
         self.use_balanced_row = bool(balanced)
         self.label_max = label_max
         metadata = view_metadata(control)
@@ -1921,8 +1929,8 @@ class FieldRow:
                 label.topAnchor().constraintGreaterThanOrEqualToAnchor_constant_(view.topAnchor(), 0),
                 view.bottomAnchor().constraintGreaterThanOrEqualToAnchor_constant_(label.bottomAnchor(), 0),
                 control.centerYAnchor().constraintEqualToAnchor_(view.centerYAnchor()),
-                control.topAnchor().constraintGreaterThanOrEqualToAnchor_constant_(view.topAnchor(), 0),
-                view.bottomAnchor().constraintGreaterThanOrEqualToAnchor_constant_(control.bottomAnchor(), 0),
+                control.topAnchor().constraintGreaterThanOrEqualToAnchor_constant_(view.topAnchor(), self.inline_padding),
+                view.bottomAnchor().constraintGreaterThanOrEqualToAnchor_constant_(control.bottomAnchor(), self.inline_padding),
                 control.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant_(label.trailingAnchor(), SETTINGS_CONTROL_GAP),
                 control.trailingAnchor().constraintEqualToAnchor_(view.trailingAnchor()),
             ]
@@ -2022,9 +2030,10 @@ def balance_list_row_steps(root):
         yield
 
 
-def field_row(caption, control, compact=False, balanced=True, label_max=180, *, inline_control_width=0):
+def field_row(caption, control, compact=False, balanced=True, label_max=180, *,
+              inline_control_width=0, inline_padding=0):
     row = FieldRow(caption, control, compact=compact, balanced=balanced, label_max=label_max,
-                   inline_control_width=inline_control_width)
+                   inline_control_width=inline_control_width, inline_padding=inline_padding)
     return row.view, row.words
 
 
@@ -2344,9 +2353,10 @@ class Segmented:
             self.grid.setNeedsLayout_(True)
 
     def arrange(self, width):
-        # A detached grid can briefly have zero width. Measuring it then
-        # makes the next fitting pass reserve one line per character.
-        if width <= 0 and self.layout_columns is not None:
+        # A detached or transiently collapsed grid can briefly have zero or inset-only width.
+        # Measuring it then makes the next fitting pass reserve one line per character.
+        min_grid = self.columns * (2 * highlight_style.SEGMENT_HORIZONTAL + 1)
+        if width <= min_grid and self.layout_columns is not None:
             return
         columns = self.columns
         rows = [self.cells[start:start + columns] for start in range(0, len(self.cells), columns)]

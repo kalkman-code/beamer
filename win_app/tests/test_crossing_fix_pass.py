@@ -130,7 +130,7 @@ class CrossingFixPass(unittest.TestCase):
         with mock.patch.object(self.window, "_refresh_own_displays",
                                refresh_own_displays.__get__(self.window)), \
              mock.patch.object(self.window.sender, "_desktop_module", return_value=desktop), \
-             mock.patch.object(kvm.platform, "system", return_value="Linux"):
+             mock.patch.object(kvm, "_NATIVE_PLATFORM", "linux"):
             self.window._displays_changed()
             desktop.display_map.reset_mock()
             result = []
@@ -264,7 +264,7 @@ class CrossingFixPass(unittest.TestCase):
         parity.settle(self.window)
         self.assertTrue(self.window.crossing_stage.isVisible())
         self.assertTrue(self.window.atlas_canvas.isVisible())
-        self.assertEqual(self.window.atlas_canvas.height(), 228)
+        self.assertEqual(self.window.atlas_canvas.height(), 288)
         canvas = self.window.atlas_canvas
         stage = self.window.crossing_stage
         self.assertLessEqual(canvas.mapTo(stage, QPoint(0, canvas.height())).y(), stage.height())

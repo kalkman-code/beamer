@@ -40,12 +40,15 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(pages.opening_page(None, True, True, True), "overview")
         self.assertEqual(pages.opening_page(None, False, True, True), "readiness")
         self.assertEqual(pages.opening_page(None, True, False, True), "readiness")
+        self.assertEqual(pages.opening_page(None, True, True, True, post_event=False), "readiness")
         self.assertEqual(pages.opening_page(None, True, True, False), "computers")
+        self.assertTrue(pages.setup_needed(True, True, True, post_event=False))
 
     def test_later_opens_keep_the_last_page_once_set_up(self):
         self.assertEqual(pages.opening_page("design", True, True, True), "design")
         self.assertEqual(pages.opening_page("readiness", False, False, False), "readiness")
         self.assertEqual(pages.opening_page("design", False, True, True), "readiness")
+        self.assertEqual(pages.opening_page("design", True, True, True, post_event=False), "readiness")
         self.assertEqual(pages.opening_page("design", True, True, False), "computers")
         self.assertEqual(pages.opening_page("actions", True, True, True), "overview")
 
@@ -67,6 +70,7 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(pages.dots(True, True, "mac"), {})
         self.assertEqual(pages.dots(True, True, "mac", needs_relaunch=True), {"readiness": "amber"})
         self.assertEqual(pages.dots(True, False, "mac"), {"readiness": "amber"})
+        self.assertEqual(pages.dots(True, True, "mac", post_event=False), {"readiness": "amber"})
         self.assertEqual(pages.dots(True, True, "token"), {"computers": "fault"})
         self.assertEqual(pages.dots(False, False, "token"), {"readiness": "amber", "computers": "fault"})
         self.assertEqual(pages.dots(True, True, "unreachable"), {})

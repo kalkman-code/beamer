@@ -7,9 +7,10 @@ from PySide6.QtCore import QRectF, Qt, QUrl
 from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from core.audio_page_model import UPDATE_PAGE, HEAR, MIC, approval_row, approval_row_content, audio_page_model, sound_location
+from core.audio_page_model import UPDATE_PAGE, HEAR, MIC, approval_row, approval_row_content, audio_page_model, hear_countdown, sound_location
 from core import display_identity
 from core.i18n import N_, tr
+from setup_once_ui import countdown
 from grouped_settings import OptionRow, SectionPanel
 import theme
 import widgets
@@ -103,6 +104,8 @@ class HearPrompt(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setObjectName('audioHearPrompt')
         self.decision = self.open_audio = None
+        self.timer = None
+        self.deadline = None
         line = QHBoxLayout(self)
         line.setContentsMargins(16, 12, 16, 12)
         self.question = widgets.label('', 'body', wrap=True)
@@ -110,6 +113,8 @@ class HearPrompt(QWidget):
         self.question.setMaximumWidth(360)
         self.question.linkActivated.connect(self._open)
         line.addWidget(self.question)
+        self.countdown_label = widgets.label('', 'body')
+        line.addWidget(self.countdown_label)
         self.buttons = []
         for allow in (True, False):
             button = widgets.ActionButton('')
@@ -117,7 +122,7 @@ class HearPrompt(QWidget):
             button.clicked.connect(lambda _checked=False, allow=allow: self._respond(allow))
             line.addWidget(button)
 
-    def present(self, message, labels, decision, *, open_audio=None):
+    def present(self, message, labels, decision, *, open_audio=None, deadline=None):
         self.decision, self.open_audio = decision, open_audio
         self.question.setTextFormat(Qt.TextFormat.RichText if open_audio else Qt.TextFormat.PlainText)
         self.question.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
@@ -126,10 +131,29 @@ class HearPrompt(QWidget):
         self.question.setText(text)
         for button, label in zip(self.buttons, labels):
             button.setText(label)
+        if deadline != self.deadline:
+            self._stop_countdown()
+            self.deadline = deadline
+            if deadline is not None:
+                self.timer = countdown(self, self.countdown_label.setText, self.hide, deadline=deadline)
+        self.countdown_label.setVisible(deadline is not None)
         screen = self.parentWidget().screen().availableGeometry()
         self.adjustSize()
         self.move(screen.right() - self.width() - 16, screen.top() + 16)
         self.show()
+
+    def _stop_countdown(self):
+        if self.timer is not None:
+            self.timer.stop()
+            self.timer.deleteLater()
+            self.timer = None
+        self.deadline = None
+
+    @theme.qt_override
+    def hideEvent(self, event):
+        self._stop_countdown()
+        self.decision = self.open_audio = None
+        super().hideEvent(event)
 
     def _open(self, _link):
         if self.open_audio is not None and self.open_audio():
@@ -306,7 +330,8 @@ class AutomaticAudio(SectionPanel):
             offer, message = prompt
             self.prompt.set_status(message, *((tr(title), partial(self._save_action,
                 self.service.respond_to_hear_prompt, offer, allow=allow))
-                for title, allow in ((N_('Turn on'), True), (N_('Not now'), False))))
+                for title, allow in ((N_('Turn on'), True), (N_('Not now'), False))),
+                detail=hear_countdown(self.service, offer))
         else:
             self.prompt.set_status()
         entry = approval_row(settings, self.service, self.approval_peer)

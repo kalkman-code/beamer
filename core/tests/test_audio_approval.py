@@ -81,26 +81,36 @@ class AudioApprovalTests(unittest.TestCase):
         self.assertEqual(self.a.snapshot(B_ID).state, 'off')
         self.assertEqual(self.b.snapshot(A_ID).state, 'off')
 
-    def test_expired_request_cannot_be_accepted_and_retry_uses_a_new_id(self):
+    def test_incoming_approval_times_out_as_declined(self):
         with patch('core.audio_approval.monotonic', return_value=100) as clock:
             self.assertTrue(self.a.request(B_ID))
             self.assertTrue(self.deliver_b())
             pending = self.b.snapshot(A_ID)
-            self.assertEqual(pending.expires_at, 100 + APPROVAL_TIMEOUT)
-            self.assertEqual(approval_countdown(pending.expires_at, now=115.1), 'Expires in 0:45')
-            self.assertEqual(approval_countdown(pending.expires_at, now=159.1), 'Expires in 0:01')
-            clock.return_value = pending.expires_at
-            self.assertEqual(self.b.snapshot(A_ID).state, 'expired')
+            self.assertEqual(pending.expires_at, 120)
+            self.assertEqual(approval_countdown(pending.expires_at, now=100), 'Expires in 0:20')
+            self.assertEqual(approval_countdown(pending.expires_at, now=119.1), 'Expires in 0:01')
+            clock.return_value = 120
             self.assertFalse(self.b.respond(A_ID, pending.request, allow=True))
             self.assertFalse(activate_audio_approval(SimpleNamespace(approvals=self.b), A_ID, pending.request,
                                                     lambda: self.fail('opened stale request'), allow=True))
             self.assertEqual(self.b.refresh(), [A_ID])
             self.assertFalse(self.b.refresh())
-            self.assertFalse(self.b.request(A_ID, expired_request=C_ID))
-            self.assertTrue(self.b.request(A_ID, expired_request=pending.request))
-            self.assertNotEqual(self.b.snapshot(A_ID).request, pending.request)
             self.assertTrue(self.deliver_a())
-            self.assertEqual(self.a.snapshot(B_ID).state, 'incoming')
+            self.assertEqual(self.a.snapshot(B_ID).state, 'declined')
+            self.assertEqual(self.b.snapshot(A_ID).state, 'off')
+            self.assertTrue(self.a.request(B_ID))
+            self.assertNotEqual(self.a.snapshot(B_ID).request, pending.request)
+
+    def test_unanswered_outgoing_request_can_still_be_retried(self):
+        with patch('core.audio_approval.monotonic', return_value=100) as clock:
+            self.assertTrue(self.a.request(B_ID))
+            pending = self.a.snapshot(B_ID)
+            self.assertEqual(pending.expires_at, 100 + APPROVAL_TIMEOUT)
+            clock.return_value = pending.expires_at
+            self.assertEqual(self.a.snapshot(B_ID).state, 'expired')
+            self.assertFalse(self.a.request(B_ID, expired_request=C_ID))
+            self.assertTrue(self.a.request(B_ID, expired_request=pending.request))
+            self.assertNotEqual(self.a.snapshot(B_ID).request, pending.request)
 
     def test_decline_requires_explicit_retry_and_new_request(self):
         self.assertTrue(self.a.request(B_ID))

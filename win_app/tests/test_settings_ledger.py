@@ -108,15 +108,20 @@ class SettingsLedgerJourneys(unittest.TestCase):
         grouped_pages = [page for page in (self.window.features_page, *self.window._page_ledgers.values())
                          if not isinstance(page, feature_ledger.CapabilityLedgerPage)]
         if grouped_pages:
+            from PySide6.QtTest import QTest
             from grouped_settings import DisclosureRow
             self.window._select_page("features")
             feature_page = self.window.features_page
+            disclosures = feature_page.findChildren(DisclosureRow)
+            self.assertTrue(disclosures)
+            for row in disclosures:
+                row.set_open(True)
+            QTest.qWait(250)
             self.settle()
             short_details = [row for row in feature_page.findChildren(OptionRow)
                              if row.content_only is not None and row.isVisibleTo(feature_page)]
             self.assertTrue(short_details)
             self.assertTrue(all(row.content_only.isVisibleTo(feature_page) for row in short_details))
-            self.assertTrue(feature_page.findChildren(DisclosureRow))
             for page in grouped_pages:
                 for _root, capability in getattr(page, '_records', ()):
                     if capability.key in {"media-keys", "key-source"}:
@@ -412,8 +417,8 @@ class SettingsLedgerJourneys(unittest.TestCase):
                 self.assertTrue(overview.rows['profile'].isAncestorOf(profile))
                 self.assertTrue(profile.isVisibleTo(column))
                 self.assertTrue(overview.profile_manage.isVisibleTo(column))
-                self.assertEqual(set(overview.values), {'computers', 'mobile'})
-                for key, group in (('computers', 'computers'), ('mobile', 'mobile')):
+                self.assertEqual(tuple(overview.values), ('computers',))
+                for key, group in (('computers', 'computers'),):
                     self.assertTrue(overview.groups[group].isVisibleTo(column))
                     self.assertTrue(overview.groups[group].isAncestorOf(overview.values[key]))
                     self.assertIs(overview.headings[group], overview.groups[group].title)
@@ -917,7 +922,7 @@ class SettingsLedgerJourneys(unittest.TestCase):
         self.assertEqual(self.window.hold_switch.isVisibleTo(self.window.crossing_page),
                          feature_ledger.is_available(self.window.features_page.fullscreen_row))
         self.window._select_page("features")
-        for key, control in (("media-keys", self.window.media_policy_choice.view),
+        for key, control in (("media-keys", self.window.route_media_target),
                              ("idle-pointer", self.window.pointer_switch)):
             page = self.window.features_page
             page.select(key)
@@ -955,6 +960,7 @@ class SettingsLedgerJourneys(unittest.TestCase):
         self.settle()
         control = self.window.local_actions_module
         if not hasattr(self.window.crossing_page, 'register'):
+            from PySide6.QtTest import QTest
             from grouped_settings import DisclosureRow
             row, = (row for row in self.window.crossing_page.findChildren(DisclosureRow)
                     if row.title.text() == "Where or how this action starts")
@@ -1393,7 +1399,7 @@ class SettingsLedgerJourneys(unittest.TestCase):
                 self.assertEqual(self.window.minimumHeight(), round(300 * zoom))
                 self.assertEqual(self.window._zoom_view.transform().m11(), zoom)
                 self.assertGreaterEqual(self.window._zoom_content.width(), 480)
-                self.assertFalse(self.window.page_choice.isVisible())
+                self.assertFalse(hasattr(self.window, "page_choice"))
                 self.assertTrue(self.window.sidebar.isVisible())
                 sidebar = self.window.sidebar
                 navigation = sidebar.navigation_scroll
@@ -1794,7 +1800,7 @@ class SettingsLedgerJourneys(unittest.TestCase):
                     self.assertEqual(self.window.minimumWidth(), 640)
                     self.assertEqual(self.window.width(), width)
                     self.assertTrue(self.window.sidebar.isVisible())
-                    self.assertFalse(self.window.page_choice.isVisible())
+                    self.assertFalse(hasattr(self.window, "page_choice"))
                     self.assertFalse(hasattr(self.window, "quit_button"), "Quit lives in the tray menu (a21578bf2)")
                     expected_sidebar = 56 if width < 680 else 144 if width < 800 else 176
                     self.assertEqual(self.window.sidebar.width(), expected_sidebar)

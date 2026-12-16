@@ -220,7 +220,9 @@ class IndependentSources(unittest.TestCase):
     def test_pinned_and_local_categories_reject_incompatible_take_atomically(self):
         self.sources = {"keyboard": protocol.id_text(B), "mouse": "local"}
         b, c = self.link(B), self.link(C)
-        self.assertEqual(self.take(c, "keyboard", expected="refuse")["why"], "not_allowed")
+        refusal = self.take(c, "keyboard", expected="refuse")
+        self.assertEqual(refusal["why"], "not_allowed")
+        self.assertEqual(refusal["input_permission"], "input_sources")
         self.assertEqual(self.take(b, "both", expected="refuse")["why"], "not_allowed")
         self.assertIsNone(self.r.owner)
         self.take(b, "keyboard")

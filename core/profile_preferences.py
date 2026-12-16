@@ -18,7 +18,7 @@ _CROSSING_KEYS = settings_sync.CROSSING_GROUP_KEYS + tuple(
     key for key in settings_sync.SHORTCUT_KEYS
     if key not in (*settings_sync.MAC_TOP_LEVEL, "shortcut", "media_policy"))
 _CROSSING_EXTRAS = ("hold_full_screen", "own_screens_hold_full_screen", "own_screens_resistance",
-                    "own_screens_resistance_px")
+                    "own_screens_resistance_px", "centre_pointer_on_leave")
 _MAC_FIELDS = (*_DESIGN_KEYS, *_CROSSING_KEYS, *_CROSSING_EXTRAS, "crossing_excluded_apps", "glow", "notch_style",
                "notch_after_ms", "haptics", "haptic_feel", "haptic_steps")
 _QT_FIELDS = {settings_sync.PC_FIELDS.get(key, key): key
@@ -30,7 +30,8 @@ _PHONE_FIELDS = ("enabled", "position", "size")
 _AUDIO_FIELDS = ("enabled", "send_muted", "playback_muted", "hear_controlled")
 _LOCAL_SHAKE_FIELDS = ("shake", "shake_sensitivity")
 _BOOL_FIELDS = {"glow", "edge_glow", "haptics", "hold_full_screen", "own_screens_hold_full_screen",
-                "own_screens_resistance", "hide_addresses", "files_receive", "clipboard_send_enabled",
+                "own_screens_resistance", "centre_pointer_on_leave", "hide_addresses", "files_receive",
+                "clipboard_send_enabled",
                 "clipboard_receive_enabled", "enabled", "send_muted", "playback_muted", "hear_controlled",
                 "shake", "same_names"}
 _CHOICES = {"appearance": ("system", "light", "dark"), "shake_animation": ("standard", "cloud-dust", "firefly-flick"),

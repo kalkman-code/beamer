@@ -42,14 +42,15 @@ class OverviewFooter(test_map160.PageMap):
                 self.assertTrue(window.grab().save(str(path / name)))
 
         save_frame('top')
-        phones = page.controls['phones']
-        if phones.isVisibleTo(window):
-            button = QRect(phones.mapTo(viewport, QPoint()), phones.size())
-            if not viewport.rect().contains(button):
-                scroll.ensureWidgetVisible(phones, 0, 8)
-                fixture.settle(self.app)
-                button.moveTopLeft(phones.mapTo(viewport, QPoint()))
-            self.assertTrue(viewport.rect().contains(button), (button, viewport.rect()))
+        self.assertNotIn('phones', page.controls)
+        page.more.set_open(True)
+        fixture.settle(self.app)
+        policy = page.node_policy
+        self.assertTrue(policy.isVisibleTo(window))
+        scroll.ensureWidgetVisible(policy, 0, 8)
+        fixture.settle(self.app)
+        button = QRect(policy.mapTo(viewport, QPoint()), policy.size())
+        self.assertTrue(viewport.rect().contains(button), (button, viewport.rect()))
         bar.setValue(bar.maximum())
         fixture.settle(self.app)
         save_frame('bottom')
@@ -81,19 +82,21 @@ class OverviewFooter(test_map160.PageMap):
 
     def test_compact_error_can_scroll_into_view_with_its_card(self):
         page = self.overview()
+        self.enterContext(patch.object(self.window, '_header_response_time', return_value=('Laptop', 31, True)))
+        page.refresh(measurement=True)
         self.window.resize(640, 728)
         fixture.settle(self.app)
-        with patch.object(self.window, '_appearance_chosen', side_effect=OSError('Synthetic save error')):
-            page.change('appearance', 'light')
+        with patch.object(self.window, 'set_clipboard_settings', side_effect=OSError('Synthetic save error')):
+            page.change('receive', True)
         message = page.message
-        self.assertTrue(page.rows['appearance'].isAncestorOf(message))
+        self.assertTrue(page.rows['receive'].isAncestorOf(message))
         self.window.resize(*tokens.MIN_WINDOW['windows'])
         fixture.settle(self.app)
         scroll = self.window.stack.currentWidget()
         viewport = scroll.viewport()
         document = scroll.widget()
         footer = self.window.footer_note.parentWidget()
-        self.assertTrue(page.rows['appearance'].isAncestorOf(message))
+        self.assertTrue(page.rows['receive'].isAncestorOf(message))
         self.assertEqual(message.text(), 'Synthetic save error')
         self.assertTrue(message.isVisibleTo(scroll))
         self.assertTrue(document.isAncestorOf(footer))
@@ -105,10 +108,12 @@ class OverviewFooter(test_map160.PageMap):
         fixture.settle(self.app)
         self.assertTrue(viewport.rect().contains(QRect(message.mapTo(viewport, QPoint()), message.size())))
 
-        # The compact minimum prioritises the failed card. Show the other cards to exercise scrolling.
-        self.window.resize(640, 728)
+        # Keep the failed switch in view when additional connection details are visible.
+        page.more.set_open(True)
+        self.window.resize(640, 540)
         fixture.settle(self.app)
         bar = scroll.verticalScrollBar()
+        self.assertTrue(page.history.isVisibleTo(scroll))
         bar.setValue(bar.minimum())
         fixture.settle(self.app)
         scroll.ensureWidgetVisible(message, 0, 0)

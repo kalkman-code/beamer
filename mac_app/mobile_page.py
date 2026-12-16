@@ -405,6 +405,8 @@ class MobilePage:
         self.pairing_cards.setHidden_(not state['live'] or hide)
         status = {
             'idle': N_('Get new codes to pair from Pocket.'),
+            'known': N_('This computer still remembers the phone. Remove the pairing on both devices, then scan a new code.'),
+            'known_there': N_('Pocket may still remember this computer. Remove the pairing on both devices, then scan a new code.'),
             'expired': N_('Pairing expired. Get new codes to try again.'),
             'cancelled': N_('Pairing cancelled. Get new codes to try again.'),
             'paired': N_('Phone paired. You can pair another phone at any time.'),

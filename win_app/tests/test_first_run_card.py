@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton
 
 import app_config
 import kvm_bridge_win as kvm
@@ -222,6 +222,8 @@ class WindowsSetupTests(CardBase):
         self.addCleanup(advise.stop)
         self.window.admin_note = QLabel("Beamer will run as administrator on this PC.")
         self.window.admin_switch = QCheckBox()
+        self.window.admin_restart = QPushButton()
+        self.window._admin_limited = False
         self.window._admin_mode_enabled, self.window._admin_reason = False, ""
         status = firewall_win.FirewallStatus(24820, True, False, ("Public",), (), False, (("Wi-Fi", 7),), False)
         self.window._on_firewall(status)
@@ -348,7 +350,10 @@ class WindowsSetupTests(CardBase):
             self.assertEqual(offer.informativeText().splitlines(), [
                 "Let Beamer control admin windows too?",
                 "Windows stops apps from controlling programs that run as administrator, such as Task Manager or installers.",
+                "",
+                "Expires in 0:20",
             ])
+            self.assertFalse(offer.isModal())
             self.assertTrue(offer.isVisible())
             self.assertEqual(offer.checkBox().text(), "Don't ask again")
             self.assertEqual(offer.defaultButton().text(), "Not now")

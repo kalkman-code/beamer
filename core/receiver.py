@@ -25,7 +25,7 @@ from . import protocol
 from . import node_authority
 from . import key_routes
 from . import media_key_policy
-from .i18n import tr, trc
+from .i18n import N_, tr, trc
 from .response_time import ResponseTime
 from .link_timing import LinkTiming
 from . import phone_layout
@@ -166,7 +166,7 @@ IDLE_TAKEOVER_SECONDS = 3.0
 # Frames waiting to go to one peer. A peer that stops reading is closed at this, rather than let a
 # queue grow without end; it is well past anything a working link queues between two writes.
 OUTBOX_LIMIT = 512
-_AUDIO_TYPES = frozenset({"audio_offer", "audio_accept", "audio_stop", "audio_route", "audio_mute", "audio_device_change", "audio_renew", "audio_renew_accept"}) | protocol.AUDIO_APPROVAL_TYPES | protocol.AUDIO_STATUS_TYPES
+_AUDIO_TYPES = protocol.AUDIO_MESSAGE_TYPES
 INBOX_LIMIT = 512
 INBOX_BYTES = protocol.MAX_FRAME_BYTES
 # The longest queued path still replayed one native move per sample near a wall or along a bent
@@ -563,6 +563,7 @@ class _Link:
         self.quiet = idle_quiet.Quiet(idle_quiet_enabled, time.monotonic())
         self.timing = LinkTiming("inbound")
         self.peer_platform = platform  # the hello's: the Mac scales a PC's wheel lines by it
+        self.key_refusals = peerlist.RefusalThrottle()
         self.session = session
         self.peer_id = peer_id
         self.key_id = key_id
@@ -855,10 +856,13 @@ class LinkResponder:
     _layout_switcher = None
     _owns_layout_switcher = False
     _keyboard_sync_notice_at = float("-inf")
+    _key_notice = None
     _crossing_resistance_provider = None
     _screen_landing_provider = None
     _cursor_centering_provider = None
     cursor_centering = crossing.CURSOR_CENTERING_DEFAULT
+    _centre_pointer_on_leave_provider = None
+    centre_pointer_on_leave = crossing.CENTRE_POINTER_ON_LEAVE_DEFAULT
 
     def __init__(
         self,
@@ -867,6 +871,7 @@ class LinkResponder:
         *,
         status_callback: Callable[[ServerState, str], None],
         injector=None,
+        accessibility_granted=None,
         desktop=None,
         clipboard=None,
         clipboard_settings=None,
@@ -908,6 +913,7 @@ class LinkResponder:
         key_routes=None,
         key_route_sources=None,
         key_route_links=None,
+        key_notice=None,
 
         headless_service=None,
         listener=None,
@@ -917,8 +923,10 @@ class LinkResponder:
         video_service=None,
         screen_stream_service=None,
         media_keys_allowed=None,
+        media_setup=None,
         media_keys_send_allowed=None,
         media_keys_follow_pointer=None,
+        media_grants_allowed=None,
         shortcuts_provider=None,
         server_endpoint=None,
         gamepad_factory=None,
@@ -929,6 +937,7 @@ class LinkResponder:
         keyboard_sync=None,
         layout_switcher=None,
         cursor_centering=None,
+        centre_pointer_on_leave=None,
         reverse_enabled=False,
         reverse_changed=None,
         reverse_message=None,
@@ -947,17 +956,18 @@ class LinkResponder:
         self._portal_peek_service = portal_peek_service
         self._screen_view_service = screen_view_service
         if screen_view_service is not None:
-            screen_view_service.set_input_suppression_callback(self._screen_consent)
+            screen_view_service.set_consent_callback(self._screen_consent)
         self._app_beam_service = app_beam_service
         self._video_service = video_service
         self._screen_stream_service = screen_stream_service
         if screen_stream_service is not None:
-            screen_stream_service.set_input_suppression_callback(self._screen_consent)
+            screen_stream_service.set_consent_callback(self._screen_consent)
         self._identity = identity
         self.beam_endpoint = beam_endpoint
         self._beam_callback = beam_callback
         self._status_callback = status_callback
         self._injector = injector
+        self._accessibility_granted = accessibility_granted
         self._gamepad_factory = gamepad_factory
         self._gamepad = None
         self._gamepad_failed = set()
@@ -989,13 +999,24 @@ class LinkResponder:
             if cursor_centering is not None and not callable(cursor_centering)
             else crossing.CURSOR_CENTERING_DEFAULT
         )
+        self._centre_pointer_on_leave_provider = (
+            centre_pointer_on_leave if callable(centre_pointer_on_leave) else None
+        )
+        self.centre_pointer_on_leave = (
+            crossing.normalise_centre_pointer_on_leave(centre_pointer_on_leave)
+            if centre_pointer_on_leave is not None and not callable(centre_pointer_on_leave)
+            else crossing.CENTRE_POINTER_ON_LEAVE_DEFAULT
+        )
         self._independent_sources = independent_sources or (lambda: False)
         self._input_sources = input_sources or (lambda: {})
         self._key_routes = key_routes or (lambda: {})
         self._key_route_sources = key_route_sources or (lambda: {})
         self._key_route_links = key_route_links or (lambda: [])
+        self._key_notice = key_notice
+        self._key_notices = peerlist.RefusalThrottle()
         self._media_keys_send_allowed = media_keys_send_allowed or (lambda: True)
         self._media_keys_follow_pointer = media_keys_follow_pointer or (lambda: False)
+        self._media_grants_allowed = media_grants_allowed or (lambda: not self._media_keys_follow_pointer())
         # Native receiver injection can block; physical capture never waits for it.
         self._key_route_lock = threading.RLock()
         self._key_route_presses = {}
@@ -1027,6 +1048,7 @@ class LinkResponder:
         self._announce = announce or (lambda peer: [])
         self._prebound_listener = listener
         self._media_keys_allowed = media_keys_allowed or (lambda: True)
+        self._media_setup = media_setup or (lambda: None)
         # This machine's speed for a peer's pointer and scroll, and whether
         # its edges are held (Pause crossing, a full-screen app), which keeps the zones from firing.
         self.input_scale: Optional[InputScale] = None
@@ -1076,6 +1098,7 @@ class LinkResponder:
         self.clipboard_channel = clipboard_core.ClipboardChannel(
             self.send, self._apply_clipboard_bundle, allowed=self._clipboard_allowed,
             enabled=lambda: self._clipboard_preferences().get("send_enabled", True),
+            receive_enabled=lambda: self._clipboard_preferences().get("receive_enabled", True),
             progress=lambda status: self._callback("clipboard_progress", status),
         )
         # Ownership changes for owner_callback, queued under the lock and delivered in order, one
@@ -1203,6 +1226,16 @@ class LinkResponder:
             link = self._links.get(peer)
         return link.caps if link is not None else None
 
+    def desktop_action_session(self, peer):
+        """Use the link's unique close event as a local connection identity."""
+        with self._lock:
+            link = self._links.get(peer)
+            if (link is None or link.closed.is_set()
+                    or protocol.DESKTOP_ACTION_CAPABILITY not in link.caps
+                    or protocol.DESKTOP_ACTION_CAPABILITY not in link.own_caps):
+                return None
+            return link.closed
+
     def reverse_link(self, peer):
         with self._lock:
             link = self._links.get(peer)
@@ -1304,10 +1337,16 @@ class LinkResponder:
         Every eligible press, including an unconfigured or unavailable one, pins that
         decision until its physical release. Revoked remote presses stay consumed.
         """
-        if not isinstance(name, str) or name not in key_routes.KEYS or type(down) is not bool:
+        if not isinstance(name, str) or type(down) is not bool:
+            return None
+        media = name in media_key_policy.MEDIA_KEYS
+        if not media and name not in key_routes.KEYS:
             return None
         routes, _ = self._key_route_settings()
-        transports = self._key_route_transports() if routes.get(name) else ()
+        fixed = name in routes and not (media and self._media_keys_follow_pointer())
+        away = self._away() if media and not fixed and down else None
+        peer = protocol.id_text(away) if isinstance(away, bytes) else None
+        transports = self._key_route_transports() if fixed or peer else ()
         with self._key_route_lock:
             if name in self._key_route_presses:
                 target = self._key_route_presses[name]
@@ -1322,11 +1361,15 @@ class LinkResponder:
                 return True
             if not down:
                 return None
-            if name not in routes or (name in media_key_policy.MEDIA_KEYS and self._media_keys_follow_pointer()):
-                self._key_route_presses[name] = None
-                return None
-            if name in media_key_policy.MEDIA_KEYS and not self._media_keys_send_allowed():
+            if not fixed:
+                # Normal keyboard input is swallowed at capture, before a peer can decline it.
+                declined = any(link.peer_id == peer and link.live()
+                               and not getattr(link, "keyboard_media_allowed", True) for link in transports)
+                self._key_route_presses[name] = False if declined else None
+                return self._key_route_presses[name]
+            if media and not self._media_keys_send_allowed():
                 self._key_route_presses[name] = False
+                self._explain_key(routes[name], name, "send_disabled")
                 LOGGER.info("selected media route blocked by local send policy key=%s", name)
                 return False
             target = next((link for link in transports
@@ -1337,9 +1380,26 @@ class LinkResponder:
                     LOGGER.info("selected media route queued key=%s", name)
                 return True
             self._key_route_presses[name] = False
+            if self._key_notice is not None:
+                link = next((item for item in transports if item.peer_id == routes[name]), None)
+                reason = link.key_route_status(name) if link is not None else "unlinked"
+                if reason == "not_allowed":
+                    if not link.accepts_input:
+                        reason = "direction"
+                    elif link.media_receive_enabled:
+                        reason = "restricted"
+                self._explain_key(routes[name], name, reason)
             if name in key_routes.MEDIA_KEYS:
                 LOGGER.info("selected media route unavailable key=%s", name)
             return False
+
+    def _explain_key(self, peer, key, reason):
+        group = "media" if key in key_routes.MEDIA_KEYS else key
+        if self._key_notice is not None and self._key_notices.allow(f"{peer}:{reason}:{group}"):
+            try:
+                self._key_notice(peer, key, reason)
+            except Exception:
+                LOGGER.exception("Could not show the selected key notice")
 
     def key_route_status(self):
         """Read the same live grants used by capture, without sending a key."""
@@ -1377,13 +1437,23 @@ class LinkResponder:
                 and link.allow_drive and key_routes.CAPABILITY in link.caps
                 and key_routes.CAPABILITY in link.own_caps)
 
+    def _paired_media_allowed(self, link):
+        setup = self._media_setup()
+        return (setup is not None and protocol.MEDIA_SETUP_CAPABILITY in link.caps
+                and protocol.MEDIA_SETUP_CAPABILITY in link.own_caps
+                and self._key_route_capable(link) and self._setup_allowed(link, capability=setup_once.MEDIA_CAPABILITY)
+                and setup.media_allowed(protocol.id_text(link.peer_id), link.key_id))
+
     def _key_route_allowed(self, link, sources):
         if not self._key_route_capable(link):
             return set()
         peer = protocol.id_text(link.peer_id)
-        return {name for name, peers in sources.items() if peer in peers
-                and (name not in media_key_policy.MEDIA_KEYS or
-                     self._media_keys_allowed() and not self._media_keys_follow_pointer())}
+        allowed = {name for name, peers in sources.items() if peer in peers
+                   and (name not in media_key_policy.MEDIA_KEYS or
+                        self._media_keys_allowed() and self._media_grants_allowed())}
+        if self._paired_media_allowed(link):
+            allowed.update(key_routes.MEDIA_KEYS)
+        return allowed
 
     def key_routes_changed(self):
         """Publish per-peer consent and release keys whose local grant was revoked."""
@@ -1402,7 +1472,10 @@ class LinkResponder:
                 allowed = self._key_route_allowed(link, sources)
                 self._release_key_routes_locked(link, link.key_route_held - allowed)
                 if key_routes.CAPABILITY in link.caps and key_routes.CAPABILITY in link.own_caps:
-                    link.post(key_routes.grants_message(allowed))
+                    if self._key_route_capable(link):
+                        link.post({"type": key_routes.MEDIA_RECEIVE, "data": {"enabled": bool(self._media_keys_allowed())}})
+                    keyboard = self._media_keys_allowed() or self._paired_media_allowed(link)
+                    link.post(key_routes.grants_message(allowed, keyboard_media=keyboard))
 
     def _key_held_elsewhere(self, name, route_link=None):
         return any(("key", name) in link.held
@@ -1443,31 +1516,38 @@ class LinkResponder:
                 except Exception:
                     LOGGER.exception("Could not retry release of %r", name)
 
+    def _key_refused(self, link, key, reason):
+        if self._key_route_capable(link) and link.key_refusals.allow(reason):
+            link.post({"type": key_routes.REFUSED, "data": {"key": key, "reason": reason}})
+
     def _on_key_route(self, link, message):
-        if self._screen_suppressed():
-            return
-        if not self._check_available():
-            return
         parsed = key_routes.read(message)
         if parsed is None or parsed[0] != key_routes.MESSAGE:
             return
         name, down = parsed[1]["key"], parsed[1]["down"]
+        if not self._check_available():
+            if down:
+                self._key_refused(link, name, "busy")
+            return
         with self._lock:
             _, sources = self._key_route_settings()
             allowed = self._key_route_allowed(link, sources)
             if name not in allowed:
                 self._release_key_routes_locked(link, link.key_route_held - allowed)
+                if down:
+                    self._key_refused(link, name, "restricted" if self._media_keys_allowed() else "not_allowed")
                 return
             if not down:
                 if name in link.key_route_held:
                     self._release_key_routes_locked(link, {name})
                 return
-            if not self._input_ready():
+            permission = self._input_permission()
+            if permission:
                 self._release_key_routes_locked(link)
+                self._key_refused(link, name, permission)
                 return
-            if self._beam_input_fenced():
-                return
-            if self._unlocking.is_set():
+            if self._beam_input_fenced() or self._unlocking.is_set():
+                self._key_refused(link, name, "busy")
                 return
             repeat = name in link.key_route_held
             elsewhere = self._key_held_elsewhere(name, route_link=link)
@@ -1475,6 +1555,7 @@ class LinkResponder:
             if repeat or not elsewhere:
                 if self.beam_endpoint is not None and self.beam_endpoint.runtime is not None:
                     self.beam_endpoint.runtime.stop_all()
+                self._interrupt_screen_consent()
                 self._injector_module().inject_key(name, down=True)
                 if not repeat and name in key_routes.MEDIA_KEYS:
                     LOGGER.info("selected media route injected key=%s", name)
@@ -2176,7 +2257,7 @@ class LinkResponder:
             if isinstance(message.get("type"), str) and message["type"].startswith("reverse_"):
                 if link.reverse is None or not link.reverse.may_send(message):
                     continue
-            if message.get('type') == setup_once.MESSAGE and not self._setup_allowed(link, outgoing=True):
+            if message.get('type') == setup_once.MESSAGE and not self._setup_allowed(link, outgoing=True, capability=setup_once.capability(message)):
                 continue
             if (message.get('type') == portal_wire.MESSAGE
                     and not self._portal_may_send(link, message)):
@@ -2259,7 +2340,7 @@ class LinkResponder:
                     self._settle_cursor_locked(link)
             if kind == setup_once.MESSAGE:
                 callback = getattr(self._book, "setup_once_received", None)
-                if callback is not None and setup_once.read(message) is not None and self._setup_allowed(link):
+                if callback is not None and setup_once.read(message) is not None and self._setup_allowed(link, capability=setup_once.capability(message)):
                     callback(protocol.id_text(link.peer_id), link.key_id, message)
                 return
             if kind == 'node_mode':
@@ -2442,7 +2523,7 @@ class LinkResponder:
                 or self._owner is not link or self._input_mode not in ('both', 'mouse')
                 or self._independent_mode or getattr(link, '_secure_endpoint', False)
                 or link.held or link.pointer_gesture or self._unlocking.is_set()
-                or self._beam_input_fenced() or self._screen_suppressed()
+                or self._beam_input_fenced()
                 or self._display_peer_zone is not None
                 or self.local_motion is not None and (self.local_motion_enabled is None or self.local_motion_enabled())):
             return False
@@ -2564,9 +2645,10 @@ class LinkResponder:
         read = protocol.read_input(message)
         if read is None:
             return
-        if not self._input_ready():
+        permission = self._input_permission()
+        if permission:
             with self._lock:
-                after = self._end_locked(link, why="not_allowed")
+                after = self._end_locked(link, why=permission)
                 self._release_key_routes_locked(link)
             link.dealt_with(read["seq"])
             self._run(after)
@@ -2972,13 +3054,15 @@ class LinkResponder:
         if read["type"] == protocol.MSG_GESTURE:
             return "gestures" in link.own_caps
         if (read["type"] in (protocol.MSG_KEYDOWN, protocol.MSG_KEYUP)
-                and read.get("key") in media_key_policy.MEDIA_KEYS and not self._media_keys_allowed()):
+                and read.get("key") in media_key_policy.MEDIA_KEYS and not self._media_keys_allowed()
+                and not self._paired_media_allowed(link)):
+            if read["type"] == protocol.MSG_KEYDOWN:
+                self._key_refused(link, read["key"], "not_allowed")
             return self._releases_held(link, read)
         return True
 
     def _inject_locked(self, link: _Link, read: dict, pointer_gesture=False, *, scaled=False, geometry=None) -> None:
-        if self._screen_suppressed():
-            return
+        self._interrupt_screen_consent()
         if not pointer_gesture and (read.get("pointer_gesture") or link.pointer_gesture):
             pending = link.pointer_gesture + [read]
             chord = tuple(
@@ -3222,9 +3306,11 @@ class LinkResponder:
             except Exception:
                 LOGGER.exception('Could not close the virtual gamepad')
 
-    def _release_locked(self, link: _Link, let_go: bool = False) -> None:
+    def _release_locked(self, link: _Link, let_go: bool = False) -> bool:
         """Let go of every key and button injected for this owner (section 4, step 1), then the
-        injector's own record of what it holds, as the backstop."""
+        injector's own record of what it holds, as the backstop. Returns True when a file drag
+        kept its left button held for native hand-off."""
+        kept_drag = False
         try:
             self._settle_cursor_locked(link)
         except Exception:
@@ -3245,6 +3331,7 @@ class LinkResponder:
             # An owner going home holding the button leaves its release here. The native
             # adapter ends the drag under it before letting go, so the file is not dropped here.
             del link.held[("button", "left")]
+            kept_drag = True
         for (kind, name), us in reversed(list(link.held.items())):
             if kind == "key" and (name in link.key_route_held
                     or any(name in other.key_route_held for other in self._links.values())):
@@ -3274,15 +3361,15 @@ class LinkResponder:
         if link.key_route_held or any(other.key_route_held for other in self._links.values()):
             for held in link.category_held.values():
                 held.clear()
-            return
+            return kept_drag
         if self._independent_mode:
             for held in link.category_held.values():
                 held.clear()
             # The backstop is process-wide: only the final lease can safely use it.
             if len(self._lease_modes) > 1:
-                return
+                return kept_drag
         if any(other is not link for other in LinkResponder._shared_drivers_map(self).values()):
-            return
+            return kept_drag
         release_all = getattr(injector, "release_all", None)
         if release_all is not None:
             try:
@@ -3290,6 +3377,7 @@ class LinkResponder:
                 self._pending_releases.clear()
             except Exception:
                 LOGGER.exception("Could not release the keys %s was holding", link.name)
+        return kept_drag
 
     # The zones (sections 5 and 8)
 
@@ -3610,7 +3698,7 @@ class LinkResponder:
                 after = []
                 for link, mode in list(self._lease_modes.items()):
                     if not self._source_allowed(link, mode):
-                        after += self._end_locked(link, why="not_allowed")
+                        after += self._end_locked(link, why="input_sources")
             else:
                 after = []
         self._run(after)
@@ -3755,11 +3843,13 @@ class LinkResponder:
             self._input_mode if self._owner is link else None)
         if old_mode is not None and mode != old_mode:
             return "malformed", None
-        if (not link.allow_drive or not self._book.group_input_allowed(link.peer_id)
-                or not self._input_ready()):
+        if not link.allow_drive or not self._book.group_input_allowed(link.peer_id):
             return "not_allowed", None
+        permission = self._input_permission()
+        if permission:
+            return permission, None
         if self._independent_mode and not self._source_allowed(link, mode):
-            return "not_allowed", None
+            return "input_sources", None
         if 'display_peer' in focus:
             zone = focus['display_peer']
             required = ('displays', protocol.DISPLAY_PEER_CAPABILITY)
@@ -4009,7 +4099,8 @@ class LinkResponder:
         self._arriving_visit = None
         self._disarm_locked()
         self._cancel_forced_locked()
-        self._release_locked(link, let_go)
+        had_pointer = self._input_mode != "keyboard"
+        kept_drag = self._release_locked(link, let_go)
         self.pointer_style.clear()
         self._owner_events.append(None)
         self._clipboard_returns.pop(link.peer_id, None)
@@ -4022,6 +4113,8 @@ class LinkResponder:
         ]
         if let_go:
             visit, epoch = self._visit, self._clipboard_send_epoch
+            if had_pointer and not kept_drag:
+                after.append(lambda visit=visit: self._park_on_leave(visit))
             after.append(lambda: self._clipboard_later(lambda: self._clipboard_back(link, visit, stamp, epoch)))
         elif why is not None and not link.closed.is_set():
             link.post(protocol.refuse_msg(link.route, why))
@@ -4035,7 +4128,7 @@ class LinkResponder:
         if self.beam_endpoint is not None and self.beam_endpoint.runtime is not None:
             self.beam_endpoint.runtime.cancel_source(protocol.id_text(link.peer_id))
         pointer = self._category_owners["mouse"] is link
-        self._release_locked(link, let_go)
+        kept_drag = self._release_locked(link, let_go)
         del self._lease_modes[link]
         self._lease_input_at.pop(link, None)
         timer = self._source_forced.pop(link, None)
@@ -4063,6 +4156,8 @@ class LinkResponder:
             after.append(lambda: self._callback("pointer_style", None))
         if let_go and self._owner is None:
             visit, epoch = self._visit, self._clipboard_send_epoch
+            if pointer and not kept_drag:
+                after.append(lambda visit=visit: self._park_on_leave(visit))
             after.append(lambda: self._clipboard_later(lambda: self._clipboard_back(link, visit, stamp, epoch)))
         elif why is not None and not link.closed.is_set():
             link.post(protocol.refuse_msg(link.route, why))
@@ -4189,14 +4284,14 @@ class LinkResponder:
         self.beam_changed()
         self.key_routes_changed()
 
-    def _setup_allowed(self, link, *, outgoing=False):
+    def _setup_allowed(self, link, *, outgoing=False, capability=setup_once.CAPABILITY):
         with self._lock:
             current = self._links.get(link.peer_id) is link and not link.closed.is_set()
         return (current and self.server_endpoint is None and link.session is not None
                 and not getattr(link, "_secure_endpoint", False) and not getattr(link, "via_tunnel", False)
                 and setup_once.transport_allowed(
                     self._book, link.peer_id, link.key_id, link.platform,
-                    link.own_caps, link.caps, outgoing=outgoing))
+                    link.own_caps, link.caps, outgoing=outgoing, capability=capability))
 
     def send(self, peer: bytes, message: dict) -> bool:
         """Sends `message` on the link `peer` opened to this machine: False when there is none."""
@@ -4256,7 +4351,7 @@ class LinkResponder:
                 return False
             if kind == setup_once.MESSAGE:
                 return (link is not None and setup_once.read(message) is not None
-                        and self._setup_allowed(link, outgoing=True) and link.post(message))
+                        and self._setup_allowed(link, outgoing=True, capability=setup_once.capability(message)) and link.post(message))
             if kind == 'desk_power':
                 from core.desk_power import transport_allowed
                 return bool(link is not None and not link.closed.is_set()
@@ -4372,23 +4467,24 @@ class LinkResponder:
                 and entry.get('in_use', True) is True
                 and self._book.group_payload_allowed(link.peer_id, {'type': pip.MESSAGE}))
 
-    def _screen_consent(self, suppressed):
-        if suppressed is True:
-            self.release_for_consent()
+    def _screen_consent(self, pending):
+        if pending and not self.screen_consent_available():
+            raise RuntimeError("Remote input is active")
 
-    def release_for_consent(self):
+    def screen_consent_available(self):
         with self._lock:
-            for link in tuple(self._links.values()):
-                self._release_key_routes_locked(link)
-                self._release_locked(link)
-            if self._pending_releases or any(link.held or link.key_route_held for link in self._links.values()):
-                raise RuntimeError('Input could not be released before screen consent')
+            return (not self.driven and not self._pending_releases
+                    and not any(link.held or link.key_route_held or link.pointer_gesture
+                                for link in self._links.values()))
 
-    def _screen_suppressed(self):
+    def _interrupt_screen_consent(self):
+        # Invalidate the pending answer before injection, without taking a capture lock.
         if getattr(self._book, "setup_consent_active", False) is True:
-            return True
-        return any(service is not None and service.input_suppressed.is_set() for service in (
-            getattr(self, '_screen_view_service', None), getattr(self, '_screen_stream_service', None)))
+            self._book.setup_consent_active = False
+        for service in (getattr(self, "_screen_view_service", None),
+                        getattr(self, "_screen_stream_service", None)):
+            if service is not None and service.consent_pending.is_set():
+                service.consent_pending.clear()
 
     def _portal_allowed(self, link):
         if self._portal_peek_service is None:
@@ -4821,18 +4917,20 @@ class LinkResponder:
         clipboard stamp could not be read as the visit began or ended (a Wayland session not up
         yet): what changed during it cannot be told. The mark is read here, after any write the
         owner had queued has updated it."""
-        if not self._book.group_payload_allowed(link.peer_id, {"type": clipboard_core.MESSAGE}, outgoing=True):
-            return
         with self._lock:
             if self._visit != visit or (epoch is not None and self._clipboard_send_epoch != epoch):
                 return
             mark = self._clipboard_mark
         if stamp is None or mark is None or stamp == mark:
             return
+        if not self._book.group_payload_allowed(link.peer_id, {"type": clipboard_core.MESSAGE}, outgoing=True):
+            self.clipboard_channel.note("blocked", "send", detail="pairing", peer=link.peer_id)
+            return
         deadline = time.monotonic() + CLIPBOARD_RETRY_WINDOW_SECONDS
         for attempt in range(CLIPBOARD_RETRY_ATTEMPTS):
             if attempt and time.monotonic() >= deadline:
                 LOGGER.warning("Could not read the clipboard for %s", link.name)
+                self.clipboard_channel.note("error", "send", detail="read", peer=link.peer_id)
                 return
             with self._lock:
                 if (self._visit != visit or self._owner is not None or link.closed.is_set()
@@ -4842,7 +4940,7 @@ class LinkResponder:
                             link.peer_id, {"type": clipboard_core.MESSAGE}, outgoing=True)):
                     return
             if not self._clipboard_preferences().get("send_enabled", True):
-                self.clipboard_channel.note("blocked", "send", detail=tr("Sending clipboard is off."))
+                self.clipboard_channel.note("blocked", "send", detail=N_("Sending clipboard is off."), peer=link.peer_id)
                 return
             # A retry belongs to the same copy, never a local copy made after letting go.
             if self._clipboard_stamp() != stamp:
@@ -4860,9 +4958,10 @@ class LinkResponder:
                 time.sleep(CLIPBOARD_RETRY_SECONDS)
         else:
             LOGGER.warning("Could not read the clipboard for %s", link.name)
+            self.clipboard_channel.note("error", "send", detail="read", peer=link.peer_id)
             return
         if bundle.get("blocked"):
-            self.clipboard_channel.note("blocked", "send", detail=bundle.get("reason", "Clipboard held back."))
+            self.clipboard_channel.note("blocked", "send", detail=bundle["reason"], peer=link.peer_id)
             return
         with self._lock:
             self._clipboard_returns[link.peer_id] = (link, visit, stamp, epoch)
@@ -4896,6 +4995,52 @@ class LinkResponder:
                 LOGGER.exception("Could not read cursor_centering setting")
                 return crossing.CURSOR_CENTERING_DEFAULT
         return crossing.normalise_cursor_centering(getattr(self, "cursor_centering", crossing.CURSOR_CENTERING_DEFAULT))
+
+    def _centre_pointer_on_leave_enabled(self) -> bool:
+        provider = getattr(self, "_centre_pointer_on_leave_provider", None)
+        if callable(provider):
+            try:
+                return crossing.normalise_centre_pointer_on_leave(provider())
+            except Exception:
+                LOGGER.exception("Could not read centre_pointer_on_leave setting")
+                return crossing.CENTRE_POINTER_ON_LEAVE_DEFAULT
+        return crossing.normalise_centre_pointer_on_leave(
+            getattr(self, "centre_pointer_on_leave", crossing.CENTRE_POINTER_ON_LEAVE_DEFAULT)
+        )
+
+    def _park_on_leave(self, visit: int) -> None:
+        """Park this computer's pointer at the centre of the screen it left from once remote
+        control cleanly ends, without fighting a newer arrival or moving while driven."""
+        if not self._centre_pointer_on_leave_enabled() or not self._check_available():
+            return
+        try:
+            with self._lock:
+                still_left = (self._visit == visit and self._owner is None
+                              and not self._lease_modes and not self._away())
+            if not still_left:
+                return
+            desktop = self._desktop_module()
+            monitors = desktop.monitors()
+            pointer = desktop.cursor_position()
+            point = crossing.leave_park_position(monitors, pointer)
+            if point is None:
+                return
+            x, y = point
+
+            def place_if_current(place):
+                with self._lock:
+                    if (self._visit == visit and self._owner is None
+                            and not self._lease_modes and not self._away()):
+                        return place()
+                return None
+
+            place_with_callback = getattr(desktop, "set_cursor_position_with_callback", None)
+            if place_with_callback is None:
+                place_if_current(lambda: desktop.set_cursor_position(x, y))
+            else:
+                place_with_callback(x, y, None, place_if_current=place_if_current)
+        except Exception:
+            LOGGER.exception("Could not centre the pointer on leave")
 
     def _get_layout_switcher(self):
         switcher = getattr(self, "_layout_switcher", None)
@@ -5106,13 +5251,16 @@ class LinkResponder:
 
     # Plumbing
 
-    def _input_ready(self) -> bool:
+    def _input_permission(self) -> Optional[str]:
         try:
+            granted = getattr(self, "_accessibility_granted", None)
+            if granted is not None and not granted():
+                return "accessibility"
             ready = getattr(self._injector_module(), "can_receive_input", None)
-            return ready is None or ready() is True
+            return None if ready is None or ready() is True else "remote_desktop"
         except Exception:
             LOGGER.exception("Could not check input injection readiness")
-            return False
+            return "not_allowed"
 
     def _injector_module(self):
         if self._injector is not None:

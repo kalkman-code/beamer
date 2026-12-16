@@ -13,7 +13,7 @@ import time
 from urllib.parse import quote, unquote, urlsplit
 
 from . import protocol
-from .i18n import N_
+from .i18n import N_, tr
 
 CAPABILITY = 'clipboard_v2'
 MESSAGE = 'clipboard_v2'
@@ -377,17 +377,43 @@ def valid_message(message):
         return False
 
 
+def send_problem_text(reason, peer):
+    if reason == 'pairing':
+        return tr("This connection to {peer} doesn’t allow clipboard sharing. Pair the computers directly.").format(peer=peer)
+    if reason == 'receive_off':
+        return tr("{peer} isn’t accepting your clipboard. On {peer}, turn on Accept shared clipboard.").format(peer=peer)
+    if reason == 'Sending clipboard is off.':
+        return tr("Your clipboard stayed here. Turn on Send my clipboard to share it with {peer}.").format(peer=peer)
+    if reason in ('size', 'Clipboard exceeds the size limit.', 'Clipboard exceeds the size limit',
+                  'Clipboard image exceeds the size limit'):
+        return tr("Your copy is too large to share with {peer}. Copy a smaller selection.").format(peer=peer)
+    if reason == 'format':
+        return tr("{peer} can’t use this clipboard format. Send it as a file in Transfers.").format(peer=peer)
+    if reason == 'apply':
+        return tr("{peer} couldn’t update its clipboard. Copy the item again.").format(peer=peer)
+    if reason == 'connection':
+        return tr("Clipboard sharing with {peer} was interrupted. Reconnect the computers and copy again.").format(peer=peer)
+    if reason in ('Clipboard held back: excluded app.', 'Clipboard source is excluded from sharing'):
+        return tr("This app is excluded from sharing with {peer}. Check Clipboard exclusions here.").format(peer=peer)
+    if reason.startswith('Clipboard held back:'):
+        return tr("The app marked this copy as private. Copy a non-private item to share with {peer}.").format(peer=peer)
+    return tr("Beamer couldn’t read your clipboard for {peer}. Copy the item again.").format(peer=peer)
+
+
 class ClipboardChannel:
     def __init__(self, send, apply, *, allowed=lambda peer, token: True, enabled=lambda: True,
-                 progress=None, clock=time.monotonic):
+                 receive_enabled=lambda: True, progress=None, clock=time.monotonic):
         self._send, self._apply, self._allowed, self._enabled = send, apply, allowed, enabled
         self._progress, self._clock = progress, clock
+        self._receive_enabled = receive_enabled
         self._lock = threading.RLock()
         self._out, self._in = {}, {}
         self._status = {'state': 'idle', 'direction': '', 'done': 0, 'total': 0, 'detail': 'Clipboard ready.'}
 
-    def note(self, state, direction='', done=0, total=0, detail=''):
+    def note(self, state, direction='', done=0, total=0, detail='', *, peer=None):
         self._status = dict(state=state, direction=direction, done=done, total=total, detail=detail)
+        if peer is not None:
+            self._status['peer'] = peer
         if self._progress:
             self._progress(dict(self._status))
 
@@ -403,7 +429,9 @@ class ClipboardChannel:
                     states.pop(peer, None)
                     if 'done' in state:
                         state['done'].set()
-                    self.note('error', detail=N_('Clipboard transfer timed out.'))
+                        self.note('error', 'send', detail='connection', peer=peer)
+                    else:
+                        self.note('error', 'receive', detail=N_('Clipboard transfer timed out.'))
 
     def forget(self, peer=None):
         with self._lock:
@@ -430,7 +458,7 @@ class ClipboardChannel:
             with self._lock:
                 if self._clock() - state['at'] > TIMEOUT:
                     self.forget(peer)
-                    self.note('error', 'send', detail=N_('Clipboard transfer timed out.'))
+                    self.note('error', 'send', detail='connection', peer=peer)
         return state.get('success', False)
 
     def _post(self, peer, kind, ident, **data):
@@ -441,25 +469,38 @@ class ClipboardChannel:
                     state = states.pop(peer, None)
                     if state and 'done' in state:
                         state['done'].set()
-            self.note('error', detail=N_('Clipboard connection unavailable.'))
+            if kind == 'ack':
+                self.note('error', 'receive', detail=N_('Clipboard connection unavailable.'))
+            else:
+                self.note('error', 'send', detail='connection', peer=peer)
         return ok
 
     def send(self, peer, bundle, caps):
         bundle = normalise_bundle(bundle)
         if bundle['blocked'] or not self._enabled():
-            self.note('blocked', 'send', detail=bundle['reason'] or N_('Sending clipboard is off.'))
+            self.note('blocked', 'send', detail=bundle['reason'] or N_('Sending clipboard is off.'), peer=peer)
             return False
         if CAPABILITY not in caps:
             message = legacy_message(bundle, caps)
             if message is None:
+                if bundle['representations']:
+                    reps = bundle['representations']
+                    large = (len(reps.get('text/plain', b'')) > protocol.CLIPBOARD_MAX_BYTES
+                             or len(reps.get('image/png', b'')) > protocol.CLIPBOARD_IMAGE_MAX_BYTES)
+                    self.note('blocked', 'send', detail='size' if large else 'format', peer=peer)
                 return False
             ok = self._send(peer, message)
-            self.note('complete' if ok else 'error', 'send', detail=N_('Clipboard sent using legacy formats.' if ok else 'Clipboard unavailable.'))
+            if ok:
+                self.note('complete', 'send', detail=N_('Clipboard sent using legacy formats.'))
+            else:
+                self.note('error', 'send', detail='connection', peer=peer)
             return ok
         # Never put on the wire what the peer would refuse on arrival (image_fits): a 30 MiB
         # transfer of a PNG the other side then drops helps nobody.
         reps = {mime: raw for mime, raw in bundle['representations'].items() if image_fits(mime, raw)}
         if not reps:
+            if bundle['representations']:
+                self.note('blocked', 'send', detail='format', peer=peer)
             return False
         with self._lock:
             self._expire()
@@ -475,7 +516,6 @@ class ClipboardChannel:
             self.note('sending', 'send', total=len(payload), detail=N_('Sending clipboard…'))
             if not self._post(peer, 'offer', ident, formats=formats):
                 self._out.pop(peer, None)
-                self.note('error', 'send', detail=N_('Clipboard connection unavailable.'))
                 return False
             return True
 
@@ -493,7 +533,15 @@ class ClipboardChannel:
                         state = states.pop(peer, None)
                         if state and 'done' in state:
                             state['done'].set()
-                        self.note('error', detail=N_('Clipboard transfer stopped.'))
+                            reason = data.get('reason')
+                            if reason in ('receive_off', 'apply', 'format', 'size'):
+                                self.note('error', 'send', detail=reason, peer=peer)
+                            elif reason == 'changed':
+                                self.note('error', 'send', detail=N_('Clipboard transfer stopped.'))
+                            else:
+                                self.note('idle')
+                        else:
+                            self.note('idle')
                 return
             if kind == 'ack':
                 state = self._out.get(peer)
@@ -524,7 +572,7 @@ class ClipboardChannel:
             state = self._in.get(peer)
             if kind == 'offer':
                 if not self._allowed(peer, token):
-                    self._post(peer, 'cancel', ident)
+                    self._post(peer, 'cancel', ident, reason='changed' if self._receive_enabled() else 'receive_off')
                     return
                 formats = data.get('formats')
                 if not isinstance(formats, list) or not 1 <= len(formats) <= len(SUPPORTED_REPRESENTATIONS):
@@ -552,7 +600,7 @@ class ClipboardChannel:
                 return
             if not self._allowed(peer, state['token']):
                 self._in.pop(peer, None)
-                self._post(peer, 'cancel', ident)
+                self._post(peer, 'cancel', ident, reason='changed' if self._receive_enabled() else 'receive_off')
                 self.note('blocked', 'receive', detail=N_('Receiving clipboard stopped.'))
                 return
             if kind == 'chunk':
@@ -576,7 +624,7 @@ class ClipboardChannel:
                     raw = bytes(state['data'][offset:offset + item['size']])
                     offset += item['size']
                     if len(raw) != item['size'] or hashlib.sha256(raw).hexdigest() != item['sha256']:
-                        self._post(peer, 'cancel', ident)
+                        self._post(peer, 'cancel', ident, reason='apply')
                         self.note('error', 'receive', detail=N_('Clipboard integrity check failed.'))
                         return
                     # The digest proves the bytes are what the peer sent, not that they are safe to
@@ -584,13 +632,17 @@ class ClipboardChannel:
                     if image_fits(item['mime'], raw):
                         reps[item['mime']] = raw
                 if not reps:
-                    self._post(peer, 'cancel', ident)
+                    self._post(peer, 'cancel', ident, reason='format')
                     self.note('error', 'receive', detail=N_('Clipboard image could not be accepted.'))
                     return
                 completed = state, {'representations': reps}
         if completed:
             state, bundle = completed
             ok = self._allowed(peer, state['token']) and self._apply(peer, bundle, state['token'])
-            self._post(peer, 'ack' if ok else 'cancel', ident, **({'offset': state['total']} if ok else {}))
+            if ok:
+                self._post(peer, 'ack', ident, offset=state['total'])
+            else:
+                reason = 'apply' if self._allowed(peer, state['token']) else 'changed'
+                self._post(peer, 'cancel', ident, reason=reason if self._receive_enabled() else 'receive_off')
             self.note('complete' if ok else 'error', 'receive', state['total'], state['total'],
                       N_('Clipboard received.' if ok else 'Clipboard could not be applied.'))

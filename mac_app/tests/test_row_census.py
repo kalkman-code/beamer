@@ -135,6 +135,10 @@ EXPECTED = {
     "computers/First paired computer's port|text: First paired computer's port": _DRAFT + " (Connect)",
     "computers/First paired computer|text: Address": _DRAFT + " (Connect)",
     "computers/First paired computer|text: First paired computer's port": _DRAFT + " (Connect)",
+    "computers/[untitled] Address|text: Address": _DRAFT + " (Connect)",
+    "computers/[untitled] Address|text: First paired computer's port": _DRAFT + " (Connect)",
+    "computers/[untitled] First paired computer's port|text: First paired computer's port": _DRAFT + " (Connect)",
+    "transfers/[untitled] Drop target computer|popup: Screen": _ONE,
     "design/[untitled] Segmented|cells: Segmented": "switches between colour packs and custom colours",
     "design/[untitled] Segmented|cells: Colour pack": "switches between colour packs and custom colours",
     "design/[untitled] Match design with|popup: Match design with": _ONE,
@@ -188,6 +192,10 @@ NEVER_SHOWN = {
     "readiness/Accessibility": "hidden while the setup card asks for Accessibility, as it does on "
                                "a test host without that grant",
     "readiness/Set up Beamer": "hidden while the setup card still has a step to show",
+    # readiness_page.refresh_actions hides both when _audio_permissions_available() is False
+    # (2a0e1947f); the synthetic window has no macOS audio permission adapter on controller.audio_service.
+    "readiness/Microphone": "hidden in the synthetic window without a macOS audio permission adapter",
+    "readiness/System Audio Recording": "hidden in the synthetic window without a macOS audio permission adapter",
     # The one-switch audio merge (1e35793a4) leaves these hidden while audio follows control.
     "audio/Computer": "hidden while audio follows the Mac in the synthetic window",
     "audio/Listen on this Mac": "hidden while audio follows the Mac in the synthetic window",

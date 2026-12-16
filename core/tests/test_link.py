@@ -71,6 +71,51 @@ def retry_waits(link):
     return waiting
 
 
+class DialWaitObserver:
+    """Record every dial-loop `_wake.wait(timeout)` call and wait for transitions by event."""
+
+    def __init__(self, link):
+        self._cond = threading.Condition()
+        self.timeouts = []
+        self._in_wait = False
+        original = link._wake.wait
+
+        def wait(timeout=None):
+            with self._cond:
+                self.timeouts.append(timeout)
+                self._in_wait = True
+                self._cond.notify_all()
+            try:
+                return original(timeout)
+            finally:
+                with self._cond:
+                    self._in_wait = False
+                    self._cond.notify_all()
+
+        link._wake.wait = wait
+
+    def count(self):
+        with self._cond:
+            return len(self.timeouts)
+
+    def waiting(self):
+        with self._cond:
+            return self._in_wait
+
+    def wait_next(self, after, predicate=None, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                for index in range(after, len(self.timeouts)):
+                    value = self.timeouts[index]
+                    if predicate is None or predicate(value):
+                        return index + 1, value
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._cond.wait(remaining)
+
+
 class ResponseTimeLinkTests(unittest.TestCase):
     def test_idle_probes_survive_full_file_drag_capabilities_and_reconnect(self):
         from core.tests.test_key_routes import native_capabilities
@@ -443,6 +488,7 @@ class LinkRefusalTests(unittest.TestCase):
     def link(self, side, **kwargs):
         link = side.link(**kwargs)
         self.addCleanup(link.stop)
+        self.waits = DialWaitObserver(link)
         link.start()
         return link
 
@@ -511,7 +557,7 @@ class LinkRefusalTests(unittest.TestCase):
         side.peer()["port"] = server.port
         self.link(side)
         self.assertTrue(wait_for(lambda: side.states), side.states)
-        self.assertEqual(side.last_text(), "Far did not answer as a Beamer")
+        self.assertEqual(side.last_text(), "Far did not answer as Beamer. Check its address in Computers.")
 
     def test_a_responder_that_names_another_key_id_is_a_different_beamer(self):
         def script(connection):
@@ -536,11 +582,17 @@ class LinkRefusalTests(unittest.TestCase):
         side = Side(None)
         side.peer()["port"] = server.port
         link = self.link(side)
-        self.assertTrue(wait_for(lambda: side.states))
+        first_wait = self.waits.wait_next(0)
+        self.assertIsNotNone(first_wait, side.states)
         self.assertIn("under another computer. Use Re-pair on Computers.", side.last_text())
         self.assertEqual(side.peer().get("dormant_reason"), "wrong_id")
         seen = server.connections
-        time.sleep(0.5)
+        link._wake.set()
+        blocked = self.waits.wait_next(first_wait[0], predicate=lambda value: value == 0.25)
+        self.assertIsNotNone(blocked, self.waits.timeouts)
+        link._wake.set()
+        blocked_again = self.waits.wait_next(blocked[0], predicate=lambda value: value == 0.25)
+        self.assertIsNotNone(blocked_again, self.waits.timeouts)
         self.assertEqual(server.connections, seen)
         side.peer()["host"] = "localhost"
         self.assertTrue(wait_for(lambda: server.connections > seen, 3.0))
@@ -567,12 +619,18 @@ class LinkRefusalTests(unittest.TestCase):
         self.assertTrue(self.seen(side, 3), side.states)
         self.assertTrue(all("no longer has this pairing" not in text for _up, text in side.states))
         self.assertIn("may have removed this computer", side.states[0][1])
+        before_forgotten = self.waits.count()
         now[0] += link_module.FORGOTTEN_AFTER_SECONDS
         self.assertTrue(wait_for(lambda: "no longer has this pairing" in (side.last_text() or ""), 5.0), side.states)
         self.assertEqual(side.last_text(), "Far no longer has this pairing. Use Re-pair on Computers.")
         self.assertEqual(side.peer().get("dormant_reason"), "forgotten")
         seen = server.connections
-        time.sleep(0.5)
+        slow_wait = self.waits.wait_next(
+            before_forgotten,
+            predicate=lambda value: value is not None and value >= link_module.FORGOTTEN_RETRY_SECONDS,
+        )
+        self.assertIsNotNone(slow_wait, self.waits.timeouts)
+        self.assertTrue(self.waits.waiting(), "link did not remain in the slow forgotten retry wait")
         self.assertEqual(server.connections, seen)
 
     def test_a_peer_that_is_slow_to_answer_for_under_a_minute_is_never_said_to_have_removed_this_one(self):
@@ -597,7 +655,8 @@ class LinkRefusalTests(unittest.TestCase):
         self.assertTrue(self.seen(side, 2), side.states)
         now[0] += link_module.FORGOTTEN_AFTER_SECONDS - 1
         refuse[0] = True
-        self.assertTrue(wait_for(lambda: side.states and side.states[-1][1].endswith("not listening on this port."), 5.0),
+        self.assertTrue(wait_for(lambda: side.states and side.states[-1][1].endswith(
+            "refused the connection. Check that Beamer is open there."), 5.0),
                         side.states)
         refuse[0] = False
         now[0] += 5
@@ -676,7 +735,7 @@ class LocalStopReadErrorTests(unittest.TestCase):
             link.start()
             self.assertTrue(wait_for(lambda: any(not up for up, _ in side.states)), side.states)
             self.assertEqual(link.kind, "failed")
-            self.assertEqual(side.states[-1], (False, f"The link to Here failed: {error}"))
+            self.assertEqual(side.states[-1], (False, "The link to Here failed. Check its network connection."))
 
     def test_an_explicit_drop_reason_survives_a_local_stop_read_error(self):
         machine = machine_with_peer()

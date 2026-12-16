@@ -136,12 +136,14 @@ class SameOnBothTests(unittest.TestCase):
         self.assertTrue(all(note.view.isHidden() for note in self.window.own_notes))
 
     def test_module_switches_are_mounted_where_their_groups_act(self):
-        for group, module in (("crossing", self.window.resistance_module.view),
+        crossing_owner = getattr(self.window.crossing_page, "resistance_sharing_row", None)
+        crossing_module = crossing_owner.view if crossing_owner is not None else self.window.resistance_module.view
+        for group, module in (("crossing", crossing_module),
                               ("shortcut", self.window.crossing_modules["shortcut"]),
                               ("design", self.window.design_shared_heading),
                               ("names", self.window.panel.own_name_module_view)):
             self.assertTrue(self.window.same_checks[group].view.isDescendantOf_(module))
-            self.assertIsNotNone(self.window.same_markers[group].view.superview())
+            self.assertIsNotNone(self.window.same_markers[group].detail.view.superview())
         self.assertIsNotNone(self.window.crossing_same_switch.view.superview())
         self.assertIsNotNone(self.window.shortcut_same_switch.view.superview())
         self.assertIsNotNone(self.window.design_shared_heading.superview())
@@ -595,7 +597,9 @@ class SameOnBothTests(unittest.TestCase):
         self.pair_sources(PEER)
         self.window._refresh_design_follow()
         self.window._select_page("design")
-        next(section for section in self.window.design_sections if section.key == "follow-design").set_open(True)
+        section = next((s for s in self.window.design_sections if s.key in ("follow-design", "sharing")), None)
+        if section is not None and hasattr(section, "set_open"):
+            section.set_open(True)
         self.window.window.contentView().layoutSubtreeIfNeeded()
         selector = self.window.follow_select
         cell = selector.popup

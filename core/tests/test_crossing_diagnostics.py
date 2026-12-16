@@ -1,12 +1,13 @@
 """Run crossing diagnostics in the real adapters without importing GUI toolkits."""
 
+import copy
 import logging
 import threading
 import unittest
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 
-from core import owner as owner_module, peerlist, protocol, return_edge
+from core import crossing_gate, key_routes, owner as owner_module, peerlist, protocol, return_edge
 from core.tests.test_crossing_follow_adapters import extract
 
 
@@ -16,7 +17,8 @@ LOGGER = logging.getLogger(__name__)
 
 class CrossingDiagnosticsTests(unittest.TestCase):
     def adapter(self, platform, names):
-        namespace = dict(LOGGER=LOGGER, owner_module=owner_module, protocol=protocol,
+        namespace = dict(LOGGER=LOGGER, owner_module=owner_module, protocol=protocol, copy=copy,
+                         crossing_gate=crossing_gate, key_routes=key_routes,
                          threading=threading, return_edge=return_edge, crossing=return_edge,
                          peerlist=peerlist, tr=lambda value: value, N_=lambda value: value,
                          WHY_TEXT={}, HOME_REASONS={"not_allowed": "Input refused"},
@@ -82,6 +84,29 @@ class CrossingDiagnosticsTests(unittest.TestCase):
         item.push_out = None
         return item, namespace
 
+    def test_mac_offline_edge_notice_does_not_change_the_live_zone(self):
+        from mac_app.crossing import CrossingEngine, Ways
+        item, _ = self.adapter("mac", ("_explain_edge",))
+        item.crossing = CrossingEngine(ways=[
+            Ways(A, frozenset({"edge"}), "left", frozenset(), "top_left"),
+            Ways(B, frozenset({"edge"}), "right", frozenset(), "top_right")])
+        item._current_desktop_bounds = lambda: (0, 0, 800, 600)
+        item._current_displays = lambda: [item._current_desktop_bounds()]
+        item._crossing_trace_readiness = lambda peer: "ready" if peer == A else "link_down"
+        item.on_user_alert = item._alert
+        item._blocked_push = crossing_gate.BlockedPush()
+        item.cfg = SimpleNamespace()
+        item.notch_range = None
+        item.quartz = SimpleNamespace(CGEventGetLocation=lambda event: (799, 200),
+                                      CGEventGetDoubleValueField=lambda event, axis: (45, 0)[axis],
+                                      kCGMouseEventDeltaX=0, kCGMouseEventDeltaY=1)
+        item.crossing.feed(799, 200, 45, 0, item._current_desktop_bounds(), 1, ready=lambda peer: peer == A)
+        before = vars(item.crossing).copy()
+        for _ in range(2):
+            item._explain_edge(None)
+        item._alert.assert_called_once_with("Beamer", crossing_gate.explanation("offline", "PRIVATE-NAME"))
+        self.assertEqual(vars(item.crossing), before)
+
     def test_mac_start_and_each_preflight_refusal_are_diagnosable(self):
         for reason in ("not_connected", "display_peer_driven", "driver_unreachable", "send_disabled"):
             with self.subTest(reason=reason):
@@ -97,6 +122,7 @@ class CrossingDiagnosticsTests(unittest.TestCase):
                 else:
                     item._may_send = lambda peer: False
                 lines = self.diagnostics(lambda: self.assertFalse(item._redirect("PRIVATE-EDGE", .5, B, **kwargs)))
+                item._alert.assert_called_once()
                 self.assertIn("crossing start", lines)
                 self.assertIn("reason=" + reason, lines)
 
@@ -118,6 +144,7 @@ class CrossingDiagnosticsTests(unittest.TestCase):
                 else:
                     item.input_held = lambda: False
                 lines = self.diagnostics(lambda: self.assertFalse(item._go(protocol.read_id(B), "PRIVATE-EDGE", .5, **kwargs)))
+                item._alert.assert_called_once()
                 self.assertIn("crossing start", lines)
                 self.assertIn("reason=" + reason, lines)
 

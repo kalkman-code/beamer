@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QAbstractButton, QBoxLayout, QComboBox, QFrame, QLabel, QLayout, QLineEdit, QSlider,
                                QVBoxLayout, QWidget)
 import test_complayout as previous
@@ -12,7 +13,7 @@ import widgets
 import tokens
 import effect_library
 import feature_ledger
-from grouped_settings import OptionRow
+from grouped_settings import OptionRow, _DisclosureHeader
 from core.row_descriptions import SETTINGS_ROW_HEIGHT, STATE_PILL_SIZE
 
 
@@ -44,7 +45,8 @@ def leaves(widget, interactive=False):
     if isinstance(widget, QLabel):
         return [] if interactive or not widget.text() and widget.pixmap().isNull() else [widget]
     if (not interactive and not type(widget).__module__.startswith('PySide6')
-            and 'paintEvent' in type(widget).__dict__ and not isinstance(widget, widgets.FormRow)):
+            and 'paintEvent' in type(widget).__dict__
+            and not isinstance(widget, (widgets.FormRow, _DisclosureHeader))):
         return [widget]
     children = widget.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
     if not children and not interactive and widget.height() > 0 and widget.width() > 0:
@@ -156,7 +158,7 @@ def band_metrics(card):
         for kind, owner in owners:
             natural = natural_layout_height(owner)
             # The administrator row reserves more room for its two-line heading.
-            authored = 64 if row.title.text() == "Control administrator windows" else SETTINGS_ROW_HEIGHT
+            authored = 64 if row.title.text() in ("Control administrator windows", "Run Beamer as administrator") else SETTINGS_ROW_HEIGHT
             required = max(authored, natural)
             if owner.height() > required:
                 excess.append(dict(kind=kind, title=row.title.text(), actual=owner.height(),
@@ -326,6 +328,10 @@ class Complayout2QtTests(unittest.TestCase):
         failures = []
         for key in ('computers', 'mobile'):
             self.window._select_page(key)
+            if key == 'computers':
+                for row in self.window.machines.rows.values():
+                    row.more.set_open(True)
+                QTest.qWait(250)
             for width in (640, 900):
                 self.window.resize(width, 640)
                 previous.settle(self.app)
@@ -485,6 +491,8 @@ class Complayout2QtTests(unittest.TestCase):
 
     def test_computer_three_zones_and_group_order(self):
         self.window._select_page('computers')
+        for row in self.window.machines.rows.values():
+            row.more.set_open(True)
         for width in (480, 640, 900):
             self.window.resize(width, 640)
             previous.settle(self.app)

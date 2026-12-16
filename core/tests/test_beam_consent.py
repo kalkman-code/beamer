@@ -74,7 +74,7 @@ class ConsentTests(unittest.TestCase):
     def test_timeout_refuses_a_late_local_approval(self):
         self.start(timeout=.03)
         self.assertTrue(self.finished.wait(.5))
-        self.assertEqual(self.results, ['cancelled'])
+        self.assertEqual(self.results, ['permission_denied'])
         self.assertFalse(self.choices[0](True))
 
     def test_external_cancel_wakes_confirmation_without_a_retry(self):
@@ -99,10 +99,10 @@ class ConsentTests(unittest.TestCase):
         self.close_callbacks[0]()
         self.assertFalse(self.confirmation.pending)
 
-    def test_timeout_cancels_while_async_prompt_dismissal_is_still_pending(self):
+    def test_timeout_declines_while_async_prompt_dismissal_is_still_pending(self):
         self.start(auto_close=False, timeout=.03)
         self.assertTrue(self.finished.wait(.5))
-        self.assertEqual(self.results, ['cancelled'])
+        self.assertEqual(self.results, ['permission_denied'])
         self.assertTrue(self.confirmation.pending)
         self.close_callbacks[0]()
         self.assertFalse(self.confirmation.pending)

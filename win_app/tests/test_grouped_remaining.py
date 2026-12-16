@@ -6,6 +6,7 @@ import os
 from unittest import mock
 import test_qtport_pages as fixture
 from grouped_settings import SectionPanel, OptionRow
+from widgets import FormRow
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
@@ -53,11 +54,32 @@ class RemainingPages(fixture.QtPortPages):
             controls['audio'] = (audio.local_row.play_on_combo, audio.output, audio.automatic.mic)
         for key, views in controls.items():
             window._select_page(key)
+            if key == 'computers':
+                window.connection_more.set_open(True)
+            elif key == 'transfers':
+                for disclosure in window._page_ledgers['transfers'].disclosures:
+                    disclosure.set_open(True)
             fixture.settle(self.app)
             for view in views:
                 with self.subTest(page=key, control=view.accessibleName()):
                     self.assertTrue(view.isVisibleTo(window.stack.currentWidget()))
                     self.assertGreater(view.width(), 0)
+
+    def test_computers_port_field_clears_its_rule(self):
+        window = self.window
+        window._select_page('computers')
+        window.connection_more.set_open(True)
+        port = window.port_entry
+        row = port.parentWidget()
+        while not isinstance(row, FormRow):
+            row = row.parentWidget()
+        for width in (640, 1024):
+            with self.subTest(width=width):
+                window.resize(width, 800)
+                fixture.settle(self.app)
+                top = port.mapTo(row, QPoint()).y()
+                self.assertGreaterEqual(top, 8)
+                self.assertGreaterEqual(row.height() - top - port.height() - 1, 7)
 
     def test_compact_app_language_help_uses_the_card_width(self):
         window = self.window
@@ -84,6 +106,9 @@ class RemainingPages(fixture.QtPortPages):
             window.resize(640, 860)
             fixture.settle(self.app)
             self.assertEqual(len(window.machines.rows), count)
+            for row in window.machines.rows.values():
+                row.more.set_open(True)
+            fixture.settle(self.app)
             for row in window.machines.rows.values():
                 for view in (row.direction_choice, row.send_input, row.in_use, row.pin_address, row.remove_button):
                     rect = view.rect()

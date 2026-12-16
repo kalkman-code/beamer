@@ -5,9 +5,9 @@ import socket
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from core import protocol, receiver
+from core import protocol, receiver, setup_once
 from core.cursor_motion import FRAME, Motion
 from core.tests.responder_harness import B, HERE, CAPS, TOKENS, FakeDesktop, Initiator, Machine, entry, wait_for
 
@@ -34,6 +34,7 @@ class ReceiverMotionTests(unittest.TestCase):
         self.machine.injector.inject_mouse_move = move
         self.machine.injector.inject_mouse_button = button
         left, right = socket.socketpair()
+        self.addCleanup(left.close)
         self.addCleanup(right.close)
         session = SimpleNamespace(revoke_media=lambda: None)
         self.link = receiver._Link(left, session, B, protocol.key_id(TOKENS[B]), '127.0.0.1', 'Driver', CAPS,
@@ -65,6 +66,30 @@ class ReceiverMotionTests(unittest.TestCase):
                 'data': {'button': 'left', 'seq': 21}})
         self.assertEqual(self.position_at_buttons, [(self.start[0]+52, self.start[1])])
         self.assertEqual(self.link.cursor_motion.offset, (0, 0))
+
+    def test_media_setup_and_screen_consent_do_not_break_an_active_drag(self):
+        peer = protocol.id_text(B)
+        show = Mock()
+        setup = setup_once.DesktopSetup(Mock(load=lambda: {}), self.machine.book,
+            protocol.id_text(HERE), lambda *_: (True, Mock()), str, lambda *_: True,
+            lambda *_: False, show, lambda: None, lambda: self.server)
+        self.server._on_input(self.link, {'type': protocol.MSG_MOUSEDOWN,
+            'data': {'button': 'left', 'seq': 1}})
+        point = self.machine.desktop.cursor
+        setup.receive(peer, self.link.key_id, setup_once.Setup._message("set", "media_receive", 1, value=True))
+        self.assertTrue(setup.media_allowed(peer, self.link.key_id))
+        show.assert_not_called()
+        self.assertFalse(self.server.screen_consent_available())
+        self.assertIs(self.server._owner, self.link)
+        self.assertTrue(self.link.held)
+        self.machine.book.setup_consent_active = True
+        self.server._on_input(self.link, protocol.mousemove_msg(10, 2, seq=2))
+        self.assertEqual(self.machine.desktop.cursor, (point[0]+20, point[1]+4))
+        self.assertFalse(self.machine.book.setup_consent_active)
+        self.server._on_input(self.link, {'type': protocol.MSG_MOUSEUP,
+            'data': {'button': 'left', 'seq': 3}})
+        self.assertFalse(self.link.held)
+        self.assertEqual(self.position_at_buttons, [point, self.machine.desktop.cursor])
 
     def test_drag_motion_is_immediate_and_never_predicted(self):
         now = self.train()

@@ -272,10 +272,10 @@ class CanvasCornerGeometry(unittest.TestCase):
                 self.assertAlmostEqual(frame[3], height)
                 # Easy mode Fix 3 puts the status pill below the tile, outside the screen frame,
                 # so it stays readable at 64 pt without overlapping the title or status line.
-                narrow = canvas._label_frame(BEE, frame)[2] < 100
+                narrow = canvas._label_frame(BEE, frame)[2] < 56
                 self.assertFalse(outcome.isHidden())
                 self.assertEqual(outcome.string(), "Crosses")
-                self.assertEqual(status.isHidden(), height < 72 or narrow)
+                self.assertEqual(status.isHidden(), height < 52 or narrow)
                 preceding = title if status.isHidden() else status
                 self.assertLessEqual(preceding.frame().origin.y + preceding.frame().size.height,
                                      outcome.frame().origin.y)

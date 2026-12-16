@@ -16,6 +16,7 @@ import math
 import os
 import platform
 import random
+import socket
 import subprocess
 from pathlib import Path
 import sys
@@ -244,17 +245,13 @@ MODIFIER_STYLE_CHOICES = (
     ("mac_layout", N_("Mac keyboard layout")),
 )
 MODIFIER_NOTES = {
-    "semantic": N_("On a Mac, Ctrl arrives as Command and the Windows key as Control, so Ctrl+C "
-    "copies there too. Between two PCs every key arrives as itself."),
-    "positional": N_("On a Mac, each key arrives as the Mac key in the same place: Ctrl as Control, the "
-    "Windows key as Command. Between two PCs every key arrives as itself."),
-    "mac_layout": N_("To a Mac: Alt becomes Command and Win becomes Option; Ctrl stays Control."),
+    "semantic": N_("On a Mac, Ctrl acts as Command and the Windows key acts as Control."),
+    "positional": N_("On a Mac, Ctrl stays Control and the Windows key acts as Command."),
+    "mac_layout": N_("On a Mac, Alt acts as Command, the Windows key as Option and Ctrl as Control."),
 }
 IGNORED_NOTES = {
-    "filled": N_("These keep working on this PC while its input is on another computer: a mouse's back button for "
-                 "this PC's browser, say, or a volume key for its speakers."),
-    "empty": N_("Nothing yet. Every key and button goes to the computer that has input. Add one to keep "
-                "it here: a mouse's back button for this PC's browser, say, or a volume key for its speakers."),
+    "filled": N_("These keys and buttons still work here when you control another computer."),
+    "empty": N_("Add a key or button to keep here, such as volume up or the mouse back button."),
 }
 FULL_SCREEN_CHECK_MS = 1000
 # How long a dragged slider waits, still, before the value it settled on is written to disk.
@@ -293,6 +290,14 @@ def linux_guidance_applies() -> bool:
     return sys.platform.startswith("linux") and linux_desktop.desktop() in ("kde", "gnome")
 
 
+def _host_name():
+    # platform.node() can start a shell to query the Windows version.
+    try:
+        return socket.gethostname()
+    except OSError:
+        return ""
+
+
 def machine_name(name=""):
     if name:
         return name[:protocol.MAX_NAME_CHARS]
@@ -325,6 +330,15 @@ def _source_receipt() -> dict:
         return json.loads(receipt_path.read_text())
     except (OSError, ValueError):
         return {}
+
+
+def packaged_build() -> Optional[str]:
+    """Numeric build stamped into a packaged build's SOURCE_SHA.json, or None in a source run."""
+    raw = _source_receipt().get("build_count")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    text = str(raw).strip()
+    return text if text.isdigit() and int(text) > 0 else None
 
 
 def configure_logging() -> Optional[Path]:
@@ -458,6 +472,7 @@ class ColumnFit(QObject):
         self._remeasure = True
         self._slide_base = None
         self._slide_from = {}
+        self._slide_heights = None
         self._last_fit_size = None
         self._fitted_size = None
         self._fitted_once = False
@@ -482,12 +497,16 @@ class ColumnFit(QObject):
             # page takes a height the row is only passing through and fits again at the end, and
             # the fit holds back the slide's first frame (435 ms against a 250 ms budget). The
             # timer covers a slide replaced by one that never asks for layout.
+            unawaited = False
             for widget, animation in slides:
-                self._await_slide(widget, animation)
-            self._follow_slides(slides)
+                if self._await_slide(widget, animation):
+                    unawaited = True
+            if unawaited or (self._ledger() is not None and self._slide_base is None):
+                self._follow_slides(slides)
             self.timer.start(motion.DURATION)
             return
         self._slide_base = None
+        self._slide_heights = None
         if (self._retain_plain_fit and self._last_fit_size is None and self._fitted_size == available
                 and not self._remeasure and self._plain_fit == (
                     self.column.width(), self._content_signature(),
@@ -503,11 +522,11 @@ class ColumnFit(QObject):
             self.fit(remeasure=False)
         self._revisiting = False
 
-    def _await_slide(self, widget, animation) -> None:
+    def _await_slide(self, widget, animation) -> bool:
         # Each frame's layout request lands in ensure_fit again; one connection per slide.
         awaiting = animation.__dict__.setdefault("_column_fits", [])
         if self in awaiting:
-            return
+            return False
         awaiting.append(self)
         animation.finished.connect(self._slide_landed)
         # Each frame moves the page in the same call as the row's own height (the slide's apply is
@@ -519,6 +538,7 @@ class ColumnFit(QObject):
             # The opening row's own wrapped labels take their height now, a few ms; unfitted,
             # they show cut to one line until it lands.
             widgets.fit_height_for_width(widget)
+        return True
 
     def _slide_started(self, widget, animation) -> None:
         """Follows a slide in this page from its first frame. Heard of only from the layout request
@@ -535,12 +555,16 @@ class ColumnFit(QObject):
         The fit waits for the landing, and until then the ledger and column keep their old height:
         an opening row squeezed the sections together so that it drew over the one above, and a
         closing row left the spare height to be shared out, stretching its own title."""
+        heights = tuple((widget, widget.maximumHeight()) for widget, _animation in slides)
         ledger = self._ledger()
         if ledger is None:
             # A plain page's height comes from its layouts and the scroll area; laid out now, the
             # sliding section and the page grow together. Left to one posted layout request per
             # level, the page lagged a pass behind its first section and squeezed the next ones
             # For example, the Keyboard section drew 22 px over Pointer.
+            if heights == self._slide_heights:
+                return
+            self._slide_heights = heights
             document = self.scroll.widget()
             if document is not None:
                 self._activate_above(slides, document)
@@ -549,6 +573,10 @@ class ColumnFit(QObject):
         if self._slide_base is None:
             self._slide_base = (ledger.height(), self.column.height())
             self._slide_from = {}
+            self._slide_heights = None
+        if heights == self._slide_heights:
+            return
+        self._slide_heights = heights
         moved = 0
         for widget, animation in slides:
             # The height the row had when the page was last fitted: where its first slide in this
@@ -713,6 +741,7 @@ class ColumnFit(QObject):
         if self._fitting:
             return
         self.timer.stop()
+        self._slide_heights = None
         if not (self.scroll.isVisible() or self._settling):
             if remeasure:
                 self._last_fit_size = None
@@ -1016,6 +1045,7 @@ class ColumnFit(QObject):
             # takes a fresh base.
             self._slide_base = None
             self._slide_from = {}
+            self._slide_heights = None
         elif watched is self.scroll and event.type() == QEvent.Type.Resize and not self._fitted_once:
             # Pending resizes reach the scroll area before its children's show events.
             self._preset_width()
@@ -1155,6 +1185,7 @@ class StatusBridge(QObject):
     peers_changed = Signal()
     audio_approval_changed = Signal(str)
     audio_portal_activated = Signal(object, str, object)
+    notice_activated = Signal(str, object)
     audio_fix_highlighted = Signal()
     groups_changed = Signal()
     # A phone that offers control changed its Mobile row (offered, accepted, stopped).
@@ -1185,9 +1216,9 @@ class StatusBridge(QObject):
 
 
 def _admin_setting_offered() -> bool:
-    """Whether Control administrator windows is off here and could be turned on."""
+    """A saved preference is no proof that this process can control admin windows."""
     import admin_mode
-    return not admin_mode.enabled() and not admin_mode.unavailable_reason()
+    return not platform_parts.firewall.is_elevated() and not admin_mode.unavailable_reason()
 
 
 def _instance_server_name() -> str:
@@ -1224,29 +1255,57 @@ def send_instance_activation(name: Optional[str] = None, activation_token: Optio
 
 
 def send_instance_quit(name: Optional[str] = None, timeout_ms: int = 5000, *, pid=None) -> bool:
-    """Ask this user's instance to run its normal quit path; an absent instance is already quit."""
+    """Windows requires an acknowledgement, including when no listener was found."""
     from PySide6.QtNetwork import QLocalSocket
     app = QCoreApplication.instance() or QCoreApplication([])
-    socket = QLocalSocket()
     deadline = time.monotonic() + timeout_ms / 1000
+    windows = sys.platform == 'win32'
+    if windows:
+        from shell_send_windows import connection_scope, quit_listeners, report_quit_failure
+    reason = tr('No matching Beamer listener was found')
     try:
-        socket.connectToServer(name or _instance_server_name())
-        if not socket.waitForConnected(timeout_ms):
-            return socket.error() in (QLocalSocket.LocalSocketError.ServerNotFoundError,
-                                      QLocalSocket.LocalSocketError.ConnectionRefusedError)
+        local = name or _instance_server_name()
+        names = quit_listeners(local, portable_runtime.instance_suffix()) if windows and not name else [local]
         payload = dict(version=1, op='quit')
         if pid is not None:
             payload['pid'] = pid
-        socket.write(shell_send.encode_response(payload))
-        while not socket.canReadLine():
-            remaining = max(0, int((deadline - time.monotonic()) * 1000))
-            if not remaining or not socket.waitForReadyRead(remaining):
-                return False
-        return shell_send.read_request(bytes(socket.readLine())).get('ok') is True
-    except (OSError, ValueError):
-        return False
-    finally:
-        socket.abort()
+        request = shell_send.encode_response(payload)
+        for listener in names:
+            socket = QLocalSocket()
+            try:
+                socket.connectToServer(listener)
+                if not socket.waitForConnected(max(0, int((deadline - time.monotonic()) * 1000))):
+                    if not windows:
+                        return socket.error() in (QLocalSocket.LocalSocketError.ServerNotFoundError,
+                                                  QLocalSocket.LocalSocketError.ConnectionRefusedError)
+                    reason = tr('Windows could not connect to the listener ({error})').format(error=socket.errorString())
+                    continue
+                if windows and not connection_scope(socket.socketDescriptor(), server=True, pid=pid):
+                    reason = tr('Windows could not verify a matching listener for this account')
+                    continue
+                # Once sent, never redirect an unacknowledged quit to a different instance.
+                if socket.write(request) != len(request):
+                    reason = tr('The quit request could not be written ({error})').format(error=socket.errorString())
+                    break
+                while not socket.canReadLine():
+                    remaining = max(0, int((deadline - time.monotonic()) * 1000))
+                    if not remaining or not socket.waitForReadyRead(remaining):
+                        reason = tr('The listener did not acknowledge the request in time')
+                        break
+                else:
+                    if shell_send.read_request(bytes(socket.readLine())).get('ok') is True:
+                        return True
+                    reason = tr('The listener refused the quit request')
+                break
+            finally:
+                socket.abort()
+    except (OSError, ValueError) as exc:
+        reason = str(exc)
+    if windows:
+        if pid is not None:
+            reason = tr('{reason} (PID {pid})').format(reason=reason, pid=pid)
+        report_quit_failure(reason)
+    return False
 
 
 class InstanceSignal(QObject):
@@ -1268,23 +1327,26 @@ class InstanceSignal(QObject):
     def _accept(self) -> None:
         while self.server.hasPendingConnections():
             connection = self.server.nextPendingConnection()
+            quit_only = False
             if sys.platform == "win32":
-                from shell_send_windows import connection_allowed
-                if not connection_allowed(connection.socketDescriptor()):
+                from shell_send_windows import connection_scope
+                scope = connection_scope(connection.socketDescriptor())
+                if scope is None:
                     connection.abort()
                     connection.deleteLater()
                     continue
+                quit_only = scope == 'quit'
             connection.setReadBufferSize(shell_send.MAX_FRAME + 1)
             connection.disconnected.connect(connection.deleteLater)
             timer = QTimer(connection)
             timer.setSingleShot(True)
             timer.timeout.connect(lambda socket=connection: socket.abort())
             timer.start(5000)
-            connection.readyRead.connect(lambda socket=connection: self._read(socket))
+            connection.readyRead.connect(lambda socket=connection, restricted=quit_only: self._read(socket, restricted))
             if connection.bytesAvailable():
-                self._read(connection)
+                self._read(connection, quit_only)
 
-    def _read(self, connection) -> None:
+    def _read(self, connection, quit_only=False) -> None:
         if connection.bytesAvailable() > shell_send.MAX_FRAME:
             connection.abort()
             return
@@ -1298,6 +1360,9 @@ class InstanceSignal(QObject):
                 response = {'ok': allowed}
                 if allowed:
                     quit_callback = self.quit
+            elif quit_only:
+                connection.abort()
+                return
             elif _is_local_control_request(request):
                 from core.local_control import handle_request
                 backend = getattr(self, "control", None)
@@ -1566,7 +1631,6 @@ class WindowsApplication(QWidget):
             self.sidebar.set_window_height(round(self.height() / (zoom_view.zoom if zoom_view else 1.0)))
             self.sidebar.setVisible(True)
             self._sidebar_rule.setVisible(True)
-            self.page_choice.setVisible(False)
         if hasattr(self, "_fixed_footer_note"):
             layout = self._fixed_footer_note.parentWidget().layout()
             margins = layout.contentsMargins()
@@ -1805,12 +1869,14 @@ class WindowsApplication(QWidget):
             from core.audio_service import AudioService
             self.audio_service = AudioService(platform=OWN_PLATFORM, approvals_store=
                                               approval_store(self.config_path, portable_runtime.store),
+                                              notice=lambda message: self.bridge.alert.emit("Beamer", message),
                                               approval_changed=self.bridge.audio_approval_changed.emit,
                                               fix_highlighted=self.bridge.audio_fix_highlighted.emit)
             self.bridge.audio_approval_changed.connect(self._on_audio_approval, Qt.ConnectionType.QueuedConnection)
             self.bridge.audio_portal_activated.connect(self._open_audio_portal_notice, Qt.ConnectionType.QueuedConnection)
             self.bridge.audio_fix_highlighted.connect(self._on_audio_fix, Qt.ConnectionType.QueuedConnection)
         self._clipboard_status = {}
+        self._transfer_notices = peerlist.RefusalThrottle()
         from screen_view_feature import ScreenViewFeature
         self.screen_view_feature = ScreenViewFeature(self)
         self.server = LinkResponder(
@@ -1832,9 +1898,13 @@ class WindowsApplication(QWidget):
             response_time_callback=self.tray_response_counter.request,
             media_keys_allowed=lambda: media_key_policy.permits_receive(
                 getattr(self._config, "media_policy", media_key_policy.DEFAULT)),
+            media_setup=lambda: getattr(self, "paired_setup", None),
             media_keys_send_allowed=lambda: media_key_policy.permits_send(
                 getattr(self._config, "media_policy", media_key_policy.DEFAULT)),
-            media_keys_follow_pointer=lambda: getattr(self._config, "media_policy", None) == "follow",
+            media_keys_follow_pointer=lambda: media_key_policy.follows_pointer(
+                getattr(self._config, "media_policy", None), getattr(self._config, "media_route_mode", "")),
+            media_grants_allowed=lambda: media_key_policy.grants_allowed(
+                getattr(self._config, "media_policy", None), getattr(self._config, "media_route_mode", "")),
             pressure_callback=lambda edge, pressure, crossed, part=None: self.bridge.pressure.emit(edge, pressure, crossed, part),
             arrival_peer_callback=self._receiver_arrival,
             owner_callback=lambda peer: self.bridge.owner.emit(protocol.id_text(peer) if peer else ""),
@@ -1844,6 +1914,8 @@ class WindowsApplication(QWidget):
             key_routes=lambda: getattr(self._config, "key_routes", {}),
             key_route_sources=lambda: getattr(self._config, "key_route_sources", {}),
             key_route_links=lambda: self.sender.links.key_route_links() if hasattr(self, "sender") else (),
+            key_notice=lambda peer, key, reason: self.bridge.alert.emit(
+                "Beamer", key_routes.refusal_text(key, reason, self.sender._name(protocol.read_id(peer)))),
             arrangement_callback=lambda peer, read: self.bridge.arrangement.emit(
                 protocol.id_text(peer), read["edge"], read["set_at"], protocol.id_text(read["by"]), read.get("way_back"),
                 protocol.id_text(read["way_back_by"]) if read.get("way_back_by") else None
@@ -1877,6 +1949,9 @@ class WindowsApplication(QWidget):
             shared_pointer=lambda: bool(getattr(self._config, "shared_pointer_mode", False)),
             shared_focus_callback=self._on_responder_shared_focus,
             cursor_centering=lambda: getattr(self._config, "cursor_centering", return_edge.CURSOR_CENTERING_DEFAULT),
+            centre_pointer_on_leave=lambda: bool(
+                getattr(self._config, "centre_pointer_on_leave", return_edge.CENTRE_POINTER_ON_LEAVE_DEFAULT)
+            ),
         )
         self.server._screen_landing_provider = lambda: getattr(self._config, "screen_landing", None)
         self.server._crossing_resistance_provider = lambda: getattr(self._config, "crossing_resistance", None)
@@ -1996,7 +2071,8 @@ class WindowsApplication(QWidget):
         # Same on all machines, over either link: applied on the GUI thread, and announced with
         # this PC's own arrangement the moment a link comes up.
         self.sender.settings_callback = lambda peer, data: self.bridge.settings.emit(protocol.id_text(peer), data)
-        self.sender.desktop_action_callback = self._receive_desktop_action
+        self.sender.desktop_action_callback = lambda peer, message: self._receive_desktop_action(
+            peer, message, outbound=True)
 
         self.sender.identify_callback = self._receive_identify_screens
         self.sender.arrangement_callback = lambda peer, read: self.bridge.arrangement.emit(
@@ -2042,6 +2118,7 @@ class WindowsApplication(QWidget):
         self.server.local_crossing_paused = lambda: self.sender.crossing_paused
         self.sender.on_alert = self.bridge.alert.emit
         self.bridge.alert.connect(self._on_alert)
+        self.bridge.notice_activated.connect(self._open_notice_page)
         self._file_receive_prompts = {}
         self.bridge.file_receive_consent.connect(self._show_file_receive_prompt)
         self.bridge.ssh_copy.connect(self._copy_ssh_command)
@@ -2128,7 +2205,7 @@ class WindowsApplication(QWidget):
             )
             self._foreground_timer = QTimer(self)
             self._foreground_timer.setInterval(250)
-            self._foreground_timer.timeout.connect(self._check_foreground_while_away)
+            self._foreground_timer.timeout.connect(self._check_foreground_during_control)
         if self.permission_state is not None and hasattr(platform_parts.injector, "on_permission"):
             platform_parts.injector.on_permission = lambda status, detail="", retryable=False: self.permission_state.report(
                 "remote", status, detail, retryable,
@@ -2206,18 +2283,22 @@ class WindowsApplication(QWidget):
         if self.pairing is not None:
             self.pairing.group_recovery = self.groups
         self.sender.machines = self.pairing.machines if self.pairing is not None else (lambda: [])
-        if feature_flags.PAIRED_SETUP_ENABLED:
-            self._paired_setup_timer = QTimer(self)
-            self._paired_setup_timer.setInterval(1000)
-            self.paired_setup = setup_once.DesktopSetup(
-                setup_once.journal(self.config_path, portable_runtime.store), self.book,
-                protocol.id_text(self._identity()["id"]) if self._config else "",
-                self._paired_setup_route, self._paired_setup_label, self._paired_setup_apply,
-                self._paired_setup_satisfied, self._paired_setup_show, self._paired_setup_changed, lambda: self.server)
-            self._paired_setup_timer.timeout.connect(self.paired_setup.poll)
-            self.bridge.paired_setup.connect(self._receive_paired_setup)
-            self.book.setup_once_received = self.bridge.paired_setup.emit
-            self._paired_setup_changed()
+        self._paired_setup_timer = QTimer(self)
+        self._paired_setup_timer.setInterval(1000)
+        self.paired_setup = setup_once.DesktopSetup(
+            setup_once.journal(self.config_path, portable_runtime.store), self.book,
+            protocol.id_text(self._identity()["id"]) if self._config else "",
+            self._paired_setup_route, self._paired_setup_label, self._paired_setup_apply,
+            self._paired_setup_satisfied, self._paired_setup_show, self._paired_setup_changed, lambda: self.server,
+            notice=lambda message: self.bridge.alert.emit("Beamer", message))
+        self._paired_setup_timer.timeout.connect(self.paired_setup.poll)
+        self.bridge.paired_setup.connect(self._receive_paired_setup)
+        self.book.setup_once_received = self.bridge.paired_setup.emit
+        if self._config:
+            cfg = self._config
+            self.paired_setup.migrate(self._window_settings().get("audio_follow"),
+                                      cfg.media_policy, cfg.media_route_mode, cfg.key_routes)
+        self._paired_setup_changed()
 
         # Before any widget is built: every control takes its colours from the palette in use.
         appearance = self._config.appearance if self._config is not None else "system"
@@ -2350,8 +2431,11 @@ class WindowsApplication(QWidget):
         row_layout.setContentsMargins(0, 0, 0, 0)
         row_layout.setSpacing(0)
 
+        build = packaged_build()
+        footer_version = (tr("Beamer {version}\nBuild {build}").format(version=VERSION, build=build)
+                          if build else tr("Beamer {version}").format(version=VERSION))
         self.sidebar = widgets.Sidebar(
-            pages_win.PAGES, self._sidebar_select, foot=f"Beamer {VERSION}\n{tr(HOME_PAGE_TEXT)}", on_foot=self.open_home_page,
+            pages_win.PAGES, self._sidebar_select, foot=f"{footer_version}\n{tr(HOME_PAGE_TEXT)}", on_foot=self.open_home_page,
             foot_tip=HOME_PAGE,
             rail_foot=(tr("About Beamer"), self.show_about),
         )
@@ -2366,15 +2450,6 @@ class WindowsApplication(QWidget):
         pane_layout = QVBoxLayout(pane)
         pane_layout.setContentsMargins(0, 0, 0, 0)
         pane_layout.setSpacing(0)
-        self.page_choice = QComboBox()
-        self.page_choice.setAccessibleName(tr("Settings page"))
-        self.page_choice.setMinimumWidth(0)
-        for page_key, page_name, _purpose in pages_win.PAGES:
-            self.page_choice.addItem(tr(page_name), page_key)
-        self.page_choice.currentIndexChanged.connect(
-            lambda index: self._sidebar_select(self.page_choice.itemData(index)))
-        self.page_choice.hide()
-        pane_layout.addWidget(self.page_choice)
         self.update_notice = widgets.Module("", heading=True)
         self.update_notice_text = self.update_notice.eyebrow
         actions = QHBoxLayout()
@@ -2406,6 +2481,7 @@ class WindowsApplication(QWidget):
         self._ledger_hosts = []
         self._capability_ledgers = []
         self._page_ledgers = {}
+        self._pending_page_groups = {}
         self.page_subtitles = {}
         self.profile_indicators = {}
         self._page_indexes: dict = {}
@@ -2465,29 +2541,24 @@ class WindowsApplication(QWidget):
                     groups = self._readiness_capabilities(current)
                 else:
                     groups = self._app_capabilities()
-                from app_settings import AppSettingsPage
-                from readiness_page import ReadinessPage
-                ledger_type = AppSettingsPage if key == "app" else feature_ledger.CapabilityLedgerPage
-                scoped_groups = {}
-                if key == "app":
-                    scoped_groups = {title: N_("This PC only") for title, _records in groups}
-                ledger = ReadinessPage(self, groups,
-                    lambda capability_key: self._ledger_page_selected("readiness", capability_key)) if key == "readiness" else ledger_type(None, groups,
-                    lambda capability_key, page_key=key: self._ledger_page_selected(page_key, capability_key),
-                    always_open=True, **({"group_scopes": scoped_groups} if scoped_groups else {}))
-                self._capability_ledgers.append(ledger)
-                self._page_ledgers[key] = ledger
                 if key == "readiness":
+                    from readiness_page import ReadinessPage
+                    ledger = ReadinessPage(self, groups,
+                        lambda capability_key: self._ledger_page_selected("readiness", capability_key))
+                    self._capability_ledgers.append(ledger)
+                    self._page_ledgers[key] = ledger
                     self.setup_card = self._setup_card()
                     layout.addWidget(self.setup_card)
                     self._refresh_setup_card()
-                layout.addWidget(ledger, 1)
-                if key == "app":
-                    if self._setup_platform() == "windows":
-                        self.app_setup_again_button = QPushButton(tr(first_setup.RUN_AGAIN))
-                        self.app_setup_again_button.clicked.connect(self._run_setup_again)
-                        layout.addWidget(self.app_setup_again_button, 0, Qt.AlignmentFlag.AlignLeft)
-                    self._mount_parity_page(layout)
+                    layout.addWidget(ledger, 1)
+                else:
+                    self._pending_page_groups[key] = groups
+                    if key == "app":
+                        if self._setup_platform() == "windows":
+                            self.app_setup_again_button = QPushButton(tr(first_setup.RUN_AGAIN))
+                            self.app_setup_again_button.clicked.connect(self._run_setup_again)
+                            layout.addWidget(self.app_setup_again_button, 0, Qt.AlignmentFlag.AlignLeft)
+                        self._mount_parity_page(layout)
                 page = scroll
             else:
                 continue
@@ -2497,17 +2568,17 @@ class WindowsApplication(QWidget):
         apply_page_adapters(self)
         from page_homes import apply as apply_page_homes
         apply_page_homes(self)
-        if feature_flags.PAIRED_SETUP_ENABLED:
-            # The grouped pages replace the original controls. Mount live feedback
-            # below the final page heading so it stays visible outside disclosures.
-            for page, features in (("computers", setup_once.COMPUTER_FEATURES),
-                                   ("features", setup_once.CONTROL_FEATURES),
-                                   ("transfers", setup_once.TRANSFER_FEATURES)):
-                column = self.stack.widget(self._page_indexes[page]).column_fit.column.layout()
-                if page == "computers":
-                    self._paired_setup_screen_revokes = QVBoxLayout()
-                    column.insertLayout(1, self._paired_setup_screen_revokes)
-                column.insertWidget(1, self._paired_setup_note(features))
+        # The grouped pages replace the original controls. Mount live feedback
+        # below the final page heading so it stays visible outside disclosures.
+        for page, features in (("computers", setup_once.COMPUTER_FEATURES),
+                               ("features", setup_once.CONTROL_FEATURES),
+                               ("audio", setup_once.AUDIO_FEATURES),
+                               ("transfers", setup_once.TRANSFER_FEATURES)):
+            column = self.stack.widget(self._page_indexes[page]).column_fit.column.layout()
+            if page == "computers":
+                self._paired_setup_screen_revokes = QVBoxLayout()
+                column.insertLayout(1, self._paired_setup_screen_revokes)
+            column.insertWidget(1, self._paired_setup_note(features))
         from list_rows import balance_switches
         for index in dict.fromkeys(self._page_indexes.values()):
             if index not in {self._page_indexes[key] for key in ("crossing", "design")}:
@@ -2940,7 +3011,7 @@ class WindowsApplication(QWidget):
                 localised_state=key == "home-shortcut"))
         for key, widget, state in (
                 ("media-keys", self.media_policy_module,
-                 lambda: self.media_policy_choice._names[config_now().media_policy]),
+                 lambda: self.route_media_target.currentText()),
                 ("idle-pointer", self.idle_pointer_module, on("hide_idle_pointer"))):
             title, _group, outcome = PANELS[key]
             control_caps.append(self._capability(key, title, widget, state,
@@ -3038,10 +3109,15 @@ class WindowsApplication(QWidget):
         for capability in beam_caps:
             capability.title, _group, capability.outcome = PANELS[capability.key]
             fold_notes(capability.controls)
-        scroll, self.features_page = self._make_ledger(pages_win.PAGE_TITLES["features"], N_("Choose keyboard and mouse settings for this computer."),
-            [(N_("Move"), move_caps), (N_("Control"), control_caps)] +
-            ([(N_("Extras"), beam_caps)] if beam_caps else []),
-            "features", self._feature_page_selected)
+        scroll, _layout = self._page_shell(
+            tr(pages_win.PAGE_TITLES["features"]),
+            tr(N_("Choose keyboard and mouse settings for this computer.")),
+            None, "features",
+        )
+        self._features_groups = (
+            [(N_("Move"), move_caps), (N_("Control"), control_caps)]
+            + ([(N_("Extras"), beam_caps)] if beam_caps else [])
+        )
         self.crossing_document = self.crossing_scroll
         return scroll
 
@@ -3161,25 +3237,15 @@ class WindowsApplication(QWidget):
         design_groups = [(shared_heading, [style_capability, playback, existing["colour-palette"], shuffle, saved]),
                          (local_heading, [existing["on-screen-rate"], existing["shortcut-arrival"], follow]),
                          (window_heading, [appearance])]
-        design_switch = self._same_module_switch("design")
-        ledger = feature_ledger.CapabilityLedgerPage(
-            None, design_groups,
-            lambda capability_key: self._ledger_page_selected("design", capability_key),
-            sized_to_content=True, always_open=True, group_scopes={shared_heading: N_("Shared desk"),
-                                                 local_heading: N_("This PC"), window_heading: N_("This window")},
-            group_header_controls={shared_heading: design_switch},
-            group_header_details={shared_heading: self.same_markers["design"]})
+        self._same_module_switch("design")
+        self._design_groups = design_groups
         self.design_extra_keys = set()
         self.design_main_keys = {
             capability.key for _group, items in design_groups for capability in items
         } - self.design_extra_keys
-        ledger.set_visible_keys(self.design_main_keys)
         self.design_extra_button.hide()
         saved_designs.hide()
         self.saved_designs_button = saved_button
-        self._capability_ledgers.append(ledger)
-        self._page_ledgers["design"] = ledger
-        layout.addWidget(ledger)
         page = QWidget()
         page.setProperty("vernier", "plain")
         page_layout = QVBoxLayout(page)
@@ -3191,7 +3257,7 @@ class WindowsApplication(QWidget):
         header_layout = QVBoxLayout(header)
         header_layout.setContentsMargins(24, 0, 24, 0)
         header_layout.setSpacing(round(tokens.PAGE_SECTION_GAP))
-        while layout.count() > 1:
+        while layout.count():
             header_layout.addWidget(widgets.take_widget(layout))
         page_layout.addWidget(header)
         page_layout.setAlignment(header, Qt.AlignmentFlag.AlignHCenter)
@@ -3477,7 +3543,7 @@ class WindowsApplication(QWidget):
             N_("Shows a separate pinned drop target and verified arrivals from this PC."), "transfer",
             lambda: tr("Pinned portal {state}").format(
                 state=tr("On" if (self._config or current).pinned_portal.get("enabled") else N_("Off"))))
-        return [(N_("Transfers"), [destination, receiving, activity, clipboard]),
+        return [(N_("Transfers"), [clipboard, destination, receiving, activity]),
                 (N_("Advanced"), [pinned])]
 
     def _readiness_capabilities(self, current):
@@ -3672,13 +3738,6 @@ class WindowsApplication(QWidget):
         if self.sidebar.by_task == enabled:
             return
         self.sidebar.set_by_task(enabled)
-        names = {key: tr(title) for key, title, _purpose in pages_win.PAGES}
-        with QSignalBlocker(self.page_choice):
-            selected = self.page_choice.currentData()
-            self.page_choice.clear()
-            for key in self.sidebar.keys:
-                self.page_choice.addItem(names[key], key)
-            self.page_choice.setCurrentIndex(self.page_choice.findData(selected))
 
     def _set_sidebar_by_task(self, enabled: bool) -> None:
         try:
@@ -3906,9 +3965,6 @@ class WindowsApplication(QWidget):
             from list_rows import balance_switches
             balance_switches(current_scroll)
         self.sidebar.select("app" if key == "parity" else key)
-        self.page_choice.blockSignals(True)
-        self.page_choice.setCurrentIndex(self.page_choice.findData("app" if key == "parity" else key))
-        self.page_choice.blockSignals(False)
         if fit_after_footer:
             # Fit with the updated footer and viewport before the returning page is used.
             self.footer_note.parentWidget().layout().activate()
@@ -4008,7 +4064,7 @@ class WindowsApplication(QWidget):
         crossing = self.crossing_page
         if getattr(crossing, "showing_advanced_edges", False):
             crossing.show_advanced_edges(False)
-        for button in (crossing.arrange_button, crossing.precision_button,
+        for button in (crossing.arrange_button,
                        crossing.other_ways_button, crossing.ways_help_button,
                        self.profile_archive_toggle):
             if button.isChecked():
@@ -4052,13 +4108,14 @@ class WindowsApplication(QWidget):
             on_cycle=self._set_shortcut_cycle,
             on_repair=self._re_pair,
             on_pair_nearby=self._start_nearby,
+            on_connect=self._connect_computer,
             group_runtime=self.groups,
             peer_kind="computer",
             on_pin=self._set_peer_pin,
             on_screen_view=self.screen_view_feature.toggle,
-            screen_view_info=lambda peer: (self.screen_view_feature.can_toggle(peer),
+            screen_view_info=lambda peer: (self.screen_view_feature.can_toggle(peer, peers=self._peer_entries),
                                           self.screen_view_feature.service.viewing(peer),
-                                          self.screen_view_feature.caption(peer)),
+                                          self.screen_view_feature.caption(peer, peers=self._peer_entries)),
             on_send_input=(None if platform_parts.WAYLAND else
                            lambda ident: self._send_to_from_tray(protocol.read_id(ident))),
         )
@@ -4723,7 +4780,8 @@ class WindowsApplication(QWidget):
         with self._status_lock:
             return self._diagnostics.export(
                 platform="linux" if sys.platform.startswith("linux") else "windows",
-                app_version=VERSION, os_version=os_version, wire_version=protocol.LINK_VERSION,
+                app_version=VERSION, app_build=packaged_build(), os_version=os_version,
+                wire_version=protocol.LINK_VERSION,
                 feature="connection", last_connection_outcome=self._diagnostic_outcome,
                 include_diagnostics=include_diagnostics)
 
@@ -4867,6 +4925,9 @@ class WindowsApplication(QWidget):
         module.body.addWidget(self.admin_switch)
         self.admin_note = widgets.label("", "note", wrap=True)
         module.body.addWidget(self.admin_note)
+        self.admin_restart = QPushButton(tr("Restart with admin"))
+        self.admin_restart.clicked.connect(lambda: self._set_admin_mode(True, restart=True))
+        module.body.addWidget(self.admin_restart)
         module.body.addWidget(widgets.label(
             tr("Use Windows permission prompts locally."), "note", wrap=True))
         self._refresh_admin_mode()
@@ -4880,9 +4941,13 @@ class WindowsApplication(QWidget):
             reason = admin_mode.unavailable_reason()
             self._admin_once = not reason and admin_mode.session_only()
             elevated_session = bool(reason) and admin_mode.running_as_another_administrator()
-        except OSError:
+        except Exception:
             self._admin_mode_enabled = False
             reason = tr("Beamer could not read this PC's administrator setting. Restart Beamer to try again.")
+        self._admin_limited = (bool(getattr(sys, "frozen", False))
+                               and not platform_parts.firewall.is_elevated())
+        self.admin_restart.setVisible(self._admin_limited and not reason)
+        self.admin_restart.setEnabled(not reason)
         self.admin_switch.blockSignals(True)
         self.admin_switch.setChecked(elevated_session or (self._admin_mode_enabled and not reason))
         self.admin_switch.blockSignals(False)
@@ -4899,14 +4964,28 @@ class WindowsApplication(QWidget):
             self.admin_note.setText(reason or tr(
                 "Lets Beamer control administrator windows. Changing this restarts Beamer and may require Windows approval."))
         self._admin_reason = reason
+        if self._admin_limited:
+            detail = self.admin_note.text() if reason or self._admin_once else ""
+            self.admin_note.setText((self._admin_warning() + " " + detail).strip())
         self._refresh_setup_card()
 
-    def _set_admin_mode(self, enabled: bool) -> None:
+    def _admin_warning(self) -> str:
+        message = tr("Beamer started without admin rights. Windows blocks control of admin windows, so input can stop.")
+        if self._admin_reason:
+            return message
+        return message + " " + tr("In Readiness, choose Restart with admin.")
+
+    def _admin_notice(self, message: str) -> None:
+        self._on_alert(tr("Beamer"), message)
+        self._notice_page = "readiness"
+
+    def _set_admin_mode(self, enabled: bool, *, restart=False) -> None:
         import admin_mode
         self.admin_switch.blockSignals(True)
         self.admin_switch.setChecked(self._admin_mode_enabled)
         self.admin_switch.blockSignals(False)
         self.admin_switch.setEnabled(False)
+        self.admin_restart.setEnabled(False)
         self.admin_note.setText(tr("Waiting for Windows permission…"))
         # The setup card's Turn on follows the switch, so a second press cannot ask twice.
         self._refresh_setup_card()
@@ -4914,7 +4993,11 @@ class WindowsApplication(QWidget):
         def work():
             result = None
             try:
-                if not admin_mode.change(enabled, config_path=self.config_path):
+                if restart and admin_mode.enabled():
+                    started = admin_mode.relaunch_if_required(self.config_path, hidden=False)
+                else:
+                    started = admin_mode.change(enabled, config_path=self.config_path)
+                if not started:
                     result = False
             except Exception as exc:
                 LOGGER.exception("Could not change administrator mode")
@@ -4933,8 +5016,13 @@ class WindowsApplication(QWidget):
         self.admin_switch.blockSignals(True)
         self.admin_switch.setChecked(self._admin_mode_enabled)
         self.admin_switch.blockSignals(False)
-        self.admin_switch.setEnabled(True)
-        self.admin_note.setText(str(error))
+        self.admin_switch.setEnabled(not self._admin_reason)
+        self.admin_restart.setEnabled(not self._admin_reason)
+        message = str(error)
+        if self._admin_limited:
+            message = f"{message} {self._admin_warning()}"
+            self._admin_notice(message)
+        self.admin_note.setText(message)
         self._refresh_setup_card()
 
     def _redirect_text(self) -> str:
@@ -5110,8 +5198,8 @@ class WindowsApplication(QWidget):
         refresh_fg = getattr(self.sender, "refresh_foreground_app", None)
         if callable(refresh_fg):
             refresh_fg()
-        local_supported = platform.system() == "Windows" or (
-            platform.system() == "Linux" and not platform_parts.WAYLAND
+        local_supported = _NATIVE_PLATFORM == "win32" or (
+            _NATIVE_PLATFORM.startswith("linux") and not platform_parts.WAYLAND
         )
         if self._config is None or (not self._config.hold_full_screen and not (
             self._config.own_screens_hold_full_screen and local_supported
@@ -5120,9 +5208,9 @@ class WindowsApplication(QWidget):
             self.sender.set_local_full_screen(False)
         else:
             try:
-                if platform.system() == "Windows":
+                if _NATIVE_PLATFORM == "win32":
                     full_screen = desktop_win.full_screen_app()
-                elif platform.system() == "Linux" and not platform_parts.WAYLAND:
+                elif _NATIVE_PLATFORM.startswith("linux") and not platform_parts.WAYLAND:
                     full_screen = platform_parts.desktop.full_screen_app()
                 else:
                     full_screen = None
@@ -5142,12 +5230,18 @@ class WindowsApplication(QWidget):
         # Queued from the link thread: a stalled GUI thread can deliver it after the window closed.
         if not blocked_input.still_blocking(blocker, kind):
             return
-        if (self.blocked_input.blocked(blocker, kind) and kind == "admin"
-                and self._admin_setup_needed()):
-            self._show_admin_input_offer()
+        if self.blocked_input.blocked(blocker, kind) and kind == "admin":
+            if self._admin_limited:
+                self._admin_notice(self._admin_warning())
+            elif self._admin_setup_needed():
+                self._show_admin_input_offer()
 
     def _offer_admin_on_launch(self, release: str) -> None:
-        if self._closing or self._setup_platform() != "windows" or not self._admin_setup_needed():
+        if self._closing or self._setup_platform() != "windows":
+            return
+        if self._admin_limited:
+            self._admin_notice(self._admin_warning())
+        if not self._admin_setup_needed():
             return
         record = self._setup_flow.record
         if record.admin_prompt_disabled or record.admin_prompt_release == release:
@@ -5194,7 +5288,9 @@ class WindowsApplication(QWidget):
                     and self._admin_setup_needed() and not self._closing):
                 self._set_admin_mode(True)
 
+        from setup_once_ui import time_dialog
         offer.finished.connect(finished)
+        time_dialog(offer)
         offer.show()
 
     def _on_alert(self, title: str, message: str) -> None:
@@ -5202,13 +5298,13 @@ class WindowsApplication(QWidget):
             return
         if matches_translation(
                 message, "Can't cross to {name}: it is being driven from {other}.",
-                "Can't cross to {name}: another machine is driving it.",
+                "Can't cross to {name}: another computer is driving it.",
                 "Can't cross to {name}: it is driving {other}.",
-                "Can't cross to {name}: it is driving another machine."):
+                "Can't cross to {name}: it is driving another computer."):
             self._last_refusal = message
             self._refresh_tray_state()
-            if not self._refusal_notices.allow(message):
-                return
+        if not self._refusal_notices.allow(message):
+            return
         if matches_translation(
                 message, "Cannot switch — {status}", "Cannot switch — {reason}",
                 "Cannot switch — {name} could not be reached while this PC is being driven",
@@ -5216,11 +5312,23 @@ class WindowsApplication(QWidget):
                 "Cannot switch — on this desktop input goes to another machine only by pushing the pointer through an edge"):
             QApplication.beep()
         self._audio_notification = None
+        page = peerlist.notice_page(message)
+        self._notice_page = page
+        if self.isVisible():
+            self._footer_notice = (self._page, message, time.monotonic() + 15)
+            self._refresh_close_footer()
+            QTimer.singleShot(15100, self, self._refresh_close_footer)
         if sys.platform.startswith("linux"):
             import portal
 
             if portal.sandboxed():
-                portal.notify(title, self._shown(message))
+                if page:
+                    expires = time.monotonic() + 60
+                    portal.notify(title, self._shown(message),
+                                  activate=lambda action, token: self.bridge.notice_activated.emit(page, token),
+                                  current=lambda: not self._closing and time.monotonic() < expires)
+                else:
+                    portal.notify(title, self._shown(message))
                 return
         self.tray.showMessage(title, self._shown(message), QIcon(str(ICON_PATH)), 4000)
 
@@ -6163,6 +6271,11 @@ class WindowsApplication(QWidget):
         self._clipboard_progress({'state': 'idle', 'direction': '', 'done': 0, 'total': 0, 'detail': 'Clipboard settings saved.'})
 
     def _clipboard_progress(self, status):
+        if 'peer' in status:
+            message = clipboard_sync.send_problem_text(status['detail'], self._label_of(status['peer']))
+            status = {**status, 'detail': message}
+            if self._transfer_notices.allow(message):
+                self.bridge.alert.emit(core_alpha.titled("Beamer"), message)
         self._clipboard_status = dict(status)
 
     def clipboard_status(self):
@@ -6245,7 +6358,9 @@ class WindowsApplication(QWidget):
 
     def _file_send_notice(self, row) -> None:
         peer = self._label_of(bytes.fromhex(row["peer"]))
-        self.bridge.alert.emit(core_alpha.titled("Beamer"), send_status_text(row["state"], peer, row["error"]))
+        message = send_status_text(row["state"], peer, row["error"])
+        if self._transfer_notices.allow(message):
+            self.bridge.alert.emit(core_alpha.titled("Beamer"), message)
 
     def _show_file_receive_prompt(self, row) -> None:
         ident, peer = row["id"], row["peer"]
@@ -6273,7 +6388,9 @@ class WindowsApplication(QWidget):
                     self.files_page.reflect_settings(self._config)
             self.files.respond_to_offer(ident, clicked in (once, always))
 
+        from setup_once_ui import time_dialog
         prompt.finished.connect(finished)
+        time_dialog(prompt)
         prompt.show()
 
     def _save_files_setting(self, key: str, value, *, author=True) -> bool:
@@ -6300,12 +6417,12 @@ class WindowsApplication(QWidget):
     def _send_to(self, peer: bytes, message: dict) -> bool:
         return self.sender.send_to(peer, message) or self.server.send(peer, message)
 
-    def _paired_setup_route(self, peer):
+    def _paired_setup_route(self, peer, cap=setup_once.CAPABILITY):
         ident = protocol.read_id(peer)
         link = self.sender.links._link(ident)
-        if setup_once.outgoing_link(link):
+        if setup_once.outgoing_link(link, cap):
             return True, link.post
-        if setup_once.CAPABILITY in self.server.group_caps_of(ident):
+        if cap in self.server.group_caps_of(ident):
             return True, lambda message: self.server.send(ident, message)
         return bool((link is not None and link.live()) or ident in self.server.links()), None
 
@@ -6328,8 +6445,9 @@ class WindowsApplication(QWidget):
         setup = getattr(self, "paired_setup", None)
         if setup is None:
             return
+        setup.refresh_access(self._audio_settings_changed, self._refresh_key_routes)
         timer = self._paired_setup_timer
-        if self._closing or not setup.queue.needs_poll():
+        if self._closing or not setup.needs_poll():
             timer.stop()
         elif not timer.isActive():
             timer.start()
@@ -6338,14 +6456,18 @@ class WindowsApplication(QWidget):
             note.setText(text)
             note.setVisible(bool(text))
         revokes = getattr(self, "_paired_setup_screen_revokes", None)
-        peers = tuple((peer, setup.label(peer)) for peer in setup.queue.grants("screen_view"))
+        peers = tuple((peer, "screen_view", tr("Turn off screen access for {computer}").format(
+            computer=setup.label(peer))) for peer in setup.queue.grants("screen_view")) + tuple(setup.media_access())
         if revokes is not None and peers != getattr(self, "_paired_setup_last_revokes", None):
             self._paired_setup_last_revokes = peers
             while revokes.count():
                 revokes.takeAt(0).widget().deleteLater()
-            for peer, name in peers:
-                button = widgets.ActionButton(tr("Turn off screen access for {computer}").format(computer=name))
-                button.clicked.connect(lambda _checked=False, peer=peer: self._revoke_paired_screen(peer))
+            for peer, feature, text in peers:
+                button = widgets.ActionButton(text)
+                if feature == "screen_view":
+                    button.clicked.connect(lambda _checked=False, peer=peer: self._revoke_paired_screen(peer))
+                else:
+                    button.clicked.connect(lambda _checked=False, p=peer, f=feature: setup.edit_access(p, f))
                 revokes.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _revoke_paired_screen(self, peer):
@@ -6355,7 +6477,7 @@ class WindowsApplication(QWidget):
             self._paired_setup_changed()
 
     def _receive_paired_setup(self, *args):
-        if feature_flags.PAIRED_SETUP_ENABLED and not self._closing:
+        if not self._closing:
             self.paired_setup.receive(*args)
             if hasattr(self, "machines") and self._page == "computers":
                 self._refresh_window()
@@ -6376,6 +6498,19 @@ class WindowsApplication(QWidget):
         return field is not None and getattr(self._config, field, False) is True
 
     def _paired_setup_apply(self, peer, feature, value):
+        if feature in setup_once.MEDIA_FEATURES:
+            if feature == "audio_switch_receive" and value:
+                from core import audio_product
+                try:
+                    raw = self._window_settings(force=True).get("audio_follow")
+                    if not audio_product.effective_peer_route(raw, peer)["muted"]:
+                        return True
+                    updated = audio_product.set_peer_route(raw, peer, muted=False)
+                    app_config.set_audio_follow(self.config_path, updated)
+                    self._window_settings(force=True)
+                except (ConfigError, OSError, ValueError):
+                    return False
+            return True  # The pairing journal is the permission store.
         if feature in setup_once.PREFERENCES:
             current = self._pinned_portal_config()
             if current["peer_id"] not in ("", peer) and current["enabled"]:
@@ -6479,13 +6614,22 @@ class WindowsApplication(QWidget):
             return self.server.send(peer, message)
         return False
 
-    def _receive_desktop_action(self, peer, message):
+    def _receive_desktop_action(self, peer, message, *, outbound=False):
         data = protocol.read_desktop_action(message)
         if (data is None or not feature_flags.BEAM_ENABLED
                 or not self._desktop_peer_allowed(peer, receive=True)):
             return False
-        return self.local_actions.command(data["action"], data.get("desktop"),
-                                          allowed=lambda: self._desktop_peer_allowed(peer, receive=True))
+
+        def session():
+            if outbound:
+                link = self.sender.links._link(peer)
+                return link.desktop_action_session() if link is not None else None
+            return self.server.desktop_action_session(peer)
+
+        original = session()
+        return original is not None and self.local_actions.command(
+            data["action"], data.get("desktop"),
+            allowed=lambda: session() is original and self._desktop_peer_allowed(peer, receive=True))
 
     def _send_file_to(self, peer: bytes, message: dict) -> bool:
         if message.get("data", {}).get("kind") == "offer" and not self._mobile_file_allowed(peer):
@@ -6915,7 +7059,7 @@ class WindowsApplication(QWidget):
         caps.append(protocol.CLIPBOARD_FILE_PASTE_CAPABILITY)
         caps.append(protocol.SHARED_POINTER_CAPABILITY)
         caps.append(protocol.WIDE_RESISTANCE_CAPABILITY)
-        caps.append(protocol.SETUP_ONCE_CAPABILITY)
+        caps.extend((protocol.SETUP_ONCE_CAPABILITY, protocol.MEDIA_SETUP_CAPABILITY))
         if getattr(getattr(self, "groups", None), "capability_available", False):
             caps.append(group_runtime.CAPABILITY)
         if getattr(getattr(self, 'book', None), 'node_session', None) is not None:
@@ -7019,7 +7163,8 @@ class WindowsApplication(QWidget):
         self._refresh_phone_offer()
 
     def _refresh_phone_offer(self):
-        if not feature_flags.PHONE_FEATURES:
+        if not feature_flags.phone_qr_enabled():
+            self.pocket_pairing.set_offer(None, note=tr("Phone pairing codes are unavailable."))
             return
         service = self.pairing
         if service is None or service.error:
@@ -7038,6 +7183,9 @@ class WindowsApplication(QWidget):
         self._refresh_pairing()
 
     def _refresh_phone_codes(self):
+        if not feature_flags.phone_qr_enabled():
+            self.pocket_pairing.set_offer(None, note=tr("Phone pairing codes are unavailable."))
+            return
         service = self.pairing
         if service is None or service.error:
             self.pocket_pairing.set_offer(None, note=tr("Pairing is unavailable. Check Readiness, then refresh pairing codes."))
@@ -7047,10 +7195,14 @@ class WindowsApplication(QWidget):
         code = service.code if service is not None else None
         inner = service.qr_text(address) if code and address and not hidden else None
         note = tr("Computer names and addresses are hidden. Change address privacy in Computers → Connection to show live pairing codes.") if hidden else ''
-        if service is not None and not code and service.outcome not in (None, "expired", "paired"):
+        if not code and service.outcome == "known":
+            note = tr("This computer still remembers the phone. Remove the pairing on both devices, then scan a new code.")
+        elif not code and service.outcome == "known_there":
+            note = tr("Pocket may still remember this computer. Remove the pairing on both devices, then scan a new code.")
+        elif not code and service.outcome not in (None, "expired", "paired"):
             note = tr("Pairing ended. Refresh pairing codes to try again.")
         self.pocket_pairing.set_offer(inner, service.seconds_left if code else 0,
-                                     code or '', address if not hidden else '', note)
+                                     code if code and not hidden else '', address if not hidden else '', note)
 
     def _close_phone_pairing(self) -> None:
         if not self._pairing_open or getattr(self, "_pairing_owner", "computer") != "phone":
@@ -8803,6 +8955,20 @@ class WindowsApplication(QWidget):
         module.body.addWidget(self.cursor_centering_label)
         module.body.addWidget(self.cursor_centering_choice.view)
         module.body.addWidget(self.cursor_centering_note)
+        self.centre_pointer_on_leave_switch = widgets.Switch(tr("Centre pointer when leaving"))
+        self.centre_pointer_on_leave_switch.setChecked(
+            bool(getattr(self._config, "centre_pointer_on_leave", return_edge.CENTRE_POINTER_ON_LEAVE_DEFAULT))
+        )
+        self.centre_pointer_on_leave_switch.toggled.connect(self._set_centre_pointer_on_leave)
+        self.centre_pointer_on_leave_note = widgets.label(
+            tr(
+                "Park this computer's pointer in the middle of the screen it left from when control moves away. "
+                "Applies only to this computer."
+            ),
+            "note", wrap=True,
+        )
+        module.body.addWidget(self.centre_pointer_on_leave_switch)
+        module.body.addWidget(self.centre_pointer_on_leave_note)
         self.shake_sensitivity = QComboBox()
         self.shake_sensitivity.setAccessibleName(tr("Shake sensitivity"))
         self.shake_sensitivity.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -8977,15 +9143,19 @@ class WindowsApplication(QWidget):
                 outcome = event(settings, *args, **options)
                 if outcome.get("accepted", True):
                     self._carry_crossing(outcome, phase="persist")
+            self._last_profile_event_reason = outcome.get("reason", "")
             if not outcome.get("accepted", True):
                 if event is crossing_state.set_screen_name and outcome.get("reason") == "profile_changed":
                     self.crossing_page._cancel_screen_rename()
                     return False
-                message = {"desk_full": tr("This desk is full. Remove an unused profile before adding more ways."),
-                           "invalid_name": tr("Give the profile a name of 1 to 32 characters."),
-                           "size_arrangement": tr("That size would overlap a screen or change a crossing."),
-                           "invalid_resolution": tr("Enter a width and height in pixels.")}.get(
-                               outcome.get("reason"), tr("These ways could not be changed."))
+                reason = outcome.get("reason")
+                if reason in ("size_arrangement", "invalid_resolution", "resolution_range", "resolution_too_large"):
+                    from core import screen_sizes
+                    message = screen_sizes.feedback_message(reason)
+                else:
+                    message = {"desk_full": tr("This desk is full. Remove an unused profile before adding more ways."),
+                               "invalid_name": tr("Give the profile a name of 1 to 32 characters.")}.get(
+                                   reason, tr("These ways could not be changed."))
                 if overview is not None:
                     overview.set_profile_error(message)
                 elif event is not crossing_state.set_screen_resolution:
@@ -9101,6 +9271,12 @@ class WindowsApplication(QWidget):
             with QSignalBlocker(self.escape_home_switch):
                 self.escape_home_switch.setChecked(bool(getattr(self._config, "escape_home", False)))
             self.escape_home_switch.setEnabled(self._config is not None)
+        if hasattr(self, "centre_pointer_on_leave_switch"):
+            with QSignalBlocker(self.centre_pointer_on_leave_switch):
+                self.centre_pointer_on_leave_switch.setChecked(
+                    bool(getattr(self._config, "centre_pointer_on_leave", return_edge.CENTRE_POINTER_ON_LEAVE_DEFAULT))
+                )
+            self.centre_pointer_on_leave_switch.setEnabled(self._config is not None)
         with QSignalBlocker(self.shake_sensitivity):
             self.shake_sensitivity.setCurrentIndex(
                 self.shake_sensitivity.findData(profiles.shake_sensitivity_choice(settings)))
@@ -9515,7 +9691,9 @@ class WindowsApplication(QWidget):
         self.sender._local_screens.reset()
 
     def _refresh_own_displays(self) -> None:
-        if hasattr(self.sender, "_desktop_module") and platform.system() in ("Windows", "Linux"):
+        if hasattr(self.sender, "_desktop_module") and (
+            _NATIVE_PLATFORM == "win32" or _NATIVE_PLATFORM.startswith("linux")
+        ):
             desktop = self.sender._desktop_module()
             refresh = getattr(desktop, "refresh_qt_screens", None)
             if callable(refresh):
@@ -9758,11 +9936,13 @@ class WindowsApplication(QWidget):
                 settings = app_config.load_settings(self.config_path)
                 entry = next((item for item in settings["peers"] if item.get("id") == peer), None)
                 if entry is None:
+                    self._on_alert("Beamer", tr("This computer is no longer paired."))
                     return
                 entry["shortcut_cycle"] = bool(enabled)
                 app_config.write_settings(self.config_path, settings)
         except (ConfigError, OSError):
             LOGGER.exception("Shortcut cycle setting could not be saved")
+            self._on_alert("Beamer", tr("Could not save the computer setting. Check the pairing and try again."))
             return
         self._read_crossing()
         self.sender.refresh()
@@ -10218,6 +10398,13 @@ class WindowsApplication(QWidget):
         self._persist()
         self.sender.update_config(self._config)
 
+    def _set_centre_pointer_on_leave(self, enabled: bool) -> None:
+        if self._config is None:
+            return
+        self._config.centre_pointer_on_leave = bool(enabled)
+        self._persist()
+        self.sender.update_config(self._config)
+
     def _save_crossing_excluded_apps(self) -> bool:
         timer = getattr(self, "_crossing_exclusions_timer", None)
         if timer is not None:
@@ -10354,13 +10541,11 @@ class WindowsApplication(QWidget):
         else:
             shortcut.stop()
 
-    def _set_media_policy(self, value: str) -> None:
-        if self._config is None or value not in media_key_policy.POLICIES:
-            return
-        self._config.media_policy = value
-        self._persist()
-        self.sender.update_config(self._config)
-        self.server.key_routes_changed()
+    def _media_receive_changed(self, enabled):
+        cfg = self._config
+        policy, sources = key_routes.receive_settings(
+            cfg.media_policy, cfg.key_route_sources, self._media_peers, enabled)
+        self._save_key_routes(sources=sources, media_direction="receive", media_policy=policy)
 
     def _record_home_chord(self, value: str) -> None:
         if self._config is None or not ways.valid_jump_key(value):
@@ -10586,8 +10771,8 @@ class WindowsApplication(QWidget):
         module.body.addWidget(self.input_mode_choice.view)
         if platform_parts.WAYLAND:
             module.body.addWidget(widgets.label(tr("Wayland can send keyboard and mouse together only. Choose Keyboard and mouse to send from this PC."), "note", wrap=True))
-        module.body.addWidget(widgets.label(tr("Send input to one other computer; the unselected device stays here. Use the destination picker and Send input or your shortcut. Changing this choice brings input back."), "note", wrap=True))
-        module.body.addWidget(widgets.label(tr("For separate sources, choose Keyboard only or Mouse only here, then choose the sources on the receiving computer. This choice applies only here."), "note", wrap=True))
+        module.body.addWidget(widgets.label(tr("Choose a computer, then use Send input or your shortcut. The unselected device stays here."), "note", wrap=True))
+        module.body.addWidget(widgets.label(tr("For separate sources, choose Keyboard only or Mouse only on each sending computer."), "note", wrap=True))
         return module
 
     def _input_sources_module(self, current: Config) -> QWidget:
@@ -10612,14 +10797,14 @@ class WindowsApplication(QWidget):
         for menu in self.source_choices.values():
             menu.currentIndexChanged.connect(self._set_input_sources)
         self.independent_sources_switch.setToolTip(tr("Automatic accepts an available source. This computer keeps that device local. Local devices remain usable for recovery. Changing a source ends its current sharing. These choices apply only here."))
-        module.body.addWidget(widgets.label(tr("Choose a source for each device. Changes end current sharing; local devices stay available for recovery."), "note", wrap=True))
+        module.body.addWidget(widgets.label(tr("Changing a source ends sharing for that device. You can still use local devices."), "note", wrap=True))
         self.shared_pointer_switch = widgets.Switch(tr("Let paired computers share control"))
         self.shared_pointer_switch.setFont(theme.font(theme.TYPE["body"]))
         self.shared_pointer_switch.setChecked(bool(current.shared_pointer_mode))
         self.shared_pointer_switch.toggled.connect(self._set_shared_pointer_mode)
         module.body.addWidget(self.shared_pointer_switch)
         self.shared_pointer_note = widgets.label(
-            tr("Paired computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer."),
+            tr("Use any paired keyboard or mouse on the computer with the pointer."),
             "note", wrap=True,
         )
         module.body.addWidget(self.shared_pointer_note)
@@ -10689,7 +10874,7 @@ class WindowsApplication(QWidget):
         module.body.addWidget(self.route_status)
         if platform_parts.WAYLAND:
             module.body.addWidget(widgets.label(tr("Always sending chosen keys is not available on Wayland. You can allow routed keys from another computer below."), "note", wrap=True))
-        module.body.addWidget(widgets.label(tr("Chosen keys go to that computer wherever the pointer is, once it allows them. Without a link or permission, they work here, even while driving another computer. Follow keyboard uses normal crossing; Mouse only keeps media and brightness keys here."), "note", wrap=True))
+        module.body.addWidget(widgets.label(tr("Without a connection or permission, the key works here. Mouse only keeps media and brightness keys here."), "note", wrap=True))
         self.route_media_target.currentIndexChanged.connect(lambda *_: self._key_route_target_changed("media"))
         self.route_custom_target.currentIndexChanged.connect(lambda *_: self._key_route_target_changed("custom"))
         self.route_key.currentIndexChanged.connect(self._refresh_key_routes)
@@ -10697,6 +10882,10 @@ class WindowsApplication(QWidget):
 
     def _key_route_sources_module(self) -> QWidget:
         module = widgets.Module(tr("Allow routed keys here"), alpha="keyboard-key-route-sources")
+        self.media_policy_module = widgets.Module(tr("Media keys"))
+        self.media_receive = widgets.Switch(tr("Let other computers send media keys here"))
+        self.media_policy_module.body.addWidget(self.media_receive)
+        self.media_receive.toggled.connect(self._media_receive_changed)
         self.route_source = QComboBox()
         self.route_source.setAccessibleName(tr("Allow routed keys from"))
         self.route_source.setMaximumWidth(320)
@@ -10720,7 +10909,7 @@ class WindowsApplication(QWidget):
         self.route_custom_allow = widgets.Switch(tr("Allow this key"))
         self.route_custom_allow.setFont(theme.font(theme.TYPE["body"]))
         module.body.addWidget(self.route_custom_allow)
-        module.body.addWidget(widgets.label(tr("Only keys allowed here can arrive from the chosen computer without sending its whole keyboard. These permissions and destinations stay on this computer."), "note", wrap=True))
+        module.body.addWidget(widgets.label(tr("Only keys allowed here can arrive from the chosen computer."), "note", wrap=True))
         self._refresh_key_routes()
         self.route_source.currentIndexChanged.connect(self._refresh_key_routes)
         self.route_receive_key.currentIndexChanged.connect(self._refresh_key_routes)
@@ -10728,26 +10917,33 @@ class WindowsApplication(QWidget):
         self.route_custom_allow.toggled.connect(lambda *_: self._key_route_source_changed("custom"))
         return module
 
-    def _refresh_key_routes(self, *_ignored) -> None:
-        if not hasattr(self, "route_custom_allow") or self._config is None:
+    def _refresh_key_routes(self, *_ignored, config=None) -> None:
+        cfg = config or self._config
+        if not hasattr(self, "route_custom_allow") or cfg is None:
             return
-        routes, sources = self._config.key_routes, self._config.key_route_sources
+        routes, sources = cfg.key_routes, cfg.key_route_sources
         entries = peerlist.desktops(self._peer_entries)
         hide = self._hide_addresses()
         peers = {entry["id"]: peerlist.label_for(entries, peer_id=entry["id"], hide=hide) or tr("Computer")
                  for entry in entries
                  if protocol.read_id(entry.get("id")) is not None}
         held = set(routes.values()) | {source for values in sources.values() for source in values}
+        self._media_peers = tuple(peers)
         for peer in sorted(held - peers.keys()):
             peers[peer] = tr("Unavailable computer")
         self._key_route_peer_names = peers
         choices = [("", tr("Follow keyboard")), *peers.items()]
-        media_targets = {routes.get(key, "") for key in key_routes.MEDIA_KEYS}
-        media_target = next(iter(media_targets)) if len(media_targets) == 1 else "mixed"
+        media_choices, media_target = key_routes.media_choices(cfg.media_policy, cfg.media_route_mode, routes, peers)
+        setup = getattr(self, "paired_setup", None)
+        granted = setup.queue.active_grants("media_receive") if setup else ()
+        blocked = self.media_receive.blockSignals(True)
+        self.media_receive.setChecked(bool(granted) or media_key_policy.permits_receive(cfg.media_policy))
+        self.media_receive.blockSignals(blocked)
+        if hasattr(self, "media_receive_note"):
+            self.media_receive_note.setText(key_routes.receive_note(cfg.media_policy, cfg.media_route_mode, sources, granted))
         selected = self.route_source.currentData() or ""
         for menu, items, value in (
-                (self.route_media_target, choices + ([("mixed", tr("Custom media destinations"))]
-                    if media_target == "mixed" else []), media_target),
+                (self.route_media_target, media_choices, media_target),
                 (self.route_custom_target, choices, routes.get(self.route_key.currentData(), "")),
                 (self.route_source, [("", tr("Choose a paired computer")), *peers.items()], selected)):
             blocked = menu.blockSignals(True)
@@ -10760,14 +10956,15 @@ class WindowsApplication(QWidget):
         for switch, keys in ((self.route_media_allow, key_routes.MEDIA_KEYS),
                              (self.route_custom_allow, (self.route_receive_key.currentData(),))):
             blocked = switch.blockSignals(True)
-            switch.setChecked(bool(source and any(source in sources.get(key, ()) for key in keys)))
+            switch.setChecked(bool(source and (switch is self.route_media_allow and source in granted
+                                               or any(source in sources.get(key, ()) for key in keys))))
             switch.setEnabled(bool(source))
             switch.blockSignals(blocked)
         labels = dict(key_routes.KEY_CHOICES)
         custom = [tr("{key} to {machine}").format(key=tr(labels[key]), machine=peers.get(target, tr("Unavailable computer")))
                   for key, target in routes.items() if key not in key_routes.MEDIA_KEYS]
-        self.route_summary.setText(tr("Advanced routes: {routes}").format(routes=", ".join(custom))
-                                  if custom else tr("Advanced keys follow the keyboard unless included in Media keys above."))
+        self.route_summary.setText(tr("Individual keys: {routes}").format(routes=", ".join(custom))
+                                  if custom else tr("Other keys follow the keyboard unless you choose a destination."))
         self._refresh_key_route_status()
 
     def _refresh_key_route_status(self) -> None:
@@ -10776,42 +10973,32 @@ class WindowsApplication(QWidget):
         server = getattr(self, "server", None)
         statuses = server.key_route_status() if server is not None else {}
         self.route_status.setText(key_routes.status_text(self._config.key_routes, statuses,
-            getattr(self, "_key_route_peer_names", {})))
+            getattr(self, "_key_route_peer_names", {}), getattr(self, "paired_setup", None)))
 
-    def _save_key_routes(self, routes=None, sources=None, media_direction=None, media_policy=None) -> None:
+    def _save_key_routes(self, routes=None, sources=None, media_direction=None, media_policy=None, revoke=None) -> None:
         cfg = self._config
-        before = (cfg.key_routes, cfg.key_route_sources, cfg.media_policy)
-        same_before = None
-        seen_before = getattr(self, "_same_seen", None)
-        shared_reaffirmation = False
+        before = (cfg.key_routes, cfg.key_route_sources, cfg.media_policy, cfg.media_route_mode)
         if routes is not None:
             cfg.key_routes = routes
         if sources is not None:
             cfg.key_route_sources = sources
         if media_direction is not None or media_policy is not None:
-            cfg.media_policy = media_policy or media_key_policy.allowing(cfg.media_policy, media_direction)
-            # _persist stamps changed values; choosing the same media direction still authors it.
-            if cfg.media_policy == before[2]:
-                same_before = (cfg.same_stamps, cfg.same_set_at, cfg.same_by)
-                held = settings_sync.held_stamps(cfg.same_stamps, cfg.same_set_at, cfg.same_by)
-                stamps, stamp = settings_sync.stamp_changes(held, {}, {"media_policy": cfg.media_policy},
-                    cfg.machine_id, floor=max(cfg.same_set_at, cfg.design_set_at))
-                cfg.same_stamps = settings_sync.stored_stamps(stamps)
-                shared_reaffirmation = cfg.same_on_both and "shortcut" in cfg.same_groups
-                if shared_reaffirmation:
-                    cfg.same_set_at, cfg.same_by = stamp, cfg.machine_id
+            cfg.media_policy, cfg.media_route_mode = key_routes.edit_media(
+                cfg.media_policy, cfg.media_route_mode, media_direction, media_policy, cfg.key_routes)
         if self._persist():
             self.sender.update_config(cfg)
+            setup = getattr(self, "paired_setup", None)
+            if setup is not None:
+                if routes is not None:
+                    setup.media_targets(key_routes.media_targets(
+                        cfg.media_policy, cfg.media_route_mode, cfg.key_routes, self._media_peers))
+                elif media_direction == "receive" and not media_key_policy.permits_receive(cfg.media_policy):
+                    setup.revoke_media()
+                elif revoke:
+                    setup.revoke_media(revoke)
             self.server.key_routes_changed()
-            if shared_reaffirmation:
-                self._send_same()
         else:
-            cfg.key_routes, cfg.key_route_sources, cfg.media_policy = before
-            if same_before is not None:
-                cfg.same_stamps, cfg.same_set_at, cfg.same_by = same_before
-                if hasattr(self, "_same_seen"):
-                    self._same_seen = seen_before
-        self.media_policy_choice.set_value(cfg.media_policy)
+            cfg.key_routes, cfg.key_route_sources, cfg.media_policy, cfg.media_route_mode = before
         self._refresh_key_routes()
 
     def _key_route_target_changed(self, group) -> None:
@@ -10821,6 +11008,14 @@ class WindowsApplication(QWidget):
         if target == "mixed":
             return
         routes = dict(self._config.key_routes)
+        if group == "media" and target in ("local", "follow"):
+            for key in key_routes.MEDIA_KEYS:
+                routes.pop(key, None)
+            receiving = media_key_policy.permits_receive(self._config.media_policy)
+            policy = ("follow" if receiving else "send") if target == "follow" else (
+                "receive" if receiving else "local")
+            self._save_key_routes(routes=routes, media_direction="send", media_policy=policy)
+            return
         keys = key_routes.MEDIA_KEYS if group == "media" else (self.route_key.currentData(),)
         for key in keys:
             if target:
@@ -10851,6 +11046,9 @@ class WindowsApplication(QWidget):
                 sources[key] = values
             else:
                 sources.pop(key, None)
+        if group == "media" and not allow:
+            self._save_key_routes(sources=sources, revoke=source)
+            return
         self._save_key_routes(sources=sources, media_direction="receive" if allow
                               and any(key in key_routes.MEDIA_KEYS for key in keys) else None)
 
@@ -11053,14 +11251,6 @@ class WindowsApplication(QWidget):
         self.shortcut_tile.setChecked("shortcut" in current.crossing_methods)
         self.shortcut_tile.toggled.connect(lambda on: self._ways_changed("shortcut", on))
         module.body.addWidget(self.shortcut_tile)
-        self.media_policy_choice = widgets.Choice(
-            (("local", tr("This computer")), ("follow", tr("Follow the pointer")),
-             ("send", tr("Send only")), ("receive", tr("Receive only"))),
-            4, current.media_policy, on_change=self._set_media_policy,
-        )
-        self.media_policy_choice.set_names(tr("Media keys"))
-        self.media_policy_module = widgets.Module(tr("Media keys"))
-        self.media_policy_module.body.addWidget(self.media_policy_choice.view)
         self.home_chord_recorder = widgets.JumpKeyRecorder(
             self._record_home_chord, on_arm=lambda armed: setattr(self.sender, "jump_recording", armed),
         )
@@ -12663,6 +12853,9 @@ class WindowsApplication(QWidget):
         page = self._page or "overview"
         keeps_running = page != "overview" and _keeps_running_on_close(getattr(self, "tray", None))
         footer = pages_win.footer(page, keeps_running)
+        notice = getattr(self, "_footer_notice", None)
+        if notice and notice[0] == page and time.monotonic() < notice[2]:
+            footer = self._shown(notice[1])
         if self.footer_note.text() != footer:
             self.footer_note.setText(footer)
         frame = self.footer_note.parentWidget()
@@ -12726,11 +12919,13 @@ class WindowsApplication(QWidget):
                 settings = app_config.load_settings(self.config_path)
                 entry = next((item for item in settings["peers"] if item.get("token") == token), None)
                 if entry is None:
+                    self._on_alert("Beamer", tr("This computer is no longer paired."))
                     return False
                 entry.update(fields)
                 app_config.write_settings(self.config_path, settings)
         except (ConfigError, OSError):
             LOGGER.exception("A machine's setting could not be saved")
+            self._on_alert("Beamer", tr("Could not save the computer setting. Check the pairing and try again."))
             return False
         return True
 
@@ -12769,6 +12964,19 @@ class WindowsApplication(QWidget):
         if self._edit_peer(token, host_pinned=bool(enabled)):
             self._after_peers_edit()
 
+    def _connect_computer(self, token, *, wake=False):
+        entry = next((item for item in self._peer_entries if item["token"] == token), None)
+        if entry is None:
+            message = tr("This computer is no longer paired.")
+        elif not wake and not entry.get("in_use", True):
+            self._set_peer_in_use(token, True)
+            return
+        else:
+            problem = self.sender.links.try_connection(entry, wake=wake)
+            message = problem or (tr("Sending a wake request…") if wake else tr("Connecting…"))
+        self._footer_notice = (self._page, message, time.monotonic() + 15)
+        self._refresh_close_footer()
+
     def _set_peer_in_use(self, token: str, enabled: bool) -> None:
         """Takes input home before closing this machine's links when it leaves use."""
         if not enabled and self._input_is_on(token):
@@ -12784,6 +12992,7 @@ class WindowsApplication(QWidget):
                 entry = next((item for item in peerlist.desktops(self._crossing_peers(settings["peers"]))
                               if item.get("token") == token), None)
                 if entry is None:
+                    self._on_alert("Beamer", tr("This computer is no longer paired."))
                     return
                 event = crossing_state.leave_out if enabled else crossing_state.put_back
                 outcome = self._local_crossing_event(settings, event, entry["id"], **options)
@@ -12791,6 +13000,7 @@ class WindowsApplication(QWidget):
             self._carry_crossing(outcome, phase="notify")
         except (ConfigError, OSError):
             LOGGER.exception("A machine's layout state could not be saved")
+            self._on_alert("Beamer", tr("Could not save the computer setting. Check the pairing and try again."))
             return
         self._refresh_peers()
 
@@ -12964,6 +13174,12 @@ class WindowsApplication(QWidget):
             self._pull_peer_fields()
         self.sender.refresh()
         self.server.peers_changed()
+        setup = getattr(self, "paired_setup", None)
+        if setup and self._config:
+            cfg = self._config
+            setup.migrate(self._window_settings(force=True).get("audio_follow"),
+                          cfg.media_policy, cfg.media_route_mode, cfg.key_routes)
+            setup.poll()
         self._send_paired()
         self._refresh_peers()
         self._refresh_mobile_page_if_visible()
@@ -13367,18 +13583,6 @@ class WindowsApplication(QWidget):
         self.sheet.say_pair(self._shown(tr("Paired with {name}.").format(name=label)), "note-live")
         LOGGER.info("Paired with %s", label)
         self._after_peers_edit()
-        self._offer_secure_input(entry)
-
-    def _offer_secure_input(self, entry) -> None:
-        """At a computer's first pairing on Windows, offer it the secure desktop.
-        Asks only when the service is installed, so no build asks before it can work."""
-        secure = getattr(self, "secure_input_settings", None)
-        if secure is None or not isinstance(entry, dict) or peerlist.is_phone(entry):
-            return
-        ident = entry.get("id")
-        if protocol.read_id(ident) is not None:
-            # After the pairing message paints, never inside the pairing worker's signal.
-            QTimer.singleShot(0, lambda: None if self._closing else secure.offer(ident))
 
     def _on_paired(self, entry) -> None:
         """A machine paired with the code this PC was showing, and its entry is stored."""
@@ -13386,7 +13590,6 @@ class WindowsApplication(QWidget):
             return
         self.sheet.say_host(peerlist.host_outcome_text("paired", entry), "note-live")
         self._after_peers_edit()
-        self._offer_secure_input(entry)
         if feature_flags.PHONE_FEATURES and peerlist.is_phone(entry):
             self._close_phone_pairing()
             self.pocket_pairing.hide()
@@ -13439,6 +13642,8 @@ class WindowsApplication(QWidget):
             key.setBuddy(entry)
             entry.setAccessibleName(caption)
             row = widgets.FormRow(key, entry)
+            if isinstance(entry, QLineEdit):
+                row.layout().setContentsMargins(0, 8, 0, 8)
             if not balanced:
                 row.setProperty("balanced_setting_rows", False)
             module.body.addWidget(row)
@@ -13483,52 +13688,48 @@ class WindowsApplication(QWidget):
                 service=self.audio_service,
                 open_computers=lambda: self._select_page('computers'),
             )
+            self.audio_page.leave_paired_playback = lambda peer: self.paired_setup.leave_paired_playback(peer)
+            self.audio_page.review_paired_playback = lambda peer: self.paired_setup.review_paired_playback(peer)
 
     def _on_audio_approval(self, peer):
         if self._closing:
             return
+        setup = getattr(self, "paired_setup", None)
+        handled = setup and setup.follow_approval(self.audio_service, peer)
         page = getattr(self, 'audio_page', None)
         if page is not None:
             self._refresh_audio_pending()
+            if handled:
+                page.show_audio_prompt(self, inline=True)
+                if page.isVisible():
+                    page.refresh()
+                return
             inline = page.isVisible() and self.isActiveWindow()
             page.show_audio_prompt(self, inline=inline)
             if inline:
                 page.refresh()
             request = page.notification_request(peer=peer)
-            if request is None and getattr(self, '_audio_notification', None):
-                if self._audio_notification[0] == peer:
+            if request is None:
+                if getattr(self, '_audio_notification', None) and self._audio_notification[0] == peer:
                     self._audio_notification = None
-            elif request and not inline and request[:2] != getattr(self, '_audio_notification', None):
+            elif not inline and request[:2] != getattr(self, '_audio_notification', None):
+                self._notice_page = None
                 self._audio_notification = request[:2]
-                message = request[2]
-                if sys.platform.startswith('linux') and portal.sandboxed():
-                    ticket = request[:2]
-                    emit = self.bridge.audio_portal_activated.emit
-                    approvals = self.audio_service.approvals
-                    def current():
-                        state = approvals.snapshot(ticket[0])
-                        return not self._closing and (state.state, state.request) == ('incoming', ticket[1])
-
-                    portal.notify(tr('Audio'), message,
-                                  activate=lambda action, token: emit(ticket, action, token),
-                                  buttons=(('allow', tr('Allow')), ('decline', tr('Decline'))),
-                                  current=current)
-                elif sys.platform != 'win32' or not self._show_audio_toast(request):
-                    self.tray.showMessage(tr('Audio'), message, QIcon(str(ICON_PATH)), 4000)
-
-    def _show_audio_toast(self, request):
-        from audio_toast_win import AudioToast
-
-        if not hasattr(self, '_audio_toast'):
-            self._audio_toast = AudioToast()
-        ticket = request[:2]
-        emit = self.bridge.audio_portal_activated.emit
-        return self._audio_toast.show(request[2], lambda action: emit(ticket, action, None))
+                self.tray.showMessage(tr('Audio'), request[2], QIcon(str(ICON_PATH)), 4000)
 
     def _open_audio_notification(self):
         request, self._audio_notification = self._audio_notification, None
         if request:
             self._open_audio_portal_notice(request, 'open', None)
+        elif getattr(self, "_notice_page", None):
+            page, self._notice_page = self._notice_page, None
+            self._open_notice_page(page, None)
+
+    def _open_notice_page(self, page, token):
+        if not self._closing:
+            self.show_window(page=page, activation_token=token)
+            if page == "readiness" and page in self._page_ledgers:
+                self._page_ledgers[page].select("access")
 
     def _open_audio_portal_notice(self, request, action, token):
         from core.audio_page_model import activate_audio_approval
@@ -13554,6 +13755,9 @@ class WindowsApplication(QWidget):
     def _save_audio_follow(self, raw):
         result = app_config.set_audio_follow(self.config_path, raw)
         self._window_settings(force=True)
+        setup = getattr(self, "paired_setup", None)
+        if setup:
+            setup.audio_targets(result)
         self._audio_settings_changed()
         return result
 
@@ -13566,21 +13770,24 @@ class WindowsApplication(QWidget):
         records = [dict(entry, connected=protocol.read_id(entry.get("id")) in caps,
                         caps=caps.get(protocol.read_id(entry.get("id")), ()))
                    for entry in settings.get("peers", [])]
-        service.configure(settings.get("audio_follow"), records, own_id=settings.get("machine_id"))
+        setup = getattr(self, "paired_setup", None)
+        service.configure(settings.get("audio_follow"), records, own_id=settings.get("machine_id"),
+                          setup=setup.queue if setup else None,
+                          hide_addresses=settings.get("hide_addresses", False))
 
     def _shown(self, text: str) -> str:
         """`text` as the window may show it: with Hide addresses on, no address in it."""
         if not self._hide_addresses():
             return text
         config = getattr(self, "_config", None)
-        names = [platform.node(), getattr(config, "name", None), getattr(self, "_host", None),
+        names = [_host_name(), getattr(config, "name", None), getattr(self, "_host", None),
                  getattr(self, "_pairing_target", None)]
         for peer in [*getattr(self, "_peer_entries", ()), getattr(self, "_pairing_machine", None) or {}]:
             names.extend(peer.get(key) for key in ("name", "label", "host", "address"))
         return pages_win.redact(text, True, names)
 
     def _own_display_name(self, name: str) -> str:
-        return display_identity.present(name or platform.node(), "", hide=self._hide_addresses(),
+        return display_identity.present(name or _host_name(), "", hide=self._hide_addresses(),
                                         neutral=tr("Name hidden"))[0]
 
     def _address_readout(self, address: str) -> str:
@@ -14249,8 +14456,6 @@ class WindowsApplication(QWidget):
         motion.set_shown(self.double_tap_row, config.trigger_style != "hold", fade=False)
         self.trigger_recorder.set_title(TRIGGER_KEYS.get(config.trigger_key, config.trigger_key))
         self.trigger_style_choice.set_value(config.trigger_style)
-        if hasattr(self, "media_policy_choice"):
-            self.media_policy_choice.set_value(config.media_policy)
         if hasattr(self, "home_chord_recorder"):
             self.home_chord_recorder.set_value(config.home_chord)
         self._update_style_hint(config.trigger_style)
@@ -14258,7 +14463,7 @@ class WindowsApplication(QWidget):
         if getattr(self, "crossing_modifier_choice", None) is not None:
             self.crossing_modifier_choice.set_value(config.crossing_modifier)
         self.input_mode_choice.set_value(config.input_mode)
-        self.modifier_note.setText(MODIFIER_NOTES[config.modifier_style])
+        self.modifier_note.setText(tr(MODIFIER_NOTES[config.modifier_style]))
         self.glow_style_choice.set_value(config.glow_style)
         self.glow_style_choice.set_favourites(config.style_favourites["crossing"])
         self.switch_style_choice.set_favourites(config.style_favourites["switch"])
@@ -14286,6 +14491,9 @@ class WindowsApplication(QWidget):
         self._reflect_look()
         if hasattr(self, "cursor_centering_choice"):
             self.cursor_centering_choice.set_value(config.cursor_centering)
+        if hasattr(self, "centre_pointer_on_leave_switch"):
+            with QSignalBlocker(self.centre_pointer_on_leave_switch):
+                self.centre_pointer_on_leave_switch.setChecked(config.centre_pointer_on_leave)
         if hasattr(self, "crossing_exclusions"):
             exclusions_timer = getattr(self, "_crossing_exclusions_timer", None)
             if (not self.crossing_exclusions.hasFocus() and not getattr(self, "_crossing_exclusions_unsaved", False)
@@ -14328,6 +14536,8 @@ class WindowsApplication(QWidget):
         if hasattr(self, "mobile_page"):
             self.mobile_page.refresh()
         self._refresh_peers()
+        if config is not self._config:
+            self._refresh_key_routes(config=config)
         if self._design_scope == "crossing" and self._selected_design_crossing is not None:
             self._design_target_changed(None)
 
@@ -14408,9 +14618,10 @@ class WindowsApplication(QWidget):
             configure_escape()
         try:
             self.hooks.start()
-        except Exception as exc:
+        except Exception:
             LOGGER.exception("The input hooks could not be installed")
-            self._sending_detail = f"This PC's keyboard could not be captured: {exc}"
+            self._sending_detail = tr("Beamer could not access this keyboard and mouse. Restart Beamer to try again.")
+            self.bridge.alert.emit("Beamer", self._sending_detail)
             return
         self.sender.start(config)
 
@@ -14421,7 +14632,9 @@ class WindowsApplication(QWidget):
         can reach. A portal's error carries the whole sentence."""
         self.server.cancel_key_routes()
         self.sender.set_redirecting(False)
-        sentence = getattr(error, "sentence", None) or tr("Input capture stopped: {error}").format(error=error)
+        sentence = getattr(error, "sentence", None)
+        if sentence not in (tr(peerlist.CAPTURE_CLOSED), tr(peerlist.CAPTURE_REFUSED)):
+            sentence = tr("Beamer lost access to this keyboard and mouse. Restart Beamer to try again.")
         self.bridge.alert.emit("Beamer", sentence)
 
     def _beam_context(self) -> Optional[CaptureContext]:
@@ -14711,6 +14924,9 @@ class WindowsApplication(QWidget):
             if callable(notify_audio):
                 notify_audio(None)
         was_driven, self._driven = self._driven, bool(peer)
+        if self._driven and hasattr(self, "_foreground_timer"):
+            self._foreground_watch.reset()
+            self._foreground_timer.start()
         if self._idle_pointer is not None:
             if self._driven:
                 self._idle_pointer.cancel()
@@ -14868,25 +15084,28 @@ class WindowsApplication(QWidget):
         self._refresh_redirect_controls()
         timer = getattr(self, "_foreground_timer", None)
         if timer is not None:
-            if redirecting:
+            if redirecting or self._driven:
                 self._foreground_watch.reset()
                 timer.start()
             else:
                 timer.stop()
 
-    def _check_foreground_while_away(self) -> None:
-        """A window that outranks Beamer took the foreground while this PC's input was away."""
-        if self._closing or not self.sender.redirecting:
+    def _check_foreground_during_control(self) -> None:
+        """Windows can silently drop both captured and injected input."""
+        if self._closing or not (self.sender.redirecting or self._driven):
             self._foreground_timer.stop()
             return
         try:
             found = self._foreground_watch.check()
         except Exception:
-            LOGGER.exception("Could not read the foreground window while input is away")
+            LOGGER.exception("Could not read the foreground window during remote control")
             return
         if found is None:
             return
         blocker, kind = found
+        if self._driven:
+            self._on_input_blocked(blocker, kind)
+            return
         self._foreground_timer.stop()
         LOGGER.warning("%r (%s, %s) took the foreground while input was on %s: Windows stops Beamer's hooks "
                        "there, so input comes home", blocker.window_class, blocker.process_name or "unknown process",
@@ -15568,6 +15787,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--node-relaunch', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--node-qualify', type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--relaunched", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--task-start", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--identify-x11", help=argparse.SUPPRESS)
     return parser.parse_args()
 
@@ -15781,6 +16001,27 @@ def _delete_top_level_widgets() -> None:
         LOGGER.exception("Could not delete the windows on the way out")
 
 
+def _run_exit_step(label: str, action) -> None:
+    """Run one exit cleanup step without letting a failure hide a clean exit behind a traceback dialog."""
+    try:
+        action()
+    except Exception:
+        try:
+            LOGGER.exception("Exit cleanup step %s failed", label)
+            seen = set()
+            for logger in (LOGGER, logging.getLogger()):
+                for handler in logger.handlers:
+                    if id(handler) in seen:
+                        continue
+                    seen.add(id(handler))
+                    try:
+                        handler.flush()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+
 def main() -> None:
     from app_beam_capture import dispatch_native_worker
     if dispatch_native_worker():
@@ -15806,12 +16047,12 @@ def main() -> None:
         from core.node_qualification import qualify
         return qualify(role_path, 'windows' if sys.platform == 'win32' else 'linux', arguments.node_qualify)
     if role['role'] == 'node':
-        release = node_mode.wait_for_claim(_claim_instance) if arguments.node_relaunch else _claim_instance()
-        if release is None:
+        node_release = node_mode.wait_for_claim(_claim_instance) if arguments.node_relaunch else _claim_instance()
+        if node_release is None:
             return
         input_release = _claim_input_controller() if sys.platform == 'win32' else None
         if sys.platform == 'win32' and input_release is None:
-            release()
+            _run_exit_step("node_instance_release", lambda: node_release())
             return
         import node_shell_qt
         def restart_node():
@@ -15822,35 +16063,39 @@ def main() -> None:
                 signal_factory=lambda activate, quit: InstanceSignal(activate, quit=quit))
         finally:
             if input_release is not None:
-                input_release()
-            release()
+                _run_exit_step("node_input_release", lambda: input_release())
+            _run_exit_step("node_instance_release", lambda: node_release())
     portable_runtime.initialise()
     if portable_runtime.enabled() and arguments.config.resolve() != portable_runtime.settings_path().resolve():
         raise ConfigError("Portable mode cannot use a settings file outside its folder")
     from core import node_storage
     full_startup = not portable_runtime.enabled() and node_storage.startup_role(role_path) == 'full'
+    task_child = False
+    if sys.platform == "win32" and full_startup:
+        import admin_mode
+        task_child = admin_mode.accept_task_start(arguments)
     if full_startup:
         try:
             prepare_windows_startup()
         except OSError:
             LOGGER.exception("Could not migrate the previous Windows sign-in task; keeping it for another attempt")
-    release = _claim_instance()
-    if release is None and (arguments.relaunched or arguments.node_relaunch):
-        release = _claim_instance_waiting(RELAUNCH_WAIT_SECONDS, claim=_claim_instance)
-    if release is None:
+    instance_release = _claim_instance()
+    if instance_release is None and (arguments.relaunched or arguments.node_relaunch):
+        instance_release = _claim_instance_waiting(RELAUNCH_WAIT_SECONDS, claim=_claim_instance)
+    if instance_release is None:
         activate_existing_instance(arguments.hidden, os.environ.get("XDG_ACTIVATION_TOKEN"))
         return
     startup_admin_error = None
-    if sys.platform == "win32" and full_startup:
-        import admin_mode
+    if sys.platform == "win32" and full_startup and not task_child:
         try:
             relaunched_as_admin = admin_mode.relaunch_if_required(
-                arguments.config.expanduser().resolve(), hidden=arguments.hidden)
+                arguments.config.expanduser().resolve(), hidden=arguments.hidden,
+                task_start=arguments.task_start or arguments.relaunched or arguments.node_relaunch)
         except OSError as exc:
             startup_admin_error = exc
         else:
             if relaunched_as_admin:
-                release()
+                _run_exit_step("instance_release", lambda: instance_release())
                 return
     log_path = configure_logging()
     if log_path is not None:
@@ -15882,7 +16127,7 @@ def main() -> None:
         app.setQuitOnLastWindowClosed(False)
         theme.init_fonts()
         app.setFont(theme.font(theme.TYPE["body"]))
-        if not arguments.hidden:
+        if sys.platform.startswith("linux") and not arguments.hidden:
             indicator = LaunchIndicator()
         if portable_runtime.enabled():
             if not unlock_portable():
@@ -15928,23 +16173,23 @@ def main() -> None:
         if arguments.hidden:
             QTimer.singleShot(0, application.start)
         if sys.platform == "win32":
-            release = f"{VERSION}/{_source_receipt().get('build_count', 'dev')}"
-            QTimer.singleShot(0, application, lambda: application._offer_admin_on_launch(release))
+            admin_prompt_release = f"{VERSION}/{_source_receipt().get('build_count', 'dev')}"
+            QTimer.singleShot(0, application, lambda: application._offer_admin_on_launch(admin_prompt_release))
         sys.exit(app.exec())
     finally:
         if indicator is not None:
-            indicator.close()
+            _run_exit_step("indicator.close", lambda: indicator.close())
         if quit_signals is not None:
-            quit_signals.close()
+            _run_exit_step("quit_signals.close", lambda: quit_signals.close())
         if instance_signal is not None:
-            instance_signal.close()
+            _run_exit_step("instance_signal.close", lambda: instance_signal.close())
         if application is not None:
-            application.quit()
-        _delete_top_level_widgets()
+            _run_exit_step("application.quit", lambda: application.quit())
+        _run_exit_step("delete_top_level_widgets", _delete_top_level_widgets)
         if controller_release is not None:
-            controller_release()
-        release()
-        portable_runtime.close()
+            _run_exit_step("controller_release", lambda: controller_release())
+        _run_exit_step("instance_release", lambda: instance_release())
+        _run_exit_step("portable_runtime.close", lambda: portable_runtime.close())
 
 
 def import_probe(out_path: str, names: list) -> int:

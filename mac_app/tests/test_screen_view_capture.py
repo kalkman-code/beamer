@@ -58,7 +58,7 @@ class ScreenCaptureTests(unittest.TestCase):
         answers = []
         with patch.object(source, 'available', return_value=True), patch.object(
                 source, '_session_safe', return_value=True), patch.object(
-                source, '_choose_display', return_value=None), patch.object(
+                source, '_choose_display', side_effect=lambda _name, finish, **_kw: finish(None)), patch.object(
                 Quartz, 'CGRequestScreenCaptureAccess', side_effect=AssertionError('denied request prompted')):
             source.request('Paired computer', answers.append)
         self.assertEqual(answers, [False])

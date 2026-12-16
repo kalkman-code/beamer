@@ -685,6 +685,7 @@ class PairingPixelsTests(unittest.TestCase):
         self.panel.rows = lambda: [paired]
         self.panel._rows_key = None
         self.panel.refresh(force_rows=True)
+        self.panel.computer_more[entry["token"]].set_open(True)
         self.window.contentView().layoutSubtreeIfNeeded()
         card = self.panel.list.arrangedSubviews()[0]
         disk = self.panel._disk_notes[entry["token"]]
@@ -709,6 +710,7 @@ class PairingPixelsTests(unittest.TestCase):
         self.panel.rows = lambda: [paired]
         self.panel._rows_key = None
         self.panel.refresh(force_rows=True)
+        self.panel.computer_more[entry["token"]].set_open(True)
         self.window.contentView().layoutSubtreeIfNeeded()
         help_label = self.panel._action_help_labels[entry["token"]]
         rendered = bitmap(help_label.view, 2)

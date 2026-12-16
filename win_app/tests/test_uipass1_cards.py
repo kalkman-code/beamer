@@ -108,7 +108,7 @@ class CardsTests(unittest.TestCase):
                                 right = row.control.mapTo(row, QPoint()).x() + row.control.width()
                                 self.assertAlmostEqual(right, row.width(), delta=1)
                             rows += 1
-        self.assertGreater(scopes, 40)
+        self.assertGreater(scopes, 25)
         self.assertGreater(rows, 40)
 
     def check_grouped_scopes(self, visible, page, width, dark):

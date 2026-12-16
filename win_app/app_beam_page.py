@@ -5,7 +5,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from core import display_identity, peerlist
-from core.i18n import tr
+from core.i18n import approval_countdown, tr
 from app_beam_capture import decode_image
 import widgets
 import tokens
@@ -183,6 +183,8 @@ class AppBeamPage(QWidget):
             text = tr('Incoming requests appear here. Pair and connect a computer to receive.')
         names = [entry.get(key) for entry in peers.values() for key in ('name', 'label', 'host')]
         self.feedback.setText(display_identity.redact(self.feedback.text(), hide, names))
+        if incoming and incoming.get('expires_at') is not None:
+            text = '\n'.join((text, approval_countdown(incoming['expires_at'])))
         self.incoming.setText(text)
         self.allow.setEnabled(incoming is not None)
         self.decline.setEnabled(incoming is not None)

@@ -141,14 +141,15 @@ class OverviewFaultTests(unittest.TestCase):
         if output:
             unique = {scene['id']: scene for scene in scenes}
             sha = os.environ.get('MAP160_SOURCE_SHA') or subprocess.check_output(
-                ['git', '-C', os.environ['BEAMER_SUITE_REPO'], 'rev-parse', 'HEAD'], text=True).strip()
+                ['git', '-C', os.environ.get('BEAMER_SUITE_REPO', str(Path(__file__).resolve().parents[2])),
+                 'rev-parse', 'HEAD'], text=True).strip()
             manifest = dict(version=1, source=dict(sha=sha, platform='macOS-AppKit', units='pt'),
                             expectedScenes=list(unique), scenes=list(unique.values()))
             (Path(output) / 'fault-geometry.json').write_text(json.dumps(manifest, indent=2))
 
 
 class OverviewOptionsTests(unittest.TestCase):
-    def test_quick_control_caption_and_settings_link_are_separate(self):
+    def test_quick_controls_have_one_explanation_without_duplicate_links(self):
         theme.init_fonts()
         control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(control.window.close)
@@ -156,18 +157,12 @@ class OverviewOptionsTests(unittest.TestCase):
         self.addCleanup(control.appearance_watch.stop)
         self.addCleanup(control.tile_hover.stop)
         page = control.overview_page
-        for key, caption, link in (
-            ('crossing', 'Allow crossing', 'Open Crossing'),
-            ('input', 'Send keyboard and mouse', 'Open Keys & mouse'),
-            ('files', 'Allow incoming file offers', 'Open Transfers'),
-            ('audio', 'Hear the computer you control', 'Open Audio'),
-        ):
+        for key, caption in (('crossing', 'Allow crossing'), ('send', 'Send my clipboard'),
+                             ('receive', 'Accept shared clipboard')):
             with self.subTest(key=key):
                 self.assertEqual(page.captions[key].text, caption)
-                self.assertEqual(page.links[key].words.text, link)
-                if key != 'audio':
-                    # The full phrase stays as the link's tooltip.
-                    self.assertEqual(page.links[key].view.toolTip(), link + ' settings')
+                self.assertNotIn(key, page.links)
+                self.assertTrue(page.reasons[key].text)
                 self.assertFalse(page.captions[key].view.isHidden())
 
 

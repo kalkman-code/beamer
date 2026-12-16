@@ -122,15 +122,14 @@ class AlphaListTests(unittest.TestCase):
         for version in ("1.6.0", "1.5.11", "1.6.0-preview.16", "1.6.0-beta.1", "", "dev"):
             self.assertFalse(alpha.shown_for(version), version)
 
-    def test_audio_is_marked_experimental_in_every_build(self):
+    def test_audio_is_not_marked_experimental_in_any_build(self):
         from unittest.mock import patch
 
-        audio = alpha.page_mark("audio")
+        self.assertIsNone(alpha.page_mark("audio"))
+        self.assertIsNone(alpha.page_mark("audio", sidebar=True))
         for active, beta in ((False, False), (True, False), (False, True)):
             with patch.object(alpha, "ACTIVE", active), patch.object(alpha, "BETA_ACTIVE", beta):
-                self.assertTrue(alpha.marked(audio))
-                self.assertEqual(alpha.label(audio), "Experimental")
-                self.assertEqual(alpha.tip(audio), alpha.EXPERIMENTAL_TIP)
+                self.assertFalse(alpha.marked(alpha.page_mark("audio")))
         with patch.object(alpha, "ACTIVE", False), patch.object(alpha, "BETA_ACTIVE", False):
             self.assertTrue(alpha.marked(alpha.page_mark("mobile")))
         self.assertIsNone(alpha.page_mark("crossing"))

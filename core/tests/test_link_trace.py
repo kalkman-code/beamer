@@ -321,7 +321,7 @@ class LoopbackTraceTests(unittest.TestCase):
         outbound.beam_endpoint = SimpleNamespace(watch=watch, unwatch=mock.Mock())
         outbound._dialled_to, outbound._dialled_port = "127.0.0.1", 24820
         session = mock.Mock(spec=["revoke_media"])
-        fields = {"session": session, "caps": [], "id": HERE, "name": "Peer", "platform": "windows"}
+        fields = {"session": session, "caps": [], "id": HERE, "name": "Peer", "platform": "windows", "accepts": True}
         with self.assertRaises(Observed):
             outbound._serve(mock.Mock(), fields)
 

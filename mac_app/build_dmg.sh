@@ -218,11 +218,16 @@ lipo -create "$STAGING_DIR/finder-x86_64" "$STAGING_DIR/finder-arm64" \
 
 AUDIO_FOLLOW_BUILD="$(PYTHONPATH="$PROJECT_DIR" .venv/bin/python3 -c 'from core.feature_flags import AUDIO_FOLLOW_ENABLED; print(int(AUDIO_FOLLOW_ENABLED))')"
 if [ "$AUDIO_FOLLOW_BUILD" = 1 ]; then
+    AUDIO_SWITCH_BUILD="$(PYTHONPATH="$PROJECT_DIR" .venv/bin/python3 -c 'from core.feature_flags import AUDIO_SWITCH_ENABLED; print(int(AUDIO_SWITCH_ENABLED))')"
+    audio_swift_flags=(-parse-as-library -O)
+    if [ "$AUDIO_SWITCH_BUILD" = 1 ]; then
+        audio_swift_flags+=(-D BEAMER_AUDIO_SWITCH)
+    fi
     # The helper can ship with the 13.0 app floor, but the adapter refuses to launch it before 14.2.
     for audio_arch in arm64 x86_64; do
         xcrun clang -O2 -target "$audio_arch-apple-macos13.0" -c \
             "$PROJECT_DIR/tools/audio_follow/mac_sender_opus.c" -o "$STAGING_DIR/mac-sender-opus-$audio_arch.o"
-        xcrun swiftc -parse-as-library -O -target "$audio_arch-apple-macos13.0" \
+        xcrun swiftc "${audio_swift_flags[@]}" -target "$audio_arch-apple-macos13.0" \
             "$PROJECT_DIR/tools/audio_follow/mac_audio.swift" \
             "$PROJECT_DIR/tools/audio_follow/mac_sender.swift" "$STAGING_DIR/mac-sender-opus-$audio_arch.o" \
             -o "$STAGING_DIR/beamer-audio-$audio_arch"

@@ -9,7 +9,7 @@ from unittest import mock
 from core import protocol
 from core.audio_apps import ALL_APPS
 from core.audio_macos import MacAudioAdapter
-from core.audio_page_model import activate_audio_approval, audio_page_model
+from core.audio_page_model import activate_audio_approval, audio_page_model, output_device_note
 from core.audio_product import CAPABILITY, desktop_preferences
 from core.audio_service import AudioService
 from core.audio_windows import WindowsAudioAdapter
@@ -118,6 +118,53 @@ class ControlVisitFixture(unittest.TestCase):
 class FirstAudioVisitTests(ControlVisitFixture):
     auto_approve = False
 
+    def test_microphone_only_visit_can_request_approval_without_enabling_sound(self):
+        prefs = desktop_preferences(dict(hear_controlled=False))
+        self.a.configure(prefs)
+        self.b.configure(prefs)
+        self.confirm(1)
+        self.assertIsNone(self.a.hear_prompt())
+        self.a.configure(dict(prefs, mic_enabled=True))
+        settings = dict(audio_follow=self.a.raw, peers=[dict(id=self.b_id, name='Desk', platform='windows')])
+        prompt = audio_page_model(settings, self.a)[4]
+        self.assertIn('microphone', prompt[1])
+        self.assertTrue(self.a.respond_to_hear_prompt(prompt[0], allow=True))
+        self.finish_approval()
+        self.until(lambda: ('mic_receive', self.a_id) in self.b.product.streams)
+        self.assertFalse(self.b.adapter.sound_sources)
+        self.assertFalse(self.a.raw['hear_controlled'])
+
+    def test_microphone_only_visit_shows_mic_prompt_in_tray_menu(self):
+        from core.tray_audio import audio_menu
+
+        prefs = desktop_preferences(dict(hear_controlled=False, mic_enabled=True))
+        peers = [dict(id=self.b_id, name='Desk', platform='windows')]
+        self.a.configure(prefs, peers)
+        self.b.configure(desktop_preferences(dict(hear_controlled=False)))
+        self.confirm(1)
+        settings = dict(audio_follow=self.a.raw, peers=peers)
+        status, (toggle,) = audio_menu(settings, self.a, [self.b_id])
+        self.assertEqual(status, 'Share your microphone with Desk when you take control?')
+        self.assertFalse(toggle.checked)
+
+    def test_mic_only_needs_approval_and_a_decline_respects_hidden_names(self):
+        notices = []
+        self.a.notice = notices.append
+        prefs = desktop_preferences(dict(hear_controlled=False, mic_enabled=True))
+        peers = [dict(id=self.b_id, name='Studio PC', platform='windows')]
+        self.a.configure(prefs, peers, hide_addresses=True)
+        self.confirm(1)
+        _, _, sound, mic, _, _ = audio_page_model(dict(peers=peers, audio_follow=prefs), self.a)
+        self.assertEqual(sound.message, 'Sound from other computers is off')
+        self.assertEqual((mic.action, mic.label), ('ask', 'Ask Studio PC to allow audio'))
+        self.assertTrue(self.a.ensure_hear_approval(self.b_id))
+        self.until(lambda: self.b.approvals.snapshot(self.a_id).state == 'incoming')
+        request = self.b.approvals.snapshot(self.a_id).request
+        self.assertTrue(self.b.respond_to_audio_approval(self.a_id, request, allow=False))
+        self.until(lambda: notices)
+        self.assertEqual(notices, ['Computer 2 declined audio. Open Audio in Beamer to ask again.'])
+        self.assertFalse(self.a.adapter.mics)
+
     def test_first_controller_prompt_requires_one_explicit_request(self):
         self.a.configure(desktop_preferences(None))
         self.b.configure(desktop_preferences(None))
@@ -206,6 +253,18 @@ class FirstAudioVisitTests(ControlVisitFixture):
         self.assertTrue(self.a.ensure_hear_approval(self.b_id))
         self.finish_approval()
 
+    def test_first_visit_prompt_times_out_as_not_now(self):
+        self.a.configure(desktop_preferences(None))
+        self.confirm(1)
+        offer = self.a.hear_prompt()
+        deadline = self.a.hear_prompt_deadline(offer)
+        self.assertGreater(deadline, time.monotonic())
+        with mock.patch('core.audio_service.time.monotonic', return_value=deadline):
+            self.a._send_approvals()
+        self.assertIsNone(self.a.hear_prompt())
+        self.assertEqual(self.a.approvals.snapshot(self.b_id).state, 'dismissed')
+        self.assertEqual(self.b.approvals.snapshot(self.a_id).state, 'off')
+
     def test_speaker_mute_is_scoped_to_the_controller_visit(self):
         guard = mock.Mock()
         self.a.adapter.control_speaker_mute = mock.Mock(return_value=guard)
@@ -230,6 +289,133 @@ class FirstAudioVisitTests(ControlVisitFixture):
 
 
 class AudioControlVisitTests(ControlVisitFixture):
+    def test_sound_mutes_and_solo_do_not_silence_a_legacy_visit_microphone(self):
+        from core import audio_product as audio
+        # The visit uses the original audio and approval capabilities only.
+        hear = audio.set_output_mix(dict(mic_enabled=True), volume=47, muted=True)
+        self.a.configure(hear)
+        send = audio.set_peer_route({}, self.a_id, muted=True, volume=0)
+        self.b.configure(audio.set_output_mix(send, muted=True, volume=0, only=protocol.id_text(b'x' * 16)))
+        self.confirm(1)
+        self.until(lambda: self.b.adapter.virtual_players and self.b.adapter.virtual_players[0].frames
+                   and self.a.adapter.players and self.a.adapter.players[0].frames)
+        mic = self.b.backend.automatic_mic_hub.mixer
+        sound = self.a.backend.automatic_hub.mixer
+        self.assertFalse(mic.master_muted)
+        self.assertEqual(mic.master_gain, 1.)
+        self.assertEqual(mic.sources[self.a_id].gain, 1.)
+        self.assertTrue(sound.master_muted)
+        self.assertEqual(sound.master_gain, .47)
+        self.a.configure(audio.set_output_mix(hear, muted=False))
+        self.assertFalse(sound.master_muted)
+        self.b.configure(audio.set_local_mix(self.b.raw, muted=True))
+        self.until(lambda: ('receive', self.b_id) not in self.a.product.streams)
+        self.assertIs(self.b.backend.automatic_mic_hub.mixer, mic)
+        self.b.configure(audio.set_local_mix(self.b.raw, muted=False))
+        self.until(lambda: ('receive', self.b_id) in self.a.product.streams)
+        self.assertEqual(self.a.backend.automatic_hub.mixer.master_gain, .47)
+        self.assertIs(self.b.backend.automatic_mic_hub.mixer, mic)
+
+    def test_windows_visit_uses_physical_default_when_saved_tv_is_absent(self):
+        outputs = [dict(id='phones', name='Headphones', available=True, default=True)]
+        opened = []
+
+        def playback(endpoint):
+            player = Player()
+            opened.append((endpoint, player))
+            return player
+
+        self.a.adapter.snapshot_automatic = lambda role: dict(self.a.adapter.snapshot(), outputs=list(outputs))
+        self.a.adapter.playback = playback
+        self.a.configure(desktop_preferences(dict(hear_controlled=True, output='tv')))
+        self.confirm(1)
+        self.until(lambda: opened and opened[0][1].frames)
+        self.assertEqual(opened[0][0], 'phones')
+        self.assertEqual(self.a.raw['output'], 'tv')
+        note = output_device_note(self.a.snapshot(discover=False), 'tv')
+        self.assertIn('playing through the default output, Headphones', note)
+
+        outputs.append(dict(id='tv', name='TV', available=True))
+        self.a._outputs_changed()
+        self.until(lambda: len(opened) == 2 and opened[0][1].closed and opened[1][1].frames)
+        self.assertEqual(opened[1][0], 'tv')
+        self.assertEqual(output_device_note(self.a.snapshot(discover=False), 'tv'), '')
+
+        outputs.pop()
+        self.a._outputs_changed()
+        self.until(lambda: len(opened) == 3 and opened[1][1].closed and opened[2][1].frames)
+        self.assertEqual(opened[2][0], 'phones')
+        self.assertIn('TV is unavailable', output_device_note(self.a.snapshot(discover=False), 'tv'))
+        self.assertEqual(self.a.raw['output'], 'tv')
+        self.home()
+        self.until(lambda: opened[2][1].closed)
+        self.assertEqual(output_device_note(self.a.snapshot(discover=False), 'tv'), 'System default')
+
+    def test_windows_visit_uses_physical_fallback_when_default_is_virtual_cable(self):
+        from core import audio_windows
+
+        cable = dict(available=True, interface_name='VB-Audio Virtual Cable',
+                     container_id='{0A1B2C3D-0000-0000-0000-000000000001}')
+        outputs = [
+            dict(id='rog', name='ROG PG348Q', available=True, default=False,
+                 interface_name='NVIDIA High Definition Audio'),
+            dict(id='arctis', name='Arctis Nova Pro Wireless', available=True, default=False,
+                 interface_name='Arctis Nova Pro Wireless'),
+            dict(cable, id='cable-16ch', name='CABLE In 16ch', default=False),
+            dict(cable, id='cable-in', name='CABLE Input', default=True),
+        ]
+        opened = []
+
+        def snapshot():
+            return dict(self.a.adapter.snapshot(), outputs=list(outputs),
+                        default_output=audio_windows._windows_default_output(outputs))
+
+        def playback(endpoint):
+            player = Player()
+            opened.append((endpoint, player))
+            return player
+
+        self.a.adapter.snapshot_automatic = lambda role: snapshot()
+        self.a.adapter.playback = playback
+        self.a.configure(desktop_preferences(dict(hear_controlled=True, output='tv')))
+        self.confirm(1)
+        self.until(lambda: opened and opened[0][1].frames)
+        self.assertEqual(opened[0][0], 'arctis')
+        self.assertEqual(self.a.raw['output'], 'tv')
+        note = output_device_note(self.a.snapshot(discover=False), 'tv')
+        self.assertIn('playing through the default output, Arctis Nova Pro Wireless', note)
+
+    def test_missing_sound_confirmation_times_out_for_this_visit_only(self):
+        self.confirm(1)
+        with mock.patch('core.audio_service.OFFER_SECONDS', .4):
+            self.until(lambda: self.a.automatic_status()['rows']['sound']['state'] == 'blocked',
+                       skip=lambda key, msg: key == 'a' and msg['type'] == 'audio_follows_status'
+                       and msg['row'] == 'sound')
+        self.assertEqual(self.a.automatic_status()['rows']['sound']['reason'], 'connection_timeout')
+        self.home()
+        self.confirm(2)
+        self.until(lambda: self.a.automatic_status()['rows']['sound']['state'] == 'live')
+
+    def test_controller_gets_one_named_notice_for_blocked_mic_even_with_sound_off(self):
+        notices = []
+        self.a.notice = notices.append
+        self.a.configure(desktop_preferences(dict(hear_controlled=False, mic_enabled=True)),
+                         [dict(id=self.b_id, name='Studio PC', platform='windows')])
+        self.b.adapter.virtual_mic_output = ''
+        self.confirm(1)
+        self.until(lambda: notices)
+        self.assertEqual(notices, ['Audio is blocked on Studio PC. Install a virtual microphone from Beamer’s Audio settings.'])
+        self.a._report_problem()
+        self.home()
+        self.confirm(3)
+        self.until(lambda: self.a.automatic_status()['rows']['mic']['reason'] == 'virtual_mic_missing')
+        self.a._report_problem()
+        self.assertEqual(len(notices), 1)
+        self.b.adapter.virtual_mic_output = 'virtual'
+        self.assertTrue(self.b.retry_automatic('mic'))
+        self.until(lambda: self.a.automatic_status()['rows']['mic']['state'] == 'live')
+        self.assertEqual(len(notices), 1)
+
     def test_windows_controls_mac_after_local_system_audio_setup(self):
         mac = MacAudioAdapter(helper='/synthetic/mac-audio', supported=True)
         speakers = dict(id='mac-speakers', name='Mac speakers', available=True, default=True, input_streams=0)
@@ -275,6 +461,35 @@ class AudioControlVisitTests(ControlVisitFixture):
         self.assertIn(('receive', self.b_id), self.a.product.streams)
         self.assertFalse(self.a.adapter.mics)
         self.assertFalse(self.b.adapter.virtual_players)
+
+    def test_mac_mic_setup_prompts_only_when_share_microphone_is_enabled(self):
+        mac = MacAudioAdapter(helper='/synthetic/mac-audio', supported=True)
+        mac.mic_permission_status = mock.Mock(return_value='not_determined')
+
+        def native_mac(args, **_options):
+            if args == ['mic-permission']:
+                mac.mic_permission_status.return_value = 'ready'
+                return mock.Mock()
+            return mock.Mock()
+
+        mac._worker = mock.Mock(side_effect=native_mac)
+        self.a.adapter.mic_permission_status = mac.mic_permission_status
+        self.a.adapter.request_automatic_permission = mac.request_automatic_permission
+        self.a.product.platform = 'macos'
+
+        # Off by default: never asks for microphone access.
+        self.a.configure(dict(self.a.raw, mic_enabled=False), self.a._peers())
+        self.assertIsNone(self.a.mic_capture_setup())
+        mac._worker.assert_not_called()
+
+        # Turning on Share microphone surfaces the on-demand permission prompt.
+        self.a.configure(dict(self.a.raw, mic_enabled=True), self.a._peers())
+        self.until(lambda: (fix := self.a.mic_capture_setup()) and fix['label'] == 'Allow microphone')
+        self.assertFalse(self.a.request_mic_capture_setup())
+        mac._worker.assert_not_called()
+        self.assertTrue(self.a.request_mic_capture_setup(confirmed=True))
+        mac._worker.assert_called_once_with(['mic-permission'], startup_timeout=60.0)
+        self.until(lambda: self.a.mic_capture_setup() is None)
 
     def test_rows_report_local_and_remote_blocker_independently_of_live_sound(self):
         self.b.adapter.virtual_mic_output = ''
@@ -326,6 +541,28 @@ class AudioControlVisitTests(ControlVisitFixture):
         self.assertIs(self.a.product.streams['receive', self.b_id], sound)
         self.home()
         self.assertFalse(self.a.request_automatic_permission('mic', self.b_id, reason, confirmed=True))
+
+    def test_windows_opens_mic_udp_return_path_before_accepting(self):
+        self.a.platform = self.a.product.platform = 'macos'
+        self.a.configure(desktop_preferences(dict(hear_controlled=True, mic_enabled=True)))
+        post = self.b.links['b'].post
+        probes = []
+
+        def accept(message):
+            if message['type'] == 'audio_accept':
+                # Check the controller's offered mic socket before it can start sending.
+                sock = self.a.links['a'].pending[message['stream']][0]
+                try:
+                    probes.append(sock.recvfrom(1024))
+                except BlockingIOError:
+                    probes.append(None)
+            return post(message)
+
+        self.b.links['b'].post = accept
+        self.confirm(1)
+        self.until(lambda: self.b.adapter.virtual_players and self.b.adapter.virtual_players[0].frames)
+        receiver = self.b.product.streams['mic_receive', self.a_id].worker
+        self.assertEqual(probes, [(b'', ('127.0.0.1', receiver.sock.getsockname()[1]))])
 
     def test_mic_stays_starting_until_virtual_endpoint_accepts_frames(self):
         class WaitingPlayer(Player):
@@ -578,6 +815,77 @@ class AudioControlVisitTests(ControlVisitFixture):
         self.assertIsNone(self.b._automatic)
         self.confirm(3)
         self.until(lambda: len(self.a.product.streams) == len(self.b.product.streams) == 2)
+
+    def test_cancelled_in_flight_automatic_open_error_does_not_record_hold(self):
+        # Peer audio_stop cancels an in-flight automatic sound capture before native start throws.
+        opening, release = threading.Event(), threading.Event()
+        real_capture = self.b.adapter.capture
+        failed_once = False
+
+        def failing_capture(sources):
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                opening.set()
+                release.wait(3)
+                raise OSError('capture interrupted during stop')
+            return real_capture(sources)
+
+        self.b.adapter.capture = failing_capture
+        self.addCleanup(release.set)
+        self.confirm(1)
+        self.until(opening.is_set)
+        with self.b.lock:
+            (key, ident), (_channel, _sock, direction) = next(iter(self.b._opening.items()))
+            self.assertEqual(direction, 'send')
+            link = self.b.links[key]
+        # Deliver a peer audio_stop while native capture is blocked outside self.lock.
+        self.assertTrue(self.b.handle(key, dict(type='audio_stop', version=1, stream=ident, sequence=99)))
+        self.assertIn(ident, link.cancelled)
+        posted = []
+        orig_post = link.post
+
+        def spy_post(message):
+            posted.append(dict(message))
+            return orig_post(message)
+
+        link.post = spy_post
+        release.set()
+        self.until(lambda: not self.b._opening)
+        self.assertNotIn('send', self.b._automatic_holds)
+        self.assertFalse(any(msg.get('type') == 'audio_device_change'
+                             and msg.get('stream') == ident for msg in posted))
+        # A subsequent visit recovers automatically without needing manual Try again.
+        self.home()
+        self.confirm(3)
+        self.until(lambda: ('receive', self.b_id) in self.a.product.streams
+                   and ('send', self.a_id) in self.b.product.streams)
+
+    def test_local_mute_during_in_flight_automatic_mic_open_error_does_not_record_hold(self):
+        opening, release = threading.Event(), threading.Event()
+        real_capture_mic = self.a.adapter.capture_mic
+        failed_once = False
+
+        def failing_mic():
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                opening.set()
+                release.wait(3)
+                raise OSError('mic capture interrupted by mute')
+            return real_capture_mic()
+
+        self.a.adapter.capture_mic = failing_mic
+        self.addCleanup(release.set)
+        self.confirm(1)
+        self.until(opening.is_set)
+        self.a.configure({'mic_muted': True})
+        release.set()
+        self.until(lambda: not self.a._opening)
+        self.assertNotIn('mic_send', self.a._automatic_holds)
+        self.a.configure({'mic_muted': False})
+        self.until(lambda: ('mic_send', self.b_id) in self.a.product.streams
+                   and ('mic_receive', self.a_id) in self.b.product.streams)
 
 
 class AutomaticAudioChannelTests(unittest.TestCase):

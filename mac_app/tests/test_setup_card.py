@@ -12,8 +12,9 @@ from core import first_setup
 class SetupCardTests(Base):
     def setUp(self):
         super().setUp()
-        self.grants = {"access": True, "listening": True, "screen": True}
+        self.grants = {"access": True, "post_event": True, "listening": True, "screen": True}
         for target, name, key in ((kvm_bridge_app, "accessibility_granted", "access"),
+                                  (kvm_bridge_app, "post_event_granted", "post_event"),
                                   (kvm_bridge_app, "input_monitoring_granted", "listening"),
                                   (setup_card, "screen_recording_granted", "screen")):
             patcher = mock.patch.object(target, name, side_effect=lambda key=key: self.grants[key])
@@ -70,13 +71,14 @@ class SetupCardTests(Base):
         self.assertTrue(again.view.isHidden())
 
     def test_missing_grants_come_first_and_use_the_existing_requests(self):
-        self.grants.update(access=False, listening=False, screen=False)
+        self.grants.update(access=False, post_event=False, listening=False, screen=False)
         self.unpair()
         self.show()
-        self.assertEqual(self.state(), ("Accessibility", "Step 1 of 5"))
+        self.assertEqual(self.state(), (setup_card.permission_step_title("accessibility"), "Step 1 of 6"))
         import readiness_page
         readiness_page.refresh(self.window)
         self.assertTrue(self.window.access_button.view.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(self.window.post_event_button.view.isHiddenOrHasHiddenAncestor())
         self.assertFalse(self.window.input_button.view.isHiddenOrHasHiddenAncestor())
         self.assertTrue(self.window.readiness_setup_again_row.view.isHiddenOrHasHiddenAncestor())
         self.assertNotIn("Mono", self.card.count.view.font().fontName())
@@ -85,15 +87,21 @@ class SetupCardTests(Base):
         self.assertEqual(list(ax.call_args.args[0].values()), [True])
         self.grants["access"] = True
         self.card.refresh()
-        self.assertEqual(self.state(), ("Input Monitoring", "Step 2 of 5"))
+        self.assertEqual(self.state(), ("Control this Mac", "Step 2 of 6"))
+        with mock.patch.object(kvm_bridge_app.macos_compat, "post_event") as post_event:
+            self.click(self.card.grant)
+        self.assertTrue(post_event.call_args.kwargs["request"])
+        self.grants["post_event"] = True
+        self.card.refresh()
+        self.assertEqual(self.state(), ("Input Monitoring", "Step 3 of 6"))
         with mock.patch.object(kvm_bridge_app.macos_compat, "input_monitoring") as monitoring:
             self.click(self.card.grant)
         self.assertTrue(monitoring.call_args.kwargs["request"])
         self.grants["listening"] = True
         self.card.refresh()
-        self.assertEqual(self.state(), ("Local Network", "Step 3 of 5"))
+        self.assertEqual(self.state(), ("Local Network", "Step 4 of 6"))
         self.click(self.card.skip)
-        self.assertEqual(self.state(), ("Screen Recording", "Step 4 of 5"))
+        self.assertEqual(self.state(), ("Screen Recording", "Step 5 of 6"))
         with mock.patch.object(setup_card.Quartz, "CGRequestScreenCaptureAccess", return_value=False) as request:
             self.click(self.card.grant)
             self.assertEqual(self.opened, [])
@@ -108,11 +116,12 @@ class SetupCardTests(Base):
     def test_repeat_permission_presses_open_the_correct_settings_and_keep_the_step_pending(self):
         self.grants.update(access=False, listening=False)
         self.show()
+        pane = setup_card.accessibility_pane_name()
         with mock.patch.object(kvm_bridge_app.ApplicationServices, "AXIsProcessTrustedWithOptions",
                                return_value=False) as ax, \
              mock.patch.object(kvm_bridge_app.macos_compat, "input_monitoring", return_value=False) as monitoring:
             self.click(self.card.grant)
-            self.assertEqual(self.card.grant.title, "Open Accessibility settings")
+            self.assertEqual(self.card.grant.title, f"Open {pane} settings")
             self.click(self.card.grant)
             self.assertEqual(self.card.current.key, "accessibility")
             self.click(self.window.input_button)
@@ -233,10 +242,113 @@ class SetupCardTests(Base):
             self.window.refresh()
             # Setup card and refresh both ask; one refresh asks TCC once for each grant.
             self.assertEqual({key: reads.count(key) for key in set(reads)},
-                             {"access": expected, "listening": expected, "screen": expected})
+                             {"access": expected, "post_event": expected, "listening": expected, "screen": expected})
 
     def test_the_record_sits_beside_the_settings_file(self):
         self.unpair()
         self.show()
         self.click(self.card.skip)
         self.assertTrue(self.store.path.with_name("setup.json").is_file())
+
+    def test_post_event_row_requests_once_then_opens_privacy_settings_and_hides_when_granted(self):
+        self.grants["post_event"] = False
+        self.show()
+        self.assertEqual(self.window._opening_page(None), "readiness")
+        self.assertEqual(self.state(), ("Control this Mac", "Step 1 of 1"))
+        # Skip the setup card so the Readiness row itself is shown and exercised directly.
+        self.click(self.card.skip_all)
+        self.window._refresh_key = None
+        self.window.refresh()
+        settle(self.window.window)
+        pane = setup_card.accessibility_pane_name()
+        self.assertEqual(self.window.post_event_status.text, "Required")
+        self.assertEqual(self.window.post_event_button.title, "Request control access…")
+        with mock.patch.object(kvm_bridge_app.macos_compat, "post_event", return_value=False) as request:
+            self.click(self.window.post_event_button)
+            self.assertEqual(self.window.post_event_button.title, f"Open {pane} settings")
+            self.assertEqual(self.opened, [])
+            self.click(self.window.post_event_button)
+        request.assert_called_once_with(kvm_bridge_app.Quartz, request=True)
+        self.assertEqual(self.opened, [setup_card.PERMISSION_URLS["post_event"]])
+        self.grants["post_event"] = True
+        self.window._refresh_key = None
+        self.window.refresh()
+        settle(self.window.window)
+        self.assertEqual(self.window.post_event_status.text, "Granted")
+        self.assertTrue(self.window.post_event_button.view.isHiddenOrHasHiddenAncestor())
+
+    def test_audio_permission_rows_hide_when_unavailable_and_stay_optional_when_available(self):
+        # Unavailable by default when controller has no audio_service.
+        self.window.controller.audio_service = None
+        self.show()
+        self.window._refresh_key = None
+        self.window.refresh()
+        settle(self.window.window)
+        for key in ("system_audio", "microphone"):
+            row = self.window.readiness_permission_rows[key][0]
+            self.assertTrue(row.view.isHiddenOrHasHiddenAncestor(), key)
+
+        # Available: both rows appear with Optional state, never blocking first-run or opening_page.
+        state = {"system_audio": "not_determined", "microphone": "denied"}
+        requested = []
+        adapter = mock.Mock(supported=True)
+        adapter.system_audio_permission.side_effect = lambda: state["system_audio"]
+        adapter.mic_permission_status.side_effect = lambda: state["microphone"]
+        adapter.request_automatic_permission.side_effect = lambda direction, endpoint: requested.append(direction) or True
+        self.window.controller.audio_service = mock.Mock(adapter=adapter, available=True)
+        self.window._refresh_key = None
+        self.window.refresh()
+        settle(self.window.window)
+        self.assertEqual(self.window._opening_page(None), "overview")
+        self.assertTrue(self.card.view.isHiddenOrHasHiddenAncestor())
+        for key in ("system_audio", "microphone"):
+            row = self.window.readiness_permission_rows[key][0]
+            self.assertFalse(row.view.isHiddenOrHasHiddenAncestor(), key)
+        self.assertEqual(self.window.system_audio_status.text, "Optional")
+        self.assertEqual(self.window.system_audio_button.title, "Request System Audio Recording access…")
+        self.assertEqual(self.window.microphone_status.text, "Optional")
+        # Already denied in macOS -> immediately offers Open Microphone settings without re-requesting.
+        self.assertEqual(self.window.microphone_button.title, "Open Microphone settings")
+
+        with mock.patch.object(type(self.window), "_start_audio_permission_request",
+                               side_effect=lambda _self, _key, direction, requester: requester(direction, ""),
+                               autospec=True):
+            self.click(self.window.system_audio_button)
+            self.assertEqual(requested, ["send"])
+            self.assertEqual(self.window.system_audio_button.title, "Open System Audio Recording settings")
+            # Second click opens Privacy_AudioCapture fallback instead of re-requesting.
+            self.click(self.window.system_audio_button)
+            self.assertEqual(requested, ["send"])
+            # Clicking already-denied Microphone opens Privacy_Microphone directly.
+            self.click(self.window.microphone_button)
+            self.assertEqual(requested, ["send"])
+
+        self.assertEqual(self.opened, [setup_card.SYSTEM_AUDIO_URL, setup_card.MICROPHONE_URL])
+        state["system_audio"] = "ready"
+        state["microphone"] = "ready"
+        self.window._refresh_key = None
+        self.window.refresh()
+        settle(self.window.window)
+        self.assertEqual(self.window.system_audio_status.text, "Granted")
+        self.assertTrue(self.window.system_audio_button.view.isHiddenOrHasHiddenAncestor())
+        self.assertEqual(self.window.microphone_status.text, "Granted")
+        self.assertTrue(self.window.microphone_button.view.isHiddenOrHasHiddenAncestor())
+
+    def test_macos_27_pane_wording_matches_each_os_version(self):
+        fresh = first_setup.SetupRecord(self.store.path.with_name("wording-fresh.json"))
+        asked = first_setup.SetupRecord(self.store.path.with_name("wording-asked.json"))
+        asked.asked = frozenset({"accessibility", "post_event", "input_monitoring", "system_audio", "microphone"})
+        for version, expected_pane, expected_req in (
+            ((26, 0), "Accessibility", "Request Accessibility access…"),
+            ((27, 2), "Device Control and Data Access", "Request Device Control and Data Access access…"),
+            ((27, 3), "System & App Protection Override", "Request System & App Protection Override access…"),
+        ):
+            with self.subTest(version=version):
+                self.assertEqual(setup_card.accessibility_pane_name(version), expected_pane)
+                self.assertEqual(setup_card.permission_step_title("accessibility", version), expected_pane)
+                self.assertEqual(setup_card.permission_title(fresh, "accessibility", version=version), expected_req)
+                self.assertEqual(setup_card.permission_title(asked, "accessibility", version=version),
+                                 f"Open {expected_pane} settings")
+                self.assertEqual(setup_card.permission_title(asked, "post_event", version=version),
+                                 f"Open {expected_pane} settings")
+                self.assertIn(expected_pane, setup_card.post_event_description(version))

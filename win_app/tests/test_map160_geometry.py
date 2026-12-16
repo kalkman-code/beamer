@@ -1,14 +1,16 @@
 """Rendered task-home and compact Overview geometry, including static text."""
-import importlib.util
 import json
 import os
 import platform
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import tempfile
 import unittest
+from unittest.mock import patch
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 from core import protocol
+import qt_geometry_collector
 import test_qtport_pages as fixture
 import test_map160 as acceptance
 import tokens
@@ -63,13 +65,92 @@ class PageMapGeometry(unittest.TestCase):
                 self.assertTrue(image.save(str(Path(output) / f'missing-peer-{delay}ms.png')))
         self.assertEqual(failures, [], json.dumps(failures))
 
+    def test_geometry_collector_refuses_relative_path_and_resolves_absolute_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            marker = root / 'executed.txt'
+            script = root / 'collector.py'
+            script.write_text(
+                f"from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('ran', encoding='utf-8')\n"
+                f"MARKER = 'loaded'\n",
+                encoding='utf-8',
+            )
+            nested = root / 'sub'
+            nested.mkdir()
+            non_python = root / 'collector.txt'
+            non_python.write_text('not python\n', encoding='utf-8')
+            symlink = root / 'collector_link.py'
+
+            previous_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                for bad_path in ('collector.py', './collector.py', f'../{root.name}/collector.py', '~/collector.py', '   '):
+                    with self.subTest(bad_path=bad_path), patch.dict(
+                        os.environ,
+                        {'BEAMER_QT_GEOMETRY_COLLECTOR': bad_path, 'BEAMER_MAP160_EVIDENCE': str(root)},
+                        clear=False,
+                    ):
+                        with self.assertRaises(ValueError):
+                            self.test_rendered_pages_and_contexts()
+                self.assertFalse(marker.exists())
+            finally:
+                os.chdir(previous_cwd)
+
+            with self.assertRaises(ValueError):
+                qt_geometry_collector.load_collector('map160_geometry_collector', str(root))
+            with self.assertRaises(FileNotFoundError):
+                qt_geometry_collector.load_collector('map160_geometry_collector', str(root / 'missing.py'))
+            with self.assertRaises(ValueError):
+                qt_geometry_collector.load_collector('map160_geometry_collector', str(non_python))
+
+            resolved_from_dotdot = qt_geometry_collector.load_collector(
+                'map160_geometry_collector_dotdot',
+                str(nested / '..' / 'collector.py'),
+            )
+            self.assertEqual(resolved_from_dotdot.MARKER, 'loaded')
+            self.assertEqual(Path(resolved_from_dotdot.__file__), script.resolve())
+            self.assertTrue(marker.exists())
+
+            try:
+                symlink.symlink_to(script)
+            except OSError:
+                if os.name != 'nt':
+                    raise
+            else:
+                resolved_from_link = qt_geometry_collector.load_collector(
+                    'map160_geometry_collector_link',
+                    str(symlink),
+                )
+                self.assertEqual(Path(resolved_from_link.__file__), script.resolve())
+
+            for bad_windows in (
+                'collector.py',
+                r'.\collector.py',
+                r'..\collector.py',
+                'C:collector.py',
+                r'\Scripts\collector.py',
+                '/Scripts/collector.py',
+            ):
+                with self.subTest(bad_windows=bad_windows):
+                    with self.assertRaises(ValueError):
+                        qt_geometry_collector.validate_absolute_path(bad_windows, path_cls=PureWindowsPath)
+            for good_windows in (
+                r'C:\Users\Example\tools\ui_geometry_beamer_qt.py',
+                'C:/Users/Example/tools/ui_geometry_beamer_qt.py',
+                r'\\server\share\ui_geometry_beamer_qt.py',
+            ):
+                with self.subTest(good_windows=good_windows):
+                    self.assertEqual(
+                        qt_geometry_collector.validate_absolute_path(good_windows, path_cls=PureWindowsPath),
+                        PureWindowsPath(good_windows),
+                    )
+
     def test_rendered_pages_and_contexts(self):
         collector_path = os.environ.get('BEAMER_QT_GEOMETRY_COLLECTOR')
         if not collector_path:
             self.skipTest('Standalone geometry collector supplied by the job runner')
-        spec = importlib.util.spec_from_file_location('map160_geometry_collector', collector_path)
-        collector = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(collector)
+        collector = qt_geometry_collector.load_collector('map160_geometry_collector', collector_path)
         output = Path(os.environ['BEAMER_MAP160_EVIDENCE'])
         coverage = dict(excluded=[], measurements=[])
         scenes = []

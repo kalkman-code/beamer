@@ -1,8 +1,8 @@
 """Acknowledged setup for a directly paired desktop.
 
 The journal is local to this installation and bound to the pairing key. A request
-is acknowledged only after its receipt is durable. Consent and application of
-preferences are separate from delivery, so reconnecting cannot duplicate a prompt.
+is acknowledged only after its receipt is durable. The desktop applies two-sided edits on the app thread.
+A duplicate delivery can repeat a receipt, never an edit or a success notice.
 """
 
 import copy
@@ -15,10 +15,17 @@ from .group_store import GroupStore, PortableGroupStore
 from .i18n import N_, tr
 
 CAPABILITY = protocol.SETUP_ONCE_CAPABILITY
+MEDIA_CAPABILITY = protocol.MEDIA_SETUP_CAPABILITY
+AUDIO_FEATURES = frozenset(("audio_receive", "audio_switch_receive", "mic_playback"))
+MEDIA_FEATURES = AUDIO_FEATURES | {"media_receive"}
 MESSAGE = "setup_once"
 DESKTOPS = frozenset(("macos", "windows", "linux"))
 PREFERENCES = frozenset(("portal", "portal_arrival"))
 FEATURES = {
+    "audio_receive": N_("audio playback"),
+    "audio_switch_receive": N_("audio playback"),
+    "mic_playback": N_("microphone playback"),
+    "media_receive": N_("media keys"),
     "files_receive": N_("file receiving"),
     "file_staging": N_("copied-file staging"),
     "clipboard_send": N_("clipboard sharing"),
@@ -29,15 +36,26 @@ FEATURES = {
     "control_send": N_("control from this computer"),
     "control_receive": N_("incoming control"),
 }
+# Direction names in an offer describe the recipient's setting.
+RECIPROCAL = {
+    "control_send": "control_receive", "control_receive": "control_send",
+    "clipboard_send": "clipboard_receive", "clipboard_receive": "clipboard_send",
+}
 PORTAL_FIELDS = ("enabled", "size", "position", "idle_opacity")
 RETRY_SECONDS = 3
 LOGGER = logging.getLogger(__name__)
 
 
-def outgoing_link(link):
+def capability(message):
+    data = read(message)
+    return MEDIA_CAPABILITY if data and data["feature"] in MEDIA_FEATURES else CAPABILITY
+
+
+def outgoing_link(link, cap=CAPABILITY):
     """Older links can be live without supporting acknowledged setup."""
     allowed = getattr(link, "_setup_allowed", None)
-    return feature_flags.PAIRED_SETUP_ENABLED and callable(allowed) and link.live() and allowed(outgoing=True)
+    return ((cap == MEDIA_CAPABILITY or feature_flags.PAIRED_SETUP_ENABLED)
+            and callable(allowed) and link.live() and allowed(outgoing=True, capability=cap))
 
 
 def journal(settings_path, vault=None):
@@ -56,9 +74,10 @@ def pairing(entry):
     return protocol.key_id(entry["token"])
 
 
-def transport_allowed(book, peer, key_id, platform, own_caps, peer_caps, *, outgoing=False):
-    if (not feature_flags.PAIRED_SETUP_ENABLED or key_id is None or platform not in DESKTOPS
-            or CAPABILITY not in own_caps or CAPABILITY not in peer_caps):
+def transport_allowed(book, peer, key_id, platform, own_caps, peer_caps, *, outgoing=False, capability=CAPABILITY):
+    if ((capability != MEDIA_CAPABILITY and not feature_flags.PAIRED_SETUP_ENABLED)
+            or key_id is None or platform not in DESKTOPS
+            or capability not in own_caps or capability not in peer_caps):
         return False
     text = protocol.peer_id_text(peer)
     entry = next((item for item in book.read() if item.get("id") == text), None)
@@ -163,6 +182,8 @@ class Setup:
         for peer, feature, value in changes:
             if not valid_value(feature, value):
                 raise ValueError("Invalid paired setup value")
+            if feature not in MEDIA_FEATURES and not feature_flags.PAIRED_SETUP_ENABLED:
+                continue
             for target, key in pairs.items():
                 if peer is None or target == peer:
                     row = self._row(updated, target, key)
@@ -177,20 +198,28 @@ class Setup:
     @staticmethod
     def _queue_edit(row, feature, value, portal):
         outgoing = row["out"].get(feature, {})
-        received = row["in"].get(feature, {})
+        received = row["in"].get(RECIPROCAL.get(feature, feature), {})
+        if not portal and value is False and feature in LOCAL_FIELDS:
+            # Local switches also override earlier grants and unanswered offers.
+            # A portal retarget only withdraws its own outgoing file request.
+            if received.get("decision") in ("ask", "allowed"):
+                received.update(decision="declined", notify=True)
         # A portal must not withdraw a separate request from the file switch.
         if portal and feature == "files_receive" and not value and not outgoing.get("portal"):
             return
-        if outgoing.get("value") == value and (
-                feature not in PREFERENCES or received.get("decision") not in ("apply", "applied")):
+        if outgoing.get("value") == value and outgoing.get("decision") != "declined" and (
+                (feature not in PREFERENCES and feature not in LOCAL_FIELDS)
+                or received.get("revision", 0) < outgoing["revision"]):
             if not portal:
                 outgoing.pop("portal", None)
             return
-        # False withdraws a queued request. It cannot disable permission on a peer.
-        if feature in FEATURES and value is False and not outgoing:
+        # A first explicit Off must travel too. A portal only withdraws its own offer.
+        if feature in FEATURES and feature not in LOCAL_FIELDS and value is False and not outgoing:
             return
-        if feature in PREFERENCES and received:
+        if received and feature in PREFERENCES:
             received["decision"] = "superseded"
+        elif received.get("decision") == "apply":
+            received.update(decision="declined", notify=True)
         revision = 1 + max(outgoing.get("revision", 0), received.get("revision", 0))
         row["out"][feature] = dict(revision=revision, value=value, pending=True)
         if portal and feature == "files_receive":
@@ -204,41 +233,60 @@ class Setup:
         if key is None or key_id.hex() != key:
             return
         feature, revision = data["feature"], data["revision"]
+        if feature not in MEDIA_FEATURES and not feature_flags.PAIRED_SETUP_ENABLED:
+            return
         updated = copy.deepcopy(self._state)
         row = self._row(updated, peer, key)
         outgoing = row["out"].get(feature, {})
         if data["kind"] == "ack":
             decision = data.get("decision")
+            if (feature in MEDIA_FEATURES and decision == "ask" and outgoing.get("decision") == "declined"
+                    and revision < protocol.MAX_SAFE_INTEGER
+                    and outgoing.get("revision") == revision and outgoing["value"]):
+                # A recipient reopening consent needs a fresh offer, never a replayed approval.
+                outgoing.update(revision=revision + 1, pending=True, decision=None)
+                self._save(updated)
+                return
             if (outgoing.get("revision") == revision
                     and (outgoing.get("pending") or outgoing.get("decision") == "ask"
-                         or (feature == "screen_view" and decision == "declined"))):
+                         or decision == "declined")):
                 outgoing["pending"] = False
                 outgoing["decision"] = decision
-                if updated != self._state:
-                    self._save(updated)
+                if updated != self._state and self._save(updated):
+                    return (feature in PREFERENCES or
+                            decision == ("allowed" if outgoing["value"] else "withdrawn"))
             return
         incoming = row["in"].get(feature, {})
         if revision > incoming.get("revision", 0):
             value = data["value"]
-            decision = incoming.get("decision")
-            if feature in PREFERENCES:
-                decision = ("apply" if (revision, peer) > (outgoing.get("revision", 0), self._own_id)
-                            else "superseded")
-            elif decision not in ("allowed", "declined"):
-                if not value:
-                    decision = "withdrawn"
+            opposite = row["out"].get(RECIPROCAL.get(feature, feature), {})
+            if feature in PREFERENCES or feature in LOCAL_FIELDS:
+                if (revision, peer) <= (opposite.get("revision", 0), self._own_id):
+                    decision = "superseded" if feature in PREFERENCES else "declined"
+                elif feature in PREFERENCES or not value:
+                    decision = "apply"
                 else:
                     decision = "allowed" if self._satisfied(peer, feature) else "ask"
+            elif not value:
+                decision = "withdrawn"
+            elif feature == "screen_view" and incoming.get("decision") in ("allowed", "declined"):
+                decision = incoming["decision"]
+            else:
+                decision = "ask"
             row["in"][feature] = dict(revision=revision, value=value, decision=decision)
             if not self._save(updated):
                 return
         saved = self._state[peer]["in"][feature]
-        self._receipt(peer, feature, saved)
+        if saved["decision"] != "apply":
+            self._receipt(peer, feature, saved)
         self.tick()
+        # An older retransmission cannot confirm a different saved prompt.
+        if saved["revision"] == revision and saved["value"] == data["value"]:
+            return self.prompt_id(peer, feature)
 
     def _receipt(self, peer, feature, incoming):
         decision = {"decision": incoming["decision"]} if feature in FEATURES else {}
-        self._send(peer, self._message("ack", feature, incoming["revision"], **decision))
+        return self._send(peer, self._message("ack", feature, incoming["revision"], **decision))
 
     @staticmethod
     def _message(kind, feature, revision, **fields):
@@ -249,6 +297,9 @@ class Setup:
             for peer, key in self._pairs().items():
                 row = self._state.get(peer)
                 if row is not None and row.get("key") == key:
+                    if not feature_flags.PAIRED_SETUP_ENABLED:
+                        row = dict(row, **{side: {f: v for f, v in row[side].items() if f in MEDIA_FEATURES}
+                                          for side in ("in", "out")})
                     yield peer, row
 
     def tick(self):
@@ -266,14 +317,26 @@ class Setup:
                     self._send(peer, self._message("set", feature, revision, value=outgoing["value"]))
             for feature, incoming in row["in"].items():
                 if incoming["decision"] == "apply":
-                    self._finish(peer, feature, incoming, "applied")
+                    self._finish(peer, feature, incoming, "applied" if feature in PREFERENCES else "withdrawn")
+                elif incoming.get("notify") and self._receipt(peer, feature, incoming):
+                    updated = copy.deepcopy(self._state)
+                    updated[peer]["in"][feature].pop("notify", None)
+                    self._save(updated)
 
     def _finish(self, peer, feature, incoming, decision):
-        if decision in ("allowed", "applied") and not self._apply(peer, feature, incoming["value"]):
+        if (decision != "declined" and feature != "screen_view"
+                and not self._apply(peer, feature, incoming["value"])):
             return False
         updated = copy.deepcopy(self._state)
         updated[peer]["in"][feature]["decision"] = decision
         if not self._save(updated):
+            return False
+        # Record consent before touching a second settings store. In particular
+        # a saved display grant must always have a visible revoke control.
+        if feature == "screen_view" and decision == "allowed" and not self._apply(peer, feature, incoming["value"]):
+            retry = copy.deepcopy(self._state)
+            retry[peer]["in"][feature]["decision"] = "ask"
+            self._save(retry)
             return False
         self._receipt(peer, feature, updated[peer]["in"][feature])
         return True
@@ -295,8 +358,8 @@ class Setup:
             if target != peer:
                 continue
             incoming = row["in"].get(feature)
-            if incoming and incoming["decision"] == "ask":
-                return self._finish(peer, feature, incoming, "allowed" if allow else "declined")
+            if incoming and incoming["decision"] == "ask" and incoming["value"] is True:
+                return self._finish(peer, feature, incoming, "allowed" if allow is True else "declined")
         return False
 
     def pending(self, features):
@@ -316,29 +379,56 @@ class Setup:
         return any(target == peer and row["in"].get(feature, {}).get("decision") == "allowed"
                    for target, row in self._current())
 
+    def audio_routes(self):
+        for peer, row in self._current():
+            incoming = frozenset(f for f, r in row["in"].items()
+                                 if f in AUDIO_FEATURES and r["value"] and r["decision"] == "allowed")
+            outgoing = {f: r.get("decision") for f, r in row["out"].items()
+                        if f in AUDIO_FEATURES and r["value"]}
+            # Keep refusals visible to the receiver without adding them to its grants.
+            playback = row["in"].get("audio_switch_receive", {})
+            decision = playback.get("decision") if playback.get("value") else None
+            if incoming or outgoing or decision:
+                yield peer, bytes.fromhex(row["key"]), incoming, outgoing, decision
+
+    def active_grants(self, feature):
+        return tuple(peer for peer, row in self._current()
+                     if row["in"].get(feature, {}).get("decision") == "allowed"
+                     and row["in"][feature]["value"] is True)
+
     def grants(self, feature):
         return tuple(peer for peer, row in self._current()
                      if row["in"].get(feature, {}).get("decision") == "allowed")
 
     def needs_poll(self):
         return any(any(record["pending"] or record.get("decision") == "ask" for record in row["out"].values())
-                   or any(record["decision"] in ("apply", "ask") for record in row["in"].values())
+                   or any(record["decision"] in ("apply", "ask") or record.get("notify")
+                          for record in row["in"].values())
                    for _, row in self._current())
+
+    def review(self, peer, feature):
+        for target, row in self._current():
+            record = row["in"].get(feature, {})
+            if target == peer and record.get("decision") == "declined" and record["value"]:
+                updated = copy.deepcopy(self._state)
+                updated[peer]["in"][feature].update(decision="ask", notify=True)
+                return self._save(updated)
+        return False
 
     def revoke(self, peer, feature):
         if not self.granted(peer, feature):
             return False
         updated = copy.deepcopy(self._state)
-        updated[peer]["in"][feature]["decision"] = "declined"
+        updated[peer]["in"][feature].update(decision="declined", notify=True)
         if not self._save(updated):
             return False
-        self._receipt(peer, feature, updated[peer]["in"][feature])
+        self.tick()
         return True
 
 
 TRANSFER_FEATURES = frozenset(("files_receive", "file_staging", "clipboard_send",
                                "clipboard_receive", *PREFERENCES))
-CONTROL_FEATURES = frozenset(("keyboard_layout", "shared_pointer"))
+CONTROL_FEATURES = frozenset(("keyboard_layout", "shared_pointer", "media_receive"))
 COMPUTER_FEATURES = frozenset(("screen_view", "control_send", "control_receive"))
 LOCAL_FIELDS = {
     "files_receive": "files_receive",
@@ -378,6 +468,19 @@ def portal_changes(before, after):
 
 def status_text(setup, features, label, connection):
     lines = [pending_text(label(peer), *connection(peer)) for peer in setup.pending(features)]
+    for peer, row in setup._current():
+        for feature in sorted(features & MEDIA_FEATURES):
+            outgoing = row["out"].get(feature, {})
+            if not outgoing.get("value"):
+                continue
+            decision = outgoing.get("decision")
+            if decision == "ask":
+                text = tr("Waiting for {computer} to allow {feature}.")
+            elif decision == "declined":
+                text = tr("{computer} declined or turned off {feature}. Review access in Computers there.")
+            else:
+                continue
+            lines.append(text.format(computer=label(peer), feature=tr(FEATURES[feature])))
     if "screen_view" in features:
         for peer, row in setup._current():
             decision = row["out"].get("screen_view", {}).get("decision")
@@ -389,37 +492,41 @@ def status_text(setup, features, label, connection):
 
 
 def prompt_detail(feature):
-    if feature == "screen_view":
-        return tr("This computer can request your main screen. You can turn off access in Computers.")
-    if feature in TRANSFER_FEATURES or feature in CONTROL_FEATURES:
-        return tr("This setting applies to this computer and its paired computers.")
-    return ""
+    return tr("This computer can request your main screen. You can turn off access in Computers.")
 
 
 class DesktopSetup:
-    """Connect the shared queue to a desktop's existing settings and main-thread prompt."""
+    """Apply paired edits on the app thread. Screen capture needs separate local permission."""
 
-    def __init__(self, store, book, own_id, route, label, apply, satisfied, show, changed, responder):
+    def __init__(self, store, book, own_id, route, label, apply, satisfied, show, changed, responder, *, notice=None):
         self._book = book
         self._responder = responder
         self._route = route
         self.label = label
         self._show = show
         self._changed = changed
+        self._save_error = ""
         self._prompt = None
+        self._dismiss = None
+        self._confirmed = set()
+        self._notice = notice
+        self._follow_requests = {}
         self.queue = Setup(store, book.peers, self._send, apply, satisfied, own_id=own_id)
 
     def _send(self, peer, message):
-        _connected, post = self._route(peer)
+        _connected, post = self._route(peer, MEDIA_CAPABILITY) if capability(message) == MEDIA_CAPABILITY else self._route(peer)
         return bool(post and post(message))
 
-    def connection(self, peer):
-        connected, post = self._route(peer)
+    def connection(self, peer, media=False):
+        connected, post = self._route(peer, MEDIA_CAPABILITY) if media else self._route(peer)
         return connected, post is not None
 
     def change(self, feature, value, *, peer=None):
         result = self.queue.change(feature, value, peer=peer)
-        self._changed()
+        if self._prompt is not None:
+            self.poll()
+        else:
+            self._changed()
         return result
 
     def portal_changed(self, before, after):
@@ -434,27 +541,186 @@ class DesktopSetup:
             if field in changes:
                 self.change(feature, changes[field], peer=entry["id"])
 
+    def _pending_connection(self, peer, features):
+        pending = tuple(feature for target, row in self.queue._current() if target == peer
+                        for feature, record in row["out"].items()
+                        if record["pending"] and feature in features)
+        if not pending:
+            return self.connection(peer, bool(features & MEDIA_FEATURES))
+        connected = False
+        supported = True
+        for media in {feature in MEDIA_FEATURES for feature in pending}:
+            is_connected, is_supported = self.connection(peer, media)
+            connected = connected or is_connected
+            supported = supported and is_supported
+        return connected, supported
+
     def status(self, features):
-        return status_text(self.queue, features, self.label, self.connection)
+        if self._save_error and (features & MEDIA_FEATURES or features == COMPUTER_FEATURES):
+            return self._save_error
+        return status_text(self.queue, features, self.label,
+                           lambda peer: self._pending_connection(peer, features))
+
+    def migrate(self, audio, policy, mode, routes):
+        """Reconcile saved sender choices without copying receive permissions."""
+        from . import key_routes
+        self.media_targets(key_routes.media_targets(policy, mode, routes, self.queue._pairs()))
+        self.audio_targets(audio)
+
+    def refresh_access(self, audio_changed, keys_changed):
+        # Never reconfigure active streams on a timer tick or an unrelated setup edit.
+        audio = tuple(self.queue.audio_routes())
+        if audio != getattr(self, "_audio_state", ()):
+            self._audio_state = audio
+            audio_changed()
+        keys = self.queue.active_grants("media_receive")
+        if keys != getattr(self, "_keys", ()):
+            self._keys = keys
+            responder = self._responder()
+            if responder is not None:
+                responder.key_routes_changed()
+            keys_changed()
+
+    def media_allowed(self, peer, key_id):
+        return any(target == peer and bytes.fromhex(row["key"]) == key_id
+                   and row["in"].get("media_receive", {}).get("decision") == "allowed"
+                   and row["in"]["media_receive"]["value"] is True
+                   for target, row in self.queue._current())
+
+    def media_targets(self, peers):
+        self._targets({"media_receive"}, {(peer, "media_receive") for peer in peers})
+
+    def audio_targets(self, raw):
+        from .audio_product import audio_setup_changes, runtime_preferences, standalone_send_targets
+        targets = {(peer, feature) for peer, feature, _ in audio_setup_changes({}, raw)}
+        # Mute stops the stream. Keep an already agreed route so unmuting does not ask
+        # again or clear the listener's own mute. A silent route cannot request access.
+        prefs = runtime_preferences(raw)
+        if prefs['enabled'] and 'hear_controlled' in prefs:
+            for peer in standalone_send_targets(prefs, include_muted=True):
+                if self.queue.decision(peer, 'audio_switch_receive') == 'allowed':
+                    targets.add((peer, 'audio_switch_receive'))
+        self._targets(AUDIO_FEATURES, targets)
+
+    def _targets(self, features, targets):
+        current = {(peer, feature) for peer, row in self.queue._current()
+                   for feature, record in row["out"].items() if feature in features and record["value"]}
+        if targets == current:
+            return
+        changes = [(peer, feature, (peer, feature) in targets) for peer, feature in sorted(current ^ targets)]
+        self._saved(self.queue.change_many(changes))
+        self._changed()
+
+    def _saved(self, ok):
+        self._save_error = "" if ok else tr("Beamer could not save paired access. Check disk space and try again.")
+
+    def review_paired_playback(self, peer):
+        # Never use the toggle here. A stale Review click must not revoke a new grant.
+        if not any(target == peer and decision == "declined"
+                   for target, _, _, _, decision in self.queue.audio_routes()):
+            return True
+        if not self.queue.review(peer, "audio_switch_receive"):
+            return False
+        self.poll()
+        return True
+
+    def leave_paired_playback(self, peer):
+        if not self.queue.granted(peer, "audio_switch_receive"):
+            return True
+        self.edit_access(peer, "audio_switch_receive")
+        return not self.queue.granted(peer, "audio_switch_receive")
+
+    def revoke_media(self, peer=None):
+        for target in self.queue.grants("media_receive"):
+            if peer is None or peer == target:
+                self._saved(self.queue.revoke(target, "media_receive"))
+        self.poll()
+
+    def media_access(self):
+        for peer, row in self.queue._current():
+            for feature, record in row["in"].items():
+                if feature not in MEDIA_FEATURES:
+                    continue
+                if record["decision"] == "allowed":
+                    text = tr("Turn off {feature} from {computer}")
+                elif record["decision"] == "declined" and record["value"]:
+                    text = tr("Review {feature} from {computer}")
+                else:
+                    continue
+                yield peer, feature, text.format(feature=tr(FEATURES[feature]), computer=self.label(peer))
+
+    def edit_access(self, peer, feature):
+        if self.queue.granted(peer, feature):
+            self._saved(self.queue.revoke(peer, feature))
+        else:
+            self._saved(self.queue.review(peer, feature))
+        self.poll()
+
+    def _also_changed(self, peer):
+        if self._notice is not None:
+            self._notice(tr("Also changed on {computer}").format(computer=self.label(peer)))
+
+    def follow_approval(self, service, peer):
+        state = service.approvals.snapshot(peer)
+        key = self.queue._pairs().get(peer)
+        if key is None:
+            self._follow_requests.pop(peer, None)
+            return False
+        # The first crossing can offer an already enabled Follow setting locally.
+        offer = service.hear_prompt() if state.state == "off" and not state.revoked else None
+        if state.state == "incoming" or (offer and offer[0] == peer):
+            sent = (service.respond_to_hear_prompt(offer, allow=True) if offer
+                    else service.respond_to_audio_approval(peer, state.request, allow=True))
+            if not sent:
+                self._save_error = tr("Audio approval could not reach the other computer. Reconnect and try again.")
+                self._changed()
+            elif self._save_error:
+                self._save_error = ""
+                self._changed()
+            return True
+        if state.state == "waiting":
+            self._follow_requests[peer] = key, state.request
+        elif state.state != "confirming":
+            pending = self._follow_requests.pop(peer, None)
+            if state.state == "approved":
+                if self._save_error:
+                    self._save_error = ""
+                    self._changed()
+                if not state.save_pending and pending == (key, state.grant):
+                    self._also_changed(peer)
+        return False
+
+    def needs_poll(self):
+        return self.queue.needs_poll() or bool(self._confirmed)
 
     def poll(self):
         self.queue.tick()
+        # After a restart or disconnect wait for the sender to repeat the
+        # current request. It may have changed target while we were away.
+        self._confirmed = {prompt for prompt in self._confirmed if self._current_prompt(prompt)}
         self._changed()
         if self._prompt is not None:
-            return
-        for peer, feature in self.queue.prompts():
-            prompt = self.queue.prompt_id(peer, feature)
-            if prompt is None:
-                continue
+            if not self._book.setup_consent_active:
+                self._confirmed.discard(self._prompt)
+            if self._prompt in self._confirmed or self._dismiss is None:
+                return
+            dismiss, self._dismiss = self._dismiss, None
+            dismiss()
+            if self._prompt is not None:
+                return
+        for prompt in tuple(self._confirmed):
+            peer, feature = prompt[:2]
             self._prompt = prompt
             # A paired computer must never be able to press Turn on for the user.
             self._book.setup_consent_active = True
             visible = False
             try:
                 responder = self._responder()
-                if responder is not None:
-                    responder.release_for_consent()
+                if responder is not None and not responder.screen_consent_available():
+                    return
                 visible = self._show(self.label(peer), feature, lambda allow: self._answer(prompt, allow))
+                if callable(visible) and self._prompt is prompt:
+                    self._dismiss = visible
             except RuntimeError:
                 LOGGER.warning("Could not present paired setup consent")
             finally:
@@ -463,18 +729,36 @@ class DesktopSetup:
                     self._prompt = None
             return
 
+    def _current_prompt(self, prompt):
+        peer, feature = prompt[:2]
+        return (self.queue.prompt_id(peer, feature) == prompt
+                and self.connection(peer) == (True, True))
+
     def _answer(self, prompt, allow):
         if self._prompt is not prompt:
             return
-        self._book.setup_consent_active = False
         self._prompt = None
+        self._dismiss = None
         peer, feature = prompt[:2]
-        if self.queue.prompt_id(peer, feature) == prompt:
-            self.queue.answer(peer, feature, allow)
+        try:
+            if self._book.setup_consent_active and prompt in self._confirmed and self._current_prompt(prompt):
+                self._saved(self.queue.answer(peer, feature, allow))
+            self._confirmed.discard(prompt)
+        finally:
+            self._book.setup_consent_active = False
         self._changed()
 
     def receive(self, peer, key, message):
-        self.queue.receive(peer, key, message)
+        if self.connection(peer, capability(message) == MEDIA_CAPABILITY) == (True, True):
+            result = self.queue.receive(peer, key, message)
+            if result is True:
+                self._also_changed(peer)
+            elif result:
+                _, feature, _, _ = result
+                if feature == "screen_view":
+                    self._confirmed.add(result)
+                elif self.queue.prompt_id(peer, feature) == result:
+                    self._saved(self.queue.answer(peer, feature, True))
         self.poll()
 
     def screen_access(self, service, peer, *, revoke=False):
@@ -482,6 +766,8 @@ class DesktopSetup:
         return bool(entry and service.setup_display(peer, pairing(entry), revoke=revoke))
 
     def setup_screen(self, peer):
+        if not feature_flags.PAIRED_SETUP_ENABLED:
+            return False
         entry = paired_entry(self._book.peers(), peer)
         if entry is None:
             return False
@@ -496,8 +782,10 @@ class DesktopSetup:
     def screen_caption(self, peer):
         return tr("Set up screen viewing") if not self.queue.requested(peer, "screen_view") else tr("View screen")
 
-    def can_set_up_screen(self, peer):
-        if not paired_entry(self._book.peers(), peer) or self.queue.requested(peer, "screen_view"):
+    def can_set_up_screen(self, peer, *, peers=None):
+        if not feature_flags.PAIRED_SETUP_ENABLED:
+            return False
+        if not paired_entry(self._book.peers() if peers is None else peers, peer) or self.queue.requested(peer, "screen_view"):
             return False
         connected, supported = self.connection(peer)
         return not connected or supported

@@ -35,6 +35,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
         for card in cards:
             for view in descendants(card):
                 if (not isinstance(view, fixture.AppKit.NSTextField) or view.isEditable()
+                        or isinstance(view.superview(), fixture.AppKit.NSButton)
                         or not str(view.stringValue()).strip()
                         or view.isHiddenOrHasHiddenAncestor()):
                     continue
@@ -74,6 +75,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
         for row in rows:
             for view in descendants(row):
                 if (not isinstance(view, fixture.AppKit.NSTextField) or view.isEditable()
+                        or isinstance(view.superview(), fixture.AppKit.NSButton)
                         or not str(view.stringValue()).strip()
                         or view.isHiddenOrHasHiddenAncestor()):
                     continue

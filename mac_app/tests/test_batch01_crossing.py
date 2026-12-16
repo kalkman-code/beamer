@@ -25,7 +25,7 @@ class Batch01Crossing(fixture.Crossmap):
         page = control.overview_page
         document = control.pages["overview"].documentView()
         frame = lambda view: view.convertRect_toView_(view.bounds(), document)
-        self.assertLess(frame(page.groups["profile"]).origin.y, frame(page.groups["crossing"]).origin.y)
+        self.assertLess(frame(page.groups["profile"]).origin.y, frame(page.groups["quick"]).origin.y)
         self.assertFalse(page.profile_chips.isHiddenOrHasHiddenAncestor())
         self.assertEqual(dict(page.profile_choices)[page.active_profile], "Desk")
         self.assertTrue(page.profile_chips.isDescendantOf_(page.rows["profile"]))
@@ -90,8 +90,8 @@ class Batch01Crossing(fixture.Crossmap):
         control = self.build_map(2)
         control.atlas_canvas.set_easy_mode(False)
         reset = next(row[1] for row in control.crossing_tool.cells if row[0] == "reset")
-        self.assertEqual(reset.accessibilityLabel(), "Reset")
-        self.assertIn("default automatic crossings", reset.accessibilityHelp())
+        self.assertEqual(reset.accessibilityLabel(), "Reset a screen")
+        self.assertIn("automatic crossings", reset.accessibilityHelp())
         peer = control.settings_store.current()["peers"][0]["id"]
         control._atlas_selected(peer)
         frames, _scale = control.atlas_canvas._map()

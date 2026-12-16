@@ -227,6 +227,9 @@ class Duo:
         return self.mac._event_tap_callback(None, event_type, event, None)
 
     def mac_push(self, x, y, dx, dy=0, times=12, until=lambda self: self.mac.redirecting):
+        if self.mac._waiting_for_interior_motion:
+            left, top, right, bottom = self.mac_bounds
+            self.mac_move((left + right) / 2.0, (top + bottom) / 2.0, dx or 1, dy)
         for _ in range(times):
             self.mac_move(x, y, dx, dy)
             if until(self):

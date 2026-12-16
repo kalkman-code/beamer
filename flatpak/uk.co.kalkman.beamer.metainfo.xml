@@ -44,6 +44,9 @@
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="@VERSION@" date="@DATE@" type="stable">
+      <description><p>Audio is no longer Experimental. A new mixer on the Audio page lets you choose where each computer's sound plays and how loud it is.</p></description>
+    </release>
+    <release version="1.6.1" date="2026-12-13">
       <description><p>You can now name your screens, choose which parts of an edge let the pointer cross and group sidebar pages by task.</p></description>
     </release>
     <release version="1.6.0" date="2026-12-12">

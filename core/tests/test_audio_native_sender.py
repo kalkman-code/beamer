@@ -6,6 +6,7 @@ import select
 from pathlib import Path
 import sys
 import subprocess
+import tempfile
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -168,12 +169,12 @@ class NativeSenderTransportTests(unittest.TestCase):
         sender.process.terminate.assert_not_called()
         sender.process.kill.assert_not_called()
 
-    def run_monitor(self, *, result=0, record=None, stderr=b''):
+    def run_monitor(self, *, result=0, record=None, stderr=b'', helper='/synthetic/helper'):
         from core.audio_native_sender import NativeMacSender, STATUS
         channel, sock = Mock(), Mock()
         channel._endpoint = ('127.0.0.1', 12345)
         sock.gettimeout.return_value = 0
-        capture = Mock(command=['/synthetic/helper'])
+        capture = Mock(command=[helper])
         sender = NativeMacSender(channel, sock, capture)
         worker = SimpleNamespace(stop=threading.Event())
         process = Mock()
@@ -187,7 +188,7 @@ class NativeSenderTransportTests(unittest.TestCase):
 
         def read(fd, size):
             return stderr if fd == 'stderr' else stdout.pop(0)
-        with patch('core.audio_native_sender.subprocess.Popen', return_value=process), \
+        with patch('core.audio_native_sender.subprocess.Popen', return_value=process) as popen, \
                 patch('core.audio_native_sender.library_path', return_value='/synthetic/opus'), \
                 patch.object(sender, '_child_identity', return_value=('42', '7', 'birth')), \
                 patch('core.audio_native_sender.os.set_blocking'), \
@@ -199,7 +200,66 @@ class NativeSenderTransportTests(unittest.TestCase):
                 error = str(raised.exception)
             else:
                 sender.run(worker)
+        self._last_popen = popen
         return sender, worker, capture, reader, error
+
+    def test_bundled_helper_resolves_sibling_libopus_when_env_override_is_unset(self):
+        from core.audio_native_sender import opus_library_path
+        with tempfile.TemporaryDirectory() as root:
+            contents = Path(root) / 'Beamer.app' / 'Contents'
+            helper = contents / 'MacOS' / 'beamer-audio'
+            bundled = contents / 'Frameworks' / 'libopus.0.dylib'
+            helper.parent.mkdir(parents=True)
+            bundled.parent.mkdir(parents=True)
+            helper.write_bytes(b'')
+            bundled.write_bytes(b'')
+            symlink = Path(root) / 'beamer-audio-link'
+            symlink.symlink_to(helper)
+            env = dict(os.environ)
+            env.pop('AUD1_OPUS_LIBRARY', None)
+            with patch.dict(os.environ, env, clear=True), \
+                    patch('core.audio_native_sender.library_path',
+                          return_value='/opt/homebrew/lib/libopus.0.dylib') as fallback:
+                resolved = opus_library_path(str(helper))
+                self.assertEqual(resolved, str(bundled.resolve()))
+                self.assertEqual(opus_library_path(str(symlink)), str(bundled.resolve()))
+                fallback.assert_not_called()
+                self.run_monitor(helper=str(helper))
+                self.assertEqual(self._last_popen.call_args.args[0][6], str(bundled.resolve()))
+
+    def test_explicit_opus_library_env_overrides_bundled_helper_sibling(self):
+        from core.audio_native_sender import opus_library_path
+        with tempfile.TemporaryDirectory() as root:
+            contents = Path(root) / 'Beamer.app' / 'Contents'
+            helper = contents / 'MacOS' / 'beamer-audio'
+            bundled = contents / 'Frameworks' / 'libopus.0.dylib'
+            helper.parent.mkdir(parents=True)
+            bundled.parent.mkdir(parents=True)
+            helper.write_bytes(b'')
+            bundled.write_bytes(b'')
+            with patch.dict(os.environ, {'AUD1_OPUS_LIBRARY': '/custom/libopus.0.dylib'}), \
+                    patch('core.audio_native_sender.library_path',
+                          return_value='/opt/homebrew/lib/libopus.0.dylib') as fallback:
+                self.assertEqual(opus_library_path(str(helper)), '/custom/libopus.0.dylib')
+                fallback.assert_not_called()
+                self.run_monitor(helper=str(helper))
+                self.assertEqual(self._last_popen.call_args.args[0][6], '/custom/libopus.0.dylib')
+
+    def test_non_bundled_helper_falls_back_to_library_path(self):
+        from core.audio_native_sender import opus_library_path
+        with tempfile.TemporaryDirectory() as root:
+            helper = Path(root) / 'dev' / 'beamer-audio'
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(b'')
+            env = dict(os.environ)
+            env.pop('AUD1_OPUS_LIBRARY', None)
+            with patch.dict(os.environ, env, clear=True), \
+                    patch('core.audio_native_sender.library_path',
+                          return_value='/opt/homebrew/lib/libopus.0.dylib') as fallback:
+                self.assertEqual(opus_library_path(str(helper)), '/opt/homebrew/lib/libopus.0.dylib')
+                fallback.assert_called_once_with()
+                self.run_monitor(helper=str(helper))
+                self.assertEqual(self._last_popen.call_args.args[0][6], '/synthetic/opus')
 
     def test_final_status_is_drained_even_if_the_child_already_exited(self):
         _, worker, capture, read, _ = self.run_monitor()

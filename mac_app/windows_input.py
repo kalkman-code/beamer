@@ -23,6 +23,7 @@ import input_injector_mac
 import no_unlock
 from core import protocol
 from core import media_key_policy
+from core import key_routes
 from core import feature_flags
 from core import peerlist
 from core import receiver
@@ -39,7 +40,7 @@ class WindowsInput:
     restarting Beamer."""
 
     def __init__(self, controller, logger=None, arrangement_callback=None, pressure_callback=None, arrival_callback=None,
-                 arrival_peer_callback=None, response_time_callback=None):
+                 arrival_peer_callback=None, response_time_callback=None, accessibility_granted=None):
         self._controller = controller
         self._receive_awake = ReceiveAwake()
         self._logger = logger or LOGGER
@@ -76,10 +77,15 @@ class WindowsInput:
             response_time_callback=response_time_callback,
             media_keys_allowed=lambda: media_key_policy.permits_receive(
                 controller.cfg.crossing.get("media_policy", media_key_policy.DEFAULT)),
+            media_setup=lambda: getattr(controller, "paired_setup", None),
             media_keys_send_allowed=lambda: media_key_policy.permits_send(
                 controller.cfg.crossing.get("media_policy", media_key_policy.DEFAULT)),
-            media_keys_follow_pointer=lambda: controller.cfg.crossing.get("media_policy") == "follow",
+            media_keys_follow_pointer=lambda: media_key_policy.follows_pointer(
+                controller.cfg.crossing.get("media_policy"), getattr(controller.cfg, "media_route_mode", "")),
+            media_grants_allowed=lambda: media_key_policy.grants_allowed(
+                controller.cfg.crossing.get("media_policy"), getattr(controller.cfg, "media_route_mode", "")),
             injector=input_injector_mac,
+            accessibility_granted=accessibility_granted,
             desktop=desktop_mac,
             cursor_concealment=lambda: getattr(controller.cfg, 'cursor_concealment', False),
             clipboard=clipboard_mac,
@@ -98,6 +104,8 @@ class WindowsInput:
             key_routes=lambda: getattr(controller.cfg, "key_routes", {}),
             key_route_sources=lambda: getattr(controller.cfg, "key_route_sources", {}),
             key_route_links=controller._key_route_links,
+            key_notice=lambda peer, key, reason: controller._alert(
+                "Beamer", key_routes.refusal_text(key, reason, controller._name_of(peer))),
             # The crossing effects: the push home through a zone, and a peer's pointer landing
             # here. Both fire on a link's thread; the app marshals them.
             pressure_callback=pressure_callback,

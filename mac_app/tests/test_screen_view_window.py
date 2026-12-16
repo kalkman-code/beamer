@@ -33,6 +33,8 @@ class ScreenViewWindowTests(unittest.TestCase):
             control.window.setFrame_display_(((100000, 100000), (width, 700)), False)
             control._select_page('computers')
             control.panel.refresh()
+            for more in control.panel.computer_more.values():
+                more.set_open(True)
             settle(control.window)
             row = control.panel.list.arrangedSubviews()[0]
             buttons, stack = [], [row]

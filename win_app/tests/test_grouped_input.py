@@ -65,8 +65,18 @@ class GroupedInputTests(unittest.TestCase):
 
     def test_disclosures_open_close_return_and_do_not_write(self):
         page = self.window.features_page
-        self.assertEqual(set(page.sections) - {'extras'}, {'sending', 'keyboard', 'pointer', 'protection'})
+        self.assertEqual(set(page.sections) - {'extras'}, {'sending', 'media', 'keyboard', 'pointer', 'protection'})
         self.assertFalse(page.findChildren(QScrollArea))
+        self.assertEqual([row.title.text() for row in page.disclosures], ['More'] * 3)
+        self.assertEqual(len({row.button.accessibleName() for row in page.disclosures}), 3)
+        for control in (self.window.independent_sources_switch, self.window.route_source,
+                        self.window.route_key, self.window.ignored_recorder):
+            self.assertFalse(control.isVisibleTo(page))
+        for control in (self.window.input_mode_choice.view, self.window.shared_pointer_switch,
+                        self.window.route_media_target, self.window.media_receive,
+                        self.window.modifier_choice.view, self.window.keyboard_sync_switch,
+                        *self.window.speed_sliders.values(), self.window.reverse_scroll_switch):
+            self.assertTrue(control.isVisibleTo(page))
         before = self.window.config_path.read_bytes()
         for disclosure in page.disclosures:
             self.reveal(disclosure.button)
@@ -89,6 +99,21 @@ class GroupedInputTests(unittest.TestCase):
         self.navigate('app')
         self.navigate('features')
         self.assertFalse(disclosure.is_open)
+        self.assertEqual(self.window.config_path.read_bytes(), before)
+
+    def test_shortcut_links_open_the_existing_editors_without_saving(self):
+        from PySide6.QtWidgets import QAbstractButton
+        before = self.window.config_path.read_bytes()
+        for page, section in (('crossing', 'switching'), ('app', 'keyboard-shortcuts')):
+            panel = self.window.features_page.sections['protection']
+            link = next(button for button in panel.findChildren(QAbstractButton)
+                        if button.property('settings_section') == section)
+            self.reveal(link)
+            QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+            fixture.settle(self.app)
+            self.assertEqual(self.window._page, page)
+            self.assertTrue(self.window.settings_destinations[page, section][0].isVisible())
+            self.navigate('features')
         self.assertEqual(self.window.config_path.read_bytes(), before)
 
     def test_two_hundred_disclosure_events_keep_controls_owned(self):
@@ -122,6 +147,8 @@ class GroupedInputTests(unittest.TestCase):
             self.assertFalse(motion.running(row.well, "shown"))
 
         switch = self.window.independent_sources_switch
+        self.assertFalse(switch.isVisible())
+        self.window.features_page.select('input-sources')
         self.reveal(switch)
         was_checked = switch.isChecked()
         QTest.mouseClick(switch, Qt.MouseButton.LeftButton)
@@ -154,6 +181,8 @@ class GroupedInputTests(unittest.TestCase):
         fixture.settle(self.app)
         page = self.window.features_page
         switch = self.window.independent_sources_switch
+        self.assertFalse(switch.isVisible())
+        self.window.features_page.select('input-sources')
         self.reveal(switch)
         previous = switch.isChecked()
         QTest.mouseClick(switch, Qt.MouseButton.LeftButton)
@@ -178,6 +207,9 @@ class GroupedInputTests(unittest.TestCase):
         self.assertEqual(self.window.input_mode_choice.value, 'keyboard')
         self.assertEqual(switch.isChecked(), not previous)
         self.assertTrue(page.isAncestorOf(self.window.input_mode_choice.view))
+        self.assertFalse(switch.isVisible())
+        page.select('input-sources')
+        self.reveal(switch)
         for control in self.window.source_choices.values():
             self.assertTrue(page.sources_well.isAncestorOf(control))
             row = next(row for row in page.sources_well.rows if row.control is control)

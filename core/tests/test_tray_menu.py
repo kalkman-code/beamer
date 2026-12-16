@@ -77,6 +77,13 @@ class TrayMenuTests(unittest.TestCase):
 
     def test_tray_uses_the_current_sound_state(self):
         self.service.active(sound=route('blocked', 'output_missing', 'local'))
-        self.assertEqual(self.model()[0], 'Connect speakers or headphones.')
+        self.assertEqual(self.model()[0], 'Your saved output is unavailable. Choose another Output device.')
         self.service.active()
         self.assertEqual(self.model()[0], 'Studio PC’s sound plays here')
+
+    def test_tray_shows_mic_only_audio_follow_prompt_when_hearing_is_off(self):
+        self.settings['audio_follow'].update(hear_controlled=False, mic_enabled=True)
+        self.service.offer = (STUDIO, 'visit-1')
+        status, (toggle,) = self.model()
+        self.assertEqual(status, 'Share your microphone with Studio PC when you take control?')
+        self.assertFalse(toggle.checked)

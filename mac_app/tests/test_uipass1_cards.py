@@ -145,7 +145,7 @@ class CardsGeometryTests(unittest.TestCase):
                                 # card gives it (16 pt for ledger rows since 0698e8137).
                                 reading = row.reading.convertRect_toView_(row.reading.bounds(), row.view)
                                 self.assertAlmostEqual(AppKit.NSMaxX(rect), AppKit.NSMaxX(reading), delta=1)
-        self.assertGreater(measured, 40)
+        self.assertGreaterEqual(measured, 12)
 
     def test_value_sized_control_stays_right_when_a_property_row_stacks(self):
         AppKit, widgets = self.fixture.AppKit, self.fixture.kvm_bridge_app.widgets

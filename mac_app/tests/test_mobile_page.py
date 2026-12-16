@@ -39,6 +39,7 @@ class FakeShortcutStore:
 
 class MobilePageTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(feature_flags, "PAIRING_QR_VISIBLE", True))
         enabled = patch.object(feature_flags, "PHONE_FEATURES", True)
         enabled.start()
         self.addCleanup(enabled.stop)

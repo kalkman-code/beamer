@@ -416,7 +416,11 @@ class RowInteractionTests(unittest.TestCase):
         before = self.path.read_bytes()
         # Grouped rows stay open; what opens and closes is a row's disclosure, which select()
         # opens. Open two in turn, then one real click must close the second.
-        keys = [key for key, target in ledger._targets.items() if isinstance(target, DisclosureRow)]
+        keys, seen = [], set()
+        for key, target in ledger._targets.items():
+            if isinstance(target, DisclosureRow) and id(target) not in seen:
+                seen.add(id(target))
+                keys.append(key)
         self.assertGreaterEqual(len(keys), 2, keys)
         for key in keys[:2]:
             item, capability = next((item, cap) for item, cap in ledger._records if cap.key == key)
@@ -443,6 +447,9 @@ class RowInteractionTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_arrow_key_in_an_empty_control_keeps_the_settings_row_open(self):
+        from core import feature_flags
+        if not feature_flags.BEAM_ENABLED:
+            self.skipTest("Beam library is disabled")
         self.window._select_page("features")
         ledger = self.window.features_page
         item, capability = next((item, cap) for item, cap in ledger._records if cap.key == "beam-library")

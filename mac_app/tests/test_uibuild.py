@@ -67,6 +67,7 @@ class UIBuildTests(unittest.TestCase):
                 sources=[dict(id=101, name="Synthetic music player")],
                 outputs=[dict(id="headphones", name="Synthetic headphones", available=True)]),
             resume=lambda: cls.audio_events.append("resume"))
+        cls.control.audio_page.automatic.service = cls.control.audio_page._service
         cls.control.audio_page.refresh()
         context = SimpleNamespace(controller=cls.control.controller, settings_store=store,
             windows_input=SimpleNamespace(server=SimpleNamespace(peers_changed=lambda: None)),
@@ -223,9 +224,9 @@ class UIBuildTests(unittest.TestCase):
     def test_design_scope_is_on_each_flat_card(self):
         self.show("design", 640)
         for section in self.control.design_sections:
-            # The preview card is the one section that carries no scope.
-            self.assertEqual(section.scope_chip.isHidden(), section.key == "preview", section.key)
-            if section.key == "preview":
+            # The preview and sharing cards carry no scope chip.
+            self.assertEqual(section.scope_chip.isHidden(), section.key in {"preview", "sharing"}, section.key)
+            if section.key in {"preview", "sharing"}:
                 continue
             expected = ("This window" if section.key == "appearance" else "This Mac"
                         if section.key in {"on-screen", "trackpad", "follow-design"} else "Shared desk")
@@ -295,14 +296,14 @@ class UIBuildTests(unittest.TestCase):
         self.show("audio", 640)
         page = self.control.audio_page
         before = len(self.audio_events)
-        click(self.window, page.resume.view)
+        page._resume()
         self.assertEqual(self.audio_events[before:], ["resume"])
-        click(self.window, page.capture_consent.view)
-        self.assertTrue(self.control.settings_store.current()["audio_follow"]["capture_consent"])
+        click(self.window, page.automatic.mic.view)
+        self.assertTrue(self.control.settings_store.current()["audio_follow"]["mic_enabled"])
         self.show("app", 640)
         self.show("audio", 640)
-        self.assertTrue(page.capture_consent.value)
-        click(self.window, page.capture_consent.view)
+        self.assertTrue(page.automatic.mic.value)
+        click(self.window, page.automatic.mic.view)
 
 
 if __name__ == "__main__":

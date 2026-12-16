@@ -34,13 +34,25 @@ def build(control, body):
         control.readiness_panels[key] = result
         return result
 
+    from setup_card import accessibility_pane_name, post_event_description
     permissions = section("access", tr("Permissions"), tr("This Mac"))
     permission_rows = {}
     for key, name, description, status, button in (
-        ("accessibility", "Accessibility", "Lets Beamer move this Mac's pointer and type on it when another computer drives.",
+        ("accessibility", accessibility_pane_name(),
+         tr("Lets Beamer move this Mac's pointer and type on it when another computer drives."),
          control.access_status, control.access_button),
-        ("input_monitoring", "Input Monitoring", "Lets Beamer read this keyboard and trackpad, to send them to another computer.",
+        ("post_event", tr("Control this Mac"),
+         post_event_description(),
+         control.post_event_status, control.post_event_button),
+        ("input_monitoring", tr("Input Monitoring"),
+         tr("Lets Beamer read this keyboard and trackpad, to send them to another computer."),
          control.input_status, control.input_button),
+        ("system_audio", tr("System Audio Recording"),
+         tr("Lets Beamer share this Mac's sound with a paired computer."),
+         control.system_audio_status, control.system_audio_button),
+        ("microphone", tr("Microphone"),
+         tr("Lets Beamer share your microphone when you turn on Share microphone."),
+         control.microphone_status, control.microphone_button),
     ):
         action = widgets.stack(False, spacing=8)
         pill = StatusPill(status)
@@ -49,7 +61,7 @@ def build(control, body):
         action.addArrangedSubview_(pill.view)
         detach(button.view)
         action.addArrangedSubview_(button.view)
-        row = permissions.add(OptionRow(tr(name), action, tr(description)))
+        row = permissions.add(OptionRow(name, action, description))
         row.status_pill = pill
         permission_rows[key] = (row, button, status)
     control.readiness_permission_rows = permission_rows
@@ -117,6 +129,11 @@ def computer_sections(control, body):
     groups = section("groups", tr("Groups"), tr("Shared desk"))
     group_controls = control.panel.groups
     groups.add(OptionRow(content=group_controls.view))
+    detach(group_controls.form)
+    control.groups_more = groups.add(DisclosureRow(tr("More"), group_controls.form))
+    group_controls.disclosure = control.groups_more
+    control.groups_more.view.setHidden_(group_controls.form.isHidden())
+    control.groups_more.button.view.setAccessibilityLabel_(tr("More group settings"))
     groups.add(OptionRow(content=group_controls.summary.view))
     pending = groups.add(DisclosureRow(tr("Pending group requests"), group_controls.pending))
     control.computer_pending_disclosure = pending
@@ -129,7 +146,10 @@ def computer_sections(control, body):
     master = sharing.add(OptionRow(control.same_master_switch.words.text, control.same_master_switch.view))
     master.add(control.same_count.view)
     master.add(control.same_warning)
-    well = master.add_well(ChildWell())
+    well = ChildWell()
+    control.sharing_more = sharing.add(DisclosureRow(tr("More"), well))
+    control.sharing_more.button.view.setAccessibilityLabel_(tr("More sharing settings"))
+    register_disclosures(control, 'computers', control.groups_more, control.sharing_more)
     control.same_table = well.view
     control.same_well = well
     control.same_group_rows = {}
@@ -185,8 +205,17 @@ def refresh_actions(control):
     from setup_card import permission_title
     setup = control.setup_card.current
     setup_key = setup.key if setup is not None else None
+    audio_available = control._audio_permissions_available()
     for key, (row, button, status) in control.readiness_permission_rows.items():
-        button.set_title(permission_title(control.setup_flow.record, key))
+        if key in ("system_audio", "microphone"):
+            if not audio_available:
+                button.view.setHidden_(True)
+                row.view.setHidden_(True)
+                continue
+            denied = control._audio_permission_state(key) == "denied"
+        else:
+            denied = False
+        button.set_title(permission_title(control.setup_flow.record, key, denied=denied))
         button.view.setHidden_(setup_key == key or status.text == tr("Granted"))
         row.view.setHidden_(setup_key == key)
     control.setup_again_button.view.setHidden_(setup_key is not None)

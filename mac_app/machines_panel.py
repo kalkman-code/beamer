@@ -37,6 +37,28 @@ class _MachineRowView(AppKit.NSView):
     list_row_owner = None
 
 
+class _ReadoutField(AppKit.NSTextField):
+    """Single-line tail-eliding readout line locked to one line height."""
+
+    @objc.python_method
+    def sync_line_height(self):
+        constraint = getattr(self, "_fixed_height_constraint", None)
+        size = getattr(self, "_fixed_height_size", None)
+        if constraint is not None and size is not None:
+            face = theme.font(size, 400, tabular=True)
+            self.setFont_(face)
+            sample = widgets.attributed("0", size, 400, "ink_3", wrap=False, tabular=True)
+            probe = self.cell().copy()
+            probe.setAttributedStringValue_(sample)
+            cell_height = probe.cellSizeForBounds_(AppKit.NSMakeRect(0, 0, 1000, 1000)).height
+            height = max(math.ceil(sample.size().height), math.ceil(cell_height))
+            constraint.setConstant_(height)
+
+    @objc.python_method
+    def refresh_fonts(self):
+        self.sync_line_height()
+
+
 class _ComputerActions(AppKit.NSView):
     """Wrap intact action groups, retaining their order and callbacks."""
 
@@ -176,11 +198,14 @@ class MachinesPanel:
         self._rows_deferred = False
         self._rename_views = {}
         self._cycle_controls = {}
+        self._facts_labels = {}
+        self._facts_stacks = {}
         self._response_labels = {}
         self._disk_notes = {}
         self._status_pills = {}
         self._toggle_components = []
         self._computer_wells = {}
+        self.computer_more = {}
         self.directions_open = set()
         self._heard_key = None
         self._heard = []
@@ -628,7 +653,7 @@ class MachinesPanel:
         # and a rebuild takes keyboard and VoiceOver focus off whatever it was on.
         key = (hide, self.removing, self.wide, self.controller.input_ready, tuple(
             (r.token, r.label, r.platform, r.address, r.state.key, r.state.word, r.state.tone, r.state.led,
-             r.state.detail if r.state.key == "dormant" else "",
+             r.state.detail if r.state.tone == "fault" or r.state.key == "dormant" else "",
              r.in_use, r.drives, r.driven)
             for r in rows))
         key += (tuple(sorted(self.directions_open)),)
@@ -640,7 +665,7 @@ class MachinesPanel:
         key += (tuple(desk_power.permission_choices()),)
         mode = self.shortcut_destination()
         key += (mode, tuple((entry.get("token"), entry.get("shortcut_cycle") is not False,
-                             entry.get("host_pinned") is not False)
+                             entry.get("host_pinned") is not False, entry.get("hw"))
                             for entry in self.controller.book.read()))
         screen_feature = getattr(self.controller, 'screen_view_feature', None)
         if screen_feature is not None:
@@ -707,8 +732,12 @@ class MachinesPanel:
         return getattr(getattr(self.owner, "shortcut_goes_to", None), "value", saved)
 
     def _build_rows(self, rows):
+        registered = getattr(self.owner, 'grouped_disclosures', {}).setdefault('computers', [])
+        registered[:] = [row for row in registered if row not in self.computer_more.values()]
         self._cycle_controls = {}
         self._left_out_switches = {}
+        self._facts_labels = {}
+        self._facts_stacks = {}
         self._response_labels = {}
         self._status_pills = {}
         self._toggle_components = []
@@ -725,6 +754,8 @@ class MachinesPanel:
                 view.removeFromSuperview()
             for row in selected:
                 widgets.add(target, self._row_view(row))
+        self.computer_more = {r.token: self.computer_more[r.token] for r in rows if not r.phone}
+        registered.extend(self.computer_more.values())
         if focus is not None:
             self._focus(focus)
 
@@ -743,10 +774,12 @@ class MachinesPanel:
                 peer_response = getattr(incoming, "peer_response_time_ms", lambda _peer: None)(label.peer_id)
                 if response is not None:
                     jitter = incoming.response_jitter_ms(label.peer_id)
-            facts = ' · '.join(part for part in (
-                label.facts_prefix, response_metrics_text(response, peer_response, jitter)) if part)
-            label.set(facts)
-            label.view.setHidden_(not facts)
+            metrics = response_metrics_text(response, peer_response, jitter)
+            label.set(metrics)
+            help_text = getattr(label, "_response_help", "")
+            tooltip = f"{metrics}\n{help_text}" if metrics and help_text else help_text or metrics
+            label.view.setToolTip_(tooltip)
+            label.view.setHidden_(False)
 
     def _disk_text(self, token):
         link = self.controller.links.get(token)
@@ -875,6 +908,44 @@ class MachinesPanel:
         widgets.pin(body, frame)
         return frame
 
+    def _connect_computer(self, token, *, wake=False):
+        entry = next((item for item in self.controller.book.read() if item.get("token") == token), None)
+        if entry is None:
+            self.owner._say(tr("This computer is no longer paired."), "fault")
+            return
+        if not wake and not entry.get("in_use", True):
+            self._direction(token, in_use=True)
+            return
+        problem = peerlist.try_connection(entry, self.controller.links.get(token),
+                                          wake=self.controller.wake if wake else None)
+        if problem:
+            self.owner._say(problem, "fault")
+        else:
+            self.owner._say(tr("Sending a wake request…") if wake else tr("Connecting…"), "signal")
+
+    def _readout_line(self, text="", *, help_text=None):
+        size = theme.TYPE["small"]
+        label = widgets.Label(text, size, ink="ink_3", wrap=False, tabular=True, view_cls=_ReadoutField)
+        view = label.view
+        view.setMaximumNumberOfLines_(1)
+        view.cell().setWraps_(False)
+        view.cell().setScrollable_(False)
+        view.cell().setUsesSingleLineMode_(True)
+        view.cell().setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
+        view.cell().setTruncatesLastVisibleLine_(True)
+        widgets.squeeze(view)
+        widgets.hug(view, AppKit.NSLayoutPriorityDefaultLow)
+        constraint = view.heightAnchor().constraintEqualToConstant_(1)
+        constraint.setActive_(True)
+        view._fixed_height_constraint = constraint
+        view._fixed_height_size = size
+        view.sync_line_height()
+        if help_text:
+            label._response_help = help_text
+            view.setToolTip_(help_text)
+            view.setAccessibilityHelp_(help_text)
+        return label
+
     def _computer_row_view(self, row):
         state = row.state
         label = row.label
@@ -893,12 +964,15 @@ class MachinesPanel:
         title.addArrangedSubview_(widgets.squeeze(name.view))
         rename = self._chip(tr("Rename"), lambda t=row.token: self._begin_rename(t),
                             tr("Rename {name}").format(name=label), (row.token, "rename"))
-        response = widgets.Label("", theme.TYPE["small"], ink="ink_2", wrap=True)
-        response.facts_prefix = ' · '.join(part for part in (row.platform, row.address) if part)
-        response.peer_id = protocol.read_id(entry.get("id"))
+        hardware = entry.get('hw') if not self.controller.cfg.hide_addresses else ''
+        mac = tr("MAC address: {address}").format(address=hardware) if hardware else ""
+        facts_prefix = ' · '.join(part for part in (row.platform, row.address, mac) if part)
+        facts_label = self._readout_line(facts_prefix)
+        self._facts_labels[row.token] = facts_label
         response_help = tr("Here shows this computer's round trip. Other computer shows the paired computer's round trip. Variation is the change between this computer's two latest measurements.")
-        response.view.setToolTip_(response_help)
-        response.view.setAccessibilityHelp_(response_help)
+        response = self._readout_line("", help_text=response_help)
+        response.facts_prefix = facts_prefix
+        response.peer_id = protocol.read_id(entry.get("id"))
         self._response_labels[row.token] = response
         tag = widgets.Label(self._shown(tr("Connected") if state.key == "linked" else tr(state.word)),
                             theme.TYPE["eyebrow"], 700, 'ink',
@@ -916,23 +990,47 @@ class MachinesPanel:
         title.addArrangedSubview_(self._status_pills[row.token].view)
         title.addArrangedSubview_(widgets.hug(widgets.box(), AppKit.NSLayoutPriorityDefaultLow))
         title.addArrangedSubview_(rename)
-        remove = self._chip(tr("Remove"), lambda: self._confirm_computer_removal(row.token, label),
-                            tr("Remove {name}").format(name=label), (row.token, "remove"), ink="fault")
+        remove = self._chip(tr("Forget"), lambda: self._confirm_computer_removal(row.token, label),
+                            tr("Forget {name}").format(name=label), (row.token, "remove"), ink="fault")
         title.addArrangedSubview_(remove)
         widgets.hug(name.view, AppKit.NSLayoutPriorityDefaultHigh)
         widgets.add(body, title)
-        response.set(ink="ink_3")
-        disk = widgets.Label(self._disk_text(row.token), theme.TYPE["small"], ink="ink_3", wrap=True)
+        repair = state.key in {"dormant", "pair_again"}
+        if state.tone == "fault" or repair or state.key == "group_pending":
+            reason = self._shown(state.detail) or tr("Check the address under More or pair this computer again.")
+            widgets.add(body, widgets.note(reason, reading=False).view)
+        if repair:
+            action = self._action(tr("Pair again"), lambda: self.re_pair(row.token),
+                                  tr("Pair again with {name}").format(name=label))
+            widgets.add(body, action, full_width=False)
+        elif state.key not in {"linked", "driving", "here", "group_pending"}:
+            actions = widgets.stack(vertical=False, spacing=8)
+            connect = self._action(tr("Connect"), lambda: self._connect_computer(row.token),
+                                   tr("Connect to {name}").format(name=label), (row.token, "connect"))
+            connect.setToolTip_(tr("Allow this computer to connect and try again now."))
+            actions.addArrangedSubview_(connect)
+            if row.in_use and entry.get("hw") and state.key not in {"token", "version"}:
+                wake = self._action(tr("Wake"), lambda: self._connect_computer(row.token, wake=True),
+                                    tr("Wake {name}").format(name=label), (row.token, "wake"))
+                wake.setToolTip_(tr("Send a wake request over the local network."))
+                actions.addArrangedSubview_(wake)
+            widgets.add(body, actions, full_width=False)
+        details = widgets.stack(spacing=8)
+        disk = self._readout_line(self._disk_text(row.token))
         disk.view.setHidden_(not disk.text)
         self._disk_notes[row.token] = disk
         facts = widgets.stack(spacing=2)
+        # Keep every readout slot's height reserved even when disk usage is absent.
+        facts.setDetachesHiddenViews_(False)
         facts.setEdgeInsets_((0, led.view.fittingSize().width + 8, 0, 0))
+        widgets.add(facts, facts_label.view)
         widgets.add(facts, response.view)
         widgets.add(facts, disk.view)
+        self._facts_stacks[row.token] = facts
         body.setCustomSpacing_afterView_(4, title)
-        widgets.add(body, facts)
-        from grouped_settings import destination_link
-        widgets.add(body, destination_link(self.owner, N_('Arrange in Crossing'), 'crossing', 'map',
+        widgets.add(details, facts)
+        from grouped_settings import destination_link, DisclosureRow
+        widgets.add(details, destination_link(self.owner, N_('Arrange in Crossing'), 'crossing', 'map',
                                           peer=entry.get('id')).view)
 
         directions = _ComputerDirectionPopup.alloc().initWithFrame_pullsDown_(((0, 0), (172, 30)), False)
@@ -966,21 +1064,20 @@ class MachinesPanel:
         send = widgets.action_button(send_title, lambda peer=ident: self.owner._send_input_to(peer))
         send.view.setAccessibilityLabel_(tr("Bring input back") if here else tr("Send input to {name}").format(name=label))
         send.view.focus_id = (row.token, "send_input")
-        send_ready = (here or (row.in_use and row.drives and self.controller.input_ready
-                               and state.key in {"linked", "driving"}))
+        send_ready = here or (row.in_use and row.drives and state.key in {"linked", "driving"})
         send.set_enabled(send_ready)
         pin = widgets.Switch(tr("Keep saved address"),
                              on_change=lambda on, t=row.token: self._direction(t, host_pinned=on))
         pin.value = bool(entry.get("host")) and entry.get("host_pinned") is not False
         pin.set_enabled(bool(entry.get("host")))
-        pin_help = peerlist.keep_final_words_together(tr("Keeps this computer’s address through reconnects and re-pairing. Turn off to follow address changes automatically."))
+        pin_help = peerlist.keep_final_words_together(tr("Use the saved address even if Beamer finds a new one."))
         pin.view.setToolTip_(pin_help)
         pin.view.focus_id = (row.token, "host_pinned")
         # Leave out / Put back is a state, so it is a toggle row like In use: on means left out.
         left_out = widgets.Switch(tr("Exclude from pointer crossings"), on_change=lambda on, t=row.token: self._left_out(t, on))
         left_out.value = row.left_out
         self._left_out_switches[row.token] = left_out
-        left_out_help = tr("When on, this computer stays paired and linked but is excluded from pointer crossings. The shortcut, menu and clipboard still reach it.")
+        left_out_help = tr("Skip this computer at screen edges. Shortcuts and the clipboard still work.")
         left_out.view.focus_id = (row.token, "left_out")
         primary = widgets.stack(vertical=False, spacing=8)
         primary.addArrangedSubview_(send.view)
@@ -1012,24 +1109,19 @@ class MachinesPanel:
             cycle.view.focus_id = (row.token, "shortcut_cycle")
             self._cycle_controls[row.token] = cycle
             self._toggle_row(cycle, tr("Include in the switch shortcut cycle"),
-                             tr("When the switch shortcut cycles through selected computers, include this computer."),
+                             tr("Visit this computer when cycling with the switch shortcut."),
                              tr("{name}: {control}").format(name=label, control=tr("Include in the switch shortcut cycle")), well=toggle_well)
         direction_row = OptionRow(tr("Input direction"), directions,
                                   tr(peerlist.INPUT_DIRECTION_HELP[direction]), child=True)
         toggle_well.add(direction_row)
-        widgets.add(body, toggle_well.view)
-        body.setCustomSpacing_afterView_(16, toggle_well.view)
-        body.setCustomSpacing_afterView_(16, facts)
+        widgets.add(details, toggle_well.view)
+        details.setCustomSpacing_afterView_(16, toggle_well.view)
+        details.setCustomSpacing_afterView_(16, facts)
         controls = widgets._autolayout(_ComputerActions.alloc().init())
         controls.addSubview_(primary)
-        if state.key == "dormant":
-            repair = self._action(tr("Pair again"), lambda t=row.token: self.re_pair(t),
-                                  tr("Pair again with {name}").format(name=label))
-            repair.setToolTip_(tr("Get a new pairing code from {name} to restore this pairing.").format(name=label))
-            controls.addSubview_(repair)
         if viewing_actions.arrangedSubviews():
             controls.addSubview_(viewing_actions)
-        widgets.add(body, controls)
+        widgets.add(details, controls)
         action_help = []
         if not send_ready:
             if not row.in_use:
@@ -1038,18 +1130,16 @@ class MachinesPanel:
                 action_help.append(tr("Connect this computer first."))
             elif not row.drives:
                 action_help.append(tr("Allow this direction to send input."))
-            else:
-                action_help.append(tr("Complete input setup in Readiness."))
-        if feature is not None and not can_view:
+        elif not here and not self.controller.input_ready:
+            action_help.append(tr("Choose Send input to check this Mac’s permissions in Readiness."))
+        if feature is not None and not can_view and (not action_help or state.key in {"linked", "driving"}):
             action_help.append(tr("Screen viewing is unavailable on this computer.")
                                if state.key in {"linked", "driving"} else
                                tr("Connect this computer to check whether it supports screen viewing."))
         if action_help:
             help_label = widgets.Label(" ".join(action_help), theme.TYPE["small"], ink="ink_2", wrap=True)
             self._action_help_labels[row.token] = help_label
-            widgets.add(body, help_label.view)
-        if state.tone == "fault" or state.key == "dormant":
-            widgets.add(body, widgets.note(self._shown(state.detail), reading=False).view)
+            widgets.add(details, help_label.view)
 
         edit_box, edit = widgets.field(mono=False)
         edit.setAccessibilityLabel_(tr("Computer name"))
@@ -1064,7 +1154,17 @@ class MachinesPanel:
         widgets.add(body, edit_box)
         widgets.add(body, note.view)
         if desk_power.permission_choices() and entry.get("port") != 0:
-            widgets.add(body, self._power_controls(entry, label))
+            widgets.add(details, self._power_controls(entry, label))
+        previous = self.computer_more.get(row.token)
+        more = DisclosureRow(tr("More"), details, opened=previous is not None and previous.is_open)
+        # The peer card and its switches already own their insets and background.
+        more.set_inset(0)
+        more.well.rows[0].set_inset(0)
+        widgets.paint(more.well.view, None, None, 0)
+        more.button.view.setAccessibilityLabel_(tr("More settings for {name}").format(name=label))
+        more.button.view.focus_id = (row.token, "more")
+        self.computer_more[row.token] = more
+        widgets.add(body, more.view)
         frame.addSubview_(body)
         widgets.pin(body, frame, (0, 20, 0, 20))
         return frame
@@ -1171,8 +1271,7 @@ class MachinesPanel:
             title = tr("Bring input back") if here else tr("Send input to {name}").format(name=row.label)
             send = widgets.action_button(title, lambda peer=ident: self.owner._send_input_to(peer))
             send.view.focus_id = (row.token, "send_input")
-            send.set_enabled(here or (row.in_use and row.drives and self.controller.input_ready
-                                      and row.state.key in {"linked", "driving"}))
+            send.set_enabled(here or (row.in_use and row.drives and row.state.key in {"linked", "driving"}))
             widgets.add(column, send.view)
             feature = getattr(self.controller, 'screen_view_feature', None)
             if feature is not None:
@@ -1310,10 +1409,10 @@ class MachinesPanel:
     def _confirm_computer_removal(self, token, label):
         alert = AppKit.NSAlert.alloc().init()
         alert.setAlertStyle_(AppKit.NSAlertStyleWarning)
-        alert.setMessageText_(tr("Remove {name}?").format(name=label))
+        alert.setMessageText_(tr("Forget {name}?").format(name=label))
         alert.setInformativeText_(tr("This removes the pairing from this computer. If {name} still lists this computer, remove it there before pairing again.").format(name=label))
         cancel = alert.addButtonWithTitle_(tr("Cancel"))
-        remove = alert.addButtonWithTitle_(tr("Remove"))
+        remove = alert.addButtonWithTitle_(tr("Forget"))
         cancel.setKeyEquivalent_("\r")
         remove.setKeyEquivalent_("")
         if hasattr(remove, "setHasDestructiveAction_"):

@@ -16,6 +16,7 @@ class ComputerMetrics(unittest.TestCase):
         self.addCleanup(control.appearance_watch.stop)
         control._select_page('computers')
         control.panel.refresh()
+        next(iter(control.panel.computer_more.values())).set_open(True)
         settle(control.window)
         # e9639a362: a peer that has sent no disk usage shows no disk line at all.
         self.assertTrue(control.panel._disk_notes)

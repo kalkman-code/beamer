@@ -96,8 +96,8 @@ class ScreenViewService:
         self.decoder = decoder
         self.on_state = on_state
         self._ink_callback = None
-        self.input_suppressed = threading.Event()
-        self._input_suppression_callback = None
+        self.consent_pending = threading.Event()
+        self._consent_callback = None
         self.clock = clock
         self.socket_factory = socket_factory
         self.lock = threading.RLock()
@@ -133,8 +133,8 @@ class ScreenViewService:
         except Exception:
             return False
 
-    def set_input_suppression_callback(self, callback):
-        self._input_suppression_callback = callback if callable(callback) else None
+    def set_consent_callback(self, callback):
+        self._consent_callback = callback if callable(callback) else None
 
     def set_ink_callback(self, callback):
         self._ink_callback = callback if callable(callback) else None
@@ -347,7 +347,7 @@ class ScreenViewService:
                     return False
                 accepted, approval = self._incoming_request(ident, item, message)
             if approval is not None:
-                callback = self._input_suppression_callback
+                callback = self._consent_callback
                 if callback is not None:
                     try:
                         callback(True)
@@ -460,7 +460,7 @@ class ScreenViewService:
             item.request_pending = False
             item.terminal = request_id
             return False, None
-        self.input_suppressed.set()
+        self.consent_pending.set()
         self._set_state(ident, "waiting", "approval-required")
         return True, (ident, request_id, generation, item.name, message["profile"])
 
@@ -487,7 +487,10 @@ class ScreenViewService:
                     or generation != self._source_generation or not item.request_pending
                     or item.request != request_id or self.clock() >= item.request_deadline):
                 return
-            self.input_suppressed.clear()
+            if not self.consent_pending.is_set():
+                self._declined(ident, request_id, generation, "declined")
+                return
+            self.consent_pending.clear()
             try:
                 sock = self._udp_socket()
                 item.media_socket = sock
@@ -546,7 +549,7 @@ class ScreenViewService:
                 return
             self._source_peer = None
             self._source_request = ""
-            self.input_suppressed.clear()
+            self.consent_pending.clear()
             item.request_pending = False
             item.terminal = request_id
             status = "declined" if reason == "declined" else "unavailable"
@@ -927,7 +930,7 @@ class ScreenViewService:
         item = self.peers.get(ident)
         request_id = self._source_request
         self._source_generation += 1
-        self.input_suppressed.clear()
+        self.consent_pending.clear()
         self._source_peer = None
         self._source_request = ""
         with self._callback_lock:
@@ -1061,7 +1064,10 @@ class ScreenViewService:
         now = self.clock()
         with self.lock:
             for ident, item in tuple(self.peers.items()):
-                if item.request_pending and now >= item.request_deadline:
+                if (item.request_pending and self._source_peer == ident
+                        and not self.consent_pending.is_set()):
+                    self._declined(ident, item.request, self._source_generation, "declined")
+                elif item.request_pending and now >= item.request_deadline:
                     if self._source_peer == ident:
                         self._stop_source("request-timeout", notify=True)
                     else:

@@ -73,11 +73,16 @@ class LinuxExitWidgetTests(unittest.TestCase):
                 for statement in node.finalbody:
                     for call in ast.walk(statement):
                         if isinstance(call, ast.Call):
-                            lines.setdefault(ast.unparse(call.func), []).append(call.lineno)
+                            target = ast.unparse(call.func)
+                            lines.setdefault(target, []).append(call.lineno)
+                            if target == "_run_exit_step" and len(call.args) >= 2:
+                                lines.setdefault(ast.unparse(call.args[1]), []).append(call.lineno)
         self.assertEqual(len(lines.get("_delete_top_level_widgets", [])), 1,
                          "main()'s finally must call _delete_top_level_widgets once")
         self.assertLess(lines["application.quit"][0], lines["_delete_top_level_widgets"][0])
-        self.assertLess(lines["_delete_top_level_widgets"][0], lines["release"][0])
+        release_lines = lines.get("release") or lines.get("instance_release", [])
+        self.assertTrue(release_lines, "main()'s finally must release the instance lock")
+        self.assertLess(lines["_delete_top_level_widgets"][0], release_lines[0])
 
 
 if __name__ == "__main__":

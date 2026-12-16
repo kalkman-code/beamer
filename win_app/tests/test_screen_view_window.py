@@ -39,6 +39,7 @@ class ScreenViewWindowTests(unittest.TestCase):
         self.addCleanup(row.deleteLater)
         row.refresh(dict(id=peer, port=24820, send=True, allow_drive=True), 'Computer A',
                     PeerState('signal', 'Connected', ''), 'Windows')
+        row.more.set_open(True)
         row.show()
         for width in (400, 720):
             row.resize(width, 220)
@@ -161,7 +162,7 @@ class ScreenViewTimerTests(unittest.TestCase):
         self.capture.approve(True)
         self.app.processEvents()
         self.assertFalse(self.feature.timer.isActive())
-        self.assertFalse(self.feature.service.input_suppressed.is_set())
+        self.assertFalse(self.feature.service.consent_pending.is_set())
 
     def test_cancel_keeps_timer_until_last_request_detaches(self):
         other = object()

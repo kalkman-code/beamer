@@ -22,7 +22,7 @@ import theme
 import widgets
 from actions_on_fixture import actions_on_for
 from test_settings_layout_acceptance import SyntheticWindow
-from core import pairing, peerlist
+from core import feature_flags, pairing, peerlist
 from core.receiver import ServerState
 
 
@@ -64,6 +64,8 @@ def position(widget, root):
 class CrossingPageParityTests(unittest.TestCase):
     def setUp(self):
         actions_on_for(self, "test_ledger_and_modules_match_the_reference_order")
+        if self._testMethodName == "test_release_map_keeps_the_controls_for_crossing_without_desktop_actions":
+            self.enterContext(patch.multiple(feature_flags, BEAM_ENABLED=False, EDGE_ACTIONS_ENABLED=False))
         self.app = QApplication.instance() or QApplication([])
         theme.init_fonts()
         self.app.setFont(theme.font(theme.TYPE["body"]))

@@ -26,7 +26,7 @@ class StylePickEndsShuffleTests(unittest.TestCase):
 
     def test_a_picked_style_turns_shuffle_off_and_is_saved_that_way(self):
         control = self.control
-        section = next(section for section in control.design_sections if section.key == "styles")
+        section = next(section for section in control.design_sections if section.key == "preview")
         self.click(section.row.view)
         self.assertTrue(section.is_open)
         control._shuffle_favourites(None)

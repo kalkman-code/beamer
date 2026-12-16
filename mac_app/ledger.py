@@ -615,8 +615,10 @@ class Row(AppKit.NSView):
             self.edge_note.view.setHidden_(True)
         self.drawn_note.view.setHidden_(not self.drawn)
         self.redraw.setHidden_(not (self.drawn and can_draw))
-        self.draw_button.setAttributedTitle_(widgets.attributed(
-            tr("Draw a crossing to {name}").format(name=name), 12.5, 500, "ink_2"))
+        draw_title = tr("Draw a crossing to {name}").format(name=name)
+        if getattr(self, "_draw_title", None) != draw_title:
+            self.draw_button.setAttributedTitle_(widgets.attributed(draw_title, 12.5, 500, "ink_2"))
+            self._draw_title = draw_title
         self.clear_drawing.setHidden_(not (self.drawn and can_draw))
         self.draw_button.setHidden_(self.drawn or not can_draw)
         self.draw_button.setToolTip_(

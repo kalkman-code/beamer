@@ -61,7 +61,7 @@ def marked_rows(control):
 
 
 class ExperimentalMarkTests(unittest.TestCase):
-    """Audio keeps the mark in every build, release included, and it reads Experimental."""
+    """Audio carries no Experimental mark in 1.6.2; Beta surfaces still keep their Beta mark."""
 
     @classmethod
     def setUpClass(cls):
@@ -69,27 +69,24 @@ class ExperimentalMarkTests(unittest.TestCase):
         cls.enterClassContext(phone_features())
         cls.control = offscreen_control_window(cleanup=cls.addClassCleanup)
 
-    def test_the_audio_heading_carries_the_mark_and_no_other_release_page_does(self):
+    def test_audio_has_no_experimental_mark_and_only_beta_surfaces_are_marked(self):
         marked = {}
         for key, *_rest in pages.PAGES:
             self.control._select_page(key)
             settle(self.control.window)
             for view in badges(self.control.window.contentView()):
                 marked.setdefault(str(view.accessibilityIdentifier())[len("alpha:"):], []).append(view)
-        self.assertIn("page-audio", marked)
+        self.assertNotIn("page-audio", marked)
         if not (alpha.ACTIVE or alpha.BETA_ACTIVE):
             # Beta surfaces keep their Beta mark in every build; nothing else is marked.
-            self.assertEqual(set(marked), {"page-audio"} | alpha.BETA_SURFACES)
+            self.assertEqual(set(marked), alpha.BETA_SURFACES)
             for surface in alpha.BETA_SURFACES:
                 for view in marked[surface]:
                     self.assertEqual(str(view.accessibilityLabel()), "Beta")
                     self.assertEqual(str(view.toolTip()), alpha.BETA_TIP)
-        for view in marked["page-audio"]:
-            self.assertEqual(str(view.accessibilityLabel()), "Experimental")
-            self.assertEqual(str(view.toolTip()), alpha.EXPERIMENTAL_TIP)
 
-    def test_the_mark_fits_the_narrowest_window_beside_the_title(self):
-        self.control._select_page("audio")
+    def test_the_beta_mark_fits_the_narrowest_window_beside_the_title(self):
+        self.control._select_page("mobile")
         self.control.window.setContentSize_(self.control.window.contentMinSize())
         self.control.windowDidResize_(None)
         settle(self.control.window)

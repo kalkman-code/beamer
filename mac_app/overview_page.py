@@ -1,19 +1,18 @@
-"""Each page's most-changed settings, grouped by page, each with its own quick control and a way in."""
+"""Connection health, the active profile and everyday switches."""
 import math
 
 import AppKit
 import macos_compat
 import objc
 from core import crossing_state, feature_flags, node_mode, node_overview, overview, peerlist, profiles
-from core.i18n import N_, tr, trn
+from core.i18n import N_, tr
 from core.row_descriptions import SETTINGS_CHEVRON_GAP, SETTINGS_ROW_HEIGHT
 import highlight_style
-import dock_visibility
 import pages
 import theme
 import tokens
 import widgets
-from grouped_settings import OptionRow, SectionPanel
+from grouped_settings import DisclosureRow, OptionRow, SectionPanel, register_disclosures
 from row_controls import detach
 
 # The native ledger keeps a few destinations under its own names.
@@ -239,17 +238,6 @@ def chart_height_for_width(width):
     return max(CHART_MIN_HEIGHT, min(CHART_MAX_HEIGHT, round(width / CHART_ASPECT_DIVISOR)))
 
 
-# With "settings" on the end a link no longer fits beside its setting, so the cards grow past
-# their column; the tooltip keeps the full wording.
-SHORT_LINKS = {
-    'crossing': N_('Open Crossing'),
-    'input': N_('Open Keys & mouse'),
-    'send': N_('Open Transfers'),
-    'receive': N_('Open Transfers'),
-    'files': N_('Open Transfers'),
-}
-
-
 class OverviewPage:
     def __init__(self, owner, body, heading):
         for _ in self._build(owner, body, heading):
@@ -275,8 +263,6 @@ class OverviewPage:
         self._field_keys = ()
         self._section_keys = ()
         self._fold_spacing_after = None
-        self._audio_available = False
-        self._audio_fault = False
         self._retry_save = None
         self._has_desktops = False
         self._measured = set()
@@ -287,25 +273,22 @@ class OverviewPage:
         self.header = widgets.SideBySide(heading, self.attention, 318, 282, gap=8)
         widgets.add(body, self.header.view)
         yield
-        settings = self._box('every-page', N_('Every page'))
-        self.profile_scope = widgets.Label(tr('Profile and Node set every page: Crossing to Computers.'),
+        settings = self._box('every-page', N_('Settings profile'))
+        self.profile_scope = widgets.Label(tr('Applies to all settings'),
                                            theme.TYPE['small'], ink='ink_2', wrap=True)
         self.profile_scope.view.setIdentifier_('overview-profile-scope')
         settings.heading.setAlignment_(AppKit.NSLayoutAttributeCenterY)
         settings.heading.insertArrangedSubview_atIndex_(self.profile_scope.view, 1)
         settings.add(OptionRow(content=self.groups['profile'], padding=tokens.GROUPED['title_gap']))
-        self._build_node(settings)
         widgets.add(body, settings.view)
         yield
-        self.feedback = widgets.stack(spacing=4)
-        self.feedback.setIdentifier_('overview-feedback')
-        widgets.add(body, self.feedback)
+        self.reasons['audio'] = widgets.note('')
+        self.feedback = self.reasons['audio'].view
         self.feedback.setHidden_(True)
+        widgets.add(body, self.feedback)
         self.panel = widgets.stack(spacing=8)
         self.panel.setIdentifier_('overview-groups')
         for group, name, rows in overview.GROUPS:
-            if group == 'app':
-                rows = (*rows, ('tray', N_('Show in menu bar'), 'switch'))
             self.groups[group] = (self._connection(group, name) if group == 'computers'
                                   else self._group(group, name, rows).view)
             yield
@@ -313,7 +296,12 @@ class OverviewPage:
         widgets.add(self.panel, self.card)
         self.fields = widgets.stack(spacing=overview.FACT_GAP)
         self.quick = widgets.stack(spacing=8)
-        widgets.add(self.panel, self.fields)
+        details = widgets.stack(spacing=8)
+        self._build_node(details)
+        widgets.add(details, self.fields)
+        self.more = self.sections['quick'].add(DisclosureRow(tr('More'), details))
+        self.more.button.view.setAccessibilityLabel_(tr('More about Node mode and this connection'))
+        register_disclosures(owner, 'overview', self.more)
         widgets.add(self.panel, self.quick)
         widgets.add(body, self.panel)
         self.message = widgets.Label('', theme.TYPE['body'], ink='fault', wrap=True)
@@ -410,69 +398,16 @@ class OverviewPage:
 
     def _group(self, group, name, rows):
         section = self._box(group, name)
-        for key, caption, kind in rows:
-            actions = widgets.stack(False, spacing=8)
-            actions.setAlignment_(AppKit.NSLayoutAttributeCenterY)
-            if kind == 'link':
-                control = None
-            elif kind == 'switch':
-                control = widgets.Switch('', lambda value, key=key: self.change(key, value))
-                control.view.setIdentifier_('overview-control-' + key)
-                control.view.setAccessibilityLabel_(tr(caption))
-                control.view.setAccessibilityHelp_(tr('This computer'))
-                control.words.view.setHidden_(True)
-                widgets.add(actions, control.view, full_width=False)
-            else:
-                if kind == 'menu':
-                    control = widgets.MenuChoice([], on_change=lambda value, key=key: self.change(key, value),
-                                                 label=tr(caption), width=120)
-                    control.popup.setIdentifier_('overview-control-' + key)
-                    control.view.setContentCompressionResistancePriority_forOrientation_(
-                        AppKit.NSLayoutPriorityDefaultHigh, AppKit.NSLayoutConstraintOrientationHorizontal)
-                    # MenuChoice's 30 pt floor holds its popup at the top of a taller box, so the menu
-                    # read about 5 pt above the row's caption. The row's own height suffices.
-                    for constraint in control.view.constraints():
-                        if (constraint.firstItem() is control.view and constraint.secondItem() is None
-                                and constraint.firstAttribute() == AppKit.NSLayoutAttributeHeight
-                                and constraint.relation() == AppKit.NSLayoutRelationGreaterThanOrEqual):
-                            constraint.setActive_(False)
-                    widgets.add(actions, control.view, full_width=False)
-                else:
-                    value = widgets.Label('', theme.TYPE['body'], ink='ink_2')
-                    widgets.add(actions, widgets.hug(value.view), full_width=False)
-                    self.values['mobile'] = value
-                    control = widgets.action_button(tr('Pair a phone'), lambda: self.change('phones', True), scale='small')
-                    control.view.setIdentifier_('overview-control-' + key)
-                    widgets.add(actions, control.view, full_width=False)
-            if control is not None:
-                self.controls[key] = control
-                explicit_link = SHORT_LINKS.get(key) or overview.QUICK_LINKS.get(key)
-            else:
-                explicit_link = None
-            link = _Link(tr(explicit_link or caption), lambda key=key: self.open_key(key), weight=600)
-            if key in SHORT_LINKS:
-                link.view.setToolTip_(tr(overview.QUICK_LINKS[key]))
-            link.view.setIdentifier_('overview-link-' + key)
-            self.links[key] = link
-            row = OptionRow(control=actions if control is not None else None, caption=link.view,
-                            row_height=QUICK_ROW_HEIGHT, padding=2,
-                            wrap_title=bool(explicit_link))
+        for key, caption, _kind in rows:
+            control = widgets.Switch('', lambda value, key=key: self.change(key, value))
+            control.view.setIdentifier_('overview-control-' + key)
+            control.view.setAccessibilityLabel_(tr(caption))
+            control.words.view.setHidden_(True)
+            row = section.add(OptionRow(tr(caption), control.view, tr(overview.QUICK_HELP[key]), wrap_title=True))
             row.view.setIdentifier_('overview-row-' + key)
-            if explicit_link:
-                # The setting wraps beside its menu rather than widening its card.
-                row.title_wrap_width = 0
-                row.title.set(tr(caption))
-                row.title.view.setHidden_(False)
-                detach(link.view)
-                widgets.add(row.reading, link.view)
-            section.add(row)
-            self.captions[key] = row.title if explicit_link else link.words
-            self.reasons[key] = row.description
-            self.rows[key] = row.view
+            self.controls[key], self.captions[key] = control, row.title
+            self.rows[key], self.reasons[key] = row.view, row.description
             self.options[key] = row
-        if group == 'audio':
-            self.audio_note = OptionRow(content=self.reasons['audio'].view, padding=2)
-            section.add(self.audio_note)
         return section
 
     def reflow(self, width, height=None):
@@ -480,12 +415,11 @@ class OverviewPage:
         if height is not None:
             self.body_height = height
         self._fit_profiles(width)
-        self._fit_node_caption(width)
+        self._fit_node_caption(width - 64)
         self.header.update_orientation(width)
         self.connection_header.update_orientation(width - 2 * tokens.CARD_PADDING)
         notice_height = 0 if self.save_fault.isHidden() else self.save_fault.frame().size.height
         layout_height = self.body_height + notice_height
-        compact = width < 650 or 0 < layout_height < 490
         tight = 0 < layout_height < 700
         self.body.setSpacing_(4 if tight else overview.SECTION_GAP)
         self.panel.setSpacing_(4 if tight else 8)
@@ -495,45 +429,24 @@ class OverviewPage:
         self.quick.setSpacing_(8 if tight else overview.SECTION_GAP + extra_gap)
         for section in self.sections.values():
             section.view.setSpacing_(4 if tight else tokens.GROUPED['title_gap'])
-        compact_rows = compact or tight or width >= 1180
-        columns = overview.section_columns(width, compact=compact_rows)
-        groups = overview.GROUPS
-        if tight:
-            order = ('crossing', 'features', 'mobile', 'app', 'design', 'transfers', 'audio', 'computers')
-            groups = sorted(groups, key=lambda group: order.index(group[0]))
-        elif columns >= 3:
-            order = ('crossing', 'features', 'app', 'design', 'mobile', 'audio', 'transfers', 'computers')
-            groups = sorted(groups, key=lambda group: order.index(group[0]))
+        columns = 1
+        keys = ('quick',)
         if self._fold_spacing_after is not None:
             self.quick.setCustomSpacing_afterView_(AppKit.NSStackViewSpacingUseDefault, self._fold_spacing_after)
             self._fold_spacing_after = None
-        for view in (self.card, self.fields):
-            self.panel.setCustomSpacing_afterView_(AppKit.NSStackViewSpacingUseDefault, view)
-        keys = tuple(key for key, _title, _rows in groups if key != 'computers'
-                     and (key != 'mobile' or feature_flags.PHONE_FEATURES)
-                     and (key != 'audio' or self._audio_available))
+        self.panel.setCustomSpacing_afterView_(AppKit.NSStackViewSpacingUseDefault, self.card)
         if (columns, keys) != self._section_keys:
             self._section_keys = (columns, keys)
             for key, _title, _rows in overview.GROUPS:
                 if key != 'computers':
                     self.groups[key].setHidden_(key not in keys)
             self._replace_sections(self.quick, [self.groups[key] for key in keys], columns, natural_height=True)
-        for key, row in self.options.items():
-            if key in self.links:
-                row.set_inset(tokens.CARD_PADDING if compact_rows else tokens.CARD_PADDING + 4)
-                row.line.setSpacing_(6 if compact_rows else 12)
-                row.reading_minimum = self.links[key].words.view.attributedStringValue().size().width + 2
-        # A row stacks its menu under its setting once its card is too narrow for both, so a
-        # column share below the side-by-side width stacks instead of widening the card.
-        card_width = (width - 8 * (columns - 1)) / columns
-        for key, row in self.options.items():
-            if key in self.links:
-                row.arrange(card_width)
+        for row in self.options.values():
+            row.arrange(width)
         self.pair.set_title(tr('Pair another computer') if self._has_desktops and width >= 550
                             else tr('Pair a computer'))
         self._fit_connection_fields()
         self._fit_connection_actions()
-        self._place_feedback(keys)
         if height is not None and height:
             scroll = self.owner.pages['overview']
             clip = scroll.contentView()
@@ -554,16 +467,12 @@ class OverviewPage:
         content = self.owner.window.contentView()
         content.layoutSubtreeIfNeeded()
         natural = self.body.frame().size.height
-        inset = 2 * overview.PAGE_PADDING
-        facts = self.fields.fittingSize().height + overview.FACT_GAP if not self.fields.isHidden() else 0
-        room = height - natural + self.spark_height.constant() + facts - inset - 5
+        room = height - natural + self.spark_height.constant() - 2 * overview.PAGE_PADDING - 5
         spacing = self.connection_body.spacing()
         wide_readouts = self.column_width >= 800
         measured = bool(self.spark.samples)
         needed = max((widgets.attributed(self.owner._shown(value), theme.TYPE['body'], 600).size().width
                       / (1 if key == 'input' else 2) for key, _, value in self._field_data), default=0)
-        long_fact = needed + 2 * (tokens.CARD_PADDING + 2) > 218
-        first_fact_row = overview.CHART_MIN + overview.FACT_HEIGHT + overview.FACT_GAP
         regular = ((self.metric_strip, measured and wide_readouts, spacing),
                    (self.readout_line.view, measured and not wide_readouts, spacing),
                    (self.events_legend.view, bool(self.spark.samples), spacing),
@@ -578,40 +487,16 @@ class OverviewPage:
         identity = self.identity_row
         # Budget the same full layout whether the last pass showed the strip or its compact line.
         spacious = room - sum(cost(*entry) for entry in regular) - cost(identity, True, spacing)
-        minimum = overview.CHART_MIN
-        if measured and long_fact and 1020 <= self.column_width < 1700 and height < 950:
-            minimum = 200 + first_fact_row - overview.CHART_MIN
-        short = spacious < minimum
+        short = spacious < overview.CHART_MIN
         for view, visible, _gap in regular:
             if short:
                 visible = measured and view == self.readout_line.view
             view.setHidden_(not visible)
         self.spark.show_events = not short
         content.layoutSubtreeIfNeeded()
-        spare = room + natural - self.body.frame().size.height
-        field_room = spare
-        if long_fact and 650 <= self.column_width < 800 and height >= 530 and self.save_fault.isHidden():
-            field_room = first_fact_row
-        elif long_fact and 1020 <= self.column_width < 1700 and height >= 740:
-            # Keep the first facts in view while the remaining quick controls can scroll.
-            field_room = max(field_room, first_fact_row)
-        field_chart = self._fit_fields(field_room, needed)
-        self.endpoint.view.setHidden_(not self.endpoint.text or self.column_width < 650
-                                      or 'address' in self._field_keys[1])
+        self._fit_fields(needed)
+        self.endpoint.view.setHidden_(not self.endpoint.text or self.column_width < 650 or 'address' in self._field_keys[1])
         desired = chart_height_for_width(self.column_width - 2 * tokens.CARD_PADDING)
-        if long_fact and self.column_width >= 650:
-            # Wrapped facts change the height of a complete row. Budget the plot against
-            # the laid-out cards so quick controls stay in view and tall pages use the space.
-            content.layoutSubtreeIfNeeded()
-            used = self.fields.fittingSize().height + overview.FACT_GAP if not self.fields.isHidden() else 0
-            available = spare - used
-            if self.column_width >= 1700:
-                desired = max(400, available + 3)
-            elif self.column_width >= 1020:
-                desired = max(200, min(field_chart, available)) if measured else max(64, min(96, available + 5))
-            else:
-                minimum = (96 if self.save_fault.isHidden() else 80) if measured else 52
-                desired = max(minimum, min(field_chart, available))
         if self.spark_height.constant() != desired:
             self.spark_height.setConstant_(desired)
 
@@ -630,30 +515,12 @@ class OverviewPage:
                     # Leave the title with its first control row when space runs out.
                     extra = height - top + 1
                     if previous is None:
-                        preceding = self.card if self.fields.isHidden() else self.fields
+                        preceding = self.card
                         self.panel.setCustomSpacing_afterView_(self.panel.spacing() + extra, preceding)
                     else:
                         self.quick.setCustomSpacing_afterView_(self.quick.spacing() + extra, previous)
                         self._fold_spacing_after = previous
                     return
-
-    def _place_feedback(self, keys):
-        # Keep routine audio hints inside the Audio card; only promote an audio fault when a save
-        # fault is already pinned at the top and the Audio row itself is shown.
-        reason = self.reasons['audio'].view
-        audio_shown = ('audio' in keys and not self.groups['audio'].isHidden()
-                       and not self.rows['audio'].isHidden())
-        reason.setHidden_(not self.reasons['audio'].text or not audio_shown)
-        top = audio_shown and not reason.isHidden() and self._audio_fault and not self.save_fault.isHidden()
-        if top and not reason.isDescendantOf_(self.feedback):
-            detach(reason)
-            widgets.add(self.feedback, reason)
-        elif not top and reason.isDescendantOf_(self.feedback):
-            self.audio_note.add(reason)
-        self.sections['audio'].refresh()
-        shown = any(not view.isHidden() for view in self.feedback.arrangedSubviews())
-        if self.feedback.isHidden() == shown:
-            self.feedback.setHidden_(not shown)
 
     @staticmethod
     def _replace_sections(stack, views, columns, *, natural_height=False):
@@ -693,11 +560,11 @@ class OverviewPage:
                     width.setActive_(True)
             widgets.add(stack, row)
 
-    def _fit_fields(self, room, needed):
+    def _fit_fields(self, needed):
         inset = tokens.CARD_PADDING + 2
-        columns, count, chart = overview.dashboard_space(self.column_width, room, needed + 2 * inset + 2,
-                                                         len(self._field_data), bool(self.spark.samples))
-        fields = self._field_data[:count]
+        columns, _, _ = overview.dashboard_space(self.column_width - 64, 0, needed + 2 * inset + 2,
+                                                 len(self._field_data), bool(self.spark.samples))
+        fields = self._field_data
         keys = tuple(key for key, _, _ in fields)
         for key, title, value in fields:
             if key not in self.live_fields:
@@ -722,9 +589,8 @@ class OverviewPage:
             self._field_keys = (columns, keys)
             self._replace_sections(self.fields, [self.live_fields[key][0] for key in keys], columns, natural_height=True)
         self.fields.setHidden_(not keys)
-        return chart
 
-    def _build_node(self, section):
+    def _build_node(self, details):
         row = widgets.stack(False, spacing=12)
         row.setAlignment_(AppKit.NSLayoutAttributeCenterY)
         self.node_switch = widgets.Switch('', self.change_node)
@@ -753,7 +619,8 @@ class OverviewPage:
         row.insertArrangedSubview_atIndex_(self.node_status.view, 0)
         node.add(self.node_status_detail.view)
         node.add(self.node_note.view)
-        section.add(node)
+        self.node_row = node
+        widgets.add(details, node.view)
 
     def change_node(self, enabled):
         self._change_node(self._node_state, enabled)
@@ -780,6 +647,8 @@ class OverviewPage:
             state = node_overview.snapshot(session, settings, self._node_peer)
         except (OSError, ValueError, RuntimeError):
             state = node_overview.SwitchState(tr('Node mode'), tr('Unavailable'))
+        if (state.offer or state.checked) and not self.more.is_open:
+            self.more.set_open(True)
         self._node_state = state
         caption, note = overview.node_copy(settings, self._node_peer, state)
         self._node_caption = self.owner._shown(caption)
@@ -794,12 +663,11 @@ class OverviewPage:
         status = self.owner._shown(state.status)
         self.node_status.set(status)
         self.node_status_detail.set(status)
-        self._fit_node_caption(self.column_width)
+        self._fit_node_caption(self.column_width - 64)
         for link in self.links.values():
             link.view.enabled = not state.checked
         self.attention_link.view.enabled = not state.checked
         self.pair.set_enabled(not state.checked)
-        self.controls['phones'].set_enabled(not state.checked)
         if state.checked:
             for control in self.controls.values():
                 if isinstance(control, widgets.MenuChoice):
@@ -1104,57 +972,12 @@ class OverviewPage:
                 owner._ensure_page('transfers')
                 owner._save_clipboard(**{key + '_enabled': bool(value)})
                 error = owner._shown(owner.clipboard_feedback.text)
-            elif key == 'files':
-                owner._ensure_page('transfers')
-                owner._files_receive_changed(bool(value))
-                error = owner._shown(owner.files_feedback.text)
-            elif key in ('audio', 'output'):
-                owner._ensure_page('audio')
-                owner.audio_page._change(**{'hear_controlled' if key == 'audio' else 'output': bool(value) if key == 'audio' else value})
-                error = owner._shown(owner.audio_page.feedback.text)
-            elif key == 'phones':
-                owner._pair_mobile()
-                return
-            elif key == 'tray':
-                owner._set_show_in_tray(value)
-                if self._tray_state(owner.settings_store.current())[0] != bool(value):
-                    error = tr('The setting could not be saved. Try again.')
-            elif key == 'appearance':
-                owner._appearance_chosen(value)
-                owner._flush()
-                if owner.settings_store.current().get('appearance', 'system') != value:
-                    error = tr('The setting could not be saved. Try again.')
-            else:
-                owner._ensure_page('features' if key == 'input' else 'design')
-                if key == 'shuffle':
-                    owner.shuffle_styles_switch.value = bool(value)
-                    owner._shuffle_styles_changed()
-                else:
-                    canonical = owner.input_mode_select if key == 'input' else owner.glow_box
-                    canonical.value = value
-                    owner._changed()
-                owner._flush()
-                raw = owner.settings_store.current()
-                actual = (raw.get('input_mode', 'both') if key == 'input' else
-                          overview.shuffled(raw.get('crossing', {})) if key == 'shuffle' else
-                          raw.get('crossing', {}).get('glow', True))
-                if key == 'shuffle':
-                    owner.shuffle_styles_switch.value = actual
-                else:
-                    canonical.value = actual
-                if actual != value:
-                    error = tr('The setting could not be saved. Try again.')
         except (OSError, ValueError, RuntimeError) as exc:
             error = owner._shown(str(exc)) or tr('The setting could not be saved. Try again.')
         self._set_save_fault(error, (lambda: self.change(key, value)) if error else None)
         self.refresh()
 
     # State
-
-    @staticmethod
-    def _tray_state(settings):
-        dock = settings.get('show_in_dock', True)
-        return dock_visibility.menu_bar_visible(dock, settings.get('show_in_tray', True)), dock
 
     def _refresh_profile(self, settings):
         choices, active = overview.profile_choices(settings)
@@ -1178,6 +1001,7 @@ class OverviewPage:
         if self.groups['profile'].isHidden() == full:
             self.groups['profile'].setHidden_(not full)
             self.profile_scope.view.setHidden_(not full)
+            self.sections['every-page'].view.setHidden_(not full)
             self.sections['every-page'].refresh()
         editable = full and bool(choices)
         for button in (*self.profile_buttons, self.profile_new, self.profile_more, self.profile_manage):
@@ -1201,24 +1025,10 @@ class OverviewPage:
             control.value = bool(value)
         if control.enabled != bool(available):
             control.set_enabled(bool(available))
-        reason = '' if available else reason
-        self.reasons[key].set(reason)
-        self.reasons[key].view.setHidden_(not reason)
-        control.view.setAccessibilityHelp_(reason or tr('This computer'))
-
-    def _menu(self, key, choices, value, available, reason=''):
-        control = self.controls[key]
-        control.set_choices(choices)
-        control.value = value
-        compact = self.column_width < 650
-        title = control.popup.titleOfSelectedItem() or ''
-        needed = widgets.attributed(title, theme.TYPE['small'], 600).size().width + (32 if compact else 40)
-        if control.set_width(max(64 if compact else 120, min(260, needed))):
-            self.reflow(self.column_width)
-        control.popup.setEnabled_(bool(available) and bool(choices))
-        reason = '' if available else reason
-        self.reasons[key].set(reason)
-        self.reasons[key].view.setHidden_(not reason)
+        description = reason or tr(overview.QUICK_HELP[key])
+        self.reasons[key].set(description)
+        control.view.setAccessibilityHelp_(description)
+        control.view.setToolTip_(description)
 
     def refresh(self):
         owner = self.owner
@@ -1268,52 +1078,29 @@ class OverviewPage:
         self._has_desktops = bool(peerlist.desktops(raw.get('peers', [])))
         self.connection_link.view.setHidden_(not self._has_desktops)
         can_cross = grants and owner.granted_at_launch and owner.controller.input_ready and owner.controller.crossing.armed
-        self._switch('crossing', not bool(getattr(owner.controller, 'crossing_paused', False)), can_cross)
-        crossing_help = tr(overview.QUICK_HELP['crossing'])
-        self.controls['crossing'].view.setToolTip_(crossing_help)
-        self.controls['crossing'].view.setAccessibilityHelp_(
-            crossing_help if can_cross else tr('See Readiness'))
-        self._switch('send', raw.get('clipboard_send_enabled', True), True)
-        self._switch('receive', raw.get('clipboard_receive_enabled', True), True)
-        self._switch('files', raw.get('files_receive', True), True)
-        self._refresh_profile(raw)
-        self._menu('input', [(mode, tr(name)) for mode, name in overview.INPUT_MODES], raw.get('input_mode', 'both'), True)
-        self._menu('appearance', [(mode, tr(name)) for mode, name in overview.APPEARANCES], raw.get('appearance', 'system'), True)
-        self._switch('tray', *self._tray_state(raw))
-        audio_state = {}
-        self._audio_available = feature_flags.AUDIO_FOLLOW_ENABLED
-        self._audio_fault = False
-        if self._audio_available:
-            from core.audio_page_model import audio_page_model, chooser_items
-            audio = getattr(owner, 'audio_page', None)
-            service = audio._service if audio is not None else getattr(owner.controller, 'audio_service', None)
-            audio_raw, _peer, sound, _mic, _prompt, _incoming = audio_page_model(raw, service)
-            audio_state = service.snapshot(discover=False) if service is not None else {}
-            self._switch('audio', audio_raw['hear_controlled'], service is not None)
-            self._audio_fault = sound.action == 'fix'
-            self.reasons['audio'].set(sound.message)
-            self.reasons['audio'].view.setHidden_(False)
-            self.sections['audio'].refresh()
-            self.controls['audio'].view.setAccessibilityHelp_(sound.message)
-            choices = chooser_items(audio_state, audio_raw, 'macos')['output']
-            self._menu('output', choices, audio_raw['output'], service is not None)
-        else:
-            self.reasons['audio'].set('')
-            self.reasons['audio'].view.setHidden_(True)
-            self.sections['audio'].refresh()
-        phones = [peer for peer in raw.get('peers', []) if peerlist.is_phone(peer)]
-        self.values['mobile'].set(trn('{count} paired phone', '{count} paired phones', len(phones)).format(count=len(phones)))
-        self.controls['phones'].set_title(tr('Pair another phone') if phones else tr('Pair a phone'))
         reason = (tr('Check permissions in Readiness.') if not grants or not owner.granted_at_launch
                   else tr('Crossing is unavailable with the current input setup.') if not can_cross else '')
+        self._switch('crossing', not bool(getattr(owner.controller, 'crossing_paused', False)), can_cross, reason)
+        self._switch('send', raw.get('clipboard_send_enabled', True), True)
+        self._switch('receive', raw.get('clipboard_receive_enabled', True), True)
+        self._refresh_profile(raw)
+        warning = ''
+        if feature_flags.AUDIO_FOLLOW_ENABLED:
+            from core.audio_page_model import audio_page_model
+            audio = getattr(owner, 'audio_page', None)
+            service = audio._service if audio is not None else getattr(owner.controller, 'audio_service', None)
+            prefs, active_peer, sound, *_ = audio_page_model(raw, service)
+            if sound.action in ('fix', 'update', 'ask', 'choose', 'resume') or (active_peer and prefs['hear_controlled']):
+                warning = sound.message
+        self.reasons['audio'].set(warning)
+        self.feedback.setAccessibilityHelp_(warning)
+        self.feedback.setHidden_(not warning)
         self.attention_link.set_title(tr('Fix in Readiness') if reason else '')
         self.attention_link.view.setToolTip_(reason)
         self.attention_link.view.setAccessibilityHelp_(reason)
         if self.attention.isHidden() != (not reason):
             self.attention.setHidden_(not reason)
-        self.controls['crossing'].view.setToolTip_(reason or None)
         self.message.view.setHidden_(not self.message.text)
-        self._place_feedback(self._section_keys[1] if self._section_keys else ())
         self._field_data = tuple(overview.dashboard_facts(raw, card, owner.overview_latency,
             input_status=link_state.input_owner(owner.controller), version=VERSION))
         self.refresh_node(raw, card['peer_id'])

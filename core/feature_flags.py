@@ -2,10 +2,11 @@
 PAIRING_QR_VISIBLE = False
 PHONE_FEATURES = False
 AUDIO_FOLLOW_ENABLED = True
-# These require a qualified pair of devices. The 1.6 controls remain available.
-AUDIO_SWITCH_ENABLED = False
-AUDIO_MIXER_ENABLED = False
-PAIRED_SETUP_ENABLED = False
+# Virtual audio switch and per-app/per-computer mixer are on by default on desktop.
+AUDIO_SWITCH_ENABLED = True
+AUDIO_MIXER_ENABLED = True
+# Paired setup ("Set up once") is on by default in 1.6.2 test builds.
+PAIRED_SETUP_ENABLED = True
 # Compatibility builds can inspect saved 1.6 zones with the old editor.
 # The release uses only the segment controls on the main map.
 LEGACY_ZONE_EDITOR_ENABLED = False
@@ -76,6 +77,11 @@ def headless_capabilities(caps):
     else:
         result = [cap for cap in result if cap != "desk_power_v1"]
     return result
+
+
+def phone_qr_enabled():
+    """A saved phone or a visible Mobile page cannot lift the QR hold."""
+    return PHONE_FEATURES and PAIRING_QR_VISIBLE
 
 
 def phone_peer_allowed(entry):

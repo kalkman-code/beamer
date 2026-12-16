@@ -153,6 +153,7 @@ class WindowGeometryTests(unittest.TestCase):
             i18n.install(language)
             control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
             control._select_page("computers")
+            control.connection_more.set_open(True)
             window = control.window
             self.addCleanup(window.close)
             for field, value in ((control.host_field, "192.168.100.200"), (control.port_field, "24820")):
@@ -369,10 +370,10 @@ class WindowGeometryTests(unittest.TestCase):
             for sub in view.subviews():
                 yield from walk(sub)
 
-        names = ("Remove Windows PC", "Rename Windows PC", "Confirm removing Windows PC", "Keep Windows PC")
+        names = ("Forget Windows PC", "Rename Windows PC", "Confirm forgetting Windows PC", "Keep Windows PC")
         chips = {view.accessibilityLabel(): view for view in walk(window.panel.list)
                  if view.accessibilityLabel() in names}
-        self.assertEqual(sorted(chips), ["Remove Windows PC", "Rename Windows PC"])
+        self.assertEqual(sorted(chips), ["Forget Windows PC", "Rename Windows PC"])
         for name, chip in chips.items():
             with self.subTest(chip=name):
                 self.assertAlmostEqual(chip.frame().size.width, chip.fittingSize().width, delta=1)

@@ -74,7 +74,7 @@ class MacKeyRepeatTests(unittest.TestCase):
         reset_receiver_cursor(link)
         responder = SimpleNamespace(_injector_module=lambda: self.injector, _links={"peer": link}, _lease_modes=(),
                                 _pending_releases={}, _releases_held=lambda *_: False, _independent_mode=False,
-                                _screen_suppressed=lambda: False, _gamepad=None, _gamepad_failed=set())
+                                _interrupt_screen_consent=lambda: None, _gamepad=None, _gamepad_failed=set())
         responder._settle_cursor_locked = receiver.LinkResponder._settle_cursor_locked.__get__(responder)
         responder._release_gamepad_locked = receiver.LinkResponder._release_gamepad_locked.__get__(responder)
         for message in messages:

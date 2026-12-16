@@ -169,9 +169,8 @@ class SettingsRowsHarnessTests(unittest.TestCase):
         transfer_titles = {section.key: section.row.title.text for section in sections(self.control, "transfers")}
         self.assertEqual(transfer_titles["sending"], "Sending")
         self.assertEqual(transfer_titles["receiving"], "Receiving")
-        colours = next(section for section in self.control.design_sections if section.key == "colours")
-        # The grouped Design page names the section for what it holds.
-        self.assertEqual(colours.row.title.text, "Colour palette")
+        # The grouped Design page names the colour palette anchor for what it holds.
+        self.assertEqual(self.control.grouped_design_anchors["colours"][0], "Colour palette")
 
     def test_emergency_return_stays_visible_after_refresh_and_page_changes(self):
         control = self.control
@@ -192,7 +191,7 @@ class SettingsRowsHarnessTests(unittest.TestCase):
     def test_shuffle_controls_follow_the_selected_design_moment(self):
         control = self.control
         control._select_page("design")
-        section = next(section for section in control.design_sections if section.key == "shuffle")
+        self.assertIn("shuffle", control.grouped_design_anchors)
         for moment in ("crossing", "switch", "shake", "crossing"):
             control.style_for_select.value = moment
             control._design_moment_changed(moment)

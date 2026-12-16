@@ -37,8 +37,6 @@ class SettingsFilterPolicyTests(unittest.TestCase):
         layout.addWidget(QLabel("Connection settings"))
         layout.addWidget(QPushButton("Wake this computer"))
         window.stack.addWidget(page)
-        window.page_choice = QComboBox()
-        window.page_choice.addItem("App", "app")
         window._page, window._page_indexes, window._page_ledgers = "app", {"app": 0}, {}
         window._cancel_outgoing_capability_recorders = Mock()
         arrange = QPushButton(window)

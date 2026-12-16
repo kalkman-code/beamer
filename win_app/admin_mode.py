@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import ntpath
 import os
@@ -41,7 +42,10 @@ def enabled() -> bool:
     try:
         import winreg
         # A temporary administrator may have saved this before losing membership.
-        return _read_preference() == (1, winreg.REG_DWORD) and _administrator_account()
+        preference = _read_preference()
+        if preference is None:
+            return bool(_highest_task())
+        return preference == (1, winreg.REG_DWORD) and _administrator_account()
     except OSError:
         return False
 
@@ -191,20 +195,90 @@ def change_startup(value: bool) -> None:
         raise OSError(tr("Start at sign-in could not be changed. Your previous setting has been kept.")) from exc
 
 
-def relaunch_if_required(config_path=None, *, hidden=True) -> bool:
-    if sys.platform != "win32" or not enabled() or unavailable_reason():
-        return False
-    import win32security
-    if _token_information(win32security.TokenElevation):
+def _highest_task():
+    exe = autostart_win.installed_exe()
+    if not exe or not autostart_win.can_run_for_current_user() or not _administrator_account():
+        return None
+    user = autostart_win.current_user()
+    name = autostart_win.task_name(user)
+    root = autostart_win._task_root(name, autostart_win._run)
+    if root is None or _checked_task(root, exe, user).text != "HighestAvailable":
+        return None
+    if any(root.findtext("{*}Settings/{*}" + key, "true").lower() != "true"
+           for key in ("Enabled", "AllowStartOnDemand")):
+        return None
+    return name
+
+
+def _handover_name(hidden):
+    installation = hashlib.sha256(ntpath.normcase(sys.executable).encode()).hexdigest()
+    return rf"Local\Beamer.AdminStart.{installation}." + ("Hidden" if hidden else "Show")
+
+
+def accept_task_start(arguments):
+    """A task has fixed arguments. Acknowledge elevation before waiting for the old mutex."""
+    if not autostart_win.installed_exe() or arguments.relaunched or arguments.task_start:
         return False
     try:
+        if not _is_elevated():
+            return False
+    except Exception:
+        LOGGER.exception("Could not confirm administrator permission for task handover")
+        return False
+    import win32event
+    import win32con
+    import pywintypes
+    for hidden in (True, False):
+        try:
+            event = win32event.OpenEvent(win32con.EVENT_MODIFY_STATE, False, _handover_name(hidden))
+        except pywintypes.error:
+            continue
+        try:
+            arguments.hidden = hidden
+            arguments.relaunched = True
+            win32event.SetEvent(event)
+            return True
+        finally:
+            event.Close()
+    return False
+
+
+def _start_task(config_path, hidden):
+    if config_path is not None:
+        from app_config import default_config_path
+        if ntpath.normcase(os.path.abspath(config_path)) != ntpath.normcase(default_config_path().resolve()):
+            return False
+    name = _highest_task()
+    if not name:
+        return False
+    import win32event
+    event = win32event.CreateEvent(None, False, False, _handover_name(hidden))
+    try:
+        result = autostart_win._run(["schtasks", "/run", "/tn", name])
+        # IgnoreNew can report success while the previous instance is still exiting.
+        return result.returncode == 0 and win32event.WaitForSingleObject(event, 15000) == win32event.WAIT_OBJECT_0
+    finally:
+        event.Close()
+
+
+def relaunch_if_required(config_path=None, *, hidden=True, task_start=False) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        elevated = _is_elevated()
+        if (elevated and not task_start) or not enabled() or unavailable_reason():
+            return False
+        if _start_task(config_path, hidden):
+            return True
+        if elevated:
+            return False
         if hidden:
             _run_elevated_helper(True, config_path)
         else:
             _run_elevated_helper(True, config_path, hidden=False)
     except Exception as exc:
         if getattr(exc, "winerror", None) == 1223 or getattr(exc, "errno", None) == 1223:
-            raise OSError(tr("Administrator permission was cancelled. Your previous setting has been kept.")) from exc
+            return False
         raise OSError(tr("The administrator setting could not be changed. Your previous setting has been kept.")) from exc
     return True
 
@@ -234,6 +308,10 @@ def _checked_task(root, exe: str, user: str):
     if (principal.findtext(NS + "LogonType") != "InteractiveToken"
             or ntpath.normcase(command) != ntpath.normcase(exe)):
         raise OSError("Beamer's sign-in task does not start this installed app")
+    directory = actions[0].findtext(NS + "WorkingDirectory", "").strip('"')
+    if (actions[0].findtext(NS + "Arguments", "").strip() not in ("", "--hidden")
+            or ntpath.normcase(directory) not in ("", ntpath.normcase(ntpath.dirname(exe)))):
+        raise OSError("Unexpected Beamer start-up task arguments or directory")
     level = principal.find(NS + "RunLevel")
     if level is None:
         level = ET.SubElement(principal, NS + "RunLevel")
@@ -334,6 +412,8 @@ def _launch_replacement(exe: str, value: bool, config_path=None, *, hidden=True)
     if config_path is not None:
         command.extend(["--config", os.path.abspath(str(config_path))])
     if value:
+        if exe == autostart_win.installed_exe() and _start_task(config_path, hidden):
+            return None
         environment = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
         return subprocess.Popen(command, cwd=os.path.dirname(exe), creationflags=0x08000000, env=environment).pid
     return _launch_unelevated(command)

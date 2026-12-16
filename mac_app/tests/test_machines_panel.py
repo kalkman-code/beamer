@@ -259,6 +259,7 @@ class ListTests(Base):
     def test_p2_peer_controls_keep_one_rendered_inset_at_minimum_and_large_sizes(self):
         self.pair(FIRST, SECOND_TOKEN, "Studio")
         self.panel.refresh()
+        self.panel.computer_more[SECOND_TOKEN].set_open(True)
         scenes = []
         for width, height in ((640, 540), (1227, 1333)):
             with self.subTest(width=width, height=height):
@@ -304,6 +305,7 @@ class ListTests(Base):
 
     def test_peer_action_controls_share_rendered_height_at_minimum_and_large_sizes(self):
         self.pair(FIRST, SECOND_TOKEN, "Studio")
+        self.panel.computer_more[SECOND_TOKEN].set_open(True)
         scenes = []
         for width, height in ((640, 540), (1227, 1333)):
             with self.subTest(width=width, height=height):
@@ -406,23 +408,23 @@ class ListTests(Base):
 
         # The Left out toggle controls both leaving out and putting back. On means left out.
         self.window.left_out_handler = self._toggle_left_out
-        leave_out = next(control for control in controls if control.focus_id == (SECOND_TOKEN, "left_out"))
+        leave_out = next(control for control in controls if getattr(control, "focus_id", None) == (SECOND_TOKEN, "left_out"))
         self.assertEqual(leave_out.accessibilityLabel(), "Studio: Exclude from pointer crossings")
-        self.assertIn("When on, this computer stays paired and linked but is excluded from pointer crossings. The shortcut, menu and clipboard still reach it.",
+        self.assertIn("Skip this computer at screen edges. Shortcuts and the clipboard still work.",
                       self.texts(row))
         self.assertFalse(leave_out.callback.__self__.value)
         leave_out.press()
         row = self.row_with_control(SECOND_TOKEN, "left_out")
         controls = []
         collect(row)
-        put_back = next(control for control in controls if control.focus_id == (SECOND_TOKEN, "left_out"))
+        put_back = next(control for control in controls if getattr(control, "focus_id", None) == (SECOND_TOKEN, "left_out"))
         self.assertTrue(put_back.callback.__self__.value)
         put_back.press()
         row = self.row_with_control(SECOND_TOKEN, "left_out")
         controls = []
         collect(row)
         self.assertFalse(next(control for control in controls
-                              if control.focus_id == (SECOND_TOKEN, "left_out")).callback.__self__.value)
+                              if getattr(control, "focus_id", None) == (SECOND_TOKEN, "left_out")).callback.__self__.value)
         self.assertEqual(self.left_out, [(SECOND_TOKEN, True), (SECOND_TOKEN, False)])
 
     def _toggle_left_out(self, token, enabled):
@@ -547,6 +549,28 @@ class ListTests(Base):
 
 
 class DirectionAndRemovalTests(Base):
+    def test_actions_use_the_second_pairing_and_preserve_more_on_refresh(self):
+        self.pair(FIRST, SECOND_TOKEN, "Studio", hw="00:00:5e:00:53:01", send=True)
+        more = self.panel.computer_more[SECOND_TOKEN]
+        self.assertFalse(more.is_open)
+        row = self.row_with_control(SECOND_TOKEN, "connect")
+        actions = {view.focus_id[1]: view for view in self.descend(row)
+                   if getattr(view, "focus_id", None)}
+        link = mock.Mock(kind="timeout")
+        link.live.return_value = False
+        with mock.patch.dict(self.controller.links, {SECOND_TOKEN: link}), \
+                mock.patch.object(self.controller, "wake", return_value=True) as wake:
+            actions["connect"].performClick_(None)
+            link.redial_now.assert_called_once_with()
+            actions["wake"].performClick_(None)
+            wake.assert_called_once_with(FIRST)
+        self.assertFalse(self.directions)
+        more.set_open(True)
+        self.panel.invalidate()
+        self.panel.refresh()
+        self.assertTrue(self.panel.computer_more[SECOND_TOKEN].is_open)
+        self.assertFalse(self.panel.computer_more[PAIRED_TOKEN].is_open)
+
     def test_direction_choice_hands_the_handler_both_permissions_together(self):
         self.panel.refresh()
         row = self.rows()[0]
@@ -585,11 +609,11 @@ class DirectionAndRemovalTests(Base):
             alert_class.alloc.return_value.init.return_value = alert
             self.panel._confirm_computer_removal(PAIRED_TOKEN, "Studio")
             self.assertEqual(len(self.store.current()["peers"]), 1)
-            alert.setMessageText_.assert_called_once_with("Remove Studio?")
+            alert.setMessageText_.assert_called_once_with("Forget Studio?")
             alert.setInformativeText_.assert_called_once_with(
                 "This removes the pairing from this computer. If Studio still lists this computer, remove it there before pairing again.")
             self.assertEqual(alert.addButtonWithTitle_.call_args_list,
-                             [mock.call("Cancel"), mock.call("Remove")])
+                             [mock.call("Cancel"), mock.call("Forget")])
             cancel.setKeyEquivalent_.assert_called_once_with("\r")
             remove.setHasDestructiveAction_.assert_called_once_with(True)
             self.panel._confirm_computer_removal(PAIRED_TOKEN, "Studio")
@@ -649,6 +673,7 @@ class FocusTests(Base):
     def test_a_rebuild_keeps_focus_on_the_same_switch(self):
         self.panel.refresh()
         self.panel._toggle_directions(PAIRED_TOKEN)
+        self.panel.computer_more[PAIRED_TOKEN].set_open(True)
         self.focus((PAIRED_TOKEN, "directions"))
         self.panel.invalidate()
         self.panel.refresh()
@@ -1314,7 +1339,7 @@ class EnteringACodeTests(Base):
         self.panel._heard_key = None
         self.panel.refresh()
         self.panel._choose(0)
-        self.assertEqual(self.panel.pair_status.text, "Old runs an older Beamer. Update it, then pair\u00a0again.")
+        self.assertEqual(self.panel.pair_status.text, "Beamer on Old uses a different version. Update Beamer on both computers to\u00a0pair.")
         self.type_code()
         self.run_pair()
         self.assertEqual(self.service.paired, [])

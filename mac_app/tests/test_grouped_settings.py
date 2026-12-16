@@ -128,7 +128,7 @@ class GroupedReadiness(unittest.TestCase):
         control.window.setFrame_display_(((100000, 100000), (640, 540)), False)
         control.sidebar.arrange(176)
         settle(control.window)
-        for key in ("accessibility", "input_monitoring"):
+        for key in ("accessibility", "post_event", "input_monitoring"):
             row = control.readiness_permission_rows[key][0]
             pill = row.status_pill
             self.assertLessEqual(pill.view.frame().size.width,
@@ -310,6 +310,8 @@ class GroupedReadiness(unittest.TestCase):
     def test_child_labels_and_home_links_have_positive_geometry(self):
         control = self.control
         control._select_page('computers')
+        self.assertFalse(control.sharing_more.is_open)
+        control.sharing_more.set_open(True)
         settle(control.window)
         well = control.same_table
         self.assertEqual(len(control.same_well.rows), 5)
@@ -419,6 +421,7 @@ class GroupedReadiness(unittest.TestCase):
             groups.refresh(force=True)
             readiness_page.refresh_computers(control)
             settle(control.window)
+            self.assertEqual(control.groups_more.view.isHidden(), not enabled)
             self.assertEqual(groups.summary.view.isHiddenOrHasHiddenAncestor(), not enabled)
             disclosure = control.computer_pending_disclosure
             self.assertEqual(disclosure.button.title, 'Pending group requests')
@@ -464,6 +467,7 @@ class GroupedReadiness(unittest.TestCase):
         control.window.setFrame_display_(((100000, 100000), (900, 1100)), False)
         control.windowDidResize_(None)
         with mock.patch.object(kvm_bridge_app, 'accessibility_granted', return_value=True), \
+             mock.patch.object(kvm_bridge_app, 'post_event_granted', return_value=True), \
              mock.patch.object(kvm_bridge_app, 'input_monitoring_granted', return_value=True), \
              mock.patch.object(setup_card, 'screen_recording_granted', return_value=True):
             control._select_page('readiness')
@@ -473,10 +477,14 @@ class GroupedReadiness(unittest.TestCase):
             panel = control.readiness_panels['access']
             startup = next(row for row in panel.rows if row.title.text == 'Startup').control
             self.assertEqual(control.access_status.text, 'Granted')
+            self.assertEqual(control.post_event_status.text, 'Granted')
             self.assertEqual(control.input_status.text, 'Granted')
-            self.assertEqual(control.access_button.title, "Request Accessibility access…")
+            self.assertEqual(control.access_button.title,
+                             setup_card.permission_title(control.setup_flow.record, 'accessibility'))
+            self.assertEqual(control.post_event_button.title, "Request control access…")
             self.assertEqual(control.input_button.title, "Request Input Monitoring access…")
             self.assertTrue(control.access_button.view.isHiddenOrHasHiddenAncestor())
+            self.assertTrue(control.post_event_button.view.isHiddenOrHasHiddenAncestor())
             self.assertTrue(control.input_button.view.isHiddenOrHasHiddenAncestor())
             self.assertIsNone(control.settings_filter.highlighted)
             base_sublayers = len(panel.panel.layer().sublayers() or ())
@@ -511,6 +519,7 @@ class GroupedReadiness(unittest.TestCase):
         control.window.setFrame_display_(((100000, 100000), (900, 900)), False)
         control.windowDidResize_(None)
         with mock.patch.object(kvm_bridge_app, 'accessibility_granted', return_value=True), \
+             mock.patch.object(kvm_bridge_app, 'post_event_granted', return_value=True), \
              mock.patch.object(kvm_bridge_app, 'input_monitoring_granted', return_value=True):
             control._select_page('readiness')
             control._refresh_key = None

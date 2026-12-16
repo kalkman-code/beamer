@@ -164,6 +164,8 @@ class ReadinessPage(QWidget):
         controls = owner.machines.groups
         group_panel.add(OptionRow(content=controls))
         controls.show()
+        owner.groups_more = group_panel.add(DisclosureRow(tr("More"), widgets.detach_widget(controls.form)))
+        owner.groups_more.button.setAccessibleName(tr("More group settings"))
         owner.machines.on_manage_groups = lambda: (owner._select_page("readiness"), self.select("computer-group"))
         pending_body = QWidget()
         pending_body.setProperty("vernier", "plain")
@@ -183,8 +185,10 @@ class ReadinessPage(QWidget):
         group_refresh = controls.refresh
         def refresh_groups(force=False):
             group_refresh(force)
+            owner.groups_more.setVisible(not controls.form.isHidden())
             self.refresh_pending()
         controls.refresh = refresh_groups
+        owner.groups_more.setVisible(not controls.form.isHidden())
         self.refresh_pending()
         controls.actions[0].setProperty("vernier", "primary")
 
@@ -195,7 +199,9 @@ class ReadinessPage(QWidget):
         master = sharing.add(OptionRow(title, owner.same_master_switch))
         master.reading.addWidget(widgets.detach_widget(owner.same_count))
         master.reading.addWidget(widgets.detach_widget(owner.same_warning_frame))
-        well = master.add_well(ChildWell())
+        well = ChildWell()
+        owner.sharing_more = sharing.add(DisclosureRow(tr("More"), well))
+        owner.sharing_more.button.setAccessibleName(tr("More sharing settings"))
         owner.same_table = well
         owner.same_table_layout = well.body
         for key in settings_sync.MASTER_GROUPS:

@@ -83,7 +83,7 @@ class OverviewStates(test_map160.PageMap):
     def test_menus_show_their_whole_value_when_the_row_has_room(self):
         for size in self.SIZES:
             page = self.show_overview(size)
-            for key in ('input', 'output', 'appearance', 'profile'):
+            for key in ('profile',):
                 control = page.controls[key]
                 if not control.isVisibleTo(self.window):
                     continue
@@ -95,9 +95,10 @@ class OverviewStates(test_map160.PageMap):
 
     def test_a_full_menu_elides_and_shows_its_whole_value_as_the_tooltip(self):
         page = self.show_overview((1024, 768))
-        value = 'Synthetic headset with a long model name that cannot fit in the output control'
-        page._menu('output', [('test-headset', value)], 'test-headset', True)
-        control = page.controls['output']
+        value = 'Office with shared display and speakers'
+        with patch('overview_page.overview.profile_choices', return_value=([('office', value)], 'office')):
+            page.refresh()
+        control = page.controls['profile']
         self.scroll_to_control(control)
         fixture.settle(self.app)
         painted = control.grab().toImage()
@@ -126,14 +127,13 @@ class OverviewStates(test_map160.PageMap):
         ), 'the captured caption must paint the expected ellipsis')
         self.assertEqual(control.toolTip(), value)
 
-    def test_input_popup_has_its_own_frame_and_padded_hover_row(self):
+    def test_profile_popup_has_its_own_frame_and_padded_hover_row(self):
         widgets.keyboard_navigation()
         for appearance in ('light', 'dark'):
             with self.subTest(appearance=appearance):
                 page = self.show_overview((1227, 900), appearance)
-                # Wayland disables the input-mode menu (a disabled popup takes no pointer events);
-                # the Appearance menu opens the same Overview popup.
-                combo = page.controls['appearance' if platform_parts.WAYLAND else 'input']
+                combo = page.controls['profile']
+                combo.addItem('Another profile', 'second')
                 self.assertTrue(combo.isEnabled())
                 combo.showPopup()
                 QTest.qWait(80)
@@ -170,25 +170,22 @@ class OverviewStates(test_map160.PageMap):
                 self.assertTrue(close(cleared, panel), (cleared.name(), panel.name(), row))
                 combo.hidePopup()
 
-    def test_keyboard_crossing_and_both_popup_capture_states(self):
+    def test_keyboard_crossing_and_profile_popup_capture_states(self):
         window = self.window
         navigation = widgets.keyboard_navigation()
         self.addCleanup(navigation.set, False)
-        audio = dict(available=True, permission='ready', outputs=[
-            dict(id='headphones', name='Synthetic headphones', available=True)])
         with (
             patch.object(window, '_grants_in', return_value=True),
             patch.object(window, '_input_controller_blocked', False),
-            patch.object(window.audio_service, 'snapshot', return_value=audio),
+            patch('overview_page.overview.profile_choices', return_value=([('home', 'Home'), ('desk', 'Desk')], 'desk')),
         ):
-            window.audio_page.refresh()
             for appearance in ('light', 'dark'):
                 for size in SETTINGS_SIZES:
                     with self.subTest(appearance=appearance, size=size):
                         page = self.show_overview(size, appearance)
                         page.refresh()
                         crossing = page.controls['crossing']
-                        link = page.links['crossing']
+                        link = page.pair
                         self.scroll_to_control(link)
                         self.app.setActiveWindow(window)
                         link.setFocus(Qt.FocusReason.TabFocusReason)
@@ -198,15 +195,9 @@ class OverviewStates(test_map160.PageMap):
                         self.assertTrue(crossing.visibleRegion().contains(crossing.rect()))
                         suffix = f'{appearance}-{size[0]}x{size[1]}'
                         self.save_state(window, f'crossing-focus-{suffix}')
-                        for key in ('input', 'output'):
+                        for key in ('profile',):
                             control = page.controls[key]
                             self.scroll_to_control(control)
-                            if key == 'input' and platform_parts.WAYLAND:
-                                # Wayland captures keyboard and mouse together, so Overview disables
-                                # the input-mode switcher and retains the saved mode.
-                                self.assertFalse(control.isEnabled(), key)
-                                self.assertIn('Wayland', page.reasons['input'].text())
-                                continue
                             self.assertTrue(control.isEnabled(), key)
                             old_value = control.currentData()
                             QTest.mouseClick(control, Qt.MouseButton.LeftButton)
@@ -317,7 +308,7 @@ class OverviewStates(test_map160.PageMap):
         flags = QStyle.StateFlag
         for appearance in ('light', 'dark'):
             page = self.show_overview((1024, 768), appearance)
-            for control in (page.pair, page.controls['phones'], page.profile_manage):
+            for control in (page.pair, page.node_policy, page.profile_manage):
                 name = (appearance, control.objectName())
                 rest = self.styled_fill(control, flags.State_Raised)
                 hover = self.styled_fill(control, flags.State_Raised | flags.State_MouseOver)
@@ -368,7 +359,7 @@ class OverviewStates(test_map160.PageMap):
                         if size[0] == 640:
                             self.assertAlmostEqual(alert_bounds.center().y(), manage_bounds.center().y(), delta=1)
                             self.assertGreater(column.width() - alert_bounds.right() - 1, 0)
-                        self.assertFalse(page.reasons['crossing'].isVisibleTo(self.window))
+                        self.assertTrue(page.reasons['crossing'].isVisibleTo(self.window))
                         self.assertFalse(page.controls['crossing'].isEnabled())
                         self.assertEqual(page.controls['crossing'].accessibleDescription(),
                                          attention.toolTip())
@@ -472,7 +463,7 @@ class OverviewStates(test_map160.PageMap):
                                        else card.sizeHint().height())
                             heights[key] = (rect.height(), max(natural, card.minimumSizeHint().height()))
                             bands.setdefault(rect.top(), []).append(key)
-                        self.assertTrue({'crossing', 'features', 'design', 'mobile'} <= heights.keys(), heights)
+                        self.assertEqual(set(heights), {'quick'})
                         if size[0] == 1004:
                             print(f'Overview {appearance} {size}: rendered and content heights {heights}', flush=True)
                         for stack in stacks.values():
@@ -494,24 +485,20 @@ class OverviewStates(test_map160.PageMap):
                 with self.subTest(size=size):
                     page = self.show_overview(size)
                     page.refresh()
-                    reason = page.reasons['audio']
-                    # A short or single-column page shows the status under the Computers card, where
-                    # the first screen reaches it; otherwise it stays inline in the Audio card.
-                    inline = reason.isVisibleTo(self.window)
-                    shown = reason if inline else page.audio_status
-                    self.assertNotEqual(inline, page.audio_status.isVisibleTo(self.window))
+                    shown = page.audio_status
+                    self.assertTrue(shown.isVisibleTo(self.window))
                     self.scroll_to_control(shown)
-                    self.assertTrue(page.groups['audio'].isVisibleTo(self.window))
                     self.assert_control_in_view(shown)
-                    self.assertEqual(reason.accessibleName(), warning)
-                    if not inline:
-                        self.assertEqual(shown.accessibleDescription(), warning)
+                    self.assertEqual(shown.accessibleName(), warning)
+                    self.assertEqual(shown.accessibleDescription(), warning)
                     self.assertEqual(' '.join(shown.text().split()), ' '.join(warning.split()))
 
     # (11) Scroll cue
 
     def test_overflow_shows_a_scroll_cue_at_rest(self):
-        self.show_overview((640, 540))
+        page = self.show_overview((640, 540))
+        page.more.set_open(True)
+        fixture.settle(self.app)
         scroll = self.scroll_area()
         bar = scroll.verticalScrollBar()
         self.assertGreater(bar.maximum(), 0)
@@ -537,13 +524,10 @@ class OverviewStates(test_map160.PageMap):
             # routing is on (55697e6b1); the gap to the next section then follows that line.
             last = page.audio_status if page.audio_status.isVisibleTo(self.window) else card
             bottom = last.mapTo(base, last.rect().bottomLeft()).y()
-            node = page.node_switch.parentWidget()
-            while node.parentWidget() is not base:
-                node = node.parentWidget()
-            above = top - node.geometry().bottom()
-            following = page.fields if page.fields.isVisibleTo(self.window) else page.quick
-            below = following.mapTo(base, following.rect().topLeft()).y() - bottom
-            self.assertEqual(above, below, (size, above, below))
+            self.assertEqual(top - page.header.geometry().bottom() - 1, page.layout.spacing())
+            gap = page.quick.mapTo(base, QPoint()).y() - bottom - 1
+            self.assertGreater(gap, 0)
+            self.assertEqual(card.width(), page.quick.width())
 
 
 if __name__ == '__main__':

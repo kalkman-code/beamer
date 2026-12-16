@@ -24,13 +24,13 @@ class FilterLifetime(unittest.TestCase):
     def test_legacy_crossing_filters_retire_before_the_feature_ledger_is_built(self):
         removed, boundaries = set(), []
         remove = QObject.removeEventFilter
-        make_ledger = kvm_bridge_win.WindowsApplication._make_ledger
+        page_shell = kvm_bridge_win.WindowsApplication._page_shell
 
         def unregister(watched, owner):
             removed.add((int(getCppPointer(watched)[0]), int(getCppPointer(owner)[0])))
             return remove(watched, owner)
 
-        def build(window, title, purpose, groups, key, on_select=None):
+        def build(window, title, purpose, scope=None, key=None, show_alpha=True):
             if key == 'features':
                 previous = window.crossing_page
                 targets = (previous, previous.mapping_tools, previous.mapping_tools.body)
@@ -38,10 +38,10 @@ class FilterLifetime(unittest.TestCase):
                                         in removed for target in targets)
                 boundaries.append((getattr(previous, '_retired', False) is True,
                                    not bool(previous._observed), native_removals))
-            return make_ledger(window, title, purpose, groups, key, on_select)
+            return page_shell(window, title, purpose, scope, key, show_alpha)
 
         self.enterContext(patch.object(QObject, 'removeEventFilter', unregister))
-        self.enterContext(patch.object(kvm_bridge_win.WindowsApplication, '_make_ledger', build))
+        self.enterContext(patch.object(kvm_bridge_win.WindowsApplication, '_page_shell', build))
         acceptance.PageMap.setUp(self)
         self.assertEqual(boundaries, [(True, True, (True, True, True))])
 

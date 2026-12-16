@@ -17,7 +17,7 @@ class IdleCpuDispatchTests(unittest.TestCase):
         methods = load_functions('mac_app/kvm_bridge_app.py', {'refresh', '_refresh', '_grant'}, dict(
             link_state=SimpleNamespace(describe=lambda _controller: 'connected'),
             readiness=readiness, mobile_onboarding=mock.Mock(), accessibility_granted=lambda: True,
-            input_monitoring_granted=lambda: True), 'ControlWindow')
+            post_event_granted=lambda: True, input_monitoring_granted=lambda: True), 'ControlWindow')
         refresh = methods['refresh']
         for page in ('crossing', 'features', 'design', 'app'):
             with self.subTest(page=page):

@@ -237,22 +237,28 @@ class Complayout2Tests(unittest.TestCase):
     def test_computer_three_zones_wrap_whole_groups_and_keep_header_actions_trailing(self):
         control = self.make_window(cleanup=self.addCleanup)
         control._select_page('computers')
+        for more in control.panel.computer_more.values():
+            more.set_open(True)
         for width in (640, 900):
             previous.set_size(control, width, 640)
             row = control.panel.list.arrangedSubviews()[0]
             body = row.subviews()[0]
             shown = [child for child in body.arrangedSubviews() if visible(child)]
+            header = shown[0]
+            more = next(iter(control.panel.computer_more.values()))
+            details = more.well.rows[0].content_only
+            detail_shown = [child for child in details.arrangedSubviews() if visible(child)]
             # The separate 'Change map size in Crossing' link left the card on 28-11-2026 (a2ba5215c);
-            # Arrange in Crossing is the card's one link to the map. Status notes may follow the actions.
-            header, facts, arrange, _toggles, actions, *notes = shown
+            # Arrange in Crossing is the card's one link to the map. Details fold into More in 1.6.2.
+            facts, arrange, _toggles, actions, *notes = detail_shown
             self.assertTrue(all(isinstance(note, AppKit.NSTextField) for note in notes),
-                            [type(child).__name__ for child in shown])
+                            [type(child).__name__ for child in detail_shown])
             self.assertIsInstance(facts, AppKit.NSStackView)
             self.assertIn('Arrange in Crossing', str(arrange.accessibilityLabel()))
-            self.assertFalse(any('map size' in str(child.accessibilityLabel() or '') for child in shown))
+            self.assertFalse(any('map size' in str(child.accessibilityLabel() or '') for child in detail_shown))
             rename = next(view for view in previous.walk(header) if isinstance(view, widgets.Pressable)
                           and 'Rename' in str(view.accessibilityLabel() or ''))
-            remove = next(view for view in controls(header) if str(view.accessibilityLabel()).startswith('Remove '))
+            remove = next(view for view in controls(header) if str(view.accessibilityLabel()).startswith('Forget '))
             self.assertEqual(rename.superview(), remove.superview())
             rename_rect = rename.convertRect_toView_(rename.bounds(), header)
             remove_rect = remove.convertRect_toView_(remove.bounds(), header)
@@ -293,6 +299,9 @@ class Complayout2Tests(unittest.TestCase):
         for page, rows in (('computers', lambda: control.panel.list.arrangedSubviews()),
                            ('mobile', lambda: control.panel.phone_list.arrangedSubviews())):
             control._select_page(page)
+            if page == 'computers':
+                for more in control.panel.computer_more.values():
+                    more.set_open(True)
             for width in (640, 900):
                 previous.set_size(control, width, 640)
                 for card in rows():
@@ -319,7 +328,7 @@ class Complayout2Tests(unittest.TestCase):
                     # Computer removal moved beside Rename in 4c197a443.
                     if page == 'computers':
                         labels = [str(view.accessibilityLabel() or '') for view in controls(header)]
-                        self.assertEqual([label.partition(' ')[0] for label in labels], ['Rename', 'Remove'], where)
+                        self.assertEqual([label.partition(' ')[0] for label in labels], ['Rename', 'Forget'], where)
                     else:
                         extra = [str(view.accessibilityLabel() or type(view).__name__) for view in controls(header)
                                  if 'Rename' not in str(view.accessibilityLabel() or '')]

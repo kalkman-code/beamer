@@ -23,12 +23,14 @@ class AppTransport(unittest.TestCase):
         self.entry = dict(id=protocol.id_text(self.peer), in_use=True, send=True, allow_drive=True, port=24800)
         self.calls = []
         self.queued = []
+        self.session = object()
         cap = protocol.DESKTOP_ACTION_CAPABILITY
         self.app = NS(book=NS(peers=lambda: [self.entry]),
                       beam_endpoint=NS(runtime=NS(input_fenced=False)),
                       sender=NS(links=NS(up=lambda _: True, caps=lambda _: {cap}),
                                 send_to=lambda peer, msg: self.calls.append((peer, msg)) or True),
-                      server=NS(caps_of=lambda _: set(), send=lambda *_: False),
+                      server=NS(caps_of=lambda _: {cap}, send=lambda *_: False,
+                                desktop_action_session=lambda _: self.session),
                       local_actions=NS(command=lambda *args, **kw: self.queued.append((args, kw)) or True))
         for name in ('send_desktop_action', '_receive_desktop_action', '_desktop_peer_allowed', '_beam_input_fenced'):
             if name in ns:
@@ -41,6 +43,18 @@ class AppTransport(unittest.TestCase):
         self.entry['in_use'] = False
         self.assertFalse(self.app.send_desktop_action(protocol.id_text(self.peer), 'next'))
         self.assertEqual(len(self.calls), 1)
+
+    def test_reconnecting_the_same_peer_does_not_reauthorise_a_queued_command(self):
+        link = NS(desktop_action_session=lambda: self.session)
+        self.app.sender.links._link = lambda _: link
+        for outbound in (False, True):
+            with self.subTest(outbound=outbound):
+                self.assertTrue(self.app._receive_desktop_action(
+                    self.peer, protocol.desktop_action_msg('next'), outbound=outbound))
+                guard = self.queued[-1][1]['allowed']
+                self.assertTrue(guard())
+                self.session = object()
+                self.assertFalse(guard())
 
     def test_received_command_keeps_fresh_permission_guard(self):
         self.assertIn('_receive_desktop_action', self.methods)

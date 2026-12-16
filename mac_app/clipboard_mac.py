@@ -186,6 +186,8 @@ def get_bundle(exclusions=(), *, strict=False):
                 raise OSError("the advertised pasteboard provider could not be read")
             return bundle
     except Exception as exc:
+        if isinstance(exc, ValueError) and str(exc) == "Clipboard content exceeds the sharing limit":
+            return _empty_bundle(N_("Clipboard exceeds the size limit"))
         if strict:
             raise OSError("the pasteboard could not be read safely") from exc
         # Native providers may raise with content in their error messages; do not log them.

@@ -2,10 +2,8 @@
 
 from dataclasses import dataclass
 from functools import partial
-from math import ceil
-from time import monotonic
 
-from core import feature_flags
+from core import display_identity, feature_flags
 from core.audio_apps import ALL_APPS, capture_choices
 from core.audio_product import (
     OTHER_APPS,
@@ -17,9 +15,14 @@ from core.audio_product import (
     effective_app_route,
     effective_other_apps_route,
     effective_peer_route,
+    has_programme_routes,
+    output_mix,
+    section_titles,
+    set_peer_route,
+    shared_here_muted,
 )
-from core.audio_status_copy import BLOCKER_COPY, LIVE_COPY, REMOTE_CAUSE
-from core.i18n import N_, tr
+from core.audio_status_copy import BLOCKER_COPY, LIVE_COPY, route_problem
+from core.i18n import N_, approval_countdown, tr
 from core.tray_menu import desktop_labels
 
 UPDATE_PAGE = 'https://kalkmancode.co.uk/beamer'
@@ -41,6 +44,7 @@ RESET_OVERRIDE = N_('Reset')
 MUTE_LABEL = N_('Mute')
 UNMUTE_LABEL = N_('Unmute')
 VOLUME_LABEL = N_('Volume')
+METER_INTERVAL_MS = 80
 
 
 LEGACY_CAUSE = {
@@ -68,11 +72,34 @@ class Status:
     @property
     def needs_attention(self):
         """A halted route needs a visible remedy even when More is closed."""
-        return self.action in ('fix', 'choose', 'resume')
+        return self.action in ('fix', 'choose', 'resume', 'ask', 'update', 'computers')
+
+
+class _MixerLabels:
+    """Use the same verbs on both desktops, with the source included for screen readers."""
+
+    @property
+    def mute_title(self):
+        if self.sending and feature_flags.audio_mixer_enabled():
+            return tr('Unmute send') if self.muted else tr('Mute send')
+        return tr('Muted') if self.muted else tr(MUTE_LABEL)
+
+    @property
+    def mute_accessibility(self):
+        if self.sending and feature_flags.audio_mixer_enabled():
+            return tr('{name}, {status}').format(name=self.name, status=self.mute_title)
+        return (tr('Unmute {name}') if self.muted else tr('Mute {name}')).format(name=self.name)
+
+    @property
+    def volume_accessibility(self):
+        if not feature_flags.audio_mixer_enabled():
+            return tr('Volume for {name}').format(name=self.name)
+        return (tr('Send volume for {name}') if self.sending else
+                tr('Incoming volume from {name}')).format(name=self.name)
 
 
 @dataclass(frozen=True)
-class ComputerRowModel:
+class ComputerRowModel(_MixerLabels):
     id: str
     name: str
     is_local: bool
@@ -88,10 +115,20 @@ class ComputerRowModel:
     action_reason: str = ''
     action_owner: str = ''
     live: bool = False
+    scope: str = ''
+    can_mute_here: bool = False
+    muted_here: bool = False
+    solo_label: str = ''
+    silenced: bool = False
+
+    @property
+    def sending(self):
+        return self.is_local
 
 
 @dataclass(frozen=True)
-class ProgrammeRowModel:
+class ProgrammeRowModel(_MixerLabels):
+    sending = True
     id: str
     name: str
     is_other: bool
@@ -105,6 +142,20 @@ class ProgrammeRowModel:
     level: float
     overridden: bool
     status: str
+    local_muted: bool = False
+    can_mute_local: bool = False
+
+
+@dataclass(frozen=True)
+class OutputMixModel:
+    volume: int
+    limit: int
+    configured_limit: int
+    muted: bool
+    only: str
+    level: float
+    note: str
+    missing_solo: bool
 
 
 @dataclass(frozen=True)
@@ -127,6 +178,29 @@ class AudioSwitchModel:
     mixer_note: str
     has_peers: bool
     overridden_app_count: int
+    mix: OutputMixModel
+
+
+def meters_active(model, service):
+    return (callable(getattr(service, 'mixer_levels', None))
+            and (model.local_row.live or any(row.live for row in model.peer_rows)))
+
+
+def refresh_meters(service, outgoing, incoming, peers, programmes):
+    """Refresh only meter fills between page reads. Keep the last levels while routing is busy."""
+    read = getattr(service, 'mixer_levels', None)
+    if not callable(read):
+        return False
+    levels = read(include_programmes=bool(programmes))
+    if levels is None:
+        return True
+    outgoing.set_activity(levels['local_level'])
+    incoming.set_activity(levels['master_level'])
+    for peer, row in peers.items():
+        row.meter.set_activity(levels['peer_levels'].get(peer, 0.0))
+    for name, row in programmes.items():
+        row.meter.set_activity(levels['programme_levels'].get(name, 0.0))
+    return bool(levels['active_send_peers'] or levels['active_receive_peers'])
 
 
 def sound_location(settings, peer):
@@ -166,6 +240,20 @@ def set_hearing(settings, save, enabled):
     return save(dict(raw, hear_controlled=enabled)) is not False
 
 
+def save_peer_route(settings, save, peer, *, play_on, volume, muted, leave, review):
+    """Only an explicit local listening choice can reopen a declined request."""
+    if play_on not in (None, ROUTE_LOCAL) and leave and leave(peer) is False:
+        return False
+    prefs = set_peer_route(settings.get('audio_follow'), peer, play_on=play_on, volume=volume, muted=muted)
+    if save(prefs) is False:
+        return False
+    if review and (play_on == ROUTE_LOCAL or muted is False):
+        route = effective_peer_route(prefs, peer)
+        if route['play_on'] == ROUTE_LOCAL and not route['muted']:
+            return review(peer) is not False
+    return True
+
+
 def audio_page_model(settings, service):
     raw = desktop_preferences(settings.get('audio_follow'))
     names = desktop_labels(settings)
@@ -178,11 +266,16 @@ def audio_page_model(settings, service):
     else:
         model = service.automatic_status()
         offer = service.hear_prompt()
-        prompt = (offer, hear_question(names[offer[0]])) if offer and offer[0] in names else None
+        prompt = None
+        if offer and offer[0] in names:
+            name = names[offer[0]]
+            question = (hear_question(name) if raw['hear_controlled'] else
+                        tr('Share your microphone with {name} when you take control?').format(name=name))
+            prompt = offer, question
         incoming = incoming_approval(settings, service, names=names)
     peer = model.get('peer', '')
     name = names.get(peer, tr('the other computer'))
-    if prompt:
+    if prompt and raw['hear_controlled']:
         sound = Status(prompt[1])
     elif incoming:
         sound = Status(incoming[2])
@@ -217,10 +310,9 @@ def approval_row(settings, service, preferred_peer=None):
     return None
 
 
-def approval_countdown(expires_at, *, now=None):
-    now = monotonic() if now is None else now
-    seconds = max(0, ceil(expires_at - now))
-    return tr('Expires in {minutes}:{seconds}').format(minutes=seconds // 60, seconds=f'{seconds % 60:02d}')
+def hear_countdown(service, offer):
+    deadline = getattr(service, 'hear_prompt_deadline', None)
+    return approval_countdown(deadline(offer)) if deadline is not None else ''
 
 
 def approval_row_content(entry, service):
@@ -262,26 +354,33 @@ def _status(key,
         cause = tr(LEGACY_CAUSE.get(reason, N_('The audio device could not be opened.')))
         return Status(tr('Older audio route with {name} was refused. {reason}').format(
             name=name, reason=cause), 'update', tr('Check for updates'), owner, reason)
-    if key == 'mic':
-        return Status(tr('Your mic is ready when you take control') if raw['mic_enabled']
-                      else tr('Your microphone stays here'))
+    if key == 'mic' and not raw['mic_enabled']:
+        return Status(tr('Your microphone stays here'))
     if service is None or state in ('unsupported', 'unavailable'):
-        return Status(model.get('reason') or tr('Automatic audio is unavailable.'))
-    if not raw['hear_controlled']:
+        return Status(model.get('reason') or tr(BLOCKER_COPY['unsupported']), 'update', tr('Check for updates'))
+    if key == 'sound' and not raw['hear_controlled']:
         return Status(tr('Sound from other computers is off'))
+    if key == 'mic' and role != 'controller':
+        return Status(tr('Your mic is ready when you take control'))
     if not names:
         return Status(tr('Pair a computer to hear its sound'), 'computers', tr('Open Computers'))
     if state == 'manual_only':
-        return Status(tr('Update Beamer on {name} for automatic audio').format(name=name))
+        return Status(tr('Update Beamer on {name} for automatic audio').format(name=name),
+                      'update', tr('Check for updates'))
     if state == 'waiting':
         return Status(tr('Waiting for {name} to allow audio').format(name=name), 'cancel', tr('Cancel request'))
     if state == 'confirming':
         return Status(tr('Confirming audio approval…'))
-    if role == 'controller' and state in ('dismissed', 'revoked', 'declined', 'approved'):
-        message = tr('Audio approval is needed.') if state != 'declined' else tr('{name} declined audio').format(name=name)
-        return Status(message, 'ask', tr('Ask to hear {name}').format(name=name))
+    if role == 'controller' and state in ('off', 'dismissed', 'revoked', 'declined', 'approved'):
+        message = (tr('{name} declined audio') if state == 'declined'
+                   else tr('Audio approval is needed for {name}')).format(name=name)
+        return Status(message, 'ask', tr('Ask {name} to allow audio').format(name=name))
+    if state == 'expired':
+        return Status(tr('The audio request to {name} expired. Select Ask again.').format(name=name))
     if state == 'ready':
-        return Status(tr('Connecting audio with {name}…').format(name=name))
+        return Status(tr('Waiting for {name}. Check automatic audio in Beamer on {name}.').format(name=name))
+    if key == 'mic':
+        return Status(tr('Allow audio to share your microphone with {name}').format(name=name))
     return Status(tr('Take control of a paired computer to hear its sound'))
 
 
@@ -294,6 +393,8 @@ def _route_status(key, role, name, task, model, raw, service):
     if state == 'starting':
         return Status(tr('Connecting sound…') if key == 'sound' else tr('Connecting microphone…'))
     if state == 'muted':
+        if role == 'controller' and owner == 'remote':
+            return Status(route_problem(name, reason, owner))
         if key == 'mic':
             message = (tr('Your microphone stays here') if role == 'controller'
                        else tr('{name} is keeping their microphone off').format(name=name))
@@ -302,28 +403,24 @@ def _route_status(key, role, name, task, model, raw, service):
                        else tr('{name} has turned off incoming sound').format(name=name))
         return Status(message)
     if state == 'paused':
-        return Status(tr('Audio is paused'), 'resume' if owner == 'local' else 'fix',
+        return Status(route_problem(name, reason, owner) if owner == 'remote' else tr('Audio is paused'),
+                      'resume' if owner == 'local' else 'fix',
                       tr('Resume audio') if owner == 'local' else tr('Show fix on {name}').format(name=name),
                       owner, reason)
     if owner == 'local' and ((reason == 'output_missing' and raw['output'])
                              or (reason == 'mic_missing' and raw['mic_input'])):
-        message = tr(BLOCKER_COPY[reason])
+        message = (tr('Your saved output is unavailable. Choose another Output device.')
+                   if key == 'sound' else tr('Your saved microphone is unavailable. Choose another microphone.'))
         return Status(message, 'choose', tr('Choose a device'), owner, reason)
     fix = service.local_automatic_fix(key) if owner == 'local' else None
-    message = fix['message'] if fix else tr(BLOCKER_COPY.get(reason, N_('Beamer couldn’t start audio.')))
-    if owner == 'remote':
-        cause = tr(REMOTE_CAUSE[reason]) if reason in REMOTE_CAUSE else message
-        message = (tr('{name} needs a virtual microphone.').format(name=name)
-                   if reason == 'virtual_mic_missing' else
-                   tr('{name} needs attention. {reason}').format(name=name, reason=cause))
+    message = (fix['message'] if fix and reason not in ('worker_failed', 'backend_unavailable', 'pipewire_access')
+               else route_problem(name, reason, owner))
     label = (tr('Show fix on {name}').format(name=name) if owner == 'remote' else
              fix['label'] if fix else tr('Try again'))
     return Status(message, 'fix', label, owner, reason)
 
 
 def _destination_label(dest, names):
-    if dest == ROUTE_LOCAL:
-        return tr(THIS_COMPUTER)
     if dest == ROUTE_FOLLOW:
         return tr(FOLLOW_INPUT_LABEL)
     if dest in names:
@@ -358,13 +455,17 @@ def _switch_status_from_service(service, platform):
 def output_device_note(state, selected):
     if selected and not any(isinstance(item, dict) and item.get('available') is True
                             and item.get('id') == selected for item in state.get('outputs', ())):
+        if state.get('output_status') and state.get('status'):
+            return state['status']
+        if state.get('output_fallback_available'):
+            return tr('System default')
         return tr('Saved output unavailable. Choose another output.')
     return ''
 
 
-def _programme_rows(raw, names, sw, caps, state):
+def _programme_rows(raw, names, sw, caps, state, local_choice):
     can_route_apps = bool(caps.get('supports_per_app_routing', False))
-    app_choices = [(ROUTE_INHERIT, tr(SAME_AS_COMPUTER)), (ROUTE_LOCAL, tr(THIS_COMPUTER))]
+    app_choices = [(ROUTE_INHERIT, tr(SAME_AS_COMPUTER)), local_choice]
     if can_route_apps:
         for peer_id, peer_name in names.items():
             app_choices.append((peer_id, peer_name))
@@ -388,7 +489,27 @@ def _programme_rows(raw, names, sw, caps, state):
             return tr('Playing here')
         if dest == ROUTE_FOLLOW:
             return tr('Follows keyboard and mouse')
-        return tr('Playing on {name}').format(name=_destination_label(dest, names))
+        if dest not in names:
+            return tr('The saved computer is unavailable. Choose another computer under Play on.')
+        name = names[dest]
+        info = (sw.get('peer_links') or {}).get(dest, {})
+        if not info.get('connected'):
+            return tr('{name} is offline. Open Beamer on {name}.').format(name=name)
+        if not info.get('switch_capable'):
+            return tr('Update Beamer on {name} to route audio directly').format(name=name)
+        if setup_status := _setup_status(info, name):
+            return setup_status
+        if not info.get('approved'):
+            return tr('Audio approval is needed for {name}').format(name=name)
+        if info.get('remote_route', {}).get('want_receive') is False:
+            return tr('{name} is not listening. Check Play on in Audio on {name}.').format(name=name)
+        if info.get('remote_blocker'):
+            return route_problem(name, info['remote_blocker'], 'remote')
+        if info.get('send_blocker'):
+            return route_problem(name, info['send_blocker'], 'local')
+        if dest not in sw.get('active_send_peers', ()):
+            return tr('Connecting to {name}…').format(name=name)
+        return tr('Playing on {name}').format(name=name)
 
     prog_levels = sw.get('programme_levels') or {}
     other_entry = effective_other_apps_route(raw)
@@ -430,6 +551,8 @@ def _programme_rows(raw, names, sw, caps, state):
             play_on_choices=_app_choices_for(entry['play_on']),
             volume=entry['volume'],
             muted=entry['muted'],
+            local_muted=entry['local_muted'],
+            can_mute_local=bool(caps.get('supports_per_app_remote_only')) and entry['destination'] in names,
             level=float(prog_levels.get(app_id, 0.0)),
             overridden=entry['overridden'],
             status=_programme_status(entry),
@@ -449,11 +572,23 @@ def _programme_rows(raw, names, sw, caps, state):
             play_on_choices=_app_choices_for(entry['play_on']),
             volume=entry['volume'],
             muted=entry['muted'],
+            local_muted=entry['local_muted'],
+            can_mute_local=bool(caps.get('supports_per_app_remote_only')) and entry['destination'] in names,
             level=0.0,
             overridden=True,
             status=_programme_status(entry, waiting=True),
         ))
     return programme_rows
+
+
+def _setup_status(info, name):
+    if info.get('setup_decision') == 'ask':
+        return tr('Waiting for {name} to allow audio').format(name=name)
+    if info.get('setup_decision') == 'declined':
+        return tr('{name} declined audio').format(name=name)
+    if info.get('setup_decision') == 'allowed' and info.get('remote_route', {}).get('want_receive') is False:
+        return tr('{name} has turned off incoming sound').format(name=name)
+    return ''
 
 
 def audio_switch_model(settings, service, platform, *, discover=False, state=None):
@@ -464,6 +599,8 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
     names = desktop_labels(settings)
     sw = _switch_status_from_service(service, platform)
     caps = dict(sw.get('capabilities') or {})
+    if platform == 'linux':
+        caps['supports_per_app_remote_only'] = False
     if not feature_flags.audio_mixer_enabled():
         for key in ('supports_per_app_routing', 'supports_per_app_remote_only', 'supports_other_apps_exclusion'):
             caps[key] = False
@@ -475,10 +612,17 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
     active_send = set(sw.get('active_send_peers') or ())
     active_recv = set(sw.get('active_receive_peers') or ())
     focused_peer = sw.get('focused_peer') or active_peer or ''
-    local_name = str(settings.get('name') or '').strip() or tr(THIS_COMPUTER)
+    hide = bool(settings.get('hide_addresses', False))
+    local_name, _ = display_identity.present(
+        str(settings.get('name') or '').strip() or tr(THIS_COMPUTER),
+        '',
+        hide=hide,
+        neutral=tr(THIS_COMPUTER),
+    )
 
-    # Local computer ("This computer") Play-on choices
-    local_choices = [(ROUTE_LOCAL, tr(THIS_COMPUTER))]
+    here = {'macos': N_('This Mac'), 'windows': N_('This PC')}.get(platform, THIS_COMPUTER)
+    local_choice = (ROUTE_LOCAL, tr(here))
+    local_choices = [local_choice]
     for peer_id, peer_name in names.items():
         local_choices.append((peer_id, peer_name))
     local_choices.append((ROUTE_FOLLOW, tr(FOLLOW_INPUT_LABEL)))
@@ -486,22 +630,43 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
     if local_play_on not in dict(local_choices):
         local_choices.append((local_play_on, tr('Saved computer (unavailable)')))
 
-    programme_rows = _programme_rows(raw, names, sw, caps, state) if feature_flags.audio_mixer_enabled() else ()
+    programme_rows = (_programme_rows(raw, names, sw, caps, state, local_choice)
+                      if feature_flags.audio_mixer_enabled() else ())
     overridden_count = sum(1 for row in programme_rows if row.overridden)
+    mixing = feature_flags.audio_mixer_enabled()
+    send_title, listen_title = section_titles(platform) if mixing else ('', '')
+    endpoint = sw.get('resolved_output', '')
+    configured = output_mix(raw if mixing else {})
+    mix = output_mix(raw, endpoint=endpoint) if mixing and endpoint else configured
+    missing_solo = bool(mix.only and mix.only not in names)
+    solo_note = ''
+    if mix.only:
+        solo_note = (tr('Saved computer (unavailable)') if missing_solo else
+                     tr('Only {name}').format(name=names[mix.only]))
+    limit_note = tr('Volume limit {value}%').format(value=mix.limit) if mix.limit < 100 else ''
+    if mix.limit < configured.limit:
+        actual = dict(menus['output']).get(endpoint, tr('System default'))
+        limit_note = tr('{name}, {status}').format(name=actual, status=limit_note)
+    output = OutputMixModel(
+        volume=mix.volume, limit=mix.limit, configured_limit=configured.limit, muted=mix.muted, only=mix.only,
+        level=0.0 if mix.muted or not mix.volume else float(sw.get('master_level', 0.0)),
+        note=' · '.join(filter(None, (solo_note, limit_note))), missing_solo=missing_solo)
 
     # Local computer status & inline action
     local_action = local_action_label = local_action_reason = local_action_owner = ''
     local_live = bool(active_send)
-    local_blocker = sw.get('local_send_blocker', '')
+    following = (local_play_on == ROUTE_FOLLOW or
+                 (local_live and local_play_on == ROUTE_LOCAL and not has_programme_routes(raw)))
+    can_mute_here = bool(caps.get('supports_per_app_remote_only') and (
+        local_live or local_play_on != ROUTE_LOCAL or raw.get('mute_shared_here')
+        or any(row.destination not in (ROUTE_LOCAL, ROUTE_INHERIT) for row in programme_rows)))
     if raw['local_muted']:
         local_status = tr('Muted')
     elif not sw.get('available', False) and service is not None:
         local_status = sound.message
     elif local_live:
         dest_names = ', '.join(names.get(p, tr('the other computer')) for p in sorted(active_send))
-        if local_play_on == ROUTE_LOCAL:
-            local_status = tr('Playing here · Custom app routing')
-        elif local_play_on == ROUTE_FOLLOW:
+        if following:
             local_status = tr('Following keyboard and mouse · Playing on {name}').format(name=dest_names)
         else:
             local_status = tr('Playing on {name}').format(name=dest_names)
@@ -517,15 +682,21 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
             local_status = tr('Following keyboard and mouse · Playing here')
     else:
         target_name = _destination_label(local_play_on, names)
-        info = peer_links.get(local_play_on)
+        info = peer_links.get(local_play_on) or {}
+        local_blocker = info.get('send_blocker') or sw.get('local_send_blocker', '')
         if sw.get('paused'):
             local_status = tr('Audio is paused')
             local_action, local_action_label = 'resume', tr('Resume audio')
-        elif not info or not info.get('connected'):
-            local_status = tr('Waiting for {name} to connect').format(name=target_name)
+        elif local_play_on not in names:
+            local_status = tr('The saved computer is unavailable. Choose another computer under Play on.')
+        elif not info.get('connected'):
+            local_status = tr('{name} is offline. Open Beamer on {name}.').format(name=target_name)
+            local_action, local_action_label = 'computers', tr('Open Computers')
         elif not info.get('switch_capable'):
             local_status = tr('Update Beamer on {name} to route audio directly').format(name=target_name)
             local_action, local_action_label = 'update', tr('Check for updates')
+        elif setup_status := _setup_status(info, target_name):
+            local_status = setup_status
         elif not info.get('approved'):
             approval = info.get('approval')
             if approval is not None and approval.state == 'waiting':
@@ -535,10 +706,18 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
                 local_status = tr('Audio approval is needed for {name}').format(name=target_name)
                 local_action = 'ask'
                 local_action_label = tr('Ask {name} to allow audio').format(name=target_name)
+        elif not feature_flags.audio_mixer_enabled() and has_programme_routes(raw):
+            local_status = tr('Saved app routes prevent sharing all sound.')
+            local_action, local_action_label = 'reset_routes', tr('Reset app routes and share')
+        elif info.get('remote_route', {}).get('want_receive') is False:
+            local_status = tr('{name} is not listening. On {name}, set Play on for {source} to This computer and unmute it.').format(
+                name=target_name, source=local_name)
+        elif info.get('remote_blocker'):
+            local_status = route_problem(target_name, info['remote_blocker'], 'remote')
         elif local_blocker and local_blocker != 'muted':
             fix = (service.product.local_automatic_fix(local_blocker, state)
                    if service is not None and hasattr(service, 'product') else None)
-            local_status = fix['message'] if fix else tr(BLOCKER_COPY.get(local_blocker, N_('Beamer couldn’t start audio.')))
+            local_status = route_problem(target_name, local_blocker, 'local')
             local_action = 'fix'
             local_action_label = fix['label'] if fix else tr('Try again')
             local_action_reason = local_blocker
@@ -564,6 +743,9 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
         action_reason=local_action_reason,
         action_owner=local_action_owner,
         live=local_live,
+        scope=send_title,
+        can_mute_here=can_mute_here,
+        muted_here=can_mute_here and shared_here_muted(raw, platform, following=following),
     )
 
     # Paired computer rows
@@ -574,19 +756,38 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
         connected = bool(info.get('connected', False))
         recv_live = peer_id in active_recv or bool(info.get('receive_live', False))
         choices = (
+            local_choice,
             (ROUTE_PEER, peer_name),
-            (ROUTE_LOCAL, tr(THIS_COMPUTER)),
             (ROUTE_FOLLOW, tr(FOLLOW_INPUT_LABEL)),
         )
         p_action = p_label = p_reason = p_owner = ''
-        mode = route_cfg['play_on']
+        mode = ROUTE_LOCAL if info.get('setup_receive') else route_cfg['play_on']
+        playback = info.get('playback_decision') if mode == ROUTE_LOCAL and connected else None
         if route_cfg['muted']:
-            p_status = tr('Muted here')
+            if playback == 'declined':
+                p_status = tr('Sound from {name} is muted on {target}. Unmute to review access.').format(
+                    name=peer_name, target=local_name)
+            else:
+                p_status = tr('Sound from {name} is muted on {target}.').format(name=peer_name, target=local_name)
         elif recv_live:
-            if mode == ROUTE_FOLLOW:
+            if mix.muted:
+                p_status = tr('Incoming audio is muted.')
+            elif mix.silences(peer_id):
+                p_status = solo_note
+            elif not mix.volume or not route_cfg['volume']:
+                p_status = tr('Volume is at 0%')
+            elif mode == ROUTE_FOLLOW:
                 p_status = tr('Following keyboard and mouse · Playing here')
             else:
                 p_status = tr('Playing here')
+        elif (mode == ROUTE_PEER and connected and info.get('switch_capable') and not info.get('approved')
+              and not info.get('setup_decision')
+              and any(row.destination == peer_id and not row.muted for row in programme_rows)):
+            p_status = tr('Audio approval is needed.')
+            if getattr(info.get('approval'), 'state', '') == 'waiting':
+                p_action, p_label = 'cancel', tr('Cancel request')
+            else:
+                p_action, p_label = 'ask', tr('Ask {name} to allow audio').format(name=peer_name)
         elif mode == ROUTE_PEER:
             p_status = tr('Playing on {name}').format(name=peer_name)
         elif mode == ROUTE_LOCAL:
@@ -594,11 +795,18 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
                 p_status = tr('Audio is paused')
                 p_action, p_label = 'resume', tr('Resume audio')
             elif not connected:
-                p_status = tr('Waiting for {name} to connect').format(name=peer_name)
+                p_status = tr('{name} is offline. Open Beamer on {name}.').format(name=peer_name)
+                p_action, p_label = 'computers', tr('Open Computers')
             elif not info.get('switch_capable'):
                 p_status = tr('Update Beamer on {name} to route audio directly').format(name=peer_name)
                 p_action, p_label = 'update', tr('Check for updates')
-            elif not info.get('approved'):
+            elif playback == 'declined':
+                p_status = tr('{target} has not allowed sound from {name}.').format(name=peer_name, target=local_name)
+                p_action, p_label = 'review_playback', tr('Review audio')
+            elif playback == 'ask':
+                p_status = tr('Waiting for approval on {target} to play sound from {name}.').format(
+                    name=peer_name, target=local_name)
+            elif not info.get('receive_approved', info.get('approved')):
                 approval = info.get('approval')
                 if approval is not None and approval.state == 'waiting':
                     p_status = tr('Waiting for {name} to allow audio').format(name=peer_name)
@@ -609,11 +817,19 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
                 else:
                     p_status = tr('Audio approval is needed.')
                     p_action, p_label = 'ask', tr('Ask to hear {name}').format(name=peer_name)
-            elif info.get('receive_blocker') and info['receive_blocker'] != 'muted':
+            elif info.get('remote_route', {}).get('want_send') is False:
+                p_status = tr('{name} is not sending sound. On {name}, set Play on to {target} and unmute it.').format(
+                    name=peer_name, target=local_name)
+            elif info.get('receive_blocker') == 'muted':
+                p_status = tr('Muted here')
+            elif info.get('receive_blocker'):
                 blocker = info['receive_blocker']
-                p_status = tr(BLOCKER_COPY.get(blocker, N_('Beamer couldn’t start audio.')))
+                fix = (service.product.local_automatic_fix(blocker, state)
+                       if service is not None and hasattr(service, 'product') else None)
+                p_status = tr(BLOCKER_COPY.get(blocker, BLOCKER_COPY['worker_failed']))
                 p_action = 'choose' if blocker == 'output_missing' else 'fix'
-                p_label = tr('Choose a device') if blocker == 'output_missing' else tr('Try again')
+                p_label = (tr('Choose a device') if blocker == 'output_missing'
+                           else fix['label'] if fix else tr('Try again'))
                 p_reason = blocker
                 p_owner = 'local'
             else:
@@ -628,6 +844,11 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
             else:
                 p_status = tr('Follows keyboard and mouse · Playing on {name}').format(name=peer_name)
 
+        solo_label = ''
+        if mix.only == peer_id:
+            solo_label = tr('Hear all')
+        elif mixing and len(names) > 1:
+            solo_label = tr('Only this one')
         peer_rows.append(ComputerRowModel(
             id=peer_id,
             name=peer_name,
@@ -644,6 +865,9 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
             action_reason=p_reason,
             action_owner=p_owner,
             live=recv_live,
+            scope=listen_title,
+            solo_label=solo_label,
+            silenced=mix.silences(peer_id),
         ))
 
     # Output device note
@@ -655,7 +879,7 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
 
     # Mixer capability note (honest per-platform note when Windows remote-only suppression is gated)
     if feature_flags.audio_mixer_enabled() and platform == 'windows' and not caps.get('supports_per_app_remote_only'):
-        mixer_note = tr('Per-app routing captures each app cleanly. Original speaker mute per app is coming after Windows verification.')
+        mixer_note = tr('Local programme mute is unavailable on this version of Windows.')
     else:
         mixer_note = ''
 
@@ -678,4 +902,5 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
         mixer_note=mixer_note,
         has_peers=bool(names),
         overridden_app_count=overridden_count,
+        mix=output,
     )

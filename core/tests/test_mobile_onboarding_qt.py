@@ -230,7 +230,25 @@ class OnboardingDispatchTests(unittest.TestCase):
 
 
 @patch.object(feature_flags, "PHONE_FEATURES", True)
+@patch.object(feature_flags, "PAIRING_QR_VISIBLE", True)
 class PairingSessionTests(unittest.TestCase):
+    def test_qr_hold_is_independent_of_mobile(self):
+        app = self.app()
+        with patch.object(feature_flags, "PAIRING_QR_VISIBLE", False):
+            app._pair_mobile()
+            app._refresh_phone_codes()
+        app.pairing.begin_pairing.assert_not_called()
+        app.pairing.qr_text.assert_not_called()
+        self.assertIsNone(app.pocket_pairing.set_offer.call_args.args[0])
+
+    def test_one_sided_forget_explains_recovery(self):
+        for outcome in ("known", "known_there"):
+            app = self.app()
+            app.pairing.code = None
+            app.pairing.outcome = outcome
+            app._refresh_phone_codes()
+            self.assertIn("both devices", app.pocket_pairing.set_offer.call_args.args[-1])
+
     def app(self):
         error = type('PairingError', (Exception,), {})
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication",

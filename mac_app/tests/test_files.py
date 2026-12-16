@@ -5,7 +5,7 @@ import threading
 import unittest
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -183,12 +183,18 @@ class FileActionsTests(unittest.TestCase):
                 store = Mock()
                 store.current.return_value = settings
                 app = SimpleNamespace(settings_store=store, controller=Mock(file_transfers=service),
-                                      control_window=Mock())
-                with patch("kvm_bridge_app.make_file_receive_prompt") as prompt, patch("kvm_bridge_app.AppKit") as kit:
-                    kit.NSAlertFirstButtonReturn = AppKit.NSAlertFirstButtonReturn
-                    kit.NSAlertSecondButtonReturn = AppKit.NSAlertSecondButtonReturn
-                    prompt.return_value.runModal.return_value = button
-                    TrayApp._ask_file_receive(app, row)
+                                      control_window=Mock(), _file_receive_prompts=[], _file_receive_prompt_open=False)
+                app._next_file_receive_prompt = MethodType(TrayApp._next_file_receive_prompt, app)
+                app._answer_file_receive = MethodType(TrayApp._answer_file_receive, app)
+                with patch("kvm_bridge_app.make_file_receive_prompt") as prompt, \
+                     patch("setup_once_ui.show_alert") as show:
+                    TrayApp._file_receive_prompt(app, row)
+                    service.respond_to_offer.assert_not_called()
+                    alert, decline, answer = show.call_args.args
+                    self.assertIs(alert, prompt.return_value)
+                    self.assertEqual(decline, AppKit.NSAlertThirdButtonReturn)
+                    answer(button)
+                    self.assertFalse(app._file_receive_prompt_open)
                 service.respond_to_offer.assert_called_once_with("offer", allowed)
                 if button == AppKit.NSAlertSecondButtonReturn:
                     store.set_files.assert_called_once_with(files_receive_peers=[PEER.hex()])
@@ -278,12 +284,12 @@ class FileActionsTests(unittest.TestCase):
             with self.subTest(field=field):
                 window = ControlWindow.__new__(ControlWindow)
                 setattr(window, field, SimpleNamespace(stringValue=lambda: "65537"))
-                window.files_feedback = Mock()
+                window.receive_feedback = Mock()
                 window._save_files = Mock()
                 window._refresh_files = Mock()
                 window._files_prefs = object()
                 method(window, None)
-                window.files_feedback.set.assert_called_once_with(
+                window.receive_feedback.set.assert_called_once_with(
                     "Enter a whole number from 1 to 65,536 MB.", ink="fault")
                 window._save_files.assert_not_called()
                 window._refresh_files.assert_called_once_with()

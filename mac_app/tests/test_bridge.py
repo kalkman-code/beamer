@@ -125,7 +125,6 @@ class DesktopSettingsNavigationTests(unittest.TestCase):
         ledger.page = "crossing"
         ledger.window = mock.Mock()
         ledger.window.input_mode_select.choices = (("both", "Keyboard and mouse"),)
-        ledger.window.media_policy.choices = (("local", "This computer"),)
         ledger.window.settings_store.current.return_value = {
             "crossing": {"resistance_px": 120},
             "crossing_own": {"shake": False},
@@ -1075,6 +1074,67 @@ class ControllerTests(unittest.TestCase):
             controller._check_tap_watchdog()
         self.assertTrue(controller.redirecting)
 
+    def test_watchdog_logs_one_info_line_with_evidence_when_sending_input_home(self):
+        class DetailedHIDQuartz(FakeQuartz):
+            hid_ages = {
+                FakeQuartz.kCGAnyInputEventType: 0.0,
+                FakeQuartz.kCGEventMouseMoved: 0.0,
+            }
+            tap_enabled = False
+            reenable_succeeds = True
+
+            @classmethod
+            def CGEventSourceSecondsSinceLastEventType(cls, source, event_type):
+                return cls.hid_ages.get(event_type, 25.0)
+
+            @classmethod
+            def CGEventTapIsEnabled(cls, tap):
+                return cls.tap_enabled
+
+            @classmethod
+            def CGEventTapEnable(cls, tap, enabled):
+                super().CGEventTapEnable(tap, enabled)
+                if enabled and cls.reenable_succeeds:
+                    cls.tap_enabled = True
+
+        cases = (
+            ("active-mouse", None, True, "mouse_moved", "none", "enabled"),
+            ("disabled-by-timeout", FakeQuartz.kCGEventTapDisabledByTimeout, True, "mouse_moved", "timeout", "enabled"),
+            ("disabled-by-user-input", FakeQuartz.kCGEventTapDisabledByUserInput, False, "mouse_moved", "user_input", "still_disabled"),
+        )
+        for label, disable_event, reenable_ok, expected_event, expected_disabled, expected_reenable in cases:
+            with self.subTest(case=label):
+                self.clock.value = 10.0
+                DetailedHIDQuartz.tap_enabled = False
+                DetailedHIDQuartz.reenable_succeeds = reenable_ok
+                controller = make_controller(self.clock, quartz=DetailedHIDQuartz, cleanup=self.addCleanup)
+                self.addCleanup(controller.stop_event.set)
+                bring_up(controller)
+                controller.event_tap = object()
+                move_event = {FakeQuartz.kCGMouseEventDeltaX: 1, FakeQuartz.kCGMouseEventDeltaY: 0}
+                controller._event_tap_callback(None, FakeQuartz.kCGEventMouseMoved, move_event, None)
+                if disable_event is not None:
+                    controller._event_tap_callback(None, disable_event, {}, None)
+                DetailedHIDQuartz.tap_enabled = False
+                self.assertTrue(controller.set_redirecting(True))
+                self.clock.value += 3.0
+                controller._check_tap_watchdog()
+                self.clock.value += 2.5
+                with self.assertLogs(controller.logger, level="INFO") as said:
+                    controller._check_tap_watchdog()
+                evidence = [line for line in said.output if "tap watchdog evidence:" in line]
+                self.assertEqual(len(evidence), 1, said.output)
+                line = evidence[0]
+                self.assertIn("INFO:", line)
+                self.assertIn("latest_hid=15.500", line)
+                self.assertIn("last_tap=10.000", line)
+                self.assertIn("gap=5.500s", line)
+                self.assertIn(f"event_type={expected_event}", line)
+                self.assertIn("last_tap_event=mouse_moved", line)
+                self.assertIn(f"tap_disabled={expected_disabled}", line)
+                self.assertIn("tap_enabled_before=false", line)
+                self.assertIn(f"reenable={expected_reenable}", line)
+
     def test_move_logs_that_the_shortcut_double_tap_started_it(self):
         bring_up(self.controller)
         with self.assertLogs(self.controller.logger, level="INFO") as said:
@@ -1974,24 +2034,19 @@ class MediaKeyWiringTests(unittest.TestCase):
                "crossing": {"methods": ["shortcut"], "media_policy": "receive",
                             "home_chord": "alt+shift+cmd+f12"}}
         values = settings_sync.mac_values(raw)
-        self.assertEqual(values["media_policy"], "receive")
+        self.assertNotIn("media_policy", values)
         self.assertEqual(values["home_chord"], "alt+shift+cmd+f12")
         changed = settings_sync.apply_mac(raw, {"media_policy": "send", "home_chord": "cmd+shift+f11"})
-        self.assertEqual(changed["crossing"]["media_policy"], "send")
+        self.assertEqual(changed["crossing"]["media_policy"], "receive")
         self.assertEqual(changed["crossing"]["home_chord"], "cmd+shift+f11")
 
     def test_directional_media_policy_is_inverted_for_the_peer(self):
         outgoing = {"by": "A", "stamps": {"media_policy": [1, "A"]},
                     "crossing": {"media_policy": "send", "home_chord": "cmd+shift+f11"}}
         peer = settings_sync.for_capabilities(outgoing, {"settings"}, own_id="A")
-        self.assertEqual(peer["crossing"]["media_policy"], "receive")
-        relayed = settings_sync.for_capabilities(peer, {"settings"}, own_id="B")
-        self.assertEqual(relayed["crossing"]["media_policy"], "receive")
-        local_change = {"by": "B", "stamps": {"media_policy": [2, "B"]},
-                        "crossing": {"media_policy": "receive"}}
-        self.assertEqual(settings_sync.for_capabilities(
-            local_change, {"settings"}, own_id="B"
-        )["crossing"]["media_policy"], "send")
+        self.assertNotIn("media_policy", peer["crossing"])
+        self.assertNotIn("media_policy", peer["stamps"])
+        self.assertEqual(peer["crossing"]["home_chord"], "cmd+shift+f11")
         self.assertEqual(outgoing["crossing"]["media_policy"], "send")
 
     def test_volume_key_up_sends_keyup(self):
@@ -2496,6 +2551,72 @@ class CrossingWiringTests(unittest.TestCase):
         self.assertFalse(self.controller.redirecting)
         self.assertEqual(self._focuses(), [])
         self.assertEqual(self.controller.crossing.pressure, 0.0)
+
+    def _start_without_workers(self):
+        with mock.patch("bridge.threading.Thread") as worker:
+            self.controller.start()
+        worker.return_value.start.assert_called()
+
+    def test_start_releases_a_preexisting_visit_and_shows_the_pointer(self):
+        self.assertTrue(self.controller.set_redirecting(True))
+        with mock.patch.object(FakeQuartz, "CGDisplayShowCursor", return_value=0) as show:
+            self._start_without_workers()
+        show.assert_called_once()
+        self.assertFalse(self.controller.owner.away)
+        self.assertFalse(self.controller.redirecting)
+        self.assertIsNone(self.controller.cursor_pin_point)
+        self.assertTrue(FakeQuartz.associate_calls[-1])
+
+    def test_login_with_pointer_parked_at_edge_waits_for_local_motion_inside(self):
+        self._start_without_workers()
+        # The first movement can be minutes after capture started, after a link refresh.
+        self.clock.value += 325
+        self.controller.crossing = self.controller._crossing_engine()
+        self._move(850, 558, 0)
+        event, returned = self._push(12)
+        self.assertIs(returned, event)
+        self.assertEqual(FakeQuartz.warp_calls, [])
+        self.assertEqual(FakeQuartz.associate_calls, [True])
+        self.assertIsNone(self.controller.cursor_pin_point)
+        self.assertFalse(self.controller.owner.away)
+        self.assertEqual(self._focuses(), [])
+        self._move(1600, 558, -127)
+        self._push(12)
+        self.assertTrue(self.controller.redirecting)
+
+    def test_shortcut_home_does_not_recross_from_the_parked_edge(self):
+        self._push(12)
+        self.assertTrue(self.controller.set_redirecting(False))
+        FakeQuartz.reset_cursor_spies()
+        self.clock.value += 0.22
+        event, returned = self._push(12)
+        self.assertIs(returned, event)
+        self.assertFalse(self.controller.redirecting)
+        self.assertEqual(FakeQuartz.warp_calls, [])
+        self._move(1600, 558, -127)
+        self._push(12)
+        self.assertTrue(self.controller.redirecting)
+
+    def test_local_resistance_warp_restores_hardware_motion(self):
+        self._push(2)
+        self.assertTrue(FakeQuartz.warp_calls)
+        self.assertEqual(FakeQuartz.associate_calls, [True])
+        event, returned = self._move(1726, 558, -1)
+        self.assertIs(returned, event)
+        event, returned = self._move(1726, 565, 0, 7)
+        self.assertIs(returned, event)
+        self.assertEqual(len(FakeQuartz.warp_calls), 1)
+
+    def test_peer_return_stays_local_at_edge_after_timed_grace(self):
+        self.assertTrue(self.controller.set_redirecting(True))
+        self.link.arrives(self.controller, protocol.switch_v6(1, self._own(), "right", 0.5))
+        self.assertTrue(FakeQuartz.associate_calls[-1])
+        FakeQuartz.reset_cursor_spies()
+        self.clock.value += 0.52
+        event, returned = self._push(12)
+        self.assertIs(returned, event)
+        self.assertFalse(self.controller.redirecting)
+        self.assertEqual(FakeQuartz.warp_calls, [])
 
     def test_movement_away_from_the_edge_passes_through(self):
         event, returned = self._move(800.0, 500.0, 30)
@@ -3143,7 +3264,7 @@ class MediaKeyEditorTests(unittest.TestCase):
             controller=types.SimpleNamespace(cfg=cfg, apply_settings=mock.Mock()),
             settings_store=types.SimpleNamespace(save=mock.Mock(return_value=saved)),
             own_id=lambda: protocol.id_text(bytes([2]) * 16),
-            media_policy=types.SimpleNamespace(value="local"), _refresh_key_routes=mock.Mock())
+            _refresh_key_routes=mock.Mock())
         target = protocol.id_text(bytes([3]) * 16)
         kvm_bridge_app.ControlWindow._save_key_routes(
             owner, routes={"media_play_pause": target}, media_direction="send")
@@ -3151,7 +3272,7 @@ class MediaKeyEditorTests(unittest.TestCase):
         self.assertEqual(raw["key_routes"], {"media_play_pause": target})
         self.assertEqual(raw["crossing"]["media_policy"], "send")
         owner.controller.apply_settings.assert_called_once_with(saved)
-        self.assertEqual(owner.media_policy.value, "send")
+        self.assertEqual(raw["media_route_mode"], "send")
         owner._refresh_key_routes.assert_called_once_with()
 
 
@@ -3813,6 +3934,60 @@ class Wave12BridgeWiringTests(unittest.TestCase):
         server = types.SimpleNamespace()
         ctrl.responder = server
         self.assertEqual(server._cursor_centering_provider(), "always")
+
+    def test_centre_pointer_on_leave_mac_sender_and_responder_provider(self):
+        # Default off: leaving Mac pins at the departure edge and does not warp to centre.
+        cfg = crossing_config(PAIRED_TOKEN, centre_pointer_on_leave=False)
+        ctrl, _clock = self._controller(cfg=cfg)
+        displays = [(0.0, 0.0, 1440.0, 900.0), (1440.0, 0.0, 3360.0, 1080.0)]
+        ctrl._displays_cache = displays
+        ctrl._displays_at = ctrl.clock()
+        bring_up(ctrl, PEER_ID)
+        FakeQuartz.reset_cursor_spies()
+        with mock.patch.object(ctrl, "_capture_cursor_pin_point", return_value=(3359.0, 500.0)):
+            self.assertTrue(ctrl.set_redirecting(True, edge="right", offset=0.5))
+        self.assertEqual(ctrl.cursor_pin_point, (3359.0, 500.0))
+        self.assertEqual(FakeQuartz.warp_calls, [])
+        ctrl.set_redirecting(False)
+
+        # Enabled: does not move pointer while Mac still has control (unreachable peer).
+        ctrl.cfg.crossing["centre_pointer_on_leave"] = True
+        server = types.SimpleNamespace(driven=False)
+        ctrl.responder = server
+        self.assertTrue(server._centre_pointer_on_leave_provider())
+        FakeQuartz.reset_cursor_spies()
+        unknown_peer = bytes([0x99]) * 16
+        self.assertFalse(ctrl.set_redirecting(True, peer=unknown_peer))
+        self.assertEqual(FakeQuartz.warp_calls, [])
+
+        # Leaving from display 2 parks and pins at display 2's centre (2400.0, 540.0) without
+        # fighting arrival Pointer landing or triggering an edge crossing.
+        FakeQuartz.reset_cursor_spies()
+        with mock.patch.object(ctrl, "_capture_cursor_pin_point", return_value=(3359.0, 500.0)):
+            self.assertTrue(ctrl.set_redirecting(True, edge="right", offset=0.5))
+        self.assertEqual(ctrl.cursor_pin_point, (2400.0, 540.0))
+        self.assertEqual(FakeQuartz.warp_calls, [(2400.0, 540.0)])
+        self.assertFalse(ctrl._waiting_for_interior_motion)
+
+        # Subsequent redirected warp keeps it at the parked centre, not the departure edge.
+        FakeQuartz.reset_cursor_spies()
+        ctrl._warp_cursor_to_pin()
+        self.assertEqual(FakeQuartz.warp_calls, [(2400.0, 540.0)])
+
+        # Returning by edge with Pointer landing off places the pointer at the arrival edge (no fight).
+        ctrl.cfg.crossing["cursor_centering"] = "off"
+        ctrl.set_redirecting(False)
+        FakeQuartz.reset_cursor_spies()
+        ctrl._arrive("right", 0.25)
+        self.assertNotEqual(FakeQuartz.warp_calls[-1], (2400.0, 540.0))
+
+        # Keyboard-only mode never moves this Mac's pointer when leaving.
+        ctrl.owner.input_mode = "keyboard"
+        FakeQuartz.reset_cursor_spies()
+        with mock.patch.object(ctrl, "_capture_cursor_pin_point", return_value=(10.0, 10.0)):
+            self.assertTrue(ctrl.set_redirecting(True))
+        self.assertIsNone(ctrl.cursor_pin_point)
+        self.assertEqual(FakeQuartz.warp_calls, [])
 
     def test_clipboard_toggle_off_discards_outbox_and_advances_epoch(self):
         ctrl, _clock = self._controller()

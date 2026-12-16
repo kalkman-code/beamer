@@ -5,6 +5,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 from core import peerlist
 from core import feature_flags
+from core.audio_page_model import HEAR
 from core.i18n import N_, tr
 from grouped_settings import SectionPanel, OptionRow, GroupCaption, DisclosureRow, attach_note
 import platform_parts
@@ -25,11 +26,17 @@ def _computer_ledger(owner):
             self._records, self.sections = [], {}
             self.disclosures = [owner._page_ledgers['readiness'].pending_disclosure]
             self.pending_disclosure = self.disclosures[0]
+            self.disclosures.extend((owner.groups_more, owner.sharing_more, owner.connection_more))
             self._search_targets = {}
             self.always_open = True
             self.back_shortcut = QShortcut(QKeySequence('Alt+Left'), self)
             self.back_shortcut.setEnabled(False)
-            self._on_select = lambda key: owner._ledger_page_selected('computers', key)
+            def selected(key):
+                if key == 'connection':
+                    owner.connection_more.set_open(True)
+                owner._ledger_page_selected('computers', key)
+
+            self._on_select = selected
             body = QVBoxLayout(self)
             body.setContentsMargins(0, 0, 0, 0)
             body.setSpacing(round(tokens.GROUPED['section_gap']))
@@ -116,9 +123,7 @@ def apply(owner):
     register('computers', 'pairing', owner.machines.pair_button, N_('Pair a computer'))
     register('computers', 'this-computer', owner.machine_name_module, N_('This computer'))
     owner.machines.settings_owner = owner
-    connection = section('computers', 'connection', N_('Connection'), owner.connection_module, owner.round_trip_row)
-    owner.connection_module.body.addWidget(
-        link(owner, N_('Fix permissions in Readiness'), 'readiness', 'permissions'), 0, Qt.AlignmentFlag.AlignLeft)
+    connection = section('computers', 'connection', N_('Connection'))
     readiness = owner._page_ledgers['readiness']
     access = readiness.sections['access']
     privacy = next(row for row in access.rows if getattr(row, 'control', None) is owner.hide_switch)
@@ -133,16 +138,27 @@ def apply(owner):
             caption.hide()
     status = readiness.sections['groups']
     status_row = status.rows.pop(0)
-    connection.add(status_row)
-    connection.add(OptionRow(content=owner.redirect_note))
+    details = QWidget()
+    details.setProperty('vernier', 'plain')
+    network = QVBoxLayout(details)
+    network.setContentsMargins(0, 0, 0, 0)
+    for control in (owner.connection_module, owner.round_trip_row, status_row):
+        network.addWidget(widgets.detach_widget(control))
+        control.show()
+    network.addWidget(OptionRow(content=owner.redirect_note))
     owner.wayland_send_note.setText(tr('On Wayland the desktop lets input go to another computer only when the pointer pushes through an edge.'))
-    connection.add(OptionRow(content=owner.wayland_send_note))
+    network.addWidget(OptionRow(content=owner.wayland_send_note))
+    owner.connection_more = connection.add(DisclosureRow(tr('More'), details))
+    owner.connection_more.button.setAccessibleName(tr('More connection settings'))
+    connection.add(link(owner, N_('Fix permissions in Readiness'), 'readiness', 'permissions'))
     # Preserve the Windows administrator restart/consent path in Permissions.
     if hasattr(owner, 'admin_switch'):
         owner.admin_switch.setAccessibleName(owner.admin_switch.text())
         admin = access.add(OptionRow(owner.admin_switch.text(), owner.admin_switch,
                                     row_height=64))
         attach_note(admin, owner.admin_note)
+        admin.reading.addWidget(widgets.detach_widget(owner.admin_restart), 0, Qt.AlignmentFlag.AlignLeft)
+        owner.admin_restart.setVisible(owner._admin_limited and not owner._admin_reason)
         owner.admin_switch.setText('')
     input_row = next(row for row in status.rows if row.isAncestorOf(owner.input_module))
     status.rows.remove(input_row)
@@ -206,12 +222,14 @@ def apply(owner):
     crossing.sections['guard'][0].add(fullscreen)
     fullscreen.setVisible(not platform_parts.WAYLAND)
     crossing.sections['guard'][0].add(OptionRow(content=owner.wayland_crossing_note))
+    protection.add(link(owner, N_('Switching shortcuts in Crossing'), 'crossing', 'switching'))
+    protection.add(link(owner, N_('Keyboard shortcuts in App'), 'app', 'keyboard-shortcuts'))
     protection.add(link(owner, N_('Change crossing protection in Crossing'), 'crossing', 'protection'))
     protection.show()
     inputs._records = [(row, cap) for row, cap in inputs._records if cap.key != 'fullscreen-hold']
     register('features', 'input-mode', inputs.sections['sending'], N_('Input to send'))
-    register('features', 'keyboard/key-routes', inputs.route_disclosure, N_('Routed keys'))
-    inputs.sections['keyboard'].add(link(owner, N_('Route sound in Audio'), 'audio', 'routing-status'))
+    register('features', 'keyboard/key-routes', inputs.media_row, N_('Media keys'))
+    inputs.sections['media'].add(link(owner, N_('Route sound in Audio'), 'audio', 'routing-status'))
 
     design = owner._page_ledgers['design']
     frame = design.frame_rate
@@ -300,6 +318,7 @@ def apply(owner):
             register('audio', 'routing-status', audio.automatic, N_('Hear the computer you control'))
         else:
             register('audio', 'routing-status', audio.switch_panel, N_('Audio switch'))
+        register('audio', 'hear-controlled', audio.automatic.toggle, HEAR)
         register('audio', 'output-device', audio.output_panel, N_('Output device'))
         register('audio', 'microphone', audio.mic_panel, N_('Share microphone'))
         route_media = link(owner, N_('Route media keys'), 'features', 'keyboard/key-routes')
@@ -355,10 +374,15 @@ def apply(owner):
         elif page == 'app' and key == 'keyboard-shortcuts':
             owner.app_shortcuts.refresh()
         target = destination[0]
+        if page == 'computers' and key == 'connection':
+            owner.connection_more.set_open(True)
+        if page == 'computers' and key == 'groups':
+            owner.groups_more.set_open(True)
         if page == 'computers' and key == 'groups/pending' and readiness.pending_disclosure.isHidden():
             owner.footer_note.setText(tr('No pending requests. Computer groups are shown.'))
             target = destinations['computers', 'groups'][0]
         if page == 'computers' and key == 'settings-sharing' and context.get('group') in owner.same_state_labels:
+            owner.sharing_more.set_open(True)
             target = owner.same_state_labels[context['group']].parentWidget()
         peer_id = context.get('peer')
         if peer_id:
@@ -376,6 +400,8 @@ def apply(owner):
                 return target
             if page == 'computers' and key == 'paired':
                 target = owner.machines.rows.get(entry['token'], target)
+                if hasattr(target, 'more'):
+                    target.more.set_open(True)
             elif page == 'crossing':
                 if key == 'map/display-size':
                     owner._edit_profile_machine(None)

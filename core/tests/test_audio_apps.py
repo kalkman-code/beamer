@@ -69,8 +69,9 @@ class AudioAppsTests(unittest.TestCase):
                 'pycaw.api': types.ModuleType('pycaw.api'),
                 'pycaw.api.audiopolicy': types.SimpleNamespace(IAudioSessionControl2=object())}):
             self.assertEqual(_audio_pids(), {41, 42})
-        utilities.GetAllDevices.assert_called_once_with(data_flow=0, device_state=1)
-        com.CoUninitialize.assert_called_once()
+            self.assertEqual(_audio_pids(active_only=True), {41})
+        utilities.GetAllDevices.assert_called_with(data_flow=0, device_state=1)
+        self.assertEqual(com.CoUninitialize.call_count, 2)
 
     def test_windows_picker_excludes_system_and_groups_real_apps_audio_first(self):
         rows = [dict(id='4', name='System', app_id='system', audio=True),

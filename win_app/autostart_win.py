@@ -2,7 +2,7 @@
 is no config field to disagree with it.
 
 The task uses the signed-in user's ordinary token unless that administrator explicitly opts in
-on this PC. The installer lowers old elevated tasks when that preference is absent.
+on this PC. An existing per-account Highest task also records that choice.
 
 Registered from XML, not `schtasks /create /sc onlogon`: that form cannot set a working directory
 and gives every task a 72-hour execution limit, which would stop Beamer three days after logon.
@@ -42,6 +42,13 @@ def _escape(text):
 
 
 def _run(args: list) -> subprocess.CompletedProcess:
+    if sys.platform == "win32" and args[0] == "schtasks":
+        import win32api
+        command = [ntpath.join(win32api.GetSystemDirectory(), "schtasks.exe"), *args[1:]]
+        try:
+            return windows_tools.run(command, timeout=10)
+        except subprocess.TimeoutExpired as exc:
+            raise OSError("Windows Task Scheduler did not respond") from exc
     return windows_tools.run(args)
 
 
@@ -262,6 +269,19 @@ def set_enabled(enabled: bool, exe: str, user: Optional[str] = None, run: Runner
             if enabled and _replacement_ready(_task_root(name, run), exe, arguments, user):
                 return
             admin_mode.change_startup(enabled)
+            return
+        if not enabled:
+            # Keep the approved demand launcher when the user turns off sign-in.
+            root = _task_root(name, run)
+            if root is not None:
+                admin_mode._checked_task(root, exe, user)
+                for trigger in root.findall("{*}Triggers/{*}LogonTrigger"):
+                    flag = trigger.find("{*}Enabled")
+                    if flag is None:
+                        flag = ET.SubElement(trigger, admin_mode.NS + "Enabled")
+                    flag.text = "false"
+                admin_mode._register_task(name, root, run)
+            remove_legacy_task(run)
             return
     if not enabled:
         remove_legacy_task(run)

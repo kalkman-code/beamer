@@ -94,7 +94,8 @@ class Service:
     def _present(self, record, choose):
         with self._lock:
             if self._active is not None and record['stream'] == self._active['stream']:
-                self._incoming, self._choose = record, choose
+                self._incoming = dict(record, expires_at=self._confirmation.deadline)
+                self._choose = choose
             else:
                 choose(False)
 

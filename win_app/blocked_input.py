@@ -61,7 +61,10 @@ class BlockedInputGuard:
             if notice:
                 self._noticed[(peer, blocker.key)] = now
         if notice:
-            self._notify(peer, blocker, kind)
+            try:
+                self._notify(peer, blocker, kind)
+            except Exception:
+                LOGGER.exception("Could not notify the driver before returning input")
         sent = bool(self._send_home())
         LOGGER.warning("Windows blocks Beamer's input while %r (%s, %s) has the foreground; %s",
                        blocker.window_class, blocker.process_name or "unknown process", kind,
@@ -88,7 +91,7 @@ class BlockedInputGuard:
 
 
 class ForegroundWatch:
-    """While this PC's own input is on another machine: whether the foreground now outranks Beamer.
+    """During remote control in either direction, whether the foreground now outranks Beamer.
 
     With an elevated window in front, an unelevated Beamer's low-level mouse and keyboard
     hooks and its Raw Input sink received none of 44 events. SetCursorPos was refused.
@@ -116,9 +119,14 @@ class ForegroundWatch:
             self._hwnd = hwnd
             self._found = None
             if hwnd:
+                self._hwnd = None
                 blocker = self._read_blocker()
+                if blocker.hwnd != hwnd:
+                    return None
                 kind = blocker.blocking(receiver_elevated=self._elevated())
-                if kind is not None and blocker.hwnd == hwnd:
+                if kind is not None or blocker.query_error is None:
+                    self._hwnd = hwnd
+                if kind is not None:
                     self._found = (blocker, kind)
         return self._found
 

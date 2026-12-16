@@ -25,6 +25,27 @@ BASE = dict(host="192.0.2.10", port=24820, auth_token="synthetic-token",
 
 
 class AudioSettingsTest(unittest.TestCase):
+    def test_mixer_levels_for_each_output_and_individual_mutes_survive_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            store.save(BASE)
+            prefs = audio_product.set_local_mix(None, volume=73, mute_shared_here=True)
+            prefs = audio_product.set_peer_route(prefs, PEER, muted=True, volume=42)
+            prefs = audio_product.set_output_mix(prefs, volume=67, limit=80)
+            prefs = audio_product.set_output_device(prefs, 'phones')
+            prefs = audio_product.set_output_mix(prefs, limit=50, muted=True, only=PEER)
+            store.set_audio_follow(prefs)
+            saved = SettingsStore(path).load_settings()['audio_follow']
+            self.assertEqual(saved, prefs)
+            self.assertTrue(saved['mute_shared_here'])
+            self.assertFalse(saved['local_muted'])
+            self.assertEqual(saved['peer_routes'][PEER]['volume'], 42)
+            self.assertTrue(saved['peer_routes'][PEER]['muted'])
+            self.assertEqual(audio_product.output_mix(saved), (50, 50, True, PEER))
+            default = audio_product.set_output_device(saved, '')
+            self.assertEqual(audio_product.output_mix(default), (67, 80, True, PEER))
+
     def test_audio_round_trips_and_survives_an_unrelated_config_save(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"

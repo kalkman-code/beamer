@@ -75,7 +75,7 @@ ENDPOINT_CACHE_LIMIT = 4
 SEND_CHUNK = 65536
 _CAP_FOR = {protocol.MSG_GESTURE: "gestures", protocol.MSG_TEXT: "text", protocol.MSG_SETTINGS: "settings",
             protocol.MSG_IDENTIFY_SCREENS: "identify_screens"}
-_AUDIO_TYPES = frozenset({"audio_offer", "audio_accept", "audio_stop", "audio_route", "audio_mute", "audio_device_change", "audio_renew", "audio_renew_accept"}) | protocol.AUDIO_APPROVAL_TYPES | protocol.AUDIO_STATUS_TYPES
+_AUDIO_TYPES = protocol.AUDIO_MESSAGE_TYPES
 _HEADLESS_TYPES = frozenset({'headless_offer', 'headless_accept', 'headless_state', 'headless_feedback'})
 _VIDEO_TYPES = frozenset({'video_offer', 'video_accept', 'video_state', 'video_feedback'})
 _SCREEN_STREAM_TYPES = frozenset({'screen_view_request', 'screen_view_result', 'screen_view_cancel', 'screen_ink'})
@@ -105,15 +105,15 @@ def retry_backoff_seconds(attempt, *, base=STOPPED_BACKOFF_BASE_SECONDS, maximum
 
 
 def connection_ended(exc, name):
-    """What a failed connect says, in the words 1.4.x used, naming the peer."""
+    """Name the peer and give the sender a recovery step."""
     number = getattr(exc, "errno", None)
     if number in (51, 64, 65, errno.EHOSTUNREACH, errno.ENETUNREACH):
         return LinkEnded(tr("{name} is unreachable from this computer. Check that both can communicate on the local network.").format(name=name), "unreachable")
     if number in (61, errno.ECONNREFUSED):
-        return LinkEnded(tr("{name} is reachable, but Beamer is not listening on this port.").format(name=name), "refused")
+        return LinkEnded(tr("{name} is reachable but refused the connection. Check that Beamer is open there.").format(name=name), "refused")
     if isinstance(exc, (socket.timeout, TimeoutError)):
-        return LinkEnded(tr("{name} did not answer before the connection timed out.").format(name=name), "timeout")
-    return LinkEnded(tr("Connection failed: {error}").format(error=exc), "failed")
+        return LinkEnded(tr("{name} did not answer in time. Check its network connection.").format(name=name), "timeout")
+    return LinkEnded(tr("Could not connect to {name}. Check its address in Computers.").format(name=name), "failed")
 
 
 class OutboundLink:
@@ -167,6 +167,10 @@ class OutboundLink:
         self._audio_service = audio_service
         self._key_route_changed = key_route_changed
         self.key_route_grants = frozenset()
+        self.keyboard_media_allowed = True
+        self.accepts_input = True
+        self.media_receive_enabled = False
+        self._key_sent_at = {}
 
         self._headless_service = headless_service
         self._portal_peek_service = portal_peek_service
@@ -264,6 +268,9 @@ class OutboundLink:
     @property
     def disk_usage(self):
         return self._disk_usage.snapshot() if self.live() else None
+
+    def _paired_media_capable(self):
+        return protocol.MEDIA_SETUP_CAPABILITY in self._caps and protocol.MEDIA_SETUP_CAPABILITY in self._own_caps
 
     def key_route_ready(self, name):
         return self.key_route_status(name) == "ready"
@@ -365,6 +372,14 @@ class OutboundLink:
 
     def live(self):
         return self._live
+
+    def desktop_action_session(self):
+        """A shortcut may wait for key release, but never across a lock or reconnect."""
+        if (not self._live or self._secure_endpoint or self.peer_locked
+                or protocol.DESKTOP_ACTION_CAPABILITY not in self._caps
+                or protocol.DESKTOP_ACTION_CAPABILITY not in self._own_caps):
+            return None
+        return self._desktop_action_session
 
     def pending(self):
         """Input queued to be written plus input written and not yet acknowledged: how far behind
@@ -483,7 +498,7 @@ class OutboundLink:
                     closed_since = None
                     LOGGER.exception("the link to %s failed", self._name(entry))
                     if tried is None and not self._stop.is_set():
-                        self._report(False, tr("The link failed"), "failed")
+                        self._report(False, tr("Could not connect to {name}. Check its address in Computers.").format(name=self._name(entry)), "failed")
                 if self._stop.is_set():
                     break
                 with self._lock:
@@ -685,10 +700,10 @@ class OutboundLink:
             raise connection_ended(exc, name) from None
         except protocol.AuthenticationError:
             self._forget_pending(sock)
-            raise LinkEnded(tr("{name} could not be authenticated: something on the path altered the link").format(name=name), "unauthenticated") from None
-        except protocol.ProtocolError as exc:
+            raise LinkEnded(tr("Beamer could not verify {name}. Check the pairing in Computers.").format(name=name), "unauthenticated") from None
+        except protocol.ProtocolError:
             self._forget_pending(sock)
-            raise LinkEnded(tr("{name} did not answer like Beamer: {error}").format(name=name, error=exc), "failed") from None
+            raise LinkEnded(tr("{name} sent an unreadable reply. Update Beamer on both computers.").format(name=name), "failed") from None
         self._answered = True
         sock.settimeout(READ_SECONDS)
         with self._lock:
@@ -716,7 +731,7 @@ class OutboundLink:
         name = self._name(entry)
         if not entry.get("linked"):
             return tr("Update Beamer on {name}. If it is up to date, pair the two computers again.").format(name=name)
-        return tr("{name} closed the connection: it may have removed this computer, or be too busy to answer").format(name=name)
+        return tr("{name} closed the connection and may have removed this computer. Check Computers there.").format(name=name)
 
     def _handshake(self, sock, entry, host, deadline, direct, port=None):
         from . import app_beam
@@ -754,14 +769,14 @@ class OutboundLink:
             preamble = protocol.recv_link_preamble(sock, deadline)
         except protocol.VersionMismatch as exc:
             if exc.peer_version is None:
-                raise LinkEnded(tr("{name} did not answer as a Beamer").format(name=name), "not_beamer") from None
+                raise LinkEnded(tr("{name} did not answer as Beamer. Check its address in Computers.").format(name=name), "not_beamer") from None
             if exc.peer_version < protocol.LINK_VERSION:
                 raise LinkEnded(tr("Update Beamer on {name}: it is older than this one").format(name=name), "older") from None
             raise LinkEnded(tr("{name} runs a newer Beamer: update Beamer on this computer").format(name=name), "newer") from None
         try:
             session.accept_preamble(preamble)
         except protocol.PreambleRefused:
-            raise LinkEnded(tr("A different Beamer answered at {host}").format(host=host), "different") from None
+            raise LinkEnded(tr("A different Beamer answered for {name}. Check its address in Computers.").format(name=name), "different") from None
         hello = protocol.hello_v6(
             own_id, identity["name"], identity["platform"], identity["app"], identity["caps"], int(identity.get("port") or 0), self._hardware_towards(host, identity), ping_rtt=True,
             disk_usage_v1=identity["platform"] in disk_usage.DESKTOPS and not self._secure_endpoint,
@@ -773,9 +788,9 @@ class OutboundLink:
         except protocol.HelloRefused as refused:
             if refused.error == protocol.ERROR_WRONG_ID:
                 raise LinkEnded(tr("{name} has this pairing under another computer. Use Re-pair on Computers.").format(name=name), "wrong_id", stop_dialling=True) from None
-            raise LinkEnded(tr("{name} could not read what this computer sent first; Beamer on the two computers may differ").format(name=name), "unreadable") from None
+            raise LinkEnded(tr("{name} could not read the connection request. Update Beamer on both computers.").format(name=name), "unreadable") from None
         except (protocol.InvalidWelcome, protocol.NotAnObject):
-            raise LinkEnded(tr("A different Beamer answered at {host}").format(host=host), "different") from None
+            raise LinkEnded(tr("A different Beamer answered for {name}. Check its address in Computers.").format(name=name), "different") from None
         changes = {"name": welcome["name"], "platform": welcome["platform"]}
         if welcome["hw"] is not None:
             changes["hw"] = welcome["hw"]
@@ -790,7 +805,7 @@ class OutboundLink:
         if outcome == receiver.GONE:
             raise LinkEnded(tr("This pairing was removed"), "removed")
         if outcome == receiver.WRONG_ID:
-                raise LinkEnded(tr("A different Beamer answered at {host}").format(host=host), "different")
+            raise LinkEnded(tr("A different Beamer answered for {name}. Check its address in Computers.").format(name=name), "different")
         sock.settimeout(READ_SECONDS)
         session.bind_media_peer(own_id, welcome["id"])
         if outcome == receiver.ADMITTED:
@@ -830,6 +845,7 @@ class OutboundLink:
                                            and idle_quiet.supported(self.peer_platform)
                                            and not self._secure_endpoint, now)
             self.peer_name = fields["name"]
+            self.accepts_input = fields["accepts"]
             self._reset_link_state()
             self._last_rx = self._last_tx = self._last_progress = self._logged_at = now
             self._wifi_window_at = now
@@ -894,7 +910,7 @@ class OutboundLink:
                 lambda value, current=session: current is self._session and self.post(value),
                 name=name, available=lambda: self._screen_stream_allowed()
                     and (self._video_service is None or not self._video_service.busy()))
-        reason, kind = tr("{name} closed the connection").format(name=name), "closed"
+        reason, kind = tr("{name} closed the connection. Check that Beamer is open there.").format(name=name), "closed"
         try:
             self._read(sock, session, name, timing)
         except LinkEnded as ended:
@@ -902,9 +918,9 @@ class OutboundLink:
         except (protocol.ConnectionClosed, ConnectionError):
             pass
         except protocol.AuthenticationError:
-            reason, kind = tr("{name} could not be authenticated: something on the path altered the link").format(name=name), "unauthenticated"
-        except (OSError, protocol.ProtocolError) as exc:
-            reason, kind = tr("The link to {name} failed: {error}").format(name=name, error=exc), "failed"
+            reason, kind = tr("Beamer could not verify {name}. Check the pairing in Computers.").format(name=name), "unauthenticated"
+        except (OSError, protocol.ProtocolError):
+            reason, kind = tr("The link to {name} failed. Check its network connection.").format(name=name), "failed"
         finally:
             local_drop = self._drop_reason is not None
             if local_drop:
@@ -927,6 +943,10 @@ class OutboundLink:
 
     def _reset_link_state(self):
         self.key_route_grants = frozenset()
+        # A setup-capable receiver advertises its actual per-pair grant on every connection.
+        self.keyboard_media_allowed = key_routes.CAPABILITY in self._caps and not self._paired_media_capable()
+        self.media_receive_enabled = False
+        self._key_sent_at.clear()
         self._outbox.clear()
         self._queued_at.clear()
         self._bulk_outbox.clear()
@@ -943,6 +963,7 @@ class OutboundLink:
         self._last_ack_seq = -1
         self.last_ack_at = None
         self._last_ack_progress_at = None
+        self._desktop_action_session = object()
         self._locked = False
         self._drop_reason = None
         self._response_time.reset()
@@ -961,6 +982,8 @@ class OutboundLink:
             self._live = False
             portal_key, self._portal_key = self._portal_key, None
             self.key_route_grants = frozenset()
+            self.media_receive_enabled = False
+            self._key_sent_at.clear()
             if self.beam_client is not None:
                 self.beam_client.invalidate()
             self._cond.notify_all()
@@ -1153,7 +1176,7 @@ class OutboundLink:
             return
         if kind == setup_once.MESSAGE:
             callback = getattr(self._book, "setup_once_received", None)
-            if callback is not None and setup_once.read(message) is not None and self._setup_allowed():
+            if callback is not None and setup_once.read(message) is not None and self._setup_allowed(capability=setup_once.capability(message)):
                 callback(self.peer_id, self.key_id, message)
             return
         if kind == portal_wire.MESSAGE:
@@ -1166,13 +1189,28 @@ class OutboundLink:
             if (kind not in TYPES or self._secure_endpoint
                     or CAPABILITY not in self._caps or CAPABILITY not in self._own_caps):
                 return
+        if kind in (key_routes.REFUSED, key_routes.MEDIA_RECEIVE):
+            data = message.get("data")
+            if (not self._live or self._secure_endpoint or self.via_tunnel or not isinstance(data, dict)
+                    or key_routes.CAPABILITY not in self._caps or key_routes.CAPABILITY not in self._own_caps):
+                return
+            if kind == key_routes.MEDIA_RECEIVE:
+                if set(data) == {"enabled"} and type(data["enabled"]) is bool:
+                    self.media_receive_enabled = data["enabled"]
+                return
+            key = data.get("key")
+            if (set(data) != {"key", "reason"} or not isinstance(key, str)
+                    or data["reason"] not in key_routes.REFUSALS
+                    or self._clock() - self._key_sent_at.pop(key, float("-inf")) > 5):
+                return
         if message.get("type") in (key_routes.MESSAGE, key_routes.GRANTS):
             if (self._secure_endpoint or self.via_tunnel
                     or key_routes.CAPABILITY not in self._caps or key_routes.CAPABILITY not in self._own_caps):
                 return
-            parsed = key_routes.read(message)
+            parsed = key_routes.read(message, paired_media=self._paired_media_capable())
             if parsed is not None and parsed[0] == key_routes.GRANTS:
                 self.key_route_grants = frozenset(parsed[1]["keys"])
+                self.keyboard_media_allowed = message.get("keyboard_media", True)
                 self._key_routes_changed()
             return
 
@@ -1231,9 +1269,13 @@ class OutboundLink:
             if kind == 'beam_changed' or (kind == 'beam_invoke_result' and clean['data']['status'] != 'success'):
                 self._refresh_beam_menu()
             message = protocol.Message(clean)
-        if kind == protocol.MSG_ACCEPTS and self.beam_client is not None:
-            self.beam_client.invalidate()
-            self._refresh_beam_menu()
+        if kind == protocol.MSG_ACCEPTS:
+            change = protocol.read_accepts(message)
+            if change is not None:
+                self.accepts_input = change["accepts"]
+            if self.beam_client is not None:
+                self.beam_client.invalidate()
+                self._refresh_beam_menu()
         if message.get("type") == protocol.MSG_DESKTOP_ACTION:
             if (protocol.DESKTOP_ACTION_CAPABILITY not in self._caps
                     or protocol.DESKTOP_ACTION_CAPABILITY not in self._own_caps
@@ -1461,8 +1503,17 @@ class OutboundLink:
     def confirm_audio_control(self, route):
         service = getattr(self, '_audio_service', None)
         confirm = getattr(service, 'confirm_control', None)
-        if confirm is not None:
-            confirm(self, self._session, route, role='controller')
+        if confirm is None or confirm(self, self._session, route, role='controller'):
+            return
+        report = getattr(service, 'report_audio_problem', None)
+        if report is None or not self.live():
+            return
+        if self.via_tunnel or self._secure_endpoint:
+            report(self.peer_id, 'indirect' if self.via_tunnel else 'secure')
+        elif 'audio_follow_v1' not in self._own_caps:
+            report(self.peer_id, 'missing')
+        elif 'audio_follow_v1' not in self._caps:
+            report(self.peer_id, 'unsupported')
 
     def end_audio_control_for_focus(self, message):
         service = getattr(self, '_audio_service', None)
@@ -1511,7 +1562,7 @@ class OutboundLink:
                 return False
             return self._enqueue(message, seq=False)
         if kind == setup_once.MESSAGE:
-            return (setup_once.read(message) is not None and self._setup_allowed(outgoing=True)
+            return (setup_once.read(message) is not None and self._setup_allowed(outgoing=True, capability=setup_once.capability(message))
                     and self._enqueue(message, seq=False))
         if kind == portal_wire.MESSAGE:
             message = portal_wire.read(message)
@@ -1567,7 +1618,8 @@ class OutboundLink:
         if kind == desktop_shortcuts_wire.MESSAGE:
             return False
         if kind == protocol.MSG_DESKTOP_ACTION:
-            if (self._secure_endpoint or protocol.DESKTOP_ACTION_CAPABILITY not in self._caps
+            if (self._secure_endpoint or getattr(self, "_locked", False)
+                    or protocol.DESKTOP_ACTION_CAPABILITY not in self._caps
                     or protocol.DESKTOP_ACTION_CAPABILITY not in self._own_caps
                     or protocol.read_desktop_action(message) is None):
                 return False
@@ -1657,11 +1709,11 @@ class OutboundLink:
             return True
         return self._enqueue(message, seq=False)
 
-    def _setup_allowed(self, *, outgoing=False):
+    def _setup_allowed(self, *, outgoing=False, capability=setup_once.CAPABILITY):
         return (self._live and self._session is not None and not self._secure_endpoint
                 and not self.via_tunnel and setup_once.transport_allowed(
                     self._book, self.peer_id, self.key_id, self.peer_platform,
-                    self._own_caps, self._caps, outgoing=outgoing))
+                    self._own_caps, self._caps, outgoing=outgoing, capability=capability))
 
     def _video_allowed(self):
         entry = self.entry()
@@ -1836,6 +1888,10 @@ class OutboundLink:
                     or self._queued_bytes + added_size > QUEUE_BYTES):
                 return False
             self._queued_bytes += added_size
+            if message.get("type") == key_routes.MESSAGE and message["data"]["down"]:
+                self._key_sent_at[message["data"]["key"]] = self._clock()
+            elif message.get("type") == protocol.MSG_KEYDOWN and message["data"].get("key") in MEDIA_KEYS:
+                self._key_sent_at[message["data"]["key"]] = self._clock()
             if seq:
                 self._seq += 1
                 self.last_sent_seq = self._seq
@@ -1912,7 +1968,7 @@ class OutboundLink:
                         self._writing = False
                     continue
                 if (message.get('type') == setup_once.MESSAGE and
-                        (session is not self._session or not self._setup_allowed(outgoing=True))):
+                        (session is not self._session or not self._setup_allowed(outgoing=True, capability=setup_once.capability(message)))):
                     with self._cond:
                         self._writing = False
                     continue
@@ -2032,7 +2088,9 @@ class OutboundLink:
                 self._samples.popleft()
             if advanced:
                 self._cond.notify_all()
-        self._locked = ack["locked"]
+            if ack["locked"] and not self._locked:
+                self._desktop_action_session = object()
+            self._locked = ack["locked"]
 
     @property
     def peer_locked(self):

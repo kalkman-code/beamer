@@ -18,7 +18,8 @@ def _reload_pages():
 @contextmanager
 def phone_features(enabled=True):
     try:
-        with mock.patch.object(feature_flags, "PHONE_FEATURES", enabled):
+        with (mock.patch.object(feature_flags, "PHONE_FEATURES", enabled),
+              mock.patch.object(feature_flags, "PAIRING_QR_VISIBLE", enabled)):
             _reload_pages()
             yield
     finally:

@@ -41,6 +41,22 @@ class SingleInstanceTests(unittest.TestCase):
         self.assertFalse(request_running_quit(path, pid=os.getpid()))
         self.assertTrue(request_running_quit(path, pid=99999999))
 
+    def test_system_quit_reaches_tray_teardown_before_appkit_checks_sheets(self):
+        from unittest.mock import Mock, patch
+        import kvm_bridge_app as app
+        tray, manager = Mock(), Mock()
+        watch = app._LaunchWatch.alloc().initWithTray_(tray)
+        self.addCleanup(app.AppKit.NSNotificationCenter.defaultCenter().removeObserver_, watch)
+        with patch.object(app, "NSAppleEventManager") as events:
+            events.sharedAppleEventManager.return_value = manager
+            watch.launched_(Mock(userInfo=lambda: {}))
+        registration = manager.setEventHandler_andSelector_forEventClass_andEventID_
+        registration.assert_called_once()
+        handler, selector, event_class, event_id = registration.call_args.args
+        self.assertEqual((event_class.to_bytes(4, "big"), event_id.to_bytes(4, "big")), (b"aevt", b"quit"))
+        getattr(handler, selector.replace(":", "_"))(None, None)
+        tray.quit_app.assert_called_once_with()
+
     def test_quit_app_still_terminates_when_teardown_step_raises(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
@@ -71,9 +87,25 @@ class SingleInstanceTests(unittest.TestCase):
             pairing=SimpleNamespace(stop=Mock()),
             windows_input=SimpleNamespace(stop=Mock()),
         )
-        with patch.object(app.rumps, "quit_application") as quit_app:
+        nsapp, window, sheet = Mock(), Mock(), Mock()
+        nsapp.windows.return_value = [window]
+        window.attachedSheet.return_value = sheet
+        # A sheet can block Quit without an app-modal run loop.
+        nsapp.modalWindow.return_value = None
+        with patch.object(app.AppKit, "NSApplication") as application, \
+                patch.object(app.rumps, "quit_application") as quit_app, \
+                patch.object(app, "_wake_main_loop"):
+            application.sharedApplication.return_value = nsapp
+            order = []
+            window.endSheet_returnCode_.side_effect = lambda *_: order.append("cancel sheet")
+            quit_app.side_effect = lambda: order.append("terminate")
             app.TrayApp.quit_app(fake)
+            app.TrayApp.quit_app(fake)
+        self.assertEqual(order, ["cancel sheet", "terminate"])
+        window.endSheet_returnCode_.assert_called_once_with(sheet, app.AppKit.NSModalResponseCancel)
         quit_app.assert_called_once_with()
+        # If terminate: returns (a veto), still exit the rumps run loop.
+        nsapp.stop_.assert_called_once_with(None)
         self.assertGreaterEqual(fake.logger.exception.call_count, 3)
 
     def test_quit_cli_never_reads_settings_or_claims_an_instance(self):

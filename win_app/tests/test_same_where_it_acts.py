@@ -199,7 +199,7 @@ class SameWhereItActsTests(unittest.TestCase):
         self.window._show_same()
         self.window._select_page({"crossing": "crossing", "shortcut": "crossing",
                                   "design": "design", "names": "computers"}[group])
-        self.app.processEvents()
+        settle(self.app)
         switch = self.window.same_switches[group]
         self.click(switch)
         self.assertEqual(self.window._config.same_groups, [group])
@@ -264,7 +264,8 @@ class SameWhereItActsTests(unittest.TestCase):
         self.window._show_same()
         self.assertEqual(self.window.same_state_labels["crossing"].text(), "Off")
         self.window._select_page("computers")
-        self.app.processEvents()
+        self.window.sharing_more.set_open(True)
+        settle(self.app)
         self.click(self.window.same_home_buttons["crossing"])
         self.assertEqual(self.window._page, "crossing")
         # Grouped settings (6a6b28799) shows Resistance as a row of the Getting back section;
@@ -272,14 +273,16 @@ class SameWhereItActsTests(unittest.TestCase):
         self.assertTrue(self.window.resistance_strip.isVisible())
         self.assertTrue(self.window.same_switches["crossing"].isVisible())
         self.window._select_page("computers")
-        self.app.processEvents()
+        self.window.sharing_more.set_open(True)
+        settle(self.app)
         self.click(self.window.same_home_buttons["design"])
         self.assertEqual(self.window._page, "design")
         ledger = self.window._page_ledgers["design"]
         ledger.scroll.verticalScrollBar().setValue(ledger.scroll.verticalScrollBar().maximum())
         self.app.processEvents()
         self.window._select_page("computers")
-        self.app.processEvents()
+        self.window.sharing_more.set_open(True)
+        settle(self.app)
         self.click(self.window.same_home_buttons["design"])
         sharing = ledger.sharing
         target_origin = sharing.mapTo(ledger.scroll.viewport(), QPoint())
@@ -311,7 +314,8 @@ class SameWhereItActsTests(unittest.TestCase):
         ledger.scroll.verticalScrollBar().setValue(ledger.scroll.verticalScrollBar().maximum())
         self.app.processEvents()
         self.window._select_page("computers")
-        self.app.processEvents()
+        self.window.sharing_more.set_open(True)
+        settle(self.app)
         self.click(self.window.same_home_buttons["design"])
         sharing = ledger.sharing
         target_origin = sharing.mapTo(ledger.scroll.viewport(), QPoint())
@@ -379,6 +383,9 @@ class SameWhereItActsTests(unittest.TestCase):
                 self.app.processEvents()
                 for page in ("crossing", "design", "readiness", "computers"):
                     self.window._select_page(page)
+                    if page == "computers":
+                        self.window.sharing_more.set_open(True)
+                        QTest.qWait(250)
                     for _ in range(5):
                         QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
                         self.app.processEvents()

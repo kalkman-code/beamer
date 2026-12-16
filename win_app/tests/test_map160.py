@@ -118,6 +118,9 @@ class PageMap(unittest.TestCase):
                               ('computers', window.same_master_switch), ('computers', window.machines.groups),
                               ('design', window.frame_rate_choice.view), ('app', window.app_shortcuts)):
             window._select_page(page)
+            if control is window.port_entry:
+                window.connection_more.set_open(True)
+                QTest.qWait(250)
             fixture.settle(self.app)
             self.assertTrue(control.isVisibleTo(window.stack.currentWidget()), page)
         window._select_page('readiness')
@@ -174,9 +177,8 @@ class PageMap(unittest.TestCase):
         kinds = {key: kind for _group, _name, rows in model.GROUPS for key, _caption, kind in rows}
         self.assertEqual(set(overview.controls), {key for key, kind in kinds.items() if kind != 'link'} | {'profile'})
         for key, kind in kinds.items():
-            self.assertTrue(overview.links[key].isVisible(), key)
-            if kind == 'link':
-                continue
+            self.assertNotIn(key, overview.links)
+            self.assertTrue(overview.reasons[key].text())
             control = overview.controls[key]
             if kind == 'switch':
                 self.assertIsInstance(control, QCheckBox)
@@ -190,12 +192,12 @@ class PageMap(unittest.TestCase):
               [(key, row.size()) for key, row in overview.rows.items()],
               overview.connection.size(), overview.message.size(), flush=True)
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
-        last_link = overview.links['appearance']
+        last_link = overview.more.button
         scroll.ensureWidgetVisible(last_link)
         fixture.settle(self.app)
         self.assertTrue(last_link.visibleRegion().contains(last_link.rect()))
-        self.capture_visible_state('Overview last control', overview.links['appearance'])
-        self.assertEqual(set(overview.values), {'mobile', 'computers'})
+        self.capture_visible_state('Overview last control', overview.more.button)
+        self.assertEqual(set(overview.values), {'computers'})
         if window._grants_in():
             self.assertFalse(overview.attention.isVisible())
         else:
@@ -223,41 +225,41 @@ class PageMap(unittest.TestCase):
             self.assertEqual(window._page, 'overview')
             self.assertNotEqual(getattr(window._config, setting), before)
             self.assertEqual(getattr(app_config.load_config(window.config_path), setting), not before)
-        combo = overview.controls['input']
+        self.assertNotIn('input', overview.controls)
+        self.click(window.sidebar._buttons['features'])
+        choice = window.input_mode_choice
         if platform_parts.WAYLAND:
-            # Wayland captures keyboard and mouse together, so Overview disables the input-mode
-            # switcher and retains the saved mode.
-            self.assertFalse(combo.isEnabled())
-            self.assertIn('Wayland', overview.reasons['input'].text())
+            self.assertFalse(choice._buttons['keyboard'].isEnabled())
+            self.assertIn('Wayland', choice._buttons['keyboard'].toolTip())
             expected_input_mode = window._config.input_mode
         else:
-            combo.setFocus()
-            QTest.keyClick(combo, Qt.Key.Key_Home)
-            QTest.keyClick(combo, Qt.Key.Key_Down)
-            fixture.settle(self.app)
+            self.click(choice._buttons['keyboard'])
             expected_input_mode = 'keyboard'
             self.assertEqual(window._config.input_mode, expected_input_mode)
             self.assertEqual(app_config.load_config(window.config_path).input_mode, expected_input_mode)
+        self.click(window.sidebar._buttons['audio'])
+        if window.audio_page.switch_panel is not None:
+            self.click(window.audio_page.more.header)
+        audio = window.audio_page.automatic.toggle
         before = audio_product.normalise(app_config.load_settings(window.config_path).get('audio_follow'))
-        self.assertTrue(overview.controls['audio'].isEnabled())
+        self.assertTrue(audio.isEnabled())
         with patch.object(window.audio_service, 'request_automatic_permission') as capture, \
              patch.object(window.audio_service, 'configure') as configure:
-            self.click(overview.controls['audio'])
+            self.click(audio)
             capture.assert_not_called()
         after = audio_product.normalise(app_config.load_settings(window.config_path).get('audio_follow'))
         self.assertNotEqual(after['hear_controlled'], before['hear_controlled'])
-        self.assertEqual(overview.controls['audio'].isChecked(), after['hear_controlled'])
+        self.assertEqual(audio.isChecked(), after['hear_controlled'])
         self.assertEqual(configure.call_args.args[0]['hear_controlled'], after['hear_controlled'])
         for key in ('capture_consent', 'sources', 'capture_app'):
             self.assertEqual(after.get(key), before.get(key))
         self.click(window.sidebar._buttons['app'])
         self.overview()
-        self.assertEqual(overview.controls['input'].currentData(), expected_input_mode)
+        self.assertEqual(window.input_mode_choice.value, expected_input_mode)
         self.assertNotIn('animation', overview.controls)
-        self.assertTrue(overview.links['animation'].isEnabled())
-        self.assertEqual(overview.controls['audio'].isChecked(),
-                         window.audio_page.automatic.toggle.isChecked())
-        self.assertEqual(overview.controls['audio'].isChecked(), after['hear_controlled'])
+        self.assertNotIn('animation', overview.links)
+        self.assertNotIn('audio', overview.controls)
+        self.assertEqual(audio.isChecked(), after['hear_controlled'])
 
     def test_audio_route_link_is_in_more_and_uses_the_current_theme_colour(self):
         from PySide6.QtGui import QColor
@@ -268,6 +270,8 @@ class PageMap(unittest.TestCase):
         window.audio_page.open_more()
         link = next(button for button in window.audio_page.findChildren(QPushButton)
                     if button.property('settings_section') == 'keyboard/key-routes')
+        target = window.settings_destinations['features', 'keyboard/key-routes'][0]
+        self.assertTrue(target.isAncestorOf(window.route_media_target))
         status = window.audio_page.preferences
         self.assertTrue(status.rows[-1].isAncestorOf(link))
         self.assertEqual(status.rows[-1].property('grouped'), 'audio-row-last')
@@ -300,7 +304,7 @@ class PageMap(unittest.TestCase):
             self.assertEqual(getattr(window._config, setting), before)
             self.assertIn('could not be saved', overview.message.text())
 
-    def test_space_toggles_once_and_enter_opens_the_separate_link(self):
+    def test_space_toggles_once_and_enter_opens_connection_details(self):
         window = self.window
         overview = self.overview()
         control = overview.controls['send']
@@ -310,14 +314,15 @@ class PageMap(unittest.TestCase):
         fixture.settle(self.app)
         self.assertEqual(window._config.clipboard_send_enabled, not before)
         self.assertEqual(window._page, 'overview')
-        overview.links['send'].setFocus()
-        QTest.keyClick(overview.links['send'], Qt.Key.Key_Return)
+        overview.connection_link.setFocus()
+        QTest.keyClick(overview.connection_link, Qt.Key.Key_Return)
         fixture.settle(self.app)
-        self.assertEqual(window._page, 'transfers')
+        self.assertEqual(window._page, 'computers')
 
     def test_links_reveal_each_changed_page_and_return(self):
         window = self.window
         overview = self.overview()
+        from core.overview import DESTINATIONS
         self.click(overview.connection_link)
         self.assertEqual(window._page, 'computers')
         self.assertTrue(window.port_entry.isVisible())
@@ -328,16 +333,19 @@ class PageMap(unittest.TestCase):
                         receive=window.clipboard_privacy.receive, audio=window.audio_page.automatic.toggle)
         for key, page in (('crossing', 'crossing'), ('input', 'features'), ('animation', 'design'),
                           ('send', 'transfers'), ('receive', 'transfers'), ('audio', 'audio')):
-            overview = self.overview()
-            self.click(overview.links[key])
+            self.assertNotIn(key, overview.links)
+            window.settings_filter.navigate(*DESTINATIONS[key])
+            fixture.settle(self.app)
             self.assertEqual(window._page, page)
             with self.subTest(link=key, page=page):
+                if key != 'audio':
+                    self.scroll_to_control(controls[key])
                 self.assert_control_in_view(controls[key])
             self.back_in_settings()
             self.assertEqual(window._page, 'overview')
-        for key, page in (('computers', 'computers'), ('phones', 'mobile'), ('appearance', 'app')):
-            overview = self.overview()
-            self.click(overview.links[key])
+        for page in ('computers', 'mobile', 'app'):
+            window.settings_filter.navigate(page)
+            fixture.settle(self.app)
             self.assertEqual(window._page, page)
             self.back_in_settings()
             self.assertEqual(window._page, 'overview')
@@ -345,7 +353,8 @@ class PageMap(unittest.TestCase):
     def test_clipboard_failure_keeps_canonical_feedback_consistent(self):
         window = self.window
         overview = self.overview()
-        self.click(overview.links['send'])
+        window.settings_filter.navigate('transfers', 'clipboard')
+        fixture.settle(self.app)
         self.assertEqual(window._page, 'transfers')
         privacy = window.clipboard_privacy
         self.click(privacy.send)
@@ -365,7 +374,8 @@ class PageMap(unittest.TestCase):
         self.capture_state('Clipboard failure survives refresh', privacy.feedback, privacy.status)
         self.back_in_settings()
         self.assertEqual(window._page, 'overview')
-        self.click(overview.links['send'])
+        window.settings_filter.navigate('transfers', 'clipboard')
+        fixture.settle(self.app)
         self.assertIn('could not be saved', privacy.feedback.text())
         self.assertNotIn('Clipboard settings saved.', privacy.status.text())
         self.capture_state('Clipboard failure survives Back and re-entry', privacy.feedback, privacy.status)
@@ -654,6 +664,9 @@ class PageMap(unittest.TestCase):
             self.click(cue)
             self.assertEqual(window._page, 'computers')
             row = window.machines.rows[peers[1]['token']]
+            row.more.set_open(True)
+            QTest.qWait(250)
+            fixture.settle(self.app)
             arrange = next(button for button in row.findChildren(QAbstractButton)
                            if button.property('settings_page') == 'crossing')
             self.click(arrange)
@@ -786,7 +799,10 @@ class PageMap(unittest.TestCase):
             self.assertEqual(overview.endpoint.accessibleName(), endpoint)
             self.assertEqual(overview.endpoint.toolTip(), endpoint)
             with patch.object(window, '_hide_addresses', return_value=True):
+                overview.more.set_open(True)
+                QTest.qWait(250)
                 overview.refresh()
+                fixture.settle(self.app)
                 self.assertEqual(overview.endpoint.text(), 'Addresses hidden')
                 self.assertEqual(overview.endpoint.accessibleName(), 'Addresses hidden')
                 self.assertEqual(overview.endpoint.toolTip(), 'Addresses hidden')
@@ -794,7 +810,7 @@ class PageMap(unittest.TestCase):
                     self.assertNotIn('2001:db8', value)
                     self.assertNotIn('192.0.2', value)
                 address = overview.live_fields.get('address')
-                label = address.value if address is not None and address.isVisible() else overview.endpoint
+                label = address.value if address is not None and address.isVisibleTo(window) else overview.endpoint
                 self.assertEqual(label.accessibleName(), 'Addresses hidden')
                 self.capture_visible_state('Overview endpoint with addresses hidden', label)
             self.click(overview.connection_link)
@@ -830,10 +846,14 @@ class PageMap(unittest.TestCase):
         window._config.input_mode = 'keyboard'
         with patch.object(platform_parts, 'WAYLAND', True):
             overview.refresh()
-            self.assertFalse(overview.controls['input'].isEnabled())
-            self.assertEqual(overview.controls['input'].currentData(), 'keyboard')
-            self.assertIn('Wayland', overview.reasons['input'].text())
-            self.capture_visible_state('Overview disarmed Wayland input reason', overview.reasons['input'])
+            self.assertNotIn('input', overview.controls)
+            module = window._input_mode_module(window._config)
+            self.addCleanup(module.deleteLater)
+            choice = window.input_mode_choice
+            self.assertEqual(choice.value, 'keyboard')
+            for mode in ('keyboard', 'mouse'):
+                self.assertFalse(choice._buttons[mode].isEnabled())
+                self.assertIn('Wayland', choice._buttons[mode].toolTip())
 
     def test_crossing_settings_sharing_and_display_size_stay_with_the_map(self):
         window = self.window
@@ -939,7 +959,7 @@ class PageMap(unittest.TestCase):
                 window.resize(width, 660)
                 fixture.settle(self.app)
                 self.capture_visible_state(f'Overview {appearance} width {width} top', overview.controls['crossing'])
-                self.capture_visible_state(f'Overview {appearance} width {width} lower', overview.rows['appearance'])
+                self.capture_visible_state(f'Overview {appearance} width {width} lower', overview.more)
         window._appearance_chosen(saved_appearance)
         overview.refresh()
         window.resize(1100, 660)
@@ -956,13 +976,14 @@ class PageMap(unittest.TestCase):
             self.capture_state(f'Overview zoom {zoom} top')
             self.assertEqual(page_scroll.value(), 0, 'The Overview heading must stay fully visible at the top')
             self.capture_visible_state(f'Overview zoom {zoom} first control', overview.controls['crossing'])
-            self.capture_visible_state(f'Overview zoom {zoom} lower', overview.rows['appearance'])
+            self.capture_visible_state(f'Overview zoom {zoom} lower', overview.more)
         window._set_zoom(1.0)
         fixture.settle(self.app)
         draft = '55123'
         window.port_entry.setText(draft)
         for index in range(200):
-            self.click(overview.links['send'])
+            window.settings_filter.navigate('transfers', 'clipboard')
+            fixture.settle(self.app)
             self.assertEqual(window._page, 'transfers')
             self.back_in_settings()
             self.assertEqual(window._page, 'overview')

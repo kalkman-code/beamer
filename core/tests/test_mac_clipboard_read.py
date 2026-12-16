@@ -95,6 +95,7 @@ class MacClipboardReadTests(unittest.TestCase):
         self.item.dataForType_ = lambda kind: b"ok" if kind == "text" else b"image"
         bundle = self.namespace["get_bundle"]()
         self.assertTrue(bundle["blocked"])
+        self.assertIn("size limit", bundle["reason"])
         self.assertEqual(bundle["representations"], {})
 
     def test_a_failed_text_provider_still_discards_the_entire_read(self):

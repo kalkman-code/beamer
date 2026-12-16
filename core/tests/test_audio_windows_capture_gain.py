@@ -45,6 +45,46 @@ class WindowsCaptureGainTests(unittest.TestCase):
             source.communicate(timeout=6)
         self.assertEqual(source.returncode, 0)
 
+    def test_muting_one_render_session_preserves_capture_and_restores_on_close(self):
+        from pycaw.pycaw import AudioUtilities
+
+        helper = os.environ['BEAMER_TEST_AUDIO_HELPER']
+        source = subprocess.Popen([helper, 'tone', '997', '48000', '6'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+        worker = None
+        try:
+            self.assertEqual(source.stdout.readline().strip(), b'ready')
+            source.stdin.write(b's')
+            source.stdin.flush()
+            time.sleep(.25)
+            session = next(s for s in AudioUtilities.GetAllSessions() if s.ProcessId == source.pid)
+            volume = session.SimpleAudioVolume
+            self.assertFalse(volume.GetMute(), 'Test tone was already muted')
+            original = volume.GetMasterVolume()
+            worker = WindowsCaptureWorker(helper, source.pid)
+            worker.mute_programme(helper, source.pid)
+            for _ in range(100):
+                worker.read_frame(2)
+                if volume.GetMute():
+                    break
+            self.assertTrue(volume.GetMute())
+            for _ in range(40):
+                worker.read_frame(2)
+            samples = array('h')
+            for _ in range(50):
+                samples.frombytes(worker.read_frame(2)[1])
+            rms = math.sqrt(sum(v * v for v in samples) / len(samples))
+            self.assertAlmostEqual(rms, 4000 / math.sqrt(2), delta=150)
+            worker.close()
+            self.assertFalse(volume.GetMute())
+            self.assertAlmostEqual(volume.GetMasterVolume(), original, places=4)
+        finally:
+            if worker is not None:
+                worker.close()
+            source.communicate(timeout=8)
+        self.assertEqual(source.returncode, 0)
+
     @unittest.skipUnless(os.environ.get('BEAMER_TEST_AUDIO_DOWNMIX'), 'requires built native downmix test')
     def test_native_multichannel_format_and_downmix(self):
         result = subprocess.run([os.environ['BEAMER_TEST_AUDIO_DOWNMIX']], capture_output=True,

@@ -352,6 +352,55 @@ class HeadlessSenderTests(unittest.TestCase):
         runtime.close.assert_called_once_with("return_edge")
         runtime.input.assert_not_called()
 
+    def test_accepted_route_is_installed_as_a_private_copy(self):
+        rig = Rig()
+        runtime = SimpleNamespace(begin=mock.Mock())
+        route = {"peer": protocol.id_text(B), "contact_span": [0, 1]}
+        offer = {"modes": [{"width": 1920, "height": 1080}]}
+
+        with mock.patch.object(rig.sender, "_setting", return_value=True), \
+                mock.patch.object(rig.sender, "_headless_rebuild_model"):
+            installed = rig.sender.install_headless_viewer(
+                runtime, route=route, offer=offer, reciprocal_accepted=True)
+
+        self.assertTrue(installed)
+        pending = rig.sender._headless_pending
+        self.assertEqual(pending["route"], route)
+        self.assertEqual(pending["offer"], offer)
+        self.assertIsNot(pending["route"]["contact_span"], route["contact_span"])
+        self.assertIsNot(pending["offer"]["modes"], offer["modes"])
+
+    def test_crossing_into_pending_headless_route_installs_private_active_copy(self):
+        caps = ("headless_display_v1", "display_peer_v1", "displays")
+        rig = Rig(cursor=(1919, 500), headless_viewer_enabled=True)
+        rig.links.caps_of[B] = frozenset(caps)
+        rig.sender._identity = lambda: {"caps": list(caps)}
+        rig.sender.headless_begin = mock.Mock(return_value=True)
+        route = {"zone": {"peer": protocol.id_text(B), "kind": "edge", "contact_span": [0, 1]}}
+        offer = {"modes": [{"width": 1920, "height": 1080}]}
+        model = mock.Mock(edge="right")
+        model._at_edge.return_value = True
+        model.feed.return_value = SimpleNamespace(
+            action=return_edge.CROSS, pressure=1.0, offset=0.5, edge="right")
+        rig.sender._headless_pending = {
+            "runtime": SimpleNamespace(begin=mock.Mock()),
+            "route": route, "offer": offer, "reciprocal_accepted": True,
+        }
+        rig.sender._headless_model = model
+
+        with mock.patch.object(rig.sender, "_headless_rebuild_model") as rebuild:
+            consumed = rig.sender._press_display_peer(1, 0)
+
+        self.assertTrue(consumed)
+        rig.sender.headless_begin.assert_called_once_with(
+            route, offer, edge_offset=0.5, pin=(1919, 500))
+        self.assertIsNone(rig.sender._headless_pending)
+        self.assertEqual(rig.sender._headless_route, route)
+        self.assertIsNot(rig.sender._headless_route["zone"], route["zone"])
+        self.assertIsNot(rig.sender._headless_route["zone"]["contact_span"],
+                         route["zone"]["contact_span"])
+        rebuild.assert_called()
+
 
 if __name__ == "__main__":
     unittest.main()

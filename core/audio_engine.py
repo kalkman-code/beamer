@@ -48,12 +48,12 @@ def pcm_level(pcm: bytes) -> float:
     samples.frombytes(pcm)
     if sys.byteorder != 'little':
         samples.byteswap()
-    # Stride by 8 samples (120 points across 10 ms) for low overhead on the real-time thread.
+    # Sample both channels every four stereo frames, including right-only sources.
     total = 0.0
     count = 0
-    for sample in samples[::8]:
-        total += sample * sample
-        count += 1
+    for left, right in zip(samples[::8], samples[1::8]):
+        total += left * left + right * right
+        count += 2
     if not count or total <= 0.0:
         return 0.0
     rms = math.sqrt(total / count) / 32768.0
@@ -196,6 +196,7 @@ class AudioMixer:
         self.spare_frames = spare_frames
         self._decoder_factory = decoder_factory
         self.sources = {}
+        self._master_gain = 1.0
         self.master_muted = False
         self.master_level = 0.0
         self.last_render = []
@@ -206,6 +207,16 @@ class AudioMixer:
     @property
     def source_stats(self):
         return {source_id: self.stats(source_id) for source_id in self.sources}
+
+    @property
+    def master_gain(self):
+        return self._master_gain
+
+    @master_gain.setter
+    def master_gain(self, gain):
+        if type(gain) not in (int, float) or not 0 <= gain <= 1:
+            raise ValueError('master gain must be between 0 and 1')
+        self._master_gain = float(gain)
 
     def add_source(self, source_id, delay=MIN_DELAY, gain=1.0, *, reserve_frames=0):
         self._ensure_open()
@@ -364,20 +375,28 @@ class AudioMixer:
             source = self.sources[item.source_id]
             raw_level = pcm_level(item.pcm) if source.gain > 0.0 else 0.0
             source.level = smooth_level(source.level, min(1.0, raw_level * min(1.0, source.gain)))
-        if self.master_muted:
+        # The output fader leaves source meters and decoder timelines running.
+        master_gain = self._master_gain
+        if self.master_muted or master_gain == 0.0:
             self.master_level = smooth_level(self.master_level, 0.0)
-            return bytes(FRAME_BYTES)
+            return _SILENCE_FRAME
         if len(played) == 1 and self.sources[played[0].source_id].gain == 1.0:
             result = played[0].pcm
-            self.master_level = smooth_level(self.master_level, self.sources[played[0].source_id].level)
-            return result
-        accum = [0.0] * SAMPLE_COUNT
-        for item in played:
-            samples = struct.unpack('<' + 'h' * SAMPLE_COUNT, item.pcm)
-            gain = self.sources[item.source_id].gain
-            for index, sample in enumerate(samples):
-                accum[index] += sample * gain
-        values = [max(-32768, min(32767, round(sample))) for sample in accum]
+            if master_gain == 1.0:
+                self.master_level = smooth_level(self.master_level, self.sources[played[0].source_id].level)
+                return result
+            values = struct.unpack('<' + 'h' * SAMPLE_COUNT, result)
+        else:
+            accum = [0.0] * SAMPLE_COUNT
+            for item in played:
+                samples = struct.unpack('<' + 'h' * SAMPLE_COUNT, item.pcm)
+                gain = self.sources[item.source_id].gain
+                for index, sample in enumerate(samples):
+                    accum[index] += sample * gain
+            values = [max(-32768, min(32767, round(sample))) for sample in accum]
+        if master_gain != 1.0:
+            # Scale the final clipped mix so even fully saturated sums obey the fader.
+            values = [round(sample * master_gain) for sample in values]
         if sys.byteorder == 'little':
             result = struct.pack('<' + 'h' * SAMPLE_COUNT, *values)
         else:
@@ -493,6 +512,14 @@ class AudioMixer:
         elif (source.stall_recovery and source.stable_since is not None
                 and now - source.stable_since >= window
                 and min(depth for _, depth in source.depths) <= spare_frames):
+            # Slow clocks consume the extra delay without leaving a frame to shed.
+            peak = max(depth for _, depth in source.depths)
+            measured = max(MIN_DELAY, source.reserve_frames * PERIOD, peak * PERIOD)
+            if measured < source.delay - 1e-9:
+                old_delay = source.delay
+                source.delay = measured
+                source.stats['drift_corrections'] += 1
+                self._transition(source, now, old_delay, N_('arrival variation'))
             source.stall_recovery = False
             source.stable_since = now
             source.depths.clear()
@@ -687,7 +714,8 @@ class _ProgrammeInput:
 
 def _mix_pcm_frames(frames_with_gains):
     """Mix (pcm, gain) pairs into one clipped 48 kHz stereo 10 ms PCM frame."""
-    active = [(pcm, gain) for pcm, gain in frames_with_gains if pcm and gain > 0.0]
+    active = [(pcm, gain) for pcm, gain in frames_with_gains
+              if pcm and gain > 0.0 and pcm != _SILENCE_FRAME]
     if not active:
         return _SILENCE_FRAME
     if len(active) == 1 and active[0][1] == 1.0:
@@ -831,7 +859,7 @@ class SourceBusMixer:
             if raw_pcm is None:
                 entry.level = smooth_level(entry.level, 0.0)
                 continue
-            raw_level = pcm_level(raw_pcm)
+            raw_level = 0.0 if raw_pcm == _SILENCE_FRAME else pcm_level(raw_pcm)
             effective_gain = 0.0 if entry.muted else entry.gain
             if entry.destination != local_destination:
                 effective_gain = 0.0 if master_muted else effective_gain * master_gain
@@ -841,7 +869,10 @@ class SourceBusMixer:
         for bus, frames in by_bus.items():
             mixed = _mix_pcm_frames(frames)
             rendered[bus] = mixed
-            self._bus_levels[bus] = smooth_level(self._bus_levels.get(bus, 0.0), pcm_level(mixed))
+            self._bus_levels[bus] = smooth_level(
+                self._bus_levels.get(bus, 0.0),
+                0.0 if mixed == _SILENCE_FRAME else pcm_level(mixed),
+            )
         for bus in list(self._bus_levels):
             if bus not in rendered:
                 self._bus_levels[bus] = smooth_level(self._bus_levels[bus], 0.0)

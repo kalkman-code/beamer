@@ -208,6 +208,14 @@ class TakeFromHomeTests(OwnerCase):
                 self.assertFalse(self.o.away)
                 self.clock.now += owner.SENT_HOME_FOR
 
+    def test_only_known_permissions_explain_a_not_allowed_return(self):
+        for hint in ("accessibility", "remote_desktop", "unknown"):
+            self.o.go("B")
+            actions = self.o.refuse("B", {"route": self.o.route, "why": "not_allowed", "input_permission": hint})
+            self.assertEqual(moved(actions).why, hint if hint != "unknown" else "not_allowed")
+            self.assertFalse(self.o.away)
+            self.clock.now += owner.SENT_HOME_FOR
+
     def test_a_refusal_naming_the_machine_in_the_way_says_it_when_the_input_comes_home(self):
         self.o.go("B")
         self.assertEqual(moved(self.o.refuse("B", {"route": self.o.route, "why": "owned", "other": "C"})).other, "C")

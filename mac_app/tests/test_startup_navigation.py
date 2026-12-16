@@ -65,6 +65,8 @@ class StartupNavigationTests(unittest.TestCase):
     def test_computers_settings_link_uses_native_press_and_opens_crossing(self):
         control = self.make_control()
         control._select_page('computers')
+        for more in control.grouped_disclosures.get('computers', ()):
+            more.set_open(True)
         pending = [control.pages['computers']]
         link = None
         while pending:

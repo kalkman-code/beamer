@@ -1,5 +1,6 @@
 """Exercise the shipped switches with saved preferences and an upgraded peer."""
 
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,18 +18,30 @@ PEER = protocol.id_text(B)
 
 
 class DesktopReleaseTests(unittest.TestCase):
-    def test_offers_keep_follow_and_approval_but_never_invite_setup_or_standalone_audio(self):
-        keep = [audio.CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY]
-        offered = keep + [setup_once.CAPABILITY, audio.SWITCH_CAPABILITY]
-        self.assertEqual(feature_flags.headless_capabilities(offered + [
-            'desktop_actions_v1', 'android_reverse_v1', 'phone_layout_v1']), keep)
-        for platform in ('macos', 'windows', 'linux'):
-            self.assertEqual(protocol.caps_for_peer(offered, platform, extended=True), keep)
-            for builder, reader, value in ((protocol.hello_v6, protocol.read_hello, 24820),
-                                           (protocol.welcome_v6, protocol.read_welcome, True)):
-                message = builder(A, 'Desk', platform, '1.6.1', offered, value)
-                self.assertEqual(reader(message)['caps'], keep)
+    def test_offers_keep_enabled_desktop_extensions_and_never_invite_hidden_features(self):
+        follow_keep = [audio.CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY]
+        switch_keep = follow_keep + [audio.SWITCH_CAPABILITY]
+        setup_keep = follow_keep + [setup_once.CAPABILITY]
+        keep = switch_keep + [setup_once.CAPABILITY]
+        offered = list(keep)
+        hidden = ['desktop_actions_v1', 'android_reverse_v1', 'phone_layout_v1']
+        for overrides, expected in (
+            ({}, keep),
+            ({'AUDIO_SWITCH_ENABLED': False}, setup_keep),
+            ({'PAIRED_SETUP_ENABLED': False}, switch_keep),
+            ({'AUDIO_SWITCH_ENABLED': False, 'PAIRED_SETUP_ENABLED': False}, follow_keep),
+        ):
+            patcher = mock.patch.multiple(feature_flags, **overrides) if overrides else nullcontext()
+            with self.subTest(overrides=overrides), patcher:
+                self.assertEqual(feature_flags.headless_capabilities(offered + hidden), expected)
+                for platform in ('macos', 'windows', 'linux'):
+                    self.assertEqual(protocol.caps_for_peer(offered, platform, extended=True), expected)
+                    for builder, reader, value in ((protocol.hello_v6, protocol.read_hello, 24820),
+                                                   (protocol.welcome_v6, protocol.read_welcome, True)):
+                        message = builder(A, 'Desk', platform, '1.6.2', offered, value)
+                        self.assertEqual(reader(message)['caps'], expected)
 
+    @mock.patch.object(feature_flags, 'PAIRED_SETUP_ENABLED', False)
     def test_no_paired_setup_messages_or_new_display_grants_even_with_explicit_capabilities(self):
         link = mock.Mock()
         self.assertFalse(setup_once.outgoing_link(link))
@@ -51,6 +64,7 @@ class DesktopReleaseTests(unittest.TestCase):
             finally:
                 service.close()
 
+    @mock.patch.multiple(feature_flags, AUDIO_SWITCH_ENABLED=False, AUDIO_MIXER_ENABLED=False)
     def test_route_settings_survive_but_cannot_change_crossing_or_grant_capture(self):
         prefs = audio.set_local_route(audio.desktop_preferences(None), PEER)
         prefs = audio.set_local_mix(prefs, volume=20, muted=True)
@@ -79,6 +93,7 @@ class DesktopReleaseTests(unittest.TestCase):
             self.assertEqual(adapter.capture_calls, [])
             self.assertEqual(prefs['local_route'], PEER)
 
+    @mock.patch.multiple(feature_flags, AUDIO_SWITCH_ENABLED=False, AUDIO_MIXER_ENABLED=False)
     def test_no_switch_stream_even_with_a_capable_remote(self):
         sender, receiver = pair()
         sender.bind_media_peer(A, B)
@@ -90,6 +105,7 @@ class DesktopReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             receiver.audio_channel(b'a' * 16, sending=False, endpoint=('127.0.0.1', 24820), switch_route=1)
 
+    @mock.patch.multiple(feature_flags, AUDIO_SWITCH_ENABLED=False, AUDIO_MIXER_ENABLED=False)
     def test_no_adapter_access_or_mixer_thread_when_disabled(self):
         for adapter in (audio_macos.MacAudioAdapter, audio_windows.WindowsAudioAdapter,
                         audio_linux.PipeWireAdapter):

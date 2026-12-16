@@ -20,7 +20,9 @@ class SingleControlInventoryTests(unittest.TestCase):
         spec.loader.exec_module(inventory)
         with tempfile.TemporaryDirectory(prefix="beamer-onerow-failure-") as folder:
             def fail_inventory(*_args):
-                self.assertTrue((Path(folder) / "fixture-0/beam-library.execution.sqlite").is_file())
+                from core import feature_flags
+                if feature_flags.BEAM_ENABLED:
+                    self.assertTrue((Path(folder) / "fixture-0/beam-library.execution.sqlite").is_file())
                 raise AssertionError("synthetic inventory failure")
 
             # Grouped pages have no register rows, so the first inventory assertion

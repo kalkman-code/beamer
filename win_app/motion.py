@@ -234,7 +234,8 @@ def set_shown(widget: QWidget, shown: bool, *, fade: bool = True, started_at=Non
     its height comes off at the end, so later layout is never held to the animated size."""
     started_at = time.monotonic() if started_at is None else started_at
     shown = bool(shown)
-    if target_shown(widget) == shown:
+    already_target = target_shown(widget) == shown
+    if already_target and (should_animate(widget) or not running(widget, "shown")):
         return
     _return_pins(widget)
     moving = running(widget, "shown")
@@ -250,6 +251,7 @@ def set_shown(widget: QWidget, shown: bool, *, fade: bool = True, started_at=Non
         if layout is not None and not layout.isEnabled():
             layout.setEnabled(True)
             layout.invalidate()
+            layout.activate()
         from widgets import set_visible  # widgets imports this module
         set_visible(widget, shown)
         widget._motion_shown = None
@@ -269,12 +271,32 @@ def set_shown(widget: QWidget, shown: bool, *, fade: bool = True, started_at=Non
         full = end_height if shown else widget.height()
         layout.setGeometry(QRect(0, 0, _width_for(widget), full))
         layout.setEnabled(False)
+    first = getattr(widget, "_motion_reveal_first", None)
+    if shown and first is not None:
+        # The leading block wraps with the well, including when opening a new
+        # card before its children have received their first resize event.
+        height = first.heightForWidth(_width_for(widget))
+        if height < 0:
+            height = first.sizeHint().height()
+        start_height = max(start_height, min(height, end_height))
     widget.setMaximumHeight(start_height)
     widget.setVisible(True)
 
     held = [start_height]
+    animation = None
+    deadline = started_at + DURATION / 1000.0
+    finish_queued = [False]
+
+    def finish_now():
+        if animation is not None and animation.state() == QAbstractAnimation.State.Running:
+            animation.setCurrentTime(animation.duration())
 
     def apply(t):
+        if animation is not None and t < 1.0 and time.monotonic() >= deadline:
+            t = 1.0
+            if not finish_queued[0]:
+                finish_queued[0] = True
+                QTimer.singleShot(0, animation, finish_now)
         cap = round(start_height + (end_height - start_height) * t)
         widget.setMaximumHeight(cap)
         if widget.minimumHeight() > cap:
@@ -312,8 +334,7 @@ def set_shown(widget: QWidget, shown: bool, *, fade: bool = True, started_at=Non
         on_time = QTimer(animation)
         on_time.setSingleShot(True)
         on_time.setTimerType(Qt.TimerType.PreciseTimer)
-        on_time.timeout.connect(lambda: animation.setCurrentTime(animation.duration())
-                                if animation.state() == QAbstractAnimation.State.Running else None)
+        on_time.timeout.connect(finish_now)
         on_time.start(DURATION - elapsed)
         _tell_watchers(widget, animation)
 

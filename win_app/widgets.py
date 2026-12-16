@@ -3499,13 +3499,15 @@ class Sidebar(QWidget):
         self.navigation_scroll.viewport().installEventFilter(self)
         outer.addWidget(self.navigation_scroll, 1)
         if foot:
-            version, _, link = foot.partition("\n")
+            version, sep, link = foot.rpartition("\n")
+            if not sep:
+                version = ""
             footer = QWidget()
             footer.setProperty("vernier", "plain")
             footer_layout = QVBoxLayout(footer)
             footer_layout.setContentsMargins(0, 0, 0, 0)
             footer_layout.setSpacing(0)
-            self.foot_version = ElidingLabel(version if link else "")
+            self.foot_version = ElidingLabel(version)
             self.foot_version.setProperty("vernier", "note-quiet")
             self.foot_version.setContentsMargins(16, 0, 4, 0)
             footer_layout.addWidget(self.foot_version)

@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+from pathlib import Path
 import select
 import socket
 import struct
@@ -17,6 +18,21 @@ CONFIG = struct.Struct('!32s16s16s16sQ')
 STATUS = struct.Struct('!4sii8Q')
 MAX_STATUS = 4096
 LOGGER = logging.getLogger(__name__)
+
+
+def opus_library_path(helper):
+    override = os.environ.get('AUD1_OPUS_LIBRARY')
+    if override:
+        return override
+    try:
+        resolved = Path(helper).resolve()
+    except (OSError, RuntimeError):
+        resolved = None
+    if resolved is not None and len(resolved.parents) > 1:
+        bundled = resolved.parents[1] / 'Frameworks' / 'libopus.0.dylib'
+        if bundled.is_file():
+            return str(bundled)
+    return library_path()
 
 
 class NativeMacSender:
@@ -109,7 +125,7 @@ class NativeMacSender:
                     self.sock.getsockname(), (host, port), self.sock.family,
                     self.sock.getsockopt(socket.IPPROTO_IP, 25), helper)  # Darwin IP_BOUND_IF
         command = [helper, 'send-pcm', str(capture_fd), str(socket_fd), host, str(port),
-                   library_path()]
+                   opus_library_path(helper)]
         pending = bytearray()
         ready = False
         output_closed = False

@@ -19,7 +19,7 @@ class PictureLinksTests(unittest.TestCase):
         machine = Machine([entry(B, 'Stored client', label='My client')],
                           name='Spoofed server name')
         machine.responder._screen_view_service = responder
-        responder.set_input_suppression_callback(machine.responder._screen_consent)
+        responder.set_consent_callback(machine.responder._screen_consent)
         machine.start()
         self.addCleanup(machine.stop)
         self.addCleanup(responder.close)

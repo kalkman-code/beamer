@@ -213,7 +213,7 @@ class LedgerDraw(Page):
         self.assertFalse(row.drawn_note.view.isHidden() or row.redraw.isHidden() or row.clear_drawing.isHidden())
         self.assertTrue(all(chip.isHidden() for chip in row.chips.values()))
         self.assertTrue(row.edge_note.view.isHidden())
-        self.assertEqual(row.clear_drawing.accessibilityLabel(), "Clear the drawn crossing")
+        self.assertEqual(row.clear_drawing.accessibilityLabel(), "Remove drawn crossing")
         other = self.row(SEA)
         self.assertFalse(other.draw_button.isHidden(), "the other machine's row is its own")
 

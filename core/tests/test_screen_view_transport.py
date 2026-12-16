@@ -106,7 +106,7 @@ class ScreenViewTransportTests(unittest.TestCase):
         caps = ['video-v1', 'screen-view-v1']
         machine = Machine([entry(B, 'Pocket', platform='ios', port=0)], caps=caps)
         machine.responder._screen_stream_service = service
-        service.set_input_suppression_callback(machine.responder._screen_consent)
+        service.set_consent_callback(machine.responder._screen_consent)
         machine.start()
         self.addCleanup(machine.stop)
         client = Initiator(machine)
@@ -120,10 +120,10 @@ class ScreenViewTransportTests(unittest.TestCase):
         self.assertEqual(contract.from_wire(pending, wrapped=True)['status'], 'pending')
         self.assertTrue(wait_for(lambda: source.approval is not None))
         self.assertIsNone(source.frames)
-        self.assertTrue(service.input_suppressed.is_set())
+        self.assertTrue(service.consent_pending.is_set())
         self.assertEqual(source.approval[:2], ('Peer', 'small'))
         source.approval[2](SimpleNamespace(profile='small', display_id='synthetic'))
-        self.assertFalse(service.input_suppressed.is_set())
+        self.assertFalse(service.consent_pending.is_set())
         payload = base64.b64decode(json.loads((Path(__file__).parent / 'fixtures/screen-view-grey.json').read_text())['payload_base64'])
         self.assertEqual(len(payload), 791)
         source.frames(payload, True, 1001)

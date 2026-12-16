@@ -82,7 +82,7 @@ def fixture(platform, ident):
         config = importlib.import_module("app_config")
         namespace.update(app_config=config, ConfigError=config.ConfigError, TRIGGER_KEYS={"cmd_r", "f13"},
                          pages_win=importlib.import_module("pages_win"))
-        namespace["platform"] = system_platform
+        namespace["_host_name"] = system_platform.node
         names = ("_same_state", "_apply_followed_design", "_on_settings", "_design_follow_chosen", "_set_same",
                  "_show_trigger_conflict", "_record_trigger", "_shown", "_hide_addresses")
         namespace.update(TRIGGER_KEYS=config.TRIGGER_KEYS, TRIGGER_VKS=config.TRIGGER_VKS,

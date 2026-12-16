@@ -15,6 +15,15 @@ import firewall_win
 
 @unittest.skipUnless(sys.platform == "win32", "Windows pipe encodings")
 class WindowsToolEncodingTests(unittest.TestCase):
+    def test_task_launcher_uses_the_system_tool_with_a_deadline(self):
+        import win32api
+        import subprocess
+        args = ["schtasks", "/run", "/tn", "Beamer-TEST-user"]
+        with patch.object(autostart_win.windows_tools, "run", side_effect=subprocess.TimeoutExpired(args, 10)) as run:
+            with self.assertRaisesRegex(OSError, "Task Scheduler"):
+                autostart_win._run(args)
+        run.assert_called_once_with([str(Path(win32api.GetSystemDirectory()) / "schtasks.exe"), *args[1:]], timeout=10)
+
     def test_oem_task_xml_preserves_accented_owner_and_profile(self):
         exe = r"C:\Users\Élodie\AppData\Local\Beamer\Beamer.exe"
         xml = autostart_win.task_xml(exe, r"EXAMPLE-PC\Élodie")

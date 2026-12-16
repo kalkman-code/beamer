@@ -111,7 +111,7 @@ class OwnScreensQtTests(unittest.TestCase):
 
     def test_local_full_screen_hold_polls_even_when_peer_hold_is_off(self):
         window, _path = self.window(own_screens_hold_full_screen=True)
-        with mock.patch.object(kvm_bridge_win.platform, "system", return_value="Windows"), \
+        with mock.patch.object(kvm_bridge_win, "_NATIVE_PLATFORM", "win32"), \
                 mock.patch.object(kvm_bridge_win.desktop_win, "full_screen_app", return_value="Game"):
             window._check_full_screen()
 

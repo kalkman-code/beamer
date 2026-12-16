@@ -135,6 +135,20 @@ class RuntimeTests(unittest.TestCase):
         self.mac_activity = self.enterContext(patch('core.audio_runtime._mac_audio_activity',
                                                    return_value=self.activity_end))
 
+    def test_mac_switch_can_change_unity_gain_while_follow_keeps_the_native_sender(self):
+        from core.audio_macos import NativeAudioWorker
+        from core.audio_wire import AudioChannel
+        capture = Mock(spec=NativeAudioWorker, capture_gated=True)
+        channel = Mock(spec=AudioChannel, kind='playback')
+        with patch('core.audio_runtime.sys.platform', 'darwin'), \
+                patch('core.audio_native_sender.NativeMacSender') as native:
+            switch = SendStream(channel, Mock(), capture, self.fail, start=False, live_gain=True)
+            self.assertIsNone(switch.native_sender)
+            self.assertIsInstance(switch.codec, SyntheticCodec)
+            follow = SendStream(channel, Mock(), capture, self.fail, start=False)
+            self.assertIs(follow.native_sender, native.return_value)
+            native.assert_called_once()
+
     def test_mac_playback_requests_deadline_scheduling_before_wait(self):
         hub = PlaybackHub(None, self.fail, start=False)
         def stopped(timeout):
@@ -868,3 +882,36 @@ class RuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(hub.latencies[0], 80)
         self.assertEqual(hub.mixer.stats('source')['played'], 1)
         self.assertEqual(hub.mixer.stats('source')['shed'], 0)
+
+    def test_source_bus_pump_add_programme_closes_replaced_capture_and_joins_reader(self):
+        from core import feature_flags
+        from core.audio_runtime import SourceBusPump
+
+        class BlockingCapture:
+            def __init__(self):
+                self.closed = threading.Event()
+                self.reading = threading.Event()
+
+            def read_frame(self, timeout=0.1):
+                self.reading.set()
+                self.closed.wait(timeout)
+                if self.closed.is_set():
+                    raise EOFError('closed')
+                raise TimeoutError()
+
+            def close(self):
+                self.closed.set()
+
+        with patch.multiple(feature_flags, AUDIO_SWITCH_ENABLED=True, AUDIO_MIXER_ENABLED=True):
+            pump = SourceBusPump()
+            self.addCleanup(pump.close)
+            first = BlockingCapture()
+            second = BlockingCapture()
+            pump.add_programme('music', first, 'peer-a', gain=1.0)
+            self.assertTrue(first.reading.wait(1.0))
+            with pump.lock:
+                first_reader = pump._workers['music'][2]
+            pump.add_programme('music', second, 'peer-a', gain=0.5)
+            self.assertTrue(first.closed.is_set())
+            self.assertFalse(first_reader.is_alive())
+            self.assertFalse(second.closed.is_set())

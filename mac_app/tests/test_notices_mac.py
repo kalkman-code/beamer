@@ -116,6 +116,17 @@ class NoticesTest(unittest.TestCase):
         self.framework = FakeFramework()
         self.notices = notices.Notices(logging.getLogger("test-notices"), framework=lambda: self.framework)
 
+    def test_settings_click_is_bound_to_the_matching_notice_and_runs_once(self):
+        opened = mock.Mock()
+        self.assertTrue(self.notices.post("Beamer", "Open settings", open_settings=opened))
+        identifier = next(iter(self.notices._settings_actions))
+        self.notices._activate("other", "com.apple.UNNotificationDefaultActionIdentifier")
+        self.notices._activate(identifier, "beamer-audio-allow")
+        opened.assert_not_called()
+        for _ in range(2):
+            self.notices._activate(identifier, "com.apple.UNNotificationDefaultActionIdentifier")
+        opened.assert_called_once_with()
+
     def test_audio_notification_routes_only_the_matching_action_once(self):
         actions = []
         self.assertTrue(self.notices.post('Audio', 'Open Audio to answer.', audio_action=actions.append))

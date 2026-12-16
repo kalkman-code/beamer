@@ -207,7 +207,10 @@ class WideWindowMatrix(unittest.TestCase):
                         if isinstance(view, widgets._WrappingButton):
                             # Settings links keep their caption on one line up to their own cap (afb7bf868).
                             # Keep the generic cap for buttons without this intrinsic size contract.
-                            cap = view.button_cap if getattr(view, "settings_destination", None) else 240
+                            cap = (view.button_cap
+                                   if (getattr(view, "settings_destination", None)
+                                       or getattr(view, "button_style", None) == "disclosure")
+                                   else 240)
                             natural = max(64, min(cap, math.ceil(view.attributedTitle().size().width) + 24))
                             buttons.append(dict(text=str(view.title()), width=view.bounds().size.width, natural=natural))
                         metadata = vars(view) if type(view).__hasdict__ else {}

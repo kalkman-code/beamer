@@ -809,14 +809,27 @@ class IdleRefreshTest(unittest.TestCase):
                             f'Settled ledgers must not spin their layout timers: {fired}')
 
     def test_hidden_ledgers_do_not_schedule_layout_adaptation(self):
-        ledgers = self.window.findChildren(CapabilityLedgerPage)
-        self.assertTrue(ledgers)
+        # Visit both grouped pages so their deferred rows and column fits exist.
+        pages = []
+        for key in ("app", "transfers"):
+            self.window._select_page(key)
+            ledger = self.window._page_ledgers[key]
+            self.assertTrue(ledger.isVisible(), key)
+            fit = self.window.stack.currentWidget().column_fit
+            fit.timer.stop()  # Discard any request from showing the page.
+            QCoreApplication.sendEvent(fit.column, QEvent(QEvent.Type.LayoutRequest))
+            self.assertTrue(fit.timer.isActive(), key)
+            pages.append((key, ledger, fit))
+
         self.window.hide()
         self.app.processEvents()
-        for ledger in ledgers:
-            ledger.refresh_states()
-        self.assertTrue(all(not ledger._adapt_timer.isActive() for ledger in ledgers),
-                        'Hidden ledgers must defer layout adaptation until they are shown')
+        for key, ledger, fit in pages:
+            with self.subTest(page=key):
+                self.assertFalse(ledger.isVisible())
+                self.assertFalse(fit.timer.isActive())
+                ledger.refresh_states()
+                QCoreApplication.sendEvent(fit.column, QEvent(QEvent.Type.LayoutRequest))
+                self.assertFalse(fit.timer.isActive(), "Hidden pages must defer layout adaptation")
 
     def test_idle_window_bounds_timer_fires_and_generates_zero_paints(self):
         window = self.window

@@ -37,28 +37,7 @@ class FeaturePictureAlignmentTests(unittest.TestCase):
                         rect = picture.convertRect_toView_(picture.bounds(), document)
                         frames[tuple(picture.spec[:3])] = (round(rect.origin.x), round(rect.size.width))
                     with self.subTest(width=width, page=page):
-                        if page == 'transfers':
-                            expected = {tuple(feature_previews.PICTURES[key]) for key in ('sending', 'receiving')}
-                            self.assertEqual(len(shown), 2)
-                            self.assertEqual({tuple(picture.spec) for picture in shown}, expected)
-                            for key in ('sending', 'receiving'):
-                                section = next(section for section in control.page_sections[page] if section.key == key)
-                                picture = next(picture for picture in shown if tuple(picture.spec) == tuple(feature_previews.PICTURES[key]))
-                                self.assertTrue(picture.isDescendantOf_(section.view))
-                                self.assertIs(picture.window(), control.window)
-                                self.assertGreater(picture.bounds().size.width, 0)
-                        else:
-                            keys = ('input-mode', 'input-sources', 'key-routes', 'key-source', 'local-keys', 'media-keys')
-                            expected = {tuple(feature_previews.PICTURES[key]) for key in keys}
-                            self.assertEqual(len(shown), len(keys))
-                            self.assertEqual({tuple(picture.spec) for picture in shown}, expected)
-                            for key in keys:
-                                picture = next(picture for picture in shown
-                                               if tuple(picture.spec) == tuple(feature_previews.PICTURES[key]))
-                                self.assertTrue(picture.isDescendantOf_(control.feature_modules[key]))
-                                self.assertIs(picture.window(), control.window)
-                                self.assertGreater(picture.bounds().size.width, 0)
-                        self.assertEqual(len(set(frames.values())), 1, frames)
+                        self.assertEqual(shown, [], f'{page} should not repeat arrow diagrams')
                         scroll_width = control.pages[page].contentView().bounds().size.width
                         self.assertLessEqual(document.bounds().size.width, scroll_width + 0.5)
             self.assertFalse(control.window.isVisible())

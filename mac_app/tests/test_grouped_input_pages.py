@@ -38,6 +38,8 @@ class GroupedInputPages(unittest.TestCase):
         retained = control.route_key.view
         disclosure = control.input_disclosures['key-routes']
         self.assertFalse(disclosure.is_open)
+        self.assertTrue(control.route_source.view.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(control.media_receive.view.isHiddenOrHasHiddenAncestor())
         disclosure.button.view.performClick_(None)
         settle(control.window)
         self.assertTrue(disclosure.is_open)
@@ -96,7 +98,10 @@ class GroupedInputPages(unittest.TestCase):
     def test_parent_switch_updates_child_well_through_native_key_event(self):
         self.navigate('features')
         switch = self.control.independent_sources_switch
+        self.assertTrue(switch.view.isHiddenOrHasHiddenAncestor())
+        self.control.feature_ledger.select('input-sources')
         self.reveal(switch.view)
+        self.assertFalse(switch.view.isHiddenOrHasHiddenAncestor())
         before = switch.value
         switch.view.keyDown_(key(self.control.window, ' ', 49))
         settle(self.control.window)
@@ -124,7 +129,7 @@ class GroupedInputPages(unittest.TestCase):
     def test_search_includes_collapsed_help_and_reveals_current_root(self):
         self.navigate('features')
         search = self.control.settings_filter
-        for query, key_name in (('Changing this choice brings input back', 'input-mode'),
+        for query, key_name in (('When you change this, your keyboard and mouse work here again', 'input-mode'),
                                 ('Automatic accepts an available source', 'input-sources'),
                                 ('Only keys allowed here can arrive', 'key-source'),
                                 ('until you move this Mac', 'idle-pointer')):
@@ -179,13 +184,23 @@ class GroupedInputPages(unittest.TestCase):
     def test_input_sections_and_retained_controls_fit_component_widths(self):
         control = self.control
         control._select_page('features')
-        self.assertEqual(tuple(control.input_panels)[:3], ('sending', 'keyboard', 'pointer'))
+        self.assertEqual(tuple(control.input_panels)[:5], ('sending', 'media', 'keyboard', 'pointer', 'protection'))
+        rows = set(control.input_disclosures.values())
+        self.assertEqual([row.button.title for row in rows], ['More'] * 3)
+        self.assertEqual(len({row.button.view.accessibilityLabel() for row in rows}), 3)
+        for row in rows:
+            self.assertFalse(row.is_open)
+        for view in (control.independent_sources_switch.view, control.route_key.view, control.ignored_recorder.view):
+            self.assertTrue(view.isHiddenOrHasHiddenAncestor())
+        for view in (control.modifier_select.view, control.keyboard_sync_box.view, control.shared_pointer_box.view):
+            self.assertFalse(view.isHiddenOrHasHiddenAncestor())
+        control.feature_ledger.select('input-sources')
         for width in (640, 900, 1800):
             control.window.setFrame_display_(((100000, 100000), (width, 860)), False)
             settle(control.window)
             self.assertLessEqual(control.page_bodies['features'].bounds().size.width, tokens.PAGE_CONTENT_MAX)
             for view in (control.input_mode_select.view, control.source_choices['keyboard'].view,
-                         control.media_policy.view, control.pointer_ruler.view,
+                         control.route_media_target.view, control.media_receive.view, control.pointer_ruler.view,
                          control.scroll_ruler.view, control.pointer_box.view):
                 self.assertTrue(view.isDescendantOf_(control.page_bodies['features']))
                 self.assertGreater(view.bounds().size.width, 0)

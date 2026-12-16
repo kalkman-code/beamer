@@ -164,21 +164,20 @@ class SettingsLayoutAcceptance(unittest.TestCase):
         ledger.select("media-keys")
         item, capability = next((item, cap) for item, cap in ledger._records if cap.key == "media-keys")
         for policy, title in (("local", "This computer"), ("follow", "Follow the pointer"),
-                              ("send", "Send only"), ("receive", "Receive only")):
+                              ("send", "Follow the pointer"), ("receive", "This computer")):
             with self.subTest(policy=policy):
                 self.window._config.media_policy = policy
-                self.window.media_policy_choice.set_value(policy)
+                self.window._refresh_key_routes()
                 ledger.refresh_states()
                 self.settle()
                 self.assertEqual(capability.state(), title)
-                # Grouped rows (f05af31a1) show the state as the mounted choice itself, not as a
-                # register summary: the checked segment is the state a reader sees and hears.
-                button = self.window.media_policy_choice._buttons[policy]
-                self.assertTrue(item.isAncestorOf(self.window.media_policy_choice.view))
-                self.assertTrue(button.isChecked())
-                self.assertEqual(button.text(), title)
-                self.assertTrue(button.isVisibleTo(ledger))
-                self.assertTrue(self.window.media_policy_choice.view.isVisibleTo(ledger))
+                menu = self.window.route_media_target
+                self.assertTrue(item.isAncestorOf(menu))
+                self.assertTrue(menu.isVisibleTo(ledger))
+                self.assertEqual(menu.currentText(), title)
+                self.assertEqual(menu.accessibleName(), "Media keys go to")
+                self.assertTrue(self.window.media_receive.isVisibleTo(ledger))
+                self.assertEqual(self.window.media_receive.isChecked(), policy in ("receive", "follow"))
                 self.assertEqual(self.window._config.media_policy, policy)
         self.assertEqual((Path(self.folder.name) / "settings.json").read_bytes(), before)
 
@@ -274,7 +273,7 @@ class SettingsLayoutAcceptance(unittest.TestCase):
         # The global profile is no group row: it heads the page and applies to every group.
         kinds = {key: kind for _group, _name, rows in model.GROUPS for key, _caption, kind in rows}
         self.assertEqual(set(overview.controls), {key for key, kind in kinds.items() if kind != 'link'} | {'profile'})
-        self.assertEqual(set(overview.values), {'computers', 'mobile'})
+        self.assertEqual(tuple(overview.values), ('computers',))
         self.assertNotIn('readiness', overview.groups)
         self.assertEqual(set(overview.rows), set(kinds) | {'profile', 'computers', 'readiness'})
         self.assertTrue(overview.header.isAncestorOf(overview.rows['profile']))
@@ -563,7 +562,7 @@ class SettingsLayoutAcceptance(unittest.TestCase):
         self.assertEqual(self.window.sidebar.navigation_scroll.viewport().width(), expected_sidebar)
         if width < 680:
             self.assertEqual(self.window.sidebar.width(), expected_sidebar)
-        self.assertFalse(self.window.page_choice.isVisible())
+        self.assertFalse(hasattr(self.window, "page_choice"))
         self.assertTrue(self.window.sidebar.isVisible())
 
     def test_audio_minimum_exposes_routing_output_and_microphone_before_more(self):
@@ -699,6 +698,10 @@ class SettingsLayoutAcceptance(unittest.TestCase):
 
     def test_send_destination_refits_when_the_column_shrinks_and_grows(self):
         scroll = self.page_scroll('computers')
+        for candidate in self.window.machines.rows.values():
+            candidate.more.set_open(True)
+        QTest.qWait(250)
+        self.settle()
         row = next(row for row in self.window.machines.rows.values()
                    if row.send_input.isVisibleTo(self.window.machines))
         button = row.send_input
@@ -945,7 +948,7 @@ class SettingsLayoutAcceptance(unittest.TestCase):
             column = self.page_scroll(key).widget().findChild(QWidget, "page_column")
             if key == 'overview':
                 overview = self.window.overview_page
-                menus = {name for name in ('input', 'profile', 'output', 'appearance')}
+                menus = {'profile'}
                 self.assertEqual(set(column.findChildren(QComboBox)), {overview.controls[name] for name in menus})
                 for name in menus:
                     if overview.controls[name].isVisibleTo(column):

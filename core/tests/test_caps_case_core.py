@@ -268,6 +268,89 @@ class CursorCenteringReceiverTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: machine.responder._arriving_visit is None))
         self.assertEqual(machine.desktop.cursor, (333, 444))
 
+    def test_centre_pointer_on_leave_parks_on_clean_release_and_respects_guards(self):
+        left = return_edge.Rect(0, 0, 1920, 1080)
+        right = return_edge.Rect(1920, 0, 2560, 1440)
+        machine = Machine([entry(B, "Peer")]).start()
+        self.addCleanup(machine.stop)
+        machine.desktop._monitors = [left, right]
+
+        link = Initiator(machine, B)
+        self.addCleanup(link.close)
+        link.handshake()
+
+        # Default off: pointer remains at the edge when control returns to the peer.
+        self.assertFalse(machine.responder._centre_pointer_on_leave_enabled())
+        machine.desktop.cursor = (10, 500)
+        link.send(protocol.focus_v6(1, HERE))
+        self.assertEqual(link.answer(1)[0], protocol.MSG_ACCEPT)
+        self.assertTrue(wait_for(lambda: machine.responder._arriving_visit is None))
+        machine.desktop.cursor = (0, 500)
+        link.send(protocol.focus_v6(2, B))
+        self.assertTrue(wait_for(lambda: machine.responder.owner is None))
+        self.assertEqual(machine.desktop.cursor, (0, 500))
+
+        # Enabled: while this computer is still being controlled, pointer is untouched;
+        # when control leaves from monitor 2, pointer parks at monitor 2's centre (3200, 720).
+        machine.responder.centre_pointer_on_leave = True
+        machine.desktop.cursor = (4479, 400)
+        link.send(protocol.focus_v6(3, HERE))
+        self.assertEqual(link.answer(3)[0], protocol.MSG_ACCEPT)
+        self.assertTrue(wait_for(lambda: machine.responder._arriving_visit is None))
+        self.assertEqual(machine.desktop.cursor, (4479, 400))
+        link.send(protocol.focus_v6(4, B))
+        self.assertTrue(wait_for(lambda: machine.responder.owner is None and machine.desktop.cursor == (3200, 720)))
+
+        # Leaving from monitor 1 parks at monitor 1's centre (960, 540), with zones disarmed.
+        machine.desktop.cursor = (0, 250)
+        link.send(protocol.focus_v6(5, HERE))
+        self.assertEqual(link.answer(5)[0], protocol.MSG_ACCEPT)
+        self.assertTrue(wait_for(lambda: machine.responder._arriving_visit is None))
+        machine.desktop.cursor = (0, 250)
+        link.send(protocol.focus_v6(6, B))
+        self.assertTrue(wait_for(lambda: machine.responder.owner is None and machine.desktop.cursor == (960, 540)))
+        self.assertEqual(machine.responder._armed, [])
+
+        # Keyboard-only visit never moves the local pointer when control leaves.
+        machine.desktop.cursor = (123, 456)
+        kb_focus = protocol.focus_v6(7, HERE)
+        kb_focus["data"]["inputs"] = "keyboard"
+        link.send(kb_focus)
+        self.assertEqual(link.answer(7)[0], protocol.MSG_ACCEPT)
+        self.assertTrue(wait_for(lambda: machine.responder._arriving_visit is None))
+        link.send(protocol.focus_v6(8, B))
+        self.assertTrue(wait_for(lambda: machine.responder.owner is None))
+        self.assertEqual(machine.desktop.cursor, (123, 456))
+
+        # Stale leave callback must never fight a newer arrival's Pointer landing.
+        machine.responder.cursor_centering = "off"
+        link.send(protocol.focus_v6(9, HERE, edge="left", offset=0.25))
+        self.assertEqual(link.answer(9)[0], protocol.MSG_ACCEPT)
+        self.assertTrue(wait_for(lambda: machine.desktop.cursor[0] == 0))
+        landed = machine.desktop.cursor
+        machine.responder._park_on_leave(machine.responder._visit - 1)
+        self.assertEqual(machine.desktop.cursor, landed)
+
+        # Windows desktop callback path (set_cursor_position_with_callback) runs with place_if_current.
+        callback_calls = []
+
+        def place_cb(x, y, on_placed=None, *, place_if_current=None):
+            def do():
+                machine.desktop.set_cursor_position(x, y)
+                callback_calls.append((x, y))
+                if on_placed is not None:
+                    on_placed()
+                return True
+            if place_if_current is not None:
+                place_if_current(do)
+            else:
+                do()
+
+        machine.desktop.set_cursor_position_with_callback = place_cb
+        link.send(protocol.focus_v6(10, B))
+        self.assertTrue(wait_for(lambda: machine.responder.owner is None and (960, 540) in callback_calls))
+        self.assertEqual(machine.desktop.cursor, (960, 540))
+
 
 if __name__ == "__main__":
     unittest.main()

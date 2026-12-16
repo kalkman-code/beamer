@@ -11,7 +11,7 @@ from typing import Optional
 from unicodedata import category
 
 from core import display_identity, feature_flags, mobile_access, pairing, protocol
-from core.i18n import N_, tr
+from core.i18n import N_, matches_translation, tr
 
 
 PAIRING_HOST_INSTRUCTIONS = N_(
@@ -39,6 +39,13 @@ _NEARBY_PAIRING_MESSAGES = {
 }
 _NEARBY_PAIRING_FALLBACK = N_("Nearby pairing could not continue.")
 
+CAPTURE_FAILED = N_("Cannot send input to {name}. Check Input Capture under Linux permissions in Readiness.")
+CAPTURE_REFUSED = N_("Linux needs keyboard and pointer access. In Readiness, choose Request permission to send input again.")
+REMOTE_REFUSED = N_("Linux blocked remote control. In Readiness, choose Request permission to receive input again.")
+CAPTURE_CLOSED = N_("The desktop stopped letting Beamer capture input. In Readiness, choose Request permission to send input again.")
+REMOTE_CLOSED = N_("Linux stopped remote control and clipboard sharing. In Readiness, choose Request permission to receive input again.")
+LOCAL_INPUT_NOTICES = (CAPTURE_FAILED, CAPTURE_REFUSED, REMOTE_REFUSED, CAPTURE_CLOSED, REMOTE_CLOSED)
+
 
 INPUT_DIRECTION_HELP = {
     3: N_("This computer allows control both ways. The other computer must also allow the direction you use."),
@@ -57,6 +64,33 @@ def keep_final_words_together(text: str) -> str:
 
 def nearby_pairing_message(state: str) -> str:
     return keep_final_words_together(tr(_NEARBY_PAIRING_MESSAGES.get(state, _NEARBY_PAIRING_FALLBACK)))
+
+
+def notice_page(message):
+    """Only local settings can be opened by a notice on this computer."""
+    from core import crossing_gate, key_routes
+
+    if matches_translation(message, *LOCAL_INPUT_NOTICES):
+        return "readiness"
+    if matches_translation(message, *(crossing_gate.BLOCKED[key]
+                           for key in ("viewer", "display", "modifier", "excluded", "full_screen", "drag"))):
+        return "crossing"
+    if matches_translation(message, key_routes.SEND_DISABLED, crossing_gate.BLOCKED["split"]):
+        return "features"
+    if matches_translation(message, crossing_gate.BLOCKED["disabled"],
+                           "Keys stayed here because {name} is disconnected. Open Beamer on {name}.",
+                           "Beamer could not send the key to {name}. Reconnect to {name} in Computers."):
+        return "computers"
+    if matches_translation(message, "Your clipboard stayed here. Turn on Send my clipboard to share it with {peer}.",
+                           "This app is excluded from sharing with {peer}. Check Clipboard exclusions here.",
+                           "{peer} can’t use this clipboard format. Send it as a file in Transfers.",
+                           "The transfer to {peer} paused when the connection was interrupted. Choose Resume in Transfers."):
+        return "transfers"
+    if matches_translation(message, "Audio with {name} is blocked here. {fix}",
+                           "This computer cannot share audio with {name}. Open Audio in Beamer to check the setup.",
+                           "{name} declined audio. Open Audio in Beamer to ask again."):
+        return "audio"
+    return None
 
 
 class RefusalThrottle:
@@ -375,7 +409,7 @@ def pairing_error_text(error: Exception, name: str, *, hide=False) -> str:
     if reason == pairing.ERROR_REFUSED:
         return present(tr("That code was not accepted, and {name} has cancelled it. Show a new one there to try again.").format(name=name))
     if reason == pairing.ERROR_VERSION:
-        return present(tr("{name} runs an older Beamer. Update it, then pair again.").format(name=name))
+        return present(tr("Beamer on {name} uses a different version. Update Beamer on both computers to pair.").format(name=name))
     if reason == "no_answer":
         return present(tr("{name} could not be reached for pairing. Check the address, show a fresh code there, and check the network route and both firewalls. A hotspot may block traffic between its clients.").format(name=name))
     if reason == pairing.ERROR_FULL:
@@ -386,7 +420,9 @@ def pairing_error_text(error: Exception, name: str, *, hide=False) -> str:
         return present(tr("Pairing finished, but Beamer could not save it on this computer. Choose Back to try again."))
     if reason == "busy":
         return present(tr("Another pairing is still finishing. Try again in a moment."))
-    return present(tr("Pairing failed.") if hide else tr("Pairing failed: {reason}.").format(reason=reason))
+    if reason == pairing.ERROR_BAD_QR:
+        return present(tr("Beamer could not read the pairing code. Show a new code on {name}.").format(name=name))
+    return present(tr("Pairing with {name} did not finish. Show a fresh code there and try again.").format(name=name))
 
 
 def network_pairing_help(pairing_port: int, link_port: int) -> str:
@@ -400,7 +436,19 @@ def network_pairing_help(pairing_port: int, link_port: int) -> str:
 
 
 def refusal_text(why: str, name: str, other: Optional[str]) -> Optional[str]:
-    """The alert for an `owned` or `busy` refusal, naming the machine in the way when known."""
+    """Shared sender alerts, naming the computer and the setting that can help."""
+    if why == "accessibility":
+        return tr("{name} needs permission to receive input. On {name}, allow Beamer in System Settings under Privacy & Security, Accessibility.").format(name=name)
+    if why == "input_sources":
+        return tr("{name} expects input from another device. On {name}, choose this computer under Keyboard source or Mouse source.").format(name=name)
+    if why == "remote_desktop":
+        return tr("{name} cannot receive input. On {name}, check Remote Desktop under Linux permissions in Beamer’s Readiness page.").format(name=name)
+    if why == "desktop_switch":
+        return tr("Lost the link to {name}. If Windows is waiting for a sign-in or permission, use the keyboard on {name}.").format(name=name)
+    if why == "link_lost":
+        return tr("Lost the link to {name}. Check that Beamer is open there. It will reconnect automatically.").format(name=name)
+    if why == "no_answer":
+        return tr("{name} did not answer. Check that Beamer is open there and try again.").format(name=name)
     if why == "split_unsupported":
         return tr("Update Beamer on {name} to send keyboard and mouse separately.").format(name=name)
     if why == "owned":
@@ -437,7 +485,7 @@ def host_outcome_text(outcome: Optional[str], entry: Optional[dict], *, hide=Fal
     if outcome == "refused":
         return tr("A wrong code was tried, so this code was cancelled. Show a new one to try again.")
     if outcome == "version":
-        return tr("A computer with an older Beamer tried to pair. Update it, then show a new code.")
+        return tr("The two versions of Beamer cannot pair. Update Beamer on both computers.")
     if outcome == "expired":
         return tr("The code expired. Show a new one.")
     if outcome == "known":
@@ -503,6 +551,33 @@ def tray_permission_caption(direction: str, state: int) -> str:
     status = tr("Some computers allowed") if state < 0 else (
         tr("All computers allowed") if state else tr("No computers allowed"))
     return tr("{title} · {status}").format(title=title, status=status)
+
+
+def try_connection(entry, link, *, wake=None):
+    """Retry only this pairing, without changing its input grants or the active computer."""
+    if not protocol.linkable(entry) or dormant_reason(entry):
+        return tr("Pair this computer again to restore the connection.")
+    if not entry.get("in_use", True):
+        return tr("Turn on Allow connection for this computer.")
+    if link is not None and link.live():
+        return tr("This computer is already connected.")
+    if wake is not None:
+        if not entry.get("hw") or not protocol.read_id(entry.get("id")):
+            return tr("Connect once on the same network so Beamer can learn the hardware address.")
+        if link is not None and link.kind in (
+                "older", "newer", "not_beamer", "different", "unauthenticated", "wrong_id", "unreadable", "forgotten"):
+            return tr("This computer is awake. Resolve the connection problem first.")
+        if not wake(entry["id"]):
+            return tr("Wake was unavailable. Check the connection or wait for the current wake request.")
+        return ""
+    if not entry.get("send") and not entry.get("group_id"):
+        return tr("Connect from the other computer or change Input direction under More.")
+    if not entry.get("host") or not entry.get("port"):
+        return tr("Pair again to supply a network address and port.")
+    if link is None:
+        return tr("Open Beamer on the other computer and check its address under More.")
+    link.redial_now()
+    return ""
 
 
 def rename_help(shared: bool) -> str:

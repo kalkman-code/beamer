@@ -42,7 +42,7 @@ class PinnedPortalSettings(QWidget):
         module.body.addWidget(self.idle_opacity_row)
         module.body.addWidget(self.idle_opacity)
         module.body.addWidget(self.receive)
-        self.note = widgets.label(tr('Pin a drop target to one edge of a screen. Dropping files sends an offer the other computer can accept in Transfers.'), "note", wrap=True)
+        self.note = widgets.label(tr('Drop files at a screen edge. The other computer can accept in Transfers.'), "note", wrap=True)
         module.body.addWidget(self.note)
         self.status = widgets.label("", "note", wrap=True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)

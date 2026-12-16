@@ -38,13 +38,19 @@ class Asks4AcceptanceTests(unittest.TestCase):
         offer = protocol.hello_v6(bytes([1]) * 16, "Synthetic Mac", "macos", "1.6", bridge.CAPABILITIES, 24820)
         self.assertTrue(offer["data"]["caps_extra"])
         self.assertLessEqual(len(offer["data"]["caps"]), protocol.MAX_CAPS)
-        # The bridge lists supported capabilities. The release handshake must
-        # withhold paired setup while preserving every other offered capability.
-        self.assertFalse(feature_flags.PAIRED_SETUP_ENABLED)
+        # The bridge lists supported capabilities. When paired setup is enabled,
+        # setup_once_v1 travels only in caps_extra; when disabled, it is withheld
+        # while every other offered capability is preserved.
+        self.assertTrue(feature_flags.PAIRED_SETUP_ENABLED)
         self.assertIn(protocol.SETUP_ONCE_CAPABILITY, bridge.CAPABILITIES)
-        self.assertNotIn(protocol.SETUP_ONCE_CAPABILITY, offer["data"]["caps_extra"])
-        self.assertEqual(set(protocol.read_hello(offer)["caps"]),
-                         set(bridge.CAPABILITIES) - {protocol.SETUP_ONCE_CAPABILITY})
+        self.assertNotIn(protocol.SETUP_ONCE_CAPABILITY, offer["data"]["caps"])
+        self.assertIn(protocol.SETUP_ONCE_CAPABILITY, offer["data"]["caps_extra"])
+        self.assertEqual(set(protocol.read_hello(offer)["caps"]), set(bridge.CAPABILITIES))
+        with patch.object(feature_flags, "PAIRED_SETUP_ENABLED", False):
+            held = protocol.hello_v6(bytes([1]) * 16, "Synthetic Mac", "macos", "1.6", bridge.CAPABILITIES, 24820)
+            self.assertNotIn(protocol.SETUP_ONCE_CAPABILITY, held["data"]["caps_extra"])
+            self.assertEqual(set(protocol.read_hello(held)["caps"]),
+                             set(bridge.CAPABILITIES) - {protocol.SETUP_ONCE_CAPABILITY})
 
     def test_all_sidebar_rows_remain_separate_from_build_footer_after_clicks(self):
         control = self.control

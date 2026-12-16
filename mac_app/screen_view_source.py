@@ -146,9 +146,17 @@ class ScreenViewSender:
                     return
             try:
                 displays = self._native.list_displays()
-                selected = self._consent.choose_display(
-                    displays, request_id=generation,
+                self._consent.choose_display(
+                    displays, lambda value: display_chosen(displays, value), request_id=generation,
                     is_current=lambda: self._request_is_current(generation))
+            except Exception:
+                self._decline(generation, on_declined, "unavailable")
+
+        def display_chosen(displays, selected):
+            if selected is None:
+                self._decline(generation, on_declined, "declined")
+                return
+            try:
                 ids = {display_id for display_id, _name in displays}
                 if type(selected) is not int or selected not in ids:
                     self._decline(generation, on_declined, "display-unavailable")
@@ -527,15 +535,8 @@ class _MacConsent:
                 + " " + tr("Only visible content is shared. Beamer does not promise to detect or hide password fields."))
             alert.addButtonWithTitle_(tr("Not now"))
             alert.addButtonWithTitle_(tr("Allow once"))
-            if not self._set_prompt_alert(request_id, alert):
-                self._finish_prompt(request_id)
-                return
-            try:
-                allowed = (self._run_local_modal(AppKit, alert)
-                           == AppKit.NSAlertSecondButtonReturn)
-            finally:
-                self._finish_prompt(request_id)
-            completion(allowed)
+            self._show_prompt(request_id, alert, lambda response: completion(
+                response == AppKit.NSAlertSecondButtonReturn))
 
         self._reserve_prompt(request_id)
         try:
@@ -544,7 +545,7 @@ class _MacConsent:
             self._finish_prompt(request_id)
             raise
 
-    def choose_display(self, displays, *, request_id, is_current):
+    def choose_display(self, displays, completion, *, request_id, is_current):
         def choose():
             import AppKit
 
@@ -560,18 +561,32 @@ class _MacConsent:
             alert.setAccessoryView_(popup)
             alert.addButtonWithTitle_(tr("Cancel"))
             alert.addButtonWithTitle_(tr("Share this display once"))
-            if not self._set_prompt_alert(request_id, alert):
-                self._finish_prompt(request_id)
-                return None
-            try:
-                if self._run_local_modal(AppKit, alert) != AppKit.NSAlertSecondButtonReturn:
-                    return None
+            def selected(response):
                 index = int(popup.indexOfSelectedItem())
-                return displays[index][0] if 0 <= index < len(displays) else None
-            finally:
-                self._finish_prompt(request_id)
+                completion(displays[index][0] if response == AppKit.NSAlertSecondButtonReturn
+                           and 0 <= index < len(displays) else None)
 
-        return self._dispatch_main(choose)
+            self._show_prompt(request_id, alert, selected)
+
+        self._post_main(choose)
+
+    def _show_prompt(self, request_id, alert, completion):
+        import AppKit
+        import Quartz
+        from setup_once_ui import show_alert
+
+        def finished(response):
+            self._finish_prompt(request_id)
+            completion(response)
+
+        try:
+            dismiss = show_alert(alert, AppKit.NSAlertFirstButtonReturn, finished,
+                                 physical_event=lambda event: _physical_local_event(event, Quartz))
+        except RuntimeError:
+            finished(AppKit.NSAlertFirstButtonReturn)
+        else:
+            if not self._set_prompt_dismiss(request_id, dismiss):
+                dismiss()
 
     def _post_main(self, operation):
         import AppKit
@@ -586,12 +601,12 @@ class _MacConsent:
             self._pending_prompts[request_id] = None
             return True
 
-    def _set_prompt_alert(self, request_id, alert):
+    def _set_prompt_dismiss(self, request_id, dismiss):
         with self._prompt_lock:
             if (request_id in self._cancelled_prompts
                     or request_id not in self._pending_prompts):
                 return False
-            self._pending_prompts[request_id] = alert
+            self._pending_prompts[request_id] = dismiss
             return True
 
     def _finish_prompt(self, request_id):
@@ -604,35 +619,9 @@ class _MacConsent:
             if request_id not in self._pending_prompts:
                 return
             self._cancelled_prompts.add(request_id)
-            alert = self._pending_prompts.get(request_id)
-        if alert is not None:
-            self._post_main(lambda: self._dismiss_prompt(alert))
-
-    @staticmethod
-    def _dismiss_prompt(alert):
-        import AppKit
-
-        window = alert.window()
-        if window is None:
-            return
-        app = AppKit.NSApp()
-        if app.modalWindow() == window:
-            app.abortModal()
-        window.close()
-
-    @staticmethod
-    def _run_local_modal(appkit, alert):
-        import Quartz
-
-        monitor = appkit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
-            appkit.NSEventMaskAny,
-            lambda event: event if _physical_local_event(event, Quartz) else None)
-        if monitor is None:
-            raise RuntimeError("local physical-input consent boundary is unavailable")
-        try:
-            return alert.runModal()
-        finally:
-            appkit.NSEvent.removeMonitor_(monitor)
+            dismiss = self._pending_prompts.get(request_id)
+        if dismiss is not None:
+            self._post_main(dismiss)
 
     def show_indicator(self, viewer_name, on_stop):
         return self._dispatch_main(lambda: self._create_indicator(viewer_name, on_stop))

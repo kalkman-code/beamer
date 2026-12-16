@@ -306,5 +306,93 @@ class CursorCenteringSyncAndProfileTests(unittest.TestCase):
                 self.assertEqual(val2, "shortcut")
 
 
+class CentrePointerOnLeaveTests(unittest.TestCase):
+    def test_catalogue_defaults_and_validators(self):
+        self.assertFalse(return_edge.CENTRE_POINTER_ON_LEAVE_DEFAULT)
+        self.assertFalse(settings_catalogue.CONTROL_DEFAULTS["centre_pointer_on_leave"])
+        self.assertTrue(return_edge.valid_centre_pointer_on_leave(False))
+        self.assertTrue(return_edge.valid_centre_pointer_on_leave(True))
+        self.assertFalse(return_edge.normalise_centre_pointer_on_leave(False))
+        self.assertTrue(return_edge.normalise_centre_pointer_on_leave(True))
+        for bad in (None, 0, 1, "true", "on", "always", [], {}):
+            with self.subTest(bad=bad):
+                self.assertFalse(return_edge.valid_centre_pointer_on_leave(bad))
+                self.assertFalse(return_edge.normalise_centre_pointer_on_leave(bad))
+
+    def test_leave_park_position_single_and_multi_monitor(self):
+        left = return_edge.Rect(0, 0, 1920, 1080)
+        right = return_edge.Rect(1920, 0, 2560, 1440)
+        negative = return_edge.Rect(-1920, -200, 1920, 1080)
+        monitors = [left, right]
+
+        # Picks the exact screen the pointer left from.
+        self.assertEqual(return_edge.leave_park_position(monitors, (0, 500)), (960, 540))
+        self.assertEqual(return_edge.leave_park_position(monitors, (4479, 100)), (3200, 720))
+        # Boundary rounding 1px past the exclusive right/bottom edge still resolves to that screen.
+        self.assertEqual(return_edge.leave_park_position(monitors, (4480, 1440)), (3200, 720))
+        # Negative-coordinate monitor centres on that monitor.
+        self.assertEqual(return_edge.leave_park_position([negative, left], (-1920, 300)), (-960, 340))
+        # Missing pointer falls back to primary monitor; empty monitor list returns None.
+        self.assertEqual(return_edge.leave_park_position([negative, left], None), (960, 540))
+        self.assertIsNone(return_edge.leave_park_position([], (100, 100)))
+
+    def test_leave_park_position_never_triggers_edge_crossing_or_corner(self):
+        monitors = [return_edge.Rect(0, 0, 1920, 1080)]
+        parked = return_edge.leave_park_position(monitors, (0, 0))
+        self.assertEqual(parked, (960, 540))
+        deltas = {"left": (-40, 0), "right": (40, 0), "top": (0, -40), "bottom": (0, 40)}
+        for side, delta in deltas.items():
+            with self.subTest(side=side):
+                edge = return_edge.ReturnEdge(side, resistance_px=10, clock=lambda: 10.0)
+                self.assertEqual(edge.feed(monitors, parked, *delta).action, return_edge.PASS)
+                part = return_edge.PartEdge(side, return_edge.PARTS, resistance_px=10, clock=lambda: 10.0)
+                self.assertEqual(part.feed(monitors, parked, *delta).action, return_edge.PASS)
+        for corner in return_edge.CORNERS:
+            with self.subTest(corner=corner):
+                push = return_edge.CornerPush(corner, "left", resistance_px=10, clock=lambda: 10.0)
+                self.assertEqual(push.feed(monitors, parked, -40, -40).action, return_edge.PASS)
+
+    def test_centre_pointer_on_leave_is_per_computer_and_not_paired_synced(self):
+        self.assertNotIn("centre_pointer_on_leave", settings_sync.CROSSING_GROUP_KEYS)
+        self.assertNotIn("centre_pointer_on_leave", settings_sync.PC_FIELDS)
+        self.assertNotIn("centre_pointer_on_leave", settings_sync.FOLLOW_KEYS)
+
+        raw = {
+            "trigger_key": "alt_r",
+            "trigger_style": "double_tap",
+            "double_tap_ms": 300,
+            "crossing": {"centre_pointer_on_leave": True, "resistance_px": 120, "methods": ["edge"]},
+        }
+        self.assertNotIn("centre_pointer_on_leave", settings_sync.mac_values(raw))
+        pc = CursorCenteringSyncAndProfileTests()._pc_config(centre_pointer_on_leave=True)
+        self.assertNotIn("centre_pointer_on_leave", settings_sync.pc_values(pc))
+
+    def test_profile_preferences_keeps_centre_pointer_on_leave_per_profile(self):
+        own = protocol.id_text(bytes([2]) * 16)
+        for platform in ("mac", "pc"):
+            with self.subTest(platform=platform):
+                first = (
+                    {"crossing": {"centre_pointer_on_leave": True, "methods": ["edge", "shortcut"]}}
+                    if platform == "mac"
+                    else {"centre_pointer_on_leave": True}
+                )
+                raw = {"schema": 6, "machine_id": own, "peers": [], "zones": [], "layout": {}, **first}
+                loaded, _ = profiles.before_load(raw, now=10)
+                settled, _ = profiles.after_load(loaded, platform=platform, now=10)
+                created = crossing_state.new_profile(settled, "Work", platform=platform, now=20)
+                work_id = next(item["id"] for item in profiles.profile_list(created["settings"]) if item["name"] == "Work")
+                on_work = crossing_state.switch_profile(created["settings"], work_id, platform=platform, now=30)["settings"]
+                if platform == "mac":
+                    on_work["crossing"]["centre_pointer_on_leave"] = False
+                else:
+                    on_work["centre_pointer_on_leave"] = False
+                back = crossing_state.switch_profile(on_work, profiles.DESK_ID, platform=platform, now=40)["settings"]
+                val = back["crossing"]["centre_pointer_on_leave"] if platform == "mac" else back["centre_pointer_on_leave"]
+                self.assertTrue(val)
+                again = crossing_state.switch_profile(back, work_id, platform=platform, now=50)["settings"]
+                val2 = again["crossing"]["centre_pointer_on_leave"] if platform == "mac" else again["centre_pointer_on_leave"]
+                self.assertFalse(val2)
+
+
 if __name__ == "__main__":
     unittest.main()

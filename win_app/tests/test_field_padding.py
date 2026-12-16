@@ -14,10 +14,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 SHELL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SHELL))
 
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QEnterEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QComboBox, QLineEdit, QStyle, QStyleOptionComboBox,
                                QStyleOptionFrame, QWidget)
 
+import highlight_style
 import theme
+from machines_win import PairCodeEdit
 
 # Points between the outer edge of a field and its text: a one-point border and eight of padding.
 # A focus rule may trade a point of padding for a point of border; the text does not move.
@@ -149,6 +154,71 @@ class FieldPaddingTests(unittest.TestCase):
         arrow = style.subControlRect(QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxArrow, combo)
         words = combo.fontMetrics().horizontalAdvance(combo.currentText())
         self.assertGreaterEqual(arrow.left() - (text.left() + words), 6)
+
+    def test_closed_fields_paint_distinct_inset_hover_and_pressed_states(self):
+        class ClosedCombo(QComboBox):
+            def showPopup(self):
+                pass
+
+        self.host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        self.host.resize(400, 180)
+        self.host.show()
+        previous_dark = theme.is_dark()
+        self.addCleanup(lambda: (theme.set_dark(previous_dark), theme.apply_stylesheet(self.app)))
+        for dark in (True, False):
+            theme.set_dark(dark)
+            theme.apply_stylesheet(self.app)
+            for field_type in (QLineEdit, ClosedCombo, PairCodeEdit):
+                with self.subTest(dark=dark, field=field_type.__name__):
+                    field = field_type(self.host)
+                    field.setGeometry(30, 30, 320, 50)
+                    field.show()
+                    self.app.processEvents()
+                    target = field.rect().center()
+
+                    def ring_pixel():
+                        frame = field.grab().toImage()
+                        scale = frame.devicePixelRatio()
+                        return frame.pixelColor(round(target.x() * scale), round(highlight_style.INSET * scale))
+
+                    resting = ring_pixel()
+                    self.app.sendEvent(field, QEnterEvent(QPointF(target), QPointF(target), QPointF(target)))
+                    hovered = ring_pixel()
+                    QTest.mousePress(field, Qt.MouseButton.LeftButton, pos=target)
+                    pressed = ring_pixel()
+                    QTest.mouseRelease(field, Qt.MouseButton.LeftButton, pos=target)
+                    released = ring_pixel()
+                    field.close()
+                    self.assertEqual(len({pixel.name() for pixel in (resting, hovered, pressed)}), 3,
+                                     (resting.name(), hovered.name(), pressed.name()))
+                    self.assertEqual(released, hovered)
+                    self.assertNotEqual(pressed, QColor(theme.colour("ground")))
+
+    def test_closed_fields_paint_one_inset_focus_outline(self):
+        self.host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        self.host.resize(400, 180)
+        neutral = QLineEdit(self.host)
+        neutral.move(20, 100)
+        self.host.show()
+        self.app.setActiveWindow(self.host)
+        for field in (QLineEdit(self.host), QComboBox(self.host)):
+            with self.subTest(field=type(field).__name__):
+                field.setGeometry(30, 20, 300, 50)
+                field.show()
+                neutral.setFocus()
+                self.app.processEvents()
+                rest = field.grab().toImage()
+                field.setFocus(Qt.FocusReason.TabFocusReason)
+                self.app.processEvents()
+                self.assertTrue(field.hasFocus())
+                focus = field.grab().toImage()
+                scale = focus.devicePixelRatio()
+                edge = round(highlight_style.INSET * scale)
+                x = focus.width() // 2
+                changes = [y for y in range(edge + 3) if rest.pixel(x, y) != focus.pixel(x, y)]
+                self.assertTrue(changes)
+                self.assertGreaterEqual(min(changes), edge - 1)
+                field.close()
 
 
 if __name__ == "__main__":

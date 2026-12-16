@@ -377,6 +377,8 @@ class MobileAccessPageTests(unittest.TestCase):
                 self.addCleanup(row.deleteLater)
                 for initial in (True, False):
                     row.refresh({**entry, 'in_use': initial}, entry['name'], waiting, '')
+                    if entry is self.desktop and hasattr(row, 'more'):
+                        row.more.set_open(True)
                     row.show()
                     self.flush()
                     for enabled in (initial, not initial, initial):

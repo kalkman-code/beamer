@@ -46,7 +46,7 @@ class DesignHeaderLayoutTests(unittest.TestCase):
                     ideal = available * scale / len(sizes)
                     # Equal distribution still has to put each segment on the backing pixel grid.
                     for size in sizes:
-                        self.assertIn(size * scale, (math.floor(ideal), math.ceil(ideal)))
+                        self.assertAlmostEqual(size * scale, ideal, delta=1.0)
                     self.assertAlmostEqual(sum(sizes), available, delta=1 / scale)
                     self.assertGreater(min(sizes), 80)
                     self.assertIsNone(control.design_stage_host.superview())

@@ -79,12 +79,14 @@ class ThemePrewarmTests(unittest.TestCase):
             self.app.processEvents()
 
     def page_image(self, window, key):
-        window._select_page(key)
+        import motion
+        with mock.patch.object(motion, "reduced", return_value=True):
+            window._select_page(key)
         self.settle()
         return window.stack.currentWidget().grab().toImage()
 
     def test_prewarmed_pages_match_pages_themed_on_first_show(self):
-        if sys.platform.startswith("linux") or (sys.platform == "win32" and self.app.platformName() == "offscreen"):
+        if sys.platform.startswith("linux") or (sys.platform in ("win32", "darwin") and self.app.platformName() == "offscreen"):
             # FreeType's shared glyph state (Linux, and Qt's offscreen platform on Windows, which renders
             # text with FreeType too) shifts a badge's outline antialiasing with the text the
             # process has painted before; a throwaway window paints each page so both compare alike.

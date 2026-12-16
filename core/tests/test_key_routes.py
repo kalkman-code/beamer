@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import feature_flags, protocol, receiver
+from core import feature_flags, key_routes, peerlist, protocol, receiver
 from core.link import OutboundLink
 from core.tests.responder_harness import B, C, HERE, TOKENS, Initiator, Machine, entry, wait_for
 
@@ -33,7 +33,8 @@ class KeyRoutes(unittest.TestCase):
             key_routes=lambda: self.routes, key_route_sources=lambda: self.sources,
             key_route_links=lambda: self.outbound)
         with mock.patch.object(receiver, "LinkResponder", constructor):
-            self.machine = Machine([entry(B, "B"), entry(C, "C")], caps=["media_keys"]).start()
+            self.machine = Machine([entry(B, "B"), entry(C, "C")],
+                                   caps=["media_keys", protocol.MEDIA_SETUP_CAPABILITY]).start()
         self.addCleanup(self.machine.stop)
         self.r = self.machine.responder
 
@@ -71,11 +72,107 @@ class KeyRoutes(unittest.TestCase):
         self.assertFalse(self.r.route_key("media_next", True))
         self.assertFalse(self.r.route_key("media_next", False))
 
+    def test_denied_fixed_key_explains_the_actual_switch_once_and_stays_local(self):
+        b = self.link()
+        self.routes = {key: protocol.id_text(B) for key in ("volume_up", "volume_down", "f8")}
+        notices = []
+        self.r._key_notice = lambda peer, key, reason: notices.append(
+            key_routes.refusal_text(key, reason, "PC" if peer == protocol.id_text(B) else "Other"))
+        for key in ("volume_up", "volume_up", "volume_down", "f8"):
+            for down in (True, True, False):
+                self.assertIs(self.r.route_key(key, down), False)
+        self.assertEqual(len(notices), 2)
+        self.assertIn("On PC, turn on Let other computers send media keys here", notices[0])
+        self.assertIn("F8", notices[1])
+        self.assertIn("Allow this key", notices[1])
+        self.assertIsNone(peerlist.notice_page(notices[0]))
+        b.outbound._deal(protocol.Message({"type": key_routes.MEDIA_RECEIVE, "data": {"enabled": True}}), 0)
+        self.assertFalse(self.r.route_key("volume_up", True))
+        self.assertIn("More under Media keys", notices[-1])
+        self.assertFalse(self.r.route_key("volume_up", False))
+        b.outbound._deal(protocol.Message(protocol.accepts_msg(False)), 0)
+        self.assertFalse(self.r.route_key("volume_up", True))
+        self.assertIn("Input direction", notices[-1])
+        self.assertIsNone(self.sent(b))
+
+    def test_followed_media_refusal_returns_to_sender_only_for_a_recent_press(self):
+        b = self.link()
+        self.r._media_keys_allowed = lambda: False
+        self.assertEqual(b.answer(b.take())[0], protocol.MSG_ACCEPT)
+        for kind in (protocol.MSG_KEYDOWN, protocol.MSG_KEYDOWN, protocol.MSG_KEYUP):
+            self.assertIsNotNone(b.acked(b.key(kind, "volume_up")))
+        data = b.expect(key_routes.REFUSED)
+        self.assertEqual(data, {"key": "volume_up", "reason": "not_allowed"})
+        self.assertIsNone(b.expect(key_routes.REFUSED, timeout=.05))
+        self.assertFalse(any(item[0] == "key" for item in self.machine.injected()))
+        reply = protocol.Message({"type": key_routes.REFUSED, "data": data})
+        link = b.outbound
+        with mock.patch.object(link, "_call") as callback:
+            link._deal(reply, 0)
+            self.assertTrue(link.send_input(protocol.key_msg(protocol.MSG_KEYDOWN, "volume_up")))
+            link._deal(protocol.Message({"type": key_routes.REFUSED, "data": dict(data, text="invalid")}), 0)
+            callback.assert_not_called()
+            link._deal(reply, 0)
+            link._deal(reply, 0)
+            callback.assert_called_once_with(2, reply)
+            self.assertTrue(link.send_input(protocol.key_msg(protocol.MSG_KEYDOWN, "volume_up")))
+            link._reset_link_state()
+            link._deal(reply, 0)
+            self.assertEqual(callback.call_count, 1)
+
     def test_unconfigured_key_does_not_query_outbound_links(self):
         with mock.patch.object(self.r, "_key_route_transports") as links:
             self.assertIsNone(self.r.route_key("space", True))
             self.assertIsNone(self.r.route_key("space", False))
         links.assert_not_called()
+
+    def test_keyboard_media_refusal_is_per_peer_and_pinned_until_release(self):
+        from core.tests.test_key_route_capture import RouteCapture
+
+        b = self.link()
+        self.link(C)
+        tap = RouteCapture().mac(None)
+        tap.responder = self.r
+        b.outbound._deal(protocol.Message(type="key_route_grants", data={"keys": ["f5"]},
+                                          keyboard_media=False), 0)
+        self.assertTrue(b.outbound.key_route_ready("f5"))
+        self.r._away = lambda: C
+        self.assertIsNone(self.r.route_key("volume_up", True))
+        self.assertIsNone(self.r.route_key("volume_up", False))
+        self.r._away = lambda: B
+        self.assertIs(tap._route_key_event(14, {"data1": 0xA00}), False)
+        self.grants(b, [])  # Legacy peer with no keyboard_media field.
+        self.assertIs(tap._route_key_event(14, {"data1": 0xA01}), False)
+        self.assertIs(tap._route_key_event(14, {"data1": 0xB00}), False)
+        self.assertIsNone(self.r.route_key("volume_up", True))
+        self.assertIsNone(self.r.route_key("volume_up", False))
+
+    def test_keyboard_media_support_is_checked_again_after_reconnect(self):
+        link = self.link().outbound
+        self.r._away = lambda: B
+        for caps, expected in (((), False), (("media_keys",), None)):
+            link._caps = frozenset(caps)
+            link._reset_link_state()
+            for down in (True, False):
+                self.assertIs(self.r.route_key("media_play_pause", down), expected)
+
+    def test_setup_link_waits_for_live_permission_and_preserves_full_advanced_grants(self):
+        from core import key_routes
+        outbound = self.link(caps=("media_keys", protocol.MEDIA_SETUP_CAPABILITY)).outbound
+        outbound._reset_link_state()
+        self.assertFalse(outbound.keyboard_media_allowed)
+        advanced = sorted(key_routes.KEYS.difference(key_routes.MEDIA_KEYS))[:key_routes.MAX_KEYS]
+        keys = advanced + list(key_routes.MEDIA_KEYS)
+        message = key_routes.grants_message(keys, keyboard_media=True)
+        self.assertIsNone(key_routes.read(message))
+        self.assertIsNone(key_routes.read(key_routes.grants_message(keys[:-1], keyboard_media=True),
+                                          paired_media=True))
+        outbound._deal(protocol.Message(message), 0)
+        self.assertEqual(outbound.key_route_grants, frozenset(keys))
+        self.assertTrue(outbound.keyboard_media_allowed)
+        outbound._reset_link_state()
+        self.assertFalse(outbound.keyboard_media_allowed)
+        self.assertEqual(outbound.key_route_grants, frozenset())
 
     def test_media_send_policy_blocks_selected_media_but_not_function_keys(self):
         b = self.link()
@@ -168,6 +265,37 @@ class KeyRoutes(unittest.TestCase):
         self.assertTrue(self.r.route_key("volume_up", True))
         self.assertTrue(self.r.route_key("volume_up", False))
         self.assertIsNone(self.sent(b))
+
+    def test_master_revokes_only_incoming_media_while_sending_both_ways(self):
+        from core import key_routes, media_key_policy
+
+        b = self.link()
+        peer = protocol.id_text(B)
+        self.routes = {"volume_down": peer}
+        self.grants(b, ["volume_down"])
+        policy, self.sources = key_routes.receive_settings("send", {"f5": [peer]}, [peer], True)
+        mode = media_key_policy.changed_mode("send", "", "receive", True)
+        self.r._media_keys_allowed = lambda: media_key_policy.permits_receive(policy)
+        self.r._media_keys_send_allowed = lambda: media_key_policy.permits_send(policy)
+        self.r._media_keys_follow_pointer = lambda: media_key_policy.follows_pointer(policy, mode)
+        self.r._media_grants_allowed = lambda: media_key_policy.grants_allowed(policy, mode)
+        self.r.key_routes_changed()
+        self.assertTrue(self.r.route_key("volume_down", True))
+        self.assertEqual(self.sent(b), {"key": "volume_down", "down": True})
+        self.routed(b, "volume_up", True)
+        self.routed(b, "f5", True)
+        self.barrier(b)
+        self.assertIn(("key", "volume_up", True), self.machine.injector.seen())
+        self.assertIn(("key", "f5", True), self.machine.injector.seen())
+        mode = media_key_policy.changed_mode(policy, mode, "receive", False)
+        policy, self.sources = key_routes.receive_settings(policy, self.sources, [peer], False)
+        self.r.key_routes_changed()
+        self.assertIn(("key", "volume_up", False), self.machine.injector.seen())
+        self.assertNotIn(("key", "f5", False), self.machine.injector.seen())
+        self.assertEqual(self.r._key_route_allowed(self.r._links[B], self.sources), {"f5"})
+        self.assertIsNone(self.sent(b))
+        self.assertTrue(self.r.route_key("volume_down", False))
+        self.assertEqual(self.sent(b), {"key": "volume_down", "down": False})
 
     def test_receive_policy_revokes_media_grant_and_held_key_without_revoking_f5(self):
         b = self.link()
@@ -376,6 +504,35 @@ class KeyRoutes(unittest.TestCase):
         self.barrier(c)
         self.assertEqual(self.machine.injected(), [("key", "media_next", True), ("key", "media_next", False)])
         self.assertIsNone(self.r.owner)
+
+    def test_paired_media_consent_covers_only_that_pair_for_fixed_and_following_keys(self):
+        from core import key_routes
+        caps = ("media_keys", protocol.MEDIA_SETUP_CAPABILITY)
+        self.r._media_keys_allowed = lambda: False
+        allowed = {(protocol.id_text(B), protocol.key_id(TOKENS[B]))}
+        setup = mock.Mock(media_allowed=lambda peer, key: (peer, key) in allowed)
+        self.r._media_setup = lambda: setup
+        b, c = self.link(B, caps), self.link(C, caps)
+        self.assertEqual(b.expect("key_route_grants"), {"keys": sorted(key_routes.MEDIA_KEYS)})
+        self.assertEqual(c.expect("key_route_grants"), {"keys": []})
+        self.routed(c, "volume_up", True)
+        self.barrier(c)
+        self.routed(b, "f5", True)
+        self.routed(b, "volume_up", True)
+        self.barrier(b)
+        self.assertEqual(self.machine.injected(), [("key", "volume_up", True)])
+        self.assertEqual(b.answer(b.take())[0], "accept")
+        self.assertIsNotNone(b.acked(b.key("keydown", "media_next")))
+        self.assertIn(("key", "media_next", True), self.machine.injected())
+        allowed.clear()
+        self.r.key_routes_changed()
+        self.assertIn(("key", "volume_up", False), self.machine.injected())
+        self.assertIsNotNone(b.acked(b.key("keyup", "media_next")))
+        self.assertIn(("key", "media_next", False), self.machine.injected())
+        before = self.machine.injected()
+        self.routed(b, "volume_up", True)
+        self.assertIsNotNone(b.acked(b.key("keydown", "media_next")))
+        self.assertEqual(self.machine.injected(), before)
 
     def test_pending_injection_keeps_consent_and_recovers_without_republishing_grants(self):
         ready = False
@@ -707,5 +864,6 @@ class KeyRouteValidation(unittest.TestCase):
             {"type": "key_route", "data": {"key": "f1", "down": True, "us": "a"}},
             {"type": "key_route_grants", "data": {"keys": ["f1"] * 33}},
             {"type": "key_route_grants", "data": {"keys": ["f1", "a"]}},
+            {"type": "key_route_grants", "data": {"keys": []}, "keyboard_media": 1},
         ):
             self.assertIsNone(routes.read(message), message)

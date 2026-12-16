@@ -20,6 +20,10 @@ class Backend:
         self.flags = dict(effects=False, resistance_px=0, topology=1)
         self.decisions = []
         self.status = "accepted"
+        self.session = object()
+
+    def remote_session(self, peer):
+        return self.session
 
     def displays(self):
         return {"screen": return_edge.Rect(0, 0, 100, 100)}
@@ -116,6 +120,41 @@ class AssignmentRuntime(unittest.TestCase):
         self.assertTrue(runtime.queue_hotkey("ctrl+alt+n"))
         runtime.tick()
         self.assertEqual(self.backend.decisions[-1][0], "remote")
+
+    def test_disconnected_or_reconnected_peer_never_gets_a_waiting_shortcut(self):
+        runtime = self.runtime({"actions": [row("next", shape="hotkey", hotkey="ctrl+alt+n",
+                                                peer=PEER)]})
+        self.backend.session = None
+        self.assertFalse(runtime.queue_hotkey("ctrl+alt+n"))
+        self.backend.session = object()
+        self.assertTrue(runtime.queue_hotkey("ctrl+alt+n"))
+        self.backend.flags["modifiers"] = True
+        runtime.tick()
+        self.backend.session = object()
+        self.backend.flags["modifiers"] = False
+        runtime.tick()
+        self.assertEqual(self.backend.decisions, [])
+
+    def test_locked_command_is_dropped_before_unlock(self):
+        runtime = self.runtime({"accept_remote": True})
+        self.backend.flags["locked"] = True
+        self.assertTrue(runtime.command("next"))
+        runtime.tick()
+        self.backend.flags["locked"] = False
+        runtime.tick()
+        self.assertEqual(self.backend.decisions, [])
+
+    def test_lost_session_invalidates_an_asynchronous_native_post(self):
+        runtime = self.runtime({"accept_remote": True})
+        self.backend.status = "queued"
+        self.assertTrue(runtime.command("next", allowed=lambda: self.backend.session is not None))
+        runtime.tick()
+        request = self.backend.decisions[0][1].request_id
+        self.assertTrue(runtime.request_active(request))
+        self.backend.session = None
+        self.assertFalse(runtime.request_active(request))
+        self.backend.session = object()
+        self.assertFalse(runtime.request_active(request))
 
     def test_hotkey_waits_for_safe_tick_and_does_not_repeat(self):
         runtime = self.runtime({"actions": [row("next", shape="hotkey", hotkey="ctrl+alt+n")]})

@@ -454,6 +454,8 @@ class ND1RowsTests(unittest.TestCase):
             for key, switch in self.control.same_checks.items():
                 self.control._select_page("computers")
                 if key != "everything":
+                    self.control.sharing_more.set_open(True)
+                    settle(self.window)
                     click(self.window, self.control.same_group_rows[key].home_link.view)
                 for _ in range(3):
                     settle(self.window)
@@ -1020,11 +1022,18 @@ class ND1RowsTests(unittest.TestCase):
             self.window.setFrame_display_(((100000, 100000), (width, 900)), False)
             for page, scroll in self.control.pages.items():
                 self.control._select_page(page)
+                for disclosure in self.control.grouped_disclosures.get(page, ()):
+                    disclosure.set_open(True)
                 for _ in range(3):
                     settle(self.window)
                 pills = [row.value_pill for row in list_rows(scroll.documentView()) if hasattr(row, "value_pill")]
                 pills.extend(section.row.state_well for section in
                              batch_geometry.Batch02RowGeometryTests.sections(scroll.documentView()))
+                seen = set(pills)
+                for view in walk(scroll.documentView()):
+                    if getattr(view, "field_control", None) is not None and view not in seen:
+                        pills.append(view)
+                        seen.add(view)
                 for pill in pills:
                     if not _shown(pill):
                         continue

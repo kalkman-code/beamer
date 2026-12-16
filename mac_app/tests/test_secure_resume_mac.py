@@ -53,7 +53,7 @@ class SecureDesktopResumeTests(Base):
         self.switch_desktop(False)
         self.link.down(self.controller, "Office PC refused the connection", kind="refused")
         self.assertFalse(self.controller.redirecting)
-        self.assertEqual(self.alerts, ["Lost the link to Office PC"])
+        self.assertEqual(self.alerts, ["Lost the link to Office PC. If Windows is waiting for a sign-in or permission, use the keyboard on Office PC."])
 
     def test_locking_closes_the_fallback_too_and_the_pc_is_dialled_again(self):
         self.drive()
@@ -85,7 +85,7 @@ class SecureDesktopResumeTests(Base):
         self.clock.value += owner.RESUME_WAIT + 0.1
         self.controller._owner_tick()
         self.assertFalse(self.controller.redirecting)
-        self.assertEqual(self.alerts, ["Lost the link to Office PC"])
+        self.assertEqual(self.alerts, ["Lost the link to Office PC. If Windows is waiting for a sign-in or permission, use the keyboard on Office PC."])
 
     def test_a_mac_or_a_stalled_link_still_comes_home_at_once(self):
         self.drive(platform="macos")
@@ -95,7 +95,7 @@ class SecureDesktopResumeTests(Base):
         self.drive()
         self.link.down(self.controller)
         self.assertFalse(self.controller.redirecting)
-        self.assertEqual(self.alerts, ["Lost the link to Office PC"])
+        self.assertEqual(self.alerts, ["Lost the link to Office PC. Check that Beamer is open there. It will reconnect automatically."])
         self.assertEqual(self.refreshed, [])
 
 

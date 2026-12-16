@@ -564,14 +564,14 @@ class ComingHomeTests(Base):
     def test_losing_the_link_brings_input_home(self):
         self.link.down(self.controller)
         self.assertFalse(self.controller.redirecting)
-        self.assertEqual(self.alerts, ["Lost the link to Office PC"])
+        self.assertEqual(self.alerts, ["Lost the link to Office PC. Check that Beamer is open there. It will reconnect automatically."])
         self.assertEqual(FakeQuartz.associate_calls[-1], True)
 
     def test_no_answer_within_a_second_brings_input_home(self):
         self.clock.value += 1.2
         self.controller._owner_tick()
         self.assertFalse(self.controller.redirecting)
-        self.assertEqual(self.alerts, ["Office PC did not answer"])
+        self.assertEqual(self.alerts, ["Office PC did not answer. Check that Beamer is open there and try again."])
 
     def test_an_accept_keeps_input_there(self):
         self.arrives(protocol.accept_msg(1))

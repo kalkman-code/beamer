@@ -27,17 +27,23 @@ Free, with no account. Mac, Windows and Linux downloads are on the [releases pag
 |---|---|---|
 | macOS 13 or later, Apple silicon or Intel | `Beamer-<version>.dmg` | One universal app, signed and notarised by Apple |
 | Windows 10 and 11 | `Beamer-Setup-<version>.exe` | Signed with a Certum code-signing certificate; SmartScreen may still warn, see step 1 below |
-| Linux | Download the DEB, RPM or Flatpak bundle from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). | 64-bit x86. See [Install on Linux](#install-on-linux) for source builds. |
+| Linux | [Install on Linux](#install-on-linux) with a DEB, RPM or Flatpak bundle. | 64-bit x86 and, from 1.6.1, arm64. |
 
 ### Install on Linux
+
+Choose the file on the [releases page](https://github.com/kalkman-code/beamer/releases/latest) that matches the output of `uname -m`. Beamer 1.6.0 has downloads for 64-bit x86 (`x86_64`) only. Beamer 1.6.1 adds arm64 (`aarch64`) for all three formats.
+
+Run the command for your system in your downloads folder. The examples use 1.6.2 on 64-bit x86. On arm64, use the `aarch64` filename shown above each command. For other versions, use the filename you downloaded.
 
 You can also build from source with the Arch `PKGBUILD` or the Nix flake. There is no AppImage.
 
 #### Debian and Ubuntu (`.deb` / `apt`)
 
-On 64-bit x86 Debian 13 or Ubuntu 24.04, download `Beamer-<version>-x86_64.deb` from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). Run this command in your downloads folder, replacing `1.6.0` with the version you downloaded.
+For Debian 13 or Ubuntu 24.04, download `Beamer-1.6.2-x86_64.deb` or `Beamer-1.6.2-aarch64.deb`.
 
-`sudo apt install ./Beamer-1.6.0-x86_64.deb`
+```sh
+sudo apt install ./Beamer-1.6.2-x86_64.deb
+```
 
 Because the native `.deb` runs outside a Flatpak sandbox, it can also use native PipeWire audio and direct Wayland clipboard fallback on desktops whose portal does not expose `org.freedesktop.portal.Clipboard` (such as Pop!_OS COSMIC). To build a `.deb` locally on Ubuntu 24.04 (or inside `packaging/linux/Containerfile.ubuntu`):
 
@@ -47,9 +53,11 @@ python3 packaging/linux/build.py --format deb --output /tmp/beamer-deb
 
 #### Fedora (`.rpm` / `dnf`)
 
-On 64-bit x86 Fedora 44, download `Beamer-<version>-x86_64.rpm` from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). Run this command in your downloads folder, replacing `1.6.0` with the version you downloaded.
+For Fedora 44, download `Beamer-1.6.2-x86_64.rpm` or `Beamer-1.6.2-aarch64.rpm`.
 
-`sudo dnf install ./Beamer-1.6.0-x86_64.rpm`
+```sh
+sudo dnf install ./Beamer-1.6.2-x86_64.rpm
+```
 
 To build an `.rpm` locally on Fedora 44:
 
@@ -95,15 +103,15 @@ The module installs Beamer and configures a `beamer` systemd user service starti
 
 #### Flatpak (distro-independent)
 
-Download the Flatpak bundle for 64-bit x86 from the [releases page](https://github.com/kalkman-code/beamer/releases/latest). On Debian or Ubuntu, install Flatpak with `sudo apt install flatpak`, then log out and back in.
+Download `Beamer-1.6.2-x86_64.flatpak` or `Beamer-1.6.2-aarch64.flatpak`. On Debian or Ubuntu, install Flatpak with `sudo apt install flatpak`, then log out and back in.
 
-Run this command in your downloads folder, using the version number on your file. Flatpak may need to download the KDE runtime from Flathub.
+Flatpak may need to download the KDE runtime from Flathub.
 
 ```sh
-flatpak install --user ./Beamer-1.6.0-x86_64.flatpak
+flatpak install --user ./Beamer-1.6.2-x86_64.flatpak
 ```
 
-On Wayland, allow both desktop prompts so Beamer can send and receive input. On systems without the InputCapture portal, use X11. For an arm64 build, follow the [Flatpak build instructions](docs/flatpak-build.md).
+On Wayland, allow both desktop prompts so Beamer can send and receive input. On systems without the InputCapture portal, use X11. To build from source, follow the [Flatpak build instructions](docs/flatpak-build.md).
 
 ## Quick start
 
@@ -122,8 +130,7 @@ On Wayland, allow both desktop prompts so Beamer can send and receive input. On 
    with it. Cross back through the edge or use the shortcut again.
 
 The first time Beamer opens, Readiness shows Set up Beamer. It shows one step at a time, and
-only the steps this machine still needs. On a Mac these are Accessibility, Input Monitoring, Local
-Network, Screen Recording and pairing. On Windows they are a Windows Firewall check, Control
+only the steps this machine still needs. On a Mac these are Accessibility, Input Monitoring, Local Network and pairing. macOS asks for other permissions, such as System Audio Recording and Microphone, when you first use the feature that needs them. On Windows they are a Windows Firewall check, Control
 administrator windows, a step for sign-in and permission prompts, and pairing. The sign-in step
 shows only when the secure desktop service is not installed. On Linux under Wayland they are the
 desktop's permission prompts and pairing. Each step has Skip, and Skip setup closes the rest. To
@@ -162,6 +169,7 @@ machine's settings.
   pairing between every pair of machines in it.
 - **Copy and paste between computers.** Text and images follow you when you switch. You can also copy files to a paired computer that accepts transfers.
 - **Hear the computer you control.** Play its sound through your speakers or headphones.
+- **Mix the sound.** On the Audio page, choose where each computer's sound plays, set levels for computers and apps, and mute sound where it leaves or where it plays.
 - **Match your desk.** Arrange individual displays on the Crossing map. You can choose separate computers for keyboard and mouse input.
 - **Your shortcuts still work.** Between a Mac and Windows, Cmd becomes Ctrl and Option becomes
   Alt, so Cmd+C copies there too. The PC gets the reverse. Between two Macs or two PCs, each key
@@ -205,14 +213,17 @@ Each machine has its own settings window and makes its own choices about how inp
 Both sidebars end with the version and a link to kalkmancode.co.uk/beamer, and both menus have
 About Beamer.
 
-| Page | Mac | Windows |
-|---|---|---|
-| Overview | Paired machines, where input is, the links and their round trips, Send input and Pause crossing, a switch per direction, Same on all machines, start at login, the update check | Paired machines, where input is, the links and their round trips, Send input and Pause crossing, a switch per direction, Same on all machines, start at sign-in, the update check |
-| Permissions | Accessibility and Input Monitoring, with Relaunch Beamer | None; the firewall check is on Connection |
-| Crossing | A drawing of the arrangement, the ways in for each machine (edge, part of the edge, corner, notch), the full-screen hold, resistance, the shortcut and jump keys | A drawing of the arrangement, the ways in for each machine (edge, part of the edge, corner), the full-screen hold, resistance, the shortcut and jump keys |
-| Keyboard | Key mapping, what stays on this Mac, each peer's pointer and scroll speed | Key mapping, including a Mac layout, what stays on this PC, each peer's pointer and scroll speed |
-| Design | Crossing and switch styles, colours, Size and Length, landing animation, Match design, notch and trackpad controls, window appearance (System, Light or Dark) | Crossing and switch styles, colours, Size and Length, landing animation, Match design, window appearance (System, Light or Dark) |
-| Connection | Hide addresses, a peer's address, port and pairing details | Whether Windows Firewall lets a peer in and what to do if not; hide addresses; this PC's address, port and pairing details |
+| Page | Mac and Windows |
+|---|---|
+| **Overview** | paired status, response time, everyday switches, **More** |
+| **Crossing** | screen map, edges/corners/notch, **Centre pointer when leaving**, full-screen hold, resistance, shortcut and jump keys |
+| **Keys & mouse** | key mapping, **Media keys go to**, stays-here list, pointer/scroll speed, **More** |
+| **Design** | styles, colour packs, custom colours, size/length, landing animation, notch/trackpad options |
+| **Transfers** | clipboard and file-receiving permissions, **More** |
+| **Audio** | Audio mixer: **Play on**, **Follow keyboard and mouse**, per-computer level/meter/mute, **Only this one**, **App mixer**, **Mute all**, **More** -> **Volume limit**, shared microphone |
+| **Computers** | pairing, addresses, per-computer access, **More** |
+| **Readiness** | first-launch setup, macOS permissions, Windows Firewall, administrator windows and secure desktop approvals |
+| **App** | startup, appearance, language, sidebar grouping, **Updates** |
 
 Each machine sets its own zones and the machine beyond each one. These settings stay local even
 when Same on all machines is on.

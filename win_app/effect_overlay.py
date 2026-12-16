@@ -375,7 +375,8 @@ def edge_region(edge: str, rects, origin, pointer=None, part=None) -> dict:
 class EffectOverlay(QWidget):
     """One window for every effect on this PC, departures and arrivals alike."""
 
-    def __init__(self, on_failure=None, fixed_geometry: bool = False) -> None:
+    def __init__(self, on_failure=None, fixed_geometry: bool = False,
+                 frame_sized_fallback: bool = False) -> None:
         super().__init__(
             None,
             Qt.WindowType.Tool
@@ -390,6 +391,8 @@ class EffectOverlay(QWidget):
         self.failed = False
         self._on_failure = on_failure
         self._fixed_geometry = fixed_geometry
+        self._frame_sized_fallback = bool(fixed_geometry and frame_sized_fallback)
+        self._using_fixed_geometry = bool(fixed_geometry)
         self._fixed_geometry_ready = False
         self._dirty_rect = QRect()
         self._hide_after_paint = False
@@ -615,12 +618,29 @@ class EffectOverlay(QWidget):
         self._timer.stop()
         self._pens = []
         self._hide_after_paint = False
-        if self._fixed_geometry and not self._dirty_rect.isNull():
+        if self._using_fixed_geometry and not self._dirty_rect.isNull():
             self.update(self._dirty_rect)
         self._dirty_rect = QRect()
         self.hide()
         self.resize(1, 1)
         design_policy.SURFACES.release(self)
+
+    def _surface_scale(self) -> float:
+        return max((screen.devicePixelRatio() for screen in QGuiApplication.screens()), default=1.0)
+
+    def _use_fixed_geometry(self, scale: float) -> bool:
+        if not self._fixed_geometry:
+            return False
+        if not self._frame_sized_fallback:
+            return True
+        if self._desk.width() <= 0 or self._desk.height() <= 0:
+            return False
+        try:
+            needed = design_policy.surface_bytes(self._desk.width(), self._desk.height(), scale, 2)
+        except design_policy.RenderLimit:
+            return False
+        other = design_policy.SURFACES.used - design_policy.SURFACES.reservations.get(self, 0)
+        return other + needed <= design_policy.SURFACE_BYTES
 
     def _start(self, now: float, point=None) -> bool:
         """Starts the frame timer if it is not running, and says whether it did: the event that
@@ -650,6 +670,16 @@ class EffectOverlay(QWidget):
                           for g in (screen.geometry() for screen in QGuiApplication.screens())]
         self._ticked_at = now
         self._fixed_geometry_ready = False
+        if self._using_fixed_geometry and not self._use_fixed_geometry(self._surface_scale()):
+            # The desktop grew past the 32 MiB surface ceiling (for example, a HiDPI or
+            # second display connected): release any idle desktop-sized surface before
+            # falling back to frame-sized surfaces.
+            self._using_fixed_geometry = False
+            self._dirty_rect = QRect()
+            self._hide_after_paint = False
+            self.hide()
+            self.resize(1, 1)
+            design_policy.SURFACES.release(self)
         if self._budget.rate:
             start_paced(self._timer, self)
         return True
@@ -745,11 +775,12 @@ class EffectOverlay(QWidget):
         box = union_bounds(pens, MARGIN)
         if box is None:
             self._pens = []
-            if self._fixed_geometry:
+            if self._using_fixed_geometry:
                 self._clear_fixed()
                 return
             if not self.player.busy:
                 self._timer.stop()
+                design_policy.SURFACES.release(self)
             self.hide()
             return
         x0 = max(0, math.floor(box[0]))
@@ -758,16 +789,20 @@ class EffectOverlay(QWidget):
         y1 = min(self._desk.height(), math.ceil(box[3]))
         if x1 <= x0 or y1 <= y0:
             self._pens = []
-            if self._fixed_geometry:
+            if self._using_fixed_geometry:
                 self._clear_fixed()
                 return
+            if not self.player.busy:
+                self._timer.stop()
+                design_policy.SURFACES.release(self)
             self.hide()
             return
         self._pens = pens
         frame = QRect(self._desk.x() + x0, self._desk.y() + y0, x1 - x0, y1 - y0)
-        surface = self._desk if self._fixed_geometry else frame
+        scale = self._surface_scale()
+        use_fixed = self._use_fixed_geometry(scale)
+        surface = self._desk if use_fixed else frame
         try:
-            scale = max((screen.devicePixelRatio() for screen in QGuiApplication.screens()), default=1.0)
             design_policy.check_surfaces([(surface.width(), surface.height(), scale, 2)])
             design_policy.SURFACES.reserve(self, [(surface.width(), surface.height(), scale, 2)])
         except design_policy.RenderLimit:
@@ -778,7 +813,8 @@ class EffectOverlay(QWidget):
             self._hide_artwork()
             return
         self._generation_elapsed = time.perf_counter() - started
-        if self._fixed_geometry:
+        self._using_fixed_geometry = use_fixed
+        if use_fixed:
             current = QRect(x0, y0, x1 - x0, y1 - y0)
             dirty = current.united(self._dirty_rect)
             self._dirty_rect = current
@@ -793,6 +829,9 @@ class EffectOverlay(QWidget):
             edge_glow.keep_on_top(self)
             self.update(dirty)
             return
+        self._dirty_rect = QRect()
+        self._fixed_geometry_ready = False
+        self._hide_after_paint = False
         self._offset = (float(x0), float(y0))
         if frame != self.geometry():
             self.setGeometry(frame)
@@ -821,11 +860,12 @@ class EffectOverlay(QWidget):
             self._fail("replaying")
             return
         painter.end()
-        if self._budget.observe(self._generation_elapsed + time.perf_counter() - started):
-            if self._budget.rate:
-                start_paced(self._timer, self, max_rate=self._budget.limit)
-            else:
-                self._hide_artwork()
+        if self._pens or self._using_fixed_geometry:
+            if self._budget.observe(self._generation_elapsed + time.perf_counter() - started):
+                if self._budget.rate:
+                    start_paced(self._timer, self, max_rate=self._budget.limit)
+                else:
+                    self._hide_artwork()
         if self._hide_after_paint:
             self._hide_after_paint = False
             self.hide()

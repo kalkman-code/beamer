@@ -211,7 +211,7 @@ class TileResizeMac(Page):
 
     def test_off_hint_omits_resize_and_profiles_on_hint_is_preserved(self):
         window, _canvas = self.canvas()
-        easy_hint = "Drag screens so edges touch to link them. Click any edge or corner to change what it does."
+        easy_hint = "Drag to arrange. Click an edge to change it. More tips"
         self.assertNotIn('resize', window.atlas_canvas_hint.text)
         self.assertEqual(window.atlas_canvas_hint.text, easy_hint)
         window.ways_switch._toggle()

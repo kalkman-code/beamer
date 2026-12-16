@@ -360,6 +360,12 @@ class GroupedReadiness(fixture.QtPortPages):
         self.assertEqual(set(page.sections), {'paired', 'this-computer', 'connection', 'groups', 'settings-sharing'})
         self.assertFalse(page.findChildren(QScrollArea))
         self.assertTrue(window.machines.groups.isVisibleTo(page))
+        self.assertFalse(window.groups_more.is_open)
+        self.assertFalse(window.sharing_more.is_open)
+        self.assertFalse(window.machines.groups.create.isVisibleTo(page))
+        window.groups_more.set_open(True)
+        window.sharing_more.set_open(True)
+        settle(self.app)
         self.assertTrue(window.machines.groups.create.isVisibleTo(page))
         sharing = page.sections['settings-sharing']
         master = next(row for row in sharing.rows if row.control is window.same_master_switch)

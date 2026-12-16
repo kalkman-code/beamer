@@ -6,13 +6,14 @@ import unittest
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from core import feature_flags, protocol, setup_once
+from core import audio_product, feature_flags, protocol, setup_once
 from core.tests.app_methods import load_methods
 from settings_store import SettingsError, SettingsStore
 
 
 def setUpModule():
-    unittest.enterModuleContext(patch.object(feature_flags, 'PAIRED_SETUP_ENABLED', True))
+    if not feature_flags.PAIRED_SETUP_ENABLED:
+        raise AssertionError('PAIRED_SETUP_ENABLED must default to True')
 
 
 class MacSetupTests(TestCase):
@@ -28,6 +29,7 @@ class MacSetupTests(TestCase):
         self.store = self.window.settings_store = SettingsStore(Path(directory.name) / "local.json")
         self.store.load()
         self.setup = Mock()
+        self.setup.media_access.return_value = ()
         self.window.controller = SimpleNamespace(paired_setup=self.setup, files_settings_changed=Mock())
         self.window._tick_pinned_portal = Mock()
         self.peer = protocol.id_text(b"p" * 16)
@@ -67,3 +69,36 @@ class MacSetupTests(TestCase):
         self.window._reflect_paired_setup()
         note.view.setHidden_.assert_called_with(True)
         self.widgets.stack.return_value.setHidden_.assert_called_with(True)
+
+    def test_consent_return_key_declines_and_withdrawal_ends_the_same_sheet(self):
+        import setup_once_ui
+
+        alert = setup_once_ui.consent_alert("Desk", "screen_view")
+        turn_on, later = alert.buttons()
+        self.assertEqual(turn_on.keyEquivalent(), "")
+        self.assertEqual(later.keyEquivalent(), "\r")
+        window, answer, sheet = Mock(), Mock(), Mock()
+        sheet.accessoryView.return_value = None
+        sheet.buttons.return_value = ()
+        window.isVisible.return_value = True
+        window.attachedSheet.return_value = None
+        with patch.object(setup_once_ui, "consent_alert", return_value=sheet):
+            window.isVisible.return_value = False
+            self.assertFalse(setup_once_ui.show(window, "Desk", "screen_view", answer))
+            sheet.runModal.assert_not_called()
+            answer.assert_not_called()
+            window.isVisible.return_value = True
+            dismiss = setup_once_ui.show(window, "Desk", "screen_view", answer)
+        sheet.window().orderFrontRegardless.assert_called_once_with()
+        dismiss()
+        sheet.window().orderOut_.assert_called_once_with(None)
+        answer.assert_called_once_with(False)
+
+    def test_play_on_clears_only_this_source_mute_and_preserves_output(self):
+        raw = audio_product.set_peer_route(dict(output="speakers"), self.peer, muted=True, volume=29)
+        other = protocol.id_text(b"z" * 16)
+        raw = audio_product.set_peer_route(raw, other, muted=True)
+        self.store.set_audio_follow(raw)
+        self.assertTrue(self.window._paired_setup_apply(self.peer, "audio_switch_receive", True))
+        updated = self.store.current()["audio_follow"]
+        self.assertEqual(updated, audio_product.set_peer_route(raw, self.peer, muted=False))

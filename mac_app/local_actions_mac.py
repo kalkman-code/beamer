@@ -12,7 +12,7 @@ import desktop_mac
 import input_injector_mac
 import crossing
 import shell_windows_mac
-from core import local_actions, return_edge
+from core import local_actions, protocol, return_edge
 
 
 def motion_origin(previous, current, dx, dy, displays):
@@ -65,13 +65,7 @@ class Backend:
         display and none of them ever fires. UUID keys come first so a lookup by pointer position
         keeps the stable key.
         """
-        stable = desktop_mac.stable_display_map()
-        shown = dict(stable)
-        known = list(stable.values())
-        for index, rect in desktop_mac.display_map().items():
-            if index not in shown and rect in known:
-                shown[index] = rect
-        return shown
+        return local_actions.action_displays(desktop_mac.stable_display_map(), desktop_mac.display_map())
 
     def pointer(self):
         return desktop_mac.cursor_position()
@@ -175,6 +169,13 @@ class Backend:
         context = self.observation.get("window"), self.observation.get("app")
         AppHelper.callAfter(self._switch_main, decision, topology, context)
         return "queued"
+
+    def remote_session(self, peer):
+        link = self.controller._peers_up.get(peer)
+        if link is not None and link.live() and protocol.DESKTOP_ACTION_CAPABILITY in link.caps:
+            return link.desktop_action_session()
+        responder = self.controller.responder
+        return responder.desktop_action_session(protocol.read_id(peer)) if responder is not None else None
 
     def remote(self, decision):
         if not decision.peer or not self.controller.send_desktop_action(

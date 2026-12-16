@@ -4,9 +4,11 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import PropertyMock, patch
 
+import qt_geometry_collector
 import test_map160
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
@@ -60,9 +62,27 @@ class OverviewOVR3(test_map160.PageMap):
                    abs(image.pixelColor(x, y).blue() - signal.blue())) < 30
         )
 
+    def test_summary_keeps_only_daily_switches_and_reveals_details_without_saving(self):
+        self.prepare()
+        page = self.overview()
+        self.assertEqual(set(page.controls), {'profile', 'crossing', 'send', 'receive'})
+        self.assertEqual(set(page.links), {'computers'})
+        before = Path(self.window.config_path).read_bytes()
+        self.assertFalse(page.more.is_open)
+        self.assertFalse(page.node_switch.isVisibleTo(self.window))
+        for key in ('crossing', 'send', 'receive'):
+            self.assertTrue(page.controls[key].isVisibleTo(self.window))
+            self.assertTrue(page.reasons[key].text())
+        self.click(page.more.button)
+        self.assertTrue(page.node_switch.isVisibleTo(self.window))
+        self.assertTrue(page.fields.isVisibleTo(self.window))
+        self.click(page.more.button)
+        self.assertEqual(Path(self.window.config_path).read_bytes(), before)
+
     def test_node_status_keeps_the_standard_card_text_inset(self):
         self.prepare()
         page = self.overview()
+        self.click(page.more.button)
         card = page.node_card
         status = QRect(page.node_status.mapTo(card, QPoint()), page.node_status.size())
         self.assertEqual(status.left(), page.node_switch.mapTo(card, QPoint()).x())
@@ -239,7 +259,8 @@ class OverviewOVR3(test_map160.PageMap):
             window.resize(*window.minimumSize().toTuple())
             fixture.settle(self.app)
             scroll = window.stack.currentWidget()
-            self.assertTrue(page.quick.isHidden())
+            self.assertTrue(page.more.is_open)
+            self.assertTrue(all(page.rows[key].isHidden() for key in model.QUICK_HELP))
             self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
             self.assertTrue(page.node_status.visibleRegion().contains(page.node_status.rect()))
             self.capture_state('Parent policy applied and local controls are read-only', page.node_switch)
@@ -379,7 +400,8 @@ class OverviewOVR3(test_map160.PageMap):
 
         if minimum_height:
             self.assertTrue(page.connection_metrics.isHidden())
-        self.assertEqual(page.quick.isHidden(), context_only)
+        self.assertFalse(page.quick.isHidden())
+        self.assertEqual(page.node_switch.isVisibleTo(window), page.more.is_open)
         groups = {group for group, _title, _rows in model.GROUPS
                   if group == 'computers' or not context_only}
         expected = {key for group, _title, rows in model.GROUPS if group in groups for key, _caption, _kind in rows}
@@ -387,8 +409,10 @@ class OverviewOVR3(test_map160.PageMap):
         groups.add('profile')
         visible_rows = {key for key, row in page.rows.items() if row.isVisibleTo(window)}
         self.assertEqual(visible_rows, expected | {'computers'} | ({'readiness'} if attention else set()))
-        views = {'panel': page.panel, 'pair': page.pair, 'node': page.node_switch,
+        views = {'panel': page.panel, 'pair': page.pair, 'more': page.more.button,
                  'manage/profile': page.profile_manage, 'scope/profile': page.profile_scope}
+        if page.more.is_open:
+            views['node'] = page.node_switch
         if page.history.isVisibleTo(window):
             views['chart'] = page.history
         for key, group in page.groups.items():
@@ -454,17 +478,12 @@ class OverviewOVR3(test_map160.PageMap):
         for key, caption in page.captions.items():
             if not caption.isVisibleTo(window):
                 continue
-            # Menu captions stay on one line beside their chevrons.
             self.assertNotIn('…', caption.text(), key)
-            if key in ('input', 'output'):
-                metrics = caption.fontMetrics()
-                # Input may wrap a long translation; here it still has room for one line.
-                self.assertEqual(caption.wordWrap(), key == 'input', key)
-                self.assertGreaterEqual(caption.contentsRect().width(), metrics.horizontalAdvance(caption.text()), key)
-                self.assertLess(caption.height(), 2 * metrics.lineSpacing(), key)
-            else:
-                self.assertTrue(caption.wordWrap(), key)
+            if caption.wordWrap():
                 self.assertGreaterEqual(caption.height() + 1, caption.heightForWidth(caption.width()), key)
+            else:
+                self.assertGreaterEqual(caption.contentsRect().width(),
+                                        caption.fontMetrics().horizontalAdvance(caption.text()), key)
         for key, link in page.links.items():
             if page.rows[key].isVisibleTo(window):
                 self.assertGreaterEqual(link.height(), 30, key)
@@ -481,13 +500,82 @@ class OverviewOVR3(test_map160.PageMap):
     def collector(self):
         path = os.environ.get('BEAMER_QT_GEOMETRY_COLLECTOR')
         folder = os.environ.get('BEAMER_MAP160_EVIDENCE')
-        if not path or not folder:
+        if not path:
             return None
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('ovr3_geometry_collector', path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        resolved = qt_geometry_collector.resolve_collector_path(path)
+        if not folder:
+            return None
+        return qt_geometry_collector.load_collector('ovr3_geometry_collector', resolved)
+
+    def test_collector_refuses_relative_path_and_loads_absolute_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            marker = root / 'executed.txt'
+            script = root / 'collector.py'
+            script.write_text(
+                f"from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('ran', encoding='utf-8')\n"
+                f"COLLECTOR_OK = True\n",
+                encoding='utf-8',
+            )
+            nested = root / 'sub'
+            nested.mkdir()
+
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('BEAMER_QT_GEOMETRY_COLLECTOR', None)
+                os.environ.pop('BEAMER_MAP160_EVIDENCE', None)
+                self.assertIsNone(self.collector())
+
+            previous_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                for evidence in ('', str(root)):
+                    for bad_path in ('collector.py', './collector.py', f'../{root.name}/collector.py'):
+                        with self.subTest(evidence=bool(evidence), bad_path=bad_path), patch.dict(
+                            os.environ,
+                            {'BEAMER_QT_GEOMETRY_COLLECTOR': bad_path, 'BEAMER_MAP160_EVIDENCE': evidence},
+                            clear=False,
+                        ):
+                            with self.assertRaises(ValueError):
+                                self.collector()
+                self.assertFalse(marker.exists())
+            finally:
+                os.chdir(previous_cwd)
+
+            with patch.dict(
+                os.environ,
+                {'BEAMER_QT_GEOMETRY_COLLECTOR': str(script), 'BEAMER_MAP160_EVIDENCE': ''},
+                clear=False,
+            ):
+                self.assertIsNone(self.collector())
+            self.assertFalse(marker.exists())
+
+            with patch.dict(
+                os.environ,
+                {'BEAMER_QT_GEOMETRY_COLLECTOR': str(root / 'missing.py'), 'BEAMER_MAP160_EVIDENCE': str(root)},
+                clear=False,
+            ):
+                with self.assertRaises(FileNotFoundError):
+                    self.collector()
+
+            with patch.dict(
+                os.environ,
+                {'BEAMER_QT_GEOMETRY_COLLECTOR': str(root), 'BEAMER_MAP160_EVIDENCE': str(root)},
+                clear=False,
+            ):
+                with self.assertRaises(ValueError):
+                    self.collector()
+
+            with patch.dict(
+                os.environ,
+                {'BEAMER_QT_GEOMETRY_COLLECTOR': str(nested / '..' / 'collector.py'), 'BEAMER_MAP160_EVIDENCE': str(root)},
+                clear=False,
+            ):
+                loaded = self.collector()
+            self.assertIsNotNone(loaded)
+            self.assertTrue(loaded.COLLECTOR_OK)
+            self.assertEqual(Path(loaded.__file__), script.resolve())
+            self.assertTrue(marker.exists())
 
     def scene(self, collector, page, ident):
         containers = []
@@ -524,7 +612,6 @@ class OverviewOVR3(test_map160.PageMap):
         scenes = []
         measurements = []
         for appearance in ('light', 'dark'):
-            # Chosen through the App setting, so the Overview Appearance menu names the palette shown.
             window._appearance_chosen(appearance)
             for width, height in SIZES:
                 with self.subTest(appearance=appearance, width=width):
@@ -534,7 +621,8 @@ class OverviewOVR3(test_map160.PageMap):
                     page.refresh()
                     fixture.settle(self.app)
                     self.assertEqual(window.size().toTuple(), (width, height))
-                    self.assertEqual(page.controls['appearance'].currentData(), appearance)
+                    self.assertEqual(window.appearance_choice.value, appearance)
+                    self.assertNotIn('appearance', page.controls)
                     self.assert_fits(page, (width, height))
                     initial = self.viewport_geometry(page)
                     if width >= DEFAULT_SIZE[0] and height >= DEFAULT_SIZE[1]:
@@ -560,7 +648,7 @@ class OverviewOVR3(test_map160.PageMap):
                         print(json.dumps(observed), flush=True)
                     else:
                         self.scroll_top()
-                    self.capture_state(f'Overview fit {appearance} {width}x{height}', page.headings['crossing'])
+                    self.capture_state(f'Overview fit {appearance} {width}x{height}', page.headings['quick'])
                     self.frame(f'fit-{appearance}-{width}')
                     if collector is not None:
                         scenes.append(self.scene(collector, page, f'overview/{appearance}/{width}x{height}'))
@@ -591,7 +679,7 @@ class OverviewOVR3(test_map160.PageMap):
         fixture.settle(self.app)
         manage = page.profile_manage
         self.assertGreaterEqual(manage.width(), manage.fontMetrics().horizontalAdvance(manage.text()) + 8)
-        control = page.controls['input']
+        control = page.controls['profile']
         widest = max(control.fontMetrics().horizontalAdvance(control.itemText(index))
                      for index in range(control.count()))
         self.assertGreaterEqual(control.width(), widest)
@@ -606,7 +694,7 @@ class OverviewOVR3(test_map160.PageMap):
         heading = page.headings['computers']
         link = page.connection_link
         node = page.node_switch
-        inset = node.x()
+        inset = overview_page.WORDS_INSET
         scenes = []
 
         def rect(view):
@@ -629,9 +717,9 @@ class OverviewOVR3(test_map160.PageMap):
                     self.assertEqual(rect(page.delay).left(), inset)
                     self.assertTrue(page.history.isHidden())
                     self.assertGreaterEqual(rect(link).top() - title.bottom(), 5)
-                    node_card = node.parentWidget()
-                    node_bottom = node_card.mapTo(window, QPoint(0, node_card.height())).y()
-                    self.assertGreaterEqual(card.mapTo(window, QPoint()).y() - node_bottom, 12)
+                    self.assertFalse(page.more.is_open)
+                    self.assertFalse(node.isVisibleTo(window))
+                    self.assertGreater(card.mapTo(window, QPoint()).y(), page.header.mapTo(window, QPoint()).y())
                     self.assertEqual(QAccessible.queryAccessibleInterface(heading).text(QAccessible.Text.Name),
                                      'Response time')
                     self.assertEqual(link.accessibleName(), 'Connection details ›')
@@ -889,8 +977,8 @@ class OverviewOVR3(test_map160.PageMap):
                                f'Response history trace is missing from the {scheme} plot')
             self.assertGreater(page.connection.height(), empty_height)
             chart_bounds = QRect(chart.mapTo(page.connection, QPoint()), chart.size())
-            self.assertEqual(chart_bounds.left(), page.node_switch.x())
-            self.assertEqual(chart_bounds.right(), page.connection.rect().right() - page.node_switch.x())
+            self.assertEqual(chart_bounds.left(), overview_page.WORDS_INSET)
+            self.assertEqual(chart_bounds.right(), page.connection.rect().right() - overview_page.WORDS_INSET)
             self.assertEqual(chart.samples, [9, 14, 11, 22, 16, 13])
             self.assertEqual(page.delay.text(), '13 ms')
             self.assertEqual(page.delay.displayed_text(), page.delay.text())
@@ -914,18 +1002,20 @@ class OverviewOVR3(test_map160.PageMap):
                     self.assertEqual(fields, model.LATENCY_FIELDS[:len(fields)])
                 else:
                     self.assertEqual(fields, expected, (scheme, width, page.panel.width()))
+                self.assertFalse(page.more.is_open)
+                self.assertFalse(any(card.isVisible() for card in page.live_fields.values()))
+                page.more.set_open(True)
+                fixture.settle(self.app)
                 live = [key for key, card in page.live_fields.items() if card.isVisible()]
-                _, capacity = model.field_capacity(page.panel.width(), window.stack.currentWidget().viewport().height())
-                shown = set(page._section_keys[1])
-                expected_fields = [field for field in page._field_data
-                                   if overview_page.REPEATED_BY.get(field[0]) not in shown][:capacity]
-                self.assertEqual(live, [key for key, _, _ in expected_fields])
+                self.assertEqual(live, [key for key, _, _ in page._field_data])
                 if width >= 900:
                     self.assertIn('input', live)
                     self.assertIn('address', live)
                     self.assertEqual(page.live_fields['address'].value.text(), page.endpoint.text())
-                if width >= 1440 and 'mobile' not in shown:
-                    self.assertIn('phones', live)
+                if width >= 1440:
+                    self.assertIn('phones', live)  # This fixture enables phones.
+                page.more.set_open(False)
+                fixture.settle(self.app)
                 for key in fields:
                     self.assertGreater(page.latency_fields[key].width(), 0, key)
                     self.assertGreater(page.latency_fields[key].height(), 0, key)
@@ -967,23 +1057,20 @@ class OverviewOVR3(test_map160.PageMap):
         route = {'state': 'live', 'reason': '', 'owner': 'local'}
         with patch.object(service, 'automatic_status', return_value={
                 'peer': peer, 'role': 'controller', 'rows': {'sound': route}}):
-            for size, inline_status in (((840, 600), True), ((640, 540), False), ((640, 728), False)):
+            for size in ((840, 600), (640, 540), (640, 728)):
                 with self.subTest(size=size):
                     self.window.resize(*size)
                     page.refresh()
                     fixture.settle(self.app)
-                    inline = page.reasons['audio']
                     status = page.audio_status
 
                     def assert_audio(text):
-                        self.assertEqual(' '.join(inline.text().split()), text)
-                        self.assertEqual(inline.isVisibleTo(self.window), inline_status)
-                        self.assertEqual(status.isVisibleTo(self.window), not inline_status)
-                        if not inline_status:
-                            self.assertEqual(status.text(), text)
-                            self.assertEqual(status.toolTip(), text)
-                            self.assertEqual(status.accessibleDescription(), text)
-                        self.assert_status_labels_in_viewport(page, status if not inline_status else None)
+                        self.assertNotIn('audio', page.controls)
+                        self.assertTrue(status.isVisibleTo(self.window))
+                        self.assertEqual(status.text(), text)
+                        self.assertEqual(status.toolTip(), text)
+                        self.assertEqual(status.accessibleDescription(), text)
+                        self.assert_control_in_view(status)
 
                     before = self.viewport_geometry(page)
                     assert_audio(audio_status)
@@ -997,12 +1084,12 @@ class OverviewOVR3(test_map160.PageMap):
                     fixture.settle(self.app)
                     self.assertEqual(self.viewport_geometry(page), before)
                     assert_audio(audio_status)
-                    if not inline_status:
+                    if size[0] == 640:
                         for state, text in (('paused', 'Audio is paused'), ('live', audio_status)):
                             route['state'] = state
                             page.refresh()
                             fixture.settle(self.app)
-                            self.assertTrue(page.controls['audio'].isChecked())
+                            self.assertTrue(self.window.audio_page.automatic.toggle.isChecked())
                             self.assertEqual(self.window.stack.currentWidget().horizontalScrollBar().maximum(), 0)
                             self.viewport_geometry(page)
                             assert_audio(text)
@@ -1019,9 +1106,9 @@ class OverviewOVR3(test_map160.PageMap):
                     fixture.settle(self.app)
                     self.window.stack.currentWidget().verticalScrollBar().setValue(0)
                     fixture.settle(self.app)
-                    warning = page.reasons['audio']
-                    self.assertEqual(page.captions['audio'].text(), 'Hear the computer you control')
-                    self.assertTrue(page.controls['audio'].isChecked())
+                    warning = page.audio_status
+                    self.assertIn('Opus unavailable', warning.text())
+                    self.assertTrue(self.window.audio_page.automatic.toggle.isChecked())
                     self.assertTrue(warning.isVisibleTo(self.window))
                     before = self.viewport_geometry(page)
                     self.press_sidebar('features')
@@ -1054,37 +1141,18 @@ class OverviewOVR3(test_map160.PageMap):
                 self.assertTrue(page.groups[group].isAncestorOf(heading))
                 self.assertEqual(heading.focusPolicy(), Qt.FocusPolicy.NoFocus, group)
                 self.assertNotIn('›', heading.text(), group)
-        first = page.links['send']
-        self.reveal(first)
-        before = first.grab().toImage()
-        self.hover(first)
-        after = first.grab().toImage()
-        self.assertNotEqual(before, after, 'Hover changes the chevron button')
-        self.capture_state('Hover on the Send clipboard chevron', first)
-        self.frame('hover-row')
-        self.hover(first, False)
+        self.assertEqual(set(page.links), {'computers'})
         self.reveal(page.connection_link)
         before = page.connection_link.grab().toImage()
         self.hover(page.connection_link)
         after = page.connection_link.grab().toImage()
         self.assertNotEqual(before, after, 'Hover changes the Computers link')
         self.hover(page.connection_link, False)
-        targets = dict(crossing='crossing', input='features', animation='design', shuffle='design',
-                       phones='mobile', send='transfers', receive='transfers', files='transfers', audio='audio',
-                       output='audio', appearance='app')
-        for key, destination in targets.items():
-            if not page.rows[key].isVisibleTo(window):
-                continue
-            with self.subTest(link=key):
-                page = self.overview()
-                self.click(page.links[key])
+        for destination in ('crossing', 'features', 'design', 'mobile', 'transfers', 'audio', 'app'):
+            with self.subTest(page=destination):
+                self.press_sidebar(destination)
                 self.assertEqual(window._page, destination)
-                if key == 'send':
-                    reveal, outline = window.settings_filter.highlighted
-                    clipboard = window._page_ledgers['transfers'].sections['clipboard']
-                    self.assertTrue(clipboard.isAncestorOf(reveal))
-                    self.assert_control_in_view(outline)
-                self.back_in_settings()
+                self.press_sidebar('overview')
                 self.assertEqual(window._page, 'overview')
 
     def prepare(self):
@@ -1131,7 +1199,7 @@ class OverviewOVR3(test_map160.PageMap):
         page.refresh()
         fixture.settle(self.app)
         self.assertTrue(page.rows['profile'].isVisibleTo(window))
-        self.capture_state('Overview with every quick control', page.headings['crossing'])
+        self.capture_state('Overview with every quick control', page.headings['quick'])
         self.frame('controls-before')
 
         def saved():
@@ -1147,8 +1215,7 @@ class OverviewOVR3(test_map160.PageMap):
         checks.append(('crossing', window.sender.crossing_paused != paused,
                        page.controls['crossing'].isChecked() == (not window.sender.crossing_paused)))
         for key, toggle, setting in (('send', window.clipboard_privacy.send, 'clipboard_send_enabled'),
-                                     ('receive', window.clipboard_privacy.receive, 'clipboard_receive_enabled'),
-                                     ('files', window.files_page.receive, 'files_receive')):
+                                     ('receive', window.clipboard_privacy.receive, 'clipboard_receive_enabled')):
             before = getattr(window._config, setting)
             self.assertTrue(page.controls[key].isEnabled(), key)
             self.click(page.controls[key])
@@ -1156,30 +1223,35 @@ class OverviewOVR3(test_map160.PageMap):
             after = getattr(saved(), setting)
             checks.append((key, after != before, (toggle.isChecked(), page.controls[key].isChecked()) == (after, after),
                            (toggle.isChecked(), page.controls[key].isChecked(), after)))
-        if page.controls['audio'].isEnabled():
-            before = routing()['hear_controlled']
-            with patch.object(window.audio_service, 'request_automatic_permission') as capture:
-                self.click(page.controls['audio'])
-                capture.assert_not_called()
-            after = routing()['hear_controlled']
-            checks.append(('audio', after != before, window.audio_page.automatic.toggle.isChecked() == page.controls['audio'].isChecked() == after))
-            if not after:
-                self.click(page.controls['audio'])
-            page.refresh()
-            fixture.settle(self.app)
-            self.assertTrue(page.controls['output'].isEnabled())
-            self.choose(page.controls['output'], 'studio')
-            checks.append(('output', routing()['output'] == 'studio',
-                           window.audio_page.output.currentData() == page.controls['output'].currentData() == 'studio'))
-        if platform_parts.WAYLAND:
-            self.assertFalse(page.controls['input'].isEnabled())
-            self.assertEqual(page.controls['input'].currentData(), saved().input_mode)
-        else:
-            self.choose(page.controls['input'], 'keyboard')
-            checks.append(('input', saved().input_mode == 'keyboard', window.input_mode_choice.value == 'keyboard'))
-        target = page.controls['appearance'].itemData(2)
-        self.choose(page.controls['appearance'], target)
-        checks.append(('appearance', saved().appearance == target, window.appearance_choice.value == target))
+        for key in ('files', 'audio', 'output', 'input', 'appearance', 'phones'):
+            self.assertNotIn(key, page.controls)
+        self.press_sidebar('transfers')
+        before = saved().files_receive
+        self.click(window.files_page.receive)
+        self.assertEqual(saved().files_receive, not before)
+        self.press_sidebar('audio')
+        if window.audio_page.switch_panel is not None:
+            self.click(window.audio_page.more.header)
+        toggle = window.audio_page.automatic.toggle
+        self.assertTrue(toggle.isEnabled())
+        before = routing()['hear_controlled']
+        with patch.object(window.audio_service, 'request_automatic_permission') as capture:
+            self.click(toggle)
+            capture.assert_not_called()
+        self.assertEqual(routing()['hear_controlled'], not before)
+        if not toggle.isChecked():
+            self.click(toggle)
+        self.choose(window.audio_page.output, 'studio')
+        self.assertEqual(routing()['output'], 'studio')
+        self.press_sidebar('features')
+        if not platform_parts.WAYLAND:
+            window._set_input_mode('keyboard')
+            self.assertEqual(saved().input_mode, 'keyboard')
+        self.press_sidebar('app')
+        window._appearance_chosen('dark')
+        self.assertEqual(saved().appearance, 'dark')
+        self.assertEqual(window.appearance_choice.value, 'dark')
+        page = self.overview()
         profiles = [page.controls['profile'].itemData(index) for index in range(page.controls['profile'].count())]
         other = next(pid for pid in profiles if pid != page.controls['profile'].currentData())
         self.choose(page.controls['profile'], other)
@@ -1189,7 +1261,7 @@ class OverviewOVR3(test_map160.PageMap):
         page.refresh()
         fixture.settle(self.app)
         self.scroll_top()
-        self.capture_state('Every quick control changed from the Overview', page.headings['crossing'])
+        self.capture_state('Every quick control changed from the Overview', page.headings['quick'])
         self.frame('controls-after')
         for key, persisted, page_matches, *detail in checks:
             with self.subTest(control=key):
@@ -1197,28 +1269,21 @@ class OverviewOVR3(test_map160.PageMap):
                 self.assertTrue(page_matches, (key + ' page control matches', *detail))
         # The page's own control changes the Overview too.
         toggle = window.clipboard_privacy.send
-        self.click(page.links['send'])
+        self.press_sidebar('transfers')
         self.click(toggle)
         state = toggle.isChecked()
         self.capture_state('Send changed on its page', toggle)
         self.back_in_settings()
         page = self.overview()
         self.assertEqual(page.controls['send'].isChecked(), state)
-        self.click(page.links['input'])
+        self.press_sidebar('features')
         if not platform_parts.WAYLAND:
-            window.input_mode_choice.set_value('mouse')
             window._set_input_mode('mouse')
-        self.back_in_settings()
-        page = self.overview()
-        self.assertEqual(page.controls['input'].currentData(), saved().input_mode if platform_parts.WAYLAND else 'mouse')
-        self.capture_state('Page changes shown on the Overview', page.headings['crossing'])
-        self.frame('controls-synced')
-        self.click(page.controls['phones'])
+            self.assertEqual(saved().input_mode, 'mouse')
+        self.press_sidebar('mobile')
+        window._pair_mobile()
         self.assertEqual(window._page, 'mobile')
         self.assertTrue(window._pairing_open)
-        # The pairing codes replace the page's own Pair button, so the frame anchors on the page entry.
-        self.capture_state('Pair a phone opens phone pairing', window.sidebar._buttons['mobile'])
-        self.frame('pair-phone')
 
     def test_global_profile_switch_reads_back_each_page_and_survives_reload(self):
         window = self.window
@@ -1361,6 +1426,11 @@ class OverviewOVR3(test_map160.PageMap):
         self.assertGreater(page.message.height(), 0)
         self.assertTrue(page.message.visibleRegion().contains(page.message.rect()))
         self.capture_state('Failed quick save', page.message)
+        with patch.object(window, 'set_clipboard_settings', side_effect=OSError()):
+            self.click(page.controls['send'])
+        self.assertEqual(page.controls['send'].isChecked(), before)
+        self.assertIn('could not be saved', page.message.text())
+        self.assertTrue(page.message.isVisible())
 
     def test_audio_refusal_is_reflected_in_the_overview_routing_row(self):
         window = self.window
@@ -1368,23 +1438,22 @@ class OverviewOVR3(test_map160.PageMap):
         service = window.audio_service
         peer = window._peer_entries[0]['id']
         name = window._label_of(protocol.read_id(peer))
-        status = f'{name} needs attention. No usable audio output is connected.'
+        status = f'Audio is blocked on {name}. Sound can’t play because no speakers or headphones are connected. Connect speakers or headphones.'
         self.enterContext(patch.object(service, 'automatic_status', return_value={
             'peer': peer, 'role': 'controller', 'rows': {'sound': {
                 'state': 'blocked', 'reason': 'output_missing', 'owner': 'remote'}}}))
         page = self.overview()
         page.refresh()
         fixture.settle(self.app)
-        self.assertTrue(page.controls['audio'].isEnabled())
-        self.assertTrue(page.controls['audio'].isChecked())
-        self.assertEqual(' '.join(page.reasons['audio'].text().split()), status)
-        self.assertEqual(page.captions['audio'].text(), 'Hear the computer you control')
-        self.assertTrue(page.reasons['audio'].isVisible())
-        self.assertEqual(page.controls['audio'].accessibleDescription(), status)
+        self.assertTrue(window.audio_page.automatic.toggle.isChecked())
+        self.assertEqual(page.audio_status.text(), status)
+        self.assertTrue(page.audio_status.isVisible())
+        self.assertEqual(page.audio_status.accessibleDescription(), status)
 
     def test_node_policy_button_uses_available_row_width(self):
         window = self.window
         page = self.overview()
+        self.click(page.more.button)
         peer = dict(window._peer_entries[0], name='DESK-WIN11', label='')
         settings = {'peers': [peer]}
         for size in ((1700, 1000), (900, 640)):

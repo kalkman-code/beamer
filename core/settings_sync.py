@@ -49,9 +49,9 @@ LENGTHS = tuple(value for value, _name in effects.LENGTHS)
 # Keys a trigger cannot be, beside characters and media keys, which the receiver's own table rejects.
 NOT_TRIGGERS = ("browser_back", "browser_forward", "backspace", "tab", "enter", "esc", "space", "print_screen")
 
-CROSSING_KEYS = ("resistance_px", "block_while_dragging", "cursor_centering", "shortcut", "trigger_key", "shortcut_goes_to", "trigger_style", "double_tap_ms", "media_policy", "home_chord", "pause_chord")
-SHORTCUT_KEYS = ("shortcut", "trigger_key", "shortcut_goes_to", "trigger_style", "double_tap_ms", "media_policy", "home_chord", "pause_chord")
+SHORTCUT_KEYS = ("shortcut", "trigger_key", "shortcut_goes_to", "trigger_style", "double_tap_ms", "home_chord", "pause_chord")
 CROSSING_GROUP_KEYS = ("resistance_px", "block_while_dragging", "cursor_centering")
+CROSSING_KEYS = CROSSING_GROUP_KEYS + SHORTCUT_KEYS
 DESIGN_KEYS = ("glow_style", "glow_colour", "shortcut_colour", "effect_length", "effect_size", "effect_pace",
                "effect_size_fraction", "frame_rate", "shortcut_arrival", "shortcut_arrival_style",
                "surprise_style", "surprise_style_pool", "surprise_styles", "surprise_colour",
@@ -123,7 +123,7 @@ def snapshot_available(snapshot, now=None):
             or not isinstance(snapshot.get("groups"), list)
             or any(group not in ALL_GROUPS for group in snapshot["groups"])
             or not isinstance(snapshot.get("values"), dict)
-            or any(key not in CROSSING_KEYS + DESIGN_KEYS for key in snapshot["values"])):
+            or any(key not in STAMPED_KEYS for key in snapshot["values"])):
         return False
     names = snapshot.get("names", {})
     if (not isinstance(names, dict) or any(
@@ -142,6 +142,7 @@ def restore_snapshot(snapshot, now=None):
         return None
     result = {"groups": list(normalise_groups(snapshot["groups"])),
               "values": {} if snapshot.get("selection_only") else dict(snapshot["values"])}
+    result["values"].pop("media_policy", None)
     if "names" in snapshot:
         result["names"] = dict(snapshot["names"])
     return result
@@ -189,7 +190,7 @@ PC_FIELDS = {
     "cursor_centering": "cursor_centering",
     "trigger_key": "trigger_key", "shortcut_goes_to": "shortcut_goes_to",
     "trigger_style": "trigger_style", "double_tap_ms": "double_tap_ms",
-    "media_policy": "media_policy", "home_chord": "home_chord",
+    "home_chord": "home_chord",
     "pause_chord": "pause_chord",
     "glow_style": "glow_style", "glow_colour": "glow_colour", "effect_length": "effect_length",
     "effect_size": "effect_size", "effect_pace": "effect_pace", "effect_size_fraction": "effect_size_fraction",
@@ -479,17 +480,10 @@ def layout_recipients(peers, source=None):
 def for_capabilities(data, capabilities, own_id=None):
     """Drop optional settings members a peer did not advertise support for."""
     result = dict(data)
-    crossing = result.get("crossing")
-    if isinstance(crossing, dict) and "media_policy" in crossing:
-        stamps = data.get("stamps") if isinstance(data.get("stamps"), dict) else {}
-        policy_stamp = _stamp_pair(stamps.get("media_policy"), MAX_STAMP)
-        author = policy_stamp[1] if policy_stamp is not None else data.get("by")
-        if own_id and author == own_id:
-            # The authored direction is local to its author. A relayed value already describes
-            # the direction for every peer, so mirror it only on the first hop.
-            crossing = dict(crossing)
-            crossing["media_policy"] = media_key_policy.for_peer(crossing["media_policy"])
-            result["crossing"] = crossing
+    for section in ("crossing", "stamps"):
+        if isinstance(result.get(section), dict) and "media_policy" in result[section]:
+            result[section] = dict(result[section])
+            result[section].pop("media_policy")
     if "profiles" not in capabilities:
         result.pop("desk", None)
     elif isinstance(result.get("desk"), dict):
@@ -779,7 +773,8 @@ def arrived(data, set_at_here, trigger_keys, by_here="", now=None, current_group
 # Each shared value's own stamp, (set_at, by), since 1.5.2 (WIRE.md section 10, "stamps"): an edit
 # carries only what a person changed, so values a machine missed or never set no longer ride along
 # with someone's edit and overwrite real choices everywhere.
-STAMPED_KEYS = CROSSING_KEYS + DESIGN_KEYS
+# Keep old stamps and the separately authorised Node policy schema readable.
+STAMPED_KEYS = CROSSING_KEYS + DESIGN_KEYS + ("media_policy",)
 
 
 def _stamp_pair(value, now=None):
@@ -1073,7 +1068,7 @@ MASTER_GROUPS = ALL_GROUPS + ("ways",)
 MASTER_LABELS = dict(GROUP_LABELS, ways=N_("Ways"))
 MASTER_DETAILS = {
     "crossing": N_("Resistance and drag protection"),
-    "shortcut": N_("Shortcut key, where it goes and how you press it, plus the Home shortcut and media keys"),
+    "shortcut": N_("Shortcut key, destination and Home shortcut. Set up media keys separately."),
     "design": N_("Style, colour, length, size and landing animation"),
     "names": N_("This computer's name and paired-computer labels"),
     "ways": N_("Crossing ways and saved desk profiles"),

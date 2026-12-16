@@ -164,25 +164,30 @@ class Issues16MacUiTests(unittest.TestCase):
         self.assertTrue(control.escape_home_switch.view.isDescendantOf_(back_panel.view))
         self.assertTrue(control.cursor_centering_select.view.isDescendantOf_(
             control.crossing_page.grouped_panels["mode"].view))
+        self.assertTrue(control.centre_pointer_on_leave_switch.view.isDescendantOf_(
+            control.crossing_page.grouped_panels["mode"].view))
         self.assertTrue(control.crossing_exclusions.isDescendantOf_(guard_panel.view))
 
         # Defaults
         self.assertFalse(control.escape_home_switch.value)
         self.assertEqual(control.cursor_centering_select.value, "off")
+        self.assertFalse(control.centre_pointer_on_leave_switch.value)
         self.assertEqual(
             [value for value, _title in control.cursor_centering_select.choices],
             list(return_edge.CURSOR_CENTERING_MODES),
         )
         self.assertEqual(str(control.crossing_exclusions.stringValue()), "")
 
-        # Persist escape_home and cursor_centering through _apply_settings
+        # Persist escape_home, cursor_centering and centre_pointer_on_leave through _apply_settings
         control.escape_home_switch.value = True
         control.cursor_centering_select.value = "shortcut"
+        control.centre_pointer_on_leave_switch.value = True
         _apply_real_settings(control)
 
         reloaded = SettingsStore(store.path).load()
         self.assertTrue(reloaded.escape_home)
         self.assertEqual(reloaded.crossing.get("cursor_centering"), "shortcut")
+        self.assertTrue(reloaded.crossing.get("centre_pointer_on_leave"))
 
         # Save per-app crossing exclusions via field action
         control.crossing_exclusions.setStringValue_("Steam, com.obsproject.obs-studio, Steam")
@@ -484,6 +489,7 @@ class Issues16MacUiTests(unittest.TestCase):
 
             def addButtonWithTitle_(self, title):
                 captured.setdefault("buttons", []).append(title)
+                return SimpleNamespace(setKeyEquivalent_=lambda _key: None)
 
             def beginSheetModalForWindow_completionHandler_(self, win, handler):
                 captured["window"] = win
@@ -491,11 +497,21 @@ class Issues16MacUiTests(unittest.TestCase):
 
         fake_alert = FakeAlert()
         fake_alert_cls = SimpleNamespace(alloc=lambda: SimpleNamespace(init=lambda: fake_alert))
+
+        def fake_show_alert(alert, decline, handler, **_kwargs):
+            captured["alert"] = alert
+            captured["decline"] = decline
+            captured["handler"] = handler
+
+        import setup_once_ui
         with mock.patch.object(
             kvm_bridge_app.AppKit, "NSAlert", fake_alert_cls
+        ), mock.patch.object(
+            setup_once_ui, "show_alert", side_effect=fake_show_alert
         ), mock.patch.object(control, "_run_awdl_privilege_action") as run_action:
             control._open_awdl_privilege_sheet()
-            self.assertIs(captured["window"], control.window)
+            self.assertIs(captured["alert"], fake_alert)
+            self.assertEqual(captured["decline"], AppKit.NSAlertSecondButtonReturn)
             self.assertIn("AWDL", captured["info"])
             captured["handler"](AppKit.NSAlertFirstButtonReturn)
             run_action.assert_called_once_with(fake_awdl.grant_privilege)
@@ -631,14 +647,14 @@ class Issues16MacUiTests(unittest.TestCase):
 
         control.clipboard_file_paste_limit.setStringValue_("125")
         control.clipboardFilePasteLimitChanged_(control.clipboard_file_paste_limit)
-        self.assertEqual(control.files_feedback.text, "")
+        self.assertEqual(control.receive_feedback.text, "")
         self.assertEqual(SettingsStore(store.path).current()["clipboard_file_paste_max_mb"], 125)
         self.assertEqual(str(control.clipboard_file_paste_limit.stringValue()), "125")
 
         # Non-integer limit shows validation feedback without overwriting persisted value
         control.clipboard_file_paste_limit.setStringValue_("abc")
         control.clipboardFilePasteLimitChanged_(control.clipboard_file_paste_limit)
-        self.assertTrue(control.files_feedback.text)
+        self.assertTrue(control.receive_feedback.text)
         self.assertEqual(SettingsStore(store.path).current()["clipboard_file_paste_max_mb"], 125)
         self.assertFalse(control.window.isVisible())
 

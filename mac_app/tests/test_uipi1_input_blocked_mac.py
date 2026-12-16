@@ -46,8 +46,8 @@ class InputBlockedNoticeTests(unittest.TestCase):
             self.controller._link_message(self.link(), notice)
             self.controller._link_message(self.link(), notice)
         self.controller.on_user_alert.assert_called_once_with(
-            "Beamer", "Desk blocked input to an administrator window. "
-            "Turn on administrator control on Desk.")
+            "Beamer", "Your pointer came back from Desk. Windows blocked input to an administrator window. "
+            "On Desk, choose Restart with admin in Readiness.")
 
     def test_link_without_the_capability_or_a_bad_message_shows_nothing(self):
         self.controller._link_message(self.link(False), input_blocked.message("system", "x"))

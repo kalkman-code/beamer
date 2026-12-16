@@ -9,6 +9,7 @@ from core import pairing, protocol
 class PairingCardsTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(onboarding.feature_flags, "PHONE_FEATURES", True))
+        self.enterContext(mock.patch.object(onboarding.feature_flags, "PAIRING_QR_VISIBLE", True))
         self.cards = onboarding.PairingCards()
         self.service = mock.Mock(code="123456", seconds_left=31, outcome=None)
         self.service.pocket_qr_texts.return_value = dict(pairing.POCKET_URLS)

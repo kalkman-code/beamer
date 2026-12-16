@@ -211,7 +211,9 @@ class SingleControlRowsTests(unittest.TestCase):
                             self.assertEqual(section.row.toggle.view.isDescendantOf_(section.row.state_well),
                                              bool(getattr(section.row, "balanced", False)))
                 control._select_page("design")
-                section = next(item for item in control.design_sections if item.key == "playback")
+                section = control.grouped_design_preview
+                playback = control.grouped_design_anchors["playback"][1]
+                self.assertTrue(playback.isDescendantOf_(section.view))
                 for width in (640, 1100):
                     control.window.setFrame_display_(((100000, 100000), (width, 900)), False)
                     settle(control.window)
@@ -225,6 +227,7 @@ class SingleControlRowsTests(unittest.TestCase):
                     control._select_page("features")
                     # The grouped Features page mounts the source switch in its own option row; the
                     # superseded ledger section keeps only a detached header toggle.
+                    control.feature_ledger.select("input-sources")
                     source = control.input_row_owners[0]
                     switch = control.independent_sources_switch
                     for enabled in (False, True):
@@ -390,7 +393,7 @@ class SingleControlRowsTests(unittest.TestCase):
         with phone_features():
             control = offscreen_control_window(cleanup=self.addCleanup)
             try:
-                section = next(section for section in control.design_sections if section.key == "follow-design")
+                section = next(section for section in control.design_sections if section.key == "preview")
                 original = control.follow_select.view
                 # The grouped section holds the selector directly in its host, not as an extracted inline control.
                 self.assertEqual(original.superview(), control.follow_host)

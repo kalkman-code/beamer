@@ -35,41 +35,20 @@ COMPACT_GROUPS = frozenset(('crossing', 'features'))
 # Reserve more of a short Windows viewport for the connection and reduce the chart height.
 COMPACT_HEIGHT = 500
 
-# Keep closely related quick controls together within the same page section.
-PAIRED_ROWS = {
-    'transfers': ('send', 'receive'),
-    'audio': ('audio', 'output'),
-}
-
-# Each page's most-changed settings, in sidebar order. A row is (key, caption, control kind);
-# Computers holds the live connection instead of rows. Readiness is no group: it appears only as
-# an attention row when something needs fixing.
+# The detailed editors live on their own pages.
 GROUPS = (
-    ('crossing', N_('Crossing'), (('crossing', N_('Allow crossing'), 'switch'),)),
-    ('features', N_('Keyboard & mouse'), (('input', N_('Send keyboard and mouse'), 'menu'),)),
-    ('design', N_('Design'), (('animation', N_('Crossing animations'), 'link'),
-                              ('shuffle', N_('Shuffle crossing effects'), 'link'))),
-    ('mobile', N_('Mobile'), (('phones', N_('Phones'), 'action'),)),
-    ('transfers', N_('Transfers'), (('send', N_('Send my clipboard'), 'switch'), ('receive', N_('Accept shared clipboard'), 'switch'),
-                                    ('files', N_('Allow incoming file offers'), 'switch'))),
-    ('audio', N_('Audio'), (('audio', N_('Hear the computer you control'), 'switch'), ('output', N_('Output device'), 'menu'))),
+    ('quick', N_('Quick controls'), (
+        ('crossing', N_('Allow crossing'), 'switch'),
+        ('send', N_('Send my clipboard'), 'switch'),
+        ('receive', N_('Accept shared clipboard'), 'switch'),
+    )),
     ('computers', N_('Computers'), ()),
-    ('app', N_('App'), (('appearance', N_('Appearance'), 'menu'),)),
 )
-QUICK_LINKS = {
-    'crossing': N_('Open Crossing settings'),
-    'input': N_('Open Keys & mouse settings'),
-    'animation': N_('Open Design settings'),
-    'shuffle': N_('Open Design settings'),
-    'send': N_('Open Transfers settings'),
-    'receive': N_('Open Transfers settings'),
-    'files': N_('Open Transfers settings'),
-    'audio': N_('Open Audio'),
-}
 
 QUICK_HELP = {
-    'crossing': N_('Turn this off to pause crossings. You can still bring input back.'),
-    'shuffle': N_('Changes style, colour, size and length together. Use Design to adjust them separately.'),
+    'crossing': N_('Move the pointer across a screen edge to control another computer.'),
+    'send': N_('Take copied text and images with you when you cross.'),
+    'receive': N_('Use text and images copied on the computer you crossed from.'),
 }
 
 # Where each row's chevron leads, as (page, section) in the Qt ledger's
@@ -78,7 +57,7 @@ DESTINATIONS = {
     'crossing': ('crossing', 'map'), 'input': ('features', 'input-mode'),
     'animation': ('design', 'on-screen'), 'shuffle': ('design', 'shuffle'), 'phones': ('mobile', 'phones'),
     'send': ('transfers', 'clipboard'), 'receive': ('transfers', 'clipboard'), 'files': ('transfers', 'receiving'),
-    'audio': ('audio', 'routing-status'), 'output': ('audio', 'routing-status'), 'appearance': ('app', 'this-window/appearance'),
+    'audio': ('audio', 'hear-controlled'), 'output': ('audio', 'output-device'), 'appearance': ('app', 'this-window/appearance'),
     'readiness': ('readiness', 'permissions'),
     'tray': ('app', 'tray'),
 }

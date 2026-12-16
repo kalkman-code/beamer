@@ -36,7 +36,7 @@ class Computer:
         self.link = SimpleNamespace(held={}, key_route_held=set(), pointer_gesture=[])
         self.responder = SimpleNamespace(
             _injector_module=lambda: injector, _links={"source": self.link},
-            _lease_modes=(), _pending_releases={}, _screen_suppressed=lambda: False)
+            _lease_modes=(), _pending_releases={}, _interrupt_screen_consent=lambda: None)
 
     def accept(self, vk, scan, flags):
         down = not flags & 2

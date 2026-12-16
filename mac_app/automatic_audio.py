@@ -8,8 +8,9 @@ from Foundation import NSURL
 from PyObjCTools import AppHelper
 
 from core import display_identity
-from core.audio_page_model import UPDATE_PAGE, HEAR, MIC, approval_row, approval_row_content, audio_page_model, sound_location
+from core.audio_page_model import UPDATE_PAGE, HEAR, MIC, approval_row, approval_row_content, audio_page_model, hear_countdown, sound_location
 from core.i18n import N_, tr
+from setup_once_ui import countdown
 from grouped_settings import OptionRow, SectionPanel
 import macos_compat
 import theme
@@ -70,6 +71,8 @@ class HearPrompt:
 
     def __init__(self):
         self.decision = self.open_audio = None
+        self.timer = None
+        self.deadline = None
         self.panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             ((0, 0), (520, 68)),
             AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskNonactivatingPanel,
@@ -87,6 +90,8 @@ class HearPrompt:
         self.question_link = widgets.action_button(
             '', self.open, style='link', cap=326, text_alignment=AppKit.NSTextAlignmentLeft)
         widgets.add(content, widgets.squeeze(self.question_link.view))
+        self.countdown_label = widgets.Label('')
+        widgets.add(content, widgets.hug(self.countdown_label.view))
         self.buttons = [widgets.action_button('', partial(self.respond, allow), single_line=True)
                         for allow in (True, False)]
         for button in self.buttons:
@@ -95,7 +100,7 @@ class HearPrompt:
         view.addSubview_(content)
         widgets.pin(content, view, (12, 16, 12, 16))
 
-    def show(self, message, labels, decision, *, open_audio=None):
+    def show(self, message, labels, decision, *, open_audio=None, deadline=None):
         self.decision, self.open_audio = decision, open_audio
         self.question.view.setHidden_(open_audio is not None)
         self.question_link.view.setHidden_(open_audio is None)
@@ -107,6 +112,12 @@ class HearPrompt:
         for button, label in zip(self.buttons, labels):
             button.set_title(label)
             button.view.setAccessibilityLabel_(label)
+        if deadline != self.deadline:
+            self._stop_countdown()
+            self.deadline = deadline
+            if deadline is not None:
+                self.timer = countdown(self.countdown_label.set, self.hide, deadline=deadline)
+        self.countdown_label.view.setHidden_(deadline is None)
         self.panel.contentView().layoutSubtreeIfNeeded()
         self.panel.setContentSize_((520, max(68, self.content.fittingSize().height + 24)))
         screen = AppKit.NSScreen.mainScreen()
@@ -115,7 +126,14 @@ class HearPrompt:
             self.panel.setFrameTopLeftPoint_((AppKit.NSMaxX(frame) - 536, AppKit.NSMaxY(frame) - 16))
         self.panel.orderFrontRegardless()
 
+    def _stop_countdown(self):
+        if self.timer is not None:
+            self.timer.invalidate()
+            self.timer = None
+        self.deadline = None
+
     def hide(self):
+        self._stop_countdown()
         self.decision = self.open_audio = None
         self.panel.orderOut_(None)
 
@@ -169,6 +187,8 @@ class AutomaticAudio(SectionPanel):
         self.location = sound_host.add(TaskRow(actions=0))
         self.sound_setup = self.add(TaskRow())
         self._sound_setup_pending = False
+        self.mic_setup = mic_host.add(TaskRow())
+        self._mic_setup_pending = False
 
     def save_action(self, action, *args, **kwargs):
         self.help.render()
@@ -281,6 +301,24 @@ class AutomaticAudio(SectionPanel):
         self._sound_setup_pending = False
         self.page.refresh()
 
+    def _prepare_mic_capture(self):
+        if self._mic_setup_pending:
+            return
+        self._mic_setup_pending = True
+        self.page.refresh()
+
+        def request():
+            try:
+                self.service.request_mic_capture_setup(confirmed=True)
+            finally:
+                AppHelper.callAfter(self._mic_setup_finished)
+
+        threading.Thread(target=request, name='audio-mic-permission', daemon=True).start()
+
+    def _mic_setup_finished(self):
+        self._mic_setup_pending = False
+        self.page.refresh()
+
     def _refresh_sound_setup(self, sound, incoming):
         # The active route already offers its own repair on the same page.
         if self._sound_setup_pending:
@@ -289,12 +327,29 @@ class AutomaticAudio(SectionPanel):
         if self.service is None or incoming or (sound.owner == 'local' and sound.reason.startswith('sound_permission_')):
             self.sound_setup.render()
             return
-        fix = self.service.sound_capture_setup()
+        setup = getattr(self.service, 'sound_capture_setup', None)
+        fix = setup() if callable(setup) else None
         if not fix:
             self.sound_setup.render()
             return
         action = partial(self.open_url, fix['url']) if fix['action'] == 'open_url' else self._prepare_sound_capture
         self.sound_setup.render(fix['message'], (fix['label'], action))
+
+    def _refresh_mic_setup(self, mic, raw):
+        if self._mic_setup_pending:
+            self.mic_setup.render(tr('Waiting for macOS permission…'))
+            return
+        if (self.service is None or not raw.get('mic_enabled')
+                or (mic.owner == 'local' and mic.reason.startswith('mic_permission_'))):
+            self.mic_setup.render()
+            return
+        setup = getattr(self.service, 'mic_capture_setup', None)
+        fix = setup() if callable(setup) else None
+        if not fix:
+            self.mic_setup.render()
+            return
+        action = partial(self.open_url, fix['url']) if fix['action'] == 'open_url' else self._prepare_mic_capture
+        self.mic_setup.render(fix['message'], (fix['label'], action))
 
     def _announce_approval(self, entry, title, message):
         peer, _name, state = entry
@@ -316,7 +371,9 @@ class AutomaticAudio(SectionPanel):
         self.toggle.view.setAccessibilityHelp_(sound.message)
         self.mic.view.setAccessibilityHelp_(mic.message)
         if self.service is not None:
-            self.highlight = self.service.take_audio_fix_highlight() or self.highlight
+            take = getattr(self.service, 'take_audio_fix_highlight', None)
+            if callable(take):
+                self.highlight = take() or self.highlight
         # Keep routine status in More, but surface a broken route immediately.
         target = self._sound_fix if sound.needs_attention else self._sound_status
         if self.routes['sound'] is not target:
@@ -339,7 +396,8 @@ class AutomaticAudio(SectionPanel):
             offer, message = prompt
             self.prompt.render(message, *((tr(title), partial(self.save_action,
                 self.service.respond_to_hear_prompt, offer, allow=allow))
-                for title, allow in ((N_('Turn on'), True), (N_('Not now'), False))))
+                for title, allow in ((N_('Turn on'), True), (N_('Not now'), False))),
+                detail=hear_countdown(self.service, offer))
         else:
             self.prompt.render()
         entry = approval_row(settings, self.service, self.approval_peer)
@@ -362,6 +420,7 @@ class AutomaticAudio(SectionPanel):
         self.feedback.render(self.page.error)
         self.location.render(sound_location(settings, peer))
         self._refresh_sound_setup(sound, incoming)
+        self._refresh_mic_setup(mic, raw)
         super().refresh()
         if self._mic_panel is not None:
             self._mic_panel.refresh()

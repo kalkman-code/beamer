@@ -35,6 +35,12 @@ def main():
         parser.error("--legacy requires an actual desktop 1.5.5 source tree")
     sys.path.insert(0, str(args.desktop_root.resolve()))
 
+    # Opt only this isolated phone test process into the invited build.
+    if not args.legacy:
+        from core import feature_flags
+        feature_flags.PHONE_FEATURES = True
+        feature_flags.PAIRING_QR_VISIBLE = True
+
     from core import protocol, receiver
     from core.pairing import PairingService
     from core.tests.responder_harness import FakeClipboard, FakeDesktop, FakeInjector, Settings, ident, wait_for

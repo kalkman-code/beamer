@@ -59,6 +59,10 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
     def _assert_choice(self, choice, value, label):
         self.assertEqual(choice.value, value)
         self._assert_mounted(choice.view, "features")
+        if choice is self.window.route_media_target:
+            self.assertEqual(choice.popup.accessibilityValue(), label)
+            self.assertFalse(choice.popup.isHiddenOrHasHiddenAncestor())
+            return
         cell = next(cell for key, cell, _words in choice.cells if key == value)
         self.assertEqual(cell.accessibilityLabel(), label)
         self.assertEqual(cell.accessibilityValue(), 1)
@@ -168,9 +172,12 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
                                 self.assertEqual(str(label.view.accessibilityValue()), label.text)
                         if isinstance(row, DisclosureRow):
                             button = row.button.view
-                            self.assertEqual(button.accessibilityLabel(), row.button.title)
+                            header = row.header
+                            label = str(header.accessibilityLabel())
+                            self.assertTrue(label == row.button.title or label.startswith(row.button.title + " "),
+                                            (label, row.button.title))
                             self.assertIsInstance(button, AppKit.NSButton)
-                            self.assertTrue(button.acceptsFirstResponder())
+                            self.assertTrue(header.acceptsFirstResponder())
                             self.assertEqual(button.accessibilityValue(), str(int(row.is_open)))
                         if isinstance(row.control, widgets.Pressable):
                             self.assertTrue(row.control.accessibilityLabel())
@@ -248,7 +255,9 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
             with self.subTest(key=key):
                 disclosure = control.input_disclosures.get(key)
                 if disclosure is not None:
-                    disclosure.set_open(False)
+                    self.assertFalse(disclosure.is_open)
+                    self.assertTrue(owner.view.isHiddenOrHasHiddenAncestor())
+                    control.feature_ledger.select(key)
                 switch = owner.view
                 self.assertFalse(switch.isHiddenOrHasHiddenAncestor())
                 self.assertTrue(switch.accessibilityLabel())
@@ -263,7 +272,7 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
                 self._wait_out_save_pause()
                 self.assertEqual(getattr(settings_store.SettingsStore(store.path).load(), setting), owner.value)
                 if disclosure is not None:
-                    self.assertFalse(disclosure.is_open)
+                    self.assertTrue(disclosure.is_open)
                 self.assertFalse(switch.isHiddenOrHasHiddenAncestor())
                 self.assertTrue(control.window.makeFirstResponder_(switch))
                 switch.keyDown_(key_event(control.window, " ", 49))
@@ -278,7 +287,7 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
         raw = control.settings_store.current()
         ledger = control.feature_ledger
         for key, owner, setting, choices in (
-            ("media-keys", raw["crossing"], "media_policy", (("local", "This computer"), ("send", "Send only"))),
+            ("media-keys", raw["crossing"], "media_policy", (("local", "This computer"), ("send", "Follow the pointer"))),
             ("modifiers", raw, "key_map", (("semantic", "Same shortcuts"), ("positional", "Same positions"))),
         ):
             ledger.select(key)
@@ -288,8 +297,8 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
                 settle(control.window)
                 self.assertEqual(ledger.selected, key)
                 self._reload()
-                choice = control.media_policy if key == "media-keys" else control.modifier_select
-                self._assert_choice(choice, value, expected)
+                choice = control.route_media_target if key == "media-keys" else control.modifier_select
+                self._assert_choice(choice, "follow" if value == "send" else value, expected)
 
     def test_fresh_feature_summaries_match_the_effective_controls_without_saving(self):
         control = self.window
@@ -319,12 +328,20 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
         before = copy.deepcopy(raw)
         for page, key, owner, setting, choice in (
             ("features", "input-mode", raw, "input_mode", control.input_mode_select),
-            ("features", "media-keys", raw["crossing"], "media_policy", control.media_policy),
+            ("features", "media-keys", raw["crossing"], "media_policy", control.route_media_target),
         ):
             control._select_page(page)
             ledger = control.capability_ledgers[page]
             for value, label in choice.choices:
                 with self.subTest(page=page, setting=setting, value=value):
+                    if key == "media-keys" and value not in ("local", "follow"):
+                        from core import key_routes
+                        raw["key_routes"] = {name: value for name in key_routes.MEDIA_KEYS}
+                        owner[setting] = "send"
+                        self._reload()
+                        ledger.select(key)
+                        self._assert_choice(choice, value, label)
+                        continue
                     owner[setting] = value
                     self._reload()
                     ledger.select(key)
@@ -450,13 +467,16 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
                 self.assertEqual(len(control.ignored_list.arrangedSubviews()), count)
                 self.assertEqual(control.ignored_empty.view.isHiddenOrHasHiddenAncestor(), count != 0)
                 self.assertEqual(len(control.route_source.choices) - 1, count)
+                self.assertTrue(control.route_source.view.isHiddenOrHasHiddenAncestor())
+                control.feature_ledger.select("key-source")
+                settle(control.window)
                 self._assert_mounted(control.route_source.view, "features")
                 control.feature_ledger.select("key-routes")
                 settle(control.window)
                 expected = ", ".join(f"{dict(key_routes.KEY_CHOICES)[key]} to Unavailable computer" for key in keys)
                 self.assertEqual(control.route_summary.text,
-                                 f"Advanced routes: {expected}" if count else
-                                 "Advanced keys follow the keyboard unless included in Media keys above.")
+                                 f"Individual keys: {expected}" if count else
+                                 "Other keys follow the keyboard unless you choose a destination.")
                 self._assert_mounted(control.route_summary.view, "features")
                 control._select_page("transfers")
                 with mock.patch.object(control.controller.file_transfers, "snapshot", return_value=[
@@ -483,6 +503,7 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
         raw = self.window.settings_store.current()
         before = copy.deepcopy(raw)
         first, second = (protocol.id_text(bytes([n]) * 16) for n in (1, 2))
+        self.window.feature_ledger.select("key-source")
         self.window.route_receive_key.value = "f8"
         for value, expected in (({}, set()), ({"f8": []}, set()),
                                 ({"f8": [first, second]}, {first, second}),
@@ -579,7 +600,7 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
                     self.assertIs(section.content, ledger.module_views[module_key])
                     settle(self.window.window)
                     self._assert_mounted(section.content, page)
-        for owner in (self.window.input_mode_select, self.window.media_policy, self.window.modifier_select,
+        for owner in (self.window.input_mode_select, self.window.route_media_target, self.window.modifier_select,
                       self.window.pointer_box, self.window.ignored_recorder):
             self._assert_mounted(owner.view, "features")
         workbench = self.window.mobile_workbench
@@ -658,7 +679,7 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
         self.assertTrue(contains(control.crossing_page.sections["guard"].view, control.hold_box.view))
         self.assertFalse(contains(control.input_panels["protection"].view, control.hold_box.view))
         self.assertTrue(contains(control.crossing_page.grouped_vm.well.view, control.display_peer_editor.host.view))
-        for key, target in (("media-keys", control.media_policy.view),
+        for key, target in (("media-keys", control.route_media_target.view),
                             ("idle-pointer", control.pointer_box.view)):
             with self.subTest(key=key):
                 control.sidebar.rows["features"][1].accessibilityPerformPress()
@@ -900,14 +921,22 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
         control._select_page("transfers")
         raw = control.settings_store.current()
         stored_limit = raw["files_max_mib"]
+        more = control.grouped_disclosures["transfers"]
+        self.assertEqual(len(more), 3)
+        self.assertTrue(all(not row.is_open for row in more))
+        for row, editor in zip(more, (control.clipboard_exclusions, control.files_limit, control.pinned_portal_settings.peer)):
+            self.assertTrue(editor.isHiddenOrHasHiddenAncestor())
+            row.button.view.performClick_(None)
+            settle(control.window)
+            self._assert_mounted(editor, "transfers")
         control.files_limit.setStringValue_("")
         self.assertTrue(AppKit.NSApp.sendAction_to_from_(
             control.files_limit.action(), control.files_limit.target(), control.files_limit))
         # The note's row is shown again on the next run-loop turn (CONTENT_REFRESH_KEY's callAfter).
         self._run_loop(0.05)
         self.assertEqual(raw["files_max_mib"], stored_limit)
-        self.assertEqual(control.files_feedback.text, "Enter a whole number from 1 to 65,536 MB.")
-        self._assert_mounted(control.files_feedback.view, "transfers")
+        self.assertEqual(control.receive_feedback.text, "Enter a whole number from 1 to 65,536 MB.")
+        self._assert_mounted(control.receive_feedback.view, "transfers")
         raw["files_max_mib"] = 2048
         control._refresh_files()
         settle(control.window)

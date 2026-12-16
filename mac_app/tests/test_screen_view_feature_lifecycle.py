@@ -176,7 +176,7 @@ class MacScreenViewLifecycle(unittest.TestCase):
         self.feature.timer.fire()
         self.flush()
         self.assertFalse(self.feature.timer.is_alive())
-        self.assertFalse(self.feature.service.input_suppressed.is_set())
+        self.assertFalse(self.feature.service.consent_pending.is_set())
         self.assertGreater(self.capture.stops, 0)
 
     def test_source_live_detach_stops_timer_and_capture(self):

@@ -237,6 +237,19 @@ class LayoutPrimitivesTests(unittest.TestCase):
             self.assertGreater(choice.view.cell_width(), original)
             self.assertGreater(metrics.call_count, 0)
 
+    def test_sidebar_footer_shows_packaged_build_above_website(self):
+        sidebar = widgets.Sidebar([("design", "Design", "")], lambda _key: None,
+                                 foot="Beamer 1.6.2\nBuild 12695\nWebsite")
+        self.addCleanup(sidebar.deleteLater)
+        sidebar.resize(176, 400)
+        sidebar.set_window_width(900)
+        self.assertEqual(sidebar.foot_version.text(), "Beamer 1.6.2\nBuild 12695")
+        self.assertEqual(sidebar.foot.text(), "Website")
+        self.assertEqual(sidebar.foot.accessibleName(), "Beamer 1.6.2, Build 12695, Website")
+        self.assertFalse(sidebar.foot_version.isHidden())
+        sidebar.set_window_width(600)
+        self.assertTrue(sidebar.foot_version.isHidden())
+
     def test_sidebar_resize_only_restyles_when_its_layout_changes(self):
         sidebar = widgets.Sidebar([("design", "Design", "")], lambda _key: None,
                                  foot="Beamer 1.6.1\nWebsite")

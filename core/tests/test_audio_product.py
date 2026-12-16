@@ -138,6 +138,22 @@ class AudioProductTests(unittest.TestCase):
     def configure(self):
         self.product.configure(self.settings, self.peers)
 
+    def test_windows_saved_output_fallback_requires_an_available_physical_default(self):
+        self.product.platform = 'windows'
+        self.settings = audio.desktop_preferences(dict(hear_controlled=True, output='tv', mic_input='saved-mic'))
+        self.configure()
+        phones = dict(id='headphones', available=True)
+        state = dict(default_output='headphones', default_mic='other-mic', outputs=[phones])
+        self.assertEqual(self.product.automatic_endpoint('receive', state), 'headphones')
+        self.assertEqual(self.product.automatic_endpoint('mic_send', state), '')
+        for rows in ([], [dict(phones, virtual=True)], [dict(phones, available=False)],
+                     [dict(phones, id='another')]):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.product.automatic_endpoint('receive', dict(state, outputs=rows)), '')
+        self.assertEqual(self.product.automatic_endpoint('receive', dict(state, default_output='')), '')
+        self.product.platform = 'macos'
+        self.assertEqual(self.product.automatic_endpoint('receive', state), '')
+
     def test_sender_without_local_output_explains_app_authorisation(self):
         self.backend.playback_available = False
         self.backend.outputs = ()

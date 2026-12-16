@@ -76,7 +76,7 @@ class GH72Permissions(unittest.TestCase):
     def refused(self):
         route = self.link.take()
         self.assertEqual(self.link.answer(route),
-                         ("refuse", {"route": route, "why": "not_allowed"}))
+                         ("refuse", {"route": route, "why": "not_allowed", "input_permission": "remote_desktop"}))
         self.assertIsNone(self.machine.responder.owner)
 
     def test_missing_both_portals_refuses_control_instead_of_accepting_dropped_input(self):
@@ -133,7 +133,7 @@ class GH72Permissions(unittest.TestCase):
         self.bus.emit(SESSION, portal.SESSION, "Closed", ())
         wait_for(lambda: self.remote.problem, what="the ended remote session")
         self.link.move(10, 5)
-        self.assertEqual(self.link.expect("refuse"), {"route": route, "why": "not_allowed"})
+        self.assertEqual(self.link.expect("refuse"), {"route": route, "why": "not_allowed", "input_permission": "remote_desktop"})
         self.assertIsNone(self.machine.responder.owner)
 
     def test_an_owner_can_let_go_while_remote_permission_is_lost(self):

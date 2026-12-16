@@ -188,7 +188,7 @@ def apply(owner, page_key, page):
     examples_column, controls_column = _top_aligned(examples), _top_aligned(controls)
     columns = widgets.SideBySide(examples_column, controls_column, column_minimum, column_minimum, gap=16)
     equal_columns = examples_column.widthAnchor().constraintEqualToAnchor_(controls_column.widthAnchor())
-    equal_columns.setPriority_(900)
+    equal_columns.setPriority_(999)
     widgets.add(owner.design_browse, columns.view)
     widgets.add(owner.design_browse, owner.saved_designs_row)
     def fit_editor():
@@ -197,7 +197,12 @@ def apply(owner, page_key, page):
         # Use the space inside the visible page insets when deciding to stack.
         browse = owner.design_browse
         columns.update_orientation(widgets.available_column_width(browse, browse.bounds().size.width))
-        equal_columns.setActive_(columns.orientation() == AppKit.NSUserInterfaceLayoutOrientationHorizontal)
+        horizontal = columns.orientation() == AppKit.NSUserInterfaceLayoutOrientationHorizontal
+        columns.view.setDistribution_(
+            AppKit.NSStackViewDistributionFillEqually if horizontal
+            else AppKit.NSStackViewDistributionFill
+        )
+        equal_columns.setActive_(horizontal)
     owner._grouped_fit_design_preview = fit_editor
     owner.grouped_design_anchors = {
         'styles': (tr('Animation styles'), style_list),

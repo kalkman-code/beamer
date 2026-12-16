@@ -29,7 +29,7 @@ class SettingsInspectorTests(unittest.TestCase):
             self.size(width)
             for key, panel, title, detail in (
                     ("pointer-feel", "pointer", self.control.pointer_numeral.view, self.control.pointer_ruler.view),
-                    ("media-keys", "keyboard", None, self.control.media_policy.view)):
+                    ("media-keys", "media", None, self.control.route_media_target.view)):
                 with self.subTest(width=width, key=key):
                     root = self.control.feature_modules[key]
                     row_view = root.arrangedSubviews()[0] if key == "pointer-feel" else root
@@ -40,7 +40,10 @@ class SettingsInspectorTests(unittest.TestCase):
                     reading = title or row.title.view
                     heading_rect = reading.convertRect_toView_(reading.bounds(), row.body)
                     detail_rect = detail.convertRect_toView_(detail.bounds(), row.body)
-                    if row.body.isFlipped():
+                    if key == "media-keys":
+                        self.assertFalse(AppKit.NSIntersectsRect(heading_rect, detail_rect))
+                        self.assertGreater(detail_rect.size.width, 0)
+                    elif row.body.isFlipped():
                         self.assertLessEqual(AppKit.NSMaxY(heading_rect), AppKit.NSMinY(detail_rect))
                     else:
                         self.assertLessEqual(AppKit.NSMaxY(detail_rect), AppKit.NSMinY(heading_rect))

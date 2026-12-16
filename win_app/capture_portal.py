@@ -66,7 +66,8 @@ from capture_x11 import (  # noqa: F401  (the same evdev names and titles as X11
     hook_vk,
     input_title,
 )
-from core import keytable
+from core import keytable, peerlist
+from core.i18n import tr
 from core import return_edge as crossing
 import desktop_portal
 import inject_portal
@@ -142,11 +143,9 @@ _NORMAL = {"left": (-1, 0), "right": (1, 0), "top": (0, -1), "bottom": (0, 1)}
 
 # The app's own sentences for what Wayland takes away; the bridge shows them as they are.
 NO_PORTAL = ('This desktop cannot give Beamer keyboard and mouse access, so this computer cannot control another computer. It can receive input if the desktop allows remote control.')
-REFUSED = ("The desktop did not allow Beamer to capture the keyboard and mouse. Choose Ask again and allow the "
-           "requested keyboard and pointer access in the desktop prompt.")
+REFUSED = peerlist.CAPTURE_REFUSED
 ENDED = "The desktop stopped letting Beamer capture the keyboard and mouse: {detail}"
-SESSION_CLOSED = ENDED.format(detail="the session was closed")
-MISSING_CAPABILITIES = 'The desktop did not grant both keyboard and pointer access. This computer cannot send input.'
+SESSION_CLOSED = peerlist.CAPTURE_CLOSED
 
 
 def _finite(*values) -> bool:
@@ -389,7 +388,7 @@ class _Session:
                     self.handle, "", dict(options, handle_token=("s", handle_token))))
                 if started.get("capabilities", 0) & (CAP_KEYBOARD | CAP_POINTER) != CAP_KEYBOARD | CAP_POINTER:
                     self._tokens.write("")
-                    raise CaptureUnavailable(MISSING_CAPABILITIES)
+                    raise CaptureUnavailable(tr(REFUSED))
                 if started.get("restore_token"):
                     self._tokens.write(started["restore_token"])
             else:
@@ -404,10 +403,10 @@ class _Session:
                 self.handle = results["session_handle"]
                 if results.get("capabilities", 0) & (CAP_KEYBOARD | CAP_POINTER) != CAP_KEYBOARD | CAP_POINTER:
                     self._tokens.write("")
-                    raise CaptureUnavailable(MISSING_CAPABILITIES)
+                    raise CaptureUnavailable(tr(REFUSED))
         except portal.Refused:
             self._tokens.write("")
-            raise CaptureUnavailable(REFUSED) from None
+            raise CaptureUnavailable(tr(REFUSED)) from None
         fd = self.portal.call(INTERFACE, "ConnectToEIS", "oa{sv}", (self.handle, {}))[0]
         try:
             self.ei = self._ei_factory(fd)
@@ -705,7 +704,7 @@ class Hooks:
                     if interface == INTERFACE and body and body[0] == session.handle:
                         self._signal(member, body[1] if len(body) > 1 else {})
                     elif interface == portal.SESSION and member == "Closed" and path == session.handle:
-                        raise CaptureUnavailable(SESSION_CLOSED)
+                        raise CaptureUnavailable(tr(SESSION_CLOSED))
                 events = session.ei.events()
                 for event in events:
                     self._beat = self._clock()
@@ -719,10 +718,10 @@ class Hooks:
         except Exception as exc:
             if not self._stopping.is_set():
                 LOGGER.exception("Keyboard and mouse capture stopped")
-                refused = getattr(exc, "sentence", None) in (REFUSED, MISSING_CAPABILITIES)
+                refused = getattr(exc, "sentence", None) == tr(REFUSED)
                 status = "refused" if refused else "unavailable"
                 self._report_permission(status, getattr(exc, "sentence", str(exc)),
-                                        refused or getattr(exc, "sentence", None) == SESSION_CLOSED)
+                                        refused or getattr(exc, "sentence", None) == tr(SESSION_CLOSED))
             started = self._ready.is_set()
             self._failure = exc if not started else None
             self._ready.set()
@@ -934,13 +933,13 @@ class Hooks:
 
         x1, y1, x2, y2 = min(candidates, key=distance)
         if wall == "left":
-            x = x1 + 24
+            x = max(x, x1 + 24)
         elif wall == "right":
-            x = x2 - 24
+            x = min(x, x2 - 24)
         elif wall == "top":
-            y = y1 + 24
+            y = max(y, y1 + 24)
         elif wall == "bottom":
-            y = y2 - 24
+            y = min(y, y2 - 24)
         return x, y
 
     def _let_go(self, point: Tuple[int, int]) -> None:

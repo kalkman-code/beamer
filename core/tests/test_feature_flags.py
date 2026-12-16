@@ -10,16 +10,21 @@ class ReleaseFlagSetTests(unittest.TestCase):
 
     def test_shipping_flags_are_on(self):
         for name in ('AUDIO_FOLLOW_ENABLED',
+                     'AUDIO_SWITCH_ENABLED', 'AUDIO_MIXER_ENABLED',
+                     'PAIRED_SETUP_ENABLED',
                      'HEADLESS_ENABLED', 'VM_DISPLAY_ENABLED',
                      'LOCAL_CONTROL_ENABLED', 'MULTI_INTERFACE_FAILOVER_ENABLED',
                      'NATIVE_LINUX_PACKAGES_ENABLED'):
             with self.subTest(name=name):
                 self.assertIs(getattr(feature_flags, name), True)
+        self.assertIs(feature_flags.audio_mixer_enabled(), True)
+        self.assertEqual(feature_flags.headless_capabilities(['audio_switch_v1', 'setup_once_v1']),
+                         ['audio_switch_v1', 'setup_once_v1'])
 
     def test_release_disabled_flags_are_off(self):
         for name in ('PHONE_VIDEO_ENABLED', 'PAIRING_QR_VISIBLE', 'ANDROID_REVERSE_ENABLED',
-                     'BEAM_ENABLED', 'EDGE_ACTIONS_ENABLED', 'AUDIO_SWITCH_ENABLED',
-                     'AUDIO_MIXER_ENABLED', 'PAIRED_SETUP_ENABLED', 'LEGACY_ZONE_EDITOR_ENABLED',
+                     'BEAM_ENABLED', 'EDGE_ACTIONS_ENABLED',
+                     'LEGACY_ZONE_EDITOR_ENABLED',
                      'INTERNATIONAL_TYPING_ENABLED',
                      'MODIFIER_CROSSING_ENABLED', 'KEEP_AWAKE_ENABLED',
                      'LIVE_PORTALS_ENABLED', 'APP_BEAM_ENABLED',

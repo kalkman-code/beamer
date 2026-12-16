@@ -342,13 +342,13 @@ class TakingTests(unittest.TestCase):
         clock[0] += 1.1
         rig.sender.tick()
         self.assertFalse(rig.sender.redirecting)
-        self.assertEqual(rig.alerts, ["Mac did not answer"])
+        self.assertEqual(rig.alerts, ["Mac did not answer. Check that Beamer is open there and try again."])
 
     def test_the_link_dropping_brings_input_home(self):
         self.sender.set_redirecting(True)
         self.rig.drop(B)
         self.assertFalse(self.sender.redirecting)
-        self.assertEqual(self.rig.alerts, ["Lost the link to Mac"])
+        self.assertEqual(self.rig.alerts, ["Lost the link to Mac. Check that Beamer is open there. It will reconnect automatically."])
 
     def test_a_link_gone_quiet_is_noticed_by_the_next_keystroke(self):
         self.sender.set_redirecting(True)
@@ -1805,6 +1805,154 @@ class Wave12SenderWiringTests(unittest.TestCase):
         rig.accept_take()
         rig.inbound(B, protocol.switch_v6(rig.sender._owner.route, HERE, "left", 0.25))
         self.assertEqual(rig.desktop.cursor, (960, 540))
+
+    def test_centre_pointer_on_leave_windows_sender_and_arrival_interaction(self):
+        from core import return_edge
+        left = return_edge.Rect(0, 0, 1920, 1080)
+        right = return_edge.Rect(1920, 0, 2560, 1440)
+        rig = Rig(monitors=[left, right], cursor=(4479, 300))
+
+        # Default off: leaving leaves the pointer pinned where it left.
+        cfg = make_config()
+        self.assertFalse(cfg.centre_pointer_on_leave)
+        rig.sender.update_config(cfg)
+        rig.sender.set_redirecting(True)
+        self.assertEqual(rig.sender._pin_point, (4479, 300))
+        self.assertEqual(rig.desktop.cursor, (4479, 300))
+        rig.sender.set_redirecting(False)
+
+        # Enabled: does not move pointer while this PC still has control (unreachable peer).
+        cfg.centre_pointer_on_leave = True
+        rig.sender.update_config(cfg)
+        rig.desktop.cursor = (4479, 300)
+        self.assertFalse(rig.sender.set_redirecting(True, peer=C))
+        self.assertEqual(rig.desktop.cursor, (4479, 300))
+
+        # Windows desktop callback path: leaving from screen 2 parks at screen 2's centre (3200, 720).
+        cb_moves = []
+
+        def place_cb(x, y, on_placed=None, *, place_if_current=None):
+            def do():
+                rig.desktop.set_cursor_position(x, y)
+                cb_moves.append((x, y))
+                if on_placed is not None:
+                    on_placed()
+                return True
+            if place_if_current is not None:
+                place_if_current(do)
+            else:
+                do()
+
+        rig.desktop.set_cursor_position_with_callback = place_cb
+        self.assertTrue(rig.sender.set_redirecting(True))
+        self.assertEqual(rig.sender._pin_point, (3200, 720))
+        self.assertEqual(rig.desktop.cursor, (3200, 720))
+        self.assertEqual(cb_moves, [(3200, 720)])
+
+        # Returning by shortcut with Pointer landing off keeps the cursor at the parked centre.
+        rig.accept_take()
+        rig.sender.set_redirecting(False)
+        self.assertEqual(rig.desktop.cursor, (3200, 720))
+
+        # Returning by edge with Pointer landing off lands on the arrival edge (does not fight Pointer landing).
+        rig.desktop.cursor = (0, 200)
+        self.assertTrue(rig.sender.set_redirecting(True))
+        self.assertEqual(rig.desktop.cursor, (960, 540))
+        rig.accept_take()
+        rig.inbound(B, protocol.switch_v6(rig.sender._owner.route, HERE, "left", 0.25))
+        self.assertEqual(rig.desktop.cursor[0], 0)
+        self.assertNotEqual(rig.desktop.cursor, (960, 540))
+
+        # Keyboard-only mode never moves the local pointer when leaving.
+        cfg.input_mode = "keyboard"
+        rig.sender.update_config(cfg)
+        rig.desktop.cursor = (15, 25)
+        self.assertTrue(rig.sender.set_redirecting(True))
+        self.assertIsNone(rig.sender._pin_point)
+        self.assertEqual(rig.desktop.cursor, (15, 25))
+
+    def test_centre_pointer_on_leave_linux_x11_backend_warps_to_screen_centre(self):
+        from contextlib import contextmanager
+        from core import return_edge
+        import desktop_x11
+
+        warped = []
+        flushed = []
+        fake_conn = type("Conn", (), {
+            "root": type("Root", (), {
+                "warp_pointer": lambda self, x, y: warped.append((x, y)),
+            })(),
+            "display": type("Disp", (), {
+                "flush": lambda self: flushed.append(True),
+            })(),
+        })()
+
+        @contextmanager
+        def fake_session():
+            yield fake_conn
+
+        class X11DesktopProxy:
+            def monitors(self):
+                return [return_edge.Rect(0, 0, 1920, 1080), return_edge.Rect(1920, 0, 1280, 1024)]
+
+            def cursor_position(self):
+                return (3199, 400)
+
+            def set_cursor_position(self, x, y):
+                desktop_x11.set_cursor_position(x, y)
+
+        rig = Rig()
+        rig.sender._desktop = X11DesktopProxy()
+        rig.sender._monitors = None
+        cfg = make_config()
+        cfg.centre_pointer_on_leave = True
+        rig.sender.update_config(cfg)
+        with mock.patch.object(desktop_x11, "_session", fake_session):
+            self.assertTrue(rig.sender.set_redirecting(True))
+        self.assertEqual(warped, [(2560, 512)])
+        self.assertEqual(flushed, [True])
+
+    def test_centre_pointer_on_leave_linux_wayland_portal_backend(self):
+        from core import return_edge
+        import capture_portal
+        import desktop_portal
+
+        moved = []
+        zones = [return_edge.Rect(0, 0, 1920, 1080), return_edge.Rect(1920, 0, 2560, 1440)]
+        desktop_portal.set_zones(zones)
+        desktop_portal.set_mover(lambda x, y: moved.append((x, y)))
+        self.addCleanup(desktop_portal.set_mover, None)
+        self.addCleanup(desktop_portal.set_captured, False)
+        self.addCleanup(desktop_portal.set_zones, [])
+
+        # While captured (Wayland sender leaving across barrier), parking updates desktop_portal's
+        # release position without calling _mover, and shake-release preserves the centred point.
+        desktop_portal.set_captured(True)
+        desktop_portal.note_position(0, 500)
+        rig = Rig()
+        rig.sender._desktop = desktop_portal
+        rig.sender._monitors = None
+        cfg = make_config()
+        cfg.centre_pointer_on_leave = True
+        rig.sender.update_config(cfg)
+        self.assertTrue(rig.sender.set_redirecting(True))
+        self.assertEqual(desktop_portal.position(), (960, 540))
+        self.assertEqual(moved, [])
+
+        hooks = capture_portal.Hooks(lambda *_: False, lambda *_: False, lambda *_: None)
+        hooks._last_wall = "left"
+        hooks._placed = [("left", (0, 0, 0, 1080))]
+        self.assertEqual(hooks._shake_release_point(desktop_portal.cursor_position()), (960, 540))
+
+        # Returning by edge with Pointer landing off overwrites the release position (no fight).
+        rig.accept_take()
+        rig.inbound(B, protocol.switch_v6(rig.sender._owner.route, HERE, "left", 0.25))
+        self.assertEqual(desktop_portal.position()[0], 0)
+
+        # When not captured (Wayland receiver leaving), set_cursor_position invokes _mover.
+        desktop_portal.set_captured(False)
+        desktop_portal.set_cursor_position(3200, 720)
+        self.assertEqual(moved, [(3200, 720)])
 
     def test_linux_file_drag_edge_handoff_release_and_carries_home(self):
         import threading

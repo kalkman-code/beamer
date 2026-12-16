@@ -345,24 +345,31 @@ class MapTicks(unittest.TestCase):
         tiles = {**WITH_DISPLAYS, DESK: {**WITH_DISPLAYS[DESK], "displays": {"9": {"x": 0, "y": 0, "w": 1920, "h": 1080}}}}
         canvas = canvas_for(tiles)
         root = list(canvas.layer().sublayers())
-        # Since 52b7ea120 a machine with two or more displays names itself once, in a header above
-        # its screens, instead of in the tile title.
-        names = {key: canvas.cluster_header_layers[key] if len(tiles[key]["displays"]) > 1
-                 else canvas.label_for_tile[key] for key in (OWN, DESK)}
+        # A multi-display machine names each screen on its own display layer; a single-display
+        # machine uses its tile title layer drawn above the display layer.
         self.assertTrue(canvas.label_for_tile[OWN].isHidden())
-        for key in (OWN, DESK):
-            with self.subTest(peer=LABELS[key]):
-                title = names[key]
-                self.assertFalse(title.isHidden())
-                for layer in canvas.display_layers[key]:
-                    self.assertGreater(root.index(title), root.index(layer))
-                    self.assertGreater(title.zPosition(), layer.zPosition())
+        for layer in canvas.display_layers[OWN]:
+            self.assertFalse(layer.sublayers()[0].isHidden())
+        desk_title = canvas.label_for_tile[DESK]
+        self.assertFalse(desk_title.isHidden())
+        for layer in canvas.display_layers[DESK]:
+            self.assertGreater(root.index(desk_title), root.index(layer))
+            self.assertGreater(desk_title.zPosition(), layer.zPosition())
         bounds = canvas.bounds()
         rep = canvas.bitmapImageRepForCachingDisplayInRect_(bounds)
         canvas.cacheDisplayInRect_toBitmapImageRep_(bounds, rep)
         ratio = rep.pixelsWide() / bounds.size.width
+        rects = {
+            OWN: (
+                rect_of(canvas.display_layers[OWN][0])[0] + rect_of(canvas.display_layers[OWN][0].sublayers()[0])[0],
+                rect_of(canvas.display_layers[OWN][0])[1] + rect_of(canvas.display_layers[OWN][0].sublayers()[0])[1],
+                rect_of(canvas.display_layers[OWN][0].sublayers()[0])[2],
+                rect_of(canvas.display_layers[OWN][0].sublayers()[0])[3],
+            ),
+            DESK: rect_of(desk_title),
+        }
         for key in (OWN, DESK):
-            x, y, width, height = rect_of(names[key])
+            x, y, width, height = rects[key]
             bright = 0
             for py in range(round(y * ratio), round((y + height) * ratio)):
                 for px in range(round(x * ratio), round((x + width) * ratio)):

@@ -112,7 +112,8 @@ class Study4Tests(unittest.TestCase):
                     self.assertNotIn("advanced-details", [cap.key for _, cap in
                                                           self.window._page_ledgers["readiness"]._records])
                     scroll = self.window.stack.currentWidget()
-                    # Grouped Advanced has no register to click: its sections are open on arrival.
+                    self.window.connection_more.set_open(True)
+                    self.settle()
                     self.assertTrue(ledger.always_open)
                     self.assertTrue(ledger.sections["connection"].isAncestorOf(self.window.port_entry))
                     self.assertTrue(self.window.port_entry.isVisibleTo(ledger))
@@ -195,6 +196,7 @@ class Study4Tests(unittest.TestCase):
     def test_enter_saves_and_validates_the_advanced_port(self):
         self.click_page("computers")
         ledger = self.window._page_ledgers["computers"]
+        self.window.connection_more.set_open(True)
         field = self.window.port_entry
         self.assertTrue(ledger.sections["connection"].isAncestorOf(field))
         self.window.stack.currentWidget().ensureWidgetVisible(field)

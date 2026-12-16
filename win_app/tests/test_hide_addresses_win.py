@@ -33,7 +33,7 @@ class HideAddressesWindowTest(unittest.TestCase):
 
     def setUp(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        self.enterContext(mock.patch.object(kvm_bridge_win.platform, "node", return_value=self.OWN))
+        self.enterContext(mock.patch.object(kvm_bridge_win, "_host_name", return_value=self.OWN))
         if sys.platform == "win32":
             self.enterContext(mock.patch.object(kvm_bridge_win.secure_desktop_win, "input_desktop_name", return_value="Default"))
             self.enterContext(mock.patch("file_drag_win.NativeFileDrag", return_value=mock.Mock(

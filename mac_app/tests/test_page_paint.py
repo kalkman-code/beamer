@@ -1,6 +1,7 @@
 """Every settings document paints text through its composed plain-view hierarchy."""
 
 import unittest
+import Quartz
 
 from mac_app.tests.design_offscreen import AppKit, offscreen_control_window, settle
 from mac_app.tests.test_crossing_paint import ink_pixels
@@ -44,7 +45,10 @@ class PagePaintTests(unittest.TestCase):
         cls.control.tile_hover.stop()
         cls.control.previews.stop()
         cls.control.appearance_watch.stop()
-        cls.control.window.setContentView_(None)
+        # Leave the content view attached on close (matching the app's close path and
+        # test_i18n_pages) so detaching all 12 mounted pages does not hit AppKit's
+        # NSISEngine variable-removal exception; close_offscreen_control finishes cleanup.
+        cls.control.window.setDelegate_(None)
         cls.control.window.close()
 
     def assert_page_paints(self, key):
@@ -60,6 +64,7 @@ class PagePaintTests(unittest.TestCase):
                 else:
                     click(control.window, control.sidebar.rows[key][1])
                 settle(control.window)
+                Quartz.CATransaction.flush()
                 document = control.pages[key].documentView()
                 self.assertEqual(paint_diagnostics.snapshot(control)["page"], key)
                 self.assertTrue(document.isFlipped())
@@ -117,6 +122,7 @@ class PagePaintTests(unittest.TestCase):
             for width in (640, 994):
                 control.window.setFrame_display_(((100000, 100000), (width, 900)), False)
                 settle(control.window)
+                Quartz.CATransaction.flush()
                 self.assertEqual(len(picker.visible_families), 2)
                 for name in picker.visible_families:
                     card = picker.family_cards[name]

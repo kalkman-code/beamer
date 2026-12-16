@@ -1,6 +1,9 @@
 """Optional macOS APIs, resolved at use rather than when the app imports."""
 import ctypes
 from functools import cache
+from pathlib import Path
+import platform
+import plistlib
 
 
 @cache
@@ -71,26 +74,92 @@ def configure_symbol(appkit, view, size):
         apply(create(size, appkit.NSFontWeightRegular))
 
 
-def input_monitoring(quartz, request=False):
-    name = "CGRequestListenEventAccess" if request else "CGPreflightListenEventAccess"
-    helper = getattr(quartz, name, None)
-    if helper is not None:
-        return bool(helper())
+def _iohid_access(request_type, request=False):
     try:
         library = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
         helper = getattr(library, "IOHIDRequestAccess" if request else "IOHIDCheckAccess")
-        # IOHIDLib.h: ListenEvent is 1; Granted is 0. The request returns C bool.
+        # IOHIDLib.h: PostEvent is 0, ListenEvent is 1; Granted is 0. The request returns C bool.
         helper.argtypes = [ctypes.c_uint32]
         helper.restype = ctypes.c_bool if request else ctypes.c_uint32
-        result = helper(1)
+        result = helper(request_type)
         return bool(result) if request else result == 0
     except (OSError, AttributeError):
         return False
 
 
+def input_monitoring(quartz, request=False):
+    name = "CGRequestListenEventAccess" if request else "CGPreflightListenEventAccess"
+    helper = getattr(quartz, name, None)
+    if helper is not None:
+        return bool(helper())
+    return _iohid_access(1, request=request)
+
+
+def post_event(quartz, request=False):
+    name = "CGRequestPostEventAccess" if request else "CGPreflightPostEventAccess"
+    helper = getattr(quartz, name, None)
+    if helper is not None:
+        return bool(helper())
+    return _iohid_access(0, request=request)
+
+
 def post_event_access(quartz, application_services):
     check = getattr(quartz, "CGPreflightPostEventAccess", None)
     return bool((check is None or check()) and application_services.AXIsProcessTrusted())
+
+
+@cache
+def macos_version():
+    """Return the running macOS version as (major, minor), or (0, 0) if unavailable."""
+    raw = platform.mac_ver()[0]
+    parts = [part for part in raw.split(".") if part.isdigit()]
+    if not parts:
+        return (0, 0)
+    major = int(parts[0])
+    minor = int(parts[1]) if len(parts) > 1 else 0
+    return (major, minor)
+
+
+_PRIVACY_LOCTABLE = Path(
+    "/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex"
+    "/Contents/Resources/Localizable.loctable"
+)
+
+
+@cache
+def _system_accessibility_label():
+    """Read the English ACCESSIBILITY pane title shipped by macOS System Settings, if present."""
+    try:
+        with _PRIVACY_LOCTABLE.open("rb") as handle:
+            data = plistlib.load(handle)
+        english = data.get("en")
+        value = english.get("ACCESSIBILITY") if isinstance(english, dict) else None
+        return value if isinstance(value, str) else ""
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return ""
+
+
+def accessibility_pane_variant(version=None):
+    """Which System Settings pane title macOS shows for Accessibility / Post-event.
+
+    macOS <= 26 shows 'Accessibility'; macOS 27.0-27.2 shows 'Device Control and Data Access';
+    macOS 27.3+ shows 'System & App Protection Override'. When running on macOS 27+ without an
+    explicit test version, confirm against the installed SecurityPrivacyExtension loctable so
+    point-release or seed renames match the exact pane the user sees.
+    """
+    if version is None:
+        version = macos_version()
+        if version >= (27, 0):
+            label = _system_accessibility_label()
+            if label == "System & App Protection Override":
+                return "protection_override"
+            if label == "Device Control and Data Access":
+                return "device_control"
+    if version >= (27, 3):
+        return "protection_override"
+    if version >= (27, 0):
+        return "device_control"
+    return "accessibility"
 
 
 @cache

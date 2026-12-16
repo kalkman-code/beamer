@@ -70,7 +70,7 @@ class PocketPairing(QWidget):
             self._adapt(self.width())
         self.status.setText(note or (tr('Expires in {n} s').format(n=seconds) if live else
                                     tr('Pairing expired or cancelled. Refresh pairing codes to pair.')))
-        if qr_code.segno is None:
+        if not note and qr_code.segno is None:
             self.status.setText(tr('QR codes are unavailable. Use the Pocket download link or manual pairing details.'))
         self.manual.setText(tr('Older Pocket? Enter this address and code in Pocket: {address} · {code}. Update Pocket to scan these codes.').format(address=address, code=code) if live and code and address else '')
         self.manual.setVisible(bool(self.manual.text()))

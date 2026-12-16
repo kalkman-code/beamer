@@ -70,6 +70,45 @@ class MacOSCompatibilityTests(unittest.TestCase):
         quartz = SimpleNamespace(CGPreflightPostEventAccess=lambda: False)
         self.assertFalse(compat.post_event_access(quartz, ax))
 
+    def test_post_event_preflight_request_and_iokit_fallback(self):
+        quartz = SimpleNamespace(CGPreflightPostEventAccess=Mock(return_value=True),
+                                 CGRequestPostEventAccess=Mock(return_value=False))
+        with patch.object(compat.ctypes, "CDLL", side_effect=AssertionError("legacy path")):
+            self.assertTrue(compat.post_event(quartz))
+            self.assertFalse(compat.post_event(quartz, request=True))
+        check = Mock(return_value=0)
+        request = Mock(return_value=True)
+        library = SimpleNamespace(IOHIDCheckAccess=check, IOHIDRequestAccess=request)
+        with patch.object(compat.ctypes, "CDLL", return_value=library):
+            self.assertTrue(compat.post_event(object()))
+            check.assert_called_once_with(0)
+            self.assertTrue(compat.post_event(object(), request=True))
+            request.assert_called_once_with(0)
+            check.return_value = 1
+            self.assertFalse(compat.post_event(object()))
+        with patch.object(compat.ctypes, "CDLL", side_effect=OSError("missing")):
+            self.assertFalse(compat.post_event(object()))
+            self.assertFalse(compat.post_event(object(), request=True))
+
+    def test_accessibility_pane_variant_matches_macos_version_and_system_label(self):
+        self.assertEqual(compat.accessibility_pane_variant((15, 4)), "accessibility")
+        self.assertEqual(compat.accessibility_pane_variant((26, 2)), "accessibility")
+        self.assertEqual(compat.accessibility_pane_variant((27, 0)), "device_control")
+        self.assertEqual(compat.accessibility_pane_variant((27, 2)), "device_control")
+        self.assertEqual(compat.accessibility_pane_variant((27, 3)), "protection_override")
+        with patch.object(compat, "macos_version", return_value=(27, 2)), \
+             patch.object(compat, "_system_accessibility_label",
+                          return_value="System & App Protection Override"):
+            self.assertEqual(compat.accessibility_pane_variant(), "protection_override")
+        with patch.object(compat, "macos_version", return_value=(27, 2)), \
+             patch.object(compat, "_system_accessibility_label",
+                          return_value="Device Control and Data Access"):
+            self.assertEqual(compat.accessibility_pane_variant(), "device_control")
+        with patch.object(compat, "macos_version", return_value=(26, 0)), \
+             patch.object(compat, "_system_accessibility_label",
+                          return_value="System & App Protection Override"):
+            self.assertEqual(compat.accessibility_pane_variant(), "accessibility")
+
 
 if __name__ == "__main__":
     unittest.main()

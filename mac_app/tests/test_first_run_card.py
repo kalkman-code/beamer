@@ -45,6 +45,9 @@ class FlatPagesNativeTests(Base):
                 settle(self.window.window)
                 self.assertEqual(len(self.rows()), count)
                 self.assertEqual(self.panel.sheet.view.isHidden(), not pairing)
+                for more in self.panel.computer_more.values():
+                    more.set_open(True)
+                settle(self.window.window)
                 for row in self.rows():
                     controls = {(getattr(view, "focus_id", None) or (None, None))[1]: view for view in walk(row)}
                     for key in ("in_use", "send_input", "host_pinned", "directions", "left_out", "remove"):

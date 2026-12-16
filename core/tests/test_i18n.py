@@ -48,6 +48,15 @@ msgstr ""
 
 
 class I18nTests(unittest.TestCase):
+    def test_consent_countdown_is_translated_in_every_shipped_language(self):
+        for code in i18n.LANGUAGES:
+            with self.subTest(language=code):
+                self.assertEqual(i18n.install(code), code)
+                countdown = i18n.approval_countdown(120, now=100)
+                self.assertIn("0:20", countdown)
+                if code != "en":
+                    self.assertNotEqual(countdown, "Expires in 0:20")
+
     def test_mac_config_preserves_each_supported_language(self):
         for code in i18n.LANGUAGES:
             with self.subTest(language=code):

@@ -126,6 +126,7 @@ def policy_from_settings(settings, platform, *, capabilities=(CAPABILITY,), perm
     """Build a complete proposal without identity, pairing secrets or local grants."""
     if platform == "mac":
         values = settings_sync.mac_values(settings)
+        values["media_policy"] = settings.get("crossing", {}).get("media_policy")
     else:
         values = {key: settings.get(settings_sync.PC_FIELDS.get(key, key))
                   for key in settings_sync.STAMPED_KEYS}
@@ -455,6 +456,7 @@ def materialise(settings, record, *, platform):
     values = checked["policy"]["values"]
     if platform == "mac":
         saved = settings_sync.apply_mac(saved, values)
+        saved["crossing"]["media_policy"] = values["media_policy"]
         saved["shortcut"] = values["shortcut"]
     elif platform in ("pc", "windows", "linux"):
         for key in settings_sync.STAMPED_KEYS:

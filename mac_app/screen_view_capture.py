@@ -23,6 +23,7 @@ class ScreenViewCapture:
         self._indicator = None
         self._indicator_name = ""
         self._stop_target = None
+        self._dismiss_prompt = None
 
     def available(self):
         try:
@@ -52,12 +53,24 @@ class ScreenViewCapture:
             if len(matches) == 1:
                 display = matches[0]
                 restored = True
-        if display is None:
-            selection = self._choose_display(name, persist=persist)
+        def selected(selection):
+            if generation != self._generation:
+                return
+            self._dismiss_prompt = None
             if selection is None:
                 callback(False)
                 return
-            display, save = selection
+            self._accept_display(name, callback, generation, remembered, restored, *selection)
+
+        if display is None:
+            self._dismiss_prompt = self._choose_display(name, selected, persist=persist)
+        else:
+            selected((display, save))
+
+    def _accept_display(self, name, callback, generation, remembered, restored, display, save):
+        import Quartz
+        from desktop_mac import stable_display_key
+
         if generation != self._generation or not self._session_safe() or not self._physical(display):
             callback(None)
             return
@@ -90,11 +103,12 @@ class ScreenViewCapture:
                     and not q.CGDisplayIsAsleep(display) and vendor
                     and not (vendor == 505 and q.CGDisplayModelNumber(display) == 0xB160))
 
-    def _choose_display(self, name, *, persist=False):
+    def _choose_display(self, name, completion, *, persist=False):
         import AppKit as a
         screens = [s for s in a.NSScreen.screens()
                    if self._physical(int(s.deviceDescription()['NSScreenNumber']))]
         if not screens:
+            completion(None)
             return None
         alert = a.NSAlert.alloc().init()
         alert.setMessageText_(tr('Share a screen with {computer}?').format(computer=self._present_name(name)))
@@ -112,10 +126,16 @@ class ScreenViewCapture:
         for index, screen in enumerate(screens):
             chooser.addItemWithTitle_(tr('Screen {number}: {name}').format(number=index + 1, name=screen.localizedName()))
         alert.setAccessoryView_(accessory)
-        if alert.runModal() != a.NSAlertFirstButtonReturn:
-            return None
-        display = int(screens[chooser.indexOfSelectedItem()].deviceDescription()["NSScreenNumber"])
-        return display, persist and always.state() == a.NSControlStateValueOn
+        from setup_once_ui import show_alert
+
+        def finished(response):
+            if response != a.NSAlertFirstButtonReturn:
+                completion(None)
+                return
+            display = int(screens[chooser.indexOfSelectedItem()].deviceDescription()["NSScreenNumber"])
+            completion((display, persist and always.state() == a.NSControlStateValueOn))
+
+        return show_alert(alert, a.NSAlertSecondButtonReturn, finished)
 
     def _session_safe(self):
         try:
@@ -222,6 +242,10 @@ class ScreenViewCapture:
 
     def stop(self):
         self._generation += 1
+        dismiss, self._dismiss_prompt = self._dismiss_prompt, None
+        if dismiss is not None:
+            from PyObjCTools import AppHelper
+            AppHelper.callAfter(dismiss)
         self._approved, self._display, self._binding = False, None, None
         panel, self._indicator = self._indicator, None
         self._indicator_name = ""

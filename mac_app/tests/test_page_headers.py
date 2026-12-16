@@ -38,23 +38,24 @@ class PageHeaderTests(unittest.TestCase):
                         header = control.page_bodies[key].arrangedSubviews()[0]
                     self.assertIs(header.window(), control.window)
                     self.assertTrue(control.page_titles[key].view.isDescendantOf_(header))
+                    visible_header = [v for v in header.arrangedSubviews() if not v.isHidden()]
                     profile = control.profile_indicators.get(key)
-                    if profile is None:
-                        self.assertEqual(len(header.arrangedSubviews()), 2)
-                    else:
+                    expected_count = 1 + (1 if purpose else 0) + (1 if profile is not None else 0)
+                    self.assertEqual(len(visible_header), expected_count)
+                    if profile is not None:
                         # These pages say which global profile their settings follow, after the subtitle.
-                        self.assertEqual(len(header.arrangedSubviews()), 3)
-                        self.assertIs(header.arrangedSubviews()[2], profile.view)
+                        self.assertIs(visible_header[-1], profile.view)
                         self.assertTrue(str(profile.view.stringValue()).strip())
                         self.assertFalse(profile.view.isHiddenOrHasHiddenAncestor())
                         self.assertGreater(profile.view.frame().size.height, 0)
-                    subtitle = header.arrangedSubviews()[1]
-                    self.assertIsInstance(subtitle, AppKit.NSTextField)
-                    self.assertEqual(str(subtitle.stringValue()), purpose)
                     self.assertEqual(str(control.page_titles[key].view.stringValue()), title)
-                    self.assertGreater(subtitle.frame().size.width, 250)
-                    self.assertGreater(subtitle.frame().size.height, 0)
-                    self.assertFalse(subtitle.isHiddenOrHasHiddenAncestor())
+                    if purpose:
+                        subtitle = visible_header[1]
+                        self.assertIsInstance(subtitle, AppKit.NSTextField)
+                        self.assertEqual(str(subtitle.stringValue()), purpose)
+                        self.assertGreater(subtitle.frame().size.width, 250)
+                        self.assertGreater(subtitle.frame().size.height, 0)
+                        self.assertFalse(subtitle.isHiddenOrHasHiddenAncestor())
                     buttons = [str(view.title()) for view in walk(header) if isinstance(view, AppKit.NSButton)]
                     self.assertNotIn('About this page', buttons)
                     self.assertNotIn('Got it', buttons)

@@ -44,6 +44,11 @@ class FirstRunRevealTests(unittest.TestCase):
                     self.assertFalse(scope.isHiddenOrHasHiddenAncestor())
                     self.assertIs(scope.window(), control.window)
                     continue
+                if not purpose:
+                    title_label = control.page_titles[key].view
+                    self.assertFalse(title_label.isHiddenOrHasHiddenAncestor())
+                    self.assertIs(title_label.window(), control.window)
+                    continue
                 label = next(view for view in descendants(control.window.contentView())
                              if hasattr(view, 'stringValue') and str(view.stringValue()) == purpose)
                 self.assertEqual(str(label.stringValue()), purpose)

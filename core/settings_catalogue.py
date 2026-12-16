@@ -7,9 +7,12 @@ import unicodedata
 from core import crossing_gate
 from core.i18n import N_
 from core.return_edge import (
+    CENTRE_POINTER_ON_LEAVE_DEFAULT,
     CURSOR_CENTERING_DEFAULT,
     CURSOR_CENTERING_MODES,
+    normalise_centre_pointer_on_leave,
     normalise_cursor_centering,
+    valid_centre_pointer_on_leave,
     valid_cursor_centering,
 )
 
@@ -97,6 +100,7 @@ CONTROL_DEFAULTS = {
     "hold_full_screen": False,
     "crossing_excluded_apps": crossing_gate.DEFAULT_EXCLUDED_APPS,
     "cursor_centering": CURSOR_CENTERING_DEFAULT,
+    "centre_pointer_on_leave": CENTRE_POINTER_ON_LEAVE_DEFAULT,
     "effect_length": "normal",
     "effect_size": "medium",
     "effect_pace": 1.0,

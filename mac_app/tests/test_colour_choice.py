@@ -14,7 +14,7 @@ class ColourChoiceTests(unittest.TestCase):
         self.addCleanup(self.control.previews.stop)
         self.addCleanup(self.control.window.close)
         self.addCleanup(self.control.appearance_watch.stop)
-        next(section for section in self.control.design_sections if section.key == "colours").set_open(True)
+        next(section for section in self.control.design_sections if section.key == "preview").set_open(True)
         self.choice = self.control.glow_colour_select
         settle(self.control.window)
 

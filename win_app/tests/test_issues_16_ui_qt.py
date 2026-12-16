@@ -274,6 +274,11 @@ class GroupedUi16QtTests(unittest.TestCase):
         window._set_cursor_centering("shortcut")
         self.assertEqual(app_config.load_config(path, unpaired_ok=True).cursor_centering, "shortcut")
         self.assertEqual(window.server._cursor_centering_mode(), "shortcut")
+        self.assertFalse(window.centre_pointer_on_leave_switch.isChecked())
+        window.centre_pointer_on_leave_switch.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(app_config.load_config(path, unpaired_ok=True).centre_pointer_on_leave)
+        self.assertTrue(window.server._centre_pointer_on_leave_enabled())
 
         # Crossing excluded apps (#76)
         window.crossing_exclusions.setText("Steam, Overwatch.exe")

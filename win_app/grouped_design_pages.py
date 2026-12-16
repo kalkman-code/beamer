@@ -56,7 +56,7 @@ def _stash_layout(layout, legacy, *, keep=None):
 
 
 class DesignPage(QWidget):
-    def __init__(self, owner, old_ledger, scroll):
+    def __init__(self, owner, groups, scroll, legacy):
         super().__init__()
         self.owner = owner
         self.scroll = scroll
@@ -73,26 +73,17 @@ class DesignPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(round(tokens.GROUPED['section_gap']))
-        # Anonymous refresh slots retain the original capabilities; they must never own
-        # the mounted Grouped panels when a gallery or setting emits a value change.
-        retired_capabilities = [capability for _item, capability in old_ledger._records]
+        # Retire the original capability objects onto hidden hosts so retained references
+        # cannot reshape the mounted Grouped panels.
+        retired_capabilities = [capability for _title, items in groups for capability in items]
         capabilities = {capability.key: replace(capability) for capability in retired_capabilities}
         self.legacy_hosts = [capability.controls for capability in capabilities.values()]
         appearance_controls = capabilities['appearance'].controls
-        for host in self.legacy_hosts:
-            for control in (host, *host.findChildren(QWidget)):
-                control.removeEventFilter(old_ledger)
         for capability in retired_capabilities:
-            retired = QWidget(old_ledger)
+            retired = QWidget(legacy)
             retired.hide()
             capability.controls = retired
             capability.toggle = None
-        old_ledger._records = []
-        old_ledger._group_roots = []
-        old_ledger._active_capability = None
-        old_ledger._inline_controls.clear()
-        old_ledger._header_toggles.clear()
-        old_ledger._adapt_timer.stop()
 
         def register(key, root):
             self.sections[key] = root
@@ -161,6 +152,11 @@ class DesignPage(QWidget):
         owner.design_appearance_link = appearance_link
         register('appearance', appearance)
         layout.addWidget(appearance)
+        for host in self.legacy_hosts:
+            if not self.isAncestorOf(host) and not stage.isAncestorOf(host):
+                widgets.detach_widget(host)
+                host.setParent(legacy)
+                host.hide()
 
         self.refresh_states()
 
@@ -206,22 +202,8 @@ def apply(owner, page_key, page):
     scroll = next(view for view in page.findChildren(QScrollArea) if hasattr(view, 'column_fit'))
     column = scroll.column_fit.column
     column.setProperty('grouped_page', True)
-    old_ledger = owner._page_ledgers['design']
-    old_ledger.back_shortcut.setEnabled(False)
-    old_ledger._adapt_timer.stop()
-    old_ledger._adapt_timer.timeout.disconnect()
-    for item in tuple(old_ledger._inline_controls):
-        old_ledger._restore_inline(item)
-    for slot in old_ledger._header_toggles.values():
-        control, _parent, _layout, _position, _marker, caption, minimum, maximum = slot
-        control.setText(caption)
-        control.setMinimumWidth(minimum)
-        control.setMaximumWidth(maximum)
     legacy = QWidget(page)
     legacy.hide()
-    widgets.detach_widget(old_ledger)
-    old_ledger.setParent(legacy)
-    old_ledger.hide()
 
     # The old pinned stage owns a resize timer whose closure would reparent it after adaptation.
     # The Grouped wrapper, rather than its retained child, owns responsive pinning.
@@ -271,7 +253,8 @@ def apply(owner, page_key, page):
     sharing.add(OptionRow(control=actions, caption=marker.detail))
     layout.addWidget(sharing)
 
-    grouped = DesignPage(owner, old_ledger, scroll)
+    grouped = DesignPage(owner, owner._design_groups, scroll, legacy)
+    grouped.set_visible_keys(owner.design_main_keys)
     owner._fit_design_stage = grouped.refit
     layout.addWidget(grouped)
     owner.effect_inspector.setParent(legacy)
@@ -283,12 +266,11 @@ def apply(owner, page_key, page):
         library.featured_scroll.setParent(legacy)
         library.featured_scroll.hide()
     grouped.legacy = legacy
-    grouped.legacy_ledger = old_ledger
     grouped.preview = preview
     grouped.sharing = sharing
     grouped.refresh_states()
     owner._page_ledgers['design'] = grouped
-    owner._capability_ledgers[owner._capability_ledgers.index(old_ledger)] = grouped
+    owner._capability_ledgers.append(grouped)
 
     outer = page.layout()
     _stash_layout(outer, legacy, keep=scroll)

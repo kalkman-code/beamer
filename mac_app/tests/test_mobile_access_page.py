@@ -213,11 +213,21 @@ class MobileAccessPageTests(unittest.TestCase):
             store.add_peer(peer)
             control.peers_changed()
             self.click(control, control.sidebar.rows[page][1])
+            if page == "computers":
+                for more in control.panel.computer_more.values():
+                    more.set_open(True)
             for enabled in (True, False, True):
                 with self.subTest(platform=platform, enabled=enabled):
                     root = control.pages[page]
-                    switch = self.find(root, name + ": In use")
-                    expected = "On:" if enabled else "Off:"
+                    if page == "computers":
+                        for more in control.panel.computer_more.values():
+                            more.set_open(True)
+                    switch = self.find(root, name + ": Allow connection")
+                    if page == "computers":
+                        expected = ("The paired computer can connect." if enabled
+                                    else "The paired computer is disconnected.")
+                    else:
+                        expected = "On:" if enabled else "Off:"
                     self.assertTrue(str(switch.toolTip()).startswith(expected), switch.toolTip())
                     self.assertIn(str(switch.toolTip()), self.words(root))
                     self.assertEqual(next(row.in_use for row in control.panel.rows() if row.label == name), enabled)

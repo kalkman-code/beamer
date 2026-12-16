@@ -29,6 +29,26 @@ class AudioSettingsTest(unittest.TestCase):
             app_config.save_config(path, replace(loaded, check_updates=not loaded.check_updates))
             self.assertEqual(app_config.load_settings(path)["audio_follow"], PREFERENCES)
 
+    def test_output_levels_shared_mute_and_solo_survive_a_settings_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            app_config.save_config(path, app_config.default_config())
+            prefs = audio_product.set_local_mix({}, volume=72, mute_shared_here=True)
+            prefs = audio_product.set_peer_route(prefs, PEER, volume=65, muted=True)
+            prefs = audio_product.set_output_mix(prefs, volume=40, limit=55)
+            prefs = audio_product.set_output_device(prefs, "synthetic-headphones")
+            prefs = audio_product.set_output_mix(prefs, volume=68, limit=75, muted=True, only=PEER)
+            app_config.set_audio_follow(path, prefs)
+
+            saved = app_config.load_settings(path)["audio_follow"]
+            self.assertEqual(saved, prefs)
+            self.assertTrue(saved["mute_shared_here"])
+            self.assertFalse(saved["local_muted"])
+            self.assertEqual(audio_product.output_mix(saved), (68, 75, True, PEER))
+            speakers = audio_product.set_output_device(saved, "")
+            self.assertEqual(audio_product.output_mix(speakers), (40, 55, True, PEER))
+            self.assertTrue(speakers["peer_routes"][PEER]["muted"])
+
     def test_defaults_do_not_authorise_capture_or_forwarding(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"

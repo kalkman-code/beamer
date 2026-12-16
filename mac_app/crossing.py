@@ -51,6 +51,8 @@ DEFAULT_CROSSING = {
     "block_while_dragging": True,
     # A full-screen app in front holds this Mac's edges. This Mac's own choice, never shared.
     "hold_full_screen": CONTROL_DEFAULTS["hold_full_screen"],
+    # Park this Mac's pointer in the middle of the screen it left from when control moves away.
+    "centre_pointer_on_leave": CONTROL_DEFAULTS["centre_pointer_on_leave"],
     # Local monitor seams belong to this Mac and are never part of peer settings sync.
     "own_screens_resistance": False,
     crossing_resistance.KEY: crossing_resistance.normalise(None),
@@ -430,7 +432,9 @@ class CrossingEngine:
         quarter = self._quarter(self.pressure)
         tick = quarter > self._quarter_reached
         self._quarter_reached = max(self._quarter_reached, quarter)
-        holding = carrying and dragging or before >= HOLD_MIN_PX or self._seam_overshoot
+        # Never swallow the hand pulling back from a wall. Even a small inward
+        # delta must be able to move the pointer clear of the edge tolerance.
+        holding = carrying and dragging or (outward > 0 and (before >= HOLD_MIN_PX or self._seam_overshoot))
         if holding:
             self._last_x, self._last_y = self.pin
         return Step(

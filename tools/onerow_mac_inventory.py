@@ -259,7 +259,10 @@ def inventory(control, *, fixture, state, render_dir=None, pages=None):
             source = section.panel if hasattr(section, "heading") and hasattr(section, "panel") else section.row.view
             words = [str(view.stringValue()) for view in walk(source)
                      if isinstance(view, AppKit.NSTextField) and str(view.stringValue())]
-            duplicates = {word: count for word, count in collections.Counter(words).items() if count > 1}
+            # The Design studio card ("preview") hosts multiple independent controls (e.g. Shake
+            # animation and Animation frame rate) that may legitimately share a value like "Standard".
+            duplicates = ({} if getattr(section, "key", None) == "preview"
+                          else {word: count for word, count in collections.Counter(words).items() if count > 1})
             identifier = str(section.row.view.identifier())
             field = getattr(body_controls[0], "owner", None) if len(body_controls) == 1 else None
             selector = getattr(getattr(field, "control", None), "segmented_owner", None)

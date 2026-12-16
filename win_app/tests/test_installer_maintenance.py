@@ -32,11 +32,21 @@ class InstallerMaintenanceContractTests(unittest.TestCase):
         self.assertNotIn("--uninstall-cleanup", setup)
         updater_run = setup[setup.index('[Run]'):setup.index('[UninstallRun]')]
         entries = [line for line in updater_run.splitlines() if line.startswith('Filename:')]
-        self.assertEqual(len(entries), 1)
+        self.assertEqual(len(entries), 3)
         self.assertIn('#ifdef SignInstaller', updater_run)
         self.assertIn('Check: IsUpdateRelaunch', entries[0])
-        self.assertIn('Parameters: "--hidden"', entries[0])
-        self.assertIn('runasoriginaluser', entries[0])
+        self.assertIn('Check: IsSilentUpgrade', entries[1])
+        self.assertIn('WizardSilent and WasInstalled and not IsUpdateRelaunch', setup)
+        for entry in entries[:2]:
+            self.assertIn('Parameters: "--task-start --hidden"', entry)
+        self.assertIn('Check: IsInteractiveLaunch', entries[2])
+        self.assertIn('postinstall skipifsilent', entries[2])
+        self.assertIn('Description: "Launch Beamer"', entries[2])
+        self.assertIn('Parameters: "--task-start"', entries[2])
+        for entry in entries:
+            self.assertIn('runasoriginaluser', entry)
+        self.assertIn('Parameters: "--task-start"', setup.split('[Icons]')[1].split('[UninstallDelete]')[0])
+        self.assertIn("$StartMenuShortcut.Arguments = '--task-start'", install)
         self.assertIn("ExpandConstant('{param:RELAUNCH|0}') = '1'", setup)
         self.assertIn("ExpandConstant('{param:UPDATEEXE|}')", setup)
         self.assertIn('-Remove', setup)
@@ -118,6 +128,12 @@ function Register-ScheduledTask { param($TaskName, $TaskPath, $Xml, [switch]$For
 }
 Update-BeamerAutostart -ExePath 'C:\Beamer\Beamer.exe' -UserSid 'S-1-5-21-123'
 if ($script:registered.Count) { throw 'Upgrade rewrote an opted-in administrator task' }
+function Get-BeamerAdministratorPreference($UserSid) { return $null }
+Update-BeamerAutostart -ExePath 'C:\Beamer\Beamer.exe' -UserSid 'S-1-5-21-123'
+if ($script:registered.Count) { throw 'Lost the per-account task without a registry preference' }
+function Get-BeamerAdministratorPreference($UserSid) { return $false }
+Update-BeamerAutostart -ExePath 'C:\Beamer\Beamer.exe' -UserSid 'S-1-5-21-123'
+if ($script:registered.Count -ne 1 -or $script:registered[0] -notmatch 'LeastPrivilege') { throw 'Ignored opt-out' }
 ''')
 
     def test_an_empty_root_task_folder_does_not_fail_maintenance(self):

@@ -91,14 +91,14 @@ def footer(page, menu_bar=True):
     return f"{tr(FOOTER_APPLIES)} {stays}"
 
 
-def setup_needed(accessibility, input_monitoring, paired):
+def setup_needed(accessibility, input_monitoring, paired, post_event=True):
     """Whether access or pairing still needs attention on its own page."""
-    return not (accessibility and input_monitoring and paired)
+    return not (accessibility and post_event and input_monitoring and paired)
 
 
-def opening_page(last, accessibility, input_monitoring, paired=True):
+def opening_page(last, accessibility, input_monitoring, paired=True, post_event=True):
     """Open missing access first, then Computers for pairing, else the last page or Overview."""
-    if not (accessibility and input_monitoring):
+    if not (accessibility and post_event and input_monitoring):
         return "readiness"
     if not paired:
         return "computers"
@@ -107,10 +107,10 @@ def opening_page(last, accessibility, input_monitoring, paired=True):
     return "overview"
 
 
-def dots(accessibility, input_monitoring, link_key, dormant=False, needs_relaunch=False):
+def dots(accessibility, input_monitoring, link_key, dormant=False, needs_relaunch=False, post_event=True):
     """Pairing faults belong to Computers; missing Mac access belongs to Readiness."""
     marks = {}
-    if not (accessibility and input_monitoring) or needs_relaunch:
+    if not (accessibility and post_event and input_monitoring) or needs_relaunch:
         marks["readiness"] = "amber"
     if link_key == "token":
         marks["computers"] = "fault"

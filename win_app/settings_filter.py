@@ -14,6 +14,7 @@ from core.settings_catalogue import SearchEntry, search_settings
 from core import shortcut_customiser, overview
 import widgets
 import grouped_settings
+import pages_win
 import theme
 import tokens
 
@@ -262,8 +263,9 @@ class SettingsFilter(QObject):
         self.matches = [entry for entry in matches if entry.summary or (entry.page, entry.title) not in described]
         self.status.setText(trn('{count} matching setting', '{count} matching settings', len(self.matches)).format(count=len(self.matches)) if self.matches
                             else tr('No settings match. Try another word or clear the filter.'))
+        page_titles = {key: tr(title) for key, title, _purpose in pages_win.PAGES}
         for entry in self.matches:
-            page_title = self.window.page_choice.itemText(self.window.page_choice.findData(entry.page))
+            page_title = page_titles.get(entry.page, "")
             item = QListWidgetItem(f'{entry.title}\n{page_title}' + (f' · {entry.summary}' if entry.summary else ''))
             item.setData(Qt.ItemDataRole.AccessibleTextRole, item.text())
             self.list.addItem(item)

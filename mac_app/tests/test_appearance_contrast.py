@@ -271,7 +271,8 @@ class AppearanceContrast(unittest.TestCase):
             layer = view.layer()
             if layer is None or str(layer.valueForKey_(theme._KEY + "background") or "") != "panel":
                 continue
-            if _shown(view, content) is None or view.window() is None:
+            alpha = _shown(view, content)
+            if alpha is None or alpha < 0.99 or view.window() is None:
                 continue
             (x, y), (width, height) = view.convertRect_toView_(view.bounds(), content)
             if width < 40 or height < 40:

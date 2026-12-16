@@ -21,6 +21,41 @@ class ReadinessFocusGeometry(unittest.TestCase):
     setUp = fixture.QtPortPages.setUp
     dispose = fixture.QtPortPages.dispose
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows task start')
+    def test_saved_admin_choice_does_not_hide_a_limited_process(self):
+        import kvm_bridge_win as kvm
+        window = self.window
+        OverviewCaptureDriver(window).select_sidebar_page('readiness')
+        with patch.object(sys, 'frozen', True, create=True), \
+                patch.object(admin_mode, 'enabled', return_value=True), \
+                patch.object(admin_mode, 'unavailable_reason', return_value=''), \
+                patch.object(admin_mode, 'session_only', return_value=False), \
+                patch.object(kvm.platform_parts.firewall, 'is_elevated', return_value=False) as elevated, \
+                patch.object(window, '_on_alert') as alert, patch.object(window, 'quit') as quit, \
+                patch.object(admin_mode, 'relaunch_if_required', return_value=False) as restart, \
+                patch.object(kvm.threading, 'Thread') as worker:
+            window._refresh_admin_mode()
+            window._offer_admin_on_launch('test')
+            self.assertEqual(window._notice_page, 'readiness')
+            alert.assert_called_once_with('Beamer', window.admin_note.text())
+            self.assertIn('input can stop', window.admin_note.text())
+            self.assertTrue(window.admin_restart.isVisibleTo(window))
+            self.assertEqual(window.admin_restart.text(), 'Restart with admin')
+            window.admin_restart.click()
+            self.assertFalse(window.admin_restart.isEnabled())
+            worker.call_args.kwargs['target']()
+            restart.assert_called_once_with(window.config_path, hidden=False)
+            self.assertTrue(window.admin_restart.isEnabled())
+            quit.assert_not_called()
+            restart.return_value = True
+            window.admin_restart.click()
+            worker.call_args.kwargs['target']()
+            quit.assert_called_once_with()
+            elevated.return_value = True
+            window._refresh_admin_mode()
+            self.assertTrue(window.admin_restart.isHidden())
+            self.assertNotIn('input can stop', window.admin_note.text())
+
     @unittest.skipUnless(sys.platform == 'win32', 'administrator window control is built on Windows only')
     def test_portable_admin_control_reports_effective_state_and_keeps_saved_preference(self):
         driver = OverviewCaptureDriver(self.window)
@@ -48,13 +83,12 @@ class ReadinessFocusGeometry(unittest.TestCase):
             driver.page.refresh()
             fixture.settle(self.app)
             self.assertEqual(window.size().toTuple(), size)
-            reason = driver.page.reasons['audio']
+            reason = driver.page.audio_status
             if warning:
                 self.assertTrue(reason.isVisibleTo(window))
                 self.assertEqual(reason.accessibleName(), warning)
             else:
                 self.assertNotIn('codec is missing', reason.accessibleName())
-                self.assertTrue(driver.page.controls['audio'].isEnabled())
             if search:
                 self.app.setActiveWindow(window)
                 window.settings_filter.set_query(window.setup_again_button.text())

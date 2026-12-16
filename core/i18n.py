@@ -24,7 +24,9 @@ import os
 import re
 import struct
 import sys
+from math import ceil
 from pathlib import Path
+from time import monotonic
 
 from core.locale import americanise
 
@@ -321,3 +323,12 @@ def install(choice: str | None = AUTOMATIC) -> str:
 
 def is_source() -> bool:
     return _language == SOURCE
+
+
+CONSENT_SECONDS = 20
+
+
+def approval_countdown(expires_at, *, now=None):
+    now = monotonic() if now is None else now
+    seconds = max(0, ceil(expires_at - now))
+    return tr('Expires in {minutes}:{seconds}').format(minutes=seconds // 60, seconds=f'{seconds % 60:02d}')

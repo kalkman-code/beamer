@@ -39,7 +39,7 @@ class AccessTranslations(unittest.TestCase):
         range_help = MESSAGES[14]
         for code in i18n.LANGUAGES:
             catalogue = i18n.load(code)
-            for label in ("Erase", "Reset"):
+            for label in ("Reset",):
                 with self.subTest(language=code, control=label):
                     self.assertIn(catalogue.gettext(label), catalogue.gettext(mode_help))
             for label in ("Zone start (%)", "Zone end (%)", "Apply range"):

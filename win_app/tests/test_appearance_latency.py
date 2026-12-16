@@ -104,13 +104,12 @@ class AppearanceLatencyTests(unittest.TestCase):
         window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         return window
 
-    def test_screen_view_and_consent_windows_inherit_live_appearance(self):
-        from PySide6.QtWidgets import QDialog
+    def test_screen_view_window_inherits_live_appearance(self):
         from core import picture_in_picture as pip
-        import screen_view_capture
         import screen_view_feature
 
         feature = self.window.screen_view_feature
+        self.addCleanup(feature.close)
         peer = "a" * 32
         feature.service.attach(object(), peer, "Synthetic computer", {pip.CAPABILITY}, lambda _: True)
         viewer_type = screen_view_feature.ScreenViewWindow
@@ -121,14 +120,23 @@ class AppearanceLatencyTests(unittest.TestCase):
         viewer = feature.windows[peer][1]
         self.assertIs(viewer.parentWidget(), self.window)
         self.assertTrue(viewer.isWindow())
-        capture = feature.service.capture
+        for choice in ("light", "dark"):
+            self.window._apply_appearance(choice)
+            viewer.ensurePolished()
+            self.assertEqual(viewer.palette().color(QPalette.ColorRole.Window), QColor(theme.colour("ground")))
+
+    def test_screen_capture_consent_windows_inherit_live_appearance(self):
+        from PySide6.QtWidgets import QDialog
+        import screen_view_capture
+
+        capture = self.window.screen_view_feature.service.capture
         dialogs = []
         def create_dialog(*args, **kwargs):
             dialog = self.hidden_window(QDialog, *args, **kwargs)
             def decline():
                 dialogs.append(dialog)
                 return QDialog.DialogCode.Rejected
-            dialog.exec = decline
+            dialog.test_decline = decline
             return dialog
         create_dialog.DialogCode = QDialog.DialogCode
         screen = mock.Mock()
@@ -137,13 +145,15 @@ class AppearanceLatencyTests(unittest.TestCase):
             dialogs = []
             self.window._apply_appearance(choice)
             with mock.patch.object(screen_view_capture, "QDialog", new=create_dialog), \
+                    mock.patch.object(screen_view_capture, "wait_for_decision",
+                                      side_effect=lambda dialog: dialog.test_decline()), \
                     mock.patch.object(screen_view_capture, "QGuiApplication", new=SimpleNamespace(screens=lambda: [screen])), \
                     mock.patch.object(capture, "_identity", return_value="synthetic"):
                 self.assertIsNone(capture._choose_display("Synthetic computer"))
                 self.assertFalse(capture._approve_wayland("Synthetic computer"))
                 capture._show_indicator("Synthetic computer")
             dialogs.append(capture._indicator)
-            for dialog in (viewer, *dialogs):
+            for dialog in dialogs:
                 self.assertIs(dialog.parentWidget(), self.window)
                 dialog.ensurePolished()
                 self.assertEqual(dialog.palette().color(QPalette.ColorRole.Window), QColor(theme.colour("ground")))
@@ -151,7 +161,6 @@ class AppearanceLatencyTests(unittest.TestCase):
             self.app.processEvents()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             self.assertFalse(self.window.findChildren(QDialog), "consent windows must be released after use")
-        feature.close()
 
     def test_parentless_top_level_window_inherits_each_theme(self):
         from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout

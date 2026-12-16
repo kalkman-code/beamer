@@ -76,43 +76,31 @@ class WinzoneCanvasTests(unittest.TestCase):
         return text == name or (text.endswith("\u2026") and len(text) > 1 and name.startswith(text[:-1]))
 
     def assert_words_stay_with_their_machine(self, names, context):
-        # A machine with several screens names itself once in a header above them, each screen
-        # carries its own "Screen N" label, and the status pill sits below the machine.
+        # Each screen carries its machine name and its own "Screen N" label inside its bounds,
+        # and the status pill sits below the machine.
         from PySide6.QtCore import QRectF
 
         canvas = self.canvas
         texts = self.recorded_words()
         for peer, name in names.items():
-            screens = [canvas.display_rect(peer, display) for display in canvas.tiles[peer]["displays"]]
-            header = canvas.cluster_header_rects[peer]
-            self.assertLessEqual(header.bottom(), min(screen.top() for screen in screens) + 1, (context, peer))
-            # The header is centred on the screens and may run 12 px past them each side before the
-            # name elides (max_w = cluster + 24 in both apps' diagram, 464584752); a long name reaches
-            # that allowance where text renders wider, as at Windows' 96 dpi. It never reaches another
-            # machine or its header, and stays on the canvas.
-            self.assertGreaterEqual(header.left(), min(screen.left() for screen in screens) - 12, (context, peer))
-            self.assertLessEqual(header.right(), max(screen.right() for screen in screens) + 12, (context, peer))
-            self.assertTrue(QRectF(canvas.rect()).contains(header), (context, peer, header))
-            for other in canvas.tiles:
-                if other != peer:
-                    self.assertFalse(header.intersects(canvas.tile_rect(other)), (context, peer, other))
-                    if other in canvas.cluster_header_rects:
-                        self.assertFalse(header.intersects(canvas.cluster_header_rects[other]), (context, peer, other))
-            # A name too long for the allowance elides, as the layout intends at narrow widths.
+            displays = list(canvas.tiles[peer]["displays"])
+            screens = [canvas.display_rect(peer, display) for display in displays]
+            for display, screen in zip(displays, screens):
+                title_rect = canvas.screen_title_rects[(peer, str(display))]
+                self.assertTrue(screen.contains(title_rect), (context, peer, display, title_rect, screen))
+                self.assertTrue(QRectF(canvas.rect()).contains(title_rect), (context, peer, title_rect))
+                self.assertTrue(screen.contains(canvas.screen_label_rects[(peer, str(display))]),
+                                (context, peer, display))
             drawn = [room for room, text in texts if self.names_machine(text, name)]
-            self.assertEqual(len(drawn), 1, (context, name))
-            self.assertTrue(header.contains(drawn[0]), (context, name, drawn[0]))
-            for display, screen in zip(canvas.tiles[peer]["displays"], screens):
-                self.assertTrue(screen.contains(canvas.screen_label_rects[(peer, display)]), (context, peer, display))
+            self.assertEqual(len(drawn), len(displays), (context, name, drawn))
             pill = canvas.footer_pill_rects.get(peer)
             if pill is not None:
                 self.assertGreaterEqual(pill.top(), canvas.tile_rect(peer).bottom(), (context, peer))
         tiles = [canvas.tile_rect(peer) for peer in canvas.tiles]
-        headers = [(name, canvas.cluster_header_rects[peer]) for peer, name in names.items()]
         for room, text in texts:
-            # Every word sits over its machine; a multi-screen name in its header, checked above.
-            self.assertTrue(any(tile.left() <= room.left() and room.right() <= tile.right() for tile in tiles)
-                            or any(self.names_machine(text, name) and header.contains(room) for name, header in headers),
+            # Every word sits over its machine (or in its footer pill below).
+            self.assertTrue(any(tile.left() - 2 <= room.left() and room.right() <= tile.right() + 2 for tile in tiles)
+                            or any(pill.contains(room) for pill in canvas.footer_pill_rects.values()),
                             (context, text, room))
             for name in names.values():
                 self.assertNotIn(" · " + name, text)

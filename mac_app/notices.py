@@ -55,6 +55,7 @@ class Notices:
         # The centre holds its delegate weakly.
         self._presenter = None
         self._audio_action = None
+        self._settings_actions = {}
 
     def _module(self):
         return self.framework() if callable(self.framework) else self.framework
@@ -78,6 +79,11 @@ class Notices:
             self.logger.info("Could not request notification authorisation", exc_info=True)
 
     def _activate(self, identifier, action):
+        if action == 'com.apple.UNNotificationDefaultActionIdentifier':
+            open_settings = self._settings_actions.pop(identifier, None)
+            if open_settings is not None:
+                open_settings()
+                return
         entry = self._audio_action
         if entry is None or identifier != entry[0]:
             return
@@ -87,7 +93,7 @@ class Notices:
             self._audio_action = None
             entry[1](choices[action])
 
-    def post(self, title, body, *, audio_action=None) -> bool:
+    def post(self, title, body, *, audio_action=None, open_settings=None) -> bool:
         self.ask()
         try:
             framework = self._module()
@@ -110,6 +116,10 @@ class Notices:
                 self._audio_action = identifier, audio_action
             request = framework.UNNotificationRequest.requestWithIdentifier_content_trigger_(identifier, content, None)
             centre.addNotificationRequest_withCompletionHandler_(request, None)
+            if open_settings is not None:
+                if len(self._settings_actions) >= 32:
+                    self._settings_actions.pop(next(iter(self._settings_actions)))
+                self._settings_actions[identifier] = open_settings
             return True
         except Exception:
             self.logger.info("Could not show notification %r: %r", title, body, exc_info=True)

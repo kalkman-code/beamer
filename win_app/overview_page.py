@@ -1,17 +1,16 @@
-"""Each page's most-changed settings, grouped by page, each with its own quick control and a way in."""
+"""Connection health, the active profile and everyday switches."""
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QSignalBlocker
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPushButton,
                                QSizePolicy, QStyleOptionViewItem, QVBoxLayout, QWidget)
-from core import (crossing_state, feature_flags, node_mode, node_overview, overview,
+from core import (crossing_state, node_mode, node_overview, overview,
                   peerlist, profiles, protocol)
-from core.i18n import N_, tr, trn
-import platform_parts
+from core.i18n import tr
 import theme
 import tokens
 import widgets
-from grouped_settings import OptionRow, SectionPanel
+from grouped_settings import DisclosureRow, OptionRow, SectionPanel
 
 ROW_HEIGHT = 34
 # How far a link's fill reaches into its row's leading inset. Two pixels of the inset stay clear,
@@ -28,11 +27,7 @@ HISTORY_AXIS_SPACE = 19
 HISTORY_MIN_HEIGHT = 90
 HISTORY_MAX_HEIGHT = 160
 HISTORY_HEIGHT_DIVISOR = 4
-NODE_TO_COMPUTERS_GAP = 12
 CAPTION_ROUNDING = 2
-PAIRED_MENUS = {'output': 'audio'}
-# Summary fields whose words a quick section already shows, by the section that shows them.
-REPEATED_BY = {'audio': 'audio', 'phones': 'mobile'}
 # Narrowest summary card that keeps a title and a short value on one line each.
 FIELD_WIDTH = 218
 
@@ -46,37 +41,6 @@ def _balanced_columns(count, columns, width):
         if count % candidate == 0:
             return candidate
     return 1
-
-
-class _ResponsivePair(widgets.SideBySide):
-    """Two rows beside each other while both hold their caption on one line beside their control;
-    stacked otherwise, so a caption never wraps to keep a partner beside it."""
-
-    def __init__(self, first, second, *, natural, threshold, gap=PANEL_GAP):
-        super().__init__(first, second, gap=gap)
-        self.natural = natural
-        self.threshold = threshold
-
-    def needed(self):
-        # Every two-up group shares the centre gutter. Stack when either half cannot fit.
-        return max(self.threshold, 2 * max(self.natural(self.first), self.natural(self.second)) + self.gap)
-
-    @theme.qt_override
-    def heightForWidth(self, width):
-        if self.second.isHidden():
-            return self._height(self.first, width)
-        if width < self.needed():
-            return sum(self._height(row, width) for row in (self.first, self.second)) + self.gap
-        room = width - self.gap
-        return max(self._height(self.first, room // 2), self._height(self.second, (room + 1) // 2))
-
-    def refit(self):
-        self._fit_direction()
-        self.updateGeometry()
-
-    @staticmethod
-    def _height(row, width):
-        return max(row.minimumHeight(), row.heightForWidth(width) if row.hasHeightForWidth() else row.sizeHint().height())
 
 
 def history_height_for_width(width):
@@ -226,87 +190,6 @@ class _Indent(QWidget):
         return False
 
 
-def _indent(layout, label, inset):
-    index = layout.indexOf(label)
-    layout.removeWidget(label)
-    holder = _Indent(label, inset)
-    layout.insertWidget(index, holder)
-    return holder
-
-
-# With "settings" on the end a link no longer fits beside its setting, so the cards grow past the
-# window and the input menu drops to its own line. The tooltip keeps the full wording.
-SHORT_LINKS = {
-    'crossing': N_('Open Crossing'),
-    'input': N_('Open Keys & mouse'),
-    'animation': N_('Open Design'),
-    'shuffle': N_('Open Design'),
-    'send': N_('Open Transfers'),
-    'receive': N_('Open Transfers'),
-    'files': N_('Open Transfers'),
-}
-
-
-class _QuickCaption(QWidget):
-    """Keep the setting and its link on one line when both fit."""
-
-    def __init__(self, title, link, inset):
-        super().__init__()
-        self.title = title
-        self.link = link
-        self.setProperty('vernier', 'plain')
-        self.line = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
-        self.line.setContentsMargins(0, 0, 0, 0)
-        self.line.setSpacing(0)
-        caption = _Indent(title, inset)
-        caption.layout().setAlignment(title, Qt.AlignmentFlag.AlignVCenter)
-        self.line.addWidget(caption, 1)
-        self.line.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
-        self.inset = inset
-
-    def stacked_width(self):
-        """The room the wider of the two needs, with the link under the setting."""
-        words = self.title.fontMetrics().horizontalAdvance(self.title.text()) + 1
-        return max(words + self.inset, self.link.sizeHint().width())
-
-    @theme.qt_override
-    def sizeHint(self):
-        # The row keeps its control beside the pair whenever the link can go under the setting.
-        return QSize(self.stacked_width(), super().sizeHint().height())
-
-    def _arrange(self, width):
-        words = self.title.fontMetrics().horizontalAdvance(self.title.text()) + 1
-        needed = words + self.inset + self.link.sizeHint().width()
-        direction = (QBoxLayout.Direction.LeftToRight if width >= needed
-                     else QBoxLayout.Direction.TopToBottom)
-        if self.line.direction() != direction:
-            self.line.setDirection(direction)
-
-    @theme.qt_override
-    def resizeEvent(self, event):
-        self._arrange(event.size().width())
-        super().resizeEvent(event)
-
-    @theme.qt_override
-    def event(self, event):
-        # A new caption ("On · Paused") can change what fits without changing the width.
-        if event.type() == QEvent.Type.LayoutRequest:
-            self._arrange(self.width())
-        return super().event(event)
-
-
-def _hang(row, link):
-    """Let a link's fill use the row's leading inset, so its words keep the inset's position, and
-    line the description up with the words rather than with the fill's edge."""
-    margins = row.line.contentsMargins()
-    edge = max(0, margins.left() - LINK_OVERHANG)
-    row.line.setContentsMargins(edge, margins.top(), margins.right(), margins.bottom())
-    row.line.setAlignment(row.reading, Qt.AlignmentFlag.AlignVCenter)
-    words = link.content.contentsMargins().left()
-    _indent(row.reading, row.description, words)
-    return edge + words
-
-
 def _wrapped(text, role='body'):
     label = widgets.label(text, role, wrap=True)
     label.setMinimumWidth(0)
@@ -320,11 +203,8 @@ class OverviewPage(QObject):
         self.owner = owner
         self.rows, self.values, self.controls, self.links, self.reasons = {}, {}, {}, {}, {}
         self.groups, self.headings, self.captions = {}, {}, {}
-        self.pairs = {}
-        self.menu_widths = {}
         self.compact = False
         self.narrow = False
-        self._audio_available = False
         self._fit_size = (0, 0)
         self._section_keys = ()
         self._field_keys = ()
@@ -336,7 +216,6 @@ class OverviewPage(QObject):
         self._error_group = None
         self._attention_reason = ''
         self._attention_is_input = False
-        self._audio_reason = ('', '', False)
         layout.setSpacing(overview.SECTION_GAP)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.setContentsMargins(0, round(tokens.CARD_PADDING), 0, 0)
@@ -360,12 +239,10 @@ class OverviewPage(QObject):
         header_line.addWidget(self.groups['profile'], 1, Qt.AlignmentFlag.AlignVCenter)
         header_line.addWidget(self.attention, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.header)
-        self._build_node(layout)
         self.panel = QWidget()
         self.panel.setProperty('vernier', 'plain')
         sections = QVBoxLayout(self.panel)
-        # Add only the gap beyond page spacing between the Node and Computers cards.
-        sections.setContentsMargins(0, NODE_TO_COMPUTERS_GAP - overview.SECTION_GAP, 0, 0)
+        sections.setContentsMargins(0, 0, 0, 0)
         sections.setSpacing(PANEL_GAP)
         self.fields = QWidget(self.panel)
         self.field_grid = QGridLayout(self.fields)
@@ -396,7 +273,14 @@ class OverviewPage(QObject):
         sections.addWidget(self.connection)
         sections.addWidget(self.audio_status)
         sections.addSpacing(RESPONSE_CARD_GAP - PANEL_GAP)
-        sections.addWidget(self.fields)
+        details = QWidget()
+        details.setProperty('vernier', 'plain')
+        detail_rows = QVBoxLayout(details)
+        detail_rows.setContentsMargins(0, 0, 0, 0)
+        self._build_node(detail_rows)
+        detail_rows.addWidget(self.fields)
+        self.more = self.groups['quick'].add(DisclosureRow(tr('More'), details))
+        self.more.button.setAccessibleName(tr('More about Node mode and this connection'))
         sections.addWidget(self.quick)
         # Spare page height stays below the cards: handed to the grids it stretched one-row
         # cards to twice their content with empty space under the control.
@@ -409,18 +293,6 @@ class OverviewPage(QObject):
         inset = round(tokens.GROUPED['option_inset'])
         self.message.setContentsMargins(inset, 0, inset, round(tokens.GROUPED['option_padding_win']))
         layout.addWidget(self.message)
-        self.groups['mobile'].setVisible(feature_flags.PHONE_FEATURES)
-        self.groups['audio'].hide()
-        for key in PAIRED_MENUS:
-            self.rows[key].installEventFilter(self)
-
-    @theme.qt_override
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Resize:
-            for key in PAIRED_MENUS:
-                if watched is self.rows[key]:
-                    self._constrain_menu(key, event.size().width())
-        return super().eventFilter(watched, event)
 
     # Building
 
@@ -534,109 +406,18 @@ class OverviewPage(QObject):
 
     def _group(self, group, name, rows):
         card = self._card(group, name)
-        paired = overview.PAIRED_ROWS.get(group, ())
-        pending = []
-        for key, caption, kind in rows:
-            actions = QWidget()
-            actions.setProperty('vernier', 'plain')
-            line = QHBoxLayout(actions)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.setSpacing(4)
-            if kind == 'link':
-                control = None
-            elif kind == 'switch':
-                control = widgets.Switch('')
-                control.setTristate(False)
-                control.toggled.connect(lambda on, key=key: self.change(key, bool(on)))
-                control.setFixedWidth(control.minimumSizeHint().width())
-                control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-                line.addWidget(control)
-            else:
-                if kind == 'menu':
-                    control = _OverviewChoice()
-                    control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-                    control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                    control.setMaximumWidth(160 if key in PAIRED_MENUS else 280)
-                    control.currentIndexChanged.connect(
-                        lambda index, key=key: self.change(key, self.controls[key].itemData(index)))
-                else:
-                    value = _wrapped('')
-                    value.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-                    self.values['mobile'] = value
-                    control = widgets.ActionButton(tr('Pair a phone'))
-                    control.clicked.connect(lambda: self.change('phones', True))
-                line.addWidget(control)
-            if control is not None:
-                control.setObjectName('overview-control-' + key)
-                control.setAccessibleName(tr(caption))
-                control.setAccessibleDescription(tr('This computer'))
-            explicit_link = (SHORT_LINKS.get(key) or overview.QUICK_LINKS.get(key)) if control is not None else None
-            link, words, _ = self.text_link(tr(explicit_link or caption), key)
-            if not explicit_link and key in PAIRED_MENUS:
-                # The caption needs its full width to stay on one line with the chevron.
-                words.setWordWrap(False)
-            link.setObjectName('overview-link-' + key)
-            if key in SHORT_LINKS:
-                link.setToolTip(tr(overview.QUICK_LINKS[key]))
-            title = _wrapped(tr(caption), 'grouped-option') if explicit_link else words
-            if explicit_link:
-                title.setWordWrap(True)
-                title.one_line_hint = True
-                title.setFont(theme.font(theme.TYPE['body'], 600))
-            caption_block = (_QuickCaption(title, link, link.content.contentsMargins().left())
-                             if explicit_link else link if control is None else None)
-            row = OptionRow(control=actions if control is not None else None, row_height=ROW_HEIGHT, padding=0,
-                            child=control is None,
-                            reading_minimum=54, inline_spacing=4,
-                            stacked_spacing=0 if key in PAIRED_MENUS else None,
-                            compact=True, caption=caption_block)
-            words_inset = _hang(row, link)
-            if control is None:
-                row.reading.setAlignment(link, Qt.AlignmentFlag.AlignLeft)
-            elif not explicit_link:
-                row.reading.insertWidget(0, link, 0, Qt.AlignmentFlag.AlignLeft)
+        for key, caption, _kind in rows:
+            control = widgets.Switch('')
+            control.setObjectName('overview-control-' + key)
+            control.setAccessibleName(tr(caption))
+            control.setTristate(False)
+            control.toggled.connect(lambda on, key=key: self.change(key, bool(on)))
+            control.setFixedWidth(control.minimumSizeHint().width())
+            row = card.add(OptionRow(tr(caption), control, tr(overview.QUICK_HELP[key])))
             row.setObjectName('overview-row-' + key)
-            if isinstance(control, QComboBox) and not explicit_link:
-                words.setBuddy(control)
-            if key in paired:
-                pending.append(row)
-                if key == paired[-1]:
-                    threshold = 350 if group == 'design' else 310
-                    pair = _ResponsivePair(*pending, natural=self._natural_width, threshold=threshold)
-                    if group == 'audio':
-                        # A stacked output menu must not stretch the routing row beside it.
-                        for audio_row in pending:
-                            pair.layout().setAlignment(audio_row, Qt.AlignmentFlag.AlignTop)
-                    self.pairs[group] = pair
-                    card.body.addWidget(pair)
-                    card.rows.extend(pending)
-            else:
-                card.add(row)
-            if key == 'phones':
-                row.reading.addWidget(_Indent(self.values['mobile'], link.content.contentsMargins().left()))
-            self.captions[key] = title
-            self.rows[key], self.links[key], self.reasons[key] = row, link, row.description
-            if control is not None:
-                self.controls[key] = control
-        if group == 'audio':
-            reason = OptionRow(content=self.reasons['audio'], padding=2)
-            # The warning's words line up with the captions above it. The holder is reached through
-            # the label, not itemAt(): a layout item's wrapper outlives the item Qt frees later,
-            # and Shiboken then hands that stale wrapper back for a new object at the same address.
-            holder = self.reasons['audio'].parentWidget().layout()
-            margins = holder.contentsMargins()
-            holder.setContentsMargins(words_inset, margins.top(), margins.right(), margins.bottom())
-            card.add(reason)
+            self.controls[key], self.captions[key] = control, row.title
+            self.rows[key], self.reasons[key] = row, row.description
         return card
-
-    def _natural_width(self, row):
-        """The width a row needs for its caption on one line beside its control."""
-        key = next(key for key, value in self.rows.items() if value is row)
-        margins = row.line.contentsMargins()
-        control = self.controls[key]
-        control_width = self.menu_widths.get(key) or control.sizeHint().width()
-        caption = row.caption.stacked_width() if row.caption is not None else self.links[key].sizeHint().width()
-        return margins.left() + margins.right() + row.inline_spacing + caption + control_width
 
     def _connection(self, group):
         card = QFrame()
@@ -788,6 +569,8 @@ class OverviewPage(QObject):
             state = node_overview.snapshot(session, settings, self._node_peer)
         except (OSError, ValueError, RuntimeError):
             state = node_overview.SwitchState(tr('Node mode'), tr('Unavailable'))
+        if state != self._node_state and (state.offer or state.checked):
+            self.more.set_open(True)
         self._node_state = state
         self.node_switch.setText(self.owner._shown(state.caption))
         self.node_switch.setChecked(state.checked)
@@ -801,7 +584,6 @@ class OverviewPage(QObject):
             link.setEnabled(not state.checked)
         self.attention_link.setEnabled(not state.checked)
         self.pair.setEnabled(not state.checked)
-        self.controls['phones'].setEnabled(not state.checked)
         if state.checked:
             for control in self.controls.values():
                 control.setEnabled(False)
@@ -821,45 +603,26 @@ class OverviewPage(QObject):
         minimum_height = self.owner.height() <= self.owner.minimumHeight() and self.owner._ui_zoom <= 1
         compact = minimum_height or height < overview.COMPACT_HEIGHT
         layout_changed = compact != self.compact
-        narrow_changed = (width < NARROW_WIDTH) != self.narrow
         self.compact = compact
         self.narrow = width < NARROW_WIDTH
-        # Narrow cards need the full row for the caption and translated menu values.
-        reading_column = self.narrow or 1050 <= height < 1500
-        columns = 1 if reading_column else overview.section_columns(width, compact=True)
-        input_choice = self.controls['input']
-        input_caption = self.rows['input'].caption
-        # A card must hold the wider of the setting and its menu; the menu may sit under the setting.
-        input_column = (max(input_caption.stacked_width(), input_choice.minimumWidth())
-                        + 2 * round(tokens.CARD_PADDING))
-        columns = min(columns, max(1, (width + PANEL_GAP) // (input_column + PANEL_GAP)))
-        base_gap = PANEL_GAP // 2 if columns > 1 and height < 800 else PANEL_GAP
-        vertical_gap = base_gap + round(max(0, min(40, (height - 800) * 40 / 496)))
-        self.panel.layout().setSpacing(max(PANEL_GAP, vertical_gap))
-        self.field_grid.setVerticalSpacing(vertical_gap)
-        # One short column closes its cards up, so the Audio card still starts above the fold.
-        self.quick_grid.setVerticalSpacing(3 if columns == 1 and height < 800
-                                           else max(base_gap, vertical_gap - 2))
-        # Keep the compact Node session focused on the connection; desktop settings can scroll.
-        context_only = minimum_height and self._node_state.checked
-        keys = tuple(key for key in self.groups if key not in ('profile', 'computers')
-                     and (key == self._error_group or not context_only)
-                     and (key != 'mobile' or feature_flags.PHONE_FEATURES)
-                     and (key != 'audio' or self._audio_available))
-        cards_changed = (columns, keys) != self._section_keys
-        if cards_changed:
-            self._section_keys = (columns, keys)
-            self._fit_quick_cards(keys, columns)
+        gap = PANEL_GAP + round(max(0, min(40, (height - 800) * 40 / 496)))
+        self.panel.layout().setSpacing(gap)
+        self.field_grid.setVerticalSpacing(gap)
+        self.quick_grid.setVerticalSpacing(gap)
+        if not self._section_keys:
+            self._section_keys = (1, ('quick',))
+            self._fit_quick_cards(('quick',), 1)
+        node_compact = minimum_height and self._node_state.checked and not self._error_group
+        for key in overview.QUICK_HELP:
+            self.rows[key].setVisible(not node_compact)
         self._fit_fields(width, height)
+        if node_compact:
+            self.fields.hide()
         self._fit_connection(width)
-        # The input menu's place depends on the face too, which can change at the same width.
-        self.rows['input'].reflow()
         if minimum_height:
             self.connection_metrics.hide()
         if layout_changed:
             widgets.retire_fit_minima(self.panel)
-        if layout_changed or narrow_changed or cards_changed:
-            self._show_audio_reason(*self._audio_reason)
         self.layout.invalidate()
         if not self.history.samples:
             return
@@ -902,11 +665,8 @@ class OverviewPage(QObject):
             layout.setColumnStretch(column, 1)
 
     def _fit_fields(self, width, height):
-        columns, count = overview.field_capacity(width, height)
-        # A fact shows once: a summary card for a section already on screen repeated its words
-        # (the paired-phone count under Mobile, the audio warning under Audio).
-        shown = set(self._section_keys[1]) if self._section_keys else set()
-        fields = [field for field in self._field_data if REPEATED_BY.get(field[0]) not in shown][:count]
+        columns, _ = overview.field_capacity(width - 64, height)
+        fields = self._field_data
         columns = _balanced_columns(len(fields), columns, width)
         keys = tuple(key for key, _, _ in fields)
         for key, title, value in fields:
@@ -1017,40 +777,13 @@ class OverviewPage(QObject):
             if key == 'crossing':
                 if value != (not owner.sender.crossing_paused):
                     owner.toggle_pause()
-            elif key == 'input':
-                owner._set_input_mode(value)
-                # The page's own choice shows only what it set itself; keep it on the saved mode.
-                owner.input_mode_choice.set_value(owner._config.input_mode)
-                if owner._config.input_mode != value:
-                    raise ValueError(tr('The input setting could not be saved. Try again.'))
-            elif key in ('animation', 'shuffle', 'files'):
-                toggle = {'animation': owner.glow_toggle, 'shuffle': owner.shuffle_styles_toggle,
-                          'files': getattr(getattr(owner, 'files_page', None), 'receive', None)}[key]
-                if value != toggle.isChecked():
-                    toggle.click()
-                config = owner._config
-                actual = (config.edge_glow if key == 'animation' else config.files_receive if key == 'files'
-                          else any((config.surprise_style, config.surprise_colour, config.surprise_size, config.surprise_length)))
-                if actual != value:
-                    raise ValueError(tr('The animation setting could not be saved. Try again.') if key == 'animation' else failed)
             elif key in ('send', 'receive'):
                 if owner.set_clipboard_settings(**{key + '_enabled': value}) is False:
                     raise ValueError(tr('The clipboard setting could not be saved. Try again.'))
                 # The page may still hold the config object a save replaced; give it the live one.
                 owner.clipboard_privacy.refresh(owner._config)
-            elif key in ('audio', 'output'):
-                owner.audio_page._change(**{'hear_controlled' if key == 'audio' else 'output': value})
-                if not owner.audio_page.feedback.isHidden():
-                    self.error = owner.audio_page.feedback.text()
-            elif key == 'phones':
-                owner._pair_mobile()
-                return
-            elif key == 'appearance':
-                owner._appearance_chosen(value)
-                if owner._config is not None and owner._config.appearance != value:
-                    raise ValueError(failed)
         except (OSError, ValueError, RuntimeError) as exc:
-            self.error = tr(str(exc))
+            self.error = tr(str(exc)) if str(exc).strip() else failed
         if self.error:
             self._error_group = next(group for group, _, rows in overview.GROUPS
                                      if any(row_key == key for row_key, _, _ in rows))
@@ -1162,12 +895,6 @@ class OverviewPage(QObject):
         label.setAccessibleName(text)
         label.setToolTip(text)
 
-    def _reason(self, key, reason, *, inline=True, display=None):
-        label = self.reasons[key]
-        label.setText(reason if display is None else display)
-        label.setVisible(bool(reason) and inline)
-        self.controls[key].setAccessibleDescription(reason or tr('This computer'))
-
     def _fit_connection(self, width=None):
         width = self.panel.width() if width is None else width
         self.pair.setText(tr('Pair a computer') if self.narrow else tr('Pair another computer'))
@@ -1193,75 +920,18 @@ class OverviewPage(QObject):
                                  and width >= overview.CONNECTION_ADDRESS_WIDTH
                                  and self.endpoint.sizeHint().width() <= endpoint_room)
 
-    def _show_audio_reason(self, status, detail, warning):
-        self._audio_reason = status, detail, warning
-        # Keep a short phrase on the final line when the Audio card cannot fit the whole warning.
-        words = detail.rsplit(' ', 3)
-        display = words[0] + ' ' + '\u00a0'.join(words[1:]) if len(words) == 4 else detail
-        # On a short or single-column page the Audio card can start below the fold.
-        show_status = bool(status) and not warning and self.controls['audio'].isChecked() and (
-            self.compact or self.narrow)
-        self._reason('audio', status, inline=warning or not (self.compact or show_status), display=display)
-        self.text(self.audio_status, status if show_status else '')
-        self.audio_status.setAccessibleDescription(status if show_status else '')
-        self.audio_status.setVisible(show_status)
-        self.reasons['audio'].setAccessibleName(status)
-        self.rows['audio'].setToolTip(status)
-        self.controls['audio'].setToolTip(status)
-
-    def _constrain_menu(self, key, row_width):
-        row = self.rows[key]
-        margins = row.line.contentsMargins()
-        # The menu takes what the caption leaves on its line; it elides only when the row is full.
-        reading = max(row._reading_minimum, row.reading.minimumSize().width(), self.links[key].sizeHint().width())
-        room = row_width - margins.left() - margins.right() - reading - row.inline_spacing
-        control = self.controls[key]
-        width = min(self.menu_widths.get(key, 160), max(66, room))
-        if width != control.maximumWidth():
-            control.setMaximumWidth(width)
-            row.reflow()
-
     def _set_switch(self, key, value, available):
         control = self.controls[key]
         with QSignalBlocker(control):
             control.setChecked(bool(value))
         control.setEnabled(bool(available))
 
-    def _switch(self, key, value, available, reason='', *, inline=True):
+    def _switch(self, key, value, available, reason=''):
         self._set_switch(key, value, available)
-        self._reason(key, '' if available else reason, inline=inline)
-
-    def _menu(self, key, choices, value, available, reason=''):
-        control = self.controls[key]
-        with QSignalBlocker(control):
-            if [(control.itemData(index), control.itemText(index)) for index in range(control.count())] != choices:
-                control.clear()
-                for data, title in choices:
-                    control.addItem(title, data)
-            control.setCurrentIndex(max(0, control.findData(value)))
-        if key == 'input':
-            width = max(96, widgets.combo_caption_width(control, (title for _, title in choices)))
-            control.setMinimumWidth(width)
-            control.setToolTip(control.currentText())
-        if key in PAIRED_MENUS:
-            title = control.currentText()
-            control.setToolTip(title)
-            caption = self.captions[key].text()
-            name = tr('{name}, {choice}').format(name=caption, choice=title) if title else caption
-            if control.accessibleName() != name:
-                control.setAccessibleName(name)
-            captions = (label for _, label in choices) if key == 'output' else (title,)
-            widest = widgets.combo_caption_width(control, captions)
-            width = max(66, min(280, widest + CAPTION_ROUNDING))
-            # Long device names have a full tooltip and popup row. The empty choice is the
-            # actual instruction, so give its translation space even when it exceeds the cap.
-            if not value:
-                width = max(width, widgets.combo_caption_width(control, (title,)) + CAPTION_ROUNDING)
-            self.menu_widths[key] = width
-            self.pairs[PAIRED_MENUS[key]].refit()
-            self._constrain_menu(key, self.rows[key].width())
-        control.setEnabled(bool(available) and bool(choices))
-        self._reason(key, '' if available else reason)
+        text = reason or (tr(overview.QUICK_HELP[key]) if available else tr('Settings are unavailable. Try again.'))
+        self.reasons[key].setText(text)
+        self.controls[key].setAccessibleDescription(text)
+        self.controls[key].setToolTip(text)
 
     def refresh(self, *, measurement=False, refit=True, response=None):
         owner = self.owner
@@ -1271,39 +941,24 @@ class OverviewPage(QObject):
         grants = owner._grants_in() and not getattr(owner, '_input_controller_blocked', False)
         input_warning = '' if grants else tr('Fix input permissions in Readiness')
         self._switch('crossing', not owner.sender.crossing_paused, available and grants,
-                     input_warning, inline=False)
-        self.controls['crossing'].setToolTip(input_warning or tr(overview.QUICK_HELP['crossing']))
+                     input_warning)
         self._switch('send', config.clipboard_send_enabled if config else False, available)
         self._switch('receive', config.clipboard_receive_enabled if config else False, available)
-        files = getattr(getattr(owner, 'files_page', None), 'receive', None)
-        if files is not None:
-            self._switch('files', files.isChecked(), available and files.isEnabled(), files.toolTip() or tr('Unavailable'))
-        self.rows['files'].setVisible(files is not None)
-        modes = [(mode, tr(name)) for mode, name in overview.INPUT_MODES]
-        self._menu('input', modes, config.input_mode if config else settings.get('input_mode', 'both'), available)
-        if platform_parts.WAYLAND:
-            self.controls['input'].setEnabled(False)
-            input_note = tr('Wayland captures keyboard and mouse together. The saved input mode is retained.')
-            self._reason('input', input_note, inline=not self.compact)
-            self.controls['input'].setToolTip(input_note)
-        self._menu('appearance', [(mode, tr(name)) for mode, name in overview.APPEARANCES],
-                   settings.get('appearance', 'system'), True)
         self._refresh_profile(settings)
         audio = getattr(owner, 'audio_page', None)
+        warning = ''
         audio_state = {}
         if audio is not None:
-            from core.audio_page_model import HEAR, audio_page_model, chooser_items
+            from core.audio_page_model import audio_page_model
             service = getattr(audio, '_service', None)
-            raw, _peer, sound, _mic, _prompt, _incoming = audio_page_model(settings, service)
-            audio_state = service.snapshot(discover=False) if service is not None else {}
-            self._set_switch('audio', raw['hear_controlled'], service is not None)
-            self.captions['audio'].setText(tr(HEAR))
-            self._show_audio_reason(sound.message, sound.message, sound.action == 'fix')
-            choices = chooser_items(audio_state, raw, audio._platform)['output']
-            self._menu('output', choices, raw['output'], service is not None)
-        phones = [entry for entry in settings.get('peers', []) if entry.get('platform') in ('ios', 'android')]
-        self.values['mobile'].setText(trn('{count} paired phone', '{count} paired phones', len(phones)).format(count=len(phones)))
-        self.controls['phones'].setText(tr('Pair another phone') if phones else tr('Pair a phone'))
+            raw, active_peer, sound, *_ = audio_page_model(settings, service)
+            if sound.action in ('fix', 'update', 'ask', 'choose', 'resume') or (active_peer and raw['hear_controlled']):
+                warning = sound.message
+            elif service is not None:
+                audio_state = service.snapshot(discover=False)
+        self.text(self.audio_status, warning)
+        self.audio_status.setAccessibleDescription(self.audio_status.text())
+        self.audio_status.setVisible(bool(warning))
         desktops = peerlist.desktops(settings.get('peers', []))
         firewall = getattr(owner, '_firewall_status', None) is not None and getattr(owner, '_firewall_tone', 'note') != 'note'
         self._attention_reason = input_warning or (
@@ -1344,7 +999,6 @@ class OverviewPage(QObject):
         self.connection_link.setAccessibleName(title + ' ›')
         self.connection_link.setToolTip(title + ' ›')
         self.pair.setVisible(bool(desktops))
-        self._audio_available = audio is not None
         files = getattr(owner, 'files', None)
         input_status = owner._drive_status() if hasattr(owner, 'sender') and hasattr(owner, 'server') else ''
         self._field_data = tuple(overview.live_fields(settings, card, input_status=input_status,

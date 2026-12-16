@@ -51,7 +51,7 @@ def marks_in(window):
 
 
 class ExperimentalMarkTests(unittest.TestCase):
-    """Audio keeps the mark in every build, release included, and it reads Experimental."""
+    """Audio carries no Experimental mark in 1.6.2; Beta surfaces still keep their Beta mark."""
 
     setUp = fixture.CrossingPageParityTests.setUp
     _open_window = fixture.CrossingPageParityTests._open_window
@@ -59,27 +59,18 @@ class ExperimentalMarkTests(unittest.TestCase):
     tearDown = fixture.CrossingPageParityTests.tearDown
     _close_window = fixture.CrossingPageParityTests._close_window
 
-    def test_the_audio_heading_and_sidebar_row_carry_the_mark(self):
+    def test_audio_has_no_experimental_mark_on_heading_or_sidebar(self):
         marks = marks_in(self.window)
-        self.assertIn("page-audio", marks)
+        self.assertNotIn("page-audio", marks)
         if not (alpha.ACTIVE or alpha.BETA_ACTIVE):
             # Beta surfaces keep their Beta mark in every build; nothing else is marked.
             # The Mobile page, and its mark with it, is there only while phone features are on.
             beta = alpha.BETA_SURFACES - (set() if feature_flags.PHONE_FEATURES else {"page-mobile"})
-            self.assertEqual(set(marks), {"page-audio"} | beta)
+            self.assertEqual(set(marks), beta)
             for surface in beta:
                 badge = next(mark for mark in marks[surface] if isinstance(mark, widgets.AlphaBadge))
                 self.assertEqual(badge.accessibleName(), "Beta")
                 self.assertEqual(badge.toolTip(), alpha.BETA_TIP)
-        kinds = {type(mark) for mark in marks["page-audio"]}
-        self.assertEqual(kinds, {widgets.AlphaBadge, widgets.PageButton})
-        badge = next(mark for mark in marks["page-audio"] if isinstance(mark, widgets.AlphaBadge))
-        self.assertEqual(badge.accessibleName(), "Experimental")
-        self.assertEqual(badge.toolTip(), alpha.EXPERIMENTAL_TIP)
-        self.assertEqual(badge.size(), widgets.alpha_size("page-audio"))
-        self.assertGreater(badge.width(), widgets.alpha_size().width())
-        button = next(mark for mark in marks["page-audio"] if isinstance(mark, widgets.PageButton))
-        self.assertEqual(button.accessibleDescription(), alpha.EXPERIMENTAL_TIP)
 
 
 @unittest.skipUnless(alpha.ACTIVE, "the marks show only in an alpha build")

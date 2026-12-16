@@ -180,7 +180,7 @@ class ResistanceTests(unittest.TestCase):
         before = machine.pressure
         step = machine.feed(RIGHT_X, 500.0, -30, 0, BOUNDS, 1.04)
         self.assertLess(machine.pressure, before)
-        self.assertTrue(step.hold)
+        self.assertFalse(step.hold)
         released = machine.feed(RIGHT_X, 500.0, -200, 0, BOUNDS, 1.05)
         self.assertEqual(machine.pressure, 0.0)
         self.assertFalse(released.hold)

@@ -16,12 +16,14 @@ from core import file_promise
 @unittest.skipUnless(sys.platform == "darwin", "Finder promise publication uses macOS renamex_np")
 class FilePromiseTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="file-promise-", dir=Path(__file__).parent)
-        self.root = Path(self.temp.name)
+        self.temp = tempfile.TemporaryDirectory(prefix="file-promise-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
         (self.root / "drop").mkdir()
 
-    def tearDown(self):
-        self.temp.cleanup()
+    def test_temp_root_uses_system_temp_directory(self):
+        self.assertEqual(self.root.resolve().parent, Path(tempfile.gettempdir()).resolve())
+        self.assertNotEqual(self.root.resolve().parent, Path(__file__).resolve().parent)
 
     def test_final_path_is_absent_until_copy_finishes(self):
         source = self.root / "source.bin"

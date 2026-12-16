@@ -103,7 +103,7 @@ Source: "Invoke-InstallMaintenance.ps1"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 ; The same paths Install-Beamer.ps1 writes, so either installer replaces the other's shortcuts
 ; instead of adding a second Beamer to the Start Menu.
-Name: "{autoprograms}\Beamer"; Filename: "{app}\Beamer.exe"; AppUserModelID: "uk.co.kalkman.beamer"
+Name: "{autoprograms}\Beamer"; Filename: "{app}\Beamer.exe"; Parameters: "--task-start"; AppUserModelID: "uk.co.kalkman.beamer"
 
 #ifndef SecureDesktop
 [UninstallDelete]
@@ -133,8 +133,10 @@ Root: HKCU64; Subkey: "Software\Classes\AllFilesystemObjects\shellex\ContextMenu
 
 [Run]
 #ifdef SignInstaller
-Filename: "{app}\Beamer.exe"; Parameters: "--hidden"; Flags: nowait runasoriginaluser; Check: IsUpdateRelaunch
+Filename: "{app}\Beamer.exe"; Parameters: "--task-start --hidden"; Flags: nowait runasoriginaluser; Check: IsUpdateRelaunch
+Filename: "{app}\Beamer.exe"; Parameters: "--task-start --hidden"; Flags: nowait runasoriginaluser; Check: IsSilentUpgrade
 #endif
+Filename: "{app}\Beamer.exe"; Parameters: "--task-start"; Description: "Launch Beamer"; Flags: postinstall skipifsilent nowait runasoriginaluser; Check: IsInteractiveLaunch
 
 [UninstallRun]
 ; The same fixed maintenance entry removes only this user's tasks and this executable's rules.
@@ -142,6 +144,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 
 [Code]
 var InstallDirectory: String;
+    WasInstalled: Boolean;
 #ifdef SecureDesktop
     SecureSetupScript: String;
     SecureWasInstalled: Boolean;
@@ -164,6 +167,16 @@ begin
   if (ExpandConstant('{param:RELAUNCH|0}') = '1') and (ExpectedExe <> '') then
     Result := CompareText(ExpandFileName(ExpectedExe), ExpandFileName(ExpandConstant('{app}\Beamer.exe'))) = 0;
 #endif
+end;
+
+function IsSilentUpgrade: Boolean;
+begin
+  Result := WizardSilent and WasInstalled and not IsUpdateRelaunch;
+end;
+
+function IsInteractiveLaunch: Boolean;
+begin
+  Result := not WizardSilent and not IsUpdateRelaunch;
 end;
 
 procedure InitializeWizard;
@@ -348,6 +361,7 @@ begin
     Exit;
   end;
   InstallDirectory := Trim(Lines[0]);
+  WasInstalled := FileExists(AddBackslash(InstallDirectory) + 'Beamer.exe');
   if ExpandConstant('{param:RELAUNCH|0}') = '1' then
   begin
 #ifdef SignInstaller

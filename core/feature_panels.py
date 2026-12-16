@@ -29,7 +29,7 @@ PANELS = {
     "ignored-inputs": (N_("Keep keys and buttons here"), N_("Control"), N_("Reserve selected keys and mouse buttons for this computer while sharing input.")),
     "pointer-speed": (N_("Pointer speed and scrolling"), N_("Control"), N_("Adjust pointer and scroll speed when another computer drives this screen.")),
     "idle-pointer": (N_("Hide the idle pointer"), N_("Control"), N_("Hide this computer's pointer after remote control ends until a local device moves.")),
-    "media-keys": (N_("Media keys"), N_("Control"), N_("Keep media keys here, follow the pointer, or choose one-way sharing.")),
+    "media-keys": (N_("Media keys"), N_("Control"), N_("Choose where media keys go and which computers can send them here.")),
     "beam": (N_("Beam activation"), N_("Extras"), N_("Choose the button or key used to draw a Beam gesture.")),
     "beam-library": (N_("Beam action library"), N_("Extras"), N_("Choose a set to review its saved actions and drafts.")),
     "beam-draft": (N_("Beam action drafts"), N_("Extras"), N_("Create and review an action draft. Drafts cannot run.")),

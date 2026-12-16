@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 
-from core import feature_flags
+from core import feature_flags, protocol
 from core.portal_peek import Frame
 from core.portal_wire import _jpeg_dimensions
 
@@ -164,6 +164,7 @@ class _Peer:
     send: object
     allow_capture: bool = True
     sharp_capable: bool = False
+    setup_capable: bool = False
     pairing: str = ""
     viewport: tuple = ()
     serial: int = 0
@@ -193,11 +194,11 @@ class Service:
         self._lock = threading.RLock()
         self._worker = None
         self._closed = False
-        self.input_suppressed = threading.Event()
-        self._suppression_callback = None
+        self.consent_pending = threading.Event()
+        self._consent_callback = None
 
-    def set_input_suppression_callback(self, callback):
-        self._suppression_callback = callback
+    def set_consent_callback(self, callback):
+        self._consent_callback = callback
 
     def attach(self, key, peer, name, caps, send, *, allow_capture=True, pairing=None):
         if CAPABILITY not in caps or not callable(send):
@@ -207,6 +208,7 @@ class Service:
                 return False
             scope = _approval_key(peer, pairing)
             self._peers[key] = _Peer(key, peer, name, send, allow_capture=allow_capture is True,
+                                     setup_capable=protocol.SETUP_ONCE_CAPABILITY in caps,
                                      sharp_capable=SHARP_CAPABILITY in caps, pairing=scope)
         return True
 
@@ -226,6 +228,8 @@ class Service:
                     records[item.pairing] = display
                     self._approvals.save(records)
                 saved = records.get(item.pairing)
+                if not saved and item.setup_capable and feature_flags.PAIRED_SETUP_ENABLED:
+                    saved = records.get("setup:" + item.pairing)
                 return saved if isinstance(saved, str) and saved else None
         except (OSError, ValueError):
             LOGGER.warning("Could not access saved screen viewing approval")
@@ -254,7 +258,7 @@ class Service:
         item.quality, item.digest, item.heartbeat, item.unchanged = 82, b'', 0, 0
         item.last_capture = float('-inf')
         if source:
-            self.input_suppressed.clear()
+            self.consent_pending.clear()
             if self.capture is not None:
                 self.capture.stop()
         if active:
@@ -297,26 +301,30 @@ class Service:
                     self._stop(item)
 
     def setup_display(self, peer, pairing, *, revoke=False):
-        """Use the viewer's existing pair-bound display record, even when offline."""
+        """Keep setup grants out of the manual viewer's 1.6.1 approval namespace."""
         if not revoke and not feature_flags.PAIRED_SETUP_ENABLED:
             return False
         scope = _approval_key(peer, pairing)
         if not scope or self._approvals is None:
             return False
-        if revoke:
-            self.stop_source(peer)
+        setup_scope = "setup:" + scope
         try:
-            with self._approvals.lock:
+            # A new request must not restore the record between stopping
+            # capture and removing the approval.
+            with self._lock, self._approvals.lock:
+                if revoke:
+                    self.stop_source(peer)
                 records = self._approvals.load()
                 if revoke:
                     records.pop(scope, None)
+                    records.pop(setup_scope, None)
                 else:
-                    if records.get(scope):
+                    if records.get(scope) or records.get(setup_scope):
                         return True
                     binding = self.capture.main_display_binding()
                     if not binding:
                         return False
-                    records[scope] = binding
+                    records[setup_scope] = binding
                 self._approvals.save(records)
                 return True
         except (OSError, ValueError):
@@ -404,10 +412,10 @@ class Service:
                 if self.capture is None:
                     self._stop(item, status='unavailable')
                     return False
-                self.input_suppressed.set()
+                self.consent_pending.set()
                 try:
-                    if self._suppression_callback is not None:
-                        self._suppression_callback(True)
+                    if self._consent_callback is not None:
+                        self._consent_callback(True)
                 except Exception:
                     self._stop(item, status='unavailable')
                     return False
@@ -464,7 +472,10 @@ class Service:
                 if (self._peers.get(key) is not item or item.request != request
                         or item.sequence != sequence or item.role != 'source'):
                     return
-                self.input_suppressed.clear()
+                if not self.consent_pending.is_set():
+                    self._stop(item, status='declined')
+                    return
+                self.consent_pending.clear()
                 if allow is not True or self._clock() >= item.expires:
                     self._stop(item, status='unavailable' if allow is None else 'declined')
                 else:
@@ -491,7 +502,9 @@ class Service:
         with self._lock:
             now = self._clock()
             for item in tuple(self._peers.values()):
-                if item.request and now >= item.expires:
+                if item.role == 'source' and item.status == 'waiting' and not self.consent_pending.is_set():
+                    self._stop(item, status='declined')
+                elif item.request and now >= item.expires:
                     LOGGER.info("Screen viewing timed out while %s", item.status)
                     self._stop(item)
             item = next((p for p in self._peers.values() if p.role == 'source' and p.status == 'live'), None)

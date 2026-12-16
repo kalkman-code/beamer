@@ -31,6 +31,26 @@ class SettingsStoreTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
                     store.save_settings(dict(restored, sidebar_by_task=invalid))
 
+    def test_centre_pointer_on_leave_is_local_boolean_and_survives_reload(self):
+        from core import settings_sync
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            cfg = store.save(self.valid_raw())
+            self.assertIs(cfg.crossing["centre_pointer_on_leave"], False)
+            for enabled in (True, False):
+                cfg.crossing["centre_pointer_on_leave"] = enabled
+                store.save(config_to_raw(cfg))
+                reloaded = SettingsStore(path).load()
+                self.assertIs(reloaded.crossing["centre_pointer_on_leave"], enabled)
+            raw = SettingsStore(path).current()
+            self.assertNotIn("centre_pointer_on_leave", settings_sync.mac_values(raw))
+            for invalid in (1, None, "yes", "always"):
+                bad = json.loads(json.dumps(raw))
+                bad["crossing"]["centre_pointer_on_leave"] = invalid
+                with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
+                    store.save_settings(bad)
+
     def test_cursor_concealment_defaults_on_and_explicit_values_survive_reload(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'settings.json'

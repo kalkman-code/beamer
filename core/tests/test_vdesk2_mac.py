@@ -36,7 +36,9 @@ class MacDesktopIntegration(unittest.TestCase):
                     send=True, allow_drive=True)
         controller.book = SimpleNamespace(peers=lambda: [peer])
         post = mock.Mock(return_value=True)
-        link = SimpleNamespace(live=lambda: True, caps=set(), post=post)
+        session = object()
+        link = SimpleNamespace(live=lambda: True, caps=set(), post=post,
+                               desktop_action_session=lambda: session)
         controller._peers_up = {PEER: link}
         controller.responder = None
         controller.beam_endpoint = None
@@ -51,6 +53,12 @@ class MacDesktopIntegration(unittest.TestCase):
         peer["allow_drive"] = False
         self.assertFalse(allowed())
         peer["allow_drive"] = True
+        self.assertTrue(allowed())
+        session = object()
+        self.assertFalse(allowed())
+        self.assertTrue(controller.receive_desktop_action(PEER, protocol.desktop_action_msg("next"), source=link))
+        allowed = controller.local_actions.command.call_args.kwargs["allowed"]
+        self.assertTrue(allowed())
         controller._peers_up.clear()
         self.assertFalse(allowed())
         peer["in_use"] = False

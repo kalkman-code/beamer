@@ -44,8 +44,8 @@ if BETA_ACTIVE:
 
 
 # A feature that ships in a release while it is still being proven keeps the same mark in every
-# build, reading Experimental.
-EXPERIMENTAL = frozenset({"page-audio"})
+# build, reading Experimental. Audio graduated in 1.6.2.
+EXPERIMENTAL = frozenset()
 EXPERIMENTAL_LABEL = N_("Experimental")
 EXPERIMENTAL_TIP = N_("Experimental: this feature may change or misbehave.")
 
@@ -127,14 +127,15 @@ SURFACES = BADGED + TITLED
 # Settings keys new in 1.6, each mapped to the mark that covers where it is set.
 SETTINGS = {
     'portal_peek_enabled': 'design-live-portals', 'pinned_portal': 'files-pinned-portal',
-    "files_receive": "page-files", "files_max_mib": "page-files", "files_destination": "page-files",
+    "files_receive": "page-files", "files_receive_peers": "page-files",
+    "files_max_mib": "page-files", "files_destination": "page-files",
     "clipboard_send_enabled": "page-files", "clipboard_receive_enabled": "page-files",
     "clipboard_excluded_apps": "page-files",
     "clipboard_file_paste": "page-files", "clipboard_file_paste_max_mb": "page-files",
     "phone_zone": "page-mobile", "mobile_shortcuts": "page-mobile",
     "mobile_ever_paired": "page-mobile",
     "tray_response_time": "page-app",
-    "ui_font": "page-app", "local_control_enabled": "page-app",
+    "ui_font": "page-app", "local_control_enabled": "page-app", "sidebar_by_task": "page-app",
     "disable_awdl_while_linked": "overview-network-pairing",
     "audio_follow": "connection-audio-follow",
     "display_peers": "crossing-vm-display",
@@ -144,6 +145,9 @@ SETTINGS = {
     "shake_animation": "crossing-local-actions",
     "crossing_excluded_apps": "crossing-local-actions",
     "cursor_centering": "crossing-local-actions",
+    "centre_pointer_on_leave": "crossing-local-actions",
+    "screen_landing": "crossing-local-actions",
+    "crossing_resistance": "crossing-own-screens",
     "own_screens_resistance": "crossing-own-screens", "own_screens_resistance_px": "crossing-own-screens",
     "own_screens_hold_full_screen": "crossing-own-screens",
     "own_screens_drag_bypass": "crossing-own-screens",
@@ -157,7 +161,8 @@ SETTINGS = {
     "key_routes": "keyboard-key-routes", "key_route_sources": "keyboard-key-route-sources",
     "mouse_back_home": "crossing-mouse-shortcuts", "mouse_forward_cycle": "crossing-mouse-shortcuts",
     "home_pill": "crossing-mouse-shortcuts",
-    "media_policy": "keyboard-key-routes", "home_chord": "crossing-mouse-shortcuts",
+    "media_policy": "keyboard-key-routes", "media_route_mode": "keyboard-key-routes",
+    "home_chord": "crossing-mouse-shortcuts",
     "pause_chord": "crossing-mouse-shortcuts", "escape_home": "crossing-mouse-shortcuts",
     "crossing_modifier": "modifier-crossing",
     "ui_zoom": "window-zoom",

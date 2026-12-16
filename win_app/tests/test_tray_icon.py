@@ -169,8 +169,10 @@ class TrayWindowTest(unittest.TestCase):
     def test_daily_input_is_top_level_and_permissions_have_their_own_submenu(self):
         window = self.window
         actions = window.tray_menu.actions()
-        self.assertEqual(actions[:4], [window.connection_action, window.status_action,
-                                      window.audio_status_action, window.header_action])
+        self.assertEqual(actions[:5], [window.connection_action, window.status_action,
+                                      window.audio_status_action, window.audio_request_action,
+                                      window.header_action])
+        self.assertFalse(window.audio_request_action.isVisible())
         self.assertFalse(window.header_action.isVisible())
         self.assertIn(window.bring_back_action, actions)
         self.assertIn(window.redirect_action, actions)

@@ -4,12 +4,11 @@ from types import SimpleNamespace
 
 import AppKit
 import feature_details
-import feature_previews
 import widgets
 import tokens
 from core.i18n import tr, N_
 from core.row_descriptions import description_for
-from grouped_settings import SectionPanel, OptionRow, ChildWell, DisclosureRow, details, register_disclosures, destination_link
+from grouped_settings import SectionPanel, OptionRow, ChildWell, DisclosureRow, register_disclosures, destination_link
 from row_controls import detach
 
 
@@ -86,7 +85,7 @@ def apply(owner, page_key, page):
     roots = {}
     disclosures = []
 
-    def section(key, title, scope='This Mac'):
+    def section(key, title, scope=''):
         panel = SectionPanel(tr(title), tr(scope))
         owner.input_panels[key] = panel
         widgets.add(body, panel.view)
@@ -95,105 +94,103 @@ def apply(owner, page_key, page):
 
     def option(panel, key, title='', control=None, description='', content=None):
         row = panel.add(OptionRow(tr(title), control, tr(description), content=content))
-        picture = feature_previews.picture(key)
-        if picture is not None:
-            row.add(picture)
         if key:
             roots[key] = row.view
         return row
 
-    def disclosure(panel, key, title, content):
-        row = panel.add(details(tr(title), content))
-        if not isinstance(row, DisclosureRow):
-            return row
+    def more(panel, key, content):
+        row = panel.add(DisclosureRow(tr('More'), content))
+        row.button.view.setAccessibilityLabel_(tr('More about {section}').format(section=panel.title.text))
         owner.input_disclosures[key] = row
         disclosures.append(row)
         return row
 
-    sending = section('sending', tr('Input to send'), tr('This keyboard'))
-    option(sending, 'input-mode', tr('Send from this computer'),
-           description=tr('Devices you leave out stay here. Changing this choice brings input back.'), content=owner.input_mode_select.view)
+    sending = section('sending', tr('Sharing'))
+    mode = option(sending, 'input-mode', tr('Send from this computer'),
+                  description=tr('When you change this, your keyboard and mouse work here again.'), content=owner.input_mode_select.view)
+    option(sending, None, tr('Let paired computers share control'),
+           _switch(owner.shared_pointer_box), owner.shared_pointer_note.text)
     yield
-    disclosure(sending, 'input-mode', tr('Input sending details'), _details(owner.feature_modules['input-mode']))
-    yield
-    sources = option(sending, 'input-sources', tr('Receive keyboard and mouse from separate computers'),
-                     _switch(owner.independent_sources_switch))
-    source_well = sources.add_well(ChildWell())
+    sources = OptionRow(tr('Receive keyboard and mouse from separate computers'),
+                        _switch(owner.independent_sources_switch), child=True)
+    source_well = sources.add_well(ChildWell(nested=True))
     for key, title in (('keyboard', tr('Keyboard source')), ('pointer', tr('Mouse source'))):
-        source_well.add(OptionRow(tr(title), owner.source_choices[key].view, child=True))
-    disclosure(sending, 'input-sources', tr('How separate input sources work'), _details(owner.feature_modules['input-sources']))
+        source_well.add(OptionRow(title, owner.source_choices[key].view, child=True))
+    detach(owner.shared_pointer_note.view)
+    detach(owner.keyboard_sync_note.view)
+    source_row = more(sending, 'input-sources', sources.view)
+    source_row.well.add(OptionRow(content=_details(owner.feature_modules['input-sources']), child=True))
+    source_row.well.add(OptionRow(content=_details(owner.feature_modules['input-mode']), child=True))
+    roots['input-mode'] = _group(sending, mode, source_row)
+    roots['input-sources'] = source_row.view
+    owner.input_disclosures['input-mode'] = source_row
     yield
 
-    keyboard = section('keyboard', tr('Keyboard'), tr('This keyboard'))
-    option(keyboard, 'media-keys', tr('Default behaviour for media keys'),
-           description=tr('This applies when there’s no specific route. Use Media key destination to send these keys to a particular computer.'),
-           content=owner.media_policy.view)
+    media_panel = section('media', tr('Media keys'))
+    media = media_panel.add(OptionRow(tr('Media keys go to'), owner.route_media_target.view,
+        tr('Beamer asks each computer for permission the first time.')))
+    roots['media-keys'] = media.view
+    source = media_panel.add(OptionRow(tr('Let other computers send media keys here'), _switch(owner.media_receive),
+        tr('Choose which paired computers and keys to allow in More.')))
+    owner.media_receive_note = source.description
     yield
-    option(keyboard, 'key-routes', tr('Media key destination'), owner.route_media_target.view,
-           tr('Follow keyboard uses the normal keyboard route. A chosen computer must allow these media keys.'))
-    yield
-    route_row = disclosure(keyboard, 'key-routes', tr('Route individual keys'), _stack())
+    route_row = more(media_panel, 'key-routes', _stack())
     placeholder = route_row.well.rows.pop()
     detach(placeholder.view)
-    route_row.well.add(OptionRow(tr('Key to send'), owner.route_key.view, child=True))
-    route_row.well.add(OptionRow(tr('Send this key to'), owner.route_custom_target.view, child=True))
-    route_row.well.add(OptionRow(content=_stack(owner.route_summary.view, owner.route_status.view,
-        _details(owner.feature_modules['key-routes'])), child=True))
-    yield
-    source = option(keyboard, 'key-source', tr('Allow routed keys from'), owner.route_source.view)
-    permissions = source.add_well(ChildWell())
+    permissions = route_row.well
+    permissions.add(OptionRow(tr('Allow routed keys from'), owner.route_source.view, child=True))
     permissions.add(OptionRow(tr('Allow media keys'), _switch(owner.route_media_allow), child=True))
     permissions.add(OptionRow(tr('Key to allow'), owner.route_receive_key.view, child=True))
     permissions.add(OptionRow(tr('Allow this key'), _switch(owner.route_custom_allow), child=True))
+    permissions.add(OptionRow(content=_details(owner.feature_modules['key-source']), child=True))
     yield
-    disclosure(keyboard, 'key-source', tr('Routed key permissions'), _details(owner.feature_modules['key-source']))
+    permissions.add(OptionRow(tr('Key to send'), owner.route_key.view, child=True))
+    permissions.add(OptionRow(tr('Send this key to'), owner.route_custom_target.view, child=True))
+    permissions.add(OptionRow(content=_stack(owner.route_summary.view, owner.route_status.view,
+        _details(owner.feature_modules['key-routes'])), child=True))
+    roots['key-routes'] = route_row.view
+    roots['key-source'] = _group(media_panel, source, route_row)
+    owner.input_disclosures['key-source'] = route_row
     yield
+    media_panel.add(OptionRow(content=destination_link(owner, N_('Route sound in Audio'), 'audio', 'routing-status').view))
+    keyboard = section('keyboard', tr('Keyboard'))
     modifier = option(keyboard, 'modifiers', tr('Modifier keys'), content=owner.modifier_select.view)
     modifier.add(owner.modifier_note.view)
     yield
+    option(keyboard, None, tr('Synchronise keyboard layouts'), _switch(owner.keyboard_sync_box),
+           tr('Match the active input language with paired computers.'))
     local = _stack(owner.ignored_list, owner.ignored_empty.view, owner.ignored_recorder.view,
                    owner.ignored_status.view, _details(owner.feature_modules['local-keys']))
-    local_row = keyboard.add(_LocalKeysDisclosure(tr('Keep keys and mouse buttons on this computer'), local, owner.ignored_recorder))
-    local_row.add(feature_previews.picture('local-keys'))
+    exceptions = OptionRow(tr('Keep keys and mouse buttons on this computer'), content=local, child=True)
+    local_row = keyboard.add(_LocalKeysDisclosure(tr('More'), exceptions.view, owner.ignored_recorder))
+    local_row.button.view.setAccessibilityLabel_(tr('More about keys and mouse buttons'))
+    local_row.well.add(OptionRow(content=owner.keyboard_sync_note.view, child=True))
     owner.input_disclosures['local-keys'] = local_row
     disclosures.append(local_row)
     roots['local-keys'] = local_row.view
-    keyboard.add(OptionRow(
-        tr('Synchronise keyboard layouts'),
-        _switch(owner.keyboard_sync_box),
-        owner.keyboard_sync_note.text,
-    ))
     yield
 
-    pointer = section('pointer', tr('Pointer'), tr('This screen'))
-    speed = option(pointer, 'pointer-feel', tr("Visiting pointer speed"), owner.pointer_numeral.view,
-                   tr("Changes pointer speed when another computer’s mouse or trackpad drives this computer."))
+    pointer = section('pointer', tr('Mouse and trackpad'))
+    speed = option(pointer, 'pointer-feel', tr('Pointer speed'), owner.pointer_numeral.view,
+                   tr('Both speeds apply when another computer controls this one.'))
     speed.add(owner.pointer_ruler.view)
-    scroll = option(pointer, None, tr('Visiting scroll speed'), owner.scroll_numeral.view)
+    scroll = option(pointer, None, tr('Scroll speed'), owner.scroll_numeral.view)
     scroll.add(owner.scroll_ruler.view)
     yield
-    option(pointer, None, tr("Reverse other computers' scrolling"), _switch(owner.reverse_scroll_box))
+    reverse = option(pointer, None, tr('Reverse scrolling from other computers'), _switch(owner.reverse_scroll_box))
     idle_pointer = _switch(owner.pointer_box)
     idle_pointer.setToolTip_(owner.pointer_box.words.text)
     option(pointer, 'idle-pointer', tr('Hide this pointer when idle'), idle_pointer, owner.pointer_note.text)
-    yield
-    roots['input-mode'] = _group(sending, sending.rows[0], sending.rows[1])
-    roots['input-sources'] = _group(sending, sending.rows[2], sending.rows[3])
-    roots['key-routes'] = _group(keyboard, keyboard.rows[1], keyboard.rows[2])
-    roots['key-source'] = _group(keyboard, keyboard.rows[3], keyboard.rows[4])
-    roots['pointer-feel'] = _group(pointer, pointer.rows[0], pointer.rows[2])
-    sending.add(OptionRow(
-        tr('Let paired computers share control'),
-        _switch(owner.shared_pointer_box),
-        owner.shared_pointer_note.text,
-    ))
+    roots['pointer-feel'] = _group(pointer, speed, reverse)
     yield
 
-    protection = section('protection', tr('Protection'))
-    hold = option(protection, 'fullscreen-hold', content=destination_link(owner,
+    protection = section('protection', tr('Shortcuts and protection'))
+    for title, page, destination in (
+            (N_('Switching shortcuts in Crossing'), 'crossing', 'switching'),
+            (N_('Keyboard shortcuts in App'), 'app', 'keyboard-shortcuts')):
+        option(protection, None, content=destination_link(owner, title, page, destination).view)
+    owner.input_fullscreen_row = option(protection, 'fullscreen-hold', content=destination_link(owner,
         N_('Change crossing protection in Crossing'), 'crossing', 'protection').view)
-    owner.input_fullscreen_row = hold
-    keyboard.add(OptionRow(content=destination_link(owner, N_('Route sound in Audio'), 'audio', 'routing-status').view))
 
     for key, title, capability_group, scope, _summary, module_key in ledger.capabilities:
         if key in roots:
@@ -262,5 +259,5 @@ def apply(owner, page_key, page):
     ledger.refresh = refresh
     owner.page_sections['features'] = []
     register_disclosures(owner, 'features', *disclosures)
-    owner.input_row_owners = [sources, source, modifier, speed, scroll]
-    owner.input_wells = [source_well, permissions]
+    owner.input_row_owners = [sources, media, source, modifier, exceptions, speed, scroll]
+    owner.input_wells = [source_well]

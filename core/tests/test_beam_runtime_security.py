@@ -49,6 +49,18 @@ class RuntimeSecurityTests(runtime_tests.RuntimeTests):
         self.assertEqual(replay['data']['status'], 'success')
         self.assertEqual(len(self.backend.events), 2)
 
+    def test_locked_target_refuses_the_run_and_unlock_cannot_replay_it(self):
+        self.prepare_remote()
+        self.backend.ready = False
+        self.assertIsNone(self.submit())
+        self.assertTrue(self.done.wait(.5))
+        self.assertFalse(self.shown.is_set())
+        self.assertEqual(self.replies[0]['data']['status'], 'permission_denied')
+        self.backend.ready = True
+        self.assertEqual(self.submit()['data']['status'], 'permission_denied')
+        self.assertFalse(self.shown.is_set())
+        self.assertEqual(self.backend.events, [])
+
     def test_revocation_during_prompt_prevents_all_effects(self):
         self.prepare_remote(); self.submit(); self.assertTrue(self.shown.wait(.5))
         self.store.set_peer_grants(PEER, SET, read=True, run=False)

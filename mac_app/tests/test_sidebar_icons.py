@@ -19,8 +19,9 @@ import widgets
 
 class SidebarIconTests(unittest.TestCase):
     def test_badge_fits_the_selected_label_weight(self):
-        sidebar = widgets.Sidebar([('audio', 'An audio output preference', 'headphones'),
-                                   ('overview', 'Overview', 'rectangle.grid.1x2')], lambda key: None)
+        with mock.patch.object(widgets.core_alpha, 'EXPERIMENTAL', frozenset({'page-audio'})):
+            sidebar = widgets.Sidebar([('audio', 'An audio output preference', 'headphones'),
+                                       ('overview', 'Overview', 'rectangle.grid.1x2')], lambda key: None)
         badge = sidebar.alpha_marks['audio'].view
         words = sidebar.rows['audio'][3]
         words.set(weight=600)

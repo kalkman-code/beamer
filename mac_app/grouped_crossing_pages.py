@@ -68,6 +68,7 @@ class ResistanceEditor:
         self.refresh(self.owner.settings_store.current())
 
     def refresh(self, settings):
+        previous = getattr(self, "_drawn_state", None)
         self.settings = crossing_resistance.normalise(settings.get(crossing_resistance.KEY))
         self.same.value = self.settings["same"]
         self.same.set_enabled(not self.owner._editing_other())
@@ -80,7 +81,10 @@ class ResistanceEditor:
             self.caption.set(tr("Selected crossings") if len(self.selection) > 1 else tr("Selected crossing"))
         else:
             self.caption.set(tr("Click a crossing. Shift-click to select more."))
-        self.atlas._draw(False)
+        state = (self.settings, self.editing, frozenset(self.selection))
+        if state != previous:
+            self._drawn_state = state
+            self.atlas._draw(False)
 
 
 class ScreenEditor:
@@ -219,24 +223,38 @@ class ScreenEditor:
         else:
             self.feedback.set(tr("Could not save that screen name."))
 
+    def _selected_detected(self):
+        if self.selection is None:
+            return None
+        machine, display = self.selection
+        tile = self.atlas.tiles.get(machine, {})
+        return screen_sizes.detected(tile, display)
+
     def _apply_resolution(self):
+        if self.selection is None:
+            return
         try:
-            pixels = (int(self.width.stringValue()), int(self.height.stringValue()))
+            pixels = (int(str(self.width.stringValue()).strip()), int(str(self.height.stringValue()).strip()))
         except ValueError:
             pixels = ()
-        if not screen_sizes.valid_pixels(pixels):
-            self.feedback.set(tr("Enter a width and height in pixels."))
+        detected = self._selected_detected()
+        problem = screen_sizes.validate_custom_pixels(pixels, detected)
+        if problem:
+            self.feedback.set(screen_sizes.feedback_message(problem, detected))
             return
         self._save_resolution(pixels)
 
     def _save_resolution(self, pixels):
         if self.selection is None:
             return
+        detected = self._selected_detected()
         outcome = self.owner._profile_event(crossing_state.set_screen_resolution, *self.selection, pixels)
         if outcome is not None and outcome["accepted"]:
+            self.feedback.set("")
             self.refresh(outcome["settings"])
         else:
-            self.feedback.set(tr("That size would overlap a screen or change a crossing."))
+            reason = outcome.get("reason", "size_arrangement") if isinstance(outcome, dict) else "size_arrangement"
+            self.feedback.set(screen_sizes.feedback_message(reason, detected))
 
     def _save_landing(self, value):
         if self.selection is not None:
@@ -863,6 +881,13 @@ def apply(owner, page_key, page):
     mode.add(OptionRow(
         tr('Pointer landing'), owner.cursor_centering_select.view,
         tr('Choose whether the pointer lands at the screen edge or centres on the destination display.')))
+    crossing.centre_pointer_on_leave_row = mode.add(_switch(
+        owner.centre_pointer_on_leave_switch,
+        description=tr(
+            "Park this computer's pointer in the middle of the screen it left from when control moves away. "
+            "Applies only to this computer."
+        ),
+    ))
     yield
     shake = back.add(_switch(owner.shake_switch, description=tr(
         'Shake the mouse or trackpad left and right a few times while you drive another computer, and input comes straight back to the computer you are using.')))

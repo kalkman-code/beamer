@@ -1,14 +1,12 @@
 """Async Qt receiver-local Beam approval with explicit physical input evidence."""
 
-import sys
-import ctypes
-
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
 
 from core.beam_consent import ReceiverConfirmation
 from core.beam_review import review_report
 from core.i18n import tr
+from setup_once_ui import time_dialog
 
 
 class Prompt:
@@ -17,7 +15,6 @@ class Prompt:
         self.parts = parts
         self.runtime = None
         self.dialog = None
-        self.previous = None
         self.confirmation = ReceiverConfirmation(self.present, self.dismiss)
 
     def present(self, record, choose):
@@ -25,14 +22,6 @@ class Prompt:
 
     def _present(self, record, choose):
         serial = self.runtime.physical_serial()
-        if sys.platform == 'win32':
-            user = ctypes.WinDLL('user32', use_last_error=True)
-            user.GetForegroundWindow.restype = ctypes.c_void_p
-            self.previous = user.GetForegroundWindow()
-        elif not self.parts.WAYLAND:
-            with self.parts.desktop._session() as conn:
-                active = self.parts.desktop._property(conn, conn.root, '_NET_ACTIVE_WINDOW')
-                self.previous = int(active[0]) if active else None
         dialog = QDialog(self.app)
         dialog.setWindowTitle(tr('Allow this Beam action on this computer?'))
         dialog.setAccessibleName(tr('Beam permission on this computer'))
@@ -66,7 +55,8 @@ class Prompt:
         layout.addWidget(buttons)
         dialog.resize(640, 500)
         self.dialog = dialog
-        dialog.open()
+        time_dialog(dialog, deadline=self.confirmation.deadline)
+        dialog.show()
 
     def dismiss(self, closed):
         self.app.bridge.beam_call.emit(lambda: self._dismiss(closed))
@@ -76,16 +66,4 @@ class Prompt:
             self.dialog.close()
             self.dialog.deleteLater()
             self.dialog = None
-        if self.previous is not None and sys.platform == 'win32':
-            user = ctypes.WinDLL('user32', use_last_error=True)
-            user.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-            user.SetForegroundWindow(self.previous)
-        elif self.previous is not None and not self.parts.WAYLAND:
-            from Xlib import X, protocol
-            with self.parts.desktop._session() as conn:
-                event = protocol.event.ClientMessage(window=self.previous,
-                    client_type=conn.display.intern_atom('_NET_ACTIVE_WINDOW'), data=(32, [1, X.CurrentTime, 0, 0, 0]))
-                conn.root.send_event(event, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-                conn.display.flush()
-        self.previous = None
         QTimer.singleShot(0, closed)

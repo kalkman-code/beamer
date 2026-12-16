@@ -29,7 +29,6 @@ class SavedMediaTargetTests(unittest.TestCase):
         editor = Editor()
         editor.controller, editor.settings_store = duo.mac, duo.store
         editor.route_media_target = SimpleNamespace(value=protocol.id_text(HERE))
-        editor.media_policy = SimpleNamespace(value=duo.mac.cfg.crossing['media_policy'])
         editor.own_id = lambda: duo.mac_text
         editor._mac_values = lambda raw: settings_sync.mac_values(raw, duo.mac_text)
         editor.shared_updates = []
@@ -73,6 +72,14 @@ class SavedMediaTargetTests(unittest.TestCase):
         self.reload(duo)
         self.prove_saved_route(duo)
 
+    def test_fixed_target_survives_restart_with_receiving_enabled(self):
+        duo = self.pair("receive")
+        self.editor(duo)._key_route_target_changed("media")
+        self.reload(duo)
+        self.assertEqual(duo.mac.cfg.media_route_mode, "both")
+        self.assertEqual(duo.mac.cfg.crossing["media_policy"], "follow")
+        self.prove_saved_route(duo)
+
     def test_saved_target_survives_older_shared_policy_at_start_and_reconnect(self):
         duo = self.pair('local')
         raw = config_to_raw(duo.mac.cfg)
@@ -83,14 +90,14 @@ class SavedMediaTargetTests(unittest.TestCase):
         editor._key_route_target_changed('media')
         self.reload(duo)
         self.assertEqual(duo.mac.cfg.crossing['media_policy'], 'send')
-        self.assertEqual(len(editor.shared_updates), 1)
-        self.assertEqual(editor.shared_updates[0]['same_stamps']['media_policy'],
-                         duo.mac.cfg.same_stamps['media_policy'])
+        self.assertEqual(editor.shared_updates, [])
+        self.assertEqual(duo.mac.cfg.same_stamps['media_policy'], [100, duo.mac_text])
 
         # The peer was last edited after our old stamp, before this destination selection.
         data = settings_sync.message_data(True, 200, {'media_policy': 'local'},
             by=protocol.id_text(HERE), groups=['shortcut'],
             stamps={'media_policy': (200, protocol.id_text(HERE))})
+        data.update(crossing={'media_policy': 'local'}, stamps={'media_policy': [200, protocol.id_text(HERE)]})
         duo.settings_received = []
         def receive(data, peer):
             cfg = duo.mac.cfg

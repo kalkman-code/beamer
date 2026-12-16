@@ -31,6 +31,12 @@ class CompactComputersTests(unittest.TestCase):
         for note in control.panel._disk_notes.values():
             self.assertEqual(note.text, "")
             self.assertTrue(note.view.isHidden())
+        more = next(iter(control.panel.computer_more.values()))
+        self.assertFalse(more.is_open)
+        self.assertTrue(next(iter(control.panel._response_labels.values())).view.isHiddenOrHasHiddenAncestor())
+        self.assertTrue(control.port_field.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(control.hide_switch.view.isHiddenOrHasHiddenAncestor())
+        more.set_open(True)
         patch = mock.patch.object(control.panel, "_disk_text", return_value=SAMPLE_DISK)
         patch.start()
         self.addCleanup(patch.stop)

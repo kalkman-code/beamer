@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QScrollArea, QTreeWidget
 import feature_ledger
 import test_winzone as winzone
 import widgets
+from actions_on_fixture import actions_on_for
 
 
 class QtCrossTests(unittest.TestCase):
@@ -19,6 +20,7 @@ class QtCrossTests(unittest.TestCase):
 
     def setUp(self):
         # Composition reuses the paired desk without discovering WINZONE twice.
+        actions_on_for(self, "test_sections_follow_the_crossing_journey_with_scope_beside_heading")
         if self._testMethodName == "test_main_controls_are_open_and_the_map_owns_its_tools":
             self.enterContext(mock.patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True))
         self.fixture = winzone.WinzoneTests()
@@ -32,7 +34,7 @@ class QtCrossTests(unittest.TestCase):
         # Easy Crossing opens on the Map; the secondary deck holds the advanced edge controls.
         expected = ["map", "advanced-mode", "vm-display", "display-size",
                     "ways", "mode", "back", "shortcut", "guard",
-                    "profiles", "desktop-shortcuts",
+                    "profiles", "desktop-actions", "desktop-shortcuts", "desktop-permissions",
                     "headless-screen", "linux-guidance"]
         self.assertEqual(list(self.page.sections), expected)
         self.assertTrue(self.page.sections["vm-display"][0].isAncestorOf(self.page.vm_disclosure))

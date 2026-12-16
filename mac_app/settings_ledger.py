@@ -75,12 +75,12 @@ CAPABILITIES = {
          N_("Key combinations Pocket can show as a Desktop shortcuts block."), "desktop-shortcuts"),
     ),
     "transfers": (
+        ("clipboard", N_("Clipboard"), N_("Share"), N_("This Mac only"),
+         N_("Set send and receive privacy rules and inspect transfer status."), "clipboard"),
         ("sending", SETTING_ROWS["file-sending"]["title"], N_("Send"), N_("This Mac to a computer"),
          N_("Choose a destination and send files or folders."), "sending"),
         ("receiving", SETTING_ROWS["file-receiving"]["title"], N_("Receive"), N_("This Mac"),
          N_("Choose whether to accept offers, the destination and size limit."), "receiving"),
-        ("clipboard", N_("Clipboard"), N_("Share"), N_("This Mac only"),
-         N_("Set send and receive privacy rules and inspect transfer status."), "clipboard"),
         ("pinned-portal", N_("Pinned portal"), N_("Advanced"), N_("This Mac’s screen"),
          N_("Choose which screen edge offers files to a paired computer."), "pinned-portal"),
     ),
@@ -1008,7 +1008,7 @@ class CapabilityLedger:
         crossing = raw.get("crossing", {})
         methods = self.window._selected_ways().get("methods", []) if key in ("crossing", "crossing-ways", "shortcut") else []
         if self.page in ("features", "crossing"):
-            from core import beam_source, profiles
+            from core import beam_source, key_routes, profiles
             from config import key_map_style
             from key_codes import key_title
             cfg = self.window.controller.cfg
@@ -1017,6 +1017,10 @@ class CapabilityLedger:
             actions = len(raw.get("virtual_desktops", {}).get("actions", []))
             sources = len({source for values in raw.get("key_route_sources", {}).values() for source in values})
             routes = len(raw.get("key_routes", []))
+            choices, target = key_routes.media_choices(
+                crossing.get("media_policy", SETTING_ROWS["media-keys"]["default"]),
+                raw.get("media_route_mode", ""), raw.get("key_routes", {}),
+                vars(self.window).get("_key_route_peer_names", {}))
             local_keys = len(raw.get("ignored_inputs", []))
             input_mode_control = getattr(self.window, "input_mode_select", None)
             input_mode = (dict(input_mode_control.choices).get(
@@ -1042,8 +1046,7 @@ class CapabilityLedger:
                     key=key_title(raw.get("trigger_key", cfg.trigger_key))),
                 "input-mode": input_mode,
                 "home-shortcut": self.window.home_chord._title(),
-                "media-keys": dict(self.window.media_policy.choices).get(
-                    crossing.get("media_policy", SETTING_ROWS["media-keys"]["default"]), tr("This computer")),
+                "media-keys": dict(choices).get(target, tr("Unavailable computer")),
                 "input-sources": tr("On") if raw.get("independent_sources") else tr("Off"),
                 "key-source": trn("{count} source", "{count} sources", sources).format(count=sources),
                 "modifiers": tr("Same shortcuts") if modifier_style == "semantic" else

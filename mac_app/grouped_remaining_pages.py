@@ -7,12 +7,11 @@ import objc
 import widgets
 import tokens
 import settings_ledger
-import feature_previews
 from core import feature_flags
 from core.audio_page_model import AUDIO_SWITCH_TITLE, HEAR, OUTPUT_DEVICE_TITLE, SHARE_MICROPHONE_TITLE
 from core.i18n import tr, N_
 from core.row_descriptions import description_for
-from grouped_settings import SectionPanel, OptionRow, ChildWell, destination_link
+from grouped_settings import SectionPanel, OptionRow, ChildWell, DisclosureRow, register_disclosures, destination_link
 from row_controls import detach
 
 
@@ -32,7 +31,7 @@ class _Section:
         return None
 
     def refresh(self):
-        self.panel.refresh()
+        SectionPanel.refresh(self.panel)
 
 
 def _items(view):
@@ -72,10 +71,8 @@ def _row(view):
     return OptionRow(content=view)
 
 
-def _panel(body, key, title, root, scope='', summary='', preview=None):
+def _panel(body, key, title, root, scope='', summary=''):
     panel = SectionPanel(title, scope)
-    if preview is not None:
-        panel.add(OptionRow(content=preview))
     explained = None
     for view in _items(root):
         if isinstance(view, AppKit.NSTextField) and not view.isEditable() and str(view.stringValue()) == title:
@@ -93,29 +90,33 @@ def _panel(body, key, title, root, scope='', summary='', preview=None):
     return _Section(key, panel, summary)
 
 
+def _more(owner, panel, content):
+    row = panel.add(DisclosureRow(tr('More'), content))
+    row.button.view.setAccessibilityLabel_(tr('More about {section}').format(section=panel.title.text))
+    register_disclosures(owner, 'transfers', row)
+
+
 def _portal(body, owner, title):
     portal = owner.pinned_portal_settings
-    explanation = next((view for view in _items(portal.view)
-                        if isinstance(view, AppKit.NSTextField) and str(view.stringValue()) == tr(
-                            'Pin a drop target to one edge of a screen. Dropping files sends an offer the other computer can accept in Transfers.')), None)
     panel = SectionPanel(title)
     portal.enabled.words.view.setHidden_(True)
     parent = panel.add(OptionRow(portal.enabled.words.text, portal.enabled.view))
-    well = parent.add_well(ChildWell())
-    for title, popup in ((tr('Drop target computer'), portal.peer),
-                         (tr('Screen'), portal.screen), (tr('Position'), portal.position)):
-        row = well.add(OptionRow(title, widgets.compact_popup(popup), child=True))
-        if popup is portal.peer:
-            row.add(widgets.note(tr("Files dropped on the target are offered to this computer.")).view)
+    # DisclosureRow retains the native view. Its child views refer weakly to their Python rows.
+    portal.details = well = ChildWell()
+    for title, popup, help_text in (
+            (tr('Drop target computer'), portal.peer, tr("Files dropped on the target are offered to this computer.")),
+            (tr('Screen'), portal.screen, tr("Choose which display shows the target.")),
+            (tr('Position'), portal.position, tr("Place the target on an edge or in a corner."))):
+        well.add(OptionRow(title, widgets.compact_popup(popup), help_text, child=True))
     opacity = well.add(OptionRow(tr('Visibility when idle'), portal.idle_opacity_figure.view, child=True))
     opacity.add(portal.idle_opacity.view)
-    opacity.add(widgets.note(tr("Set how visible the drop target is when the pointer is away from it.")).view)
+    opacity.add(widgets.note(tr("Choose how bright the target stays when you move away.")).view)
     portal.receive.words.view.setHidden_(True)
-    well.add(OptionRow(portal.receive.words.text, portal.receive.view, child=True))
-    if explanation is not None:
-        # What the portal does reads with its switch, under the choices it opens.
-        parent.add(explanation)
+    well.add(OptionRow(portal.receive.words.text, portal.receive.view,
+                       tr("Show a notice once Beamer has checked the received files."), child=True))
+    parent.add(portal.note.view)
     panel.add(OptionRow(content=portal.status.view))
+    _more(owner, panel, well.view)
     widgets.add(body, panel.view)
     return _Section('pinned-portal', panel)
 
@@ -161,11 +162,16 @@ def apply(owner, page_key, page):
         widgets.add(body, owner.parity_button.view)
     elif page_key == 'transfers':
         ledger = owner.capability_ledgers.pop(page_key)
+        details = {'clipboard': owner.clipboard_details, 'receiving': owner.receive_details}
         for key, title, _group, _scope, summary, module_key in ledger.capabilities:
             root = owner.transfers_modules[module_key]
-            preview = feature_previews.picture(key) if key in ('sending', 'receiving') else None
-            sections.append(_portal(body, owner, tr(title)) if key == 'pinned-portal' else
-                            _panel(body, key, tr(title), root, summary=tr(description_for(key, summary)), preview=preview))
+            section = (_portal(body, owner, tr(title)) if key == 'pinned-portal' else
+                       _panel(body, key, tr(title), root, summary=tr(description_for(key, summary))))
+            if key in details:
+                widgets.embed_card(details[key].view)
+                widgets.paint(details[key].view, None, None, 0)
+                _more(owner, section.panel, details[key].view)
+            sections.append(section)
             yield
         if feature_flags.PHONE_FEATURES:
             sections[-1].panel.add(OptionRow(content=destination_link(owner, N_('Phone zone in Mobile'),
@@ -210,8 +216,16 @@ def apply(owner, page_key, page):
         sections[-1].panel.add(OptionRow(content=destination_link(owner,
             N_('Manage settings sharing'), 'computers', 'settings-sharing', group='names').view))
         connection = SectionPanel(tr('Connection'), tr('This Mac'))
-        connection.add(OptionRow(content=owner.diagnostics_module.view))
-        connection.add(OptionRow(tr('First paired computer'), content=owner.connection_settings_module.view))
+        owner.hide_switch.words.view.setHidden_(True)
+        connection.add(OptionRow(owner.hide_switch.words.text, owner.hide_switch.view,
+                                 tr('Hide names and addresses in Beamer and the menu bar.')))
+        details = widgets.stack(spacing=12)
+        for module in (owner.diagnostics_module, owner.connection_settings_module):
+            widgets.embed_card(module.view)
+            widgets.add(details, module.view)
+        owner.connection_more = connection.add(DisclosureRow(tr('More'), details))
+        owner.connection_more.button.view.setAccessibilityLabel_(tr('More connection settings'))
+        register_disclosures(owner, 'computers', owner.connection_more)
         connection.add(OptionRow(content=destination_link(owner, N_('Fix permissions in Readiness'),
                                                         'readiness', 'permissions').view))
         widgets.add(body, connection.view)

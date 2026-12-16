@@ -23,7 +23,11 @@ class Backend:
 
     def displays(self):
         reader = getattr(self.parts.desktop, "local_display_map", None)
-        return reader() if callable(reader) and not self.parts.WAYLAND else {}
+        if not callable(reader) or self.parts.WAYLAND:
+            return {}
+        config = self.app._config
+        tile = getattr(config, "layout", {}).get(getattr(config, "machine_id", ""), {})
+        return local_actions.action_displays(reader(), self.parts.desktop.display_map(), tile)
 
     def pointer(self):
         return self.parts.desktop.cursor_position()
@@ -142,6 +146,13 @@ class Backend:
             return "unsupported"
         local_actions.inject_chord(self.parts.injector.inject_key, decision.chord)
         return "accepted"
+
+    def remote_session(self, peer):
+        ident = protocol.read_id(peer)
+        link = self.app.sender.links._link(ident)
+        if link is not None and link.live() and protocol.DESKTOP_ACTION_CAPABILITY in link.caps:
+            return link.desktop_action_session()
+        return self.app.server.desktop_action_session(ident)
 
     def remote(self, decision):
         if (self.parts.WAYLAND or not self._input_ready(

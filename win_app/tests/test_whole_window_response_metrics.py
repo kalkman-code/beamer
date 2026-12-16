@@ -89,6 +89,8 @@ class ComputerResponseBase(unittest.TestCase):
 
     def refresh(self):
         self.window._set_machine_peers(self.entries)
+        for row in self.window.machines.rows.values():
+            row.more.set_open(True)
         self.app.processEvents()
         return [self.window.machines.rows[entry["token"]] for entry in self.entries]
 
@@ -144,6 +146,7 @@ class ComputerResponseMetricsTests(ComputerResponseBase):
         with mock.patch.object(self.window, "_settings_window_active", return_value=True):
             self.window._refresh_window()
             first = self.window.machines.rows[self.entries[0]["token"]]
+            first.more.set_open(True)
             self.echo(self.first, 20)
             with mock.patch.object(self.window, "_show_same") as static_settings, \
                     self.assertNoLogs(kvm.LOGGER, level="ERROR"):
@@ -191,6 +194,31 @@ class ComputerResponseMetricsTests(ComputerResponseBase):
 
 
 class ComputerResponseGeometryTests(ComputerResponseBase):
+    def test_readout_fits_on_the_first_frame_of_more(self):
+        import motion
+
+        link = SampleLink(lambda: 10.0)
+        self.assertTrue(link.samples.report(25))
+        self.enterContext(mock.patch.object(self.window.sender.links, '_link', return_value=link))
+        self.window.resize(640, 700)
+        self.window._set_machine_peers(self.window.book.peers())
+        self.app.processEvents()
+        row = next(iter(self.window.machines.rows.values()))
+        with mock.patch.object(motion, 'reduced', return_value=False):
+            row.more.set_open(True)
+        well = row.more.well
+        slide = well._motion_runs['shown']
+        slide.pause()
+        slide.setCurrentTime(0)
+        for _ in range(8):
+            self.app.processEvents()
+        self.assertIn("Here:\u00a025 ms", row.response_metrics.text())
+        for label in (row.facts, row.response_metrics):
+            self.assertTrue(label.isVisibleTo(row))
+            self.assertGreater(label.height(), 0)
+            self.assertTrue(well.rect().contains(label.mapTo(well, label.rect().bottomRight())))
+        slide.setCurrentTime(slide.duration())
+
     def test_one_and_five_computers_keep_the_readout_inside_the_narrow_row(self):
         from core.tests.responder_harness import entry
 
@@ -227,6 +255,83 @@ class ComputerResponseGeometryTests(ComputerResponseBase):
                                 self.assertGreaterEqual(rect.top(), 0)
                                 self.assertLessEqual(rect.bottom(), row.height())
                                 self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+
+    def test_more_readout_height_stays_constant_across_values_and_languages(self):
+        from PySide6.QtGui import QFont
+        from core import disk_usage, i18n
+        from core.tests.responder_harness import entry
+
+        self.addCleanup(i18n.install, "en")
+        # Open the More wells without a 200 ms slide so the baseline height is measured settled,
+        # not mid-animation on platforms where system reduced motion is off.
+        self.enterContext(mock.patch("motion.reduced", return_value=True))
+        # Block the async settings-file watcher so writing synthetic peers below cannot fire
+        # _refresh_settings_from_disk mid-loop and re-translate the row's action buttons.
+        self.window.settings_watcher.blockSignals(True)
+        original = self.window.book.peers() + [
+            dict(entry(bytes([value]) * 16,
+                       "A synthetic computer with an exceptionally long name",
+                       token=token(value)),
+                 hw=f"AA:BB:CC:DD:EE:{value:02X}")
+            for value in (41, 42, 43)
+        ]
+        self.entries = original[:5]
+        settings = app_config.load_settings(self.window.config_path)
+        settings["peers"] = self.entries
+        app_config.write_settings(self.window.config_path, settings)
+        self.window._refresh_peers()
+        samples = (
+            (None, None, None, None),
+            (0, None, None, ""),
+            (4, 5, 1, {"total": 100_000_000_000, "used": 12_000_000_000, "free": 88_000_000_000}),
+            (12, 42, 8, {"total": 2_000_000_000_000, "used": 1_234_500_000_000, "free": 765_500_000_000}),
+            (9999, 12345, 999, {"total": 99_000_000_000_000, "used": 88_888_800_000_000, "free": 10_111_200_000_000}),
+            (None, 42, None, None),
+            (15, None, 3, ""),
+            (None, None, None, ""),
+        )
+        for width in (640, 900):
+            self.window.resize(width, 700)
+            rows = self.refresh()
+            for _ in range(8):
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+                self.app.processEvents()
+            self.assertEqual(len(rows), 5)
+            baseline = [(row._facts_block.height(), row.more.well.height(), row.height()) for row in rows]
+            for row in rows:
+                for label in (row.facts, row.response_metrics, row.disk):
+                    self.assertFalse(label.wordWrap())
+                    if hasattr(QFont, "Tag"):
+                        self.assertEqual(label.font().featureValue(QFont.Tag("tnum")), 1)
+            for lang in (*i18n.LANGUAGES, "qps"):
+                i18n.install(lang)
+                for response, peer_response, jitter, usage in samples:
+                    with self.subTest(width=width, lang=lang, response=response,
+                                      peer_response=peer_response, jitter=jitter):
+                        disk_text = usage if isinstance(usage, str) else disk_usage.describe(usage)
+                        for row in rows:
+                            row.set_response_metrics(response, peer_response, jitter)
+                            row.set_disk_usage(disk_text)
+                        for _ in range(4):
+                            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+                            self.app.processEvents()
+                        for row, expected in zip(rows, baseline):
+                            actual = (row._facts_block.height(), row.more.well.height(), row.height())
+                            self.assertEqual(actual, expected)
+                            for label in (row.facts, row.response_metrics, row.disk):
+                                if not label.isVisibleTo(row):
+                                    continue
+                                shown = label.displayed_text()
+                                self.assertLessEqual(
+                                    label.fontMetrics().horizontalAdvance(shown),
+                                    label.contentsRect().width() + 1,
+                                    shown)
+                                rect = label.rect()
+                                rect.moveTopLeft(label.mapTo(row, QPoint()))
+                                self.assertGreaterEqual(rect.left(), 0)
+                                self.assertLessEqual(rect.right(), row.width())
+                                self.assertGreaterEqual(rect.top(), 0)
+                                self.assertLessEqual(rect.bottom(), row.height())
 
 
 class WholeWindowReconciliationTests(ComputerResponseBase):

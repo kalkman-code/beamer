@@ -1,8 +1,10 @@
 import unittest
 import json
 from collections import deque
+from unittest.mock import Mock
 
-from core import clipboard, protocol
+from core import alpha, clipboard, file_transfer, peerlist, protocol
+from core.tests.app_methods import load_methods
 
 
 def _png_with_padding(size):
@@ -18,6 +20,26 @@ def _png_with_padding(size):
 
 
 class ClipboardTests(unittest.TestCase):
+    def test_both_desktops_name_the_peer_and_limit_repeat_notices(self):
+        for path, name in (("mac_app/bridge.py", "KVMController"),
+                           ("win_app/kvm_bridge_win.py", "WindowsApplication")):
+            with self.subTest(app=name):
+                cls = load_methods(path, name, ["_clipboard_progress", "_file_send_notice"], {
+                    "clipboard_sync": clipboard, "core_alpha": alpha, "protocol": protocol,
+                    "send_status_text": file_transfer.send_status_text,
+                })
+                app = cls()
+                app._name_of = app._label_of = lambda peer: "Office"
+                app._transfer_notices = peerlist.RefusalThrottle()
+                app.bridge = Mock()
+                app._alert = app.bridge.alert.emit
+                for _ in range(2):
+                    app._clipboard_progress(dict(state="error", peer=b"p" * 16, detail="receive_off"))
+                    app._file_send_notice(dict(state="rejected", peer="70" * 16, error="Receiving files is switched off"))
+                self.assertEqual(app._alert.call_count, 2)
+                self.assertIn("On Office, turn on Accept shared clipboard", app._clipboard_status["detail"])
+                self.assertIn("On Office, turn on Allow incoming file offers", app._alert.call_args.args[1])
+
     def pair(self, accept=lambda *args: True):
         queue = deque()
         self.applied = []
@@ -63,6 +85,35 @@ class ClipboardTests(unittest.TestCase):
         self.a.send('peer', {'representations': {'text/plain': b'fallback', 'text/html': b'<b>fallback</b>'}}, ['clipboard'])
         self.assertEqual(self.queue.popleft()[1], protocol.clipboard_msg('fallback'))
         self.assertFalse(self.queue)
+
+    def test_blocked_and_oversize_copies_are_explained_without_sending_content(self):
+        self.pair()
+        self.assertIn("Pair the computers directly", clipboard.send_problem_text("pairing", "Office"))
+        self.assertIn("Clipboard exclusions", clipboard.send_problem_text("Clipboard source is excluded from sharing", "Office"))
+        for bundle, caps, words in (
+            ({'blocked': True, 'reason': clipboard.privacy_reason(['org.nspasteboard.ConcealedType'])},
+             [clipboard.CAPABILITY], 'private'),
+            ({'representations': {'text/plain': b'x' * (protocol.CLIPBOARD_MAX_BYTES + 1)}},
+             ['clipboard'], 'too large'),
+            ({'representations': {'image/png': b'bad'}}, [clipboard.CAPABILITY], 'format'),
+        ):
+            self.assertFalse(self.a.send('peer', bundle, caps))
+            status = self.a.status()
+            self.assertEqual((status['peer'], status['state']), ('peer', 'blocked'))
+            self.assertIn(words, clipboard.send_problem_text(status['detail'], 'Office'))
+            self.assertFalse(self.queue)
+
+    def test_failed_write_is_explained_but_cancellation_is_quiet(self):
+        self.pair()
+        self.b._apply = lambda *args: False
+        self.a.send('peer', {'representations': {'text/plain': b'x'}}, [clipboard.CAPABILITY])
+        self.drain()
+        self.assertEqual(self.a.status()['detail'], 'apply')
+        self.a.send('peer', {'representations': {'text/plain': b'x'}}, [clipboard.CAPABILITY])
+        self.b.receive('peer', self.queue.popleft()[1])
+        self.b.forget('peer')
+        self.drain()
+        self.assertEqual(self.a.status()['state'], 'idle')
 
     def test_receive_revocation_discards_partial_data(self):
         allowed = [True]

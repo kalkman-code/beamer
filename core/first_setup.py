@@ -19,14 +19,15 @@ from core.i18n import N_
 
 
 STEPS = {
-    "macos": ("accessibility", "input_monitoring", "local_network", "screen_recording", "pair"),
+    "macos": ("accessibility", "post_event", "input_monitoring", "local_network", "screen_recording", "pair"),
     "windows": ("firewall", "admin_windows", "secure_desktop", "pair"),
     "linux": ("portal", "pair"),
 }
-REQUIRED = frozenset({"accessibility", "input_monitoring", "portal", "pair"})
+REQUIRED = frozenset({"accessibility", "post_event", "input_monitoring", "portal", "pair"})
 
 TITLES = {
     "accessibility": N_("Accessibility"),
+    "post_event": N_("Control this Mac"),
     "input_monitoring": N_("Input Monitoring"),
     "local_network": N_("Local Network"),
     "screen_recording": N_("Screen Recording"),
@@ -39,6 +40,7 @@ TITLES = {
 # Steps without text here show the text of the control they reuse.
 TEXTS = {
     "accessibility": N_("Follow the macOS prompt to grant this permission, then return to Beamer."),
+    "post_event": N_("Follow the macOS prompt so another computer can click and type on this Mac, then return to Beamer."),
     "input_monitoring": N_("Follow the macOS prompt to grant this permission, then return to Beamer."),
     "local_network": N_("Check that Beamer is allowed to access the local network. If macOS asks, choose Allow, then return to Beamer. Beamer cannot check this permission itself."),
     "screen_recording": N_("Lets another paired computer view a display you choose to share. Skip this step if you do not use Screen View."),

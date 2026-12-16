@@ -168,6 +168,21 @@ class Case(unittest.TestCase):
 
 
 class Taking(Case):
+    def test_permission_hints_keep_the_legacy_refusal_and_follow_the_visit(self):
+        b = self.link(B)
+        self.machine.responder._accessibility_granted = lambda: False
+        route = b.take()
+        self.assertEqual(b.answer(route), (REFUSE, {"route": route, "why": "not_allowed",
+                                                   "input_permission": "accessibility"}))
+        self.assertIsNone(self.machine.responder.owner)
+        self.machine.responder._accessibility_granted = lambda: True
+        route = self.own(b)
+        self.machine.injector.can_receive_input = lambda: False
+        b.move(2, 3)
+        self.assertEqual(b.expect(REFUSE), {"route": route, "why": "not_allowed",
+                                           "input_permission": "remote_desktop"})
+        self.assertIsNone(self.machine.responder.owner)
+
     def test_two_peers_compete_and_the_second_gets_in_after_the_first_lets_go(self):
         b, c = self.link(B), self.link(C)
         self.own(b)

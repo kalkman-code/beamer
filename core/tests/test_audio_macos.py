@@ -8,7 +8,12 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from core.audio_macos import MacAudioAdapter, NativeAudioWorker
+from core.audio_macos import (
+    MacAudioAdapter,
+    NativeAudioWorker,
+    UnsupportedTapFormatError,
+    is_unsupported_tap_format_error,
+)
 
 
 class MacAudioAdapterTests(unittest.TestCase):
@@ -239,6 +244,147 @@ class MacAudioAdapterTests(unittest.TestCase):
         finally:
             os.close(write_fd)
             worker.process.stderr.close()
+
+    def test_unsupported_tap_format_errors_are_recognised(self):
+        for message in (
+                'Tap format is not stereo float PCM: 6 ch',
+                'Capture format is not 48 kHz stereo float PCM',
+        ):
+            with self.subTest(message=message):
+                self.assertTrue(is_unsupported_tap_format_error(message))
+                self.assertTrue(is_unsupported_tap_format_error(OSError(message)))
+                self.assertTrue(is_unsupported_tap_format_error(UnsupportedTapFormatError(message)))
+        self.assertFalse(is_unsupported_tap_format_error('Selected audio device disconnected'))
+        self.assertFalse(is_unsupported_tap_format_error(OSError('No default output device')))
+
+    @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
+    def test_unsupported_tap_format_startup_and_runtime_raise_typed_error(self):
+        out_r, out_w = os.pipe()
+        err_r, err_w = os.pipe()
+        os.close(out_w)
+        os.write(err_w, b'{"error":"Tap format is not stereo float PCM: 6 ch"}\n')
+        os.close(err_w)
+        process = Mock()
+        process.stdout = os.fdopen(out_r, 'rb', buffering=0)
+        process.stderr = os.fdopen(err_r, 'rb', buffering=0)
+        process.stdin = Mock(fileno=Mock(return_value=4))
+        process.poll.return_value = 1
+        with patch('core.audio_macos.subprocess.Popen', return_value=process), \
+                patch('core.audio_macos.child_identity', return_value=('42', '7', 'birth')), \
+                patch('core.audio_macos.os.set_blocking'):
+            with self.assertRaisesRegex(UnsupportedTapFormatError, 'Tap format is not stereo float PCM: 6 ch'):
+                NativeAudioWorker(['/synthetic/beamer-audio', 'tap-all-live', '7'])
+
+        out_r2, out_w2 = os.pipe()
+        err_r2, err_w2 = os.pipe()
+        os.close(out_w2)
+        os.write(err_w2, b'{"error":"Capture format is not 48 kHz stereo float PCM"}\n')
+        os.close(err_w2)
+        worker = NativeAudioWorker.__new__(NativeAudioWorker)
+        worker._process_lock = threading.RLock()
+        worker.process = Mock(stdout=os.fdopen(out_r2, 'rb', buffering=0),
+                              stderr=os.fdopen(err_r2, 'rb', buffering=0),
+                              stdin=None)
+        worker.closed = False
+        worker._pending = bytearray()
+        os.set_blocking(out_r2, False)
+        os.set_blocking(err_r2, False)
+        try:
+            with self.assertRaisesRegex(UnsupportedTapFormatError, 'Capture format is not 48 kHz stereo float PCM'):
+                worker.read_frame(.1)
+        finally:
+            worker.process.stdout.close()
+            worker.process.stderr.close()
+
+    def test_unsupported_tap_format_in_capture_preserves_granted_permission(self):
+        adapter = self.adapter()
+        adapter.set_sources((42,))
+        adapter.permission = 'ready'
+        with patch.object(adapter, '_worker',
+                          side_effect=UnsupportedTapFormatError('Tap format is not stereo float PCM: 6 ch')):
+            with self.assertRaises(UnsupportedTapFormatError):
+                adapter.capture((42,))
+        self.assertEqual(adapter.last_error, 'Tap format is not stereo float PCM: 6 ch')
+        self.assertEqual(adapter.permission, 'ready')
+
+    def test_unsupported_tap_format_in_request_permission_does_not_mark_denied(self):
+        for initial in ('not_determined', 'ready'):
+            with self.subTest(initial=initial):
+                adapter = self.adapter()
+                adapter.set_sources((42,))
+                adapter.permission = initial
+                with patch.object(adapter, '_worker',
+                                  side_effect=UnsupportedTapFormatError('Tap format is not stereo float PCM: 1 ch')):
+                    result = adapter.request_permission()
+                self.assertNotEqual(result, 'ready')
+                self.assertEqual(adapter.permission, initial)
+                self.assertNotEqual(adapter.permission, 'denied')
+                self.assertEqual(adapter.last_error, 'Tap format is not stereo float PCM: 1 ch')
+
+    def test_partial_write_recovers_without_closing_or_desynchronising_frames(self):
+        worker = NativeAudioWorker.__new__(NativeAudioWorker)
+        worker._process_lock = threading.RLock()
+        worker.closed = False
+        worker._pending = bytearray()
+        worker.process = Mock()
+        worker.process.poll.return_value = None
+        worker.process.stdin.fileno.return_value = 91
+        worker.process.stderr = None
+        pcm_a = bytes([1]) * 1920
+        pcm_b = bytes([2]) * 1920
+        rec_a = struct.pack('<Q', 1_060_000_000) + pcm_a
+        rec_b = struct.pack('<Q', 1_070_000_000) + pcm_b
+        written_stream = bytearray()
+
+        calls = iter((
+            lambda data: (written_stream.extend(data[:700]), 700)[1],
+            BlockingIOError(),
+            BlockingIOError(),
+            lambda data: (written_stream.extend(data), len(data))[1],
+            lambda data: (written_stream.extend(data[:500]), 500)[1],
+            lambda data: (written_stream.extend(data), len(data))[1],
+        ))
+
+        def fake_write(_fd, data):
+            action = next(calls)
+            if isinstance(action, BaseException):
+                raise action
+            return action(data)
+
+        with patch('core.audio_macos.time.monotonic_ns', return_value=1_000_000_000), \
+                patch('core.audio_macos.time.monotonic', return_value=10.0), \
+                patch('core.audio_macos.os.write', side_effect=fake_write):
+            # First frame writes 700 bytes then blocks: recoverable, not fatal.
+            self.assertFalse(worker.write_frame(pcm_a, 1_060_000_000))
+            self.assertFalse(worker.closed)
+            self.assertEqual(len(worker._write_pending), 1928 - 700)
+            # Pipe still blocked on next tick: still recoverable.
+            self.assertFalse(worker.write_frame(pcm_b, 1_070_000_000))
+            self.assertFalse(worker.closed)
+            # Pipe clears: remaining tail of rec_a flushes first, then rec_b completes across two short writes.
+            self.assertTrue(worker.write_frame(pcm_b, 1_070_000_000))
+            self.assertEqual(len(worker._write_pending), 0)
+            self.assertEqual(bytes(written_stream), rec_a + rec_b)
+
+    def test_partial_write_stall_past_timeout_closes_and_raises_eof(self):
+        worker = NativeAudioWorker.__new__(NativeAudioWorker)
+        worker._process_lock = threading.RLock()
+        worker.closed = False
+        worker._pending = bytearray()
+        worker.process = Mock()
+        worker.process.poll.return_value = None
+        worker.process.stdin.fileno.return_value = 91
+        worker.process.stderr = None
+        pcm = bytes(1920)
+
+        with patch('core.audio_macos.time.monotonic_ns', return_value=1_000_000_000), \
+                patch('core.audio_macos.time.monotonic', side_effect=[10.0, 11.5]), \
+                patch('core.audio_macos.os.write', side_effect=[400, BlockingIOError(), BlockingIOError()]):
+            self.assertFalse(worker.write_frame(pcm, 1_060_000_000))
+            with self.assertRaisesRegex(EOFError, 'Audio output stalled'):
+                worker.write_frame(pcm, 1_070_000_000)
+        self.assertTrue(worker.closed)
+        self.assertEqual(len(worker._write_pending), 0)
 
 
 if __name__ == '__main__':

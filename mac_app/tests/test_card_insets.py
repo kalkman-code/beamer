@@ -55,7 +55,7 @@ def controls(root):
             if view.isEditable():
                 yield view
             return
-        if (type(view).__name__ != '_CapabilityHeader'
+        if (type(view).__name__ not in ('_CapabilityHeader', '_DisclosureHeader')
                 and (isinstance(view, (fixture.AppKit.NSControl, widgets.Pressable))
                      or _takes_mouse(type(view)))):
             yield view

@@ -5,14 +5,14 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QPushButton, QMessageBox
 from core import first_setup, peerlist, protocol
 from core.i18n import tr
+from setup_once_ui import wait_for_decision
 import secure_settings
 from grouped_settings import OptionRow
 import widgets
 import tokens
 import theme
 
-# Confirmation kinds; Approve and Revoke are also the manager's action names.
-APPROVE, OFFER = "Approve", "Offer"
+APPROVE = "Approve"
 
 
 class SecureInputSettings(QWidget):
@@ -99,24 +99,9 @@ class SecureInputSettings(QWidget):
             row.description.setVisible(blocked)
             row.setToolTip(reason)
 
-    def offer(self, ident):
-        """First pairing: ask once whether a newly paired computer may use the secure
-        desktop. The same eligibility, confirmation and administrator path as Approve."""
-        self.refresh()
-        if self.busy or ident not in self.rows:
-            return False
-        row, button, _ = self.rows[ident]
-        if not button.isEnabled() or button.property("secure_action") != APPROVE:
-            return False
-        if not self.confirm(row.title.text(), OFFER):
-            return False
-        self._start(ident, APPROVE)
-        return True
-
     def _confirm(self, name, action):
-        if action in (OFFER, APPROVE):
-            title = tr("Let {name} control permission prompts and the lock screen?" if action == OFFER else
-                       "Approve secure input for {name}?").format(name=name)
+        if action == APPROVE:
+            title = tr("Approve secure input for {name}?").format(name=name)
             message = tr("{name} can control permission prompts and the lock screen. Only approve computers you trust. "
                          "Windows will ask for administrator permission. Sign-in typing has not been verified in this version.")
         else:
@@ -127,17 +112,14 @@ class SecureInputSettings(QWidget):
         dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setText(title)
         dialog.setInformativeText(message.format(name=name))
-        if action == OFFER:
-            dialog.button(QMessageBox.StandardButton.Yes).setText(tr("Allow…"))
-            dialog.button(QMessageBox.StandardButton.Cancel).setText(tr("Not now"))
-        else:
-            dialog.button(QMessageBox.StandardButton.Yes).setText(
-                tr("Approve secure input") if action == APPROVE else tr("Remove permission"))
+        dialog.button(QMessageBox.StandardButton.Yes).setText(
+            tr("Approve secure input") if action == APPROVE else tr("Remove permission"))
+        dialog.button(QMessageBox.StandardButton.Cancel).setText(tr("Not now"))
         dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
         inset = round(tokens.GROUPED["option_inset"])
         dialog.layout().setContentsMargins(inset, inset, inset, inset)
         try:
-            return dialog.exec() == QMessageBox.StandardButton.Yes
+            return wait_for_decision(dialog) == QMessageBox.StandardButton.Yes
         finally:
             dialog.deleteLater()
 

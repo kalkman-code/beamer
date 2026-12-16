@@ -195,7 +195,7 @@ class TransferRow(QWidget):
         if state == "transferring":
             detail += f" · {byte_count(item.get('speed', 0))}/s"
         detail += clipboard_status_suffix(item)
-        if state == "error":
+        if state == "error" and not send_status:
             detail += "\n" + tr("Check the connection and destination folder, then send the files again.")
         if item.get("error") and not send_status:
             detail += f"\n{item['error']}"
@@ -302,7 +302,7 @@ class FilesPage(QWidget):
         self.send_note = plain_note(tr('Connect a paired computer or phone with file transfer support to send.')
                                     if self.phone_allowed() else
                                     tr('Connect a paired computer with file transfer support to send.'))
-        send.body.addWidget(plain_note(tr("Copy files in your file manager, then send a copy to the selected computer.")))
+        send.body.addWidget(plain_note(tr("To send copied files, copy them in your file manager first.")))
         send.body.addWidget(self.send_note)
         self.send_files.clicked.connect(self.choose_files)
         self.send_folder.clicked.connect(self.choose_folder)
@@ -316,10 +316,15 @@ class FilesPage(QWidget):
         self.receive.setChecked(current.files_receive and bool(self.destination))
         self.receive.toggled.connect(self.receive_changed)
         receive.body.addWidget(self.receive)
-        receive.body.addWidget(plain_note(tr("File drops are accepted when enabled. Other sends ask for approval.")))
+        receive.body.addWidget(plain_note(tr("Accept file drops automatically and ask before saving other offers.")))
+        self.receive_details = QWidget()
+        details = QVBoxLayout(self.receive_details)
+        details.setContentsMargins(0, 0, 0, 0)
+        details.setSpacing(10)
+        receive.body.addWidget(self.receive_details)
         self.clear_receive_exceptions = widgets.ActionButton(tr("Clear always-allowed computers"))
         self.clear_receive_exceptions.clicked.connect(self._clear_receive_exceptions)
-        receive.body.addWidget(self.clear_receive_exceptions)
+        details.addWidget(self.clear_receive_exceptions)
         self.maximum = QSpinBox()
         self.maximum.setRange(1, 65536)
         self.maximum.setSuffix(tr(" MB"))
@@ -327,14 +332,14 @@ class FilesPage(QWidget):
         self.maximum.setAccessibleName(tr("Maximum transfer size in MB"))
         self.maximum.setKeyboardTracking(False)
         self.maximum.valueChanged.connect(self.maximum_changed)
-        receive.body.addWidget(widgets.FormRow(widgets.label(tr("Incoming size limit"), "key"), self.maximum,
-            notes=(plain_note(tr("Maximum size per transfer, in MB. Enter 1–65,536. This also caps copied-file staging.")),)))
+        details.addWidget(widgets.FormRow(widgets.label(tr("Incoming size limit"), "key"), self.maximum,
+            notes=(plain_note(tr("Set a limit of 1–65,536 MB per transfer, including copied files.")),)))
         self.clipboard_paste = widgets.Switch(tr("Stage copied files for paste"))
         self.clipboard_paste.setChecked(self._clipboard_paste_requested and bool(self.destination))
         self.clipboard_paste.toggled.connect(self.clipboard_paste_changed)
-        receive.body.addWidget(self.clipboard_paste)
-        receive.body.addWidget(plain_note(
-            tr("Small copied files are staged automatically. Choose Paste on the receiving computer to place them.")
+        details.addWidget(self.clipboard_paste)
+        details.addWidget(plain_note(
+            tr("Download small copied files so you can paste them here.")
         ))
         self.clipboard_paste_max = QSpinBox()
         self.clipboard_paste_max.setRange(1, 65536)
@@ -343,14 +348,17 @@ class FilesPage(QWidget):
         self.clipboard_paste_max.setAccessibleName(tr("Staging size limit (MB)"))
         self.clipboard_paste_max.setKeyboardTracking(False)
         self.clipboard_paste_max.valueChanged.connect(self.clipboard_paste_max_changed)
-        receive.body.addWidget(widgets.FormRow(widgets.label(tr("Staging size limit (MB)"), "key"), self.clipboard_paste_max,
-            notes=(plain_note(tr("Staged copies use the lower of this limit and the incoming size limit.")),)))
+        details.addWidget(widgets.FormRow(widgets.label(tr("Staging size limit (MB)"), "key"), self.clipboard_paste_max,
+            notes=(plain_note(tr("With staging on, the lower of the two limits applies.")),)))
         self.destination_note = _DestinationNote()
         receive.body.addWidget(self.destination_note)
         self.choose_destination = widgets.ActionButton(tr("Choose save folder…"))
         self.choose_destination.setMinimumHeight(30)
         self.choose_destination.clicked.connect(self.choose_receive_folder)
         receive.body.addWidget(self.choose_destination)
+        self.receive_feedback = plain_note("", "note-fault")
+        self.receive_feedback.hide()
+        receive.body.addWidget(self.receive_feedback)
         layout.addWidget(receive)
 
         self.transfers = widgets.Module(tr("Transfers"))
@@ -375,9 +383,10 @@ class FilesPage(QWidget):
 
     def change_setting(self, key, value):
         if not self.save(key, value):
-            self.send_note.setText(tr("The setting could not be saved. Check Readiness and try again."))
-            widgets.set_role(self.send_note, "note-fault")
+            self.receive_feedback.setText(tr("The setting could not be saved. Check Readiness and try again."))
+            self.receive_feedback.show()
             return False
+        self.receive_feedback.hide()
         return True
 
     def refresh_destination(self):
@@ -396,6 +405,9 @@ class FilesPage(QWidget):
         self.clipboard_paste.setChecked(self._clipboard_paste_requested and bool(self.destination))
         self.clipboard_paste.blockSignals(False)
         self.clipboard_paste_max.setEnabled(bool(self.destination) and self._clipboard_paste_requested)
+        self.clipboard_paste_max.setToolTip(
+            tr("Choose a destination folder first.") if not self.destination else
+            "" if self._clipboard_paste_requested else tr("Turn on staging to change this limit."))
 
     def reflect_settings(self, config):
         self.destination = config.files_destination or self.default_destination
@@ -481,7 +493,10 @@ class FilesPage(QWidget):
 
     def offer(self, paths):
         peer = self.peer.currentData()
-        if not peer or not paths:
+        if not paths:
+            return
+        if not peer:
+            self.send_note.setText(tr("Choose a connected computer before sending files."))
             return
         if self._phone_target() and not self.phone_allowed():
             self.send_note.setText(tr("Pair a phone once to enable this. Open Mobile."))
@@ -503,6 +518,7 @@ class FilesPage(QWidget):
         self.send_files.setEnabled(can_send)
         widgets.set_role(self.send_files, "primary" if can_send else "")
         self.send_folder.setEnabled(selected and not self._phone_target())
+        self.send_folder.setToolTip(tr("Send files, or zip folders first.") if self._phone_target() else "")
         self.refresh_clipboard()
 
     def refresh(self, peers, *, private_labels=None):

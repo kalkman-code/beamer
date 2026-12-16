@@ -4,22 +4,23 @@ from types import SimpleNamespace
 import unittest
 
 from core.tests.app_methods import load_methods
-from core import input_sources, media_key_policy
+from core import input_sources, key_routes, media_key_policy
 
 
 class SourceSettingsDecisions(unittest.TestCase):
     def test_qt_media_policy_change_reconciles_live_selected_keys(self):
-        cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_set_media_policy"],
-                           {"media_key_policy": media_key_policy})
+        cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_save_key_routes"],
+                           {"media_key_policy": media_key_policy, "key_routes": key_routes})
         app = cls()
-        app._config = SimpleNamespace(media_policy="follow")
+        app._config = SimpleNamespace(media_policy="follow", media_route_mode="", key_routes={}, key_route_sources={})
+        app._refresh_key_routes = lambda: events.append("refresh")
         events = []
         app._persist = lambda: events.append("save") or True
         app.sender = SimpleNamespace(update_config=lambda cfg: events.append(cfg.media_policy))
         app.server = SimpleNamespace(key_routes_changed=lambda: events.append("reconcile"))
-        app._set_media_policy("local")
+        app._save_key_routes(media_policy="local")
         self.assertEqual(app._config.media_policy, "local")
-        self.assertEqual(events, ["save", "local", "reconcile"])
+        self.assertEqual(events, ["save", "local", "reconcile", "refresh"])
 
     def qt_app(self, saved=True):
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_set_input_sources"], {})

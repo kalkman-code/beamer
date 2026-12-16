@@ -1553,8 +1553,10 @@ class CrossingPageTest(unittest.TestCase):
         with mock.patch.object(self.page, "_own_displays", return_value={"0": SimpleNamespace(width=1920, height=1080)}):
             self.page._refresh_crossing_computer_detail()
         self.assertIn("1 display:", self.page.crossing_computer_detail.text())
+        from core import profiles
         switch = self.page.same_checks["ways"]
-        self.assertEqual(switch.accessibleName(), "Share crossing routes across computers")
+        expected = profiles.crossing_sharing_title(self.page._window_settings(), hide=self.page._hide_addresses())
+        self.assertEqual(switch.accessibleName(), expected)
         row = switch.parentWidget()
         while row is not None and not isinstance(row, OptionRow):
             row = row.parentWidget()
@@ -1791,12 +1793,13 @@ class CrossingPageTest(unittest.TestCase):
         from unittest import mock
 
         config = app_config.load_config(self.path)
-        self.assertEqual(self.page.media_policy_choice.value, "local")
+        self.assertFalse(self.page.media_receive.isChecked())
         config.media_policy = "receive"
         config.home_chord = "cmd+shift+f11"
         with mock.patch.object(self.page, "_persist") as persist:
             self.page._reflect_config(config)
-        self.assertEqual(self.page.media_policy_choice.value, "receive")
+        self.assertTrue(self.page.media_receive.isChecked())
+        self.assertIn("Only with the keyboard", self.page.media_receive_note.text())
         self.assertEqual(self.page.home_chord_recorder.value, "cmd+shift+f11")
         persist.assert_not_called()
 

@@ -67,6 +67,7 @@ from core import receiver
 from core import settings_sync
 from core import group_runtime
 from core import media_key_policy
+from core import key_routes
 from core import ways
 from core import feature_flags
 from core import crossing_gate
@@ -152,15 +153,13 @@ CAPABILITIES += (protocol.CROSSING_HOLD_CAPABILITY, protocol.SCROLL_PHASES_CAPAB
                  protocol.INPUT_BLOCKED_CAPABILITY, protocol.CAPS_CASE_CAPABILITY,
                  protocol.INPUT_LANGUAGE_CAPABILITY, protocol.CLIPBOARD_FILE_PASTE_CAPABILITY,
                  protocol.SHARED_POINTER_CAPABILITY, protocol.WIDE_RESISTANCE_CAPABILITY,
-                 protocol.SETUP_ONCE_CAPABILITY)
+                 protocol.SETUP_ONCE_CAPABILITY, protocol.MEDIA_SETUP_CAPABILITY)
 
 # Why input came home, in words, for the alert. A why that is not here comes home quietly.
 WHY_TEXT = {
-    "not_allowed": N_("{name} does not accept input from this Mac"),
+    "not_allowed": N_("{name} does not accept input from this Mac. On {name}, change Input direction in Computers."),
     "malformed": N_("{name} could not read the request to take it"),
     "refused": N_("{name} refused the input"),
-    "no_answer": N_("{name} did not answer"),
-    "link_lost": N_("Lost the link to {name}"),
 }
 
 
@@ -708,6 +707,9 @@ class KVMController:
             server._cursor_centering_provider = lambda: self.cfg.crossing.get(
                 "cursor_centering", return_edge.CURSOR_CENTERING_DEFAULT
             )
+            server._centre_pointer_on_leave_provider = lambda: bool(self.cfg.crossing.get(
+                "centre_pointer_on_leave", return_edge.CENTRE_POINTER_ON_LEAVE_DEFAULT
+            ))
             server._shared_pointer_provider = lambda: bool(getattr(self.cfg, "shared_pointer_mode", False))
             callbacks = getattr(server, "_callbacks", None)
             if isinstance(callbacks, dict) and callbacks.get("shared_focus") is None:
@@ -845,6 +847,7 @@ class KVMController:
         if self.audio_service is None and feature_flags.AUDIO_FOLLOW_ENABLED:
             from core.audio_service import AudioService
             self.audio_service = AudioService(platform="macos", wifi_check=wifi_check,
+                                              notice=lambda message: self._alert("Beamer", message),
                                               approvals_store=audio_approvals_store)
         frame_clock.set_divisor(effects.frame_divisor(cfg.crossing.get("frame_rate")))
         self.logger = logger or logging.getLogger("Beamer")
@@ -875,6 +878,7 @@ class KVMController:
         # back to this point on every captured mouse move/drag while
         # redirecting. None whenever not redirecting.
         self.cursor_pin_point = None
+        self._waiting_for_interior_motion = False
         # Hidden for as long as input is on the other machine. Made before `redirecting`, whose
         # setter shows it: input being local is the one condition under which it is never hidden.
         self.pointer = PointerHider(quartz, logger=self.logger)
@@ -954,6 +958,8 @@ class KVMController:
         self.trigger_suppressed = False
         self.redirect_started_at = 0.0
         self._last_tap_event_at = self.clock()
+        self._last_tap_event_type = None
+        self._last_tap_disabled_reason = None
         self._hid_unseen_since = None
         self._move_reason = None
         self.escape_home = EscapeHome(enabled=bool(getattr(cfg, "escape_home", False)))
@@ -1007,6 +1013,7 @@ class KVMController:
         # crosses nowhere; it is not crossing_paused, which stays as the person set it.
         self.drawing_hold = False
         self._full_screen_app = None
+        self._blocked_push = crossing_gate.BlockedPush()
         # The frontmost app's bundle id, fed once a second with the app holds, for the hold log.
         self.front_app_bundle = None
         self._app_hold_logged = None
@@ -1106,8 +1113,10 @@ class KVMController:
         self._headless_topology_generation = 0
         self._clipboard_stamp = None
         self._clipboard_status = {}
+        self._transfer_notices = peerlist.RefusalThrottle()
         self.clipboard_channel = clipboard_sync.ClipboardChannel(
             self._post_clipboard, self._apply_rich_clipboard, allowed=self._rich_clipboard_allowed,
+            receive_enabled=lambda: self.clipboard_settings()['receive_enabled'],
             enabled=lambda: self.clipboard_settings()['send_enabled'], progress=self._clipboard_progress)
         self._clipboard_written_stamp = None
         self._paired_ids = ()
@@ -1175,6 +1184,13 @@ class KVMController:
             self.owner.clipboard_settings_changed(send_enabled=send_enabled)
 
     def _clipboard_progress(self, status):
+        if 'peer' in status:
+            peer = status['peer']
+            name = self._name_of(protocol.id_text(peer) if isinstance(peer, bytes) else peer)
+            message = clipboard_sync.send_problem_text(status['detail'], name)
+            status = {**status, 'detail': message}
+            if self._transfer_notices.allow(message):
+                self._alert(core_alpha.titled("Beamer"), message)
         self._clipboard_status = dict(status)
 
     def clipboard_status(self):
@@ -1331,6 +1347,14 @@ class KVMController:
         except (TypeError, ValueError):
             return False
 
+        def session():
+            if source is not None:
+                return source.desktop_action_session() if self._peers_up.get(text) is source else None
+            responder = self.responder
+            return responder.desktop_action_session(protocol.read_id(text)) if responder is not None else None
+
+        original = session()
+
         def allowed():
             endpoint = self.beam_endpoint
             if endpoint is not None and endpoint.runtime is not None and endpoint.runtime.input_fenced:
@@ -1338,12 +1362,7 @@ class KVMController:
             if (not feature_flags.BEAM_ENABLED or "desktop_actions_v1" not in CAPABILITIES
                     or self._desktop_peer(text, receiving=True) is None):
                 return False
-            if source is not None:
-                return (self._peers_up.get(text) is source and source.live()
-                        and "desktop_actions_v1" in source.caps)
-            responder = self.responder
-            return (responder is not None and "desktop_actions_v1" in
-                    (responder.caps_of(protocol.read_id(text)) or ()))
+            return original is not None and session() is original
 
         return bool(allowed() and self.local_actions.command(read["action"], read.get("desktop"),
                                                               allowed=allowed))
@@ -1408,7 +1427,10 @@ class KVMController:
             peer = protocol.read_id(entry.get("id"))
             route, caps = self._file_route(peer) if peer is not None else (None, ())
             peers.append(dict(entry, connected=route is not None, caps=caps))
-        self.audio_service.configure(settings.get("audio_follow"), peers, own_id=settings.get("machine_id"))
+        setup = getattr(self, "paired_setup", None)
+        self.audio_service.configure(settings.get("audio_follow"), peers, own_id=settings.get("machine_id"),
+                                     setup=setup.queue if setup else None,
+                                     hide_addresses=settings.get("hide_addresses", False))
 
     def _crossing_engine(self):
         """This Mac's zones for every machine it sends to (WIRE.md section 8), keeping the arrival grace
@@ -2095,6 +2117,7 @@ class KVMController:
         if step.crossed and route is not None:
             if self._headless_pending is not None and route == self._headless_pending["route"]:
                 if not self._begin_headless(route, step.offset, pin):
+                    self._alert("Beamer", crossing_gate.explanation("viewer", self._name_of(route["zone"]["peer"])))
                     engine.reset()
                 else:
                     self._notify_crossing("cross", step)
@@ -2111,6 +2134,7 @@ class KVMController:
                 self.refresh_display_peers(observe=True)
                 return_zone = self.display_peers.begin(route)
                 if return_zone is None or not self._display_peer_ready(route["zone"]["peer"]):
+                    self._alert("Beamer", crossing_gate.explanation("display", self._name_of(route["zone"]["peer"])))
                     engine.reset()
                     return True
                 self._display_peer_visit = route
@@ -2934,6 +2958,10 @@ class KVMController:
     def start(self):
         if self.started:
             return
+        # Login can leave the pointer parked against a live zone for minutes.
+        # Restore the physical pointer before any link can accept a crossing.
+        self._waiting_for_interior_motion = True
+        self._return_local()
         self.started = True
         workers = (
             ("connection", self._connection_worker),
@@ -3547,6 +3575,7 @@ class KVMController:
         if self.receiving and not (shared_allowed is not None and shared_allowed()):
             if display_peer is not None:
                 self.logger.info("crossing result=refused reason=display_peer_driven")
+                self._alert("Beamer", crossing_gate.explanation("driven", self._name_of(peer)))
                 return False
             # Driven, so this Mac sends its owner home first and drives once the owner has let go
             # (the responder ends it by force after a second): a machine never does both.
@@ -3557,9 +3586,11 @@ class KVMController:
                 return True
             self.logger.info("crossing result=refused reason=driver_unreachable")
             self.logger.warning("cannot redirect: another machine is driving this Mac and cannot be reached")
+            self._alert("Beamer", crossing_gate.explanation("driven", self._name_of(peer)))
             return False
         if not self._may_send(peer):
             self.logger.info("crossing result=refused reason=send_disabled")
+            self._alert("Beamer", crossing_gate.explanation("disabled", self._name_of(peer)))
             self.logger.info("cannot redirect: sending this Mac's input to %s is switched off", self._name_of(peer))
             return False
         self.redirect_started_at = self.clock()
@@ -3585,6 +3616,7 @@ class KVMController:
         if not self.redirecting or self.owner.on != peer:
             if self.owner.held_back(peer):
                 self.logger.info("crossing result=refused reason=held_back")
+                self._alert("Beamer", crossing_gate.explanation("held", self._name_of(peer)))
             return False
         responder = self.responder
         exclusively_driven = (
@@ -3596,6 +3628,7 @@ class KVMController:
             # A take on this Mac was being decided as this Mac's own began: it won the race, so
             # this Mac's input goes home (WIRE.md section 4, "a machine never drives and is driven at once").
             self.logger.info("crossing result=refused reason=driver_race")
+            self._alert("Beamer", crossing_gate.explanation("driven", self._name_of(peer)))
             self.logger.warning("another machine took this Mac as it began to drive; input comes home")
             self._return_local()
             return False
@@ -3624,6 +3657,8 @@ class KVMController:
                     refusal = "stopped" if self.stop_event.is_set() else "let_go_timeout"
                     self.logger.info("crossing result=refused reason=%s", refusal)
                     self.logger.warning("the machine driving this Mac did not let go; the move is dropped")
+                    if refusal == "let_go_timeout":
+                        self._alert("Beamer", crossing_gate.explanation("driven", self._name_of(peer)))
                     self._drag19_trace_owner_state("deferred_ownership_result", request="set_redirecting",
                                                    reply=False, refusal=refusal, peer=peer, edge=edge,
                                                    **self._drag19_pending_owner_trace_fields(peer, edge))
@@ -3762,6 +3797,31 @@ class KVMController:
         except queue.Full:
             self.logger.error("outbound queue full; dropped control message %r", message.get("type"))
 
+    def _leave_park_point(self, pointer=None):
+        """Centre of the display `pointer` left from, in Quartz points."""
+        displays = self._current_displays()
+        if displays:
+            monitors = [
+                return_edge.Rect(
+                    int(round(d[0])), int(round(d[1])),
+                    max(1, int(round(d[2] - d[0]))),
+                    max(1, int(round(d[3] - d[1]))),
+                )
+                for d in displays
+            ]
+        else:
+            bounds = self._current_desktop_bounds()
+            monitors = [
+                return_edge.Rect(
+                    int(round(bounds[0])), int(round(bounds[1])),
+                    max(1, int(round(bounds[2] - bounds[0]))),
+                    max(1, int(round(bounds[3] - bounds[1]))),
+                )
+            ]
+        point = (int(round(pointer[0])), int(round(pointer[1]))) if pointer is not None else None
+        parked = return_edge.leave_park_position(monitors, point)
+        return (float(parked[0]), float(parked[1])) if parked is not None else pointer
+
     def _capture_cursor_pin_point(self):
         """Snapshot the cursor's current location as the point that will be
         warped back to for the rest of this redirect session (see
@@ -3828,7 +3888,9 @@ class KVMController:
 
     def _file_send_notice(self, row):
         peer = self._name_of(protocol.id_text(bytes.fromhex(row["peer"])))
-        self._alert(core_alpha.titled("Beamer"), send_status_text(row["state"], peer, row["error"]))
+        message = send_status_text(row["state"], peer, row["error"])
+        if self._transfer_notices.allow(message):
+            self._alert(core_alpha.titled("Beamer"), message)
 
     def _alert(self, title, message):
         callback = self.on_user_alert
@@ -3882,6 +3944,10 @@ class KVMController:
             self._capture_status_changed()
 
     def _run_event_tap(self):
+        # The permissions refresh can start capture before the link workers.
+        if not self.started:
+            self._waiting_for_interior_motion = True
+            self._return_local()
         quartz = self.quartz
         event_types = (
             quartz.kCGEventKeyDown,
@@ -4163,6 +4229,8 @@ class KVMController:
             recording = self._recording_key_event(event_type, event)
             if recording is not None:
                 self._last_tap_event_at = self.clock()
+                self._last_tap_event_type = event_type
+                self._last_tap_disabled_reason = None
                 return None if recording else event
         if feature_flags.VM_DISPLAY_ENABLED and self._display_peer_visit is not None and not injected:
             try:
@@ -4194,6 +4262,8 @@ class KVMController:
                 self.quartz.kCGEventTapDisabledByUserInput,
             ):
                 self._last_tap_event_at = self.clock()
+                self._last_tap_event_type = event_type
+                self._last_tap_disabled_reason = None
             if injected:
                 self._reset_local_screens()
                 if traced_mouse:
@@ -4203,6 +4273,11 @@ class KVMController:
                 self.quartz.kCGEventTapDisabledByTimeout,
                 self.quartz.kCGEventTapDisabledByUserInput,
             ):
+                self._last_tap_disabled_reason = (
+                    "timeout"
+                    if event_type == self.quartz.kCGEventTapDisabledByTimeout
+                    else "user_input"
+                )
                 self.cancel_beam_capture("permission_loss")
                 cancel_routes = getattr(getattr(self, "responder", None), "cancel_key_routes", None)
                 if cancel_routes is not None:
@@ -4703,6 +4778,32 @@ class KVMController:
         if monitors is not None:
             self._local_screens_monitors = tuple(monitors)
 
+    def _explain_edge(self, event, reason=None):
+        if self.on_user_alert is None or not self.crossing.armed:
+            return
+        try:
+            q = self.quartz
+            x, y = q.CGEventGetLocation(event)
+            dx = q.CGEventGetDoubleValueField(event, q.kCGMouseEventDeltaX)
+            dy = q.CGEventGetDoubleValueField(event, q.kCGMouseEventDeltaY)
+            # Hit testing records the selected zone and bounds for the next crossing.
+            target = copy.copy(self.crossing)._target(x, y, self._current_desktop_bounds(),
+                                                       self.notch_range, self._current_displays())
+            if not target:
+                return
+            edge, _, _, _, peer = target
+            if not reason:
+                readiness = self._crossing_trace_readiness(peer)
+                if readiness == "ready":
+                    return
+                reason = {"sending_disabled": "disabled", "refusal_holdback": "held"}.get(readiness, "offline")
+            outward = {"left": -dx, "right": dx, "top": -dy, "bottom": dy}.get(edge, 0)
+            if self._blocked_push.allow(peer, reason, outward):
+                name = self._name_of(peer or getattr(self._primary_link, "peer_id", None))
+                self._alert("Beamer", crossing_gate.explanation(reason, name, getattr(self.cfg, "crossing_modifier", ""), mac=True))
+        except Exception:
+            self.logger.debug("Could not identify the paused edge", exc_info=True)
+
     def _handle_local_mouse(self, event_type, event):
         """Crossing lives on the local side of the tap: while the pointer is
         pushing against an armed edge, the event is swallowed and the pointer
@@ -4739,6 +4840,8 @@ class KVMController:
         else:
             remote_armed = True
         if self.crossing_held or self.drawing_hold:
+            if event_type in self.translator.movement_event_types:
+                self._explain_edge(event, "paused" if self.crossing_held else "drawing")
             self.local_actions.cancel()
             self.crossing.reset()
             self.local_screens.reset()
@@ -4757,6 +4860,20 @@ class KVMController:
                 self._display_peer_engine.reset()
             self._drag19_trace_gate("not_movement", event_type, event,
                                     caller="mac_app.bridge.KVMController._handle_local_mouse", force=True)
+            return event
+        if self._waiting_for_interior_motion:
+            # No timeout. A delayed first event, a warp or a link rebuild must
+            # not count as moving away from the edge. Check each screen so an
+            # internal seam cannot pin the first local move either.
+            q = self.quartz
+            x, y = q.CGEventGetLocation(event)
+            if (q.CGEventGetDoubleValueField(event, q.kCGMouseEventDeltaX)
+                    or q.CGEventGetDoubleValueField(event, q.kCGMouseEventDeltaY)):
+                screens = self._current_displays() or (self._current_desktop_bounds(),)
+                inset = return_edge.ARRIVAL_GRACE_PX
+                if any(left + inset <= x < right - inset and top + inset <= y < bottom - inset
+                       for left, top, right, bottom in screens):
+                    self._waiting_for_interior_motion = False
             return event
         gate_held = self._modifier_crossing_held(event)
         if gate_held:
@@ -4777,8 +4894,11 @@ class KVMController:
             self._local_screens_pointer = None
         app_hold = self.app_hold() if remote_armed and not gate_held and not remote_failed else None
         self._log_app_hold(app_hold)
-        remote_ready = (remote_armed and not gate_held and not remote_failed and app_hold is None
-                        and any(self._crossing_ready(peer) for peer in self.crossing.peers))
+        candidates = self.crossing.peers if remote_armed and not gate_held and not remote_failed and app_hold is None else ()
+        ready_peers = {peer for peer in candidates if self._crossing_ready(peer)}
+        remote_ready = bool(ready_peers)
+        if remote_armed and not remote_ready and not remote_failed:
+            self._explain_edge(event, "modifier" if gate_held else app_hold[0] if app_hold else None)
         trace_active = bool(self._drag19_trace_until)
         readiness = ([(peer, self._crossing_trace_readiness(peer)) for peer in self.crossing.peers]
                      if trace_active and (self._drag19_trace_sample or not remote_ready) else [])
@@ -4843,7 +4963,7 @@ class KVMController:
                         return None if consumed else event
             target = remote_ready and self.crossing._target(
                 x, y, self._current_desktop_bounds(), self.notch_range, self._current_displays(),
-                ready=self._crossing_ready, previous=self._local_screens_pointer or (x - dx, y - dy),
+                ready=ready_peers.__contains__, previous=self._local_screens_pointer or (x - dx, y - dy),
                 delta=(dx, dy))
             reserved = target is not None and target is not False
             selected_way = getattr(self.crossing, "_selected_way", None)
@@ -4936,6 +5056,11 @@ class KVMController:
                 capture_pending=capture_pending,
                 carrying=carrying,
             )
+            if len(ready_peers) < len(candidates) and not self.crossing.touching:
+                self._explain_edge(event)
+            elif (not carrying and event_type != quartz.kCGEventMouseMoved and step.pass_drag
+                  and not self.crossing._drag_capture_contact and self.crossing.block_while_dragging):
+                self._explain_edge(event, "drag")
             if self._drag19_trace_until:
                 self._drag19_trace_gate("crossing_step", event_type, event,
                                         caller="mac_app.bridge.KVMController._handle_local_mouse",
@@ -5223,6 +5348,10 @@ class KVMController:
     def _warp_cursor_to(self, point):
         try:
             status = self.quartz.CGWarpMouseCursorPosition(point)
+            # As in desktop_mac.set_cursor_position, cancel Quartz's suppression
+            # of physical motion after a warp. Remote pinning uses its own path.
+            if status == 0 and not self.pointer_redirecting:
+                self._set_cursor_follows_mouse(True)
         except Exception:
             self.logger.exception("failed to warp the cursor")
             return
@@ -6053,6 +6182,10 @@ class KVMController:
                     self.book.store_paired(peer, texts)
                     if self.on_paired is not None:
                         self.on_paired(peer, texts)
+            elif kind == key_routes.REFUSED:
+                if self._peers_up.get(peer) is link:
+                    data = message["data"]
+                    self._alert("Beamer", key_routes.refusal_text(data["key"], data["reason"], self._name_of(peer)))
             elif kind == input_blocked.MESSAGE:
                 read = input_blocked.read(message)
                 notices = self.__dict__.setdefault("_input_blocked_notices", input_blocked.DriverNotices())
@@ -6307,6 +6440,7 @@ class KVMController:
                 except Exception:
                     if attempt == 2:
                         self.logger.exception("the clipboard could not be sent")
+                        self.clipboard_channel.note('error', 'send', detail='read', peer=peer)
                 if sent is not False:
                     break
         finally:
@@ -6483,6 +6617,8 @@ class KVMController:
         data = dict(message["data"])
         key = data.get("key")
         if key in MEDIA_KEY_NAMES:
+            if "media_keys" not in link.caps and message["type"] == protocol.MSG_KEYDOWN:
+                self._alert("Beamer", key_routes.refusal_text(key, "unsupported", self._name_of(link.peer_id)))
             return message if "media_keys" in link.caps else None
         held = (link.peer_id, key)
         if message["type"] == protocol.MSG_KEYUP and held in self._sent_names:
@@ -6548,15 +6684,29 @@ class KVMController:
             self.logger.info("move started by %s", cause)
         if moved.to is not None:
             self._last_tap_event_at = self.clock()
+            from core import return_edge as _return_edge
+            cfg = getattr(self, "cfg", None)
+            crossing_cfg = getattr(cfg, "crossing", None)
+            park_on_leave = _return_edge.normalise_centre_pointer_on_leave(
+                crossing_cfg.get("centre_pointer_on_leave") if isinstance(crossing_cfg, dict) else False
+            )
+            # A shortcut home leaves the pointer parked at the departure edge unless centred on leave.
+            if moved.edge in crossing.EDGES and self.owner.sends("mouse"):
+                self._waiting_for_interior_motion = not park_on_leave
             with self._repair_lock:
                 self._repair_disagreement_seen = False
             if not self.redirecting:
                 self.redirect_started_at = self.clock()
                 self.redirecting = True
                 if self.owner.sends("mouse"):
-                    self.cursor_pin_point = self._capture_cursor_pin_point()
+                    current_pin = self._capture_cursor_pin_point()
+                    self.cursor_pin_point = (
+                        self._leave_park_point(current_pin) if park_on_leave else current_pin
+                    )
                     self._set_cursor_follows_mouse(False)
                     self.pointer.hide()
+                    if park_on_leave:
+                        self._warp_cursor_to_pin()
             # Again for a hand-over from one machine to another, which leaves `redirecting` as it is.
             follow = getattr(self, "_follow_caps_lock", None)
             if follow is not None:
@@ -6572,6 +6722,7 @@ class KVMController:
             return
         if moved.why == "switch" and moved.edge in crossing.EDGES:
             # Before the cleanup hands the pointer back to the hand, so no event lands between.
+            self._waiting_for_interior_motion = True
             self.crossing.start_grace(self.clock())
         self._local_cleanup()
         from core.link_trace import dump_peer
@@ -6580,7 +6731,7 @@ class KVMController:
         if isinstance(moved.other, bytes) and moved.other != bytes(self.identity()["id"]):
             other = peerlist.label_for(self.book.peers(), peer_id=protocol.id_text(moved.other))
         name = self._name_of(moved.left)
-        text = peerlist.refusal_text(moved.why, name, other)
+        text = peerlist.refusal_text("desktop_switch" if moved.desktop_switch else moved.why, name, other)
         if moved.why == "taken_over":
             text = (tr("{machine} took over {name}").format(machine=other, name=name) if other else
                     tr("Another computer took over {name}").format(name=name))
@@ -6704,6 +6855,7 @@ class KVMController:
         if not self.owner.allows_clipboard(epoch):
             return None
         if not self.book.group_payload_allowed(peer, {"type": clipboard_sync.MESSAGE}, outgoing=True):
+            self.clipboard_channel.note('blocked', 'send', detail='pairing', peer=peer)
             return
         if self._peers_up.get(peer) is None:
             return
@@ -6730,16 +6882,18 @@ class KVMController:
         if (self._clipboard_stamp_now() != stamp
                 or generation is not None and (self.owner.on != peer or self.owner._visit_route != generation)):
             return
-        if bundle.get('blocked') or not (bundle.get('representations') or bundle.get('files')):
+        if bundle.get('blocked'):
+            self.clipboard_channel.note('blocked', 'send', detail=bundle['reason'], peer=peer)
+            return None
+        if not (bundle.get('representations') or bundle.get('files')):
             return None
         if bundle.get('files') and not bundle.get('blocked'):
             self.clipboard_files(peer, bundle['files'])
             self.clipboard_channel.note('complete', 'send', detail=N_('Copied files offered in Transfers; acceptance required.'))
             return True
-        if (clipboard_sync.CAPABILITY not in link.caps
-                and clipboard_sync.legacy_message(bundle, link.caps) is None):
-            return None
         sent = self.clipboard_channel.send(peer, bundle, link.caps)
+        if not sent and self.clipboard_channel.status()['state'] == 'blocked':
+            return None
         if sent and clipboard_sync.CAPABILITY in link.caps:
             return self.clipboard_channel.wait(peer)
         return sent
@@ -6915,6 +7069,72 @@ class KVMController:
             self._hid_unseen_since = latest_hid_event
         if now - self._hid_unseen_since <= TAP_HID_STALL_SECONDS:
             return
+        import math as _math
+
+        hid_event_labels = (
+            ("kCGEventMouseMoved", "mouse_moved"),
+            ("kCGEventLeftMouseDown", "left_mouse_down"),
+            ("kCGEventLeftMouseUp", "left_mouse_up"),
+            ("kCGEventRightMouseDown", "right_mouse_down"),
+            ("kCGEventRightMouseUp", "right_mouse_up"),
+            ("kCGEventLeftMouseDragged", "left_mouse_dragged"),
+            ("kCGEventRightMouseDragged", "right_mouse_dragged"),
+            ("kCGEventOtherMouseDown", "other_mouse_down"),
+            ("kCGEventOtherMouseUp", "other_mouse_up"),
+            ("kCGEventOtherMouseDragged", "other_mouse_dragged"),
+            ("kCGEventScrollWheel", "scroll_wheel"),
+            ("kCGEventKeyDown", "key_down"),
+            ("kCGEventKeyUp", "key_up"),
+            ("kCGEventFlagsChanged", "flags_changed"),
+        )
+        last_tap = self._last_tap_event_at
+        gap = latest_hid_event - last_tap
+        unseen_for = now - self._hid_unseen_since
+        disabled_reason = getattr(self, "_last_tap_disabled_reason", None) or "none"
+        last_tap_raw = getattr(self, "_last_tap_event_type", None)
+        last_tap_event = "unknown"
+        if last_tap_raw is not None:
+            last_tap_event = str(last_tap_raw)
+            for attr, label in hid_event_labels + (
+                ("kCGEventTapDisabledByTimeout", "tap_disabled_by_timeout"),
+                ("kCGEventTapDisabledByUserInput", "tap_disabled_by_user_input"),
+            ):
+                if getattr(self.quartz, attr, None) == last_tap_raw:
+                    last_tap_event = label
+                    break
+        ages = []
+        for attr, label in hid_event_labels:
+            code = getattr(self.quartz, attr, None)
+            if code is None:
+                continue
+            try:
+                age = float(self.quartz.CGEventSourceSecondsSinceLastEventType(
+                    self.quartz.kCGEventSourceStateHIDSystemState,
+                    code,
+                ))
+            except Exception:
+                continue
+            if _math.isfinite(age):
+                ages.append((age, label))
+        if not ages or len({age for age, _label in ages}) <= 1:
+            event_type = "unknown"
+        else:
+            best_age, best_label = min(ages, key=lambda item: item[0])
+            event_type = best_label if best_age <= seconds_ago + 0.05 else "other"
+
+        def _tap_enabled(candidate):
+            if candidate is None:
+                return None
+            checker = getattr(self.quartz, "CGEventTapIsEnabled", None)
+            if checker is None:
+                return None
+            try:
+                return bool(checker(candidate))
+            except Exception:
+                self.logger.debug("could not query whether the event tap is enabled", exc_info=True)
+                return None
+
+        tap_enabled_before = _tap_enabled(self.event_tap)
         self._hid_unseen_since = None
         self.logger.warning("the event tap is not receiving input while redirected")
         with self._owner_lock:
@@ -6923,8 +7143,34 @@ class KVMController:
         from core.link_trace import dump_peer
         dump_peer(peer, "tap_unresponsive")
         tap = self.event_tap
+        reenable_result = "no_tap"
         if tap is not None:
-            self.quartz.CGEventTapEnable(tap, True)
+            try:
+                self.quartz.CGEventTapEnable(tap, True)
+            except Exception as exc:
+                reenable_result = f"error:{type(exc).__name__}"
+                self.logger.debug("could not re-enable the event tap", exc_info=True)
+            else:
+                enabled_after = _tap_enabled(tap)
+                if enabled_after is True:
+                    reenable_result = "enabled"
+                elif enabled_after is False:
+                    reenable_result = "still_disabled"
+                else:
+                    reenable_result = "requested"
+        self.logger.info(
+            "tap watchdog evidence: latest_hid=%.3f last_tap=%.3f gap=%.3fs unseen_for=%.3fs "
+            "event_type=%s last_tap_event=%s tap_disabled=%s tap_enabled_before=%s reenable=%s",
+            latest_hid_event,
+            last_tap,
+            gap,
+            unseen_for,
+            event_type,
+            last_tap_event,
+            disabled_reason,
+            "unknown" if tap_enabled_before is None else str(tap_enabled_before).lower(),
+            reenable_result,
+        )
 
     def _process_outbound(self, message):
         """Handle one dequeued item: input the tap captured, which the owner routes (to the machine

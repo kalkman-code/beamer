@@ -300,6 +300,50 @@ class GestureOverlayOnReturnTest(unittest.TestCase):
         self.assertLessEqual(alpha, 1.0 / 255.0 + 1e-6)
         self.assertFalse(overlay.panel.isVisible())
 
+    def test_sync_shows_and_hides_gesture_panel_for_tuple_and_point_pins(self):
+        import AppKit
+        import Quartz
+        import kvm_bridge_app
+        from kvm_bridge_app import GestureOverlay
+
+        screen = mock.Mock()
+        screen.frame.return_value = AppKit.NSMakeRect(0.0, 0.0, 1728.0, 1117.0)
+        cases = (
+            ("centre-tuple", (864.0, 558.5), screen, 1117.0 - 558.5),
+            ("quartz-point", Quartz.CGPoint(864.0, 558.5), screen, 1117.0 - 558.5),
+            ("point-object", SimpleNamespace(x=864.0, y=558.5), screen, 1117.0 - 558.5),
+            ("no-screen-tuple", (864.0, 558.5), None, 558.5),
+            ("no-screen-quartz-point", Quartz.CGPoint(864.0, 558.5), None, 558.5),
+        )
+        for label, pin, main_screen, expected_centre_y in cases:
+            with self.subTest(case=label):
+                controller = SimpleNamespace(pointer_redirecting=True, cursor_pin_point=pin)
+                overlay = GestureOverlay(controller, logging.getLogger("test-effect-fires"))
+                panel = mock.Mock()
+                overlay.panel = panel
+                fake_appkit = SimpleNamespace(
+                    NSScreen=SimpleNamespace(mainScreen=lambda s=main_screen: s),
+                    NSMakeRect=AppKit.NSMakeRect,
+                )
+                with mock.patch.object(kvm_bridge_app, "AppKit", fake_appkit):
+                    overlay.sync()
+                self.assertFalse(overlay.disabled)
+                self.assertTrue(overlay.visible)
+                panel.orderFrontRegardless.assert_called_once_with()
+                panel.setFrame_display_.assert_called_once()
+                frame, display = panel.setFrame_display_.call_args.args
+                self.assertFalse(display)
+                self.assertAlmostEqual(frame.size.width, overlay.SIZE)
+                self.assertAlmostEqual(frame.size.height, overlay.SIZE)
+                self.assertAlmostEqual(frame.origin.x + frame.size.width / 2.0, 864.0)
+                self.assertAlmostEqual(frame.origin.y + frame.size.height / 2.0, expected_centre_y)
+
+                controller.pointer_redirecting = False
+                overlay.sync()
+                panel.orderOut_.assert_called_once_with(None)
+                self.assertFalse(overlay.visible)
+                self.assertFalse(overlay.disabled)
+
 
 class DrivenReturnEdgeTest(unittest.TestCase):
     """The PC-driven return edge: LinkResponder's pressure_callback and arrival_callback, wired in

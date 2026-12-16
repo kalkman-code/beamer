@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
 
-from core import crossing_follow, crossing_state, peerlist, profiles, protocol, return_edge, settings_sync, virtual_desktops, ways
+from core import crossing_follow, crossing_resistance, crossing_state, peerlist, profiles, protocol, return_edge, screen_options, settings_sync, virtual_desktops, ways
 from core.tests.test_crossing_follow import A, B, C, settings
 from core.tests.test_settings_sync import mac_raw, pc_config
 
@@ -131,6 +131,8 @@ class CrossingFollowAdapterTests(unittest.TestCase):
 
             controller_namespace = {**namespace, "inspect": inspect, "ways": ways,
                                     "crossing": return_edge,
+                                    "crossing_resistance": crossing_resistance,
+                                    "screen_options": screen_options,
                                     "dataclasses": SimpleNamespace(replace=namespace["replace"])}
             controller_methods = extract("mac_app/bridge.py", "KVMController",
                                          ("_save_crossing", "crossing_event", "carry_crossing"),

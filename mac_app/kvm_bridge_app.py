@@ -26,6 +26,7 @@ import Quartz
 import objc
 import rumps
 import tokens
+from Foundation import NSAppleEventManager
 from app_timer import AppTimer
 from PyObjCTools import AppHelper
 
@@ -275,6 +276,10 @@ def accessibility_granted():
     )
 
 
+def post_event_granted():
+    return macos_compat.post_event(Quartz)
+
+
 def input_monitoring_granted():
     return macos_compat.input_monitoring(Quartz)
 
@@ -414,6 +419,7 @@ class GestureOverlay:
         self._ensure_panel()
         pin = self.controller.cursor_pin_point
         if pin is not None:
+            pin_x, pin_y = (pin.x, pin.y) if hasattr(pin, "x") and hasattr(pin, "y") else pin
             half = self.SIZE / 2.0
             screen = AppKit.NSScreen.mainScreen()
             # CGEventGetLocation reports a top-left-origin Quartz point;
@@ -423,8 +429,8 @@ class GestureOverlay:
             # approximation for this best-effort overlay -- worst case it's
             # centered a bit off on an unusual multi-display arrangement,
             # not that gestures stop working.
-            screen_height = screen.frame().size.height if screen is not None else pin.y * 2
-            frame = AppKit.NSMakeRect(pin.x - half, screen_height - pin.y - half, self.SIZE, self.SIZE)
+            screen_height = screen.frame().size.height if screen is not None else pin_y * 2
+            frame = AppKit.NSMakeRect(pin_x - half, screen_height - pin_y - half, self.SIZE, self.SIZE)
             self.panel.setFrame_display_(frame, False)
         # Never makeKey/makeMain -- this must not steal focus from whatever
         # the user is actually looking at.
@@ -1793,8 +1799,7 @@ class ControlWindow(AppKit.NSObject):
         yield
         import grouped_settings
         yield from grouped_settings.page_adapter_steps(self, key, scroll)
-        if feature_flags.PAIRED_SETUP_ENABLED:
-            self._mount_paired_setup(key, body)
+        self._mount_paired_setup(key, body)
         self._index_page_disclosures(key, scroll)
         yield
         self.pages[key] = scroll
@@ -2449,7 +2454,7 @@ class ControlWindow(AppKit.NSObject):
         self.page = key
         if hasattr(self, 'settings_filter'):
             self.settings_filter.page_changed(key)
-        detached_first_visit = first_visit and previous is not None and key != "mobile"
+        detached_first_visit = first_visit and previous is not None and key not in ("mobile", "audio")
         self._say(self._page_footer(key))
         if detached_first_visit:
             self._refresh_first_page_visit()
@@ -2502,7 +2507,9 @@ class ControlWindow(AppKit.NSObject):
         if key == "mobile":
             self.mobile_workbench.activate()
         if first_visit:
-            if not detached_first_visit:
+            if key == "audio" and previous is not None and hasattr(self, "audio_page"):
+                self.audio_page.refresh()
+            elif not detached_first_visit:
                 self._refresh_first_page_visit()
         elif key == "overview":
             self.overview_page.refresh()
@@ -2673,7 +2680,6 @@ class ControlWindow(AppKit.NSObject):
             self.input_mode_select.value = raw.get("input_mode", "mouse" if raw.get("mouse_only", False) else "both")
             self.independent_sources_switch.value = raw.get("independent_sources", False)
             self._refresh_input_sources(raw)
-            self._refresh_key_routes(raw)
             self._render_ignored()
             self.pointer_ruler.value = round(raw["pointer_speed"] * 100)
             self.scroll_ruler.value = round(raw["scroll_speed"] * 100)
@@ -2766,7 +2772,7 @@ class ControlWindow(AppKit.NSObject):
         crossing_raw = raw["crossing"]
         set_divisor(effects.frame_divisor(crossing_raw.get("frame_rate", "display")))
         if "features" in loaded:
-            self.media_policy.value = crossing_raw.get("media_policy", "local")
+            self._refresh_key_routes(raw)
         if "crossing" in loaded:
             self.key_recorder.set_value(raw["trigger_key"])
             self.style_select.value = raw["trigger_style"]
@@ -2780,6 +2786,8 @@ class ControlWindow(AppKit.NSObject):
             self.dragging_box.value = crossing_raw["block_while_dragging"]
             self.cursor_centering_select.value = return_edge.normalise_cursor_centering(
                 crossing_raw.get("cursor_centering"))
+            self.centre_pointer_on_leave_switch.value = return_edge.normalise_centre_pointer_on_leave(
+                crossing_raw.get("centre_pointer_on_leave"))
         if "design" in loaded:
             self.landing_box.value = crossing_raw["shortcut_arrival"]
             self.switch_style_select.value = crossing_raw["shortcut_arrival_style"]
@@ -2985,8 +2993,8 @@ class ControlWindow(AppKit.NSObject):
         trigger = self.key_recorder.value if "crossing" in self.pages else self.controller.cfg.trigger_key
         self.ignored_recorder.set_trigger_code(KEY_NAME_TO_CODE.get(trigger))
         self.modifier_note.set({
-            "semantic": tr("On a PC, Command arrives as Control, so Command-C copies there too, and Control arrives as the Windows key. Between two Macs every key arrives as itself."),
-            "positional": tr("On a PC, each key arrives as the key in its place, so Command arrives as the Windows key. Between two Macs every key arrives as itself."),
+            "semantic": tr("On a PC, Command acts as Ctrl and Control acts as the Windows key."),
+            "positional": tr("On a PC, Command acts as the Windows key and Control stays Ctrl."),
         }.get(self.modifier_select.value, tr("Custom key mapping is kept.")))
 
     @objc.python_method
@@ -4067,6 +4075,11 @@ class ControlWindow(AppKit.NSObject):
             cfg = self.settings_store.save(raw)
         self.controller.peers_changed()
         self.controller.apply_settings(cfg)
+        setup = getattr(self.controller, "paired_setup", None)
+        if setup:
+            setup.migrate(self.settings_store.current().get("audio_follow"),
+                          cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes)
+            setup.poll()
         if self.windows_input is not None:
             self.windows_input.sync(cfg)
         self._load(config_to_raw(cfg))
@@ -6361,6 +6374,12 @@ class ControlWindow(AppKit.NSObject):
             self.audio_page = yield from AudioPage.prepare(
                 self.settings_store.current, self._save_audio_follow, service=self.controller.audio_service,
                 open_computers=lambda: self._select_page("computers"))
+            self.audio_page.leave_paired_playback = lambda peer: (
+                setup.leave_paired_playback(peer)
+                if (setup := getattr(self.controller, "paired_setup", None)) is not None else None)
+            self.audio_page.review_paired_playback = lambda peer: (
+                setup.review_paired_playback(peer)
+                if (setup := getattr(self.controller, "paired_setup", None)) is not None else None)
             settings_ledger.hold(widgets.add(body, self.audio_page.view))
         else:
             unavailable = widgets.Module()
@@ -6371,6 +6390,9 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _save_audio_follow(self, raw):
         result = self.settings_store.set_audio_follow(raw)
+        setup = getattr(self.controller, "paired_setup", None)
+        if setup:
+            setup.audio_targets(result)
         self.controller.audio_settings_changed()
         return result
 
@@ -6832,7 +6854,7 @@ class ControlWindow(AppKit.NSObject):
         self.keyboard_sync_box = widgets.Switch(
             tr("Synchronise keyboard layouts"), on_change=self._changed)
         self.keyboard_sync_note = widgets.note(tr(
-            "Match the active input language. A bare Fn tap on this Mac switches Russian and English while controlling Windows. Alt+Shift also works."
+            "When controlling Windows, tap Fn or press Alt+Shift to switch between Russian and English."
         ))
         input_sources.add(self.keyboard_sync_box.view)
         input_sources.add(self.keyboard_sync_note.view)
@@ -6844,25 +6866,22 @@ class ControlWindow(AppKit.NSObject):
                                           on_change=self._set_hide_idle_pointer)
         self.pointer_box.value = self.controller.cfg.hide_idle_pointer
         self.pointer_note = widgets.note(tr(
-            "The pointer hides while this Mac controls another computer. When control ends, it stays hidden until you move this Mac’s mouse or trackpad."
+            "It stays hidden after you return until you move this Mac’s mouse or trackpad."
         ))
         idle_pointer.add(self.pointer_box.view)
         idle_pointer.add(self.pointer_note.view)
         self.shared_pointer_box = widgets.Switch(
             tr("Let paired computers share control"), on_change=self._changed)
         self.shared_pointer_note = widgets.note(tr(
-            "Paired computers can use their mouse, trackpad and keyboard to drive whichever computer has the shared pointer."
+            "Use any paired keyboard or mouse on the computer with the pointer."
         ))
         input_sources.add(self.shared_pointer_box.view)
         input_sources.add(self.shared_pointer_note.view)
         yield
-        self.media_policy = widgets.Segmented(
-            [("local", tr("This computer")), ("follow", tr("Follow the pointer")),
-             ("send", tr("Send only")), ("receive", tr("Receive only"))],
-            columns=4, cap_columns=4, on_change=self._media_policy_changed,
-        )
+        self.media_receive = widgets.Switch(tr("Let other computers send media keys here"),
+                                            on_change=self._media_receive_changed)
         self.media_keys_module = widgets.Module()
-        self.media_keys_module.add(widgets.field_row(tr("Media keys"), self.media_policy.view)[0])
+        self.media_keys_module.add(self.media_receive.view)
         yield
         self.feature_modules.update({
             "input-mode": input_mode.view,
@@ -6887,7 +6906,7 @@ class ControlWindow(AppKit.NSObject):
         module.add(self.input_mode_select.view)
         module.add(feature_details.disclosure(N_("Input sending details"),
             widgets.note(tr("Choose the destination, then use Send input or your shortcut.")).view,
-            widgets.note(tr("For separate sources, choose Keyboard only or Mouse only here, then choose sources on the receiving computer.")).view))
+            widgets.note(tr("You can still use local devices. Moving the mouse here keeps the keyboard source.")).view))
         return module
 
     @objc.python_method
@@ -6906,8 +6925,8 @@ class ControlWindow(AppKit.NSObject):
             self.source_choices[category] = menu
             module.add(menu.view, full_width=False)
         module.add(feature_details.disclosure(N_("Choose input sources"),
-            widgets.note(tr("On each source computer, choose Keyboard only or Mouse only, then send input here. Moving the local mouse keeps the keyboard source.")).view,
-            widgets.note(tr("Automatic accepts an available source. Local devices remain available for recovery. Changing a source ends its current sharing.")).view))
+            widgets.note(tr("Choose Keyboard only or Mouse only on each sending computer.")).view,
+            widgets.note(tr("Automatic accepts an available source. Changing the source ends sharing for that device.")).view))
         return module
 
     @objc.python_method
@@ -6934,7 +6953,7 @@ class ControlWindow(AppKit.NSObject):
     def _key_routes_module(self):
         module = widgets.Module()
         module.add(widgets.with_alpha(widgets.Label(tr("Keys to another computer"), theme.TYPE["body"], 600).view, "keyboard-key-routes"))
-        self.route_media_target = widgets.MenuChoice([("", tr("Follow keyboard"))],
+        self.route_media_target = widgets.MenuChoice([("local", tr("This computer"))],
             on_change=lambda *_: self._key_route_target_changed("media"))
         self.route_key = widgets.MenuChoice([(key, tr(title)) for key, title in key_routes.KEY_CHOICES],
             on_change=lambda *_: self._refresh_key_routes())
@@ -6950,7 +6969,7 @@ class ControlWindow(AppKit.NSObject):
         module.add(self.route_summary.view)
         self.route_status = widgets.note("")
         module.add(self.route_status.view)
-        module.add(widgets.note(tr("Chosen keys work here without a link or permission. Follow keyboard uses normal crossing; Mouse only keeps media and brightness keys here.")).view)
+        module.add(widgets.note(tr("Without a connection or permission, the key works here. Mouse only keeps media and brightness keys here.")).view)
         return module
 
     @objc.python_method
@@ -6972,7 +6991,7 @@ class ControlWindow(AppKit.NSObject):
         self.route_custom_allow = widgets.Switch(tr("Allow this key"),
             on_change=lambda *_: self._key_route_source_changed("custom"))
         module.add(self.route_custom_allow.view)
-        module.add(widgets.note(tr("Only keys allowed here can arrive from the chosen computer. These permissions and destinations stay on this computer.")).view)
+        module.add(widgets.note(tr("Only keys allowed here can arrive from the chosen computer.")).view)
         return module
 
     @objc.python_method
@@ -6987,28 +7006,34 @@ class ControlWindow(AppKit.NSObject):
                  for entry in peerlist.desktops(saved)
                  if protocol.read_id(entry.get("id")) is not None}
         held = set(routes.values()) | {source for values in sources.values() for source in values}
+        self._media_peers = tuple(peers)
         for peer in sorted(held - peers.keys()):
             peers[peer] = tr("Unavailable computer")
         self._key_route_peer_names = peers
         choices = [("", tr("Follow keyboard")), *peers.items()]
-        media_targets = {routes.get(key, "") for key in key_routes.MEDIA_KEYS}
-        media_target = next(iter(media_targets)) if len(media_targets) == 1 else "mixed"
-        self.route_media_target.set_choices(choices + ([("mixed", tr("Custom media destinations"))]
-                                                      if media_target == "mixed" else []))
+        policy = raw.get("crossing", {}).get("media_policy", "local")
+        media_choices, media_target = key_routes.media_choices(policy, raw.get("media_route_mode", ""), routes, peers)
+        setup = getattr(self.controller, "paired_setup", None)
+        granted = setup.queue.active_grants("media_receive") if setup else ()
+        self.media_receive.value = bool(granted) or media_key_policy.permits_receive(policy)
+        if hasattr(self, "media_receive_note"):
+            self.media_receive_note.set(key_routes.receive_note(policy, raw.get("media_route_mode", ""), sources, granted))
+        self.route_media_target.set_choices(media_choices)
         self.route_media_target.value = media_target
         self.route_custom_target.set_choices(choices)
         self.route_custom_target.value = routes.get(self.route_key.value, "")
         self.route_source.set_choices([("", tr("Choose a paired computer")), *peers.items()])
         source = self.route_source.value
-        self.route_media_allow.value = any(source in sources.get(key, ()) for key in key_routes.MEDIA_KEYS) if source else False
+        self.route_media_allow.value = bool(source and (source in granted or any(
+            source in sources.get(key, ()) for key in key_routes.MEDIA_KEYS)))
         self.route_custom_allow.value = bool(source and source in sources.get(self.route_receive_key.value, ()))
         self.route_media_allow.set_enabled(bool(source))
         self.route_custom_allow.set_enabled(bool(source))
         labels = dict(key_routes.KEY_CHOICES)
         custom = [tr("{key} to {machine}").format(key=tr(labels[key]), machine=peers.get(target, tr("Unavailable computer")))
                   for key, target in routes.items() if key not in key_routes.MEDIA_KEYS]
-        self.route_summary.set(tr("Advanced routes: {routes}").format(routes=", ".join(custom))
-                               if custom else tr("Advanced keys follow the keyboard unless included in Media keys above."))
+        self.route_summary.set(tr("Individual keys: {routes}").format(routes=", ".join(custom))
+                               if custom else tr("Other keys follow the keyboard unless you choose a destination."))
         self._refresh_key_route_status()
 
     @objc.python_method
@@ -7018,10 +7043,10 @@ class ControlWindow(AppKit.NSObject):
         responder = self.controller.responder
         statuses = responder.key_route_status() if responder is not None else {}
         self.route_status.set(key_routes.status_text(self.controller.cfg.key_routes, statuses,
-            getattr(self, "_key_route_peer_names", {})))
+            getattr(self, "_key_route_peer_names", {}), getattr(self.controller, "paired_setup", None)))
 
     @objc.python_method
-    def _save_key_routes(self, routes=None, sources=None, media_direction=None, media_policy=None):
+    def _save_key_routes(self, routes=None, sources=None, media_direction=None, media_policy=None, revoke=None):
         if getattr(self, "_save_pending", False) and hasattr(self, "_flush"):
             self._flush()
         raw = config_to_raw(self.controller.cfg)
@@ -7029,22 +7054,9 @@ class ControlWindow(AppKit.NSObject):
             raw["key_routes"] = routes
         if sources is not None:
             raw["key_route_sources"] = sources
-        shared = False
         if media_direction is not None or media_policy is not None:
-            raw["crossing"]["media_policy"] = media_policy or media_key_policy.allowing(
-                raw["crossing"]["media_policy"], media_direction)
-            # The direction is a shared setting, even though its selected keys are local.
-            # Author this choice so an older peer cannot disable it on reconnect.
-            current = self.controller.cfg
-            own = self.own_id()
-            held = settings_sync.held_stamps(current.same_stamps, current.same_set_at, current.same_by)
-            stamps, stamp = settings_sync.stamp_changes(held, {},
-                {"media_policy": raw["crossing"]["media_policy"]}, own,
-                floor=max(current.same_set_at, current.design_set_at))
-            raw["same_stamps"] = settings_sync.stored_stamps(stamps)
-            shared = current.same_on_both and "shortcut" in current.same_groups
-            if shared:
-                raw["same_set_at"], raw["same_by"] = stamp, own
+            raw["crossing"]["media_policy"], raw["media_route_mode"] = key_routes.edit_media(
+                raw["crossing"]["media_policy"], raw["media_route_mode"], media_direction, media_policy, raw["key_routes"])
         try:
             cfg = self.settings_store.save(raw)
         except (SettingsError, OSError, TypeError, ValueError) as exc:
@@ -7052,9 +7064,15 @@ class ControlWindow(AppKit.NSObject):
             self._refresh_key_routes()
             return
         self.controller.apply_settings(cfg)
-        self.media_policy.value = cfg.crossing["media_policy"]
-        if shared:
-            self._send_same()
+        setup = getattr(self.controller, "paired_setup", None)
+        if setup is not None:
+            if routes is not None:
+                setup.media_targets(key_routes.media_targets(
+                    cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes, self._media_peers))
+            elif media_direction == "receive" and not media_key_policy.permits_receive(cfg.crossing["media_policy"]):
+                setup.revoke_media()
+            elif revoke:
+                setup.revoke_media(revoke)
         self._refresh_key_routes()
         ledger = getattr(self, "capability_ledgers", {}).get(getattr(self, "page", None))
         if ledger is not None:
@@ -7066,6 +7084,14 @@ class ControlWindow(AppKit.NSObject):
         if target == "mixed":
             return
         routes = dict(self.controller.cfg.key_routes)
+        if group == "media" and target in ("local", "follow"):
+            for key in key_routes.MEDIA_KEYS:
+                routes.pop(key, None)
+            receiving = media_key_policy.permits_receive(self.controller.cfg.crossing["media_policy"])
+            policy = ("follow" if receiving else "send") if target == "follow" else (
+                "receive" if receiving else "local")
+            self._save_key_routes(routes=routes, media_direction="send", media_policy=policy)
+            return
         keys = key_routes.MEDIA_KEYS if group == "media" else (self.route_key.value,)
         for key in keys:
             if target:
@@ -7098,6 +7124,9 @@ class ControlWindow(AppKit.NSObject):
                 sources[key] = values
             else:
                 sources.pop(key, None)
+        if group == "media" and not allow:
+            self._save_key_routes(sources=sources, revoke=source)
+            return
         self._save_key_routes(sources=sources, media_direction="receive" if allow
                               and any(key in key_routes.MEDIA_KEYS for key in keys) else None)
 
@@ -7150,7 +7179,6 @@ class ControlWindow(AppKit.NSObject):
         self.transfers_modules["clipboard"] = self._clipboard_module().view
         yield
         send = widgets.Module()
-        send.add(widgets.Label(tr("Send a copy"), theme.TYPE["body"], 600).view)
         self.files_peer = widgets.choice_state()
         self.files_peer.setTranslatesAutoresizingMaskIntoConstraints_(False)
         self.files_peer.setAccessibilityLabel_(tr("Destination computer"))
@@ -7175,34 +7203,35 @@ class ControlWindow(AppKit.NSObject):
         paste = widgets.Button(tr("Send copied files"), self, "pasteFiles:")
         self.files_send_buttons.append(paste)
         send.add(paste.view, full_width=False)
-        send.add(widgets.note(tr("Copy files in your file manager, then send a copy to the selected computer.")).view)
+        send.add(widgets.note(tr("To send copied files, copy them in your file manager first."), setting_note=True).view)
         self.files_feedback = widgets.note("")
         send.add(self.files_feedback.view)
+        self.receive_feedback = widgets.note("")
         self.transfers_modules["sending"] = send.view
         yield
 
         receive = widgets.Module()
-        receive.add(widgets.Label(tr("Receive on this Mac"), theme.TYPE["body"], 600).view)
         self.files_receive = widgets.Switch(tr("Allow incoming file offers"), on_change=self._files_receive_changed)
         receive.add(self.files_receive.view)
-        receive.add(widgets.note(tr("File drops are accepted when enabled. Other sends ask for approval.")).view)
+        receive.add(widgets.note(tr("Accept file drops automatically and ask before saving other offers.")).view)
+        self.receive_details = widgets.Module()
         self.files_receive_exceptions = widgets.Button(tr("Clear always-allowed computers"), self,
                                                       "clearFileReceiveExceptions:")
         self.files_receive_exceptions.view.setHidden_(True)
-        receive.add(self.files_receive_exceptions.view)
+        self.receive_details.add(self.files_receive_exceptions.view)
         limit_box, self.files_limit = widgets.field(mono=False)
         widgets.cap_field_width(limit_box, 96)
         self.files_limit.setTarget_(self)
         self.files_limit.setAction_("filesLimitChanged:")
         self.files_limit.cell().setSendsActionOnEndEditing_(True)
         self.files_limit.setAccessibilityLabel_(tr("Maximum transfer size in MB"))
-        receive.add(widgets.field_row(tr("Incoming size limit"), limit_box, label_max=None)[0])
-        receive.add(widgets.note(tr("Maximum size per transfer, in MB. Enter 1–65,536. This also caps copied-file staging.")).view)
+        self.receive_details.add(widgets.field_row(tr("Incoming size limit"), limit_box, label_max=None)[0])
+        self.receive_details.add(widgets.note(tr("Set a limit of 1–65,536 MB per transfer, including copied files.")).view)
         self.clipboard_file_paste_switch = widgets.Switch(
             tr("Stage copied files for paste"), on_change=self._clipboard_file_paste_changed)
-        receive.add(self.clipboard_file_paste_switch.view)
-        receive.add(widgets.note(tr(
-            "Small copied files are staged automatically. Choose Paste on the receiving computer to place them."
+        self.receive_details.add(self.clipboard_file_paste_switch.view)
+        self.receive_details.add(widgets.note(tr(
+            "Download small copied files so you can paste them here."
         ), setting_note=True).view)
         paste_limit_box, self.clipboard_file_paste_limit = widgets.field(mono=False)
         widgets.cap_field_width(paste_limit_box, 96)
@@ -7210,8 +7239,9 @@ class ControlWindow(AppKit.NSObject):
         self.clipboard_file_paste_limit.setAction_("clipboardFilePasteLimitChanged:")
         self.clipboard_file_paste_limit.cell().setSendsActionOnEndEditing_(True)
         self.clipboard_file_paste_limit.setAccessibilityLabel_(tr("Staging size limit (MB)"))
-        receive.add(widgets.field_row(tr("Staging size limit (MB)"), paste_limit_box, label_max=None)[0])
-        receive.add(widgets.note(tr("Staged copies use the lower of this limit and the incoming size limit.")).view)
+        self.receive_details.add(widgets.field_row(tr("Staging size limit (MB)"), paste_limit_box, label_max=None)[0])
+        self.receive_details.add(widgets.note(tr("With staging on, the lower of the two limits applies.")).view)
+        receive.add(self.receive_feedback.view)
         self.files_destination = widgets.note("")
         receive.add(self.files_destination.view)
         receive.add(widgets.Button(tr("Choose save folder…"), self, "chooseFilesDestination:").view, full_width=False)
@@ -7223,7 +7253,7 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _mount_paired_setup(self, key, body):
         features = {"computers": setup_once.COMPUTER_FEATURES, "features": setup_once.CONTROL_FEATURES,
-                    "transfers": setup_once.TRANSFER_FEATURES}.get(key)
+                    "audio": setup_once.AUDIO_FEATURES, "transfers": setup_once.TRANSFER_FEATURES}.get(key)
         if features is None:
             return
         # The page adapters detach the original modules but retain the heading.
@@ -7252,16 +7282,20 @@ class ControlWindow(AppKit.NSObject):
         revokes = getattr(self, "_paired_setup_screen_revokes", None)
         if revokes is None:
             return
-        peers = setup.queue.grants("screen_view")
+        peers = tuple((peer, "screen_view", tr("Turn off screen access for {computer}").format(
+            computer=setup.label(peer))) for peer in setup.queue.grants("screen_view")) + tuple(setup.media_access())
         if peers == getattr(self, "_paired_setup_last_revokes", None):
             return
         self._paired_setup_last_revokes = peers
         revokes.setHidden_(not peers)
         for view in list(revokes.arrangedSubviews()):
             view.removeFromSuperview()
-        for peer in peers:
-            button = widgets.action_button(tr("Turn off screen access for {computer}").format(
-                computer=setup.label(peer)), lambda peer=peer: self._revoke_paired_screen(peer))
+        for peer, feature, text in peers:
+            if feature == "screen_view":
+                action = lambda peer=peer: self._revoke_paired_screen(peer)
+            else:
+                action = lambda p=peer, f=feature: setup.edit_access(p, f)
+            button = widgets.action_button(text, action)
             widgets.add(revokes, button.view, full_width=False)
 
     @objc.python_method
@@ -7282,6 +7316,18 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _paired_setup_apply(self, peer, feature, value):
+        if feature in setup_once.MEDIA_FEATURES:
+            if feature == "audio_switch_receive" and value:
+                from core import audio_product
+                try:
+                    raw = self.settings_store.current().get("audio_follow")
+                    if not audio_product.effective_peer_route(raw, peer)["muted"]:
+                        return True
+                    updated = audio_product.set_peer_route(raw, peer, muted=False)
+                    self.settings_store.set_audio_follow(updated)
+                except (SettingsError, OSError, ValueError):
+                    return False
+            return True  # The pairing journal is the permission store.
         if feature in setup_once.PREFERENCES:
             current = self._pinned_portal_config()
             if current["peer_id"] not in ("", peer) and current["enabled"]:
@@ -7455,9 +7501,9 @@ class ControlWindow(AppKit.NSObject):
         self.clipboard_send = widgets.Switch(tr("Send my clipboard"), on_change=lambda on: self._save_clipboard(send_enabled=bool(on)))
         self.clipboard_receive = widgets.Switch(tr("Accept shared clipboard"), on_change=lambda on: self._save_clipboard(receive_enabled=bool(on)))
         module.add(self.clipboard_send.view)
-        module.add(widgets.note(tr("Share this computer’s clipboard when you cross to a paired computer. Copied files have a separate setting.")).view)
+        module.add(widgets.note(tr("Take copied text and images with you when you cross."), setting_note=True).view)
         module.add(self.clipboard_receive.view)
-        module.add(widgets.note(tr("Let clipboard content from a paired computer reach this computer when you cross here.")).view)
+        module.add(widgets.note(tr("Use text and images copied on the computer you crossed from."), setting_note=True).view)
         excluded_box, self.clipboard_exclusions = widgets.field(mono=False, cls=widgets._WrappingLabel)
         self.clipboard_exclusions.cell().setUsesSingleLineMode_(False)
         self.clipboard_exclusions.cell().setWraps_(True)
@@ -7470,8 +7516,10 @@ class ControlWindow(AppKit.NSObject):
         excluded_row = widgets.stack(spacing=6)
         widgets.add(excluded_row, widgets.Label(tr("Clipboard exclusions"), theme.TYPE["body"], 500).view)
         widgets.add(excluded_row, excluded_box)
-        module.add(excluded_row)
-        module.add(widgets.note(tr("Separate app names with commas. App exclusions work when your desktop identifies the app you copied from. Beamer also blocks recognised password managers and private clipboard content.")).view)
+        self.clipboard_details = widgets.Module()
+        self.clipboard_details.add(excluded_row)
+        self.clipboard_details.add(widgets.note(tr("Separate app names with commas. Exclusions need an identifiable source app.")).view)
+        self.clipboard_details.add(widgets.note(tr("Beamer also blocks recognised password managers and private clipboard content.")).view)
         self.clipboard_feedback = widgets.note("")
         module.add(self.clipboard_feedback.view)
         self.clipboard_status = widgets.note(tr("Clipboard ready"))
@@ -7578,11 +7626,11 @@ class ControlWindow(AppKit.NSObject):
                 for field, feature in (("files_receive", "files_receive"), ("clipboard_file_paste", "file_staging")):
                     if field in values:
                         setup.change(feature, values[field])
-            if hasattr(self, "files_feedback"):
-                self.files_feedback.set("")
+            if hasattr(self, "receive_feedback"):
+                self.receive_feedback.set("")
         except (SettingsError, OSError, ValueError) as exc:
-            if hasattr(self, "files_feedback"):
-                self.files_feedback.set(str(exc), ink="fault")
+            if hasattr(self, "receive_feedback"):
+                self.receive_feedback.set(str(exc), ink="fault")
             self._files_prefs = None
         if hasattr(self, "files_receive"):
             self._refresh_files()
@@ -7592,10 +7640,10 @@ class ControlWindow(AppKit.NSObject):
         try:
             limit = int(self.files_limit.stringValue().strip())
         except ValueError:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
+            self.receive_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             return
         if not 1 <= limit <= 65536:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
+            self.receive_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             self._files_prefs = None
             self._refresh_files()
             return
@@ -7605,10 +7653,10 @@ class ControlWindow(AppKit.NSObject):
         try:
             limit = int(self.clipboard_file_paste_limit.stringValue().strip())
         except ValueError:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
+            self.receive_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             return
         if not 1 <= limit <= 65536:
-            self.files_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
+            self.receive_feedback.set(tr("Enter a whole number from 1 to 65,536 MB."), ink="fault")
             self._files_prefs = None
             self._refresh_files()
             return
@@ -7911,7 +7959,7 @@ class ControlWindow(AppKit.NSObject):
                 bar.stopAnimation_(None)
             bar.setDoubleValue_(max(0, min(1, done / total)) if total else int(item["state"] == "complete"))
             bar.setAccessibilityValueDescription_(tr("{done} of {total}").format(done=self._file_size(done), total=self._file_size(total)))
-            if item["state"] == "error":
+            if item["state"] == "error" and not send_status:
                 status += "\n" + tr("Check the connection and destination folder, then send the files again.")
             if item.get("error") and not send_status:
                 status += f"\n{item['error']}"
@@ -8015,6 +8063,8 @@ class ControlWindow(AppKit.NSObject):
             ("shortcut", tr("Centre after a shortcut")),
             ("always", tr("Always centre")),
         ], on_change=self._changed, label=tr("Pointer landing"))
+        self.centre_pointer_on_leave_switch = widgets.Switch(
+            tr("Centre pointer when leaving"), on_change=self._changed)
         return module
 
     def identifyScreens_(self, sender):
@@ -9171,9 +9221,11 @@ class ControlWindow(AppKit.NSObject):
         return module
 
     @objc.python_method
-    def _media_policy_changed(self, *_ignored):
-        self._changed()
-        self._flush()
+    def _media_receive_changed(self, enabled):
+        cfg = self.controller.cfg
+        policy, sources = key_routes.receive_settings(
+            cfg.crossing["media_policy"], cfg.key_route_sources, self._media_peers, enabled)
+        self._save_key_routes(sources=sources, media_direction="receive", media_policy=policy)
 
     @objc.python_method
     def _shortcut_destination_changed(self, *_ignored):
@@ -9834,36 +9886,33 @@ class ControlWindow(AppKit.NSObject):
         self.connection_note = widgets.note()
         module.add(self.connection_note.view)
         self.hide_switch = widgets.Switch(tr("Hide computer names and addresses"), on_change=self._set_hide_addresses)
-        module.add(self.hide_switch.view)
-        module.add(widgets.note(
-            tr("Hides computer names, IP addresses and hardware addresses in Beamer and its tray or menu-bar menu."), setting_note=True
-        ).view)
-        host_box, self.host_field = widgets.field()
-        secret_box, self.host_secret = widgets.field(secure=True)
+        host_box, self.host_field = widgets.field(mono=False)
+        secret_box, self.host_secret = widgets.field(secure=True, mono=False)
         secret_box.setHidden_(True)
         self.host_boxes = (host_box, secret_box)
         host_line = widgets.cap_field_width(widgets.stack(vertical=False, spacing=0), STATE_PILL_SIZE[0])
         for box in self.host_boxes:
             host_line.addArrangedSubview_(box)
             widgets.hug(box, AppKit.NSLayoutPriorityDefaultLow)
-        module.add(widgets.field_row(tr("Address"), host_line)[0])
+        module.add(widgets.field_row(tr("Address"), host_line, inline_padding=8)[0])
         for control in (self.host_field, self.host_secret):
             control.setAccessibilityLabel_(tr("Address"))
         port_box, self.port_field = widgets.field()
         widgets.cap_field_width(port_box, 112)
-        module.add(widgets.field_row(tr("First paired computer's port"), port_box, label_max=None)[0])
+        module.add(widgets.field_row(tr("First paired computer's port"), port_box, label_max=None,
+                                     inline_padding=8)[0])
         self.port_field.setAccessibilityLabel_(tr("First paired computer's port"))
-        self.wake_state = widgets.Label("", theme.TYPE["small"], mono=True)
+        self.wake_state = widgets.Label("", theme.TYPE["small"])
         widgets.hug(self.wake_state.view, AppKit.NSLayoutPriorityDefaultHigh)
         module.add(widgets.field_row(tr("Wake-on-LAN"), self.wake_state.view)[0])
         self.wake_hint = widgets.note(setting_note=True)
         module.add(self.wake_hint.view)
         module.add(widgets.hairline())
         self.awdl_switch = widgets.Switch(
-            tr("Pause AirDrop and Handoff discovery while connected over Wi-Fi"), on_change=self._awdl_toggled)
+            tr("Pause AirDrop and Handoff discovery"), on_change=self._awdl_toggled)
         module.add(self.awdl_switch.view)
         module.add(widgets.note(
-            tr("Temporarily pauses AWDL to reduce pointer stalls and restores it when Beamer disconnects or quits."),
+            tr("Reduce pointer stalls on Wi-Fi. Discovery resumes when Beamer disconnects or quits."),
             setting_note=True,
         ).view)
         self.awdl_status_label = widgets.Label("", theme.TYPE["small"], mono=True)
@@ -9923,14 +9972,15 @@ class ControlWindow(AppKit.NSObject):
         alert.setInformativeText_(tr(
             "macOS asks for administrator approval once. This allows Beamer to pause and restore AWDL while connected over Wi-Fi. You can revoke permission in Computers."
         ))
-        alert.addButtonWithTitle_(tr("Continue to macOS approval…"))
-        alert.addButtonWithTitle_(tr("Cancel"))
+        alert.addButtonWithTitle_(tr("Continue to macOS approval…")).setKeyEquivalent_("")
+        alert.addButtonWithTitle_(tr("Not now")).setKeyEquivalent_("\r")
 
         def finished(response):
             if response == AppKit.NSAlertFirstButtonReturn:
                 self._run_awdl_privilege_action(awdl.grant_privilege)
 
-        alert.beginSheetModalForWindow_completionHandler_(self.window, finished)
+        from setup_once_ui import show_alert
+        show_alert(alert, AppKit.NSAlertSecondButtonReturn, finished)
 
     @objc.python_method
     def _revoke_awdl_privilege(self):
@@ -10042,16 +10092,32 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _access_module(self):
+        from setup_card import accessibility_pane_name, post_event_description
         module = widgets.Module()
         module.add(widgets.Label(tr("Access"), theme.TYPE["body"], 600).view)
         self.access_status, self.access_button = self._permission_row(
-            module, tr("Accessibility"), tr("Lets Beamer move this Mac's pointer and type on it when another computer drives."),
+            module, accessibility_pane_name(), tr("Lets Beamer move this Mac's pointer and type on it when another computer drives."),
             "requestAccessibility:", tr("Request Accessibility access…"),
+        )
+        module.add(widgets.hairline())
+        self.post_event_status, self.post_event_button = self._permission_row(
+            module, tr("Control this Mac"), post_event_description(),
+            "requestPostEvent:", tr("Request control access…"),
         )
         module.add(widgets.hairline())
         self.input_status, self.input_button = self._permission_row(
             module, tr("Input Monitoring"), tr("Lets Beamer read this keyboard and trackpad, to send them to another computer."),
             "requestInputMonitoring:", tr("Request Input Monitoring access…"),
+        )
+        module.add(widgets.hairline())
+        self.system_audio_status, self.system_audio_button = self._permission_row(
+            module, tr("System Audio Recording"), tr("Lets Beamer share this Mac's sound with a paired computer."),
+            "requestSystemAudio:", tr("Request System Audio Recording access…"),
+        )
+        module.add(widgets.hairline())
+        self.microphone_status, self.microphone_button = self._permission_row(
+            module, tr("Microphone"), tr("Lets Beamer share your microphone when you turn on Share microphone."),
+            "requestMicrophone:", tr("Request Microphone access…"),
         )
         module.add(widgets.hairline())
         module.add(widgets.eyebrow(tr("At login")))
@@ -10134,7 +10200,8 @@ class ControlWindow(AppKit.NSObject):
         needs = setup_needs(self)
         if self.setup_flow.view(needs) is not None:
             return "readiness"
-        return pages.opening_page(last, not needs["accessibility"], not needs["input_monitoring"], not needs["pair"])
+        return pages.opening_page(last, not needs["accessibility"], not needs["input_monitoring"],
+                                  not needs["pair"], post_event=not needs["post_event"])
 
     @objc.python_method
     def show(self, page=None):
@@ -10240,7 +10307,13 @@ class ControlWindow(AppKit.NSObject):
         raw = config_to_raw(self.controller.cfg)
         try:
             raw["host"] = self._host_text().strip()
-            raw["port"] = int(self.port_field.stringValue().strip())
+            try:
+                raw["port"] = int(self.port_field.stringValue().strip())
+            except ValueError:
+                raw["port"] = 0
+            if not 1 <= raw["port"] <= 65535:
+                self._say(tr("Enter a port number from 1 to 65535."), "fault")
+                return
             if raw["host"] != self.controller.cfg.host:
                 # What was learned belonged to the old address.
                 raw["pc_name"] = ""
@@ -10276,7 +10349,6 @@ class ControlWindow(AppKit.NSObject):
                 raw["shared_pointer_mode"] = self.shared_pointer_box.value
                 if self.modifier_select.value in config_module.KEY_MAP_STYLES:
                     raw["key_map"] = self.modifier_select.value
-                crossing["media_policy"] = self.media_policy.value or "local"
             if "crossing" in self.pages:
                 raw["trigger_key"] = self.key_recorder.value
                 raw["mouse_back_home"] = self.mouse_back_home_switch.value
@@ -10290,6 +10362,7 @@ class ControlWindow(AppKit.NSObject):
                     "resistance_px": self.resistance_ruler.value,
                     "block_while_dragging": self.dragging_box.value,
                     "cursor_centering": return_edge.normalise_cursor_centering(self.cursor_centering_select.value),
+                    "centre_pointer_on_leave": bool(self.centre_pointer_on_leave_switch.value),
                     "shortcut_goes_to": self.shortcut_goes_to.value or "last",
                     "home_chord": self.home_chord.value,
                     "hold_full_screen": self.hold_box.value,
@@ -10472,12 +10545,90 @@ class ControlWindow(AppKit.NSObject):
         self._refresh_key = None
         self.refresh()
 
+    def requestPostEvent_(self, _sender):
+        from setup_card import request_permission
+        request_permission(self.setup_flow.record, "post_event",
+                           lambda: macos_compat.post_event(Quartz, request=True))
+        self._refresh_key = None
+        self.refresh()
+
     def requestInputMonitoring_(self, _sender):
         from setup_card import request_permission
         request_permission(self.setup_flow.record, "input_monitoring",
                            lambda: macos_compat.input_monitoring(Quartz, request=True))
         self._refresh_key = None
         self.refresh()
+
+    @objc.python_method
+    def _audio_permissions_available(self):
+        if not feature_flags.AUDIO_FOLLOW_ENABLED:
+            return False
+        service = getattr(self.controller, "audio_service", None)
+        if service is None:
+            return False
+        adapter = getattr(service, "adapter", None)
+        if adapter is None:
+            return bool(getattr(service, "available", False))
+        return bool(getattr(adapter, "supported", False)
+                    and callable(getattr(adapter, "system_audio_permission", None)))
+
+    @objc.python_method
+    def _audio_permission_state(self, name):
+        memo = self._refresh_grants
+        cache_key = f"audio_state:{name}"
+        if memo is not None and cache_key in memo:
+            return memo[cache_key]
+        state = "unavailable"
+        if self._audio_permissions_available():
+            service = getattr(self.controller, "audio_service", None)
+            adapter = getattr(service, "adapter", None) if service is not None else None
+            if name == "system_audio":
+                check = getattr(adapter, "system_audio_permission", None)
+                if callable(check):
+                    state = check()
+            elif name == "microphone":
+                check = getattr(adapter, "mic_permission_status", None)
+                if callable(check):
+                    state = check()
+        if memo is not None:
+            memo[cache_key] = state
+        return state
+
+    @objc.python_method
+    def _start_audio_permission_request(self, key, direction, requester):
+        def worker():
+            try:
+                requester(direction, "")
+            finally:
+                AppHelper.callAfter(self._audio_permission_finished)
+
+        threading.Thread(target=worker, name=f"readiness-{key}-permission", daemon=True).start()
+
+    @objc.python_method
+    def _audio_permission_finished(self):
+        self._refresh_key = None
+        self.refresh()
+
+    @objc.python_method
+    def _request_audio_permission(self, key, direction):
+        from setup_card import request_permission
+        denied = self._audio_permission_state(key) == "denied"
+        service = getattr(self.controller, "audio_service", None)
+        adapter = getattr(service, "adapter", None) if service is not None else None
+        requester = getattr(adapter, "request_automatic_permission", None) if adapter is not None else None
+        if not callable(requester):
+            denied = True
+        request_permission(self.setup_flow.record, key,
+                           lambda: self._start_audio_permission_request(key, direction, requester),
+                           denied=denied)
+        self._refresh_key = None
+        self.refresh()
+
+    def requestSystemAudio_(self, _sender):
+        self._request_audio_permission("system_audio", "send")
+
+    def requestMicrophone_(self, _sender):
+        self._request_audio_permission("microphone", "mic_send")
 
     def relaunch_(self, _sender):
         """Opens this app again once this process has gone, which the single-instance lock needs,
@@ -10492,9 +10643,21 @@ class ControlWindow(AppKit.NSObject):
         )
         self.quit_handler()
 
+    @objc.python_method
+    def _explain_capture(self):
+        access, listening = self._setup_grants()
+        if not access:
+            message = tr("This Mac cannot send input. Allow Beamer in Accessibility.")
+        elif not listening:
+            message = tr("This Mac cannot send input. Allow Beamer in Input Monitoring.")
+        else:
+            message = tr("This Mac cannot send input yet. Relaunch Beamer to start capturing input.")
+        self._sidebar_select("readiness")
+        self._say(message, "fault")
+
     def toggleRedirect_(self, _sender):
-        if not self.controller.input_ready:
-            self._say(tr("Grant both Mac permissions first."), "fault")
+        if not self.controller.redirecting and not self.controller.input_ready:
+            self._explain_capture()
             return
         if not self.controller.redirecting and self.controller.can_wake:
             self.controller.wake()
@@ -10509,7 +10672,7 @@ class ControlWindow(AppKit.NSObject):
         if not bring_back and not self.controller.input_ready:
             self.controller.logger.info("crossing start method=menu edge=none")
             self.controller.logger.info("crossing result=refused reason=permissions_missing")
-            self._say(tr("Grant both Mac permissions first."), "fault")
+            self._explain_capture()
             return
         if not self.controller.set_redirecting(not bring_back, peer=peer, reason="menu"):
             self._say(self.controller.connection_status, "fault")
@@ -10571,9 +10734,15 @@ class ControlWindow(AppKit.NSObject):
         return tr("Input route: {route}").format(route=" → ".join(names))
 
     @objc.python_method
-    def _permission(self, status, button, granted):
-        status.set(tr("Granted") if granted else tr("Required"),
-                   ink="ink" if hasattr(status, "status_pill") else "signal" if granted else "amber")
+    def _permission(self, status, button, granted, *, required=True):
+        if granted:
+            label = tr("Granted")
+        elif required:
+            label = tr("Required")
+        else:
+            label = tr("Optional")
+        ink = "ink" if hasattr(status, "status_pill") else ("signal" if granted else "amber" if required else "ink_2")
+        status.set(label, ink=ink)
         # Granted, the state says so; a dead "Granted" button beside it only said it twice.
         motion.set_hidden(button.view, granted)
 
@@ -10601,8 +10770,12 @@ class ControlWindow(AppKit.NSObject):
         controller.start_input_capture()
 
     @objc.python_method
-    def _refresh_inputs(self, state, rows, response, access, listening, capture, capturing):
+    def _refresh_inputs(self, state, rows, response, access, post_event, listening, capture, capturing):
         controller = self.controller
+        audio_states = ((self._audio_permission_state("system_audio"),
+                         self._audio_permission_state("microphone"))
+                        if "readiness" in self.pages and self._audio_permissions_available()
+                        else ())
         # Mutable settings need a value snapshot: a reference misses in-place edits.
         # The rows, state and Rect values are frozen dataclasses and can be retained.
         # RTT values and expiry refresh before this cache; only response identity belongs here.
@@ -10610,7 +10783,7 @@ class ControlWindow(AppKit.NSObject):
         return (tuple(self.pages), json.dumps(vars(controller.cfg), sort_keys=True),
                 json.dumps(self.settings_store.current(), sort_keys=True), state, tuple(rows),
                 (response[0], response[2]),
-                access, listening, capture, capturing, controller.redirecting, controller.waking,
+                access, post_event, listening, capture, capturing, controller.redirecting, controller.waking,
                 controller.can_wake, controller.windows_locked,
                 controller.notch_range, self._crossing_state_args(), self.chosen_peer,
                 self.viewed_machine, tuple(sorted(getattr(controller, "desk_last_heard", {}).items())),
@@ -10620,11 +10793,12 @@ class ControlWindow(AppKit.NSObject):
                 self._peer_too_old(), self.panel.shortcut_destination(),
                 frozenset(controller.crossing_capable()), tuple(sorted(controller.crossing_display_map().items())),
                 # First-launch setup's Screen Recording step follows a grant made in System Settings.
-                self._grant("screen_recording"))
+                self._grant("screen_recording"), audio_states)
 
     @objc.python_method
     def _grant(self, name):
-        """One privacy grant: "accessibility", "input_monitoring" or "screen_recording".
+        """One privacy grant: "accessibility", "post_event", "input_monitoring",
+        "screen_recording", "system_audio" or "microphone".
 
         Each read is a TCC round trip; Input Monitoring and Screen Recording take about 6 ms each,
         and one refresh asked for both twice (its own inputs, then the setup card). Inside one
@@ -10635,8 +10809,12 @@ class ControlWindow(AppKit.NSObject):
             return memo[name]
         if name == "accessibility":
             value = accessibility_granted()
+        elif name == "post_event":
+            value = post_event_granted()
         elif name == "input_monitoring":
             value = input_monitoring_granted()
+        elif name in ("system_audio", "microphone"):
+            value = self._audio_permission_state(name) == "ready"
         else:
             import setup_card
             value = setup_card.screen_recording_granted()
@@ -10684,6 +10862,7 @@ class ControlWindow(AppKit.NSObject):
             self.app_beam_page.refresh()
         self._follow_first_peer()
         access = self._grant("accessibility")
+        post_event = self._grant("post_event")
         listening = self._grant("input_monitoring")
         self.retry_capture(access, listening)
         self._run_previews()
@@ -10695,7 +10874,7 @@ class ControlWindow(AppKit.NSObject):
         capturing, failure = controller.input_capture_state()
         capture = readiness.input_capture(access and listening, self.granted_at_launch, capturing, failure,
                                           int(not access) + int(not listening))
-        key = self._refresh_inputs(state, rows, response, access, listening, capture, capturing)
+        key = self._refresh_inputs(state, rows, response, access, post_event, listening, capture, capturing)
         unchanged = key == getattr(self, "_refresh_key", None) and not controller.redirecting
         # Keep live leaf statuses above this gate; only unchanged settings-row discovery can rest.
         if (not timed or not unchanged or self.panel.open
@@ -10716,9 +10895,9 @@ class ControlWindow(AppKit.NSObject):
         refused = any(row.state.key == "token" for row in rows)
         dormant = any(peerlist.dormant_reason(entry) for entry in controller.book.peers())
         self.sidebar.set_dots(pages.dots(access, listening, "token" if refused else state.key, dormant,
-                                        needs_relaunch=capture.needs_relaunch))
+                                        needs_relaunch=capture.needs_relaunch, post_event=post_event))
         if "readiness" in self.pages:
-            self._refresh_readiness(state, access, listening, capture)
+            self._refresh_readiness(state, access, post_event, listening, capture)
         if "computers" in self.pages:
             self._refresh_computers()
         if "crossing" in self.pages:
@@ -10729,9 +10908,15 @@ class ControlWindow(AppKit.NSObject):
             self._reflect()
 
     @objc.python_method
-    def _refresh_readiness(self, state, access, listening, capture):
+    def _refresh_readiness(self, state, access, post_event, listening, capture):
         self._permission(self.access_status, self.access_button, access)
+        self._permission(self.post_event_status, self.post_event_button, post_event)
         self._permission(self.input_status, self.input_button, listening)
+        if self._audio_permissions_available():
+            self._permission(self.system_audio_status, self.system_audio_button,
+                             self._grant("system_audio"), required=False)
+            self._permission(self.microphone_status, self.microphone_button,
+                             self._grant("microphone"), required=False)
         self.relaunch_button.view.setHidden_(not capture.needs_relaunch)
         capture_ink = {"neutral": "ink_2", "ready": "ink_2", "warning": "amber"}[capture.tone]
         self.capture_status.set(capture.text, ink=capture_ink)
@@ -10754,14 +10939,14 @@ class ControlWindow(AppKit.NSObject):
         peers = peerlist.desktops(controller.book.peers())
         first = peerlist.labels(peers, hide=cfg.hide_addresses)[peers[0]["token"]] if peers else None
         self.connection_note.set(self._shown(
-            tr("The address and port of {name}, the first computer paired. Another computer is changed by pairing it again.").format(name=first)
+            tr("Edit the first pairing ({name}) here. Pair other computers again to change their address.").format(name=first)
             if first else tr("No desktop is paired yet. Pairing a desktop fills the address and port in.")))
         mac = cfg.mac_address
         self.wake_state.set(self._shown(mac) if mac else tr("Not yet learned"), ink="ink" if mac else "ink_3")
         self.wake_hint.set(
             self._shown(tr("Crossing to {name} while it sleeps sends a wake-up packet and waits for it.").format(name=first or tr("the other computer")))
             if mac
-            else tr("Read from the network the first time this Mac connects; nothing to type.")
+            else tr("Beamer learns the hardware address on the first local connection.")
         )
         self._refresh_awdl_ui()
         self._refresh_local_control_status()
@@ -10844,12 +11029,20 @@ class _LaunchWatch(AppKit.NSObject):
         return self
 
     def launched_(self, note):
+        # AppKit vetoes a Quit Apple event before it reaches the delegate if
+        # a sheet is attached. Use the same teardown as the menu and socket.
+        NSAppleEventManager.sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID_(
+            self, "handleQuit:reply:", int.from_bytes(b"aevt", "big"), int.from_bytes(b"quit", "big"))
         self.tray.notices.ask()
         info = note.userInfo() or {}
         default_launch = info.get("NSApplicationLaunchIsDefaultLaunchKey")
         if login_item.is_background_launch(default_launch):
             self.tray.hidden = True
             self.tray.apply_activation_policy(window_open=False)
+
+    @objc.typedSelector(b"v@:@@")
+    def handleQuit_reply_(self, _event, _reply):
+        self.tray.quit_app()
 
 
 # What a click on the Dock icon does while no window is open. With the menu bar item switched off
@@ -10873,7 +11066,6 @@ class TrayApp(rumps.App):
         node_mode.require_full(settings_store.current())
         self.hidden = hidden
         self.notices = notices.Notices(logger)
-        self._audio_notices = {}
         self._last_refusal = ""
         self._refusal_notices = peerlist.RefusalThrottle()
         self.launch_watch = _LaunchWatch.alloc().initWithTray_(self)
@@ -10996,6 +11188,8 @@ class TrayApp(rumps.App):
             pressure_callback=self._driven_pressure,
             arrival_peer_callback=lambda peer, edge, x, y, current: self._driven_arrival(edge, x, y, protocol.id_text(peer), current),
             response_time_callback=self.tray_response_counter.request,
+            # The status tick samples macOS grants. Never poll System Settings on every mouse move.
+            accessibility_granted=lambda: self.control_window._capture_grants[0],
         )
         self.control_window.windows_input = self.windows_input
         identity = dict(controller.identity())
@@ -11062,16 +11256,19 @@ class TrayApp(rumps.App):
         super().__init__("Beamer", title=tr("Beamer • Local"), quit_button=None)
         self.tray_menu = TrayMenu.alloc().initWithOwner_menu_(self, self.menu._menu)
         self._quitting = False
-        if feature_flags.PAIRED_SETUP_ENABLED:
-            self._paired_setup_timer = AppTimer(lambda _timer: self.controller.paired_setup.poll(), 1.0)
-            controller.paired_setup = setup_once.DesktopSetup(
-                setup_once.journal(settings_store.path), controller.book, protocol.id_text(identity["id"]),
-                self._paired_setup_route, self._paired_setup_label,
-                self.control_window._paired_setup_apply, self.control_window._paired_setup_satisfied,
-                self._paired_setup_show, self._paired_setup_changed, lambda: controller.responder)
-            controller.book.setup_once_received = lambda *args: AppHelper.callAfter(self._receive_paired_setup, *args)
-            self.control_window._setup_peer_direction = self._switch_one_setup_direction
-            self._paired_setup_changed()
+        self._paired_setup_timer = AppTimer(lambda _timer: self.controller.paired_setup.poll(), 1.0)
+        controller.paired_setup = setup_once.DesktopSetup(
+            setup_once.journal(settings_store.path), controller.book, protocol.id_text(identity["id"]),
+            self._paired_setup_route, self._paired_setup_label,
+            self.control_window._paired_setup_apply, self.control_window._paired_setup_satisfied,
+            self._paired_setup_show, self._paired_setup_changed, lambda: controller.responder,
+            notice=lambda message: self.notices.post(tr("Beamer"), message))
+        controller.book.setup_once_received = lambda *args: AppHelper.callAfter(self._receive_paired_setup, *args)
+        self.control_window._setup_peer_direction = self._switch_one_setup_direction
+        cfg = controller.cfg
+        controller.paired_setup.migrate(settings_store.current().get("audio_follow"),
+                                        cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes)
+        self._paired_setup_changed()
         self._status_refresh_pending = False
         self.status_timer = AppTimer(self.refresh_status, 1.0)
         from file_drag_mac import NativeFileDrag
@@ -11551,14 +11748,14 @@ class TrayApp(rumps.App):
                 setup.direction(entry, **change)
         return bool(entries)
 
-    def _paired_setup_route(self, peer):
+    def _paired_setup_route(self, peer, cap=setup_once.CAPABILITY):
         controller = self.controller
         link = controller._peers_up.get(peer)
-        if setup_once.outgoing_link(link):
+        if setup_once.outgoing_link(link, cap):
             return True, link.post
         responder = controller.responder
         ident = protocol.read_id(peer)
-        if responder is not None and setup_once.CAPABILITY in responder.group_caps_of(ident):
+        if responder is not None and cap in responder.group_caps_of(ident):
             return True, lambda message: responder.send(ident, message)
         return bool((link is not None and link.live())
                     or (responder is not None and ident in responder.links())), None
@@ -11570,19 +11767,31 @@ class TrayApp(rumps.App):
 
     def _paired_setup_show(self, name, feature, answer):
         from setup_once_ui import show
-        return not self._quitting and show(self.control_window.window, name, feature, answer)
+        if self._quitting:
+            return False
+        window = self.control_window.window
+        if not window.isVisible():
+            if getattr(self, "_screen_request_notice", None) != name:
+                self._screen_request_notice = name
+                self.notices.post(tr("Beamer"), setup_once.prompt_text(name, feature),
+                                  open_settings=lambda: self.control_window.show("computers"))
+            return False
+        self._screen_request_notice = None
+        return show(window, name, feature, answer)
 
     def _paired_setup_changed(self):
+        self.controller.paired_setup.refresh_access(self.controller.audio_settings_changed,
+                                                    self.control_window._refresh_key_routes)
         self.control_window._reflect_paired_setup()
         timer = self._paired_setup_timer
-        if self._quitting or not self.controller.paired_setup.queue.needs_poll():
+        if self._quitting or not self.controller.paired_setup.needs_poll():
             if timer.is_alive():
                 timer.stop()
         elif not timer.is_alive():
             timer.start()
 
     def _receive_paired_setup(self, *args):
-        if feature_flags.PAIRED_SETUP_ENABLED and not self._quitting:
+        if not self._quitting:
             self.controller.paired_setup.receive(*args)
 
     def _hosted_pairing(self, entry):
@@ -12138,10 +12347,12 @@ class TrayApp(rumps.App):
 
     def _audio_approval_changed(self, changed_peer):
         from functools import partial
-        from core.audio_page_model import activate_audio_approval, audio_page_model, incoming_approval
+        from core.audio_page_model import activate_audio_approval, audio_page_model
         from automatic_audio import HearPrompt
 
         service = self.controller.audio_service
+        setup = getattr(self.controller, "paired_setup", None)
+        handled = setup and setup.follow_approval(service, changed_peer)
         window = self.control_window
         inline = (window.page == 'audio' and window._settings_window_active()
                   and window.window.isKeyWindow())
@@ -12151,17 +12362,10 @@ class TrayApp(rumps.App):
         _raw, _peer, _sound, _mic, offer, incoming = audio_page_model(settings, service)
         window.sidebar.set_audio_pending(incoming is not None)
         self.tray_menu.refresh()
-        notice = incoming_approval(settings, service, peer=changed_peer)
-        if not inline and notice:
-            peer, request, message = notice
-
-            if self._audio_notices.get(peer) != request:
-                self._audio_notices[peer] = request
-                self.notices.post(tr('Audio'), message,
-                                  audio_action=lambda allow: activate_audio_approval(
-                                      service, peer, request, lambda: self.open_audio_approval(peer), allow=allow))
-        if service.approvals.snapshot(changed_peer).state != 'incoming':
-            self._audio_notices.pop(changed_peer, None)
+        if handled:
+            if hasattr(self, "_hear_prompt_panel"):
+                self._hear_prompt_panel.hide()
+            return
         if inline or not (offer or incoming):
             if hasattr(self, '_hear_prompt_panel'):
                 self._hear_prompt_panel.hide()
@@ -12174,11 +12378,12 @@ class TrayApp(rumps.App):
                                  lambda: self.open_audio_approval(peer))
             self._hear_prompt_panel.show(message, (tr('Allow'), tr('Decline')),
                                          partial(service.respond_to_audio_approval, peer, request),
-                                         open_audio=open_audio)
+                                         open_audio=open_audio, deadline=service.approvals.snapshot(peer).expires_at)
         elif offer:
             ticket, message = offer
             self._hear_prompt_panel.show(message, (tr('Turn on'), tr('Not now')),
-                                         partial(service.respond_to_hear_prompt, ticket))
+                                         partial(service.respond_to_hear_prompt, ticket),
+                                         deadline=service.hear_prompt_deadline(ticket))
 
     def _audio_fix_highlighted(self):
         window = self.control_window
@@ -12195,24 +12400,36 @@ class TrayApp(rumps.App):
 
     def _file_receive_prompt(self, row):
         self._file_receive_prompts.append(row)
-        if self._file_receive_prompt_open:
-            return
-        self._file_receive_prompt_open = True
-        try:
-            while self._file_receive_prompts:
-                self._ask_file_receive(self._file_receive_prompts.pop(0))
-        finally:
-            self._file_receive_prompt_open = False
+        self._next_file_receive_prompt()
 
-    def _ask_file_receive(self, row):
+    def _next_file_receive_prompt(self):
+        from setup_once_ui import show_alert
+
         service = self.controller.file_transfers
-        ident, peer = row["id"], row["peer"]
-        if not service.receive_consent_pending(ident, peer):
+        while not self._file_receive_prompt_open and self._file_receive_prompts:
+            row = self._file_receive_prompts.pop(0)
+            ident, peer = row["id"], row["peer"]
+            if not service.receive_consent_pending(ident, peer):
+                continue
+            name = self.controller._name_of(protocol.id_text(bytes.fromhex(peer)))
+            alert = make_file_receive_prompt(name, row["name"], self.control_window._file_size(row["total"]))
+
+            def finished(response):
+                try:
+                    self._answer_file_receive(service, ident, peer, response)
+                finally:
+                    self._file_receive_prompt_open = False
+                    self._next_file_receive_prompt()
+
+            self._file_receive_prompt_open = True
+            try:
+                show_alert(alert, AppKit.NSAlertThirdButtonReturn, finished)
+            except Exception:
+                self._file_receive_prompt_open = False
+                raise
             return
-        name = self.controller._name_of(protocol.id_text(bytes.fromhex(peer)))
-        alert = make_file_receive_prompt(name, row["name"], self.control_window._file_size(row["total"]))
-        AppKit.NSApp.activateIgnoringOtherApps_(True)
-        response = alert.runModal()
+
+    def _answer_file_receive(self, service, ident, peer, response):
         if not service.receive_consent_pending(ident, peer):
             return
         if response == AppKit.NSAlertSecondButtonReturn:
@@ -12238,15 +12455,22 @@ class TrayApp(rumps.App):
             refresh = getattr(self, "_refresh_tray_state", None)
             if refresh is not None:
                 refresh()
-            throttle = getattr(self, "_refusal_notices", None)
-            if throttle is not None and not throttle.allow(message):
-                return
+        throttle = getattr(self, "_refusal_notices", None)
+        if throttle is not None and not throttle.allow(message):
+            return
         try:
             AppKit.NSBeep()
         except Exception:
             self.logger.exception("failed to beep for a user alert")
         try:
-            self.notices.post(link_state.shown(self.controller, title), link_state.shown(self.controller, message))
+            page = peerlist.notice_page(message)
+            window = getattr(self, "control_window", None)
+            if window is not None and window.window.isVisible():
+                window._say(message)
+                AppHelper.callLater(15, lambda: window._footer_message == message
+                                    and window._say(window._page_footer(window.page)))
+            options = {"open_settings": lambda: self.control_window.show(page)} if page else {}
+            self.notices.post(link_state.shown(self.controller, title), link_state.shown(self.controller, message), **options)
         except Exception:
             self.logger.exception("failed to show a user notification")
 
@@ -12296,6 +12520,8 @@ class TrayApp(rumps.App):
             self._node_management_window.refresh()
 
     def quit_app(self, _sender=None):
+        if getattr(self, "_quitting", False):
+            return
         self.logger.info("quitting Beamer")
         update_job = getattr(self.control_window, "_update_install_job", None)
         self._quitting = True
@@ -12363,19 +12589,38 @@ class TrayApp(rumps.App):
                 _safe("windows_input.stop", self.windows_input.stop)
             _safe("controller.stop", self.controller.stop)
         finally:
-            if update_job is not None and update_job.defer_quit(rumps.quit_application):
-                return
-            try:
-                nsapp = AppKit.NSApplication.sharedApplication()
-                if nsapp is not None:
-                    if nsapp.modalWindow() is not None:
-                        nsapp.abortModal()
-                    for win in list(nsapp.windows() or ()):
-                        win.orderOut_(None)
-            except Exception:
-                self.logger.exception("quit modal/window cleanup failed")
-            rumps.quit_application()
-            _wake_main_loop()
+            # Keep the update helper's cleanup, then use the same exit path.
+            if update_job is not None:
+                try:
+                    if update_job.defer_quit(lambda: _finish_quit(_safe)):
+                        return
+                except Exception:
+                    self.logger.exception("could not defer quit for the update")
+            _finish_quit(_safe)
+
+
+def _finish_quit(safe):
+    nsapp = AppKit.NSApplication.sharedApplication()
+
+    def dismiss(win):
+        sheet = win.attachedSheet()
+        if sheet is not None:
+            win.endSheet_returnCode_(sheet, AppKit.NSModalResponseCancel)
+        win.orderOut_(None)
+
+    def dismiss_windows():
+        if nsapp.modalWindow() is not None:
+            safe("abort_modal", nsapp.abortModal)
+        for win in list(nsapp.windows() or ()):
+            safe("dismiss_window", lambda: dismiss(win))
+
+    safe("dismiss_windows", dismiss_windows)
+    safe("terminate", rumps.quit_application)
+    # terminate: normally never returns. If a sheet is still animating out,
+    # let app.run() unwind into main's finally.
+    if nsapp is not None:
+        nsapp.stop_(None)
+        _wake_main_loop()
 
 
 _PENDING_MAIN_WAKES = set()

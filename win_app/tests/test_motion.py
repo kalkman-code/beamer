@@ -94,6 +94,64 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(picture._marks[("cap",)], 1.0)
         self.assertIn("hold Right Ctrl", picture.accessibleDescription())
 
+    def test_delayed_frame_past_deadline_snaps_and_finishes_on_same_drain(self):
+        from unittest.mock import patch
+
+        self.window.show()
+        self.app.processEvents()
+        now = [100.0]
+        with patch.object(self.motion.time, "monotonic", side_effect=lambda: now[0]):
+            self.motion.set_shown(self.row, False, started_at=now[0])
+            animation = self.motion._runs(self.row).get("shown")
+            self.assertIsNotNone(animation)
+            # Simulate a lagging Qt animation tick arriving after the 200 ms deadline.
+            now[0] += (self.motion.DURATION + 20) / 1000.0
+            animation.setCurrentTime(80)
+            self.assertEqual(self.row.maximumHeight(), 0)
+            self.app.processEvents()
+        self.assertTrue(self.row.isHidden())
+        self.assertFalse(self.motion.running(self.row, "shown"))
+        self.assertEqual(self.row.maximumHeight(), self.motion.QWIDGETSIZE_MAX)
+
+    def test_column_fit_skips_duplicate_slide_follows_while_already_awaited(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QScrollArea
+        import kvm_bridge_win
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        column = QWidget()
+        layout = QVBoxLayout(column)
+        row = QWidget()
+        row_layout = QVBoxLayout(row)
+        row_layout.addWidget(QLabel("Sliding card"))
+        layout.addWidget(row)
+        layout.addStretch(1)
+        scroll.setWidget(column)
+        scroll.resize(400, 300)
+        column_fit = kvm_bridge_win.ColumnFit(scroll, column)
+        scroll.show()
+        self.app.processEvents()
+        column_fit.fit()
+        try:
+            with patch.object(column_fit, "_activate_above", wraps=column_fit._activate_above) as activate:
+                self.motion.set_shown(row, False)
+                self.assertEqual(activate.call_count, 1)
+                # Repeated LayoutRequest / ensure_fit passes while already awaiting the slide
+                # must not re-activate layouts when the height has not changed.
+                column_fit._last_fit_size = None
+                column_fit.ensure_fit()
+                column_fit._slide_frame()
+                self.assertEqual(activate.call_count, 1)
+                # Moving to a new frame height still follows immediately.
+                animation = self.motion._runs(row).get("shown")
+                self.assertIsNotNone(animation)
+                animation.setCurrentTime(100)
+                self.assertGreaterEqual(activate.call_count, 2)
+                self.finish(row, "shown")
+        finally:
+            scroll.close()
+
 
 if __name__ == "__main__":
     unittest.main()

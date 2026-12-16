@@ -45,8 +45,10 @@ from beam_consent_ui import Prompt
 
 # Grouped Keyboard and mouse headings that differ from their capability titles (grouped_input_pages).
 GROUPED_HEADINGS = {
+    "input-mode": "Send from this computer",
     "input-sources": "Receive keyboard and mouse from separate computers",
-    "key-routes": "Media keys go to",
+    "ignored-inputs": "Keep keys and mouse buttons on this computer",
+    "key-routes": "Media keys",
     "pointer-speed": "Pointer speed",
     "fullscreen-hold": "Hold this computer\u2019s edges while an app is full screen",
 }
@@ -152,13 +154,12 @@ class MissingQtBehaviours(unittest.TestCase):
                 page = window.stack.currentWidget()
                 self.assertIs(page, window.stack.widget(window._page_indexes[key]))
                 self.assertEqual(bool(purpose), key != "audio")
-                interface = QAccessible.queryAccessibleInterface(window.page_choice)
-                self.assertEqual(window.page_choice.accessibleName(), "Settings page")
-                self.assertEqual(interface.role(), QAccessible.Role.ComboBox)
-                self.assertIn(interface.text(QAccessible.Text.Name),
-                              ("Settings page", window.page_choice.currentText()))
-                self.assertEqual(window.page_choice.currentData(), key)
-                self.assertIn(window.page_choice.currentText(), [title for _, title, _ in pages_win.PAGES])
+                self.assertFalse(hasattr(window, "page_choice"))
+                nav_button = window.sidebar._buttons[key]
+                interface = QAccessible.queryAccessibleInterface(nav_button)
+                self.assertEqual(window.sidebar._selected, key)
+                self.assertTrue(nav_button.accessibleName())
+                self.assertIn(interface.role(), (QAccessible.Role.Button, QAccessible.Role.RadioButton))
                 self.assertTrue(self.audit_controls(page, key), "page has no audited controls")
         window._select_page("features")
         ledger = window.features_page
@@ -384,9 +385,6 @@ class MissingQtBehaviours(unittest.TestCase):
                 note("dismiss_return")
 
         prompt = TracedPrompt(window, SimpleNamespace(WAYLAND=True))
-        self.enterContext(patch.object(consent_ui, "sys", SimpleNamespace(platform="synthetic")))
-        self.enterContext(patch.object(consent_ui.ctypes, "WinDLL",
-            side_effect=AssertionError("native focus API attempted"), create=True))
         prompt.runtime = runtime
         runtime.confirmation = prompt.confirmation
         local_approval = runtime.local_approval

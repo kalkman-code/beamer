@@ -57,13 +57,13 @@ class ScreenViewFeature:
         self.service.tick()
         self._sync_timer()
 
-    def can_toggle(self, peer):
+    def can_toggle(self, peer, *, peers=None):
         setup = getattr(self.controller, "paired_setup", None)
-        return self.service.available(peer) or bool(setup and setup.can_set_up_screen(peer))
+        return self.service.available(peer) or bool(setup and setup.can_set_up_screen(peer, peers=peers))
 
-    def caption(self, peer):
+    def caption(self, peer, *, peers=None):
         setup = getattr(self.controller, "paired_setup", None)
-        return setup.screen_caption(peer) if setup and setup.can_set_up_screen(peer) else tr("View screen")
+        return setup.screen_caption(peer) if setup and setup.can_set_up_screen(peer, peers=peers) else tr("View screen")
 
     def toggle(self, peer):
         if self._closed:

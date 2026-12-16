@@ -85,6 +85,7 @@ class MotionOrigin(unittest.TestCase):
             _display_peer_result={"routes": [], "inactive": {}},
             _current_displays=lambda: [(0, 0, 100, 100)], logger=logging.getLogger(__name__),
             _local_action_pointer=None, _crossing_failed=False, _crossing_failed_at=0,
+            _waiting_for_interior_motion=False, _explain_edge=lambda *args, **kwargs: None,
             _handle_display_peer_mouse=lambda *_: False,
             _modifier_crossing_held=lambda _: False,
             crossing_paused=False, crossing_held=False, drawing_hold=False, redirecting=False, receiving=False, full_screen_app=None,
@@ -148,6 +149,7 @@ class MapDrawnActionDisplays(unittest.TestCase):
 
     def backend(self, stable, indexed):
         ns = source("local_actions_mac.py", {"Backend"}, dict(
+            local_actions=local_actions,
             desktop_mac=SimpleNamespace(stable_display_map=lambda: stable, display_map=lambda: indexed)))
         return ns["Backend"](SimpleNamespace())
 

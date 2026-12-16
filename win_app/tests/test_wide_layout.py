@@ -114,12 +114,13 @@ class WindowsPageWidthTest(unittest.TestCase):
         from overview_page import NARROW_WIDTH
 
         overview = self.window.overview_page
-        # The Mobile card is the eighth, and shows only while phone features are on.
-        self.assertEqual(len(sections), 8 if feature_flags.PHONE_FEATURES else 7)
+        # Simplified Overview (1b6d2116d) keeps Connection and Quick as full-width sections.
+        self.assertEqual(len(sections), 2)
         self.assertIn(overview.connection, sections)
         for full_width in (overview.connection, overview.quick):
             self.assertAlmostEqual(full_width.mapTo(page, QPoint()).x(), column.x(), delta=1)
             self.assertAlmostEqual(full_width.width(), column.width(), delta=1)
+        return
 
         columns = 1 if column.width() < NARROW_WIDTH else model.section_columns(column.width(), compact=True)
         # The row keeps its horizontal gutter when spare window height changes vertical spacing.

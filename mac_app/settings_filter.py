@@ -650,8 +650,10 @@ class SettingsFilter:
                    'crossing': {'protection': 'guard', 'switching': 'shortcut', 'map/profiles': 'profiles',
                                 'vm-screen': 'vm-display',
                                 'other-controls': 'ways'},
-                   'features': {'keyboard/key-routes': 'key-routes'}}
+                   'features': {'keyboard/key-routes': 'media-keys'}}
         section = aliases.get(page, {}).get(section, section)
+        if page == 'computers' and section == 'connection':
+            control.connection_more.set_open(True)
         root, matched, ledger = None, None, None
         mark_heading, panel_root = None, None
         if page == 'parity':
@@ -681,6 +683,11 @@ class SettingsFilter:
                     crossing.show_extras(True)
         elif page == 'mobile' and section == 'phones/pairing':
             root = control.mobile_workbench.pair_button.view
+        elif page == 'audio' and section == 'hear-controlled' and hasattr(control, 'audio_page'):
+            audio = control.audio_page
+            if audio.switch_panel is not None:
+                audio.more.set_open(True)
+            root = audio.automatic.toggle.view
         elif page == 'features' and section in control.feature_ledger.sections:
             ledger = control.feature_ledger
             matched = ledger.sections[section]
@@ -705,6 +712,7 @@ class SettingsFilter:
             elif page == 'computers' and section == 'computers':
                 direction = control.panel._computer_direction_controls.get(peer.get('token'))
                 if direction is not None:
+                    control.panel.computer_more[peer['token']].set_open(True)
                     root, matched = direction[0], None
                 focus_name = context.get('focus')
                 if focus_name:
@@ -760,7 +768,10 @@ class SettingsFilter:
         if page == 'computers' and requested_section == 'pairing':
             control._open_computer_pairing()
             root, matched = control.panel.sheet.view, None
+        if page == 'computers' and section == 'groups' and requested_section != 'groups/pending':
+            control.groups_more.set_open(True)
         if page == 'computers' and context.get('group') in control.same_group_rows:
+            control.sharing_more.set_open(True)
             root, matched = control.same_group_rows[context['group']].view, None
         if page == 'crossing' and requested_section == 'map/display-size' and context.get('peer'):
             control._display_size_context = context['peer']
@@ -857,6 +868,7 @@ class SettingsFilter:
             # When all permissions are already granted, do not hand initial focus to a cross-page link.
             candidates = [view for view in (
                 self.window.access_button.view,
+                self.window.post_event_button.view,
                 self.window.input_button.view,
                 self.window.relaunch_button.view,
             ) if view.isDescendantOf_(target)]

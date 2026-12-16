@@ -5,7 +5,7 @@ from PySide6.QtGui import QIntValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout, QSizePolicy, QScrollArea, QSpinBox, QComboBox, QLineEdit
 
 from core.i18n import N_, tr
-from core import crossing_resistance, protocol, crossing_state, drawn, edge_segments, feature_flags, identify_screens, profiles, screen_names, screen_options, screen_sizes, ways
+from core import crossing_resistance, peerlist, protocol, crossing_state, drawn, edge_segments, feature_flags, identify_screens, profiles, screen_names, screen_options, screen_sizes, ways
 from crossing_ledger import _Flow
 from crossing_page_qt import CrossingPage
 from grouped_settings import (SectionPanel, OptionRow, ChildWell, GroupCaption, DisclosureRow, details,
@@ -339,8 +339,6 @@ class GroupedCrossingPage(CrossingPage):
         widgets.detach_widget(self.arrange_button)
         self.arrange_button.setParent(self)
         self.arrange_button.hide()
-        self.precision_button = previous.precision_button
-        self.precision_button.hide()
         self.map_stage = previous.map_stage
         self.map_controls = previous.map_controls
         self.map_controls.setMinimumHeight(0)
@@ -469,7 +467,7 @@ class GroupedCrossingPage(CrossingPage):
         for field, label in ((self.resolution_width, tr("Width in pixels")),
                              (self.resolution_height, tr("Height in pixels"))):
             field.setAccessibleName(label)
-            field.setValidator(QIntValidator(1, screen_sizes.MAX_PIXELS, field))
+            field.setValidator(QIntValidator(1, 999999, field))
             field.setFixedWidth(72)
             field.returnPressed.connect(self._apply_resolution)
         resolution_line.addWidget(self.resolution_width)
@@ -538,6 +536,11 @@ class GroupedCrossingPage(CrossingPage):
             lambda value: self.owner._profile_event(crossing_state.set_crossing_resistance, value))
         map_panel.add(_switch(self.same_resistance))
         self.crossing_sharing = map_panel.add(_switch(owner.same_ways_switch))
+        settings = owner._window_settings()
+        sharing_title = profiles.crossing_sharing_title(settings, hide=owner._hide_addresses())
+        self.crossing_sharing.title.setText(sharing_title)
+        owner.same_ways_switch.setAccessibleName(sharing_title)
+        self.crossing_sharing.setVisible(bool(peerlist.desktops(settings.get("peers", []))))
 
         # Secondary deck: Custom edges reset + VM + Display size + ledger (Paint UI removed).
         self.advanced_back_button = widgets.ActionButton(tr('Back to Crossing'))
@@ -802,7 +805,8 @@ class GroupedCrossingPage(CrossingPage):
         w = self.owner
         self._convert_module(w.way_home_module, exclude=(w.shake_home_switch, w.shake_sensitivity,
             w.home_pill_switch, w.escape_home_switch, w.escape_home_note,
-            w.cursor_centering_label, w.cursor_centering_choice.view, w.cursor_centering_note))
+            w.cursor_centering_label, w.cursor_centering_choice.view, w.cursor_centering_note,
+            w.centre_pointer_on_leave_switch, w.centre_pointer_on_leave_note))
         row = section.add(_switch(w.shake_home_switch))
         well = row.add_well(ChildWell())
         self.shake_well = well
@@ -821,7 +825,12 @@ class GroupedCrossingPage(CrossingPage):
         centering_box.layout().addWidget(widgets.detach_widget(w.cursor_centering_note))
         cursor_centering = mode.add(OptionRow(tr('Pointer landing'), content=centering_box))
         self.cursor_centering_row = cursor_centering
-        self.extracted_rows[w.way_home_module] = [row, home_pill, escape_home, cursor_centering]
+        centre_on_leave = mode.add(_switch(w.centre_pointer_on_leave_switch))
+        attach_note(centre_on_leave, w.centre_pointer_on_leave_note)
+        self.centre_pointer_on_leave_row = centre_on_leave
+        self.extracted_rows[w.way_home_module] = [
+            row, home_pill, escape_home, cursor_centering, centre_on_leave,
+        ]
 
     def _shortcut(self, section):
         w = self.owner
@@ -958,22 +967,41 @@ class GroupedCrossingPage(CrossingPage):
             self.owner._profile_event(crossing_state.set_screen_landing, self.selected_screen[1],
                                       self.landing_choice.itemData(index))
 
+    def _selected_detected(self):
+        if self.selected_screen is None:
+            return None
+        machine, display = self.selected_screen
+        tile = self.owner.atlas_canvas.tiles.get(machine, {})
+        return screen_sizes.detected(tile, display)
+
     def _apply_resolution(self):
-        if not (self.resolution_width.hasAcceptableInput() and self.resolution_height.hasAcceptableInput()):
-            self.resolution_feedback.show()
-            self.resolution_feedback.setText(tr("Enter a width and height in pixels."))
+        if self.selected_screen is None:
             return
-        self._save_resolution((int(self.resolution_width.text()), int(self.resolution_height.text())))
+        try:
+            pixels = (int(self.resolution_width.text().strip()), int(self.resolution_height.text().strip()))
+        except ValueError:
+            pixels = ()
+        detected = self._selected_detected()
+        problem = screen_sizes.validate_custom_pixels(pixels, detected)
+        if problem:
+            self.resolution_feedback.show()
+            self.resolution_feedback.setText(screen_sizes.feedback_message(problem, detected))
+            return
+        self._save_resolution(pixels)
 
     def _save_resolution(self, pixels):
         if self.selected_screen is None:
             return
+        detected = self._selected_detected()
         outcome = self.owner._profile_event(crossing_state.set_screen_resolution, *self.selected_screen, pixels)
         if outcome:
+            self.resolution_feedback.clear()
+            self.resolution_feedback.hide()
             self._refresh_screen_editor()
         else:
+            reason = getattr(self.owner, "_last_profile_event_reason", "") or "size_arrangement"
             self.resolution_feedback.show()
-            self.resolution_feedback.setText(tr("That size would overlap a screen or change a crossing."))
+            self.resolution_feedback.setText(screen_sizes.feedback_message(reason, detected))
 
     def _refresh_screen_editor(self):
         atlas = self.owner.atlas_canvas

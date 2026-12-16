@@ -6,9 +6,28 @@ import shlex
 import threading
 import time
 
-from core import feature_flags, shell_targets, virtual_desktops, ways, server_ssh
+from core import feature_flags, screen_names, shell_targets, virtual_desktops, ways, server_ssh
 
 LOGGER = logging.getLogger(__name__)
+
+
+def action_displays(stable, indexed, tile=None):
+    """Keep native keys first for pointer lookups. Only alias unambiguous map screens."""
+    shown = dict(stable)
+    for index, rect in indexed.items():
+        matches = [key for key, screen in stable.items() if screen == rect]
+        if index in shown or len(matches) != 1:
+            continue
+        expected = screen_names.hardware_id(tile, index)
+        if not expected or expected == matches[0]:
+            shown[index] = rect
+    return shown
+
+
+def display_aliases(displays):
+    """Fold numeric map keys into the same physical choice in the action editor."""
+    return {index: key for index, rect in displays.items() if index.isdecimal()
+            for key, screen in displays.items() if not key.isdecimal() and screen == rect}
 
 
 def shell_unavailable_reason(target, *, platform, windows=None):
@@ -96,6 +115,7 @@ class Runtime:
         self._ssh_last = {}
         self._held = ()
         self._queued = None
+        self._command_guard = None
         self._observed = None
         self._saved = copy.deepcopy(self.engine.config)
         self.last_decision = virtual_desktops.Decision()
@@ -142,6 +162,7 @@ class Runtime:
                 self._saved = copy.deepcopy(cleaned)
                 self._observed = None
                 self._queued = None
+                self._command_guard = None
                 self.last_decision = virtual_desktops.Decision()
 
     def invalidate(self):
@@ -153,15 +174,31 @@ class Runtime:
         with self._lock:
             self.engine.cancel()
             self._queued = None
+            self._command_guard = None
             self.last_decision = virtual_desktops.Decision()
 
     def request_active(self, request_id):
         with self._lock:
-            return self.engine.request_active(request_id)
+            if not self.engine.request_active(request_id):
+                return False
+            if self._command_guard is not None:
+                guarded_id, allowed = self._command_guard
+                if request_id == guarded_id:
+                    try:
+                        if allowed():
+                            return True
+                    except Exception:
+                        LOGGER.exception("Could not confirm desktop action permission")
+                    self.engine.cancel()
+                    self._command_guard = None
+                    return False
+            return True
 
     def complete(self, request_id, status):
         with self._lock:
             pending = self.engine._pending
+            if status != "queued" and self._command_guard and self._command_guard[0] == request_id:
+                self._command_guard = None
             try:
                 traversal = self.engine._traversal
                 if traversal is not None and traversal.request_id == request_id:
@@ -209,8 +246,15 @@ class Runtime:
             if (chord in config["shortcuts"].values()
                     or chord in config["numbered_shortcuts"].values() or len(matches) != 1):
                 return False
+            guard = None
+            peer = matches[0].get("peer")
+            if peer:
+                session = self.backend.remote_session(peer)
+                if session is None:
+                    return False
+                guard = lambda: self.backend.remote_session(peer) is session
             notify = self._record_activity()
-            self._queued = self._clock() + 2, matches[0], chord, None
+            self._queued = self._clock() + 2, matches[0], chord, guard
         if notify is not None:
             notify()
         return True
@@ -269,9 +313,14 @@ class Runtime:
             if result.kind == "pass" and self.engine._pending is not None:
                 return
             self._queued = None
+            # AppKit posts the switch to the main thread. Keep checking the
+            # original permission and connection until the native post.
+            self._command_guard = ((result.request_id, allowed)
+                                   if result.kind == "switch" and allowed is not None else None)
             self.last_decision = result
             self._feedback(result)
-            self._dispatch(result)
+            if self._command_guard is None or self.request_active(result.request_id):
+                self._dispatch(result)
         except Exception:
             self._queued = None
             self.engine.cancel()

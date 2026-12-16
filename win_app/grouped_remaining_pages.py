@@ -7,10 +7,8 @@ from PySide6.QtWidgets import QComboBox, QWidget, QVBoxLayout, QScrollArea, QLab
 import widgets
 import tokens
 import theme
-import feature_previews
 from core.i18n import N_, tr
-from core.transfer_preview import PAIR_WIDTH
-from grouped_settings import SectionPanel, OptionRow, ChildWell, attach_note, is_note, place_note
+from grouped_settings import SectionPanel, OptionRow, ChildWell, DisclosureRow, attach_note, is_note, place_note
 
 
 def _chip(scope):
@@ -117,11 +115,12 @@ def _group_pinned_portal(owner, root):
     module = root.findChild(widgets.Module)
     layout = module.body
     enabled = OptionRow(content=portal.enabled)
-    # As on the Mac: the choices the switch opens sit in its card's well, its note under them.
-    well = enabled.add_well(ChildWell())
+    well = ChildWell()
     rows = {row.control: row for row in root.findChildren(OptionRow) if row.control is not None}
-    for key, label in (("peer", N_("Drop target computer")), ("screen", N_("Screen")),
-                       ("position", N_("Position"))):
+    for key, label, help_text in (
+            ("peer", N_("Drop target computer"), N_("Files dropped on the target are offered to this computer.")),
+            ("screen", N_("Screen"), N_("Choose which display shows the target.")),
+            ("position", N_("Position"), N_("Place the target on an edge or in a corner."))):
         control = getattr(portal, key)
         # The legacy caption held a menu at least 320 px wide, past the well's indent at 480 px.
         # A well's menu instead grows to its longest choice up to CHOICE_CAP (Russian needs more
@@ -135,8 +134,7 @@ def _group_pinned_portal(owner, root):
         layout.removeWidget(previous)
         previous.hide()
         previous.control = None
-        if key == "peer":
-            attach_note(row, widgets.label(tr("Files dropped on the target are offered to this computer."), "note", wrap=True))
+        attach_note(row, widgets.label(tr(help_text), "note", wrap=True))
         well.add(row)
     figure = portal.idle_opacity_figure
     opacity = OptionRow(tr("Visibility when idle"), figure, child=True, content=portal.idle_opacity)
@@ -144,16 +142,19 @@ def _group_pinned_portal(owner, root):
     layout.removeWidget(previous)
     previous.hide()
     previous.control = None
-    attach_note(opacity, widgets.label(tr("Set how visible the drop target is when the pointer is away from it."), "note", wrap=True))
+    attach_note(opacity, widgets.label(tr("Choose how bright the target stays when you move away."), "note", wrap=True))
     well.add(opacity)
-    well.add(OptionRow(content=portal.receive, child=True))
+    arrivals = OptionRow(content=portal.receive, child=True)
+    attach_note(arrivals, widgets.label(tr("Show a notice once Beamer has checked the received files."), "note", wrap=True))
+    well.add(arrivals)
     attach_note(enabled, portal.note)
     layout.addWidget(enabled)
     layout.addWidget(OptionRow(content=portal.status))
+    return well
 
 
 class _Page(QWidget):
-    def __init__(self, owner, key, old):
+    def __init__(self, owner, key, groups):
         super().__init__()
         self.setProperty('vernier', 'plain')
         self._active_capability = None
@@ -161,93 +162,73 @@ class _Page(QWidget):
         self.always_open = True
         self._records, self.sections, self.disclosures = [], {}, []
         self._search_targets = {}
-        self.legacy = old
-        old._retired = True
-        old.hide()
-        old._adapt_timer.stop()
-        for item in list(old._inline_controls):
-            old._restore_inline(item)
-        # Conversion extracts controls from their original rows. Retire their old
-        # page observers while those descendants still belong to the original roots.
-        for _item, capability in old._records:
-            for view in (capability.controls, *capability.controls.findChildren(QWidget)):
-                view.removeEventFilter(old)
         self._on_select = lambda value: owner._ledger_page_selected(key, value)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(round(tokens.GROUPED['section_gap']))
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         app_groups = {}
-        for _item, capability in old._records:
-            root = capability.controls
-            root.setMinimumHeight(0)
-            root.setMaximumHeight(16777215)
-            _convert_rows(root, owner if key == 'app' else None, nested=key != 'app')
-            if key == 'app':
-                title = ('This window' if capability.key in ('appearance', 'window-size', 'language') else
-                         'Startup and window' if capability.key in ('startup', 'tray') else 'Support')
-                panel = app_groups.get(title)
-                if panel is None:
-                    panel = SectionPanel(tr(title))
+        for _group_title, items in groups:
+            for capability in items:
+                root = capability.controls
+                root.setMinimumHeight(0)
+                root.setMaximumHeight(16777215)
+                _convert_rows(root, owner if key == 'app' else None, nested=key != 'app')
+                if key == 'app':
+                    title = ('This window' if capability.key in ('appearance', 'window-size', 'language') else
+                             'Startup and window' if capability.key in ('startup', 'tray') else 'Support')
+                    panel = app_groups.get(title)
+                    if panel is None:
+                        panel = SectionPanel(tr(title))
+                        layout.addWidget(panel)
+                        app_groups[title] = panel
+                    self._search_targets[capability.key] = _fill(panel, root)
+                elif key == 'advanced' and capability.key == 'frame-rate':
+                    # As on the Mac: an Animation section whose one row names the setting and holds
+                    # its switch at the row's edge, centred, instead of a bare switch atop an empty card.
+                    panel = SectionPanel(tr('Animation'), _chip(capability.scope))
+                    panel.add(OptionRow(tr('Frame rate'), owner.frame_rate_choice.view))
+                    root.hide()
                     layout.addWidget(panel)
-                    app_groups[title] = panel
-                self._search_targets[capability.key] = _fill(panel, root)
-            elif key == 'advanced' and capability.key == 'frame-rate':
-                # As on the Mac: an Animation section whose one row names the setting and holds
-                # its switch at the row's edge, centred, instead of a bare switch atop an empty card.
-                panel = SectionPanel(tr('Animation'), _chip(capability.scope))
-                panel.add(OptionRow(tr('Frame rate'), owner.frame_rate_choice.view))
-                root.hide()
-                layout.addWidget(panel)
-            else:
-                if key == 'transfers' and capability.key == 'pinned-portal':
-                    _group_pinned_portal(owner, root)
-                if key == 'advanced':
-                    # The section's scope chip already says This PC; an inner card and eyebrow
-                    # repeated it and inset the rows a second time.
-                    for module in root.findChildren(widgets.Module):
-                        module.eyebrow.hide()
-                        widgets.embed_card(module)
-                if key == 'transfers':
-                    # A section named as its block is ("Clipboard", "Pinned portal") needs the name
-                    # once. A heading that carries the Alpha mark stays, to keep the mark.
-                    for module in root.findChildren(widgets.Module):
-                        if (module.eyebrow.text().casefold() == tr(capability.title).casefold()
-                                and not isinstance(module.eyebrow.parentWidget(), widgets._AlphaLine)):
-                            module.eyebrow.hide()
-                panel = SectionPanel(tr(capability.title), _chip(capability.scope))
-                if key == 'transfers' and capability.key == 'file-sending':
-                    picture = feature_previews.picture(capability.key)
-                    gap = round(tokens.SIDE_BY_SIDE_GAP)
-                    pair = widgets.SideBySide(picture, root, gap=gap, beside_threshold=2 * PAIR_WIDTH + gap)
-                    for view in (picture, root):
-                        pair.layout().setAlignment(view, Qt.AlignmentFlag.AlignTop)
-                    panel.add(OptionRow(content=pair))
-                if key == 'transfers' and capability.key == 'file-receiving':
-                    panel.add(OptionRow(content=feature_previews.picture(capability.key)))
-                if key == 'transfers' and capability.key == 'pinned-portal':
-                    # Its rows are cards of their own, as on the Mac. A card round them left the
-                    # well's menu too narrow at 480 px for a localised computer name.
-                    panel.body.addWidget(widgets.detach_widget(root))
-                elif key != 'transfers' or capability.key != 'file-sending':
-                    content = OptionRow(content=root)
+                else:
+                    details = None
                     if key == 'advanced':
-                        holder = content.body.itemAt(1).widget()
-                        margins = holder.layout().contentsMargins()
-                        holder.layout().setContentsMargins(margins.left(), 0, margins.right(), margins.bottom() + 10)
-                    panel.add(content)
-                root.show()
-                layout.addWidget(panel)
-            capability = replace(capability, controls=panel)
-            self.sections[capability.key] = panel
-            self._records.append((panel, capability))
-            for view in (root, *root.findChildren(QWidget)):
-                view.removeEventFilter(old)
-        # Queued legacy fits must not claim the controls after the page has moved them.
-        old._records = []
-        old._group_roots = []
-        old._active_capability = None
-        old._adapt_timer.stop()
+                        # The section's scope chip already says This PC; an inner card and eyebrow
+                        # repeated it and inset the rows a second time.
+                        for module in root.findChildren(widgets.Module):
+                            module.eyebrow.hide()
+                            widgets.embed_card(module)
+                    panel = SectionPanel(tr(capability.title), '' if key == 'transfers' else _chip(capability.scope))
+                    if key == 'transfers':
+                        if capability.key == 'pinned-portal':
+                            details = _group_pinned_portal(owner, root)
+                        elif capability.key == 'clipboard':
+                            details = widgets.detach_widget(owner.clipboard_privacy.details)
+                        elif capability.key == 'file-receiving':
+                            details = widgets.detach_widget(owner.files_page.receive_details)
+                        for module in root.findChildren(widgets.Module):
+                            widgets.embed_card(module)
+                            if not isinstance(module.eyebrow.parentWidget(), widgets._AlphaLine):
+                                module.eyebrow.hide()
+                    if key == 'transfers' and capability.key == 'pinned-portal':
+                        panel.body.addWidget(widgets.detach_widget(root))
+                    else:
+                        content = OptionRow(content=root)
+                        if key == 'advanced':
+                            holder = content.body.itemAt(1).widget()
+                            margins = holder.layout().contentsMargins()
+                            holder.layout().setContentsMargins(margins.left(), 0, margins.right(), margins.bottom() + 10)
+                        panel.add(content)
+                    if details is not None:
+                        details.setProperty('vernier', 'plain')
+                        more = panel.add(DisclosureRow(tr('More'), details))
+                        more.button.setAccessibleName(tr('More about {section}').format(section=panel.title.text()))
+                        self.disclosures.append(more)
+                    root.show()
+                    layout.addWidget(panel)
+                capability = replace(capability, controls=panel)
+                self.sections[capability.key] = panel
+                self._records.append((panel, capability))
         self.back_shortcut = QShortcut(QKeySequence('Alt+Left'), self)
         self.back_shortcut.activated.connect(self.collapse_all)
 
@@ -311,16 +292,14 @@ def apply(owner, page_key, page):
     layout.setSpacing(round(tokens.GROUPED['section_gap']))
     owner.__dict__.setdefault('remaining_headers', {})[page_key] = header
     if page_key in ('app', 'transfers', 'advanced'):
-        old = owner._page_ledgers[page_key]
-        index = layout.indexOf(old)
-        layout.removeWidget(old)
-        replacement = _Page(owner, page_key, old)
-        layout.insertWidget(index, replacement)
-        old.setParent(replacement)
-        old.hide()
+        groups = owner._pending_page_groups.pop(page_key)
+        replacement = _Page(owner, page_key, groups)
+        insert_at = (layout.indexOf(owner.profile_indicators[page_key]) + 1
+                     if page_key in owner.profile_indicators and layout.indexOf(owner.profile_indicators[page_key]) >= 0
+                     else 1)
+        layout.insertWidget(insert_at, replacement)
         owner._page_ledgers[page_key] = replacement
-        if old in owner._capability_ledgers:
-            owner._capability_ledgers[owner._capability_ledgers.index(old)] = replacement
+        owner._capability_ledgers.append(replacement)
         owner.remaining_panels[page_key] = list(replacement.sections.values())
     elif page_key == 'mobile':
         owner.mobile_page.grouped()

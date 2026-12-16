@@ -19,6 +19,7 @@ and a push through a zone picks that zone's peer.
 """
 
 import collections
+import copy
 import ipaddress
 import logging
 import os
@@ -39,6 +40,7 @@ except ModuleNotFoundError:
     from win_app import keyboard_language
 from core import clipboard as clipboard_module
 from core import media_key_policy
+from core import key_routes
 from core import keytable
 from core import owner as owner_module
 from core import peerlist
@@ -90,10 +92,8 @@ INPUT_TYPES = protocol.INPUT_TYPES
 
 # What the owner's reasons for bringing input home say, naming the machine (WIRE.md section 5).
 HOME_REASONS = {
-    "not_allowed": N_("{name} does not accept input from this one"),
+    "not_allowed": N_("{name} does not accept input from this computer. On {name}, change Input direction in Computers."),
     "sent_home": N_("{name} sent the input back"),
-    "link_lost": N_("Lost the link to {name}"),
-    "no_answer": N_("{name} did not answer"),
     "refused": N_("{name} would not take the input"),
     "malformed": N_("{name} would not take the input"),
 }
@@ -230,6 +230,7 @@ class LinkSender:
         self._clipboard_channel = clipboard_module.ClipboardChannel(
             lambda peer, message: self.links.post(peer, message), self._received_clipboard_bundle,
             allowed=self._clipboard_receive_allowed,
+            receive_enabled=lambda: self._clipboard_options().get("receive_enabled", True),
             enabled=lambda: self._clipboard_options().get("send_enabled", True),
             progress=clipboard_progress, clock=clock,
         )
@@ -360,6 +361,8 @@ class LinkSender:
         self.paired_callback: Optional[Callable] = None
         self.link_callback: Optional[Callable[[bytes, bool], None]] = None
         self.key_route_changed = None
+        self._blocked_push = crossing_gate.BlockedPush()
+        self._inactive_edges = []
         # Where this machine's letters take their case from (WIRE.md section 7), for a capture that
         # composes them itself and an app that says `caps_case`: `caps_case(True)` when keyboard
         # input lands on a peer with that capability, `caps_case(False)` otherwise, and
@@ -1521,6 +1524,29 @@ class LinkSender:
         self._report(actions)
         return not any(action is owner_module.LOCAL for action in actions)
 
+    def _explain_edge(self, reason, dx, dy):
+        models = self._models if reason else self._inactive_edges
+        if not models or self.on_alert is None:
+            return
+        try:
+            pointer = self._desktop_module().cursor_position()
+            for peer, model in models:
+                if model._at_edge(self._cached_monitors(), pointer, self._cached_display_map()):
+                    if not reason:
+                        if self._owner.held_back(peer):
+                            return
+                        if self._owner.input_mode != "both":
+                            reason = "split"
+                        elif self._peers[peer].get("send") is not True:
+                            reason = "disabled"
+                        else:
+                            reason = "receive" if self._accepts.get(peer) is False else "offline"
+                    if self._blocked_push.allow(peer, reason, model._outward(dx, dy)):
+                        self._alert(crossing_gate.explanation(reason, self._name(peer), self._setting("crossing_modifier", "")))
+                    return
+        except Exception:
+            LOGGER.debug("Could not identify the paused edge", exc_info=True)
+
     def _press_edge(self, dx, dy) -> None:
         """One raw movement while input is still this PC's. Feeds the zone models, the same ones
         the responder uses for a driven pointer, so the border behaves identically whichever side
@@ -1534,6 +1560,7 @@ class LinkSender:
         INJECTED_MARK and never arrives, so what does is this PC's own mouse, and its push out
         means the pointer is going on with this mouse behind it."""
         if self._modifier_crossing_held():
+            self._explain_edge("modifier", dx, dy)
             for _peer, model in self._models:
                 model.reset()
             return
@@ -1541,13 +1568,22 @@ class LinkSender:
         # unless shared_pointer_mode allows collaborative crossing while driven.
         if ((self.push_out is not None and getattr(self, "_exclusively_driven", self.driven)()) or self.receiving_split()
                 or (self._home_hold is not None and self._home_hold.blocks(self._clock()))
-                or not self._models or self.edges_held or self._owner is None):
+                or self._owner is None):
+            return
+        if not self._models:
+            self._explain_edge(None, dx, dy)
+            return
+        if self.edges_held:
+            reason = ("paused" if self.crossing_held else "drawing" if self.drawing_hold else
+                      "full_screen" if self._setting("hold_full_screen", False) and self._full_screen_app else "excluded")
+            self._explain_edge(reason, dx, dy)
             return
         native_files = getattr(self, "file_drag", None)
         carrying = native_files is not None and native_files.capture()
         protected_drag = (self._buttons_held and self._setting("block_while_dragging", True)
                           and self._still_dragging())
         if protected_drag and not carrying:
+            self._explain_edge("drag", dx, dy)
             # A drag that reaches the edge is dragging, not leaving: the push so far is dropped,
             # as the Mac drops it, so letting go at the edge does not finish a crossing.
             for _peer, model in self._models:
@@ -1578,6 +1614,7 @@ class LinkSender:
                     outcome, model, target = result, candidate, peer
                     break
             if outcome is None:
+                self._explain_edge(None, dx, dy)
                 return
         except Exception:
             LOGGER.exception("The way out failed; crossing out is off until the next change")
@@ -1805,6 +1842,8 @@ class LinkSender:
                         self._headless_pending = None
                         self._headless_rebuild_model()
                     else:
+                        if peer is not None:
+                            self._alert(crossing_gate.explanation("viewer", self._name(peer)))
                         model.reset()
                 return True
             for route, model in self._display_peer_models:
@@ -1826,6 +1865,9 @@ class LinkSender:
                         if not self._go(protocol.read_id(route["zone"]["peer"]), result.edge,
                                         result.offset, result.display, result.side, display_peer=inverse):
                             self._recover_display_peer()
+                    else:
+                        peer = protocol.read_id(route["zone"]["peer"])
+                        self._alert(crossing_gate.explanation("driven" if self.driven() else "display", self._name(peer)))
                 return True
         return False
 
@@ -1903,10 +1945,13 @@ class LinkSender:
                     edge if edge in return_edge.EDGES else "none")
         if peer is not None and not self._book.group_input_allowed(peer):
             LOGGER.info("crossing result=refused reason=send_disabled")
+            self._alert(crossing_gate.explanation("disabled", self._name(peer)))
             return False
         owner = self._owner
         if owner is None:
             LOGGER.info("crossing result=refused reason=owner_unavailable")
+            if peer is not None:
+                self._alert(crossing_gate.explanation("starting", self._name(peer)))
             return False
         reverse = peer in getattr(self, "_reverse_peers", ())
         if reverse and (not self._mouse_only_supported or not self.split_send_available or display_peer is not None):
@@ -1914,6 +1959,7 @@ class LinkSender:
         if display_peer is not None and (self.driven() or self.input_mode != "both"
                 or not self._display_peer_live(protocol.id_text(peer))):
             LOGGER.info("crossing result=refused reason=display_peer_unavailable")
+            self._alert(crossing_gate.explanation("display", self._name(peer)))
             return False
         if owner.input_mode != "both" and not self.split_send_available:
             LOGGER.info("crossing result=refused reason=split_unsupported")
@@ -1923,7 +1969,7 @@ class LinkSender:
             if self.push_out is not None:
                 def capture_failed():
                     LOGGER.info("crossing result=refused reason=capture_failed")
-                    self._alert(tr("Cannot switch — the desktop did not let Beamer send input to {name}").format(name=self._name(peer)))
+                    self._alert(tr(peerlist.CAPTURE_FAILED).format(name=self._name(peer)))
                 if self.push_out(
                     peer,
                     on_captured=lambda: self._go(peer, edge, offset, display, side),
@@ -1951,6 +1997,8 @@ class LinkSender:
             actions += owner.go(peer, edge, offset, display=display, side=side, **extra)
             if not actions:
                 LOGGER.info("crossing result=refused reason=%s", "held_back" if owner.held_back(peer) else "unchanged")
+                if peer is not None and owner.held_back(peer):
+                    self._alert(crossing_gate.explanation("held", self._name(peer)))
             if reverse and not owner.away:
                 actions += owner.set_input_mode(self._setting("input_mode", "both"))
             self._queue(actions)
@@ -1958,6 +2006,7 @@ class LinkSender:
         if owner.away and exclusively_driven():
             # A take here won as this one was sent (section 4's busy rule): both stay at home.
             LOGGER.info("crossing result=refused reason=driver_race")
+            self._alert(crossing_gate.explanation("driven", self._name(peer)))
             with self._lock:
                 actions = owner.go(None)
                 self._queue(actions)
@@ -1978,6 +2027,8 @@ class LinkSender:
         else:
             LOGGER.info("crossing result=refused reason=%s", "stopped" if self._stop_event.is_set() else
                         "let_go_timeout" if exclusively_driven() else "already_redirecting")
+            if not self._stop_event.is_set() and exclusively_driven():
+                self._alert(crossing_gate.explanation("driven", self._name(peer)))
 
     def set_receiving(self, receiving: bool) -> None:
         """A peer took this PC's input, or gave it back. Input cannot be here and elsewhere at
@@ -2172,6 +2223,9 @@ class LinkSender:
                 read = protocol.read_shared_focus(message)
                 if read is not None:
                     self.on_shared_focus(peer, read)
+        elif kind == key_routes.REFUSED:
+            if source is not None and self.links._link(peer) is source:
+                self._alert(key_routes.refusal_text(data["key"], data["reason"], self._name(peer)))
         elif kind == input_blocked.MESSAGE:
             read = input_blocked.read(message)
             notices = self.__dict__.setdefault("_input_blocked_notices", input_blocked.DriverNotices())
@@ -2502,10 +2556,12 @@ class LinkSender:
                     if stamp is None or self._clipboard_stamp_now() != stamp:
                         break
                 try:
-                    sent = self._send_clipboard(peer, waiting, bundle, relay, generation, stamp, epoch)
+                    sent = self._send_clipboard(peer, waiting, bundle, relay, generation, stamp, epoch,
+                                                last_attempt=attempt == 2)
                 except Exception:
                     if attempt == 2:
                         LOGGER.exception("The clipboard could not be sent")
+                        self._clipboard_channel.note("error", "send", detail="connection", peer=peer)
                 if sent is not False:
                     break
         finally:
@@ -2695,6 +2751,8 @@ class LinkSender:
         physical = data["key"]
         entry = self._peers.get(peer) or {}
         if physical in MEDIA_KEYS and "media_keys" not in self.links.caps(peer):
+            if message["type"] == protocol.MSG_KEYDOWN:
+                self._alert(key_routes.refusal_text(physical, "unsupported", self._name(peer)))
             return None
         held = (peer, physical)
         if message["type"] == protocol.MSG_KEYUP and held in self._sent_names and preserve:
@@ -2864,13 +2922,14 @@ class LinkSender:
         return epoch
 
     def _send_clipboard(self, peer: bytes, waiting, bundle=None, relay=None, generation=None, stamp=None,
-                        epoch=None) -> Optional[bool]:
+                        epoch=None, *, last_attempt=False) -> Optional[bool]:
         if not self._book.group_payload_allowed(peer, {"type": clipboard_module.MESSAGE}, outgoing=True):
+            self._clipboard_channel.note("blocked", "send", detail="pairing", peer=peer)
             return
         if epoch is not None and self._owner is not None and not self._owner.allows_clipboard(epoch):
             return None
         if not self._clipboard_options().get("send_enabled", True):
-            self._clipboard_channel.note("blocked", "send", detail=N_("Sending clipboard is off."))
+            self._clipboard_channel.note("blocked", "send", detail=N_("Sending clipboard is off."), peer=peer)
             return
         if generation is not None and (self._owner.on != peer or self._owner._visit_route != generation or
                                        (stamp is not None and self._clipboard_stamp_now() != stamp)):
@@ -2893,6 +2952,8 @@ class LinkSender:
                 return
         except Exception:
             LOGGER.exception("Failed to read the local clipboard for %s", self._name(peer))
+            if last_attempt:
+                self._clipboard_channel.note("error", "send", detail="read", peer=peer)
             return False
         if epoch is not None and self._owner is not None and not self._owner.allows_clipboard(epoch):
             return None
@@ -2908,12 +2969,14 @@ class LinkSender:
             if self._clipboard_files is not None:
                 self._call(self._clipboard_files, peer, bundle["files"])
             return True
-        if bundle.get("blocked") or not bundle.get("representations"):
+        if bundle.get("blocked"):
+            self._clipboard_channel.note("blocked", "send", detail=bundle["reason"], peer=peer)
             return None
-        if (clipboard_module.CAPABILITY not in caps
-                and clipboard_module.legacy_message(bundle, caps) is None):
+        if not bundle.get("representations"):
             return None
         sent = self._clipboard_channel.send(peer, bundle, caps)
+        if not sent and self._clipboard_channel.status()["state"] == "blocked":
+            return None
         if sent and clipboard_module.CAPABILITY in caps:
             return self._clipboard_channel.wait(peer)
         return sent
@@ -3005,7 +3068,18 @@ class LinkSender:
         if moved.to is not None:
             self._last_on = protocol.id_text(moved.to)
             if self._pin_point is None and self._owner.sends("mouse"):
-                self._pin_point = self._desktop_module().cursor_position()
+                current = self._desktop_module().cursor_position()
+                setting = getattr(self, "_setting", None)
+                park_on_leave = return_edge.normalise_centre_pointer_on_leave(
+                    setting("centre_pointer_on_leave", return_edge.CENTRE_POINTER_ON_LEAVE_DEFAULT)
+                    if callable(setting) else return_edge.CENTRE_POINTER_ON_LEAVE_DEFAULT
+                )
+                if park_on_leave:
+                    parked = return_edge.leave_park_position(self._cached_monitors(), current)
+                    self._pin_point = parked if parked is not None else current
+                    self._warp_to_pin()
+                else:
+                    self._pin_point = current
             LOGGER.info("input is on %s%s", self._name(moved.to), _at_edge(moved.edge))
             if callable(follow_caps):
                 follow_caps(moved.to)
@@ -3041,7 +3115,8 @@ class LinkSender:
             other = ""
             if isinstance(moved.other, bytes) and moved.other != self._own_id:
                 other = peerlist.label_for(self._entries, peer_id=protocol.id_text(moved.other))
-            reason = peerlist.refusal_text(moved.why, self._name(moved.left), other)
+            reason = peerlist.refusal_text("desktop_switch" if moved.desktop_switch else moved.why,
+                                           self._name(moved.left), other)
             if moved.why == "taken_over":
                 reason = tr("{other} took over {name}").format(
                     other=other or tr('Another computer'), name=self._name(moved.left))
@@ -3333,6 +3408,7 @@ class LinkSender:
         is on: that peer's own zones lead on from there)."""
         owner = self._owner
         self._pressure_model = None
+        self._inactive_edges = []
         if owner is None:
             self._models = []
             return
@@ -3345,6 +3421,9 @@ class LinkSender:
                 seam_distance=self._crossing_distance,
             )
             return_edge.keep_grace(previous, self._models)
+            # Explanations only. Inactive edges must never reserve a seam or capture input.
+            self._inactive_edges = receiver.zone_models(
+                self._zone_list, self._entries, self._peers.keys() - allowed, self._resistance())
         except Exception:
             LOGGER.exception("Could not arm the zones")
             self._models = []
@@ -3644,6 +3723,12 @@ class LinkSet:
         trips = sorted(link.round_trips(ROUND_TRIP_MAX_AGE_SECONDS))
         return int(round(trips[len(trips) // 2] * 1000)) if trips else None
 
+    def try_connection(self, entry, *, wake=False):
+        with self._lock:
+            link = self._links.get(entry["token"])
+        return peerlist.try_connection(entry, link, wake=(
+            lambda ident: self._sender.wake(protocol.read_id(ident))) if wake else None)
+
     def status(self, key) -> str:
         link = self._links.get(key)
         return link.status if link is not None else ""
@@ -3764,7 +3849,7 @@ class LinkSet:
             if research is not None and peer is not None:
                 research.receive(peer, message, lambda: self._link(peer) is link and link.live())
             return
-        if message.get("type") == protocol.MSG_ACCEPT and peer is not None:
+        if message.get("type") in (protocol.MSG_ACCEPT, key_routes.REFUSED) and peer is not None:
             self._sender.on_message(peer, message, getattr(message, "began_at", None), source=link)
             return
         if message.get("type") == protocol.MSG_CROSSING_HOLD_RESULT and self._link(peer) is not link:

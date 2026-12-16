@@ -73,7 +73,8 @@ class AutomaticAudioPageTests(unittest.TestCase):
         self.page.refresh()
         sound, mic = self.panel.routes['sound'], self.panel.routes['mic']
         self.assertEqual(sound.description.text, 'Studio PC’s sound plays here')
-        self.assertEqual(mic.description.text, 'Studio PC needs a virtual microphone.')
+        self.assertEqual(mic.description.text,
+                         'Audio is blocked on Studio PC. Install a virtual microphone from Beamer’s Audio settings.')
         self.assertEqual(len(mic.buttons), 1)
         mic.press(0)
         self.assertEqual(self.service.calls[-1], ('show_fix', 'mic'))
@@ -94,6 +95,25 @@ class AutomaticAudioPageTests(unittest.TestCase):
         self.service.active()
         row.press(0)
         self.open_url.assert_called_once()
+
+    def test_share_microphone_toggle_surfaces_on_demand_permission_prompt_and_settings_fallback(self):
+        self.service.mic_setup_fix = dict(
+            action='open_url', label='Open microphone settings',
+            message='Allow Beamer to use your microphone.',
+            url='x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone')
+        # Off: never shows the microphone permission prompt.
+        self.service.settings['audio_follow']['mic_enabled'] = False
+        self.page.refresh()
+        self.assertTrue(self.panel.mic_setup.view.isHidden())
+
+        # Turned on: shows the one-line prompt with its action.
+        self.service.settings['audio_follow']['mic_enabled'] = True
+        self.page.refresh()
+        self.assertFalse(self.panel.mic_setup.view.isHidden())
+        self.assertEqual(self.panel.mic_setup.description.text, 'Allow Beamer to use your microphone.')
+        self.assertEqual(self.panel.mic_setup.buttons[0].title, 'Open microphone settings')
+        self.panel.mic_setup.press(0)
+        self.open_url.assert_called_once_with(self.service.mic_setup_fix['url'])
 
 
 if __name__ == '__main__':

@@ -38,6 +38,7 @@ class SettingsPolishTests(unittest.TestCase):
         row = SimpleNamespace(label="Windows PC", state=state, token="synthetic", platform="Windows",
                               address="192.0.2.20", in_use=True, drives=True, driven=True,
                               phone=False, left_out=False)
+        self.control.panel._rows_key = None
         self.control.panel._build_rows([row])
 
     def test_all_segment_labels_fit_in_both_appearances(self):
@@ -264,8 +265,9 @@ class SettingsPolishTests(unittest.TestCase):
 
     def test_computer_header_settings_and_actions_have_separate_rows(self):
         control = self.control
-        self._add_machine_row()
         control._select_page('computers')
+        self._add_machine_row()
+        control.panel.computer_more['synthetic'].set_open(True)
         control.window.setFrame_display_(((100000, 100000), (900, 900)), False)
         settle(control.window)
         row = control.panel.list.arrangedSubviews()[0]
@@ -273,7 +275,7 @@ class SettingsPolishTests(unittest.TestCase):
         in_use = next(v for v in controls if v.accessibilityLabel() == 'Windows PC: Allow connection')
         directions = next(v for v in walk(row) if (getattr(v, 'focus_id', None) or (None, None))[1] == 'directions')
         left_out = next(v for v in controls if v.accessibilityLabel() == 'Windows PC: Exclude from pointer crossings')
-        remove = next(v for v in walk(row) if str(v.accessibilityLabel()).startswith('Remove '))
+        remove = next(v for v in walk(row) if str(v.accessibilityLabel()).startswith('Forget '))
         pin = next(v for v in controls if (getattr(v, 'focus_id', None) or (None, None))[1] == 'host_pinned')
         send = next(v for v in walk(row) if (getattr(v, 'focus_id', None) or (None, None))[1] == 'send_input')
         actions = send.superview()
@@ -360,9 +362,11 @@ class SettingsPolishTests(unittest.TestCase):
         control = self.control
         control._select_page('computers')
         control.window.setFrame_display_(((100000, 100000), (control.window.minSize().width, 900)), False)
+        control.panel.refresh(force_rows=True)
+        next(iter(control.panel.computer_more.values())).set_open(True)
         settle(control.window)
         row = control.panel.list.arrangedSubviews()[0]
-        facts = next(label.view for label in control.panel._response_labels.values()
+        facts = next(label.view for label in control.panel._facts_labels.values()
                      if label.view.isDescendantOf_(row))
         self.assertIn('Windows', str(facts.stringValue()))
         self.assertIn('192.0.2.20', str(facts.stringValue()))
@@ -509,16 +513,18 @@ class SettingsPolishTests(unittest.TestCase):
 
     def test_narrow_computer_controls_keep_the_actions_row_inside_the_card(self):
         control = self.control
-        self._add_machine_row()
         control._select_page('computers')
         control.window.setFrame_display_(((100000, 100000), (320, 900)), False)
+        settle(control.window)
+        self._add_machine_row()
+        control.panel.computer_more['synthetic'].set_open(True)
         settle(control.window)
         row = control.panel.list.arrangedSubviews()[0]
         controls = [v for v in walk(row) if isinstance(v, widgets.Pressable) and v.accessibilityLabel()]
         chosen = [next(v for v in controls if v.accessibilityLabel() == 'Windows PC: Allow connection'),
                   next(v for v in controls if v.accessibilityLabel() == 'Windows PC: Exclude from pointer crossings'),
                   next(v for v in walk(row) if (getattr(v, 'focus_id', None) or (None, None))[1] == 'directions'),
-                  next(v for v in walk(row) if str(v.accessibilityLabel()).startswith('Remove '))]
+                  next(v for v in walk(row) if str(v.accessibilityLabel()).startswith('Forget '))]
         frames = [frame_in(v, row) for v in chosen]
         for frame in frames:
             self.assertTrue(AppKit.NSContainsRect(row.bounds(), frame))

@@ -46,11 +46,10 @@ class SettingsScrollEdges(unittest.TestCase):
                     bar = scroll.verticalScrollBar()
                     if key == 'overview':
                         page = window.overview_page
-                        targets = (page.node_status, page.headings['design'], page.headings['transfers'],
-                                   page.headings['features'], page.controls['appearance'])
+                        targets = (page.connection, page.headings['computers'], page.links['computers'])
                     elif key == 'transfers':
                         receiving = window._page_ledgers[key].sections['file-receiving']
-                        targets = (receiving.findChild(FeaturePicture),)
+                        targets = (receiving.title, window.files_page.choose_destination)
                     else:
                         targets = tuple(window.machines.rows.values())
                     self.assertTrue(targets)

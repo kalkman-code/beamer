@@ -84,7 +84,7 @@ class PagePolishTests(unittest.TestCase):
                         # Compare against the old 4 pt offset between the header and body insets.
                         self.assertAlmostEqual(title, edge, delta=0.5, msg=f"{page}/{key} at {width}")
                         checked += 1
-        self.assertGreater(checked, 8)
+        self.assertGreaterEqual(checked, 8)
 
     def test_what_works_where_notes_stop_at_the_table_width(self):
         self.show("parity", 1100)

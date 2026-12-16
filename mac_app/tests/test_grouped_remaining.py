@@ -6,13 +6,15 @@ from design_offscreen import offscreen_control_window, settle, AppKit
 from test_complayout import click
 from grouped_settings import SectionPanel, OptionRow
 import tokens
+import widgets
 
 PAGES = ('mobile', 'transfers', 'audio', 'computers', 'app', 'parity')
 
 
 class RemainingPages(unittest.TestCase):
     def setUp(self):
-        switch_on_for(self, "test_retained_controls_stay_on_their_pages")
+        switch_on_for(self, "test_retained_controls_stay_on_their_pages",
+                      "test_audio_destination_reveals_the_hearing_switch")
         self.enterContext(phone_features())
         self.control = offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(self.control.window.close)
@@ -45,6 +47,11 @@ class RemainingPages(unittest.TestCase):
             controls['audio'] = (audio.local_row.play_on_popup, audio.output, audio.automatic.mic.view)
         for key, views in controls.items():
             control._select_page(key)
+            if key == 'computers':
+                control.connection_more.set_open(True)
+            if key == 'transfers':
+                for row in control.grouped_disclosures.get('transfers', ()):
+                    row.set_open(True)
             settle(control.window)
             for view in views:
                 with self.subTest(page=key, control=str(view.accessibilityLabel())):
@@ -58,6 +65,50 @@ class RemainingPages(unittest.TestCase):
                 settle(control.window)
                 self.assertFalse(toggle.isHiddenOrHasHiddenAncestor())
                 self.assertGreater(toggle.bounds().size.width, 0)
+
+    def test_audio_destination_reveals_the_hearing_switch(self):
+        from core.overview import DESTINATIONS
+
+        control = self.control
+        audio = control.audio_page
+        control._select_page('audio')
+        settle(control.window)
+        toggle = audio.automatic.toggle.view
+        self.assertTrue(toggle.isHiddenOrHasHiddenAncestor())
+        control._select_page('overview')
+        page, section = DESTINATIONS['audio']
+        control.settings_filter.open_destination(page, section)
+        settle(control.window)
+        self.assertEqual(control.page, 'audio')
+        self.assertTrue(audio.more.is_open)
+        self.assertFalse(toggle.isHiddenOrHasHiddenAncestor())
+        target, _, _ = control.settings_filter.targets[page, 'destination:' + section]
+        self.assertEqual(target, toggle)
+
+    def test_first_paired_computer_fields_clear_the_rules(self):
+        control = self.control
+        control._select_page('computers')
+        control.connection_more.set_open(True)
+        control.host_field.setStringValue_('192.0.2.3')
+        control.wake_state.set('00:00:5e:00:53:6f')
+        for width in (640, 1024):
+            control.window.setFrame_display_(((100000, 100000), (width, 800)), False)
+            settle(control.window)
+            for field in (control.host_field, control.port_field):
+                view = field.superview()
+                while not isinstance(getattr(view, 'field_owner', None), widgets.FieldRow):
+                    view = view.superview()
+                row = view.field_owner
+                with self.subTest(width=width, field=row.caption):
+                    frame = row.control.convertRect_toView_(row.control.bounds(), view)
+                    rule = row.rule.convertRect_toView_(row.rule.bounds(), view)
+                    self.assertGreaterEqual(AppKit.NSMinY(frame) - AppKit.NSMaxY(rule), 7)
+        self.assertEqual(control.host_field.stringValue(), '192.0.2.3')
+        self.assertEqual(control.wake_state.view.stringValue(), '00:00:5e:00:53:6f')
+        for view in (control.host_field, control.wake_state.view):
+            font, _ = view.attributedStringValue().attribute_atIndex_effectiveRange_(
+                AppKit.NSFontAttributeName, 0, None)
+            self.assertFalse(font.isFixedPitch())
 
     def test_emergency_shortcut_field_stays_at_280_points(self):
         control = self.control
@@ -76,6 +127,8 @@ class RemainingPages(unittest.TestCase):
             control.window.setFrame_display_(((100000, 100000), (640, 860)), False)
             control._select_page('computers')
             control.panel.refresh()
+            for more in control.panel.computer_more.values():
+                more.set_open(True)
             settle(control.window)
             rows = control.panel.list.arrangedSubviews()
             self.assertEqual(len(rows), count)

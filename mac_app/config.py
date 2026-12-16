@@ -122,6 +122,7 @@ class Config:
     pointer_source: str = ""
     key_routes: dict = field(default_factory=dict)
     key_route_sources: dict = field(default_factory=dict)
+    media_route_mode: str = ""
     mouse_back_home: bool = False
     home_pill: bool = False
     mouse_forward_cycle: bool = False
@@ -182,9 +183,10 @@ def parse_config(raw: dict) -> Config:
     if type(raw_keyboard_sync) is not bool:
         raise ConfigError("keyboard_sync must be true or false")
     input_mode = raw.get("input_mode", "mouse" if raw.get("mouse_only", False) else "both")
-    from core.key_routes import validate_routes, validate_sources
+    from core.key_routes import validate_media_mode, validate_routes, validate_sources
     try:
         routes = validate_routes(raw.get("key_routes", {}))
+        mode = validate_media_mode(raw.get("media_route_mode", ""))
         route_sources = validate_sources(raw.get("key_route_sources", {}))
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
@@ -322,6 +324,7 @@ def parse_config(raw: dict) -> Config:
         pointer_source=raw.get("pointer_source", ""),
         key_routes=routes,
         key_route_sources=route_sources,
+        media_route_mode=mode,
         mouse_back_home=raw.get("mouse_back_home", False),
         home_pill=raw.get("home_pill", False),
         mouse_forward_cycle=raw.get("mouse_forward_cycle", False),

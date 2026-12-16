@@ -250,15 +250,91 @@ class _OptionView(AppKit.NSView):
 
     def layout(self):
         objc.super(_OptionView, self).layout()
-        if self.list_row_owner is not None:
-            self.list_row_owner.arrange(self.bounds().size.width)
+        owner = self.list_row_owner
+        if owner is not None:
+            try:
+                owner.arrange(self.bounds().size.width)
+            except ReferenceError:
+                self.list_row_owner = None
+
+
+class _DisclosureOptionView(_OptionView):
+    disclosure_header = None
+
+    def hitTest_(self, point):
+        header = self.disclosure_header
+        if (header is not None and not self.isHidden() and not header.isHidden()
+                and getattr(header, "enabled", True)):
+            row = header._row() if header._row is not None else None
+            if row is None or (not row.button.view.isHidden() and row.button.enabled):
+                superview = self.superview()
+                local = self.convertPoint_fromView_(point, superview) if superview is not None else point
+                if AppKit.NSPointInRect(local, header.frame()):
+                    return header
+        return objc.super(_DisclosureOptionView, self).hitTest_(point)
+
+
+class _DisclosureHeader(widgets._StatePressable):
+    _row = None
+
+    def acceptsFirstResponder(self):
+        row = self._row() if self._row is not None else None
+        if row is not None and (row.button.view.isHidden() or not row.button.enabled):
+            return False
+        return objc.super(_DisclosureHeader, self).acceptsFirstResponder()
+
+    def canBecomeKeyView(self):
+        return self.acceptsFirstResponder() and not self.isHiddenOrHasHiddenAncestor()
+
+    def resetCursorRects(self):
+        row = self._row() if self._row is not None else None
+        active = getattr(self, "enabled", True) and (
+            row is None or (not row.button.view.isHidden() and row.button.enabled))
+        if active:
+            self.addCursorRect_cursor_(self.bounds(), AppKit.NSCursor.pointingHandCursor())
+
+    def keyDown_(self, event):
+        if self.window() is not None and widgets.is_navigation_key(event):
+            self.window().keyboard_navigation = True
+        if event.charactersIgnoringModifiers() in (" ", "\r", "\x03"):
+            self.press()
+        else:
+            objc.super(_DisclosureHeader, self).keyDown_(event)
+
+    def accessibilityLabel(self):
+        row = self._row() if self._row is not None else None
+        if row is not None:
+            label = row.button.view.accessibilityLabel()
+            if label:
+                return label
+            return row.button.title
+        return objc.super(_DisclosureHeader, self).accessibilityLabel()
+
+    @objc.python_method
+    def refresh_colours(self):
+        objc.super(_DisclosureHeader, self).refresh_colours()
+        row = self._row() if self._row is not None else None
+        if row is None:
+            return
+        active = bool(self.enabled and (self.hovered or self.pressed))
+        if row.chevron.hovered != active:
+            row.chevron.hovered = active
+            row.chevron.setNeedsDisplay_(True)
+        if row.button.enabled:
+            ink = "ink" if active else "ink_2"
+            title = widgets.attributed(
+                row.button.title, theme.TYPE["option"], 600, ink,
+                align=row.button.text_alignment,
+                wrap=not row.button.view.cell().usesSingleLineMode(),
+            )
+            row.button.view.setAttributedTitle_(title)
 
 
 class OptionRow:
     def __init__(self, title="", control=None, description="", *, content=None, child=False,
                  row_height=SETTINGS_ROW_HEIGHT, padding=None, reading_minimum=SETTINGS_CAPTION_MINIMUM,
                  stacked_alignment=AppKit.NSLayoutAttributeTrailing, caption=None, wrap_title=False,
-                 fill_control=False):
+                 fill_control=False, view_cls=_OptionView):
         self.content_only = content if not title and not description and control is None else None
         self.control = control
         self.side = G["child_inset_mac"] if child else G["option_inset"]
@@ -266,7 +342,7 @@ class OptionRow:
         self.fill_control = fill_control
         self.stacked_alignment = stacked_alignment
         self.wells = []
-        self.view = widgets.box(cls=_OptionView)
+        self.view = widgets.box(cls=view_cls)
         self.view.list_row_owner = weakref.proxy(self)
         self.body = widgets.stack(spacing=G["description_gap"])
         self.view.addSubview_(self.body)
@@ -521,6 +597,8 @@ class DisclosureRow(OptionRow):
         self.button.view.setBordered_(False)
         self.button.view.setAlignment_(AppKit.NSTextAlignmentLeft)
         self.button.view.setAccessibilityLabel_(title)
+        self.button.view.setRefusesFirstResponder_(True)
+        self.button.view.setAccessibilityElement_(False)
         self.chevron = _Chevron.alloc().init()
         widgets.size(self.chevron, SETTINGS_CHEVRON_WIDTH, SETTINGS_CHEVRON_WIDTH)
         caption = widgets.stack(False, spacing=SETTINGS_CHEVRON_GAP)
@@ -533,14 +611,38 @@ class DisclosureRow(OptionRow):
             AppKit.NSLayoutPriorityRequired, AppKit.NSLayoutConstraintOrientationVertical)
         cap_spacer.heightAnchor().constraintEqualToConstant_(1).setActive_(True)
         caption.addArrangedSubview_(cap_spacer)
-        super().__init__(caption=caption)
+        super().__init__(caption=caption, view_cls=_DisclosureOptionView)
         self.line.heightAnchor().constraintEqualToConstant_(
             SETTINGS_ROW_HEIGHT - 2 * G["option_padding_mac"]).setActive_(True)
         self.closed_height = self.view.heightAnchor().constraintEqualToConstant_(SETTINGS_ROW_HEIGHT)
-        self.well = ChildWell(nested=nested)
-        self.well.add(OptionRow(content=content, child=True))
+        self.header = widgets.pressable(
+            self._activate, radius=max(0.0, tokens.RADIUS["section"] - 1.0),
+            role=AppKit.NSAccessibilityButtonRole, cls=_DisclosureHeader,
+        )
+        self.header.ring_inset = 1.0
+        self.header._row = weakref.ref(self)
+        self.view.disclosure_header = self.header
+        self.view.addSubview_positioned_relativeTo_(self.header, AppKit.NSWindowBelow, self.body)
+        self._header_bottom = self.header.bottomAnchor().constraintEqualToAnchor_constant_(
+            self.line.bottomAnchor(), G["option_padding_mac"])
+        AppKit.NSLayoutConstraint.activateConstraints_([
+            self.header.topAnchor().constraintEqualToAnchor_(self.view.topAnchor()),
+            self.header.leadingAnchor().constraintEqualToAnchor_(self.view.leadingAnchor()),
+            self.header.trailingAnchor().constraintEqualToAnchor_(self.view.trailingAnchor()),
+            self._header_bottom,
+        ])
+        if isinstance(content, ChildWell):
+            self.well = content
+        else:
+            self.well = ChildWell(nested=nested)
+            self.well.add(OptionRow(content=content, child=True))
         self.add_well(self.well)
         self.set_open(opened)
+
+    def _activate(self):
+        if self.button.view.isHidden() or not self.button.enabled:
+            return
+        self.button.target.callback(self.button.view)
 
     @property
     def is_open(self):
@@ -574,6 +676,10 @@ class DisclosureRow(OptionRow):
         self.chevron.opened = bool(opened)
         self.chevron.setNeedsDisplay_(True)
         self.button.view.setAccessibilityValue_("1" if opened else "0")
+        self.button.view.setAccessibilityExpanded_(bool(opened))
+        self.header.setAccessibilityValue_("1" if opened else "0")
+        self.header.setAccessibilityExpanded_(bool(opened))
+        self._header_bottom.setConstant_(G["well_gap"] if opened else G["option_padding_mac"])
 
     def toggle(self):
         self.set_open(not self.is_open)
@@ -621,6 +727,7 @@ def details(title, content, **kwargs):
 
 class _Chevron(AppKit.NSView):
     opened = False
+    hovered = False
 
     def drawRect_(self, rect):
         width, height = self.bounds().size
@@ -630,7 +737,7 @@ class _Chevron(AppKit.NSView):
         path.moveToPoint_((3, height - y))
         path.lineToPoint_((width / 2, y))
         path.lineToPoint_((width - 3, height - y))
-        theme.colour("ink_2").setStroke()
+        theme.colour("ink" if self.hovered else "ink_2").setStroke()
         path.stroke()
 
 

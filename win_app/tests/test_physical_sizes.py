@@ -93,3 +93,81 @@ class MatchActionTests(unittest.TestCase):
         restored = app_config.load_settings(self.path)["layout"]
         self.assertEqual(ways._display_frames(restored[peer]), ways._display_frames(settings["layout"][peer]))
         self.assertIsNone(screen_sizes.saved_resolution(restored[peer], "0"))
+
+    def test_trap_recovery_range_validation_and_auto(self):
+        from core import screen_sizes, ways
+
+        settings = app_config.load_settings(self.path)
+        own, peer = settings["machine_id"], self.peers[0]["id"]
+        settings["layout"][own] = dict(x=0, y=0, w=160, h=100, displays={
+            "0": dict(x=0, y=0, w=1728, h=1117, pixel_w=3456, pixel_h=2234),
+        })
+        settings["layout"][peer] = dict(x=160, y=0, w=160, h=100, displays={
+            "0": dict(x=0, y=0, w=3440, h=1440, pixel_w=3440, pixel_h=1440),
+        })
+        app_config.write_settings(self.path, settings)
+        self.window._read_crossing()
+        self.window._reflect_ways()
+        fixture.settle(self.window)
+
+        canvas = self.window.atlas_canvas
+        page = self.window.crossing_page
+        point = canvas.display_rect(peer, "0").center().toPoint()
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point)
+
+        # Reject >4x detected (14400) and out-of-range values before applying.
+        page.resolution_width.setText("3440")
+        page.resolution_height.setText("14400")
+        QTest.mouseClick(page.resolution_apply, Qt.MouseButton.LeftButton)
+        self.assertIsNone(screen_sizes.saved_resolution(app_config.load_settings(self.path)["layout"][peer], "0"))
+        self.assertFalse(page.resolution_feedback.isHidden())
+        self.assertIn("13760", page.resolution_feedback.text())
+        self.assertIn("5760", page.resolution_feedback.text())
+
+        page.resolution_width.setText("200")
+        page.resolution_height.setText("1080")
+        QTest.mouseClick(page.resolution_apply, Qt.MouseButton.LeftButton)
+        self.assertIn("320", page.resolution_feedback.text())
+        self.assertIn("16384", page.resolution_feedback.text())
+
+        # In-range 4x tall size then returning to 3440x1440 succeeds and hides feedback.
+        page.resolution_width.setText("3440")
+        page.resolution_height.setText("5760")
+        QTest.mouseClick(page.resolution_apply, Qt.MouseButton.LeftButton)
+        self.assertEqual(screen_sizes.saved_resolution(app_config.load_settings(self.path)["layout"][peer], "0"), (3440, 5760))
+        self.assertTrue(page.resolution_feedback.isHidden())
+
+        page.resolution_width.setText("3440")
+        page.resolution_height.setText("1440")
+        QTest.mouseClick(page.resolution_apply, Qt.MouseButton.LeftButton)
+        self.assertEqual(screen_sizes.saved_resolution(app_config.load_settings(self.path)["layout"][peer], "0"), (3440, 1440))
+        self.assertTrue(page.resolution_feedback.isHidden())
+
+        # A pre-existing trapped 3440x14400 layout recovers via Apply or Auto.
+        trapped = app_config.load_settings(self.path)
+        own_tile = trapped["layout"][own]
+        peer_tile = trapped["layout"][peer]
+        scale = screen_sizes.pixel_scale(own_tile, ways._display_frames(own_tile))
+        trapped["layout"][peer] = screen_sizes.resized(
+            peer_tile, ways._display_frames(peer_tile)[0], "0", (3440, 14400), {"left"},
+            auto=False, desk_scale=scale,
+        )
+        app_config.write_settings(self.path, trapped)
+        self.window._read_crossing()
+        self.window._reflect_ways()
+        fixture.settle(self.window)
+        page.select_screen(peer, "0")
+        page.resolution_width.setText("3440")
+        page.resolution_height.setText("1440")
+        QTest.mouseClick(page.resolution_apply, Qt.MouseButton.LeftButton)
+        self.assertEqual(screen_sizes.saved_resolution(app_config.load_settings(self.path)["layout"][peer], "0"), (3440, 1440))
+        self.assertTrue(page.resolution_feedback.isHidden())
+
+        app_config.write_settings(self.path, trapped)
+        self.window._read_crossing()
+        self.window._reflect_ways()
+        fixture.settle(self.window)
+        page.select_screen(peer, "0")
+        QTest.mouseClick(page.resolution_auto, Qt.MouseButton.LeftButton)
+        self.assertIsNone(screen_sizes.saved_resolution(app_config.load_settings(self.path)["layout"][peer], "0"))
+        self.assertTrue(page.resolution_feedback.isHidden())

@@ -146,38 +146,33 @@ class SidebarContent(test_map160.PageMap):
         window = self.window
         sidebar = window.sidebar
         foot = sidebar.foot
-        with patch.object(window.audio_service, 'snapshot') as audio:
-            for appearance, size, warning in product(APPEARANCES, SIZES, AUDIO_STATES):
-                with self.subTest(appearance=appearance, size=size, warning=bool(warning)):
-                    audio.return_value = {'available': not warning, 'unavailable_reason': warning}
-                    window._apply_appearance(appearance)
-                    window.resize(*size)
-                    audio.reset_mock()
-                    with automatic_audio_warning(window.audio_service, warning):
-                        page.refresh()
-                        audio.assert_called_with(discover=False)
-                        fixture.settle(self.app)
-                    self.assertEqual(window.size().toTuple(), size)
-                    reason = page.reasons['audio']
-                    if warning:
-                        self.assertTrue(reason.isVisibleTo(window))
-                        self.assertEqual(reason.accessibleName(), warning)
-                    else:
-                        self.assertNotIn('codec is missing', reason.accessibleName())
-                        self.assertTrue(page.controls['audio'].isEnabled())
-                    self.assertTrue(foot.isVisibleTo(window))
-                    self.assertTrue(foot.visibleRegion().contains(foot.rect()))
-                    self.assertTrue(sidebar.rect().contains(QRect(foot.mapTo(sidebar, QPoint()), foot.size())))
-                    self.assertLess(sidebar.navigation_scroll.geometry().bottom(), foot.mapTo(sidebar, QPoint()).y())
-                    viewport = sidebar.navigation_scroll.viewport()
-                    for button in sidebar._buttons.values():
-                        self.assertTrue(viewport.rect().contains(QRect(button.mapTo(viewport, QPoint()),
-                                                                       button.size())), button.text())
-                    self.assertIn(kvm.HOME_PAGE, foot.toolTip())
-                    if size[0] == 640:
-                        self.check_about(foot)
-                    else:
-                        self.check_website(foot)
+        for appearance, size, warning in product(APPEARANCES, SIZES, AUDIO_STATES):
+            with self.subTest(appearance=appearance, size=size, warning=bool(warning)):
+                window._apply_appearance(appearance)
+                window.resize(*size)
+                with automatic_audio_warning(window.audio_service, warning):
+                    page.refresh()
+                    fixture.settle(self.app)
+                self.assertEqual(window.size().toTuple(), size)
+                reason = page.audio_status
+                if warning:
+                    self.assertTrue(reason.isVisibleTo(window))
+                    self.assertEqual(reason.accessibleName(), warning)
+                else:
+                    self.assertNotIn('codec is missing', reason.accessibleName())
+                self.assertTrue(foot.isVisibleTo(window))
+                self.assertTrue(foot.visibleRegion().contains(foot.rect()))
+                self.assertTrue(sidebar.rect().contains(QRect(foot.mapTo(sidebar, QPoint()), foot.size())))
+                self.assertLess(sidebar.navigation_scroll.geometry().bottom(), foot.mapTo(sidebar, QPoint()).y())
+                viewport = sidebar.navigation_scroll.viewport()
+                for button in sidebar._buttons.values():
+                    self.assertTrue(viewport.rect().contains(QRect(button.mapTo(viewport, QPoint()),
+                                                                   button.size())), button.text())
+                self.assertIn(kvm.HOME_PAGE, foot.toolTip())
+                if size[0] == 640:
+                    self.check_about(foot)
+                else:
+                    self.check_website(foot)
 
     def check_about(self, foot):
         self.assertEqual(foot.accessibleName(), 'About Beamer')
@@ -228,6 +223,42 @@ class SidebarContent(test_map160.PageMap):
         with patch.object(kvm.QDesktopServices, 'openUrl') as browser:
             self.click(foot)
             self.assertEqual(browser.call_args.args[0].toString(), kvm.HOME_PAGE)
+
+
+    def test_packaged_build_shows_in_sidebar_footer(self):
+        with patch.object(kvm, '_source_receipt', return_value={'source_sha': 'a' * 40, 'build_count': 12695}):
+            self.assertEqual(kvm.packaged_build(), '12695')
+            window = fixture.layout_fixture.SyntheticWindow(self.window.config_path)
+            window.full_screen_timer.stop()
+            window.refresh_timer.stop()
+            window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            def cleanup():
+                window.server.stop()
+                if window.audio_service is not None:
+                    window.audio_service.close()
+                if window.beam_endpoint is not None and window.beam_endpoint.runtime is not None:
+                    window.beam_endpoint.runtime.close()
+                window.close()
+                window.deleteLater()
+                fixture.settle(self.app)
+            self.addCleanup(cleanup)
+            window.resize(1000, 720)
+            window.show()
+            fixture.settle(self.app)
+            sidebar = window.sidebar
+            version = sidebar.foot_version
+            foot = sidebar.foot
+            self.assertEqual(version.text(), f'Beamer {kvm.VERSION}\nBuild 12695')
+            self.assertEqual(version.displayed_text(), version.text())
+            self.assertTrue(version.isVisibleTo(window))
+            self.assertTrue(version.visibleRegion().contains(version.rect()))
+            self.assertGreaterEqual(version.height(), version.fontMetrics().height() * 2)
+            self.assertLess(version.mapTo(sidebar, version.rect().bottomLeft()).y(),
+                            foot.mapTo(sidebar, QPoint()).y())
+            self.assertEqual(foot.text(), kvm.HOME_PAGE_TEXT)
+            self.assertIn('Build 12695', foot.accessibleName())
+            self.assertEqual(window._diagnostic_export()['producer']['app_build'], '12695')
 
 
 def load_tests(loader, _tests, _pattern):

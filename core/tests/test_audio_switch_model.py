@@ -92,6 +92,104 @@ class _FakeBackend:
 
 
 class SwitchPreferencesTests(unittest.TestCase):
+    def test_output_levels_start_at_unity_and_survive_switching_devices(self):
+        prefs = audio.desktop_preferences(None)
+        self.assertEqual(audio.output_mix(prefs), (100, 100, False, ''))
+        self.assertNotIn('mute_shared_here', prefs)
+        first = audio.set_output_mix(prefs, volume=47, limit=72, muted=True, only=PEER_B)
+        self.assertEqual(prefs['output_levels'], {})
+        phones = audio.set_output_device(first, 'phones')
+        self.assertEqual(audio.output_mix(phones), (47, 72, True, PEER_B))
+        phones = audio.set_output_mix(phones, volume=90)
+        self.assertEqual(audio.output_mix(phones).volume, 72)
+        phones = audio.set_output_mix(phones, limit=10)
+        phones = audio.set_output_mix(phones, limit=98)
+        self.assertEqual(audio.output_mix(phones), (10, 98, True, PEER_B))
+        again = audio.set_output_device(audio.desktop_preferences(phones), '')
+        self.assertEqual(audio.output_mix(again), (47, 72, True, PEER_B))
+        again = audio.set_output_mix(again, muted=False, only='')
+        self.assertEqual(audio.output_mix(audio.set_output_device(again, 'phones')), (10, 98, False, ''))
+        self.assertEqual(audio.desktop_preferences(again), again)
+
+    def test_new_device_inherits_the_actual_limit_without_replacing_a_saved_device(self):
+        prefs = audio.desktop_preferences(dict(output='tv', output_levels={
+            'tv': dict(volume=90, limit=95), 'phones': dict(volume=12, limit=20)}))
+        dock = audio.set_output_device(prefs, 'dock', current_limit=20)
+        self.assertEqual(audio.output_mix(dock), (20, 20, False, ''))
+        self.assertEqual(audio.output_mix(audio.set_output_device(dock, 'phones', current_limit=20)),
+                         (12, 20, False, ''))
+        self.assertEqual(audio.output_mix(audio.set_output_device(dock, 'tv', current_limit=20)),
+                         (90, 95, False, ''))
+        defaults = audio.set_output_device({}, 'dock', current_limit=0)
+        self.assertEqual(audio.output_mix(defaults), (0, 0, False, ''))
+
+    def test_level_history_is_bounded_and_bad_input_cannot_exceed_a_saved_limit(self):
+        levels = {'\n': {}, 6: {}, 'bad': 3, '': {'volume': 30}, 'spare': {}}
+        levels.update({str(i): {'volume': 10} for i in range(100)})
+        levels['phones'] = {'volume': float('inf'), 'limit': 20}
+        prefs = audio.desktop_preferences(dict(output_levels=levels, output='phones', incoming_muted=1,
+                                               listen_only='bad', mute_shared_here='yes'))
+        self.assertEqual(len(prefs['output_levels']), audio.MAX_OUTPUT_LEVELS)
+        self.assertIn('', prefs['output_levels'])
+        self.assertNotIn('\n', prefs['output_levels'])
+        self.assertNotIn('bad', prefs['output_levels'])
+        self.assertNotIn('mute_shared_here', prefs)
+        self.assertEqual(audio.output_mix(prefs), (20, 20, False, ''))
+        self.assertEqual(audio.set_output_device(prefs, 'bad\0device'), prefs)
+        self.assertEqual(audio.set_output_mix(prefs, volume=False, only='bad'), prefs)
+        self.assertEqual(audio.output_mix(audio.set_output_mix(prefs, limit=-1)).volume, 0)
+
+    def test_solo_and_master_do_not_overwrite_individual_mutes_or_grant_access(self):
+        prefs = audio.set_local_mix({}, muted=True, volume=66, mute_shared_here=True)
+        prefs = audio.set_peer_route(prefs, PEER_A, muted=True, volume=27)
+        prefs = audio.set_peer_route(prefs, PEER_B, volume=34)
+        solo = audio.set_output_mix(prefs, only=PEER_A, volume=32, muted=True)
+        mix = audio.output_mix(solo)
+        self.assertEqual(mix.source(solo, PEER_A), (.27, True))
+        self.assertEqual(mix.source(solo, PEER_B), (.34, True))
+        self.assertEqual(audio.audio_setup_changes(prefs, solo), ())
+        self.assertEqual(solo['peer_routes'], prefs['peer_routes'])
+        restored = audio.set_output_mix(audio.desktop_preferences(solo), only='', muted=False)
+        self.assertEqual(audio.output_mix(restored).source(restored, PEER_B), (.34, False))
+        self.assertEqual(audio.output_mix(restored).source(restored, PEER_A), (.27, True))
+        self.assertEqual(audio.local_gain(restored), 0.)
+        self.assertTrue(restored['mute_shared_here'])
+        self.assertEqual(audio.local_gain(audio.set_local_mix(restored, muted=False)), .66)
+
+    def test_mixer_disabled_keeps_preferences_dormant_and_preserves_mac_follow_default(self):
+        self.assertTrue(audio.shared_here_muted({}, 'macos', following=True))
+        self.assertFalse(audio.shared_here_muted({}, 'windows', following=True))
+        self.assertFalse(audio.shared_here_muted({}, 'macos'))
+        prefs = audio.set_local_mix({}, mute_shared_here=False)
+        self.assertFalse(audio.shared_here_muted(prefs, 'macos', following=True))
+        prefs = audio.set_output_mix(prefs, volume=12, only=PEER_A, muted=True)
+        with mock.patch.object(feature_flags, 'AUDIO_MIXER_ENABLED', False):
+            self.assertTrue(audio.MIX_FIELDS.isdisjoint(audio.runtime_preferences(prefs)))
+            self.assertEqual(audio.desktop_preferences(prefs), prefs)
+        self.assertEqual(audio.output_mix(audio.runtime_preferences(prefs)), (12, 100, True, PEER_A))
+
+    def test_editing_a_saved_follow_level_does_not_turn_on_hearing_for_every_peer(self):
+        prefs = audio.set_peer_route({}, PEER_A, play_on=audio.ROUTE_FOLLOW)
+        prefs['hear_controlled'] = False
+        prefs = audio.set_peer_route(prefs, PEER_A, volume=31, muted=True)
+        self.assertFalse(prefs['hear_controlled'])
+        self.assertEqual(audio.effective_peer_route(prefs, PEER_B)['play_on'], audio.ROUTE_PEER)
+
+    def test_first_local_mute_or_volume_never_reroutes_an_app_or_unmutes_it(self):
+        prefs = audio.set_local_route({}, PEER_A)
+        prefs = audio.set_other_apps_route(prefs, play_on=PEER_B, volume=38, muted=True)
+        route = audio.effective_app_route(prefs, 'music')
+        self.assertEqual((route['destination'], route['volume'], route['muted']), (PEER_B, 38, True))
+        self.assertFalse(route['overridden'])
+        muted = audio.set_app_route(prefs, 'music', local_muted=True)
+        adjusted = audio.set_app_route(muted, 'music', volume=41)
+        self.assertEqual(audio.standalone_send_targets(adjusted), set())
+        self.assertEqual(audio.effective_app_route(adjusted, 'music')['destination'], PEER_B)
+        self.assertEqual(audio.set_app_route(muted, 'music', local_muted=False), prefs)
+        restored = audio.set_app_route(prefs, 'music', play_on=audio.ROUTE_INHERIT, volume=100, muted=False)
+        self.assertEqual(audio.standalone_send_targets(restored), {PEER_A})
+        self.assertEqual(audio.reset_app_route(restored, 'music'), prefs)
+
     def test_normalise_keeps_legacy_defaults_minimal(self):
         base = audio.normalise(None)
         for key in ('local_route', 'local_volume', 'local_muted', 'peer_routes', 'app_routes', 'other_apps'):
@@ -357,6 +455,41 @@ class SwitchProtocolTests(unittest.TestCase):
 
         with self.assertRaises(protocol.ProtocolError):
             a.audio_offer(make_stream_id(STREAM_KIND_PLAYBACK), 40003, control_route=1, switch_route=1)
+
+    def test_blocker_copy_explains_cause_and_omits_open_audio_on_page(self):
+        from core.audio_status_copy import BLOCKER_COPY, route_problem
+
+        for key in ('output_missing', 'pipewire_access', 'backend_unavailable', 'worker_failed', 'sound_timeout'):
+            text = BLOCKER_COPY[key]
+            self.assertIn('because', text, key)
+            self.assertNotIn('Open Audio', text, key)
+
+        self.assertNotIn('Open Audio', route_problem('Studio PC', 'worker_failed', 'local'))
+        self.assertNotIn('Open Audio', route_problem('Studio PC', 'pipewire_access', 'local'))
+        self.assertIn('Open Audio', route_problem('Studio PC', 'worker_failed', 'local', notice=True))
+        self.assertIn('Open Audio', route_problem('Studio PC', 'pipewire_access', 'local', notice=True))
+
+    def test_switch_receive_blocker_uses_local_automatic_fix_label(self):
+        from core.audio_page_model import audio_switch_model
+        from core.tests.audio_page_fixture import AudioFixture, PEER
+
+        for platform, blocker, expected_action, expected_label in (
+                ('linux', 'pipewire_access', 'fix', 'View Linux audio setup'),
+                ('macos', 'output_missing', 'choose', 'Choose a device'),
+                ('macos', 'playback_permission_denied', 'fix', 'Try again'),
+                ('macos', 'worker_failed', 'fix', 'Try again')):
+            with self.subTest(platform=platform, blocker=blocker):
+                fixture = AudioFixture(platform=platform)
+                fixture.product = audio.AudioProduct(platform=platform, backend=_FakeBackend(), feature_enabled=True)
+                fixture.settings['audio_follow']['peer_routes'] = {
+                    PEER: dict(play_on=audio.ROUTE_LOCAL, volume=100, muted=False),
+                }
+                fixture.switch_model['peer_links'][PEER]['receive_blocker'] = blocker
+                model = audio_switch_model(fixture.settings, fixture, platform)
+                row = model.peer_rows[0]
+                self.assertEqual((row.action, row.action_label, row.action_reason, row.action_owner),
+                                 (expected_action, expected_label, blocker, 'local'))
+                self.assertNotIn('Open Audio', row.status)
 
 
 if __name__ == '__main__':

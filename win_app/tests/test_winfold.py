@@ -251,6 +251,9 @@ class WinfoldTests(unittest.TestCase):
         flat = self.window.features_page
         item, capability = next((item, cap) for item, cap in flat._records if cap.key == "input-sources")
         real_switch = self.window.independent_sources_switch
+        self.assertFalse(real_switch.isVisibleTo(flat))
+        flat.select("input-sources")
+        self.settle()
         before = real_switch.isChecked()
         owner = capability.controls.parentWidget()
         states = self.disclosure_states(flat)
@@ -259,8 +262,7 @@ class WinfoldTests(unittest.TestCase):
         self.settle()
         self.assertNotEqual(real_switch.isChecked(), before)
         self.assertEqual(app_config.load_config(self.path).independent_sources, not before)
-        # The Grouped source choices sit in an always-shown child well that the switch enables,
-        # where the register row stayed expanded.
+        # Toggling the source switch leaves More open and enables its menus.
         self.assertTrue(flat.sources_well.isVisibleTo(flat))
         self.assertEqual(flat.sources_well.isEnabled(), real_switch.isChecked())
         self.assertIs(capability.controls.parentWidget(), owner)
@@ -303,8 +305,11 @@ class WinfoldTests(unittest.TestCase):
             ledger.collapse_all()
             self.settle()
             states = self.disclosure_states(ledger)
+            from grouped_settings import DisclosureRow
             for item, capability in ledger._records:
                 if item.isHidden() or capability.toggle is None:
+                    continue
+                if isinstance(item, DisclosureRow) and item.well.isAncestorOf(capability.toggle):
                     continue
                 with self.subTest(page=page, row=capability.key):
                     self.assertTrue(capability.toggle.isVisibleTo(ledger))
@@ -342,6 +347,7 @@ class WinfoldTests(unittest.TestCase):
         self.window._select_page("features")
         flat = self.window.features_page
         control = self.window.independent_sources_switch
+        flat.select("input-sources")
         self.settle()
         states = self.disclosure_states(flat)
         self.window.stack.currentWidget().ensureWidgetVisible(control, 0, 0)
@@ -380,6 +386,8 @@ class WinfoldTests(unittest.TestCase):
         self.window._select_page("features")
         ledger = self.window.features_page
         ledger.select("input-mode", reveal=False)
+        self.assertFalse(self.window.independent_sources_switch.isVisibleTo(ledger))
+        ledger.select("input-sources")
         self.settle()
         states = self.disclosure_states(ledger)
         outer = self.window.stack.currentWidget()

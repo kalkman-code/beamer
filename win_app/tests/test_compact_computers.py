@@ -44,6 +44,13 @@ class CompactComputersTests(unittest.TestCase):
         window._select_page('computers')
         window.show()
         row = next(iter(window.machines.rows.values()))
+        self.assertFalse(row.more.is_open)
+        self.assertFalse(row.facts.isVisibleTo(row))
+        self.assertFalse(window.connection_more.is_open)
+        self.assertFalse(window.port_entry.isVisibleTo(window))
+        self.assertTrue(window.hide_switch.isVisibleTo(window))
+        row.more.set_open(True)
+        QTest.qWait(250)
         for appearance in ('dark', 'light'):
             window._apply_appearance(appearance)
             for width in (900, 480, 640, 900):
@@ -92,6 +99,10 @@ class CompactComputersTests(unittest.TestCase):
                          'dormant': True, 'dormant_reason': 'forgotten'},
                         'Synthetic computer', PeerState('amber', 'Needs re-pair',
                         'The other machine no longer has this pairing.'), 'Windows')
+            self.assertTrue(row.repair_button.isVisibleTo(row))
+            self.assertTrue(row.detail.isVisibleTo(row))
+            row.more.set_open(True)
+            QTest.qWait(250)
             for width in (640, 720, 760, 800, 900, 1100):
                 with self.subTest(width=width):
                     window.resize(width, 700)
@@ -129,6 +140,8 @@ class CompactComputersTests(unittest.TestCase):
         window.full_screen_timer.stop()
         window._select_page('computers')
         window.show()
+        next(iter(window.machines.rows.values())).more.set_open(True)
+        QTest.qWait(250)
         phase = os.environ.get('STUDY5_PHASE', 'after')
         if OUT is not None:
             OUT.mkdir(parents=True, exist_ok=True)
@@ -204,9 +217,10 @@ class CompactComputersTests(unittest.TestCase):
                             self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()),
                                                     label.text())
                         else:
+                            shown = label.displayed_text() if isinstance(label, widgets.ElidingLabel) else label.text()
                             self.assertGreaterEqual(label.contentsRect().width(),
-                                                    label.fontMetrics().horizontalAdvance(label.text()),
-                                                    label.text())
+                                                    label.fontMetrics().horizontalAdvance(shown),
+                                                    shown)
                     for child in row.findChildren(QWidget):
                         if not child.isVisibleTo(row):
                             continue
@@ -226,6 +240,7 @@ class CompactComputersTests(unittest.TestCase):
                     SimpleNamespace(tone='off', word='Waiting', detail='Waiting for PC.'), 'Windows')
         self.addCleanup(row.deleteLater)
         row.resize(640, 200)
+        row.more.set_open(True)
         row.show()
         app.processEvents()
         self.assertTrue(hasattr(row, 'direction_choice'))
@@ -254,6 +269,7 @@ class CompactComputersTests(unittest.TestCase):
         self.addCleanup(row.deleteLater)
         row.refresh(dict(port=24820, host='192.0.2.20', send=True, allow_drive=True), 'PC',
                     SimpleNamespace(tone='off', word='Waiting', detail='Waiting for PC.'), 'Windows')
+        row.more.set_open(True)
         row.show()
         scenes = []
         for width in (491, 1227):
@@ -347,6 +363,7 @@ class CompactComputersTests(unittest.TestCase):
         self.addCleanup(row.deleteLater)
         row.refresh(dict(id='synthetic-peer', port=24820, host='192.0.2.20', send=True, allow_drive=True),
                     'PC', SimpleNamespace(tone='off', word='Waiting', detail='Waiting for PC.'), 'Windows')
+        row.more.set_open(True)
         row.show()
         scenes = []
         for width in (491, 1227):
@@ -484,6 +501,8 @@ class PairedListStateTests(unittest.TestCase):
                     gap = detail.mapTo(self.row, detail.rect().topLeft()).y() - status_bottom
                     self.assertGreaterEqual(gap, 0)
                     self.assertLessEqual(gap, 12, gap)
+                    self.row.more.set_open(True)
+                    self.settle()
                     toggles = self.row._toggle_inset.mapTo(self.row, self.row._toggle_inset.rect().topLeft()).y()
                     self.assertLess(detail.mapTo(self.row, detail.rect().bottomLeft()).y(), toggles)
 

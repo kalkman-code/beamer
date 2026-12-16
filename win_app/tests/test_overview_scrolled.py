@@ -19,7 +19,6 @@ import platform_parts
 import test_map160
 import test_qtport_pages as fixture
 from core import audio_product
-from core.overview import section_columns
 
 
 AUDIO_CODEC_WARNING = 'Audio forwarding is unavailable: the Opus audio codec is missing.'
@@ -98,7 +97,7 @@ class OverviewCaptureDriver:
                          if name != 'profile' and card.isVisibleTo(self.window)),
                         key=lambda card: card.mapTo(viewport, card.rect().bottomLeft()).y())
         targets = {
-            'audio-warning': (self.page.groups['audio'], self.page.reasons['audio']),
+            'audio-warning': (self.page.audio_status,),
             'computers-card': (self.page.connection,),
             'scroll-end': (last_card,),
             'top': (),
@@ -141,8 +140,8 @@ class OverviewScrolled(test_map160.PageMap):
         ):
             page.refresh()
             fixture.settle(self.app)
-            self.assertFalse(page.controls['audio'].isChecked())
-            self.assertTrue(page.controls['audio'].isEnabled())
+            self.assertNotIn('audio', page.controls)
+            self.assertFalse(window._window_settings()['audio_follow']['enabled'])
             self.assertEqual(window._window_settings()['audio_follow'], saved)
 
     def test_resting_layout_at_review_sizes(self):
@@ -158,31 +157,20 @@ class OverviewScrolled(test_map160.PageMap):
                     self.assertTrue(page.history.isHidden(), 'The empty chart must take up no room')
                     self.assertEqual(page.delay.displayed_text(), 'Not measured')
                 with self.subTest(surface='audio'):
-                    switch = page.controls['audio']
-                    self.assertTrue(switch.isChecked())
-                    self.assertTrue(switch.isEnabled())
-                    self.assertEqual(page.captions['audio'].text(), 'Hear the computer you control')
+                    self.assertNotIn('audio', page.controls)
+                    if warning:
+                        self.assertEqual(page.audio_status.accessibleName(), warning)
                     self.assertEqual(audio_product.normalise(window._window_settings().get('audio_follow')), saved)
 
                 with self.subTest(surface='groups'):
-                    if size[0] == 640:
-                        seams = [pair.second.mapTo(page.quick, QPoint()).x()
-                                 for pair in page.pairs.values() if pair.beside()]
-                        self.assertTrue(seams)
-                        self.assertLessEqual(max(seams) - min(seams), 1, seams)
-                    else:
-                        groups = [page.groups[key] for key in page._section_keys[1]]
-                        self.assertEqual(page._section_keys[0], 2)
-                        for left, right in zip(groups[::2], groups[1::2]):
-                            self.assertEqual(left.y(), right.y())
-                            self.assertAlmostEqual(left.width(), right.width(), delta=1)
-                            self.assertEqual(right.x() + right.width(), page.quick.width())
-                        self.assert_in_view_at_rest(driver, page.controls['appearance'])
-
-                if size == (640, 728):
-                    with self.subTest(surface='overview-transfers'):
-                        heading = page.headings['transfers']
-                        self.assertTrue(heading.visibleRegion().contains(heading.rect()))
+                    self.assertEqual(set(page.groups), {'profile', 'computers', 'quick'})
+                    self.assertFalse(page.more.is_open)
+                    seams = [page.controls[key].mapTo(page.quick, QPoint()).x()
+                             for key in ('crossing', 'send', 'receive')]
+                    self.assertLessEqual(max(seams) - min(seams), 1, seams)
+                    self.assert_in_view_at_rest(driver, page.headings['quick'])
+                    if size[1] >= 728:
+                        self.assert_in_view_at_rest(driver, page.controls['receive'])
                 self.frame(f'overview-rest-{appearance}-{size[0]}x{size[1]}-{bool(warning)}')
                 with self.subTest(surface='transfers'):
                     driver.select_sidebar_page('transfers')
@@ -195,14 +183,14 @@ class OverviewScrolled(test_map160.PageMap):
                     self.assertTrue(heading.visibleRegion().contains(heading.rect()))
                     self.frame(f'transfers-rest-{appearance}-{size[0]}x{size[1]}-{bool(warning)}')
 
-    def test_keyboard_focus_survives_overview_column_changes(self):
+    def test_keyboard_focus_survives_overview_resizes(self):
         window = self.window
         driver = OverviewCaptureDriver(window)
         window.resize(1004, 728)
         driver.select_sidebar_page('overview')
         page = driver.page
-        card = page.groups['features']
-        link = page.links['input']
+        card = page.groups['quick']
+        link = page.controls['send']
         self.scroll_to_control(link)
         self.app.setActiveWindow(window)
         link.setFocus(Qt.FocusReason.TabFocusReason)
@@ -214,12 +202,12 @@ class OverviewScrolled(test_map160.PageMap):
                 fixture.settle(self.app)
                 self.assertIs(card.parentWidget(), parent)
                 self.assertIs(self.app.focusWidget(), link)
-        last_link = page.links['shuffle']
+        last_link = page.controls['receive']
         self.scroll_to_control(last_link)
         last_link.setFocus(Qt.FocusReason.TabFocusReason)
         self.assertIs(self.app.focusWidget(), last_link)
         QTest.keyClick(window.windowHandle(), Qt.Key.Key_Tab)
-        self.assertIs(self.app.focusWidget(), page.links['phones'])
+        self.assertIs(self.app.focusWidget(), page.more.header)
 
     def assert_in_view_at_rest(self, driver, widget):
         if not platform_parts.WAYLAND:
@@ -245,54 +233,26 @@ class OverviewScrolled(test_map160.PageMap):
         driver.scroll_to('top')
         return driver.page
 
-    def test_input_caption_chevron_and_control_share_one_line(self):
-        for appearance, size, warning in product(('light', 'dark'), SETTINGS_SIZES, ('', AUDIO_CODEC_WARNING)):
-            with self.subTest(appearance=appearance, size=size, audio_warning=bool(warning)):
-                page = self.overview_at(size, appearance, warning)
-                row = page.rows['input']
-                link = page.links['input']
-                caption = page.captions['input']
-                words, chevron = link.findChildren(type(caption))
-                control = page.controls['input']
-                self.window.stack.currentWidget().ensureWidgetVisible(row, 0, 0)
-                fixture.settle(self.app)
-                self.assertTrue(row.visibleRegion().contains(row.rect()))
-                caption_box, words_box, chevron_box, control_box, link_box = (
-                    QRect(widget.mapTo(row, QPoint()), widget.size())
-                    for widget in (caption, words, chevron, control, link))
-                metrics = caption.fontMetrics()
-                self.assertGreaterEqual(caption.contentsRect().width(), metrics.horizontalAdvance(caption.text()))
-                self.assertLess(caption.height(), 2 * metrics.lineSpacing())
-                # The setting keeps its caption; its link sits beside it, or under it in a narrow card.
-                self.assertEqual(chevron_box.left() - words_box.right() - 1, link.content.spacing())
-                self.assertAlmostEqual(words_box.center().y(), chevron_box.center().y(), delta=1)
-                beside = abs(caption_box.center().y() - chevron_box.center().y()) <= 1
-                if beside:
-                    self.assertLess(caption_box.right(), words_box.left())
-                else:
-                    self.assertGreater(link_box.top(), caption_box.center().y())
-                reason = page.reasons['input']
-                if platform_parts.WAYLAND:
-                    self.assertIn('Wayland', control.toolTip())
-                if platform_parts.WAYLAND and reason.isVisibleTo(row):
-                    # Wayland fixes the input mode, so outside the compact layout the row carries its note
-                    # under the caption and the menu centres on the row, as beside every two-line caption.
-                    self.assertGreaterEqual(reason.mapTo(row, QPoint()).y(), caption_box.bottom())
-                    self.assertAlmostEqual(control_box.center().y(), row.rect().center().y(), delta=1)
-                elif beside:
-                    self.assertAlmostEqual(caption_box.center().y(), control_box.center().y(), delta=1)
-                else:
-                    self.assertAlmostEqual(control_box.center().y(), row.rect().center().y(), delta=1)
-                self.assertLess(caption_box.right(), control_box.left())
-                self.assertLess(chevron_box.right(), control_box.left())
-                for bounds in (caption_box, chevron_box, control_box):
-                    self.assertTrue(row.rect().contains(bounds), bounds)
-                if size[0] == 640 and not page.reasons['input'].isVisibleTo(row):
-                    self.assertAlmostEqual(row.height(), page.rows['crossing'].height(), delta=1)
-                    self.assertAlmostEqual(page.groups['features'].height(), page.groups['crossing'].height(), delta=1)
+    def test_each_switch_has_a_visible_caption_and_explanation(self):
+        for appearance, size in product(('light', 'dark'), SETTINGS_SIZES):
+            page = self.overview_at(size, appearance, '')
+            for key in ('crossing', 'send', 'receive'):
+                with self.subTest(appearance=appearance, size=size, control=key):
+                    row = page.rows[key]
+                    self.scroll_to_control(row)
+                    caption, help_text, switch = page.captions[key], page.reasons[key], page.controls[key]
+                    self.assertEqual(switch.accessibleName(), caption.text())
+                    self.assertTrue(help_text.text())
+                    self.assertEqual(switch.accessibleDescription(), help_text.text())
+                    for part in (caption, help_text, switch):
+                        self.assertTrue(part.visibleRegion().contains(part.rect()))
+                    text = QRect(caption.mapTo(row, QPoint()), caption.size())
+                    control = QRect(switch.mapTo(row, QPoint()), switch.size())
+                    self.assertLess(text.right(), control.left())
+                    self.assertLess(text.bottom(), help_text.mapTo(row, QPoint()).y())
 
     def test_every_overview_card_can_scroll_into_view(self):
-        keys = ('profile', 'computers', 'crossing', 'features', 'design', 'mobile', 'transfers', 'audio', 'app')
+        keys = ('profile', 'computers', 'quick')
         for appearance, size, warning in product(('light', 'dark'), SETTINGS_SIZES, ('', AUDIO_CODEC_WARNING)):
             page = self.overview_at(size, appearance, warning)
             scroll = self.window.stack.currentWidget()
@@ -310,60 +270,58 @@ class OverviewScrolled(test_map160.PageMap):
                         self.assertTrue(viewport.rect().contains(bounds), (bounds, viewport.rect()))
                         self.assertTrue(card.visibleRegion().contains(card.rect()))
                 if size == (640, 540):
+                    self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+                    page.more.set_open(True)
+                    fixture.settle(self.app)
+                    self.scroll_to_control(page.node_policy)
+                    self.assert_control_in_view(page.node_policy)
                     self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
                     self.assertGreater(scroll.verticalScrollBar().value(), 0)
-                reason = page.reasons['audio']
+                    page.more.set_open(False)
+                reason = page.audio_status
                 if warning:
                     self.assertTrue(reason.isVisibleTo(self.window))
                     self.assertEqual(reason.accessibleName(), warning)
                 else:
                     self.assertNotIn('codec is missing', reason.accessibleName())
-                    self.assertTrue(page.controls['audio'].isEnabled())
+                    self.assertNotIn('audio', page.controls)
 
-    def test_settings_cards_share_grid_bands_at_wide_widths(self):
-        for appearance in ('light', 'dark'):
-            for size in (*SETTINGS_SIZES, (1440, 728)):
-                with self.subTest(appearance=appearance, size=size):
-                    page = self.overview_at(size, appearance, AUDIO_CODEC_WARNING)
-                    columns = 1 if size[0] == 640 else section_columns(page.quick.width(), compact=True)
-                    bands = {}
-                    for key, card in page.groups.items():
-                        if key in ('profile', 'computers') or not card.isVisibleTo(self.window):
-                            continue
-                        rect = QRect(card.mapTo(page.quick, QPoint()), card.size())
-                        bands.setdefault(rect.top(), []).append(rect)
-                    self.assertEqual(len(bands[0]), columns)
-                    previous_bottom = None
-                    for top, band in sorted(bands.items()):
-                        if previous_bottom is not None:
-                            self.assertEqual(top - previous_bottom, page.quick_grid.verticalSpacing())
-                        self.assertEqual(min(rect.left() for rect in band), 0)
-                        self.assertEqual(max(rect.right() for rect in band) + 1, page.quick.width())
-                        previous_bottom = max(rect.bottom() for rect in band) + 1
+    def test_quick_controls_fill_the_last_band_at_all_widths(self):
+        for appearance, size in product(('light', 'dark'), SETTINGS_SIZES):
+            with self.subTest(appearance=appearance, size=size):
+                page = self.overview_at(size, appearance, '')
+                card = page.groups['quick']
+                self.assertTrue(card.isVisibleTo(self.window))
+                self.assertEqual(card.mapTo(page.quick, QPoint()), QPoint())
+                self.assertEqual(card.size(), page.quick.size())
+                self.assertEqual(card.width(), page.connection.width())
 
-    def test_app_card_fills_the_last_band_when_it_has_no_partner(self):
-        for appearance in ('light', 'dark'):
-            for size in SETTINGS_SIZES:
-                with self.subTest(appearance=appearance, size=size):
-                    page = self.overview_at(size, appearance, AUDIO_CODEC_WARNING)
-                    card = page.groups['app']
-                    self.assertTrue(card.isVisibleTo(self.window))
-                    self.assertEqual(card.mapTo(page.quick, QPoint()).x(), 0)
-                    self.assertEqual(card.width(), page.quick.width())
-                    self.assertEqual(card.mapTo(page.quick, QPoint()).y() + card.height(), page.quick.height())
+    def test_more_reveals_node_policy_without_moving_daily_switches(self):
+        for size in SETTINGS_SIZES:
+            with self.subTest(size=size):
+                page = self.overview_at(size, 'dark', '')
+                self.assertFalse(page.node_policy.isVisibleTo(self.window))
+                positions = [row.mapTo(page.quick, QPoint()) for row in page.captions.values()]
+                page.more.set_open(True)
+                fixture.settle(self.app)
+                self.assertTrue(page.node_policy.isVisibleTo(self.window))
+                self.assertEqual(positions, [row.mapTo(page.quick, QPoint()) for row in page.captions.values()])
+                self.scroll_to_control(page.node_policy)
+                self.assert_control_in_view(page.node_policy)
+                page.more.set_open(False)
 
     def test_codec_warning_keeps_its_last_phrase_together(self):
         for appearance in ('light', 'dark'):
             for size in SETTINGS_SIZES:
                 with self.subTest(appearance=appearance, size=size):
                     page = self.overview_at(size, appearance, AUDIO_CODEC_WARNING)
-                    reason = page.reasons['audio']
+                    reason = page.audio_status
                     self.assertTrue(reason.isVisibleTo(self.window))
                     status = AUDIO_CODEC_WARNING
                     self.assertEqual(' '.join(reason.text().split()), status)
-                    self.assertEqual(page.controls['audio'].accessibleDescription(), status)
-                    self.assertTrue(page.groups['audio'].rect().contains(
-                        QRect(reason.mapTo(page.groups['audio'], QPoint()), reason.size())))
+                    self.assertEqual(reason.accessibleDescription(), status)
+                    self.assertTrue(page.panel.rect().contains(
+                        QRect(reason.mapTo(page.panel, QPoint()), reason.size())))
                     wrapped_height = reason.heightForWidth(reason.width())
                     self.assertGreaterEqual(reason.height(), wrapped_height)
                     text = QTextLayout(reason.text(), reason.font())
@@ -393,7 +351,7 @@ class OverviewScrolled(test_map160.PageMap):
                         driver.page.refresh()
                         fixture.settle(self.app)
                         self.assertEqual(window.size().toTuple(), (width, 728))
-                        self.assertEqual(driver.page.reasons['audio'].accessibleName(),
+                        self.assertEqual(driver.page.audio_status.accessibleName(),
                                          warning)
                         for stop in ('audio-warning', 'computers-card', 'scroll-end', 'top'):
                             driver.scroll_to(stop)

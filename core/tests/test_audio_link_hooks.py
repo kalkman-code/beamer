@@ -120,6 +120,19 @@ class AudioLinkHookTests(unittest.TestCase):
                 self.assertEqual(outbound.messages, [])
                 setattr(link, attribute, False)
 
+    def test_confirmed_crossing_explains_unavailable_audio_on_the_controller(self):
+        _machine, _side, link, _inbound, outbound = self.connection()
+        outbound.confirm_control = mock.Mock(return_value=False)
+        outbound.report_audio_problem = mock.Mock()
+        for field, value, reason in (('via_tunnel', True, 'indirect'), ('_secure_endpoint', True, 'secure'),
+                                     ('_caps', frozenset(), 'unsupported'), ('_own_caps', frozenset(), 'missing')):
+            with self.subTest(field=field), mock.patch.object(link, field, value):
+                link.confirm_audio_control(1)
+                outbound.report_audio_problem.assert_called_once_with(link.peer_id, reason)
+                outbound.report_audio_problem.reset_mock()
+        link.confirm_audio_control(1)
+        outbound.report_audio_problem.assert_not_called()
+
     def test_peer_identity_refusal_never_attaches_audio(self):
         inbound, outbound = AudioHooks(), AudioHooks()
         machine = Machine([entry(B, "Near")])

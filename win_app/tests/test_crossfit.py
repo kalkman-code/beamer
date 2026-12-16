@@ -145,9 +145,10 @@ class Crossfit(unittest.TestCase):
         page.show_advanced_edges(True)
         self.window.resize(1440, 900)
         self.settle()
-        preceding = [page.sections[key][0] for key in ('advanced-mode', 'advanced-zones', 'vm-display')]
+        preceding = [page.sections[key][0] for key in ('advanced-mode', 'advanced-zones', 'vm-display', 'display-size')
+                     if key in page.sections]
         ways = page.sections['ways'][0]
-        self.assertGreater(ways.y(), page.sections['advanced-zones'][0].y())
+        self.assertGreater(ways.y(), preceding[0].y())
         page.advanced_back_button.hide()
         for panel in preceding:
             panel.hide()

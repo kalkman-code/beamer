@@ -272,12 +272,14 @@ class LocalActionsModule(widgets.Module):
             displays = self.app.local_action_backend.displays()
         except Exception:
             displays = {}
-        for index, (key, rect) in enumerate(displays.items(), 1):
+        self.display_aliases = local_actions.display_aliases(displays)
+        choices = ((key, rect) for key, rect in displays.items() if key not in self.display_aliases)
+        for index, (key, rect) in enumerate(choices, 1):
             self.display.addItem(tr('Screen {number} · {width} × {height}').format(number=index, width=rect.width, height=rect.height), key)
         for key in dict.fromkeys(row["display"] for row in self.config["actions"]):
             if key not in displays:
                 self.display.addItem(tr('Disconnected screen · {id}').format(id=key[-8:]), key)
-        found = self.display.findData(wanted)
+        found = self.display.findData(self.display_aliases.get(wanted, wanted))
         if found >= 0:
             self.display.setCurrentIndex(found)
         self.display.blockSignals(False)
@@ -402,7 +404,8 @@ class LocalActionsModule(widgets.Module):
         row = next((row for row in self.config["actions"] if row["id"] == self.selection.currentData()), None)
         if row is not None:
             action = shell_targets.option(row['shell']) if row['action'] == 'shell' else row['action']
-            for control, value in ((self.display, row["display"]), (self.action, action),
+            display = self.display_aliases.get(row["display"], row["display"])
+            for control, value in ((self.display, display), (self.action, action),
                                    (self.edge, row.get("edge", "left")), (self.shape, row["shape"]),
                                    (self.corner, row.get("corner", "top_left")), (self.target, row.get("target", "normal")),
                                    (self.destination, row.get("peer", ""))):
@@ -540,6 +543,7 @@ class LocalActionsModule(widgets.Module):
         self.accept_remote.blockSignals(True)
         self.accept_remote.setChecked(self.config["accept_remote"])
         self.accept_remote.blockSignals(False)
+        self.refresh_displays()
         self.refresh_peers()
         self.load_numbered()
         self.refresh_assignments(selected)

@@ -18,6 +18,7 @@ STARTERS = {"Popen", "run", "call", "check_call", "check_output", "getoutput", "
 NOT_ON_WINDOWS = {
     ("core/audio_linux.py", "_window_apps"): "Linux xprop",
     ("core/audio_linux.py", "query"): "Linux xprop",
+    ("core/audio_linux.py", "_raw_options"): "Linux PipeWire pw-record",
     ("core/audio_linux.py", "_document"): "Linux pw-dump",
     ("core/audio_linux.py", "_start"): "Linux PipeWire",
     ("core/audio_linux.py", "playback_mic"): "Linux PipeWire pw-play and pw-dump",

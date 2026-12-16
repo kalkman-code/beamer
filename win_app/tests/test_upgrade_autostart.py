@@ -5,6 +5,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
+import admin_mode
 import autostart_win
 from test_autostart_win import FakeSchtasks, EXE
 
@@ -41,6 +42,7 @@ class UpgradeTasks(FakeSchtasks):
 
 class UpgradeAutostartTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(admin_mode, "enabled", return_value=False))
         for name, value in (("installed_exe", EXE), ("can_run_for_current_user", True)):
             patcher = patch.object(autostart_win, name, return_value=value)
             patcher.start()

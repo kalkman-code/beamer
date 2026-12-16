@@ -68,9 +68,45 @@ class EnvelopeTests(unittest.TestCase):
 
 class PocketServiceTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch.object(feature_flags, "PAIRING_QR_VISIBLE", True))
         gate = mock.patch.object(feature_flags, "PHONE_FEATURES", True)
         gate.start()
         self.addCleanup(gate.stop)
+
+    def test_mobile_without_qr_cannot_export_a_live_offer(self):
+        host = Machine(self, "Desktop", PC_ID, "windows")
+        host.service.begin_pairing()
+        with mock.patch.object(feature_flags, "PAIRING_QR_VISIBLE", False):
+            self.assertEqual(host.service.pocket_qr_texts("127.0.0.1"), {})
+
+    def test_one_sided_removal_never_silently_replaces_trust(self):
+        for platform, forget_phone in (("ios", True), ("android", False)):
+            with self.subTest(platform=platform):
+                host = Machine(self, "Desktop", PC_ID, "windows")
+                phone = Machine(self, "Phone", bytes(range(1, 17)), platform)
+                phone.service.port_getter = lambda: 0
+
+                def scan():
+                    host.service.cancel_pairing()
+                    host.service.begin_pairing()
+                    phone.service.pair_by_qr(host.service.pocket_qr_texts("127.0.0.1")[platform])
+
+                scan()
+                old = host.book.entries[0]["token"]
+                host.book.entries[0]["linked"] = True
+                phone.book.entries[0]["linked"] = True
+                removed, retained = (phone, host) if forget_phone else (host, phone)
+                removed.book.entries.clear()
+                with self.assertRaises(pairing.PairingError):
+                    scan()
+                self.assertFalse(removed.book.entries)
+                self.assertTrue(retained.book.entries[0]["token"] == old)
+                if forget_phone:
+                    self.assertEqual(host.service.outcome, "known")
+                retained.book.entries.clear()
+                scan()
+                self.assertTrue(host.book.entries[0]["token"] != old)
+                self.assertTrue(host.book.entries[0]["token"] == phone.book.entries[0]["token"])
 
     def test_requester_save_failure_diagnostics_do_not_include_offer_or_token(self):
         host = Machine(self, "Synthetic desktop", PC_ID, "windows")

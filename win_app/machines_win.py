@@ -110,6 +110,63 @@ def _plain() -> QWidget:
     return item
 
 
+class _ReadoutLabel(widgets.ElidingLabel):
+    """Single-line, tabular-figure readout line whose height never changes with its text."""
+
+    _METRIC_EVENTS = (QEvent.Type.Polish, QEvent.Type.StyleChange, QEvent.Type.FontChange)
+
+    def __init__(self, text: str = "", role: str = "grouped-fine", *, base_tooltip: str = "") -> None:
+        super().__init__(text)
+        self._base_tooltip = base_tooltip
+        self._syncing_metrics = False
+        self.setProperty("vernier", role)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        if base_tooltip:
+            self.setToolTip(base_tooltip)
+        self._sync_readout_metrics()
+
+    def _sync_readout_metrics(self) -> None:
+        if self._syncing_metrics:
+            return
+        self._syncing_metrics = True
+        try:
+            current = self.font()
+            if theme.apply_tabular_figures(current):
+                self.setFont(current)
+            margins = self.contentsMargins()
+            height = (self.fontMetrics().height()
+                      + margins.top() + margins.bottom()
+                      + 2 * self.margin() + 2 * self.frameWidth())
+            if self.minimumHeight() != height or self.maximumHeight() != height:
+                self.setFixedHeight(height)
+        finally:
+            self._syncing_metrics = False
+
+    refresh_fonts = _sync_readout_metrics
+
+    def displayed_text(self) -> str:
+        content = self.contentsRect().adjusted(self.margin(), self.margin(),
+                                               -self.margin(), -self.margin())
+        indent = self.indent()
+        if indent > 0:
+            content.adjust(indent, 0, 0, 0)
+        displayed = widgets._elide_lines(self.text(), self.fontMetrics(), content.width())
+        if self._base_tooltip:
+            tooltip = f"{self.text()}\n{self._base_tooltip}" if displayed != self.text() else self._base_tooltip
+            if self.toolTip() != tooltip:
+                self.setToolTip(tooltip)
+        else:
+            widgets._elision_tooltip(self, self.text(), displayed)
+        return displayed
+
+    @theme.qt_override
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in self._METRIC_EVENTS:
+            self._sync_readout_metrics()
+
+
 def _button(text: str, role: str = "") -> QPushButton:
     button = QPushButton(text)
     button.setMinimumHeight(widgets.MIN_TARGET)
@@ -590,7 +647,8 @@ class PeerRow(QWidget):
                  on_rename: Optional[Callable] = None, on_cycle: Optional[Callable] = None,
                  on_repair: Optional[Callable] = None, on_pin: Optional[Callable] = None,
                  on_send_input: Optional[Callable] = None, on_desk_power: Optional[Callable] = None,
-                 on_screen_view: Optional[Callable] = None, screen_view_info: Optional[Callable] = None) -> None:
+                 on_screen_view: Optional[Callable] = None, screen_view_info: Optional[Callable] = None,
+                 on_connect: Optional[Callable] = None) -> None:
         super().__init__()
         self.setProperty("vernier", "plain")
         self.token = token
@@ -599,6 +657,7 @@ class PeerRow(QWidget):
         self._context_phone = False
         self._context_supported = on_desktop_context is not None
         self._on_remove = on_remove
+        self._on_connect = on_connect
         self._on_desktop_context = on_desktop_context or (lambda *_: None)
         self._on_desk_power = on_desk_power
         self._on_rename = on_rename or (lambda *_: None)
@@ -657,16 +716,16 @@ class PeerRow(QWidget):
         column.addWidget(self.rename_edit)
         column.addWidget(self.rename_note)
         self.pin_address = widgets.Switch(tr("Pin address"))
-        self.pin_address.setToolTip(peerlist.keep_final_words_together(tr("Keeps this computer’s address through reconnects and re-pairing. Turn off to follow address changes automatically.")))
+        self.pin_address.setToolTip(peerlist.keep_final_words_together(tr("Use the saved address even if Beamer finds a new one.")))
         self.pin_address.toggled.connect(lambda on: (on_pin or (lambda *_: None))(self.token, on))
         self.detail = widgets.label("", "note", wrap=True)
         column.addWidget(self.detail)
-        self.response_metrics = widgets.label("", "note", wrap=True)
         response_help = tr("Here shows this computer's round trip. Other computer shows the paired computer's round trip. Variation is the change between this computer's two latest measurements.")
-        self.response_metrics.setToolTip(response_help)
+        self.response_metrics = _ReadoutLabel("", "note", base_tooltip=response_help)
         self.response_metrics.setAccessibleDescription(response_help)
+        self.response_metrics.setVisible(False)
         column.addWidget(self.response_metrics)
-        self.disk = widgets.label(disk_usage.describe(None), 'note', wrap=True)
+        self.disk = _ReadoutLabel(disk_usage.describe(None), 'note')
         column.addWidget(self.disk)
         self.repair_button = _button(tr("Pair again"), "small")
         self.repair_button.clicked.connect(lambda: self._on_repair(self.token))
@@ -844,6 +903,7 @@ class PeerRow(QWidget):
         identity_layout.setContentsMargins(0, 0, 0, 0)
         identity_layout.setSpacing(1)
         self._name_line.layout().addWidget(widgets.detach_widget(self.rename_button))
+        self.remove_button.setText(tr("Forget"))
         self._name_line.layout().addWidget(widgets.detach_widget(self.remove_button))
         identity_layout.addWidget(widgets.detach_widget(self._name_line))
         self.head.removeWidget(self.state_pill)
@@ -870,21 +930,31 @@ class PeerRow(QWidget):
         self.where.setWordWrap(True)
         self.where.setMinimumWidth(0)
         self.where.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.facts = widgets.label('', 'grouped-fine', wrap=True)
+        self.facts = _ReadoutLabel('', 'grouped-fine')
         facts = _plain()
+        self._facts_block = facts
         facts_layout = QVBoxLayout(facts)
         facts_layout.setContentsMargins(self.led.minimumWidth() + name_line.spacing(), 0, 0, 0)
         facts_layout.setSpacing(1)
         # A refusal reads under the state it explains, not below the settings.
-        facts_layout.addWidget(widgets.detach_widget(self.detail))
-        facts_layout.addWidget(self.facts)
+        identity_layout.addWidget(widgets.detach_widget(self.detail))
         self.where.hide()
         self.layout().removeWidget(self.response_metrics)
         self.layout().removeWidget(self.disk)
-        for label in (self.response_metrics, self.disk):
+        for label in (self.facts, self.response_metrics, self.disk):
+            policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            policy.setRetainSizeWhenHidden(True)
+            label.setSizePolicy(policy)
             label.setProperty('vernier', 'grouped-fine')
+            theme.repolish(label)
+            label._sync_readout_metrics()
             facts_layout.addWidget(label)
-        identity_layout.addWidget(facts)
+        self.connect_button = _button(tr("Connect"), "small")
+        self.wake_button = _button(tr("Wake"), "small")
+        self.connect_button.setToolTip(tr("Allow this computer to connect and try again now."))
+        self.wake_button.setToolTip(tr("Send a wake request over the local network."))
+        self.connect_button.clicked.connect(lambda: self._on_connect(self.token, wake=False))
+        self.wake_button.clicked.connect(lambda: self._on_connect(self.token, wake=True))
         self.head.insertWidget(0, identity, 1)
         self._name_line.show()
         self.rename_button.show()
@@ -899,10 +969,11 @@ class PeerRow(QWidget):
         first = _Flow(primary, gap=8)
         first.addWidget(self.send_input)
         secondary = _plain()
-        second = QHBoxLayout(secondary)
-        second.setContentsMargins(0, 0, 0, 0)
-        second.setSpacing(8)
+        second = _Flow(secondary, gap=8)
+        second.addWidget(self.connect_button)
+        second.addWidget(self.wake_button)
         second.addWidget(widgets.detach_widget(self.repair_button))
+        identity_layout.addWidget(secondary)
         viewing = _plain()
         viewing_layout = QHBoxLayout(viewing)
         viewing_layout.setContentsMargins(0, 0, 0, 0)
@@ -910,7 +981,7 @@ class PeerRow(QWidget):
         viewing_layout.addWidget(widgets.detach_widget(self.screen_view))
         buttons = _plain()
         actions = _Flow(buttons, gap=8)
-        for group in (primary, secondary, viewing):
+        for group in (primary, viewing):
             actions.addWidget(group)
 
         # Why an action is greyed sits beside the actions, so the card still fits a short window.
@@ -921,18 +992,14 @@ class PeerRow(QWidget):
         strip.addWidget(buttons)
         self._computer_action_help = widgets.label("", "note", wrap=True)
         strip.addWidget(self._computer_action_help, 1)
-        self.controls.insertWidget(0, self._computer_actions)
-        self.controls.setSpacing(8)
-        # The actions follow the grey block of switches; without room they touch its lower edge.
-        self.controls.setContentsMargins(0, 10, 0, 0)
         self.pin_address.setText(tr("Keep saved address"))
         # State toggles are settings, so they read as label-left rows; the strip holds only actions.
         self.layout().removeWidget(self.shortcut_cycle)
         self._toggles, rows = self._toggle_rows((
             (self.in_use, ""),
-            (self.pin_address, peerlist.keep_final_words_together(tr("Keeps this computer’s address through reconnects and re-pairing. Turn off to follow address changes automatically."))),
-            (self.left_out, tr("When on, this computer stays paired and linked but is excluded from pointer crossings. The shortcut, menu and clipboard still reach it.")),
-            (self.shortcut_cycle, tr("When the switch shortcut cycles through selected computers, include this computer."))))
+            (self.pin_address, peerlist.keep_final_words_together(tr("Use the saved address even if Beamer finds a new one."))),
+            (self.left_out, tr("Skip this computer at screen edges. Shortcuts and the clipboard still work.")),
+            (self.shortcut_cycle, tr("Visit this computer when cycling with the switch shortcut."))))
         self._in_use_note = rows[0]._notes[0]
         self._cycle_row = rows[3]
         from grouped_settings import OptionRow, attach_note
@@ -955,7 +1022,26 @@ class PeerRow(QWidget):
         inset_layout.setContentsMargins(0, 0, 0, 0)
         inset_layout.setSpacing(0)
         inset_layout.addWidget(self._toggles)
-        self.layout().insertWidget(self.layout().indexOf(self.rename_note) + 1, self._toggle_inset)
+        from grouped_settings import DisclosureRow
+        details = _plain()
+        layout = QVBoxLayout(details)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        layout.addWidget(facts)
+        layout.addWidget(self._toggle_inset)
+        layout.addWidget(self._computer_actions)
+        layout.addWidget(widgets.detach_widget(self.power_group))
+        self.more = DisclosureRow(tr("More"), details)
+        # Show the readout in full from the first frame, then uncover the controls.
+        self.more.well._motion_reveal_first = facts
+        # The peer well already supplies the card inset.
+        self.more.setProperty("grouped", "child")
+        # Let Qt include the open well in the minimum when several computers share a column.
+        self.more.setMinimumHeight(0)
+        self.more.well.body.setContentsMargins(0, 0, 0, 0)
+        self.more.well.installEventFilter(self)
+        details.parentWidget().layout().setContentsMargins(0, 0, 0, 0)
+        self.layout().insertWidget(self.layout().indexOf(self.rename_note) + 1, self.more)
         self.direction_choice.show()
         self.send_input.show()
         self.screen_view.show()
@@ -1040,7 +1126,19 @@ class PeerRow(QWidget):
             return
         self.controls.setDirection(QBoxLayout.Direction.TopToBottom)
         self.head.setDirection(QBoxLayout.Direction.TopToBottom)
-        self.controls.setAlignment(self._computer_actions, Qt.AlignmentFlag(0))
+
+    @theme.qt_override
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched is self.more.well:
+            # A slide can freeze the details at their initial width before Qt
+            # fits a new row. Rewrap at full height while the well clips it.
+            layout = watched.layout()
+            if not layout.isEnabled() and layout.geometry().width() != watched.width():
+                rect = watched.rect()
+                height = layout.totalHeightForWidth(rect.width())
+                rect.setHeight(height if height >= 0 else layout.sizeHint().height())
+                layout.setGeometry(rect)
+        return super().eventFilter(watched, event)
 
     @theme.qt_override
     def minimumSizeHint(self):
@@ -1095,10 +1193,10 @@ class PeerRow(QWidget):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText(tr("Remove {name}?").format(name=self.name.text()))
+        box.setText(tr("Forget {name}?").format(name=self.name.text()))
         box.setInformativeText(tr("This removes the pairing from this computer. If {name} still lists this computer, remove it there before pairing again.").format(name=self.name.text()))
         cancel = box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
-        remove = box.addButton(tr("Remove"), QMessageBox.ButtonRole.DestructiveRole)
+        remove = box.addButton(tr("Forget"), QMessageBox.ButtonRole.DestructiveRole)
         remove.setProperty("destructive", True)
         box.setDefaultButton(cancel)
         box.setEscapeButton(cancel)
@@ -1175,8 +1273,8 @@ class PeerRow(QWidget):
             switch.blockSignals(False)
             switch.setAccessibleName(tr("{name}: {control}").format(
                 name=label, control=switch.property("setting_caption") or switch.text()))
-        self.response_metrics.setVisible(not self._phone and not asking)
-        self.disk.setVisible(not self._phone and not asking)
+        self.response_metrics.setVisible(not self._phone and not asking and bool(self.response_metrics.text()))
+        self.disk.setVisible(not self._phone and not asking and bool(self.disk.text()))
         if not self._phone:
             self._compact_computer()
         else:
@@ -1198,10 +1296,20 @@ class PeerRow(QWidget):
         self.shortcut_cycle.setChecked(entry.get("shortcut_cycle", True))
         self.shortcut_cycle.blockSignals(False)
         waiting_phone = self._phone and state.word == tr("Waiting")
-        self.repair_button.setVisible(dormant)
-        if hasattr(self, "_computer_secondary"):
-            self._computer_secondary.setVisible(dormant)
-        self.detail.setVisible((state.tone == "fault" or dormant or waiting_phone) and not asking)
+        repair = dormant or (not self._phone and state.word == tr("Pair again"))
+        self.repair_button.setVisible(repair)
+        if not self._phone:
+            connect = (self._on_connect is not None and not repair and state.tone != "signal"
+                       and state.word != tr("Group pending"))
+            self.connect_button.setVisible(connect)
+            self.wake_button.setVisible(connect and bool(entry.get("hw")) and entry.get("in_use", True)
+                                        and state.word not in (tr("Refused"), tr("Version")))
+            self._computer_secondary.setVisible(repair or connect)
+            self.connect_button.setAccessibleName(tr("Connect to {name}").format(name=label))
+            self.wake_button.setAccessibleName(tr("Wake {name}").format(name=label))
+            self.more.button.setAccessibleName(tr("More settings for {name}").format(name=label))
+        self.detail.setVisible((state.tone == "fault" or repair or waiting_phone
+                                or state.word == tr("Group pending")) and not asking)
         self.where.setVisible(self._phone and not asking)
         self.repair_button.setAccessibleName(tr("Pair again with {name}").format(name=label))
         self.repair_button.setToolTip(tr("Get a new pairing code from {name} to restore this pairing.").format(name=label))
@@ -1291,7 +1399,7 @@ class PeerRow(QWidget):
             self._directions_title(self.directions.isChecked())
         self.word.setAccessibleName(tr("{name}: {status}").format(name=label, status=state.word))
         self.word.setAccessibleDescription(where)
-        self.remove_button.setAccessibleName(tr("Remove {name}").format(name=label))
+        self.remove_button.setAccessibleName((tr("Remove {name}") if self._phone else tr("Forget {name}")).format(name=label))
         self.really.setAccessibleName(tr("Confirm removal of {name}").format(name=label))
         self.keep.setAccessibleName(tr("Keep {name}").format(name=label))
         for switch in (self.in_use, self.send, self.allow):
@@ -1321,11 +1429,13 @@ class PeerRow(QWidget):
         text = response_metrics_text(response, peer_response, jitter)
         if self.response_metrics.text() != text:
             self.response_metrics.setText(text)
-        self.response_metrics.setVisible(bool(text))
+        self.response_metrics.setVisible(not self._phone and not self.confirm.isVisibleTo(self) and bool(text))
         self._refresh_facts()
 
     def set_disk_usage(self, text):
-        self.disk.setText(text)
+        if self.disk.text() != text:
+            self.disk.setText(text)
+        self.disk.setVisible(not self._phone and not self.confirm.isVisibleTo(self) and bool(text))
         self._refresh_facts()
 
     def _refresh_facts(self):
@@ -1335,6 +1445,8 @@ class PeerRow(QWidget):
             if (self._entry.get('port') and port not in where
                     and not getattr(self, '_hide_addresses', False)):
                 where = ' · '.join(filter(None, (where, port)))
+            if self._entry.get('hw') and not self._hide_addresses:
+                where += ' · ' + tr("MAC address: {address}").format(address=self._entry['hw'])
             self.facts.setText(where)
             self.where.hide()
 
@@ -1349,7 +1461,8 @@ class MachinesModule(widgets.Module):
                  on_pair_nearby: Optional[Callable] = None, group_runtime=None,
                  peer_kind: str = "all", on_pin: Optional[Callable] = None,
                  on_send_input: Optional[Callable] = None, on_desk_power: Optional[Callable] = None,
-                 on_screen_view: Optional[Callable] = None, screen_view_info: Optional[Callable] = None) -> None:
+                 on_screen_view: Optional[Callable] = None, screen_view_info: Optional[Callable] = None,
+                 on_connect: Optional[Callable] = None) -> None:
         super().__init__(tr("Paired phones" if peer_kind == "phone" else "Computers"))
         if peer_kind in {"all", "computer"}:
             self.body.removeWidget(self.eyebrow)
@@ -1360,7 +1473,7 @@ class MachinesModule(widgets.Module):
                            on_desktop_context,
                            on_rename or (lambda *_: None), on_cycle,
                            on_repair or (lambda *_: None), on_pin, on_send_input, on_desk_power,
-                           on_screen_view, screen_view_info)
+                           on_screen_view, screen_view_info, on_connect)
         self.rows: dict = {}
         self.rows_layout = QVBoxLayout()
         # Computer cards stand apart from the pair buttons and from each other, as on the Mac.

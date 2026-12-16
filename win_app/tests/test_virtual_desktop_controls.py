@@ -71,6 +71,18 @@ class LocalDesktopControlsTests(unittest.TestCase):
         self.assertTrue(module.drawing.isHidden())
         app._save_local_actions.assert_not_called()
 
+    def test_map_assignment_selects_one_connected_screen_without_rewriting_its_index(self):
+        module, app = self.module()
+        left, right = return_edge.Rect(0, 0, 100, 100), return_edge.Rect(100, 0, 100, 100)
+        app.local_action_backend.displays = lambda: {"A": left, "B": right, "0": left, "1": right}
+        saved = dict(id="map", display="1", action="next", shape="edge", edge="left", enabled=True)
+        module.load_external({"actions": [saved]})
+        module.refresh_assignments("map")
+        self.assertEqual(module.display.count(), 2)
+        self.assertEqual(module.display.currentData(), "B")
+        self.assertEqual(module.config["actions"][0]["display"], "1")
+        app._save_local_actions.assert_not_called()
+
     def test_wrap_assignment_round_trips_with_stable_identity(self):
         module, app = self.module()
         module.action.setCurrentIndex(module.action.findData("wrap"))

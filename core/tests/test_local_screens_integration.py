@@ -38,6 +38,8 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         controller._modifier_crossing_held = lambda _event: False
         controller._crossing_failed = False
         controller._crossing_failed_at = 0
+        controller._waiting_for_interior_motion = False
+        controller._explain_edge = lambda *args, **kwargs: None
         controller._cursor_read_error_logged = False
         controller.crossing_paused = False
         controller.drawing_hold = False

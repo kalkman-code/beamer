@@ -211,6 +211,7 @@ class Config:
     own_screens_resistance_px: int = 120
     own_screens_drag_bypass: bool = True
     cursor_centering: str = CONTROL_DEFAULTS["cursor_centering"]
+    centre_pointer_on_leave: bool = CONTROL_DEFAULTS["centre_pointer_on_leave"]
     crossing_excluded_apps: list = field(default_factory=lambda: list(CONTROL_DEFAULTS["crossing_excluded_apps"]))
     display_peers: dict = field(default_factory=dict)
     virtual_desktops: dict = field(default_factory=dict)
@@ -267,6 +268,7 @@ class Config:
     pointer_source: str = ""
     key_routes: dict = field(default_factory=dict)
     key_route_sources: dict = field(default_factory=dict)
+    media_route_mode: str = ""
     mouse_back_home: bool = False
     mouse_forward_cycle: bool = False
     mouse_only: bool = False
@@ -325,8 +327,9 @@ def legacy_config_path(path: Path) -> Path:
 def validate_config(config: Config) -> None:
     if config.shake_animation not in ("standard", "cloud-dust", "firefly-flick"):
         raise ConfigError("shake_animation must be standard, cloud-dust, or firefly-flick")
-    from core.key_routes import validate_routes, validate_sources
+    from core.key_routes import validate_media_mode, validate_routes, validate_sources
     try:
+        validate_media_mode(config.media_route_mode)
         validate_routes(config.key_routes)
         validate_sources(config.key_route_sources)
     except ValueError as exc:
@@ -348,6 +351,8 @@ def validate_config(config: Config) -> None:
         raise ConfigError("local_control_enabled must be on or off")
     if not return_edge.valid_cursor_centering(config.cursor_centering):
         raise ConfigError(f"cursor_centering must be one of: {', '.join(return_edge.CURSOR_CENTERING_MODES)}")
+    if not return_edge.valid_centre_pointer_on_leave(config.centre_pointer_on_leave):
+        raise ConfigError("centre_pointer_on_leave must be on or off")
     try:
         config.crossing_excluded_apps = _crossing_gate.validate_exclusions(config.crossing_excluded_apps)
     except ValueError as exc:
@@ -677,6 +682,7 @@ def config_from_dict(raw: dict) -> Config:
             own_screens_resistance_px=int(raw.get("own_screens_resistance_px", 120)),
             own_screens_drag_bypass=raw.get("own_screens_drag_bypass", True),
             cursor_centering=raw.get("cursor_centering", CONTROL_DEFAULTS["cursor_centering"]),
+            centre_pointer_on_leave=raw.get("centre_pointer_on_leave", CONTROL_DEFAULTS["centre_pointer_on_leave"]),
             crossing_excluded_apps=copy.deepcopy(raw.get("crossing_excluded_apps",
                                                           list(CONTROL_DEFAULTS["crossing_excluded_apps"]))),
             display_peers=copy.deepcopy(raw.get("display_peers", {})) if isinstance(raw.get("display_peers", {}), dict) else {},
@@ -716,6 +722,7 @@ def config_from_dict(raw: dict) -> Config:
             pointer_source=raw.get("pointer_source", ""),
             key_routes=copy.deepcopy(raw.get("key_routes", {})),
             key_route_sources=copy.deepcopy(raw.get("key_route_sources", {})),
+            media_route_mode=raw.get("media_route_mode", ""),
             mouse_back_home=raw.get("mouse_back_home", False),
             mouse_forward_cycle=raw.get("mouse_forward_cycle", False),
             mouse_only=raw.get("mouse_only", False),
@@ -832,6 +839,7 @@ def config_to_dict(config: Config) -> dict:
         "own_screens_resistance_px": int(config.own_screens_resistance_px),
         "own_screens_drag_bypass": config.own_screens_drag_bypass,
         "cursor_centering": config.cursor_centering,
+        "centre_pointer_on_leave": config.centre_pointer_on_leave,
         "crossing_excluded_apps": list(config.crossing_excluded_apps),
         "display_peers": copy.deepcopy(config.display_peers),
         "virtual_desktops": virtual_desktops.normalise(config.virtual_desktops, platform="linux" if sys.platform.startswith("linux") else "windows"),
@@ -869,6 +877,7 @@ def config_to_dict(config: Config) -> dict:
         "pointer_source": config.pointer_source,
         "key_routes": copy.deepcopy(config.key_routes),
         "key_route_sources": copy.deepcopy(config.key_route_sources),
+        "media_route_mode": config.media_route_mode,
         "mouse_back_home": config.mouse_back_home,
         "mouse_forward_cycle": config.mouse_forward_cycle,
         "mouse_only": config.mouse_only,

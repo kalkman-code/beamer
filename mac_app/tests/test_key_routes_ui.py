@@ -18,7 +18,10 @@ class KeyRouteControls(unittest.TestCase):
 
     def test_defaults_are_local_and_media_preset_selects_all_media_keys(self):
         control = self.control
-        self.assertEqual(control.route_media_target.value, "")
+        self.assertEqual(control.route_media_target.value, "local")
+        self.assertFalse(control.media_receive.value)
+        self.assertEqual([key for key, _ in control.route_media_target.choices],
+                         ["local", "follow", *control._media_peers])
         self.assertFalse(control.route_media_allow.enabled)
         target = protocol.id_text(bytes([3]) * 16)
         control.route_media_target.value = target

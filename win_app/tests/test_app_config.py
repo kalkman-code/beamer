@@ -35,6 +35,22 @@ class InputModeConfigTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
                 config_from_dict(dict(BASE, sidebar_by_task=invalid))
 
+    def test_centre_pointer_on_leave_is_local_boolean_and_survives_reload(self):
+        from core import settings_sync
+        config = config_from_dict(BASE)
+        self.assertIs(config.centre_pointer_on_leave, False)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            for enabled in (True, False):
+                config.centre_pointer_on_leave = enabled
+                app_config.save_config(path, config)
+                restored = app_config.load_config(path, unpaired_ok=True)
+                self.assertIs(restored.centre_pointer_on_leave, enabled)
+            self.assertNotIn("centre_pointer_on_leave", settings_sync.pc_values(config))
+        for invalid in (1, None, "yes", "always"):
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
+                config_from_dict(dict(BASE, centre_pointer_on_leave=invalid))
+
     def test_cursor_concealment_defaults_off_and_explicit_values_round_trip(self):
         config = config_from_dict(BASE)
         self.assertFalse(config.cursor_concealment)

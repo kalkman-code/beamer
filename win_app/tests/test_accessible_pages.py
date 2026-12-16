@@ -32,6 +32,9 @@ class AccessiblePages(unittest.TestCase):
         ledger = self.window._page_ledgers['features']
         control = self.window.independent_sources_switch
         if not hasattr(ledger, '_adapt_timer'):
+            ledger.select('input-sources')
+            fixture.settle(self.app)
+            self.assertTrue(control.isVisibleTo(ledger))
             self.assert_grouped_row_fits_once(ledger, control)
             return
         ledger._adapt_timer.stop()
@@ -113,6 +116,7 @@ class AccessiblePages(unittest.TestCase):
 
     def test_embedded_switch_action_changes_the_real_setting(self):
         self.window._select_page('features')
+        self.window.features_page.select('input-sources')
         fixture.settle(self.app)
         controls = list(walk(QAccessible.queryAccessibleInterface(self.window)))
         interface = next(i for i in controls if i.object() is self.window.independent_sources_switch)

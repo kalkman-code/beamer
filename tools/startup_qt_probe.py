@@ -60,9 +60,11 @@ def main():
     window = None
     indicator = None
     try:
-        indicator = kvm.LaunchIndicator()
-        app.processEvents()
-        indicator_at = time.monotonic() - began
+        indicator_at = None
+        if sys.platform.startswith("linux"):
+            indicator = kvm.LaunchIndicator()
+            app.processEvents()
+            indicator_at = time.monotonic() - began
         real_start = threading.Thread.start
 
         def gated_start(thread):
@@ -92,7 +94,8 @@ def main():
                 app.sendPostedEvents(None, QEvent.Type.LayoutRequest)
                 app.processEvents()
             painted = time.monotonic() - began
-            indicator.close()
+            if indicator is not None:
+                indicator.close()
             assert window.grab().save(str(args.output / 'ready.png'))
             if not args.timing_only:
                 profile.disable()

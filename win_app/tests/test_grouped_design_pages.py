@@ -205,12 +205,13 @@ class GroupedDesign(unittest.TestCase):
             self.assertFalse(self.window.design_follow_choice.isEnabled())
 
     def test_gallery_stays_mounted_after_favourites_and_legacy_refresh(self):
+        import feature_ledger
         page = self.enter_design()
         library = self.window.glow_style_choice
         retained = (library.view, library.content, library.family_area)
         section = page.sections['animation-styles']
-        legacy = page.legacy_ledger
-        self.assertEqual(legacy._records, [])
+        self.assertFalse(hasattr(page, 'legacy_ledger'))
+        self.assertEqual(self.window.findChildren(feature_ledger.CapabilityRegister), [])
         for appearance in ('light', 'dark'):
             self.window._apply_appearance(appearance)
             for width in (640, 900, 1300):
@@ -222,14 +223,12 @@ class GroupedDesign(unittest.TestCase):
                     if not library._family_cards['Membrane'][1].isChecked():
                         library._family_cards['Membrane'][1].click()
                     library._set_category('Favourites')
-                    legacy.refresh_states()
                     self.window._reflect_look()
                     fixture.settle(self.app)
                     self.assertEqual((library.view, library.content, library.family_area), retained)
                     for widget in retained:
                         self.assertTrue(section.isAncestorOf(widget))
                         self.assertTrue(widget.isVisibleTo(page.scroll.widget()))
-                        self.assertFalse(legacy.isAncestorOf(widget))
                         self.assertGreater(widget.width(), 0)
                         self.assertGreater(widget.height(), 0)
                     self.assertTrue(library._family_cards['Membrane'][0].isVisibleTo(section))

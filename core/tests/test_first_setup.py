@@ -148,6 +148,19 @@ class FlowTests(unittest.TestCase):
             for key in keys:
                 self.assertIn(key, first_setup.TITLES, f"{platform} {key}")
 
+    def test_mac_post_event_is_required_and_ordered_after_accessibility(self):
+        self.assertIn("post_event", first_setup.REQUIRED)
+        steps = first_setup.STEPS["macos"]
+        self.assertLess(steps.index("accessibility"), steps.index("post_event"))
+        self.assertLess(steps.index("post_event"), steps.index("input_monitoring"))
+        flow = self.flow("macos")
+        view = flow.view({"accessibility": False, "post_event": True,
+                          "input_monitoring": False, "pair": False})
+        self.assertEqual((view.key, view.number, view.total, view.required), ("post_event", 1, 1, True))
+        flow.skip("post_event")
+        self.assertIsNone(flow.view({"accessibility": False, "post_event": True,
+                                     "input_monitoring": False, "pair": False}))
+
 
 if __name__ == "__main__":
     unittest.main()

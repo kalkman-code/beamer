@@ -10,9 +10,10 @@ from mac_app.mobile_onboarding import PairingCards, unlocked, device_status
 
 class OnboardingTests(unittest.TestCase):
     def setUp(self):
-        enabled = patch.object(feature_flags, "PHONE_FEATURES", True)
-        enabled.start()
-        self.addCleanup(enabled.stop)
+        for flag in ("PHONE_FEATURES", "PAIRING_QR_VISIBLE"):
+            enabled = patch.object(feature_flags, flag, True)
+            enabled.start()
+            self.addCleanup(enabled.stop)
 
     def service(self):
         inner = pairing.qr_text('192.0.2.1', 9876, '123456', b'x' * 16)
@@ -165,6 +166,7 @@ class DispatchTests(unittest.TestCase):
     def test_page_leave_capability_leave_and_window_close_cancel_phone_session(self):
         cls = load_methods('mac_app/kvm_bridge_app.py', 'ControlWindow', ['_deactivate_capability'], {})
         window = cls()
+        window.pages = {'mobile': object()}
         window.mobile_workbench = Mock()
         window._deactivate_capability('mobile', 'phone-connection')
         window.mobile_workbench.cancel_pairing_codes.assert_called_once_with()

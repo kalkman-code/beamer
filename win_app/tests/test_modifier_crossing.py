@@ -26,6 +26,30 @@ class ModifierCrossingTests(unittest.TestCase):
                 rig.push(4)
                 self.assertTrue(rig.sender.redirecting)
 
+    def test_only_a_blocked_push_into_the_configured_edge_explains_the_hold(self):
+        rig = Rig(crossing_modifier="shift")
+        rig.push(5, dx=20)
+        rig.push(5, dx=0, dy=25)
+        self.assertEqual(rig.alerts, [])
+        rig.push(15)
+        self.assertEqual(rig.alerts, ["Crossing to Mac needs a key. Hold Shift while pushing through the edge."])
+        self.assertFalse(rig.sender.redirecting)
+        rig.sender.handle_jump_key("shift", True)
+        rig.push(4)
+        self.assertTrue(rig.sender.redirecting)
+
+    def test_inactive_edge_explains_without_arming_or_capturing(self):
+        from links_rig import B
+        rig = Rig(up=())
+        rig.push(4)
+        self.assertEqual(rig.alerts, ["Crossing to Mac is unavailable. Open Beamer on Mac to reconnect."])
+        rig.bring_up(B, accepts=False)
+        rig.push(4)
+        self.assertIn("On Mac, change Input direction in Computers", rig.alerts[-1])
+        self.assertEqual(len(rig.alerts), 2)
+        self.assertEqual(rig.sender.zone_models(), [])
+        self.assertFalse(rig.sender.redirecting)
+
     def test_unsupported_capture_and_incoming_control_keep_escape_paths(self):
         rig = Rig(crossing_modifier="shift")
         rig.sender.modifier_crossing_supported = False

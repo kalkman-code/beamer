@@ -21,7 +21,7 @@ class KeyRouteSettings(unittest.TestCase):
         mac = platform == "mac"
         cls = load_methods("mac_app/kvm_bridge_app.py" if mac else "win_app/kvm_bridge_win.py",
                            "ControlWindow" if mac else "WindowsApplication",
-                           ("_key_route_target_changed", "_key_route_source_changed", "_save_key_routes"),
+                           ("_key_route_target_changed", "_key_route_source_changed", "_media_receive_changed", "_save_key_routes"),
                            dict(copy=copy, key_routes=key_routes, media_key_policy=media_key_policy,
                                 sys=SimpleNamespace(platform="win32"),
                                 platform_parts=SimpleNamespace(WAYLAND=False),
@@ -45,7 +45,13 @@ class KeyRouteSettings(unittest.TestCase):
         app._persist = lambda: app.saved.append(self.win["config_to_dict"](cfg)) is None if saved else False
         app.sender = SimpleNamespace(update_config=lambda _cfg: None)
         app.server = SimpleNamespace(key_routes_changed=lambda: None)
-        app._refresh_key_routes = lambda: None
+        def refresh():
+            cfg = app.controller.cfg if mac else app._config
+            policy = self.policy(app, platform)
+            app.displayed = key_routes.media_choices(policy, cfg.media_route_mode, cfg.key_routes, {})[1]
+            app.receiving = media_key_policy.permits_receive(policy)
+        app._refresh_key_routes = refresh
+        app._media_peers = (machine_id(3), machine_id(4))
         app._say = lambda *_args: None
         app.own_id = lambda: machine_id(2)
         app.shared_updates = []
@@ -60,7 +66,6 @@ class KeyRouteSettings(unittest.TestCase):
                 return self.value
             def set_value(self, value):
                 self.value = value
-        app.media_policy = app.media_policy_choice = Choice(policy)
         app.route_media_target = app.route_custom_target = Choice(machine_id(3))
         app.route_source = Choice(machine_id(4))
         app.route_media_allow = app.route_custom_allow = Choice(True)
@@ -78,7 +83,7 @@ class KeyRouteSettings(unittest.TestCase):
                     app = self.editor(platform, before)
                     app._key_route_target_changed("media")
                     self.assertEqual(self.policy(app, platform), after)
-                    self.assertEqual(app.media_policy.value, after)
+                    self.assertEqual(app.displayed, machine_id(3))
                     self.assertEqual(len(app.saved), 1)
                     raw = app.saved[0]
                     self.assertEqual(raw["crossing"]["media_policy"] if platform == "mac" else raw["media_policy"], after)
@@ -96,7 +101,7 @@ class KeyRouteSettings(unittest.TestCase):
                     app.route_media_target.value = ""
                     app._key_route_target_changed("media")
                     self.assertEqual(self.policy(app, platform), before)
-                    self.assertEqual(app.media_policy.value, before)
+                    self.assertEqual(app.displayed, "follow" if before == "send" else "local")
                     raw = app.saved[-1]
                     self.assertEqual(raw["crossing"]["media_policy"] if platform == "mac" else raw["media_policy"], before)
                     self.assertFalse(set(raw["key_routes"]) & set(key_routes.MEDIA_KEYS))
@@ -131,7 +136,7 @@ class KeyRouteSettings(unittest.TestCase):
                     app = self.editor(platform, before)
                     app._key_route_source_changed("media")
                     self.assertEqual(self.policy(app, platform), after)
-                    self.assertEqual(app.media_policy.value, after)
+                    self.assertTrue(app.receiving)
 
     def test_advanced_media_key_uses_same_directional_policy_as_media_group(self):
         for platform in ("mac", "win"):
@@ -143,6 +148,37 @@ class KeyRouteSettings(unittest.TestCase):
             app.route_receive_key.value = "volume_up"
             app._key_route_source_changed("custom")
             self.assertEqual(self.policy(app, platform), "receive")
+
+    def test_destination_and_master_are_independent_and_preserve_custom_choices(self):
+        for platform in ("mac", "win"):
+            app = self.editor(platform)
+            app._key_route_target_changed("media")
+            for enabled in (True, False, True):
+                app._media_receive_changed(enabled)
+                self.assertEqual(app.displayed, machine_id(3))
+                self.assertEqual(app.receiving, enabled)
+                self.assertEqual(app.saved[-1]["key_route_sources"], CHOICES["key_route_sources"])
+                self.assertEqual(app.saved[-1]["media_route_mode"], "both" if enabled else "send")
+            for target in ("follow", "local", machine_id(4)):
+                app.route_media_target.value = target
+                app._key_route_target_changed("media")
+                self.assertEqual(app.displayed, target)
+                self.assertTrue(app.receiving)
+                self.assertEqual(app.saved[-1]["key_routes"]["f8"], machine_id(4))
+            failed = self.editor(platform, saved=False)
+            failed._media_receive_changed(True)
+            self.assertFalse(failed.receiving)
+            self.assertFalse(failed.saved)
+
+    def test_first_consent_only_covers_current_desktops_and_media_keys(self):
+        peers = [machine_id(3), machine_id(4)]
+        policy, sources = key_routes.receive_settings("local", {"f8": peers[:1]}, peers, True)
+        self.assertEqual(policy, "receive")
+        self.assertEqual(sources, {"f8": peers[:1], **{k: peers for k in key_routes.MEDIA_KEYS}})
+        _, off = key_routes.receive_settings(policy, sources, peers, False)
+        _, restored = key_routes.receive_settings("local", off, peers + [machine_id(5)], True)
+        self.assertEqual(restored, sources)
+        self.assertEqual(key_routes.receive_settings("local", {}, [], True)[1], {})
 
     def test_removing_routes_or_editing_advanced_keys_does_not_enable_media(self):
         for platform in ("mac", "win"):
@@ -163,12 +199,44 @@ class KeyRouteSettings(unittest.TestCase):
                     app = self.editor(platform, saved=False)
                     getattr(app, method)("media")
                     self.assertEqual(self.policy(app, platform), "local")
-                    self.assertEqual(app.media_policy.value, "local")
+                    self.assertEqual(app.displayed, "local")
+                    self.assertFalse(app.receiving)
                     cfg = app.controller.cfg if platform == "mac" else app._config
                     self.assertEqual(cfg.key_routes, CHOICES["key_routes"])
                     self.assertEqual(cfg.key_route_sources, CHOICES["key_route_sources"])
 
-    def test_media_choice_is_newer_than_older_policy_received_after_reconnect(self):
+    def test_saved_media_choices_request_only_the_selected_peers_and_explicit_off_revokes(self):
+        for platform in ("mac", "win"):
+            with self.subTest(platform=platform):
+                app = self.editor(platform)
+                changes, revoked = [], []
+                setup = SimpleNamespace(media_targets=changes.append, revoke_media=lambda peer=None: revoked.append(peer))
+                app.controller.paired_setup = app.paired_setup = setup
+                app._key_route_target_changed("media")
+                app.route_media_target.value = "follow"
+                app._key_route_target_changed("media")
+                app.route_media_target.value = "local"
+                app._key_route_target_changed("media")
+                self.assertEqual(changes, [{machine_id(3)}, set(app._media_peers), set()])
+                app.route_media_allow.value = False
+                app._key_route_source_changed("media")
+                app._media_receive_changed(False)
+                self.assertEqual(revoked, [machine_id(4), None])
+                failed = self.editor(platform, saved=False)
+                failed.controller.paired_setup = failed.paired_setup = setup
+                failed._key_route_target_changed("media")
+                failed._media_receive_changed(False)
+                self.assertEqual(len(changes), 3)
+                self.assertEqual(len(revoked), 2)
+
+    def test_mixed_media_routes_exclude_advanced_keys_unpaired_and_disabled_targets(self):
+        b, c = machine_id(3), machine_id(4)
+        routes = {"volume_up": b, "volume_down": c, "f8": machine_id(5)}
+        self.assertEqual(key_routes.media_targets("send", "send", routes, [b]), {b})
+        self.assertEqual(key_routes.media_targets("follow", "both", routes, [b, c, machine_id(5)]), {b, c})
+        self.assertFalse(key_routes.media_targets("receive", "both", routes, [b, c]))
+
+    def test_media_choice_survives_legacy_policy_received_after_reconnect(self):
         for platform, before in (("mac", "local"), ("mac", "send"), ("mac", "receive"),
                                  ("win", "send"), ("win", "receive")):
             direction = "receive" if before == "receive" else "send"
@@ -186,6 +254,7 @@ class KeyRouteSettings(unittest.TestCase):
                 old_peer = settings_sync.message_data(True, 200, {"media_policy": "local"},
                     by=machine_id(3), groups=["shortcut"],
                     stamps={"media_policy": (200, machine_id(3))})
+                old_peer.update(crossing={"media_policy": "local"}, stamps={"media_policy": [200, machine_id(3)]})
                 merged = settings_sync.merge(old_peer, cfg.same_stamps, cfg.same_set_at,
                     {"cmd_r"}, by_here=cfg.same_by, on_here=True, current_groups=cfg.same_groups)
                 self.assertIsNotNone(merged)
@@ -217,7 +286,7 @@ class KeyRouteSettings(unittest.TestCase):
         text = key_routes.status_text({"volume_up": target},
                                       {"volume_up": "send_disabled"}, {target: "Desk"})
         self.assertIn("Media keys", text)
-        self.assertIn("Send only", text)
+        self.assertIn("choose Desk under Media keys go to", text)
         self.assertNotIn("Ready:", text)
 
     def test_feedback_names_missing_permission_and_does_not_claim_routes_are_ready(self):
@@ -225,7 +294,7 @@ class KeyRouteSettings(unittest.TestCase):
         routes = {"volume_up": target, "volume_down": target}
         self.assertEqual(key_routes.status_text(routes, {key: "not_allowed" for key in routes},
             {target: "Desk"}),
-            "On Desk, open Allow routed keys here, choose this computer and allow Volume up, Volume down. Until then, these keys work here.")
+            "On Desk, open More under Media keys, choose this computer and allow Volume up, Volume down. Until then, these keys work here.")
         self.assertEqual(key_routes.status_text(routes, {key: "unlinked" for key in routes},
             {target: "Desk"}), "Desk is not linked. Chosen keys work here until it reconnects.")
         self.assertEqual(key_routes.status_text(routes, {key: "ready" for key in routes},
@@ -259,6 +328,30 @@ class KeyRouteSettings(unittest.TestCase):
         WIN["_apply_flat"](base, self.win["config_to_dict"](cfg))
         loaded = self.win["config_from_dict"](WIN["_flat_from_settings"](json.loads(json.dumps(base))))
         self.assertEqual({field: getattr(loaded, field) for field in CHOICES}, CHOICES)
+
+    def test_legacy_follow_and_explicit_two_way_routes_survive_both_stores(self):
+        policy = media_key_policy
+        self.assertTrue(policy.follows_pointer("follow", ""))
+        self.assertFalse(policy.grants_allowed("follow", ""))
+        self.assertTrue(policy.grants_allowed("receive", ""))
+        for adapter, parse, dump in ((self.mac, "parse_config", MAC["config_to_raw"]),
+                                     (self.win, "config_from_dict", self.win["config_to_dict"])):
+            base = dict(host="", port=24800, auth_token="", **CHOICES)
+            self.assertEqual(adapter[parse](base).media_route_mode, "")
+            for invalid in (None, True, [], "yes"):
+                with self.assertRaises(adapter["ConfigError"]):
+                    adapter[parse](dict(base, media_route_mode=invalid))
+            for direction, other in (("send", "receive"), ("receive", "send")):
+                mode = policy.changed_mode("local", "", direction, True)
+                mode = policy.changed_mode(direction, mode, other, True)
+                cfg = adapter[parse](dict(base, media_route_mode=mode))
+                mode = adapter[parse](dump(cfg)).media_route_mode
+                self.assertEqual(mode, "both")
+                self.assertFalse(policy.follows_pointer("follow", mode))
+                self.assertTrue(policy.grants_allowed("follow", mode))
+                self.assertFalse(policy.grants_allowed("send", mode))
+                self.assertFalse(policy.grants_allowed("follow",
+                    policy.changed_mode("follow", mode, "receive", False)))
 
     def test_malformed_maps_fail_closed(self):
         invalid = [None, [], True, "f8", {"ctrl": machine_id(3)}, {"f8": machine_id(0)},
@@ -342,12 +435,11 @@ class KeyRouteSettings(unittest.TestCase):
     def test_failed_native_save_never_applies_a_new_policy(self):
         win_cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ("_save_key_routes",), {})
         app = win_cls()
-        app._config = SimpleNamespace(**copy.deepcopy(CHOICES), media_policy="local")
-        app.media_policy_choice = SimpleNamespace(set_value=lambda _value: None)
+        app._config = SimpleNamespace(**copy.deepcopy(CHOICES), media_policy="local", media_route_mode="")
         app._persist = lambda: False
         app._refresh_key_routes = lambda: None
         app._save_key_routes(routes={}, sources={})
-        self.assertEqual(vars(app._config), {**CHOICES, "media_policy": "local"})
+        self.assertEqual(vars(app._config), {**CHOICES, "media_policy": "local", "media_route_mode": ""})
         mac_cls = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", ("_save_key_routes",),
                                dict(config_to_raw=lambda cfg: copy.deepcopy(vars(cfg)), SettingsError=ValueError))
         app = mac_cls()
@@ -425,7 +517,7 @@ class KeyRouteSettings(unittest.TestCase):
         timers = []
         cls = load_methods(
             "mac_app/kvm_bridge_app.py", "ControlWindow",
-            ("_media_policy_changed", "_changed", "_flush", "_settings_window_active"),
+            ("_changed", "_flush", "_settings_window_active"),
             dict(
                 AppHelper=SimpleNamespace(callLater=lambda delay, fn: timers.append((delay, fn))),
                 AppKit=SimpleNamespace(NSWindowOcclusionStateVisible=2),
@@ -447,7 +539,12 @@ class KeyRouteSettings(unittest.TestCase):
         window._apply_settings = apply_settings
         for policy in ("local", "follow", "send", "receive", "follow"):
             window.media_policy_value = policy
-            window._media_policy_changed(policy)
+            window._changed()
+            editor = self.editor("mac", policy)
+            editor._save_pending = True
+            editor._flush = window._flush
+            editor._media_receive_changed(True)
+            self.assertEqual(len(editor.saved), 1)
             self.assertFalse(window._save_pending)
             self.assertEqual(applied[-1], policy)
         for _delay, callback in timers:
@@ -486,8 +583,8 @@ class KeyRouteSettings(unittest.TestCase):
                 labels = {
                     "local": "This computer",
                     "follow": "Follow the pointer",
-                    "send": "Send only",
-                    "receive": "Receive only",
+                    "send": "Unavailable computer",
+                    "receive": "This computer",
                 }
                 for policy in ("local", "follow", "send", "receive", "follow"):
                     with self.subTest(policy=policy):

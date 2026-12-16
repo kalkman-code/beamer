@@ -104,7 +104,8 @@ class SecureSettingsInteraction(Scene):
 
         def cancel_dialog():
             nonlocal attempted
-            dialog = QApplication.activeModalWidget()
+            dialog = QApplication.activeModalWidget() or next(
+                (w for w in QApplication.topLevelWidgets() if isinstance(w, QMessageBox) and w.isVisible()), None)
             try:
                 if not isinstance(dialog, QMessageBox):
                     if attempted:

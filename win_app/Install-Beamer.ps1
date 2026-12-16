@@ -77,6 +77,7 @@ Get-ChildItem -LiteralPath $InstallDir -Filter 'BeamerShell-*.dll' -File | Where
 $StartMenuPath = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Beamer.lnk'
 $StartMenuShortcut = $Shell.CreateShortcut($StartMenuPath)
 $StartMenuShortcut.TargetPath = $ExeDestination
+$StartMenuShortcut.Arguments = '--task-start'
 $StartMenuShortcut.WorkingDirectory = $InstallDir
 $StartMenuShortcut.Description = 'Beamer Windows Receiver'
 $StartMenuShortcut.Save()

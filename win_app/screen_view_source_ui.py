@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 import theme
 from core.i18n import tr
+from win_app.setup_once_ui import time_dialog
 
 
 _GUI_WAIT_SECONDS = 1.0
@@ -54,7 +55,6 @@ class _ConsentDialog(QDialog):
         self.setProperty("beamer_theme_window", True)
         self._owner = owner
         self._prompt = prompt
-        self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self._bound = False
         self._binding_started = False
         self._binding_attempts = 0
@@ -429,6 +429,7 @@ class _ConsentOwner(QObject):
             dialog.destroyed.connect(
                 lambda _object=None, active=prompt: self._dialog_destroyed(active)
             )
+            time_dialog(dialog)
             dialog.show()
         except Exception:
             self._finish_prompt(prompt, False)

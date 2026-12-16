@@ -15,72 +15,43 @@ class FirstPairingOffer(Scene):
         settings = fixture.app_config.load_settings(self.window.config_path)
         return next(peer for peer in settings["peers"] if peer["id"] == ident)
 
-    def offer(self, entry):
-        self.window._offer_secure_input(entry)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and (not self.confirmations or self.panel.busy):
-            self.app.processEvents()
-            time.sleep(.005)
+    def test_pairing_does_not_prompt_or_grant_secure_input_on_either_side(self):
+        entry = self.entry(FIRST)
+        with patch.object(self.window, '_after_peers_edit'), patch.object(self.window, 'sheet'):
+            self.window._on_pair_finished(entry, None)
+            self.window._on_paired(entry)
         fixture.settle(self.app)
-
-    def test_pairing_offers_the_new_computer_and_approves_through_the_existing_path(self):
-        self.offer(self.entry(FIRST))
-        self.assertEqual(self.confirmations[0][1], "Offer")
-        self.assertEqual(self.backend.calls, [("Approve", FIRST, str(self.window.config_path))])
-        self.assertEqual(self.panel.rows[FIRST][1].text(), "Remove permission")
-        self.assertEqual(self.panel.rows[SECOND][1].text(), "Approve secure input…")
-
-    def test_not_now_changes_nothing(self):
-        self.confirm_answer = False
-        self.offer(self.entry(FIRST))
-        self.assertEqual([action for _name, action in self.confirmations], ["Offer"])
-        self.assertFalse(self.backend.calls)
-
-    def test_an_approved_ineligible_or_phone_entry_is_not_offered(self):
-        self.backend.value = Status(installed=True, approved=(FIRST,))
-        self.window._offer_secure_input(self.entry(FIRST))
-        self.window._offer_secure_input(dict(self.entry(SECOND), platform="ios", port=0))
-        self.window._offer_secure_input(dict(self.entry(SECOND), id="not an id"))
-        self.backend.value = Status()
-        self.window._offer_secure_input(self.entry(SECOND))
-        deadline = time.monotonic() + .3
-        while time.monotonic() < deadline:
-            self.app.processEvents()
-            time.sleep(.005)
         self.assertEqual(self.confirmations, [])
         self.assertFalse(self.backend.calls)
+        self.assertEqual(self.panel.rows[FIRST][1].text(), 'Approve secure input…')
 
-    def test_no_offer_without_the_service_widget(self):
-        self.window.secure_input_settings = None
-        self.window._offer_secure_input(self.entry(FIRST))
-        self.app.processEvents()
-        self.assertEqual(self.confirmations, [])
-
-    def test_real_offer_dialog_defaults_to_not_now_and_allow_approves(self):
+    def test_manual_approval_still_uses_a_modeless_confirmation(self):
         self.panel.confirm = self.panel._confirm
         seen = []
 
         def answer():
-            dialog = QApplication.activeModalWidget()
-            if not isinstance(dialog, QMessageBox):
+            dialog = next((box for box in self.panel.findChildren(QMessageBox) if box.isVisible()), None)
+            if dialog is None:
                 return
             timer.stop()
             allow = dialog.button(QMessageBox.StandardButton.Yes)
-            seen.append((dialog.text(), allow.text(), dialog.defaultButton().text()))
+            seen.append((dialog.isModal(), dialog.defaultButton().text(), dialog.informativeText()))
             QTest.mouseClick(allow, Qt.MouseButton.LeftButton)
 
         timer = QTimer(self.panel)
         timer.timeout.connect(answer)
         timer.start(10)
-        self.window._offer_secure_input(self.entry(FIRST))
+        self.panel._change(FIRST)
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and (not self.backend.calls or self.panel.busy):
+        while time.monotonic() < deadline and self.panel.busy:
             self.app.processEvents()
             time.sleep(.005)
         timer.stop()
-        name = self.panel.rows[FIRST][0].title.text()
-        self.assertEqual(seen, [(f"Let {name} control permission prompts and the lock screen?", "Allow…", "Not now")])
-        self.assertEqual(self.backend.calls, [("Approve", FIRST, str(self.window.config_path))])
+        modal, default, detail = seen[0]
+        self.assertFalse(modal)
+        self.assertEqual(default, 'Not now')
+        self.assertIn('Expires in 0:20', detail)
+        self.assertEqual(self.backend.calls, [('Approve', FIRST, str(self.window.config_path))])
 
     def test_setup_step_shows_only_while_the_service_is_missing(self):
         with patch.object(self.window, "_setup_platform", return_value="windows"), \

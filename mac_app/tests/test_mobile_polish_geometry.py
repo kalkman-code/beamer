@@ -104,8 +104,7 @@ class MobilePolishGeometryTests(unittest.TestCase):
                     settle(window.window)
                     detail = window._files_row_views["transfer-1"][1].text
                     with self.subTest(dark=dark, width=width, state="error"):
-                        self.assertIn(tr("Check the connection and destination folder, then send the files again."), detail)
-                        self.assertIn("Destination unavailable", detail)
+                        self.assertIn(tr("Beamer couldn’t copy the files to {name}. Check that both computers can access the folders.").format(name="Synthetic desktop"), detail)
                         self.assertTrue(window._files_row_views["transfer-1"][2].isHidden())
                         self.assertEqual(panel_overflows(body), [])
                     items[0] = {**items[0], "state": "transferring"}

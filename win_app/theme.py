@@ -324,13 +324,28 @@ def _is_variable_family(family: str) -> bool:
     return any(folded == name.casefold() for name in tokens.VARIABLE_FAMILIES)
 
 
-def _apply_font_rendering(face, family: str, weight: int, *, monospace: bool = False):
+def apply_tabular_figures(face) -> bool:
+    """Enable OpenType tabular figures (`tnum`) on `face`; return True if changed."""
+    from PySide6.QtGui import QFont
+
+    if not hasattr(face, "setFeature") or not hasattr(QFont, "Tag"):
+        return False
+    tag = QFont.Tag("tnum")
+    if face.featureValue(tag) == 1:
+        return False
+    face.setFeature(tag, 1)
+    return True
+
+
+def _apply_font_rendering(face, family: str, weight: int, *, monospace: bool = False, tabular: bool = False):
     from PySide6.QtGui import QFont
 
     mapped = ui_font.cleartype_weight(weight)
     if monospace:
         face.setStyleHint(QFont.StyleHint.Monospace)
     face.setWeight(QFont.Weight(mapped))
+    if tabular:
+        apply_tabular_figures(face)
     if _is_variable_family(family):
         # HankenGrotesk-Variable.ttf has no TrueType hinting tables (no fpgm/cvt) even though
         # its gasp table advertises gridfit. Disabling hinting keeps stems crisp and even on
@@ -343,12 +358,12 @@ def _apply_font_rendering(face, family: str, weight: int, *, monospace: bool = F
     return face
 
 
-def font(size: float, weight: int = 400):
+def font(size: float, weight: int = 400, *, tabular: bool = False):
     from PySide6.QtGui import QFont
 
     face = QFont(_sans)
     face.setPixelSize(max(1, round(size)))
-    return _apply_font_rendering(face, _sans, weight, monospace=False)
+    return _apply_font_rendering(face, _sans, weight, monospace=False, tabular=tabular)
 
 
 def mono_font(size: float, weight: int = 400):
@@ -365,7 +380,9 @@ def _retarget_qfont(current, *, monospace: bool):
     family = _mono if monospace else _sans
     updated = QFont(current)
     updated.setFamily(family)
-    return _apply_font_rendering(updated, family, int(current.weight()), monospace=monospace)
+    tabular = (hasattr(current, "featureValue") and hasattr(QFont, "Tag")
+               and current.featureValue(QFont.Tag("tnum")) == 1)
+    return _apply_font_rendering(updated, family, int(current.weight()), monospace=monospace, tabular=tabular)
 
 
 def keep_width_floor(widget, measure, *, fixed: bool = False) -> None:
@@ -710,6 +727,7 @@ QPushButton:disabled {{ color: {ink_3}; border-color: {rule}; background: {panel
 QPushButton#audio_allow_capture:disabled {{ color: {ink_3}; border-color: {rule}; background: {panel}; }}
 QPushButton[vernier="primary"] {{ background: {ink}; border-color: {ink}; color: {ground}; }}
 QPushButton[vernier="primary"]:hover {{ background: {ink_2}; border-color: {ink_2}; }}
+QPushButton[vernier="primary"]:pressed {{ background: {ink_3}; border-color: {ink_3}; }}
 QPushButton[vernier="primary"][keyboard_ring="true"]:focus {{ border: 2px solid {signal}; }}
 QPushButton[vernier="primary"]:disabled {{ background: {well}; border-color: {rule}; color: {ink_3}; }}
 QPushButton[vernier="live"] {{ background: {signal}; border-color: {signal}; color: {ground}; }}
@@ -841,7 +859,6 @@ QLineEdit {{
     selection-color: {selection_ink};
     lineedit-password-character: 8226;
 }}
-QLineEdit:focus {{ border: 2px solid {signal}; padding: {field_focus_vertical}px {field_focus_horizontal}px; }}
 QLineEdit[vernier="code"], QLineEdit[vernier="mono"] {{ font-family: "{mono}"; font-size: {field_mono}px; }}
 QLineEdit[vernier="path-note"], QLineEdit[vernier="path-note"]:focus {{
     background: transparent;
@@ -855,7 +872,7 @@ QLineEdit[vernier="path-note"], QLineEdit[vernier="path-note"]:focus {{
 QLineEdit[vernier="path-note"]:focus {{ border-color: {signal}; padding: 2px 7px 2px 5px; }}
 QTreeWidget#effect_library {{ background: {panel}; color: {ink}; border: 1px solid {edge}; border-radius: {r_field}px; outline: 0; }}
 QTreeWidget#effect_library:focus {{ border-color: {signal}; }}
-QTreeWidget#effect_library::item {{ padding: 7px 4px; border-bottom: 1px solid {rule}; }}
+QTreeWidget#effect_library::item {{ padding: 7px 12px; border-bottom: 1px solid {rule}; }}
 QTreeWidget#effect_library::item:hover {{ background: {well}; }}
 QTreeWidget#effect_library::item:selected {{ background: {selection_bg}; color: {selection_ink}; }}
 QTreeWidget, QComboBox QAbstractItemView {{ selection-background-color: {selection_bg}; selection-color: {selection_ink}; }}
@@ -873,9 +890,6 @@ QComboBox {{ background: {well}; color: {ink}; border: 1px solid {edge}; border-
 /* Menus use the buttons' shared hover and pressed fills. */
 QComboBox:hover {{ background: {state_hover}; border-color: {ink_3}; }}
 QComboBox:on {{ background: {state_pressed}; border-color: {signal}; }}
-QComboBox:focus {{ border-color: {signal}; }}
-/* The keyboard ring is 2 px; the padding gives back the extra pixel so the text does not move. */
-QComboBox[keyboard_ring="true"]:focus {{ border: 2px solid {signal}; padding: 3px 7px 3px 11px; }}
 /* The open list is its own surface. Without a fill and an edge it read as text laid over the page,
    and the controls under it looked cut off. Rows keep 12 px of text inset inside their highlight,
    and the highlight keeps 4 px from the popup edge. */
@@ -891,7 +905,6 @@ QComboBox[grouped_choice="true"] {{ padding: 4px 8px 4px 12px; }}
 QComboBox[grouped_choice="true"]::drop-down {{ border: 0; width: 20px; }}
 QComboBox[grouped_choice="true"]::down-arrow {{ width: 8px; height: 5px; }}
 QComboBox#effect_palette {{ background: {well}; color: {ink}; border: 1px solid {edge}; border-radius: {r_field}px; padding: 6px 8px; }}
-QComboBox#effect_palette:focus {{ border-color: {signal}; }}
 QComboBox#effect_palette QAbstractItemView {{ background: {panel}; color: {ink}; selection-background-color: {selection_bg}; selection-color: {selection_ink}; }}
 QLineEdit[vernier="pair-code"] {{ background: transparent; border: 0; border-radius: 0; color: transparent; font-family: "{mono}"; font-size: {pairing_entry}px; padding: 0; selection-background-color: {selection_bg}; }}
 QLineEdit[vernier="pair-code"]:focus {{ border: 0; padding: 0; }}
@@ -935,6 +948,13 @@ QFrame[grouped="status"][tone="off"] QLabel {{ color: {ink_2}; }}
 QFrame[grouped="status"][tone="amber"] {{ background: {status_amber}; }}
 QFrame[grouped="status"][tone="fault"] {{ background: {status_fault}; }}
 QFrame[grouped="scope"] {{ background: {well}; border: 1px solid {rule}; border-radius: 4px; }}
+QWidget[grouped="disclosure-header"] {{ background: transparent; border: 0; border-radius: 3px; }}
+QWidget[grouped="disclosure-header"][hovered="true"] {{ background: {state_hover}; }}
+QWidget[grouped="disclosure-header"][pressed="true"] {{ background: {state_pressed}; }}
+QWidget[grouped="disclosure-header"][hovered="true"] QLabel[vernier="grouped-disclosure"],
+QWidget[grouped="disclosure-header"][pressed="true"] QLabel[vernier="grouped-disclosure"],
+QWidget[grouped="disclosure-header"][hovered="true"] QToolButton[grouped="disclosure"],
+QWidget[grouped="disclosure-header"][pressed="true"] QToolButton[grouped="disclosure"] {{ color: {ink}; }}
 QToolButton[grouped="disclosure"] {{ color: {ink_2}; background: transparent; border: none; min-width: 24px; min-height: 24px; }}
 QToolTip {{
     background: {well};
@@ -952,6 +972,9 @@ QMenu::separator {{ height: 1px; background: {rule}; margin: 4px 6px; }}
 
 
 def apply_stylesheet(app) -> bool:
+    import highlight_style
+
+    highlight_style.install(app)
     current = stylesheet()
     if app.styleSheet() == current:
         return False
@@ -1141,6 +1164,11 @@ def apply_window_appearance(window) -> None:
                 for widget in window.findChildren(QWidget):
                     self.native_palette(widget, restore=had_contrast)
 
+    import highlight_style
+
+    application = QApplication.instance()
+    if application is not None:
+        highlight_style.install(application)
     appearance = getattr(window, "_beamer_appearance", None)
     if appearance is None:
         appearance = window._beamer_appearance = Appearance()

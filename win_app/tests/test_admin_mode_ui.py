@@ -115,6 +115,18 @@ class AdminControlTests(unittest.TestCase):
 
 
 class ElevatedDiagnosticTests(unittest.TestCase):
+    def test_silent_input_loss_on_driven_pc_uses_the_same_send_home_path(self):
+        blocker = ForegroundBlocker(hwnd=42, elevated=True, integrity=0x3000)
+        window = SimpleNamespace(_driven=True, _closing=False, sender=SimpleNamespace(redirecting=False),
+                                 _foreground_timer=Mock(), _foreground_watch=Mock(), _on_input_blocked=Mock())
+        window._foreground_watch.check.return_value = blocker, "admin"
+        kvm.WindowsApplication._check_foreground_during_control(window)
+        window._on_input_blocked.assert_called_once_with(blocker, "admin")
+        window._driven = False
+        kvm.WindowsApplication._check_foreground_during_control(window)
+        window._foreground_timer.stop.assert_called_once()
+        window._foreground_watch.check.assert_called_once()
+
     def test_elevated_receiver_does_not_blame_equal_integrity_target(self):
         blocker = ForegroundBlocker(process_name="admin.exe", elevated=True, integrity=0x3000)
         notices = []
