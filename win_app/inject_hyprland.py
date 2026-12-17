@@ -13,7 +13,7 @@ import time
 
 import desktop_portal
 from core import keytable
-from inject_portal import WaylandLayout, wayland_steps
+from inject_portal import WaylandLayout, _notify_clipboard_state, _notify_clipboard_stop, wayland_steps
 from inject_x11 import KeyState, plan_key
 from wayland_virtual import Connection
 
@@ -413,7 +413,14 @@ def remote():
         return _remote
 
 
-def start(): remote().start()
+def start():
+    remote().start()
+    # Hyprland's portal has no Clipboard interface, and this backend never opens the RemoteDesktop
+    # session that reports clipboard state in inject_portal. Report it here so clipboard_portal
+    # starts its Wayland fallback instead of failing every write (about 1 s each).
+    _notify_clipboard_state(False)
+
+
 def can_receive_input():
     session = _remote
     return session is not None and session.ready.is_set()
@@ -423,6 +430,7 @@ def request_again(): remote().request_again()
 def stop():
     if _remote is not None:
         _remote.stop()
+    _notify_clipboard_stop()
 
 
 def inject_key(name, down, us=None): remote().submit(lambda session: session.key(name, down, us))
