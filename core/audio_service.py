@@ -210,9 +210,14 @@ OUTPUTS_VIEWED_SECONDS = 15.0
 
 class AudioService:
     def __init__(self, platform='macos', adapter=None, feature_enabled=None, *, wifi_check=None, approvals_store=None,
-                 approval_changed=None, fix_highlighted=None, notice=None):
+                 approval_changed=None, fix_highlighted=None, notice=None,
+                 setup_record=None, prompt_visibility=None):
         self.platform = platform
         self._wifi_check = wifi_check
+        self._setup_record = setup_record
+        self._prompt_visibility = prompt_visibility
+        self._sound_permission_was_granted = False
+        self._sound_permission_claimed_on = False
         self.enabled = (feature_flags.AUDIO_FOLLOW_ENABLED if feature_enabled is None
                         else feature_enabled is True)
         self._codec_available = self.enabled and bool(library_path())
@@ -239,7 +244,11 @@ class AudioService:
         self.admission_lock = threading.Lock()
         self.selected = ()
         self.links = {}
-        self.approvals = AudioApprovals(approvals_store)
+        self.approvals = AudioApprovals(
+            approvals_store,
+            local_permission_check=self._local_sound_permission,
+            prompt_visibility=self._check_prompt_visibility,
+        )
         self._approval_outbox = queue.Queue(maxsize=128)
         self.approval_changed = approval_changed
         self.fix_highlighted = fix_highlighted
@@ -989,17 +998,83 @@ class AudioService:
     def hear_prompt_deadline(offer):
         return offer[1][-1]
 
+    def set_setup_record(self, record):
+        with self.lock:
+            self._setup_record = record
+
+    def set_prompt_visibility(self, check):
+        with self.lock:
+            self._prompt_visibility = check
+
+    def _check_prompt_visibility(self):
+        check = self._prompt_visibility
+        if not callable(check):
+            return True, ''
+        return check()
+
+    def _record_sound_permission_granted(self):
+        with self.lock:
+            self._sound_permission_was_granted = True
+            self._sound_permission_claimed_on = False
+            record = self._setup_record
+        if record is not None:
+            record.mark_granted('system_audio')
+
+    def _local_sound_permission(self):
+        if self.platform != 'macos':
+            return None
+        check = getattr(self.adapter, 'system_audio_permission', None)
+        if not callable(check):
+            return None
+        try:
+            state = check()
+        except Exception:
+            return None
+        if state == 'ready':
+            self._record_sound_permission_granted()
+        return state
+
+    def sound_permission_stale(self, state=None):
+        with self.lock:
+            if self.platform != 'macos':
+                return False
+            if state is None:
+                state = (self._state.get('sound_setup_permission')
+                         or self._state.get('automatic_permission'))
+            if state == 'ready':
+                self._record_sound_permission_granted()
+                return False
+            if state not in ('not_determined', 'denied'):
+                return False
+            if self._setup_record is not None and self._setup_record.is_stale('system_audio', granted=False):
+                return True
+            return bool(self._sound_permission_was_granted or self._sound_permission_claimed_on)
+
+    def report_sound_permission_already_on(self):
+        with self.lock:
+            self._sound_permission_claimed_on = True
+            self._state = dict(self._state, sound_permission_stale=True)
+            record = self._setup_record
+        if record is not None:
+            record.mark_stale('system_audio')
+        return True
+
     def respond_to_hear_prompt(self, offer, *, allow):
         with self.lock:
             if offer is None or self.hear_prompt() != offer:
                 return False
             peer, _visit = offer
-            allow = allow and time.monotonic() < self.hear_prompt_deadline(offer)
+            expired = time.monotonic() >= self.hear_prompt_deadline(offer)
+            allow = allow and not expired
             changed = (self.approvals.request(peer) if allow
                        else self.approvals.dismiss_first_visit(peer))
             if changed:
                 self._hear_prompt = None
         if changed:
+            if expired:
+                LOGGER.info('Audio hear offer expired: peer=%s', peer)
+            else:
+                LOGGER.info('Audio hear offer answered: peer=%s decision=%s', peer, 'allow' if allow else 'decline')
             self._approval_changed(peer)
         return changed
 
@@ -1652,9 +1727,13 @@ class AudioService:
                 return None
             self._sound_permission_viewed_at = time.monotonic()
             state = self._state.get('sound_setup_permission')
+            if state == 'ready':
+                self._record_sound_permission_granted()
+                return None
             if state in ('not_determined', 'denied'):
                 reason = 'sound_permission_required' if state == 'not_determined' else 'sound_permission_denied'
-                return self.product.local_automatic_fix(reason, self._state)
+                snapshot = dict(self._state, sound_permission_stale=self.sound_permission_stale(state))
+                return self.product.local_automatic_fix(reason, snapshot)
             return None
 
     def request_sound_capture_setup(self, *, confirmed=False):
@@ -1738,7 +1817,9 @@ class AudioService:
             task = self.automatic_status()['rows'].get(row)
             if not task or task['owner'] != 'local' or task['state'] != 'blocked':
                 return None
-            return self.product.local_automatic_fix(task['reason'], self._state)
+            snapshot = (dict(self._state, sound_permission_stale=self.sound_permission_stale())
+                        if row == 'sound' else self._state)
+            return self.product.local_automatic_fix(task['reason'], snapshot)
 
     def show_remote_audio_fix(self, row):
         """Ask the peer to highlight its existing Audio task. Never invoke a fix here."""
@@ -1908,6 +1989,10 @@ class AudioService:
             self._approval_changed(message["source"])
             if message['type'] == 'audio_approval_decline':
                 self.report_audio_problem(message['source'], 'declined')
+            elif message['type'] == 'audio_approval_expired':
+                self.report_audio_problem(message['source'], 'expired')
+            elif message['type'] == 'audio_approval_permission_needed':
+                self.report_audio_problem(message['source'], 'permission_needed')
             return True
         if not self.enabled or not self._valid(message):
             return False
@@ -3161,7 +3246,15 @@ class AudioService:
             else:
                 state = self._adapter_snapshot(active=active)
             if view_sound_setup:
-                state = dict(state, sound_setup_permission=self.adapter.system_audio_permission())
+                perm = self.adapter.system_audio_permission()
+                if perm == 'ready':
+                    self._record_sound_permission_granted()
+                state = dict(state, sound_setup_permission=perm)
+            if self.platform == 'macos':
+                perm = state.get('sound_setup_permission') or state.get('automatic_permission')
+                if perm == 'ready':
+                    self._record_sound_permission_granted()
+                state = dict(state, sound_permission_stale=self.sound_permission_stale(perm))
             if view_mic_setup and callable(getattr(self.adapter, 'mic_permission_status', None)):
                 state = dict(state, mic_setup_permission=self.adapter.mic_permission_status())
         except Exception:

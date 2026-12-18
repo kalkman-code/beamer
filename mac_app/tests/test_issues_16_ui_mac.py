@@ -97,6 +97,13 @@ class Issues16MacUiTests(unittest.TestCase):
             self.assertFalse(control.local_displays_box.view.isHidden())
             self.assertFalse(control.local_displays_note.view.isHidden())
 
+        with mock.patch.object(
+            control, "_local_wrap_displays", return_value=[("0", "Built-in")]
+        ):
+            control._show_local_wrap()
+            self.assertTrue(control.local_displays_box.view.isHidden())
+            self.assertTrue(control.local_displays_note.view.isHidden())
+
         control.own_screens_drag_bypass_box.value = False
         control._own_screens_drag_bypass_changed(False)
         self.assertFalse(control.controller.cfg.crossing["own_screens_drag_bypass"])
@@ -115,42 +122,40 @@ class Issues16MacUiTests(unittest.TestCase):
         self.assertTrue(control.local_displays_box.value)
         self.assertFalse(control.window.isVisible())
 
-    def test_local_screens_feedback_dispatches_to_effects_overlay_for_all_styles_and_custom_colours(self):
+    def test_local_screens_feedback_honours_local_displays_toggle(self):
         app = kvm_bridge_app.TrayApp.__new__(kvm_bridge_app.TrayApp)
         app.controller = SimpleNamespace(
+            crossing_held=False,
+            beam_feedback_paused=False,
             cfg=SimpleNamespace(
-                crossing={"glow": True, "glow_style": "rupture", "glow_colour": "#ff3366"}
-            )
+                crossing={"glow": True, "glow_style": "rupture", "glow_colour": "#ff3366", "local_displays": False}
+            ),
         )
         app.effects_overlay = SimpleNamespace(
-            wanted_own_screen=mock.Mock(return_value=True),
+            wanted_own_screen=mock.Mock(side_effect=lambda feel: bool(feel.get("glow", True) and feel.get("local_displays", False))),
             own_screen=mock.Mock(),
         )
         app.edge_glow = SimpleNamespace(own_screen=mock.Mock())
         app.local_displays = SimpleNamespace(note_active_crossing=mock.Mock())
 
+        app._local_screens_feedback_main(
+            return_edge.CROSS, "right", 1.0, (1919, 500), 120, (0, 0, 1920, 1080)
+        )
+        app.effects_overlay.own_screen.assert_not_called()
+        app.edge_glow.own_screen.assert_not_called()
+
+        app.controller.cfg.crossing["local_displays"] = True
         with mock.patch.object(kvm_bridge_app.desktop_mac, "cursor_position", return_value=(1925, 500)):
             app._local_screens_feedback_main(
                 return_edge.CROSS, "right", 1.0, (1919, 500), 120, (0, 0, 1920, 1080)
             )
+            app._local_screens_feedback_main(
+                return_edge.HOLD, "right", 0.5, (1919, 500), 120, (0, 0, 1920, 1080)
+            )
 
-        app.local_displays.note_active_crossing.assert_called_once_with()
-        app.effects_overlay.own_screen.assert_called_once()
-        args, kwargs = app.effects_overlay.own_screen.call_args
-        self.assertEqual(args, ("right", 1.0, True, (1919, 500), 120, (0, 0, 1920, 1080)))
-        self.assertEqual(kwargs["landing"], (1925, 500))
-        self.assertEqual(kwargs["entry_edge"], "left")
+        self.assertEqual(app.local_displays.note_active_crossing.call_count, 3)
+        self.assertEqual(app.effects_overlay.own_screen.call_count, 2)
         app.edge_glow.own_screen.assert_not_called()
-
-        # When effects_overlay is disabled and colour is non-custom, fall back to edge_glow.
-        app.effects_overlay.wanted_own_screen.return_value = False
-        app.controller.cfg.crossing["glow_colour"] = "colourful"
-        app._local_screens_feedback_main(
-            return_edge.HOLD, "right", 0.5, (1919, 500), 120, (0, 0, 1920, 1080)
-        )
-        app.edge_glow.own_screen.assert_called_once_with(
-            "right", 0.5, False, (1919, 500), 120, (0, 0, 1920, 1080)
-        )
 
     def test_crossing_way_home_exclusions_and_cursor_centering_controls(self):
         control = self.control

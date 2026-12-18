@@ -295,7 +295,7 @@ class _DisclosureHeader(widgets._StatePressable):
 
     def keyDown_(self, event):
         if self.window() is not None and widgets.is_navigation_key(event):
-            self.window().keyboard_navigation = True
+            widgets.set_keyboard_navigation(self.window(), True)
         if event.charactersIgnoringModifiers() in (" ", "\r", "\x03"):
             self.press()
         else:

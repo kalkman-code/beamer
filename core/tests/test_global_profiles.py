@@ -143,3 +143,22 @@ class GlobalProfileTests(unittest.TestCase):
         self.assertNotIn("audio_follow", json.dumps(profiles.desk_message(settings)))
         removed = crossing_state.remove_profile(settings, ident, platform="mac", now=30)
         self.assertNotIn(ident, removed["settings"][profile_preferences.KEY])
+
+    def test_project_same_names_updates_same_on_both_without_enabling_dormant_groups(self):
+        # Removing the last active group clears same_on_both.
+        only_names = {"same_on_both": True, "same_groups": ["names"]}
+        profile_preferences.project(only_names, {"same_names": False})
+        self.assertEqual(only_names["same_groups"], [])
+        self.assertFalse(only_names["same_on_both"])
+
+        # Enabling names when no groups were held turns same_on_both on.
+        empty_off = {"same_on_both": False, "same_groups": []}
+        profile_preferences.project(empty_off, {"same_names": True})
+        self.assertEqual(empty_off["same_groups"], ["names"])
+        self.assertTrue(empty_off["same_on_both"])
+
+        # Discarding names while same_on_both is False must not enable dormant groups.
+        dormant = {"same_on_both": False, "same_groups": ["design", "names"]}
+        profile_preferences.project(dormant, {"same_names": False})
+        self.assertEqual(dormant["same_groups"], ["design"])
+        self.assertFalse(dormant["same_on_both"])

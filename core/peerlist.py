@@ -88,7 +88,9 @@ def notice_page(message):
         return "transfers"
     if matches_translation(message, "Audio with {name} is blocked here. {fix}",
                            "This computer cannot share audio with {name}. Open Audio in Beamer to check the setup.",
-                           "{name} declined audio. Open Audio in Beamer to ask again."):
+                           "{name} declined audio. Open Audio in Beamer to ask again.",
+                           "{name} didn’t answer. Try again from Audio.",
+                           "Permission needed on {name}. Open Audio or Readiness on {name} to allow system audio recording."):
         return "audio"
     return None
 

@@ -565,3 +565,96 @@ class PairingRuleTests(InstallerAdviceAssertions, unittest.TestCase):
         status = interpret(payload([pairing_rule()]), EXE, PORT)
         self.assertFalse(status.allowed)
         self.assert_installer_advice(status)
+
+
+class DomainGroupPolicyFirewallTests(InstallerAdviceAssertions, unittest.TestCase):
+    """Domain-joined PCs where GPO sets AllowLocalFirewallRules = False ignore every local rule."""
+
+    def gpo_profile(self, name="Domain", allow_local="False", enabled="True"):
+        return {"name": name, "enabled": enabled, "allowLocal": allow_local}
+
+    def test_domain_profile_ignoring_local_rules_rejects_local_domain_and_any_rules(self):
+        for profile in ("Domain", "Any"):
+            with self.subTest(profile=profile):
+                rules = [
+                    {**rule(profile=profile), "store": "Local"},
+                    {**pairing_rule(profile=profile), "store": "Local"},
+                    {**pairing_tcp_rule(profile=profile), "store": "Local"},
+                ]
+                data = {
+                    **payload(rules, [network("DomainAuthenticated", alias="Ethernet")]),
+                    "profiles": [self.gpo_profile("Domain", "False")],
+                }
+                status = interpret(data, EXE, PORT)
+                self.assertFalse(status.covered)
+                self.assertFalse(status.pairing_covered)
+                self.assertFalse(status.pairing_tcp_covered)
+                self.assertEqual(status.local_rules_ignored, ("Domain",))
+                advice = self.assert_administrator_advice(status)
+                self.assertIn("Domain", advice.sentence)
+
+    def test_group_policy_domain_rules_with_any_program_satisfy_domain_profile(self):
+        for program in ("Any", EXE):
+            with self.subTest(program=program):
+                rules = [
+                    {**rule(profile="Domain", program=program), "store": "GroupPolicy"},
+                    {**pairing_rule(profile="Domain", program=program), "store": "GroupPolicy"},
+                    {**pairing_tcp_rule(profile="Domain", program=program), "store": "GroupPolicy"},
+                ]
+                data = {
+                    **payload(rules, [network("DomainAuthenticated", alias="Ethernet")]),
+                    "profiles": [self.gpo_profile("Domain", "False")],
+                }
+                status = interpret(data, EXE, PORT)
+                self.assertTrue(status.allowed)
+                self.assertTrue(status.covered)
+                self.assertTrue(status.pairing_covered)
+                self.assertTrue(status.pairing_tcp_covered)
+                self.assertIn("lets your other computers reach Beamer", advise(status).sentence)
+
+    def test_group_policy_block_rule_on_domain_beats_allow_rules(self):
+        rules = [
+            {**rule(profile="Domain", program="Any"), "store": "GroupPolicy"},
+            {**pairing_rule(profile="Domain", program="Any"), "store": "GroupPolicy"},
+            {**pairing_tcp_rule(profile="Domain", program="Any"), "store": "GroupPolicy"},
+            {**rule(action="Block", profile="Domain", program="Any"), "store": "GroupPolicy"},
+        ]
+        data = {
+            **payload(rules, [network("DomainAuthenticated")]),
+            "profiles": [self.gpo_profile("Domain", "False")],
+        }
+        status = interpret(data, EXE, PORT)
+        self.assertTrue(status.blocked)
+        self.assert_administrator_advice(status)
+
+    def test_inactive_domain_allow_local_false_does_not_affect_private_lan(self):
+        rules = [
+            {**rule(profile="Private"), "store": "Local"},
+            {**pairing_rule(profile="Private"), "store": "Local"},
+            {**pairing_tcp_rule(profile="Private"), "store": "Local"},
+        ]
+        data = {
+            **payload(rules, [network("Private")]),
+            "profiles": [self.gpo_profile("Domain", "False"), self.gpo_profile("Private", "True")],
+        }
+        status = interpret(data, EXE, PORT)
+        self.assertTrue(status.covered)
+        self.assertEqual(status.local_rules_ignored, ())
+
+    def test_status_script_queries_active_store_profiles_and_group_policy_rules(self):
+        self.assertIn("Get-NetFirewallProfile -PolicyStore ActiveStore", firewall_win._STATUS_SCRIPT)
+        self.assertIn("AllowLocalFirewallRules", firewall_win._STATUS_SCRIPT)
+        self.assertIn("PolicyStoreSourceType", firewall_win._STATUS_SCRIPT)
+
+    def test_status_logs_warning_when_gpo_ignores_local_rules(self):
+        data = {
+            **payload([{**rule(profile="Domain"), "store": "Local"}], [network("DomainAuthenticated")]),
+            "profiles": [self.gpo_profile("Domain", "False")],
+        }
+        with mock.patch.object(firewall_win, "is_elevated", return_value=False), \
+                mock.patch.object(firewall_win, "_powershell", return_value=json.dumps(data)), \
+                self.assertLogs(firewall_win.LOGGER, level="WARNING") as logged:
+            status = firewall_win.status(EXE, PORT)
+        self.assertFalse(status.covered)
+        self.assertEqual(status.local_rules_ignored, ("Domain",))
+        self.assertTrue(any("Group Policy ignores local rules" in rec.getMessage() for rec in logged.records))

@@ -71,3 +71,34 @@ class SecureAclTests(unittest.TestCase):
             free.assert_called_once()
         with patch.object(acl.a32, "ConvertSidToStringSidW", return_value=0), self.assertRaises(PermissionError):
             acl._sid_text(100)
+
+    def test_protect_file_sets_administrators_owner_and_protected_dacl_and_frees_descriptor(self):
+        def convert(sddl, revision, output, _size):
+            self.assertEqual(sddl, "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+            self.assertEqual(revision, 1)
+            output._obj.value = 400
+            return 1
+
+        with patch.object(acl.a32, "ConvertStringSecurityDescriptorToSecurityDescriptorW", side_effect=convert), \
+                patch.object(acl.a32, "SetFileSecurityW", return_value=1) as apply_acl, \
+                patch.object(acl.k32, "LocalFree") as free:
+            acl.protect_file("synthetic/grants.dat")
+        apply_acl.assert_called_once()
+        self.assertEqual(apply_acl.call_args.args[:2], ("synthetic/grants.dat", 0x80000005))
+        self.assertEqual(free.call_args.args[0].value, 400)
+
+    def test_protect_file_raises_permission_error_on_failure(self):
+        with patch.object(acl.a32, "ConvertStringSecurityDescriptorToSecurityDescriptorW", return_value=0), \
+                self.assertRaises(PermissionError):
+            acl.protect_file("synthetic/grants.dat")
+
+        def convert(_sddl, _rev, output, _size):
+            output._obj.value = 500
+            return 1
+
+        with patch.object(acl.a32, "ConvertStringSecurityDescriptorToSecurityDescriptorW", side_effect=convert), \
+                patch.object(acl.a32, "SetFileSecurityW", return_value=0), \
+                patch.object(acl.k32, "LocalFree") as free:
+            with self.assertRaises(PermissionError):
+                acl.protect_file("synthetic/grants.dat")
+            self.assertEqual(free.call_args.args[0].value, 500)

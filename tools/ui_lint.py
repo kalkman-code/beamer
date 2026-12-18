@@ -23,7 +23,8 @@ BINARY = re.compile(r"(?<![a-zA-Z])[KMGT]iB\b")
 # Named products, features and page destinations keep their spelling in a sentence.
 NAMES = re.compile(r"\b(?:App Beam|Beam|Beamer|Node|This PC|Crossing|Mobile|Accessibility|"
                    r"Easy|Advanced|Then|Otherwise|Windows|Linux|Mac|Computers|App|This Mac|"
-                   r"Login Items|Local Network|Handoff|Screen Recording|Readiness)\b")
+                   r"Login Items|Local Network|Handoff|Screen Recording|Readiness|"
+                   r"System Settings)\b")
 
 
 def problems(text, *, button=False, english=True):

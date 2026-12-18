@@ -146,13 +146,13 @@ class ComputerResponseGeometryTests(Base):
         import theme
 
         self.addCleanup(i18n.install, "en")
-        self.pair(FIRST, SECOND_TOKEN, "First workstation", hw="00:00:5e:00:53:01")
-        self.pair(SECOND, THIRD_TOKEN, "Second workstation", hw="00:00:5e:00:53:02")
+        self.pair(FIRST, SECOND_TOKEN, "First workstation", hw="00:00:5E:00:53:01")
+        self.pair(SECOND, THIRD_TOKEN, "Second workstation", hw="00:00:5E:00:53:02")
         for value in (41, 42):
             tok = pairing._b64(bytes([value]) * 32)
             self.pair(protocol.id_text(bytes([value]) * 16), tok,
                       "A synthetic computer with an exceptionally long name",
-                      hw=f"AA:BB:CC:DD:EE:{value:02X}")
+                      hw=f"00:00:5E:00:53:{value:02X}")
         now = 10.0
         links = {}
         for peer in self.controller.book.peers():

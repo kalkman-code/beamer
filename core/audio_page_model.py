@@ -318,7 +318,8 @@ def hear_countdown(service, offer):
 def approval_row_content(entry, service):
     peer, name, state = entry
     if state.state == 'expired':
-        return (tr('Request expired. Ask again'), name, '',
+        return (tr('Request expired. Ask again'),
+                tr('{name} didn’t answer. Try again from Audio.').format(name=name), '',
                 [(tr('Ask again'), partial(service.retry_expired_audio_approval, peer, state.request))])
     return (tr('Waiting for your answer'),
             tr('{name} wants to share sound with this computer.').format(name=name),
@@ -371,12 +372,18 @@ def _status(key,
         return Status(tr('Waiting for {name} to allow audio').format(name=name), 'cancel', tr('Cancel request'))
     if state == 'confirming':
         return Status(tr('Confirming audio approval…'))
-    if role == 'controller' and state in ('off', 'dismissed', 'revoked', 'declined', 'approved'):
-        message = (tr('{name} declined audio') if state == 'declined'
-                   else tr('Audio approval is needed for {name}')).format(name=name)
+    if role == 'controller' and state in ('off', 'dismissed', 'revoked', 'declined', 'approved', 'permission_needed'):
+        if state == 'declined':
+            message = tr('{name} declined audio').format(name=name)
+        elif state == 'permission_needed':
+            message = tr('Permission needed on {name}').format(name=name)
+        else:
+            message = tr('Audio approval is needed for {name}').format(name=name)
         return Status(message, 'ask', tr('Ask {name} to allow audio').format(name=name))
+    if state == 'permission_needed':
+        return Status(tr('Permission needed on {name}').format(name=name))
     if state == 'expired':
-        return Status(tr('The audio request to {name} expired. Select Ask again.').format(name=name))
+        return Status(tr('{name} didn’t answer. Try again from Audio.').format(name=name))
     if state == 'ready':
         return Status(tr('Waiting for {name}. Check automatic audio in Beamer on {name}.').format(name=name))
     if key == 'mic':
@@ -702,6 +709,14 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
             if approval is not None and approval.state == 'waiting':
                 local_status = tr('Waiting for {name} to allow audio').format(name=target_name)
                 local_action, local_action_label = 'cancel', tr('Cancel request')
+            elif approval is not None and approval.state == 'expired':
+                local_status = tr('{name} didn’t answer. Try again from Audio.').format(name=target_name)
+                local_action = 'ask'
+                local_action_label = tr('Ask {name} to allow audio').format(name=target_name)
+            elif approval is not None and approval.state == 'permission_needed':
+                local_status = tr('Permission needed on {name}').format(name=target_name)
+                local_action = 'ask'
+                local_action_label = tr('Ask {name} to allow audio').format(name=target_name)
             else:
                 local_status = tr('Audio approval is needed for {name}').format(name=target_name)
                 local_action = 'ask'
@@ -813,6 +828,12 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
                     p_action, p_label = 'cancel', tr('Cancel request')
                 elif approval is not None and approval.state == 'declined':
                     p_status = tr('{name} declined audio').format(name=peer_name)
+                    p_action, p_label = 'ask', tr('Ask to hear {name}').format(name=peer_name)
+                elif approval is not None and approval.state == 'expired':
+                    p_status = tr('{name} didn’t answer. Try again from Audio.').format(name=peer_name)
+                    p_action, p_label = 'ask', tr('Ask to hear {name}').format(name=peer_name)
+                elif approval is not None and approval.state == 'permission_needed':
+                    p_status = tr('Permission needed on {name}').format(name=peer_name)
                     p_action, p_label = 'ask', tr('Ask to hear {name}').format(name=peer_name)
                 else:
                     p_status = tr('Audio approval is needed.')

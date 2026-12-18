@@ -1418,9 +1418,12 @@ class LinkSender:
             or self._setting(screen_options.LANDING, {})) else {}
 
         def seam_distance(source, target, source_index, target_index):
-            return self._crossing_distance(
-                crossing_resistance.monitor_id(display_map, source, source_index), "",
-                crossing_resistance.monitor_id(display_map, target, target_index))
+            return crossing_resistance.own_screen_distance(
+                self._setting("crossing_resistance", {}),
+                crossing_resistance.monitor_id(display_map, source, source_index),
+                crossing_resistance.monitor_id(display_map, target, target_index),
+                self._resistance(),
+            )
 
         try:
             outcome = self._local_screens.feed(

@@ -1,7 +1,10 @@
 """AppKit controls for sound and microphone while input crosses computers."""
 
+import logging
 import threading
 from functools import partial
+
+LOGGER = logging.getLogger(__name__)
 
 import AppKit
 from Foundation import NSURL
@@ -120,11 +123,20 @@ class HearPrompt:
         self.countdown_label.view.setHidden_(deadline is None)
         self.panel.contentView().layoutSubtreeIfNeeded()
         self.panel.setContentSize_((520, max(68, self.content.fittingSize().height + 24)))
-        screen = AppKit.NSScreen.mainScreen()
-        if screen is not None:
-            frame = screen.visibleFrame()
-            self.panel.setFrameTopLeftPoint_((AppKit.NSMaxX(frame) - 536, AppKit.NSMaxY(frame) - 16))
-        self.panel.orderFrontRegardless()
+        screens = AppKit.NSScreen.screens() or ()
+        screen = AppKit.NSScreen.mainScreen() or (screens[0] if screens else None)
+        if screen is None:
+            self.hide()
+            return False
+        frame = screen.visibleFrame()
+        self.panel.setFrameTopLeftPoint_((AppKit.NSMaxX(frame) - 536, AppKit.NSMaxY(frame) - 16))
+        try:
+            self.panel.orderFrontRegardless()
+        except Exception:
+            LOGGER.info('Audio approval prompt failed to show: orderFrontRegardless failed', exc_info=True)
+            self.hide()
+            return False
+        return True
 
     def _stop_countdown(self):
         if self.timer is not None:
@@ -138,11 +150,19 @@ class HearPrompt:
         self.panel.orderOut_(None)
 
     def open(self):
-        if self.open_audio is not None and self.open_audio():
+        open_audio = self.open_audio
+        if open_audio is None:
+            return
+        open_audio()
+        if self.open_audio is open_audio:
             self.hide()
 
     def respond(self, allow):
-        if self.decision is not None and self.decision(allow=allow):
+        decision = self.decision
+        if decision is None:
+            return
+        decision(allow=allow)
+        if self.decision is decision:
             self.hide()
 
 
@@ -177,15 +197,15 @@ class AutomaticAudio(SectionPanel):
         sound_host = more_panel if more_panel is not None else self
         mic_host = mic_panel if mic_panel is not None else self
         self.routes = {
-            'sound': sound_host.add(TaskRow()),
+            'sound': sound_host.add(TaskRow(actions=2)),
             'mic': mic_host.add(TaskRow()),
         }
         self._sound_status = self.routes['sound']
-        self._sound_fix = self.add(TaskRow()) if more_panel is not None else self._sound_status
+        self._sound_fix = self.add(TaskRow(actions=2)) if more_panel is not None else self._sound_status
         self.help = self.add(TaskRow(actions=0))
         self.feedback = self.add(TaskRow(actions=0))
         self.location = sound_host.add(TaskRow(actions=0))
-        self.sound_setup = self.add(TaskRow())
+        self.sound_setup = self.add(TaskRow(actions=2))
         self._sound_setup_pending = False
         self.mic_setup = mic_host.add(TaskRow())
         self._mic_setup_pending = False
@@ -301,6 +321,12 @@ class AutomaticAudio(SectionPanel):
         self._sound_setup_pending = False
         self.page.refresh()
 
+    def _mark_sound_permission_already_on(self):
+        report = getattr(self.service, 'report_sound_permission_already_on', None)
+        if callable(report):
+            report()
+        self.page.refresh()
+
     def _prepare_mic_capture(self):
         if self._mic_setup_pending:
             return
@@ -333,7 +359,11 @@ class AutomaticAudio(SectionPanel):
             self.sound_setup.render()
             return
         action = partial(self.open_url, fix['url']) if fix['action'] == 'open_url' else self._prepare_sound_capture
-        self.sound_setup.render(fix['message'], (fix['label'], action))
+        actions = [(fix['label'], action)]
+        if (not fix.get('stale')
+                and callable(getattr(self.service, 'report_sound_permission_already_on', None))):
+            actions.append((tr('Already on in System Settings'), self._mark_sound_permission_already_on))
+        self.sound_setup.render(fix['message'], *actions)
 
     def _refresh_mic_setup(self, mic, raw):
         if self._mic_setup_pending:
@@ -388,6 +418,12 @@ class AutomaticAudio(SectionPanel):
                 row.render(tr('Waiting for macOS permission…'))
                 continue
             actions = [(status.label, partial(self.perform, key, peer, status))] if status.action else []
+            if (key == 'sound' and status.owner == 'local'
+                    and status.reason in ('sound_permission_required', 'sound_permission_denied')
+                    and callable(getattr(self.service, 'report_sound_permission_already_on', None))
+                    and not (callable(getattr(self.service, 'sound_permission_stale', None))
+                             and self.service.sound_permission_stale())):
+                actions.append((tr('Already on in System Settings'), self._mark_sound_permission_already_on))
             row.render(status.message, *actions,
                        detail=display_identity.redact(status.detail, settings.get('hide_addresses', False)))
             if self.highlight == (peer, key, status.reason) and actions and row.reveal_action():

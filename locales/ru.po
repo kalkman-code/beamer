@@ -424,6 +424,11 @@ msgstr "Громкость входящего звука с {name}"
 msgid "Saved choice (unavailable)"
 msgstr "Сохранённый вариант (недоступен)"
 
+#: core/audio_page_model.py core/audio_status_copy.py
+#, python-brace-format
+msgid "{name} didn’t answer. Try again from Audio."
+msgstr "{name} не ответил. Попробуйте снова в разделе «Аудио»."
+
 #: core/audio_page_model.py win_app/kvm_bridge_win.py
 msgid "Ask again"
 msgstr "Запросить снова"
@@ -441,18 +446,13 @@ msgstr "Для автоматической передачи звука обно
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "Audio approval is needed for {name}"
-msgstr "Требуется разрешение на передачу звука для {name}"
-
-#: core/audio_page_model.py
-#, python-brace-format
 msgid "Ask {name} to allow audio"
 msgstr "Запросить разрешение на звук у {name}"
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "The audio request to {name} expired. Select Ask again."
-msgstr "Срок аудиозапроса к {name} истёк. Нажмите «Запросить снова»."
+msgid "Permission needed on {name}"
+msgstr "Требуется разрешение на {name}"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -473,6 +473,11 @@ msgstr "{name} не в сети. Откройте Beamer на {name}."
 #, python-brace-format
 msgid "Update Beamer on {name} to route audio directly"
 msgstr "Обновите Beamer на {name}, чтобы направлять звук напрямую"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Audio approval is needed for {name}"
+msgstr "Требуется разрешение на передачу звука для {name}"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -732,15 +737,13 @@ msgstr "Виртуальное устройство микрофона не на
 msgid "No virtual microphone device found. Install VB-CABLE to receive a remote microphone on this PC."
 msgstr "Виртуальное устройство микрофона не найдено. Установите VB-CABLE, чтобы принимать удалённый микрофон на этом ПК."
 
-# Machine-translated, review requested.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow Beamer to use your microphone."
-msgstr "Разрешите Beamer использовать микрофон."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again."
+msgstr "macOS сохраняет старое разрешение для Beamer. Удалите Beamer из «Записи экрана и системного аудио» кнопкой «минус», затем добавьте его снова."
 
-# Machine-translated draft, awaiting native speaker review.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow system audio recording."
-msgstr "Разрешите запись системного звука."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "Open Screen & System Audio Recording"
+msgstr "Открыть «Запись экрана и системного аудио»"
 
 #: core/audio_product.py
 msgid "If macOS asks, quit and reopen Beamer after changing access."
@@ -767,22 +770,15 @@ msgstr "Приложение {name} недоступно. Откройте ег�
 msgid "Audio stopped. Check your headphones and choose the output again."
 msgstr "Воспроизведение звука остановлено. Проверьте наушники и выберите вывод снова."
 
-#: core/audio_product.py
-msgid "Allow microphone"
-msgstr "Разрешить микрофон"
-
-#: core/audio_product.py
-msgid "Allow system audio"
-msgstr "Разрешить запись звука системы"
-
 # Machine-translated, review requested.
-#: core/audio_product.py
-msgid "Open microphone settings"
-msgstr "Открыть параметры микрофона"
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow Beamer to use your microphone."
+msgstr "Разрешите Beamer использовать микрофон."
 
-#: core/audio_product.py
-msgid "Open privacy settings"
-msgstr "Открыть настройки конфиденциальности"
+# Machine-translated draft, awaiting native speaker review.
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow system audio recording."
+msgstr "Разрешите запись системного звука."
 
 # Machine-translated, review requested.
 #: core/audio_product.py
@@ -801,6 +797,23 @@ msgstr "Звук остановлен. Устройство вывода нед�
 #: core/audio_product.py
 msgid "Audio is muted. All audio streams are stopped."
 msgstr "Аудио отключено. Все аудиопотоки остановлены."
+
+#: core/audio_product.py
+msgid "Allow microphone"
+msgstr "Разрешить микрофон"
+
+#: core/audio_product.py
+msgid "Allow system audio"
+msgstr "Разрешить запись звука системы"
+
+# Machine-translated, review requested.
+#: core/audio_product.py
+msgid "Open microphone settings"
+msgstr "Открыть параметры микрофона"
+
+#: core/audio_product.py
+msgid "Open privacy settings"
+msgstr "Открыть настройки конфиденциальности"
 
 # Machine-translated, review requested.
 #: core/audio_product.py core/audio_status_copy.py
@@ -1248,6 +1261,11 @@ msgstr "Звук с {name} здесь заблокирован. {fix}"
 #, python-brace-format
 msgid "{name} declined audio. Open Audio in Beamer to ask again."
 msgstr "{name} отклонил передачу звука. Откройте «Аудио» в Beamer, чтобы запросить снова."
+
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "Permission needed on {name}. Open Audio or Readiness on {name} to allow system audio recording."
+msgstr "Требуется разрешение на {name}. Откройте «Аудио» или «Готовность» на {name}, чтобы разрешить запись системного звука."
 
 #: core/audio_status_copy.py
 #, python-brace-format
@@ -6988,6 +7006,10 @@ msgstr "Микшер приложений {arrow}"
 #: mac_app/automatic_audio.py
 msgid "Waiting for macOS permission…"
 msgstr "Ожидание разрешения macOS…"
+
+#: mac_app/automatic_audio.py mac_app/readiness_page.py
+msgid "Already on in System Settings"
+msgstr "Уже включено в «Системных настройках»"
 
 #: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/setup_once_ui.py
 msgid "Turn on"

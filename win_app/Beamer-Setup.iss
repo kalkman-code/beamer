@@ -79,8 +79,13 @@ Name: "securedesktop"; Description: "Secure desktop (each paired computer needs 
 Name: "autostart"; Description: "Start Beamer at sign-in"; GroupDescription: "Startup options:"; Flags: unchecked
 
 [Files]
+#ifdef SignedScriptsDir
+Source: "{#SignedScriptsDir}\Invoke-InstallMaintenance.ps1"; Flags: dontcopy
+Source: "{#SignedScriptsDir}\Get-InstallDirectory.ps1"; Flags: dontcopy
+#else
 Source: "Invoke-InstallMaintenance.ps1"; Flags: dontcopy
 Source: "Get-InstallDirectory.ps1"; Flags: dontcopy
+#endif
 Source: "dist\Beamer.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\BeamerDropHelper.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\BeamerShell.dll"; DestDir: "{app}"; DestName: "{#ShellDllName}"; Flags: onlyifdoesntexist uninsneveruninstall
@@ -93,12 +98,23 @@ Source: "assets\LGPL-3.0.txt"; DestDir: "{app}\licences"; Flags: ignoreversion
 Source: "assets\PyInstaller-COPYING.txt"; DestDir: "{app}\licences"; Flags: ignoreversion
 Source: "{#HeadlessRuntimeDir}\Licences\GStreamer\*"; DestDir: "{app}\licences\GStreamer"; Flags: ignoreversion recursesubdirs createallsubdirs
 #ifdef SecureDesktop
+#ifdef SignedScriptsDir
+Source: "{#SignedScriptsDir}\Manage-SecureDesktop.ps1"; DestName: "SecureDesktopSetup.ps1"; Flags: dontcopy
+Source: "dist\BeamerSecure\*"; DestDir: "{commonpf64}\Beamer Secure Desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: SecureDesktopWanted
+Source: "{#SignedScriptsDir}\Manage-SecureDesktop.ps1"; DestDir: "{commonpf64}\Beamer Secure Desktop"; Flags: ignoreversion; Check: SecureDesktopWanted
+#else
 Source: "Manage-SecureDesktop.ps1"; DestName: "SecureDesktopSetup.ps1"; Flags: dontcopy
 Source: "dist\BeamerSecure\*"; DestDir: "{commonpf64}\Beamer Secure Desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: SecureDesktopWanted
 Source: "Manage-SecureDesktop.ps1"; DestDir: "{commonpf64}\Beamer Secure Desktop"; Flags: ignoreversion; Check: SecureDesktopWanted
 #endif
+#endif
+#ifdef SignedScriptsDir
+Source: "{#SignedScriptsDir}\Install-Maintenance.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SignedScriptsDir}\Invoke-InstallMaintenance.ps1"; DestDir: "{app}"; Flags: ignoreversion
+#else
 Source: "Install-Maintenance.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Invoke-InstallMaintenance.ps1"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 
 [Icons]
 ; The same paths Install-Beamer.ps1 writes, so either installer replaces the other's shortcuts

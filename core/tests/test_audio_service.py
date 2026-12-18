@@ -1349,6 +1349,131 @@ class AudioServiceTests(unittest.TestCase):
         sent = [right.links['b'].session.open(frame) for frame in list(qa)]
         self.assertFalse(any(msg.get('type') == 'audio_device_change' for msg in sent))
 
+    def test_unanswered_approval_reports_didnt_answer_notice_not_declined(self):
+        from collections import deque
+        from unittest.mock import patch
+        from core.audio_product import CAPABILITY, desktop_preferences
+        from core.tests.test_audio_security import A, B, pair
+
+        notices = []
+        win = self.make_service(platform='windows', adapter=Adapter(), notice=notices.append)
+        mac = self.make_service(platform='macos', adapter=Adapter())
+        sa, sb = pair()
+        sa.bind_media_peer(A, B)
+        sb.bind_media_peer(B, A)
+        a_id, b_id = map(protocol.id_text, (A, B))
+        caps = (CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY)
+        to_mac, to_win = deque(), deque()
+        win.configure(desktop_preferences(dict(hear_controlled=True, mic_enabled=False)),
+                      [{'id': b_id, 'name': 'MacBook'}])
+        mac.configure(desktop_preferences(dict(hear_controlled=True, mic_enabled=False)),
+                      [{'id': a_id, 'name': 'Studio PC'}])
+        self.assertTrue(win.attach('a', sa, b_id, '127.0.0.1', caps, lambda m: to_mac.append(sa.seal(m)[4:]) or True))
+        self.assertTrue(mac.attach('b', sb, a_id, '127.0.0.1', caps, lambda m: to_win.append(sb.seal(m)[4:]) or True))
+        with patch('core.audio_approval.monotonic', return_value=100) as clock:
+            self.assertTrue(win.approvals.request(b_id))
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and mac.approvals.snapshot(a_id).state != 'incoming':
+                while to_mac:
+                    mac.handle('b', sb.open(to_mac.popleft()))
+                time.sleep(.01)
+            self.assertEqual(mac.approvals.snapshot(a_id).state, 'incoming')
+            clock.return_value = 120
+            mac.approvals.refresh()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not notices:
+                while to_win:
+                    win.handle('a', sa.open(to_win.popleft()))
+                time.sleep(.01)
+        self.assertEqual(win.approvals.snapshot(b_id).state, 'expired')
+        self.assertEqual(notices, ['MacBook didn’t answer. Try again from Audio.'])
+
+    def test_mac_not_determined_permission_reports_permission_needed_notice(self):
+        from collections import deque
+        from core.audio_product import CAPABILITY, desktop_preferences
+        from core.tests.test_audio_security import A, B, pair
+
+        class UndeterminedMacAdapter(Adapter):
+            def system_audio_permission(self):
+                return 'not_determined'
+
+        notices = []
+        win = self.make_service(platform='windows', adapter=Adapter(), notice=notices.append)
+        mac = self.make_service(platform='macos', adapter=UndeterminedMacAdapter())
+        sa, sb = pair()
+        sa.bind_media_peer(A, B)
+        sb.bind_media_peer(B, A)
+        a_id, b_id = map(protocol.id_text, (A, B))
+        caps = (CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY)
+        to_mac, to_win = deque(), deque()
+        win.configure(desktop_preferences(dict(hear_controlled=True, mic_enabled=False)),
+                      [{'id': b_id, 'name': 'MacBook'}])
+        mac.configure(desktop_preferences(dict(hear_controlled=True, mic_enabled=False)),
+                      [{'id': a_id, 'name': 'Studio PC'}])
+        self.assertTrue(win.attach('a', sa, b_id, '127.0.0.1', caps, lambda m: to_mac.append(sa.seal(m)[4:]) or True))
+        self.assertTrue(mac.attach('b', sb, a_id, '127.0.0.1', caps, lambda m: to_win.append(sb.seal(m)[4:]) or True))
+        self.assertTrue(win.approvals.request(b_id))
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not notices:
+            while to_mac:
+                mac.handle('b', sb.open(to_mac.popleft()))
+            while to_win:
+                win.handle('a', sa.open(to_win.popleft()))
+            time.sleep(.01)
+        self.assertEqual(win.approvals.snapshot(b_id).state, 'permission_needed')
+        self.assertEqual(notices, [
+            'Permission needed on MacBook. Open Audio or Readiness on MacBook to allow system audio recording.'
+        ])
+
+    def test_stale_macos_permission_detected_from_earlier_grant_or_user_report(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core import first_setup
+
+        class StaleMacAdapter(Adapter):
+            def __init__(self):
+                super().__init__()
+                self.perm = 'not_determined'
+
+            def system_audio_permission(self):
+                return self.perm
+
+        with TemporaryDirectory() as root:
+            record = first_setup.SetupRecord(Path(root) / 'setup.json')
+            adapter = StaleMacAdapter()
+            service = self.make_service(platform='macos', adapter=adapter, setup_record=record)
+            with service.lock:
+                service._state = dict(service._state, sound_setup_permission='not_determined')
+            fix = service.sound_capture_setup()
+            self.assertIsNotNone(fix)
+            self.assertEqual(fix['action'], 'request_permission')
+            self.assertNotIn('stale', fix)
+            # User reports it is already turned on in System Settings.
+            service.report_sound_permission_already_on()
+            with service.lock:
+                service._state = dict(service._state, sound_setup_permission='not_determined')
+            stale_fix = service.sound_capture_setup()
+            self.assertTrue(stale_fix.get('stale'))
+            self.assertIn('minus button', stale_fix['message'])
+            self.assertEqual(stale_fix['action'], 'open_url')
+            self.assertIn('Privacy_AudioCapture', stale_fix['url'])
+            # After re-adding, preflight reports ready and clears stale claim while remembering grant.
+            adapter.perm = 'ready'
+            with service.lock:
+                service._state = dict(service._state, sound_setup_permission='ready')
+            self.assertIsNone(service.sound_capture_setup())
+            self.assertIn('system_audio', record.granted)
+            self.assertNotIn('system_audio', record.stale_claimed)
+            # A later build swap drops preflight to denied -> automatically detected as stale.
+            adapter.perm = 'denied'
+            service2 = self.make_service(platform='macos', adapter=adapter,
+                                         setup_record=first_setup.SetupRecord(Path(root) / 'setup.json'))
+            with service2.lock:
+                service2._state = dict(service2._state, sound_setup_permission='denied')
+            reinstalled_fix = service2.sound_capture_setup()
+            self.assertTrue(reinstalled_fix.get('stale'))
+            self.assertIn('minus button', reinstalled_fix['message'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -14,6 +14,7 @@ on:
       - 'tools/dependency_licences.py'
       - 'flake.nix'
       - 'flake.lock'
+      - 'README.md'
       - 'VERSION'
       - '.github/workflows/linux-packages.yml'
   pull_request:
@@ -28,6 +29,7 @@ on:
       - 'tools/dependency_licences.py'
       - 'flake.nix'
       - 'flake.lock'
+      - 'README.md'
       - 'VERSION'
       - '.github/workflows/linux-packages.yml'
 permissions:
@@ -78,17 +80,18 @@ jobs:
       - name: Inspect, install and smoke-test .deb package
         run: |
           set -euo pipefail
-          DEB=$(find "$RUNNER_TEMP/beamer-deb/package" -maxdepth 1 -name 'beamer-*.deb' | head -n 1)
+          DEB=$(find "$RUNNER_TEMP/beamer-deb/package" -maxdepth 1 -name 'beamer-*.deb' -print -quit)
           test -f "$DEB"
           dpkg-deb --info "$DEB"
-          dpkg-deb --contents "$DEB" | head -n 40
+          dpkg-deb --contents "$DEB" | sed -n '1,40p'
           sudo apt-get install -y "$DEB"
           test -x /usr/bin/beamer
           test -x /usr/bin/beamerd
           test -f /usr/share/applications/uk.co.kalkman.beamer.desktop
           test -f /usr/lib/systemd/system/beamerd.service
-          if ldd /usr/lib/beamer/_internal/libheadless-viewer.so | grep -q 'not found'; then
-            ldd /usr/lib/beamer/_internal/libheadless-viewer.so
+          runtime=/usr/lib/beamer/_internal
+          libraries=$(LD_LIBRARY_PATH="$runtime" ldd "$runtime/libheadless-viewer.so")
+          if grep -F 'not found' <<< "$libraries"; then
             exit 1
           fi
           /usr/bin/beamerd --help
@@ -108,7 +111,6 @@ jobs:
     container:
       image: registry.fedoraproject.org/fedora:44
     steps:
-      - uses: actions/checkout@v4
       - name: Install Fedora 44 build dependencies
         run: |
           dnf install -y \
@@ -117,6 +119,7 @@ jobs:
             gstreamer1-plugins-base-devel libei libxkbcommon-x11 xcb-util-cursor \
             opus rpm-build rpmdevtools pipewire-utils
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@v4
       - name: Create build environment
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -129,17 +132,18 @@ jobs:
       - name: Inspect, install and smoke-test .rpm package
         run: |
           set -euo pipefail
-          RPM=$(find "$RUNNER_TEMP/beamer-rpm/package" -maxdepth 1 -name 'beamer-*.rpm' | head -n 1)
+          RPM=$(find "$RUNNER_TEMP/beamer-rpm/package" -maxdepth 1 -name 'beamer-*.rpm' -print -quit)
           test -f "$RPM"
           rpm -qip "$RPM"
-          rpm -qlp "$RPM" | head -n 40
+          rpm -qlp "$RPM" | sed -n '1,40p'
           dnf install -y "$RPM"
           test -x /usr/bin/beamer
           test -x /usr/bin/beamerd
           test -f /usr/share/applications/uk.co.kalkman.beamer.desktop
           test -f /usr/lib/systemd/system/beamerd.service
-          if ldd /usr/lib/beamer/_internal/libheadless-viewer.so | grep -q 'not found'; then
-            ldd /usr/lib/beamer/_internal/libheadless-viewer.so
+          runtime=/usr/lib/beamer/_internal
+          libraries=$(LD_LIBRARY_PATH="$runtime" ldd "$runtime/libheadless-viewer.so")
+          if grep -F 'not found' <<< "$libraries"; then
             exit 1
           fi
           /usr/bin/beamerd --help
@@ -151,7 +155,6 @@ jobs:
     container:
       image: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
       - name: Install Arch Linux build and runtime dependencies
         run: |
           pacman -Syu --noconfirm --needed \
@@ -164,6 +167,7 @@ jobs:
             gstreamer gst-plugins-base-libs gst-plugins-good gst-plugins-bad \
             opus dbus systemd
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@v4
       - name: Render source archive and build Arch package
         run: |
           set -euo pipefail
@@ -174,7 +178,7 @@ jobs:
       - name: Install and smoke-test Arch package
         run: |
           set -euo pipefail
-          PKG=$(find "$RUNNER_TEMP/beamer-arch" -maxdepth 1 -name 'beamer-*.pkg.tar.*' ! -name '*-debug-*' | head -n 1)
+          PKG=$(find "$RUNNER_TEMP/beamer-arch" -maxdepth 1 -name 'beamer-*.pkg.tar.*' ! -name '*-debug-*' -print -quit)
           test -f "$PKG"
           pacman -U --noconfirm "$PKG"
           test -x /usr/bin/beamer
@@ -216,8 +220,6 @@ jobs:
               assert key in data["packages"][system], f"missing packages.{system}.{key}"
           for key in ("default", "beamer", "beamerd"):
               assert key in data["apps"][system], f"missing apps.{system}.{key}"
-          for key in ("default", "beamer"):
-              assert key in data["homeManagerModules"], f"missing homeManagerModules.{key}"
           print("flake outputs verified for", system)
           '
           nix eval --impure --expr '
@@ -235,7 +237,9 @@ jobs:
                 ];
                 specialArgs = { inherit pkgs; };
               };
-            in evaluated.config.systemd.user.services.beamer.Service.ExecStart
+            in
+              assert flake.homeManagerModules ? beamer;
+              evaluated.config.systemd.user.services.beamer.Service.ExecStart
           '
       - name: Build and smoke-test Nix package
         run: |

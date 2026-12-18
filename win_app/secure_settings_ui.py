@@ -1,5 +1,6 @@
 """Windows-only secure input controls embedded in the existing Readiness page."""
 
+import logging
 import threading
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QPushButton, QMessageBox
@@ -12,6 +13,7 @@ import widgets
 import tokens
 import theme
 
+LOGGER = logging.getLogger(__name__)
 APPROVE = "Approve"
 
 
@@ -144,7 +146,8 @@ class SecureInputSettings(QWidget):
             try:
                 self.backend.change(action, ident, self.config_path)
                 message = tr("Secure input permission updated.")
-            except Exception:
+            except Exception as exc:
+                LOGGER.warning("Secure input %s failed: %s", action, exc)
                 message = tr("Secure input permission was not updated. The administrator request may have been cancelled. Check the status before trying again.")
             try:
                 self.finished.emit(message)

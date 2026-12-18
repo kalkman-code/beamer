@@ -161,6 +161,19 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(flow.view({"accessibility": False, "post_event": True,
                                      "input_monitoring": False, "pair": False}))
 
+    def test_stale_permission_tracks_earlier_grant_and_user_report(self):
+        self.assertFalse(self.record.is_stale("system_audio", granted=False))
+        self.record.mark_stale("system_audio")
+        reloaded = first_setup.SetupRecord(first_setup.record_path(self.settings))
+        self.assertTrue(reloaded.is_stale("system_audio", granted=False))
+        self.assertFalse(reloaded.is_stale("system_audio", granted=True))
+        reloaded.mark_granted("system_audio")
+        after_fix = first_setup.SetupRecord(first_setup.record_path(self.settings))
+        self.assertNotIn("system_audio", after_fix.stale_claimed)
+        self.assertIn("system_audio", after_fix.granted)
+        self.assertTrue(after_fix.is_stale("system_audio", granted=False))
+        self.assertFalse(after_fix.is_stale("system_audio", granted=True))
+
 
 if __name__ == "__main__":
     unittest.main()

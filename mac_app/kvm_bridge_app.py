@@ -706,7 +706,7 @@ class EdgeGlow:
         self.timer = FrameClock(None, lambda: self._tick(None))
 
     def update(self, kind, step):
-        if self.disabled:
+        if self.disabled or not getattr(getattr(self.controller, "cfg", None), "crossing", {}).get("glow", True):
             return
         try:
             if kind == "cross":
@@ -728,7 +728,7 @@ class EdgeGlow:
         """The PC is driving this Mac and pushing at the way home through `edge`, or into `corner`,
         the pointer at `cursor`. The receiver reports pressure per movement, so it drains here at
         the engine's own rate, as the PC's glow drains the Mac's push through it."""
-        if self.disabled:
+        if self.disabled or not getattr(getattr(self.controller, "cfg", None), "crossing", {}).get("glow", True):
             return
         try:
             now = time.monotonic()
@@ -752,7 +752,8 @@ class EdgeGlow:
 
     def own_screen(self, edge, pressure, crossed, cursor, resistance_px, source_display=None):
         """Shows pressure on the display edge the local pointer is pushing against."""
-        if self.disabled:
+        feel = getattr(getattr(self.controller, "cfg", None), "crossing", {})
+        if self.disabled or not (feel.get("glow", True) and feel.get("local_displays", False)):
             return
         try:
             now = time.monotonic()
@@ -2292,6 +2293,9 @@ class ControlWindow(AppKit.NSObject):
     def settingsScreenUnlocked_(self, _notification):
         self._settings_screen_locked = False
         self._sync_window_activity()
+        handler = getattr(self, "audio_session_unlocked_handler", None)
+        if callable(handler):
+            handler()
 
     @objc.python_method
     def _settings_window_active(self):
@@ -5267,8 +5271,8 @@ class ControlWindow(AppKit.NSObject):
             raw["design_set_at"] = settings_sync.next_stamp(max(cfg.design_set_at, cfg.same_set_at), time.time())
             raw["design_by"] = self.own_id()
         if cfg.same_on_both and settings_sync.changed(before, after, cfg.same_groups):
-            raw["same_set_at"] = max(settings_sync.next_stamp(
-                max(cfg.same_set_at, raw.get("design_set_at", 0)), time.time()), stamp or 0)
+            raw["same_set_at"] = max(stamp or 0, raw.get("design_set_at", 0),
+                                     settings_sync.next_stamp(cfg.same_set_at, time.time()))
             raw["same_by"] = self.own_id()
         try:
             saved = self.settings_store.save(raw)
@@ -5286,12 +5290,17 @@ class ControlWindow(AppKit.NSObject):
         """Turning it on carries across each of this Mac's Crossing and Design values that was chosen
         more recently than the group's; off, each end keeps what it has. Either way the PC follows,
         now if a link is up, else when one next comes up. A change of policy stamps no value."""
+        flush = getattr(self, "_flush", None)
+        if callable(flush):
+            flush()
         cfg = self.controller.cfg
         raw = config_to_raw(cfg)
         # Each value keeps the stamp it held before this change of policy, taken once and stored.
         raw["same_stamps"] = settings_sync.stored_stamps(
             settings_sync.held_stamps(cfg.same_stamps, cfg.same_set_at, cfg.same_by))
-        raw["same_set_at"] = settings_sync.next_stamp(raw["same_set_at"], time.time())
+        raw["same_set_at"] = settings_sync.policy_stamp(
+            raw["same_set_at"], time.time(),
+            stamps=raw["same_stamps"], design_set_at=raw.get("design_set_at", 0))
         raw["same_by"] = self.own_id()
         raw["same_groups"] = list(settings_sync.ALL_GROUPS) if on else []
         raw["same_on_both"] = bool(on)
@@ -5308,12 +5317,17 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _set_same_groups(self, groups):
+        flush = getattr(self, "_flush", None)
+        if callable(flush):
+            flush()
         cfg = self.controller.cfg
         raw = config_to_raw(cfg)
         # Each value keeps the stamp it held before this change of policy, taken once and stored.
         raw["same_stamps"] = settings_sync.stored_stamps(
             settings_sync.held_stamps(cfg.same_stamps, cfg.same_set_at, cfg.same_by))
-        raw["same_set_at"] = settings_sync.next_stamp(raw["same_set_at"], time.time())
+        raw["same_set_at"] = settings_sync.policy_stamp(
+            raw["same_set_at"], time.time(),
+            stamps=raw["same_stamps"], design_set_at=raw.get("design_set_at", 0))
         raw["same_by"] = self.own_id()
         raw["same_groups"] = list(settings_sync.normalise_groups(groups))
         raw["same_on_both"] = bool(raw["same_groups"])
@@ -5352,7 +5366,9 @@ class ControlWindow(AppKit.NSObject):
         settings_sync.apply_names(stored, names)
         raw["same_groups"] = settings_sync.revert_groups(stored["same_before_sync"], cfg.same_groups)
         raw["same_on_both"] = bool(raw["same_groups"])
-        raw["same_set_at"] = settings_sync.next_stamp(max(raw["same_set_at"], raw["design_set_at"]), time.time())
+        raw["same_set_at"] = settings_sync.policy_stamp(
+            raw["same_set_at"], time.time(),
+            stamps=raw["same_stamps"], design_set_at=raw.get("design_set_at", 0))
         raw["same_by"] = self.own_id()
         try:
             cfg = self.settings_store.save(raw, settings_changes=stored,
@@ -5595,14 +5611,14 @@ class ControlWindow(AppKit.NSObject):
             # with this machine's own state instead of relaying the sender's state.
             forwarded = dict(data)
             forwarded["design_sync"] = self.same_state()["design_sync"]
-            self._send_same(forwarded, source=peer)
+            self._send_same(forwarded, source=peer_id)
             if self.previews is not None:
                 self.previews.repaint()
             self.logger.info("settings from %s applied (same on all machines %s)", peer, "on" if on else "off")
             self._load_shared(config_to_raw(cfg))
             self.refresh()
         elif names_changed:
-            self._send_same(data, source=peer)
+            self._send_same(data, source=peer_id)
         if merged is not None and merged["answer"]:
             # This Mac holds a value newer than the sender's: its own state, so the sender learns it.
             self._send_same()
@@ -10437,8 +10453,8 @@ class ControlWindow(AppKit.NSObject):
                 raw["design_set_at"] = settings_sync.next_stamp(max(cfg.design_set_at, cfg.same_set_at), time.time())
                 raw["design_by"] = self.own_id()
             if shared:
-                raw["same_set_at"] = max(settings_sync.next_stamp(
-                    max(cfg.same_set_at, raw.get("design_set_at", 0)), time.time()), stamp or 0)
+                raw["same_set_at"] = max(stamp or 0, raw.get("design_set_at", 0),
+                                         settings_sync.next_stamp(cfg.same_set_at, time.time()))
                 raw["same_by"] = self.own_id()
             cfg = self.settings_store.save(raw)
         except (SettingsError, TypeError, ValueError) as exc:
@@ -10612,7 +10628,10 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _request_audio_permission(self, key, direction):
         from setup_card import request_permission
-        denied = self._audio_permission_state(key) == "denied"
+        state = self._audio_permission_state(key)
+        denied = state == "denied"
+        stale = (key == "system_audio"
+                 and self.setup_flow.record.is_stale("system_audio", granted=(state == "ready")))
         service = getattr(self.controller, "audio_service", None)
         adapter = getattr(service, "adapter", None) if service is not None else None
         requester = getattr(adapter, "request_automatic_permission", None) if adapter is not None else None
@@ -10620,12 +10639,21 @@ class ControlWindow(AppKit.NSObject):
             denied = True
         request_permission(self.setup_flow.record, key,
                            lambda: self._start_audio_permission_request(key, direction, requester),
-                           denied=denied)
+                           denied=denied, stale=stale)
         self._refresh_key = None
         self.refresh()
 
     def requestSystemAudio_(self, _sender):
         self._request_audio_permission("system_audio", "send")
+
+    def markSystemAudioAlreadyOn_(self, _sender):
+        self.setup_flow.record.mark_stale("system_audio")
+        service = getattr(self.controller, "audio_service", None)
+        report = getattr(service, "report_sound_permission_already_on", None) if service is not None else None
+        if callable(report):
+            report()
+        self._refresh_key = None
+        self.refresh()
 
     def requestMicrophone_(self, _sender):
         self._request_audio_permission("microphone", "mic_send")
@@ -11119,8 +11147,8 @@ class TrayApp(rumps.App):
             suppressed=lambda: bool(
                 self.controller.redirecting
                 or self.controller.receiving
+                or self.controller.crossing_held
                 or self.controller.beam_feedback_paused
-                or len(self.controller._current_displays() or ()) > 1
             ),
         )
         self.local_displays.start()
@@ -11150,6 +11178,14 @@ class TrayApp(rumps.App):
         if audio is not None:
             audio.approval_changed = lambda peer: AppHelper.callAfter(self._audio_approval_changed, peer)
             audio.fix_highlighted = lambda: AppHelper.callAfter(self._audio_fix_highlighted)
+            if callable(getattr(audio, "set_setup_record", None)):
+                audio.set_setup_record(self.control_window.setup_flow.record)
+            if callable(getattr(audio, "set_prompt_visibility", None)):
+                audio.set_prompt_visibility(self._audio_prompt_visibility)
+        self.control_window.audio_session_unlocked_handler = self._retry_deferred_audio_approval
+        self._unhide_observer = AppKit.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
+            AppKit.NSApplicationDidUnhideNotification, None, None,
+            lambda _notice: AppHelper.callAfter(self._retry_deferred_audio_approval))
         self.controller.on_beam_action = self._beam_action
         if feature_flags.BEAM_ENABLED:
             self.control_window.beam_feedback_handler = lambda message: self.notices.post(tr('Beam'), message)
@@ -11999,6 +12035,8 @@ class TrayApp(rumps.App):
         elif notification_name == AppKit.NSWorkspaceDidWakeNotification:
             self.controller.on_wake()
         self._local_action_session(suspended)
+        if not suspended:
+            AppHelper.callAfter(self._retry_deferred_audio_approval)
 
     def _local_action_session(self, suspended):
         self.control_window._settings_session_suspended = suspended
@@ -12066,14 +12104,25 @@ class TrayApp(rumps.App):
 
     def _local_crossing(self, exit_point, exit_edge, entry_point, entry_edge):
         """The pointer slid between two of this Mac's displays; the watcher calls on the main thread."""
-        self.effects_overlay.local_crossing(exit_point, exit_edge, entry_point, entry_edge)
+        if (getattr(self.controller, "crossing_held", False)
+                or getattr(self.controller, "beam_feedback_paused", False)
+                or getattr(self.controller, "redirecting", False)
+                or getattr(self.controller, "receiving", False)):
+            return
+        feel = dict(self.controller.cfg.crossing)
+        if not self.effects_overlay.wanted_local(feel):
+            return
+        self.effects_overlay.local_crossing(exit_point, exit_edge, entry_point, entry_edge, feel=feel)
 
     def _local_screens_feedback_main(self, action, edge, pressure, cursor, resistance_px, source_display):
         watcher = getattr(self, "local_displays", None)
         if watcher is not None:
             watcher.note_active_crossing()
+        if (getattr(self.controller, "crossing_held", False)
+                or getattr(self.controller, "beam_feedback_paused", False)):
+            return
         feel = dict(self.controller.cfg.crossing)
-        if not feel.get("glow", True):
+        if not (feel.get("glow", True) and feel.get("local_displays", False)):
             return
         crossed = action == return_edge.CROSS
         if self.effects_overlay.wanted_own_screen(feel):
@@ -12345,6 +12394,44 @@ class TrayApp(rumps.App):
         row = window.audio_page.automatic.incoming.view
         row.scrollRectToVisible_(row.bounds())
 
+    def _audio_prompt_visibility(self):
+        try:
+            session = Quartz.CGSessionCopyCurrentDictionary()
+        except Exception:
+            session = None
+        if session is None:
+            return False, "no_window_server"
+        if not (session.get("kCGSessionOnConsoleKey") or session.get("kCGSSessionOnConsoleKey")):
+            return False, "session_off_console"
+        if not session.get("kCGSessionLoginDoneKey", True):
+            return False, "app_hidden_at_login"
+        if session.get("CGSSessionScreenIsLocked", False):
+            return False, "locked_session"
+        window = getattr(self, "control_window", None)
+        if window is not None and (getattr(window, "_settings_screen_locked", False)
+                                   or getattr(window, "_settings_session_suspended", False)):
+            return False, "locked_session"
+        try:
+            if AppKit.NSApp is not None and AppKit.NSApp.isHidden():
+                return False, "app_hidden_at_login"
+        except Exception:
+            pass
+        try:
+            if not AppKit.NSScreen.screens():
+                return False, "no_window_server"
+        except Exception:
+            return False, "no_window_server"
+        return True, ""
+
+    def _retry_deferred_audio_approval(self):
+        service = getattr(self.controller, "audio_service", None)
+        if service is None:
+            return
+        from core.audio_page_model import incoming_approval
+        incoming = incoming_approval(self.settings_store.current(), service)
+        if incoming is not None:
+            self._audio_approval_changed(incoming[0])
+
     def _audio_approval_changed(self, changed_peer):
         from functools import partial
         from core.audio_page_model import activate_audio_approval, audio_page_model
@@ -12356,10 +12443,14 @@ class TrayApp(rumps.App):
         window = self.control_window
         inline = (window.page == 'audio' and window._settings_window_active()
                   and window.window.isKeyWindow())
-        if inline and hasattr(window, 'audio_page'):
-            window.audio_page.refresh()
         settings = self.settings_store.current()
         _raw, _peer, _sound, _mic, offer, incoming = audio_page_model(settings, service)
+        if incoming and inline and not handled:
+            peer, request, _message = incoming
+            service.approvals.mark_prompt_shown(peer, request)
+            self.logger.info("Audio approval prompt shown: peer=%s request=%s surface=inline", peer, request)
+        if inline and hasattr(window, 'audio_page'):
+            window.audio_page.refresh()
         window.sidebar.set_audio_pending(incoming is not None)
         self.tray_menu.refresh()
         if handled:
@@ -12370,15 +12461,40 @@ class TrayApp(rumps.App):
             if hasattr(self, '_hear_prompt_panel'):
                 self._hear_prompt_panel.hide()
             return
+        if incoming:
+            peer, request, message = incoming
+            can_show, reason = self._audio_prompt_visibility()
+            if not can_show:
+                service.approvals.defer_incoming(
+                    peer, request, reason=reason, expire_now=(reason == "no_window_server")
+                )
+                self.logger.info("Audio approval prompt failed to show: peer=%s request=%s reason=%s",
+                                 peer, request, reason)
+                if hasattr(self, '_hear_prompt_panel'):
+                    self._hear_prompt_panel.hide()
+                return
         if not hasattr(self, '_hear_prompt_panel'):
             self._hear_prompt_panel = HearPrompt()
         if incoming:
             peer, request, message = incoming
             open_audio = partial(activate_audio_approval, service, peer, request,
                                  lambda: self.open_audio_approval(peer))
-            self._hear_prompt_panel.show(message, (tr('Allow'), tr('Decline')),
-                                         partial(service.respond_to_audio_approval, peer, request),
-                                         open_audio=open_audio, deadline=service.approvals.snapshot(peer).expires_at)
+            deadline = service.approvals.mark_prompt_shown(peer, request)
+            try:
+                shown = self._hear_prompt_panel.show(
+                    message, (tr('Allow'), tr('Decline')),
+                    partial(service.respond_to_audio_approval, peer, request),
+                    open_audio=open_audio, deadline=deadline)
+            except Exception:
+                shown = False
+                self.logger.info("Audio approval prompt failed to show: peer=%s request=%s reason=exception",
+                                 peer, request, exc_info=True)
+            if shown is False:
+                service.approvals.defer_incoming(peer, request, reason="prompt_failed", expire_now=True)
+                self.logger.info("Audio approval prompt failed to show: peer=%s request=%s reason=prompt_failed",
+                                 peer, request)
+            else:
+                self.logger.info("Audio approval prompt shown: peer=%s request=%s surface=panel", peer, request)
         elif offer:
             ticket, message = offer
             self._hear_prompt_panel.show(message, (tr('Turn on'), tr('Not now')),
@@ -12533,6 +12649,8 @@ class TrayApp(rumps.App):
                 self.logger.exception("quit teardown step failed: %s", step)
 
         try:
+            if getattr(self, "control_window", None) is not None and hasattr(self.control_window, "_flush"):
+                _safe("control_window._flush", self.control_window._flush)
             if update_job is not None:
                 _safe("update_job.cancel", update_job.cancel)
             if self.research_timer is not None:

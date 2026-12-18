@@ -1871,7 +1871,11 @@ class WindowsApplication(QWidget):
                                               approval_store(self.config_path, portable_runtime.store),
                                               notice=lambda message: self.bridge.alert.emit("Beamer", message),
                                               approval_changed=self.bridge.audio_approval_changed.emit,
-                                              fix_highlighted=self.bridge.audio_fix_highlighted.emit)
+                                              fix_highlighted=self.bridge.audio_fix_highlighted.emit,
+                                              prompt_visibility=self._audio_prompt_visibility)
+            self._deferred_audio_timer = QTimer(self)
+            self._deferred_audio_timer.setInterval(1000)
+            self._deferred_audio_timer.timeout.connect(self._retry_deferred_audio_approval)
             self.bridge.audio_approval_changed.connect(self._on_audio_approval, Qt.ConnectionType.QueuedConnection)
             self.bridge.audio_portal_activated.connect(self._open_audio_portal_notice, Qt.ConnectionType.QueuedConnection)
             self.bridge.audio_fix_highlighted.connect(self._on_audio_fix, Qt.ConnectionType.QueuedConnection)
@@ -5748,6 +5752,8 @@ class WindowsApplication(QWidget):
     def _set_same_groups(self, groups) -> None:
         if self._config is None:
             return
+        if getattr(self, "_save_pending", False):
+            self._persist()
         groups = list(settings_sync.normalise_groups(groups))
         config = self._config
         # Each value keeps the stamp it held, never the new one: a choice of groups changes no value.
@@ -5755,7 +5761,9 @@ class WindowsApplication(QWidget):
         config.same_stamps = settings_sync.stored_stamps(held)
         config.same_groups = groups
         config.same_on_both = bool(groups)
-        config.same_set_at = settings_sync.next_stamp(config.same_set_at, time.time())
+        config.same_set_at = settings_sync.policy_stamp(
+            config.same_set_at, time.time(),
+            stamps=config.same_stamps, design_set_at=config.design_set_at)
         config.same_by = config.machine_id
         if self._persist():
             self._send_same()
@@ -5788,7 +5796,9 @@ class WindowsApplication(QWidget):
         config.name = settings.get("name", config.name)
         config.same_groups = settings_sync.revert_groups(settings["same_before_sync"], config.same_groups)
         config.same_on_both = bool(config.same_groups)
-        config.same_set_at = settings_sync.next_stamp(max(config.same_set_at, config.design_set_at), time.time())
+        config.same_set_at = settings_sync.policy_stamp(
+            config.same_set_at, time.time(),
+            stamps=config.same_stamps, design_set_at=config.design_set_at)
         config.same_by = config.machine_id
         settings.pop("same_before_sync", None)
         settings.update(app_config.config_to_dict(config))
@@ -7087,6 +7097,8 @@ class WindowsApplication(QWidget):
         has. Either way the Mac follows, now if a link is up, else when one next comes up."""
         if self._config is None:
             return
+        if getattr(self, "_save_pending", False):
+            self._persist()
         config = self._config
         # Each value keeps the stamp it held, never the new one: turning it on or off changes no value.
         held = settings_sync.held_stamps(config.same_stamps, config.same_set_at, config.same_by)
@@ -7096,7 +7108,9 @@ class WindowsApplication(QWidget):
         if not on:
             config.same_groups = []
         config.same_on_both = bool(on)
-        config.same_set_at = settings_sync.next_stamp(config.same_set_at, time.time())
+        config.same_set_at = settings_sync.policy_stamp(
+            config.same_set_at, time.time(),
+            stamps=config.same_stamps, design_set_at=config.design_set_at)
         config.same_by = config.machine_id
         self._persist()
         self._send_same()
@@ -7361,6 +7375,8 @@ class WindowsApplication(QWidget):
                 self._carry_crossing(outcome, source=peer, phase="notify")
         if isinstance(data, dict) and "desk" in data:
             data = {key: value for key, value in data.items() if key != "desk"}
+            if not any(key in data for key in ("crossing", "design", "names", "layout", "design_sync")):
+                return
         if source_id is not None and "layout" in self._peer_caps().get(source_id, ()):
             layout_state = settings_sync.read_layout_state(data)
             if layout_state is not None:
@@ -10687,36 +10703,6 @@ class WindowsApplication(QWidget):
                 self.own_screens_pressure_timer.start()
             else:
                 self.own_screens_pressure_timer.stop()
-        if edge:
-            monitors = self.sender._cached_monitors()
-            owner = None
-            physical = None
-            if isinstance(display, str) and display.isdigit() and int(display) < len(monitors):
-                physical = monitors[int(display)]
-            elif isinstance(display, str):
-                physical = self.local_action_backend.displays().get(display)
-            if physical is not None:
-                point = logical_point(physical.x, physical.y)
-                screen = next((screen for screen in QApplication.screens()
-                               if screen.geometry().contains(int(point.x()), int(point.y()))), None)
-                if screen is not None:
-                    geometry = screen.geometry()
-                    ratio = screen.devicePixelRatio() or 1.0
-                    owner = return_edge.Rect(
-                        geometry.x(), geometry.y(),
-                        round(physical.width / ratio), round(physical.height / ratio),
-                    )
-            cursor = None
-            if (isinstance(position, (tuple, list)) and len(position) == 2
-                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in position)):
-                cursor = logical_point(position[0], position[1])
-                if owner is not None:
-                    cx = (owner.x if edge == "left" else owner.right if edge == "right"
-                          else max(owner.x, min(owner.right, cursor.x())))
-                    cy = (owner.y if edge == "top" else owner.bottom if edge == "bottom"
-                          else max(owner.y, min(owner.bottom, cursor.y())))
-                    cursor = QPointF(cx, cy)
-            self._on_pressure(edge, pressure, crossed, monitor=owner, cursor=cursor)
 
     def _refresh_own_screens_pressure(self) -> None:
         elapsed = max(0.0, time.monotonic() - self._own_screens_pressure_at)
@@ -12529,8 +12515,8 @@ class WindowsApplication(QWidget):
             if stamp is not None or shared:
                 config.same_stamps = settings_sync.stored_stamps(held)
         if shared:
-            self._config.same_set_at = max(stamp or 0, settings_sync.next_stamp(
-                max(self._config.same_set_at, self._config.design_set_at), time.time()))
+            self._config.same_set_at = max(stamp or 0, self._config.design_set_at,
+                                           settings_sync.next_stamp(self._config.same_set_at, time.time()))
             self._config.same_by = self._config.machine_id
         try:
             with app_config.SETTINGS_LOCK:
@@ -13691,6 +13677,35 @@ class WindowsApplication(QWidget):
             self.audio_page.leave_paired_playback = lambda peer: self.paired_setup.leave_paired_playback(peer)
             self.audio_page.review_paired_playback = lambda peer: self.paired_setup.review_paired_playback(peer)
 
+    def _audio_prompt_visibility(self):
+        app = QApplication.instance()
+        if app is None or not app.screens():
+            return False, "no_window_server"
+        if OWN_PLATFORM == "windows":
+            try:
+                if unlock_win.is_locked() is True:
+                    return False, "locked_session"
+            except Exception:
+                pass
+        return True, ""
+
+    def _retry_deferred_audio_approval(self):
+        if self._closing or self.audio_service is None:
+            if hasattr(self, "_deferred_audio_timer"):
+                self._deferred_audio_timer.stop()
+            return
+        page = getattr(self, 'audio_page', None)
+        request = page.notification_request() if page is not None else None
+        if request is None:
+            if hasattr(self, "_deferred_audio_timer"):
+                self._deferred_audio_timer.stop()
+            return
+        can_show, _reason = self._audio_prompt_visibility()
+        if can_show:
+            if hasattr(self, "_deferred_audio_timer"):
+                self._deferred_audio_timer.stop()
+            self._on_audio_approval(request[0])
+
     def _on_audio_approval(self, peer):
         if self._closing:
             return
@@ -13705,14 +13720,20 @@ class WindowsApplication(QWidget):
                     page.refresh()
                 return
             inline = page.isVisible() and self.isActiveWindow()
-            page.show_audio_prompt(self, inline=inline)
+            shown = page.show_audio_prompt(self, inline=inline, visibility=self._audio_prompt_visibility)
             if inline:
                 page.refresh()
             request = page.notification_request(peer=peer)
+            deferred_timer = getattr(self, "_deferred_audio_timer", None)
+            if request is not None and not inline and not shown:
+                if deferred_timer is not None and not deferred_timer.isActive():
+                    deferred_timer.start()
+            elif deferred_timer is not None and deferred_timer.isActive():
+                deferred_timer.stop()
             if request is None:
                 if getattr(self, '_audio_notification', None) and self._audio_notification[0] == peer:
                     self._audio_notification = None
-            elif not inline and request[:2] != getattr(self, '_audio_notification', None):
+            elif shown and not inline and request[:2] != getattr(self, '_audio_notification', None):
                 self._notice_page = None
                 self._audio_notification = request[:2]
                 self.tray.showMessage(tr('Audio'), request[2], QIcon(str(ICON_PATH)), 4000)
@@ -15235,6 +15256,11 @@ class WindowsApplication(QWidget):
                 secure.refresh()
 
     def quit(self) -> None:
+        if getattr(self, "_save_pending", False) and self._config is not None:
+            try:
+                self._persist()
+            except Exception:
+                LOGGER.exception("Could not flush pending settings before quit")
         update_job = getattr(self, "_update_install_job", None)
         if update_job is not None:
             update_job.cancel()

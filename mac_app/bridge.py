@@ -4777,6 +4777,7 @@ class KVMController:
         self._local_screens_pointer = None
         if monitors is not None:
             self._local_screens_monitors = tuple(monitors)
+            self._local_screens_display_map = None
 
     def _explain_edge(self, event, reason=None):
         if self.on_user_alert is None or not self.crossing.armed:
@@ -4983,14 +4984,38 @@ class KVMController:
                     self._reset_local_screens(monitor_signature)
                 monitors = [return_edge.Rect(round(left), round(top), round(right - left), round(bottom - top))
                             for left, top, right, bottom in display_bounds]
+                display_map = getattr(self, "_local_screens_display_map", None)
+                if display_map is None:
+                    display_map = {}
+                    book = getattr(self, "book", None)
+                    if book is not None and hasattr(book, "_load"):
+                        try:
+                            with book.lock:
+                                stored = book._load() or {}
+                            own_id = stored.get("machine_id")
+                            raw_displays = stored.get("layout", {}).get(own_id, {}).get("displays", {})
+                            for key, rect in raw_displays.items():
+                                if isinstance(rect, dict) and all(k in rect for k in ("x", "y", "w", "h")):
+                                    display_map[str(key)] = return_edge.Rect(
+                                        round(rect["x"]), round(rect["y"]), round(rect["w"]), round(rect["h"]))
+                        except Exception:
+                            display_map = {}
+                    self._local_screens_display_map = display_map
+                cr_cfg = local_cfg.get(crossing_resistance.KEY)
                 before = self._local_screens_pointer or (x - dx, y - dy)
                 outcome = self.local_screens.feed(
                     monitors, before, dx, dy,
                     enabled=True,
-                    seam_distance=lambda _source, _target, first, second: crossing_resistance.distance(
-                        local_cfg.get(crossing_resistance.KEY), first, "", second, local_cfg["resistance_px"]),
-                    centre_landing=lambda _target, index: screen_options.landing_mode(
-                        local_cfg.get(screen_options.LANDING), str(index), local_cfg.get("cursor_centering")) == "always",
+                    seam_distance=lambda source, target, first, second: crossing_resistance.own_screen_distance(
+                        cr_cfg,
+                        crossing_resistance.monitor_id(display_map, source, first),
+                        crossing_resistance.monitor_id(display_map, target, second),
+                        local_cfg["resistance_px"],
+                    ),
+                    centre_landing=lambda target, index: screen_options.landing_mode(
+                        local_cfg.get(screen_options.LANDING),
+                        str(crossing_resistance.monitor_id(display_map, target, index)),
+                        local_cfg.get("cursor_centering")) == "always",
                     hold=bool(local_hold and self._full_screen_app is not None),
                     paused=self.crossing_held or self.redirecting,
                     dragging=(event_type != quartz.kCGEventMouseMoved),
@@ -5002,19 +5027,26 @@ class KVMController:
                     self.crossing.reset()
                     self.crossing._last_x, self.crossing._last_y = outcome.position
                     source_display = None
-                    if outcome.display is not None and str(outcome.display).isdigit():
-                        index = int(outcome.display)
+                    src_id = getattr(outcome, "display", None)
+                    dst_id = getattr(outcome, "target_display", None)
+                    if src_id is not None and str(src_id).isdigit():
+                        index = int(src_id)
                         if 0 <= index < len(monitors):
                             monitor = monitors[index]
                             source_display = (monitor.x, monitor.y, monitor.x + monitor.width,
                                               monitor.y + monitor.height)
+                            src_id = crossing_resistance.monitor_id(display_map, monitor, index)
+                    if dst_id is not None and str(dst_id).isdigit():
+                        t_index = int(dst_id)
+                        if 0 <= t_index < len(monitors):
+                            dst_id = crossing_resistance.monitor_id(display_map, monitors[t_index], t_index)
                     callback = self.on_local_screens
                     if callback is not None:
                         try:
                             seam_pos = getattr(outcome, "seam_position", None) or before
                             callback(outcome.action, outcome.edge, outcome.pressure, seam_pos,
-                                     crossing_resistance.distance(local_cfg.get(crossing_resistance.KEY),
-                                         outcome.display, "", outcome.target_display, local_cfg["resistance_px"]),
+                                     crossing_resistance.own_screen_distance(
+                                         cr_cfg, src_id, dst_id, local_cfg["resistance_px"]),
                                      source_display)
                         except Exception:
                             self.logger.exception("local screen feedback callback failed")
@@ -6240,6 +6272,7 @@ class KVMController:
     def send_settings(self, data, source=None, *, include_inbound=False):
         """Tell every peer that keeps Same on all machines this Mac's state, but `source` (the peer
         it came from, when this is a newer state passed on)."""
+        source = protocol.id_text(source) if isinstance(source, bytes) else source
         sent = False
         outbound = set()
         for peer, link in list(self._peers_up.items()):

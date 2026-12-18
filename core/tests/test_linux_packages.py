@@ -412,20 +412,20 @@ class LinuxPackageTests(unittest.TestCase):
 
     def test_readme_documents_native_linux_install_paths(self):
         readme = (packages.ROOT / "README.md").read_text(encoding="utf-8")
+        version = (packages.ROOT / "VERSION").read_text(encoding="utf-8").strip()
         for snippet in (
-            "sudo apt install ./Beamer-1.6.1-x86_64.deb",
-            "sudo dnf install ./Beamer-1.6.1-x86_64.rpm",
+            f"sudo apt install ./Beamer-{version}-x86_64.deb",
+            f"sudo dnf install ./Beamer-{version}-x86_64.rpm",
             "packaging/linux/source_archive.py",
             "makepkg -si",
             "nix run github:kalkman-code/beamer",
             "homeManagerModules.default",
             "services.beamer.enable = true;",
-            "flatpak install --user ./Beamer-1.6.1-x86_64.flatpak",
+            f"flatpak install --user ./Beamer-{version}-x86_64.flatpak",
         ):
             self.assertIn(snippet, readme)
         for extension in ("deb", "rpm", "flatpak"):
-            self.assertIn(f"Beamer-1.6.1-aarch64.{extension}", readme)
-            self.assertNotIn(f"Beamer-1.6.0-aarch64.{extension}", readme)
+            self.assertIn(f"Beamer-{version}-aarch64.{extension}", readme)
         self.assertNotIn("beamer.flatpakref", readme)
         self.assertNotIn("beamer-<version>.<arch>", readme)
 

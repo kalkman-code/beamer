@@ -76,7 +76,8 @@ SETTINGS_ONLY = ("schema", "machine_id", "name", "port", "shortcut", "migrated_t
                  "layout", "layout_set_at", "layout_by", "show_in_dock", "show_in_tray", "tray_response_time", "sidebar_by_task",
                  "files_receive", "files_receive_peers", "files_max_mib", "files_destination", "clipboard_file_paste", "clipboard_file_paste_max_mb",
                  "phone_zone", "mobile_shortcuts", "pinned_portal", "audio_follow", "clipboard_send_enabled",
-                 "clipboard_receive_enabled", "clipboard_excluded_apps", "beam_source", "dismissed_update_version", "display_peers", "portal_peek_enabled")
+                 "clipboard_receive_enabled", "clipboard_excluded_apps", "beam_source", "dismissed_update_version", "display_peers", "portal_peek_enabled",
+                 "crossing_resistance", "screen_landing")
 SETTINGS_ONLY += (profile_preferences.KEY,)
 CLIPBOARD_DEFAULTS = {"clipboard_send_enabled": True, "clipboard_receive_enabled": True,
                       "clipboard_excluded_apps": list(clipboard_core.DEFAULT_EXCLUSIONS)}
@@ -408,7 +409,9 @@ def _merge_config(base, cfg, *, pin_address=False):
     if pin_address and chosen is not None and chosen.get("host"):
         chosen["host_pinned"] = True
     settings["crossing"] = {
-        name: value for name, value in crossing.items() if not (peerlist.first_desktop(peers) is not None and name in MOVED_CROSSING)
+        name: value for name, value in crossing.items()
+        if name not in ("crossing_resistance", "screen_landing")
+        and not (peerlist.first_desktop(peers) is not None and name in MOVED_CROSSING)
     }
     return settings
 

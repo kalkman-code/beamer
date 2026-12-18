@@ -46,3 +46,19 @@ class CrossingResistanceTests(unittest.TestCase):
         models = receiver.zone_models(zones, self.settings["peers"], {b"b" * 16}, 120,
                                       seam_distance=lambda source, peer, target: 71)
         self.assertEqual(models[0][1].resistance_px, 71)
+
+    def test_own_screen_distance_honours_per_seam_zero_and_uniform_mode(self):
+        per_seam_zero = {"same": False, "distances": {self.internal: 0}}
+        per_seam_custom = {"same": False, "distances": {self.internal: 72}}
+        uniform = {"same": True, "distances": {self.internal: 0}}
+
+        # Explicit 0 on own seam overrides global 120 px in both directions.
+        self.assertEqual(crossing_resistance.own_screen_distance(per_seam_zero, "0", "1", 120), 0)
+        self.assertEqual(crossing_resistance.own_screen_distance(per_seam_zero, "1", "0", 120), 0)
+        # Explicit non-zero per-seam override stands.
+        self.assertEqual(crossing_resistance.own_screen_distance(per_seam_custom, "0", "1", 120), 72)
+        # Uniform mode ("Same for every crossing" ON) applies global default everywhere.
+        self.assertEqual(crossing_resistance.own_screen_distance(uniform, "0", "1", 120), 120)
+        self.assertEqual(crossing_resistance.own_screen_distance(uniform, "0", "1", 0), 0)
+        # Unspecified seam falls back to global default.
+        self.assertEqual(crossing_resistance.own_screen_distance({"same": False, "distances": {}}, "0", "1", 120), 120)

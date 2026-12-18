@@ -79,19 +79,30 @@ class _Pending:
     request: str
     state: str
     local_request: str | None = None
-    expires_at: float = field(default_factory=lambda: monotonic() + APPROVAL_TIMEOUT)
+    expires_at: float | None = field(default_factory=lambda: monotonic() + APPROVAL_TIMEOUT)
+    deferred_since: float | None = None
+    expiry_reason: str = ''
 
     def expired(self):
-        return self.state == 'expired' or (
-            self.state in ('waiting', 'incoming') and monotonic() >= self.expires_at)
+        if self.state == 'expired':
+            return True
+        if self.state in ('waiting', 'incoming'):
+            now = monotonic()
+            if self.expires_at is not None and now >= self.expires_at:
+                return True
+            if self.deferred_since is not None and now >= self.deferred_since + APPROVAL_TIMEOUT:
+                return True
+        return False
 
 
 class AudioApprovals:
     """Hold consent records and require fresh peer confirmation on every link."""
 
-    def __init__(self, store=None):
+    def __init__(self, store=None, *, local_permission_check=None, prompt_visibility=None):
         self._lock = RLock()
         self._store = store
+        self._local_permission_check = local_permission_check
+        self._prompt_visibility = prompt_visibility
         self._links = {}
         self._pending = {}
         self._records = {}
@@ -214,6 +225,8 @@ class AudioApprovals:
         with self._lock:
             pending = self._pending.get(peer)
             if pending is not None and not pending.link.session._media_revoked:
+                if pending.state == 'permission_needed':
+                    return ApprovalState('permission_needed', request=pending.local_request or pending.request)
                 if pending.expired():
                     return ApprovalState('expired', request=pending.local_request or pending.request)
                 if pending.local_request is not None:
@@ -267,6 +280,38 @@ class AudioApprovals:
         if (force or link.advertised != advert) and self._send(link, *advert):
             link.advertised = advert
 
+    def defer_incoming(self, peer, request, *, reason, expire_now=False):
+        """Hold an incoming prompt without starting the 20 s consent timer until shown."""
+        with self._lock:
+            pending = self._pending.get(peer)
+            if (pending is None or pending.state != 'incoming'
+                    or pending.request != request or pending.link.session._media_revoked):
+                return False
+            now = monotonic()
+            pending.expiry_reason = reason or 'prompt_unavailable'
+            if expire_now:
+                pending.expires_at = now
+                pending.deferred_since = pending.deferred_since or now
+            else:
+                pending.expires_at = None
+                pending.deferred_since = pending.deferred_since or now
+            LOGGER.info('Audio approval prompt deferred: peer=%s request=%s reason=%s expire_now=%s',
+                        peer, request, pending.expiry_reason, expire_now)
+            return True
+
+    def mark_prompt_shown(self, peer, request):
+        """Start the 20 s consent timer once a deferred incoming prompt is visible."""
+        with self._lock:
+            pending = self._pending.get(peer)
+            if (pending is None or pending.state != 'incoming' or pending.expired()
+                    or pending.request != request or pending.link.session._media_revoked):
+                return None
+            if pending.expires_at is None:
+                pending.expires_at = monotonic() + CONSENT_SECONDS
+                pending.deferred_since = None
+                pending.expiry_reason = ''
+            return pending.expires_at
+
     def refresh(self):
         """Retry consent state advertisements that could not enter the link queue."""
         with self._lock:
@@ -275,11 +320,15 @@ class AudioApprovals:
             expired = []
             for peer, pending in tuple(self._pending.items()):
                 if pending.state == 'incoming' and pending.expired():
-                    if self._send(pending.link, 'decline', pending.request):
+                    if self._send(pending.link, 'expired', pending.request):
+                        LOGGER.info('Audio approval expired: peer=%s request=%s reason=%s',
+                                    peer, pending.request, pending.expiry_reason or 'timeout')
                         del self._pending[peer]
                         expired.append(peer)
-                elif pending.state != 'expired' and pending.expired():
+                elif pending.state not in ('expired', 'permission_needed') and pending.expired():
                     pending.state = 'expired'
+                    LOGGER.info('Audio approval expired: peer=%s request=%s reason=local_timeout',
+                                peer, pending.local_request or pending.request)
                     expired.append(peer)
             for link in self._links.values():
                 self._advertise(link)
@@ -304,7 +353,8 @@ class AudioApprovals:
         with self._lock:
             link = self._live_link(peer)
             pending = self._pending.get(peer)
-            if link is None or (pending is not None and not pending.expired()):
+            if link is None or (pending is not None and not pending.expired()
+                                and pending.state != 'permission_needed'):
                 return False
             if expired_request is not None:
                 state = self.snapshot(peer)
@@ -316,8 +366,10 @@ class AudioApprovals:
             self._advertise(link)
             request = protocol.id_text(token_bytes(16))
             if not self._send(link, 'request', request):
+                LOGGER.info('Audio approval request failed to send: peer=%s request=%s', peer, request)
                 return False
             self._pending[peer] = _Pending(link, request, 'waiting', local_request=request)
+            LOGGER.info('Audio approval request sent: peer=%s request=%s', peer, request)
             return True
 
     def dismiss_first_visit(self, peer):
@@ -341,6 +393,8 @@ class AudioApprovals:
                 pending.state = 'confirming'
             else:
                 self._pending.pop(peer)
+            LOGGER.info('Audio approval answered: peer=%s request=%s decision=%s',
+                        peer, request, 'allow' if allow else 'decline')
             return True
 
     def cancel(self, peer, request):
@@ -433,6 +487,8 @@ class AudioApprovals:
                 self._pending.pop(peer)
                 if self._send(link, 'ack', request):
                     self._ack_links[peer] = link
+                    LOGGER.info('Audio approval answer received: peer=%s request=%s decision=allow',
+                                peer, request)
                 else:
                     return self._forget(peer, new)
             elif kind == 'ack' and pending.state == 'confirming':
@@ -445,6 +501,16 @@ class AudioApprovals:
                 self._pending.pop(peer)
                 self._replace(peer, _Record(link.own, link.pairing, request, 'declined', 'manual'),
                               fail_closed=True)
+                LOGGER.info('Audio approval answer received: peer=%s request=%s decision=decline',
+                            peer, request)
+            elif kind == 'expired' and pending.state == 'waiting':
+                pending.state = 'expired'
+                pending.expires_at = None
+                LOGGER.info('Audio approval expired by peer: peer=%s request=%s', peer, request)
+            elif kind == 'permission_needed' and pending.state == 'waiting':
+                pending.state = 'permission_needed'
+                pending.expires_at = None
+                LOGGER.info('Audio approval needs permission on peer: peer=%s request=%s', peer, request)
             elif kind == 'cancel' and pending.state in ('incoming', 'confirming'):
                 self._pending.pop(peer)
             else:
@@ -488,7 +554,7 @@ class AudioApprovals:
         record = self._record(link)
         if record is not None and (record.state not in ('revoked', 'dismissed', 'declined') or record.grant == request):
             return False
-        if pending is not None and pending.expired():
+        if pending is not None and (pending.expired() or pending.state == 'permission_needed'):
             pending = None
         if pending is not None:
             # Both local opt-ins cover the same scope. The smaller identity keeps its request.
@@ -497,9 +563,35 @@ class AudioApprovals:
             if not self._send(link, 'accept', request):
                 return False
             state = 'confirming'
+            LOGGER.info('Audio approval request received: peer=%s request=%s state=%s', peer, request, state)
         else:
+            perm = self._local_permission_check() if callable(self._local_permission_check) else None
+            if perm == 'not_determined':
+                sent = self._send(link, 'permission_needed', request)
+                LOGGER.info('Audio approval request received: peer=%s request=%s action=permission_needed sent=%s',
+                            peer, request, sent)
+                return bool(sent)
             state = 'incoming'
+        expires_at = monotonic() + (CONSENT_SECONDS if state == 'incoming' else APPROVAL_TIMEOUT)
+        deferred_since = None
+        expiry_reason = ''
+        if state == 'incoming' and callable(self._prompt_visibility):
+            try:
+                can_show, reason = self._prompt_visibility()
+            except Exception:
+                can_show, reason = False, 'prompt_check_failed'
+            if not can_show:
+                now = monotonic()
+                expiry_reason = reason or 'prompt_unavailable'
+                deferred_since = now
+                expires_at = now if expiry_reason == 'no_window_server' else None
+                LOGGER.info('Audio approval request received: peer=%s request=%s state=incoming deferred_reason=%s',
+                            peer, request, expiry_reason)
+            else:
+                LOGGER.info('Audio approval request received: peer=%s request=%s state=incoming', peer, request)
+        elif state == 'incoming':
+            LOGGER.info('Audio approval request received: peer=%s request=%s state=incoming', peer, request)
         self._pending[peer] = _Pending(
             link, request, state, local_request=pending.local_request if pending else None,
-            expires_at=monotonic() + (CONSENT_SECONDS if state == 'incoming' else APPROVAL_TIMEOUT))
+            expires_at=expires_at, deferred_since=deferred_since, expiry_reason=expiry_reason)
         return True

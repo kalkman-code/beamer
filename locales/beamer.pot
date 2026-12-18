@@ -415,6 +415,11 @@ msgstr ""
 msgid "Saved choice (unavailable)"
 msgstr ""
 
+#: core/audio_page_model.py core/audio_status_copy.py
+#, python-brace-format
+msgid "{name} didn’t answer. Try again from Audio."
+msgstr ""
+
 #: core/audio_page_model.py win_app/kvm_bridge_win.py
 msgid "Ask again"
 msgstr ""
@@ -431,17 +436,12 @@ msgstr ""
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "Audio approval is needed for {name}"
-msgstr ""
-
-#: core/audio_page_model.py
-#, python-brace-format
 msgid "Ask {name} to allow audio"
 msgstr ""
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "The audio request to {name} expired. Select Ask again."
+msgid "Permission needed on {name}"
 msgstr ""
 
 #: core/audio_page_model.py
@@ -462,6 +462,11 @@ msgstr ""
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Update Beamer on {name} to route audio directly"
+msgstr ""
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Audio approval is needed for {name}"
 msgstr ""
 
 #: core/audio_page_model.py
@@ -720,12 +725,12 @@ msgstr ""
 msgid "No virtual microphone device found. Install VB-CABLE to receive a remote microphone on this PC."
 msgstr ""
 
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow Beamer to use your microphone."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again."
 msgstr ""
 
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow system audio recording."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "Open Screen & System Audio Recording"
 msgstr ""
 
 #: core/audio_product.py
@@ -753,20 +758,12 @@ msgstr ""
 msgid "Audio stopped. Check your headphones and choose the output again."
 msgstr ""
 
-#: core/audio_product.py
-msgid "Allow microphone"
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow Beamer to use your microphone."
 msgstr ""
 
-#: core/audio_product.py
-msgid "Allow system audio"
-msgstr ""
-
-#: core/audio_product.py
-msgid "Open microphone settings"
-msgstr ""
-
-#: core/audio_product.py
-msgid "Open privacy settings"
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow system audio recording."
 msgstr ""
 
 #: core/audio_product.py
@@ -783,6 +780,22 @@ msgstr ""
 
 #: core/audio_product.py
 msgid "Audio is muted. All audio streams are stopped."
+msgstr ""
+
+#: core/audio_product.py
+msgid "Allow microphone"
+msgstr ""
+
+#: core/audio_product.py
+msgid "Allow system audio"
+msgstr ""
+
+#: core/audio_product.py
+msgid "Open microphone settings"
+msgstr ""
+
+#: core/audio_product.py
+msgid "Open privacy settings"
 msgstr ""
 
 #: core/audio_product.py core/audio_status_copy.py
@@ -1211,6 +1224,11 @@ msgstr ""
 #: core/audio_status_copy.py
 #, python-brace-format
 msgid "{name} declined audio. Open Audio in Beamer to ask again."
+msgstr ""
+
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "Permission needed on {name}. Open Audio or Readiness on {name} to allow system audio recording."
 msgstr ""
 
 #: core/audio_status_copy.py
@@ -6946,6 +6964,10 @@ msgstr ""
 
 #: mac_app/automatic_audio.py
 msgid "Waiting for macOS permission…"
+msgstr ""
+
+#: mac_app/automatic_audio.py mac_app/readiness_page.py
+msgid "Already on in System Settings"
 msgstr ""
 
 #: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/setup_once_ui.py

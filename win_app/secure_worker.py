@@ -164,7 +164,7 @@ def write_grant(payload):
     folder = require_plain_path(state_directory())
     if not folder.is_dir():
         raise PermissionError("Install the protected service storage first")
-    from secure_store_acl import require_protected_acl
+    from secure_store_acl import protect_file, require_protected_acl
     require_protected_acl(folder)
     if payload is None:
         (folder / "grants.dat").unlink()
@@ -177,6 +177,7 @@ def write_grant(payload):
             handle.write(encrypted)
             handle.flush()
             os.fsync(handle.fileno())
+        protect_file(temporary)
         os.replace(temporary, folder / "grants.dat")
     finally:
         if temporary and temporary.exists():

@@ -69,16 +69,20 @@ class LocalScreens:
         if dragging and bypass_while_dragging:
             self.reset()
             return LocalOutcome(return_edge.PASS)
-        if not (enabled or proportional):
+        if not enabled:
+            threshold = 0.0
+        else:
+            try:
+                threshold = float(seam_distance(source, target, source_index, target_index)
+                                  if seam_distance is not None else resistance_px)
+            except (TypeError, ValueError):
+                threshold = return_edge.DEFAULT_RESISTANCE_PX
+            if not math.isfinite(threshold) or threshold < 0:
+                threshold = return_edge.DEFAULT_RESISTANCE_PX
+        centre = centre_landing is not None and bool(centre_landing(target, target_index))
+        if threshold <= 0.0 and not centre:
             self.reset()
             return LocalOutcome(return_edge.PASS)
-        try:
-            threshold = float(seam_distance(source, target, source_index, target_index)
-                              if seam_distance is not None else resistance_px) if enabled else 0.0
-        except (TypeError, ValueError):
-            threshold = return_edge.DEFAULT_RESISTANCE_PX
-        if not math.isfinite(threshold) or threshold < 0:
-            threshold = return_edge.DEFAULT_RESISTANCE_PX
         now = self.clock()
         key = (tuple(monitors), source_index, target_index, edge, threshold)
         if self._key != key:
@@ -113,7 +117,7 @@ class LocalScreens:
             else:
                 end_x = round(target.x + fraction * target.width)
         landing = (_clamp(end_x, target.x, target.right), _clamp(end_y, target.y, target.bottom))
-        if centre_landing is not None and centre_landing(target, target_index):
+        if centre:
             landing = (target.x + target.width // 2, target.y + target.height // 2)
         self.reset()
         return LocalOutcome(return_edge.CROSS, 1.0, position=landing, edge=edge,

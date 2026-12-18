@@ -33,16 +33,16 @@ Free, with no account. Mac, Windows and Linux downloads are on the [releases pag
 
 Choose the file on the [releases page](https://github.com/kalkman-code/beamer/releases/latest) that matches the output of `uname -m`. Beamer 1.6.0 has downloads for 64-bit x86 (`x86_64`) only. Beamer 1.6.1 adds arm64 (`aarch64`) for all three formats.
 
-Run the command for your system in your downloads folder. The examples use 1.6.2 on 64-bit x86. On arm64, use the `aarch64` filename shown above each command. For other versions, use the filename you downloaded.
+Run the command for your system in your downloads folder. The examples use 1.6.3 on 64-bit x86. On arm64, use the `aarch64` filename shown above each command. For other versions, use the filename you downloaded.
 
 You can also build from source with the Arch `PKGBUILD` or the Nix flake. There is no AppImage.
 
 #### Debian and Ubuntu (`.deb` / `apt`)
 
-For Debian 13 or Ubuntu 24.04, download `Beamer-1.6.2-x86_64.deb` or `Beamer-1.6.2-aarch64.deb`.
+For Debian 13 or Ubuntu 24.04, download `Beamer-1.6.3-x86_64.deb` or `Beamer-1.6.3-aarch64.deb`.
 
 ```sh
-sudo apt install ./Beamer-1.6.2-x86_64.deb
+sudo apt install ./Beamer-1.6.3-x86_64.deb
 ```
 
 Because the native `.deb` runs outside a Flatpak sandbox, it can also use native PipeWire audio and direct Wayland clipboard fallback on desktops whose portal does not expose `org.freedesktop.portal.Clipboard` (such as Pop!_OS COSMIC). To build a `.deb` locally on Ubuntu 24.04 (or inside `packaging/linux/Containerfile.ubuntu`):
@@ -53,10 +53,10 @@ python3 packaging/linux/build.py --format deb --output /tmp/beamer-deb
 
 #### Fedora (`.rpm` / `dnf`)
 
-For Fedora 44, download `Beamer-1.6.2-x86_64.rpm` or `Beamer-1.6.2-aarch64.rpm`.
+For Fedora 44, download `Beamer-1.6.3-x86_64.rpm` or `Beamer-1.6.3-aarch64.rpm`.
 
 ```sh
-sudo dnf install ./Beamer-1.6.2-x86_64.rpm
+sudo dnf install ./Beamer-1.6.3-x86_64.rpm
 ```
 
 To build an `.rpm` locally on Fedora 44:
@@ -103,12 +103,12 @@ The module installs Beamer and configures a `beamer` systemd user service starti
 
 #### Flatpak (distro-independent)
 
-Download `Beamer-1.6.2-x86_64.flatpak` or `Beamer-1.6.2-aarch64.flatpak`. On Debian or Ubuntu, install Flatpak with `sudo apt install flatpak`, then log out and back in.
+Download `Beamer-1.6.3-x86_64.flatpak` or `Beamer-1.6.3-aarch64.flatpak`. On Debian or Ubuntu, install Flatpak with `sudo apt install flatpak`, then log out and back in.
 
 Flatpak may need to download the KDE runtime from Flathub.
 
 ```sh
-flatpak install --user ./Beamer-1.6.2-x86_64.flatpak
+flatpak install --user ./Beamer-1.6.3-x86_64.flatpak
 ```
 
 On Wayland, allow both desktop prompts so Beamer can send and receive input. On systems without the InputCapture portal, use X11. To build from source, follow the [Flatpak build instructions](docs/flatpak-build.md).

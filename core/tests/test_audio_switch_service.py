@@ -344,7 +344,7 @@ class PairedPlaybackTests(unittest.TestCase):
         feature = 'audio_switch_receive'
         send = audio_product.set_local_route({}, PEER_B)
         hear = audio_product.set_peer_route({}, PEER_A, play_on='local', muted=True)
-        settings = dict(name='MacBook', peers=[dict(id=PEER_A, name='STUDIO-PC', platform='windows')])
+        settings = dict(name='MacBook', peers=[dict(id=PEER_A, name='Desk PC', platform='windows')])
 
         def row(prefs):
             self.configure(mac, PEER_B, prefs)
@@ -356,7 +356,7 @@ class PairedPlaybackTests(unittest.TestCase):
         self.configure(pc, PEER_A, send)
         muted = row(hear)
         self.assertTrue(muted.muted)
-        self.assertIn('Sound from STUDIO-PC is muted on MacBook', muted.status)
+        self.assertIn('Sound from Desk PC is muted on MacBook', muted.status)
         self.assertIn('review', muted.status)
         self.assertFalse(pc.adapter.capture_calls)
         self.assertFalse(mac.adapter.players)
@@ -1955,7 +1955,7 @@ class PlatformAdapterCapabilitiesTests(unittest.TestCase):
                 adapter.capture_program([310004], mute_local=True)
 
     def test_windows_mixer_excludes_beamer_descendants_and_helper_image(self):
-        adapter = audio_windows.WindowsAudioAdapter(r'C:\Users\Example\AppData\Local\Beamer\Runtime\windows_audio.exe')
+        adapter = audio_windows.WindowsAudioAdapter(r'C:\Users\example\AppData\Local\Beamer\Runtime\windows_audio.exe')
         self_pid = os.getpid()
         parents = {
             self_pid: 100,
@@ -1965,7 +1965,7 @@ class PlatformAdapterCapabilitiesTests(unittest.TestCase):
             320004: 0,          # legitimate app (chrome.exe)
         }
         images = {
-            320001: (r'C:\Users\Example\AppData\Local\Beamer\Runtime\windows_audio.exe', 'windows_audio'),
+            320001: (r'C:\Users\example\AppData\Local\Beamer\Runtime\windows_audio.exe', 'windows_audio'),
             320002: (r'C:\Some\NestedHelper.exe', 'NestedHelper'),
             320003: (r'C:\Temp\windows_audio.exe', 'windows_audio'),
             320004: (r'C:\Program Files\Google\Chrome\Application\chrome.exe', 'Google Chrome'),

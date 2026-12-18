@@ -1,11 +1,14 @@
 """Qt controls for sound and microphone while input crosses computers."""
 
+import logging
 from functools import partial
 from html import escape
 
 from PySide6.QtCore import QRectF, Qt, QUrl
 from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QColor, QDesktopServices, QPainter, QPen
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+
+LOGGER = logging.getLogger(__name__)
 
 from core.audio_page_model import UPDATE_PAGE, HEAR, MIC, approval_row, approval_row_content, audio_page_model, hear_countdown, sound_location
 from core import display_identity
@@ -137,10 +140,23 @@ class HearPrompt(QWidget):
             if deadline is not None:
                 self.timer = countdown(self, self.countdown_label.setText, self.hide, deadline=deadline)
         self.countdown_label.setVisible(deadline is not None)
-        screen = self.parentWidget().screen().availableGeometry()
+        parent = self.parentWidget()
+        screen_obj = parent.screen() if parent is not None else None
+        if screen_obj is None:
+            screen_obj = QApplication.primaryScreen()
+        if screen_obj is None:
+            self.hide()
+            return False
+        screen = screen_obj.availableGeometry()
         self.adjustSize()
         self.move(screen.right() - self.width() - 16, screen.top() + 16)
-        self.show()
+        try:
+            self.show()
+        except Exception:
+            LOGGER.info('Audio approval prompt failed to show: Qt show failed', exc_info=True)
+            self.hide()
+            return False
+        return True
 
     def _stop_countdown(self):
         if self.timer is not None:

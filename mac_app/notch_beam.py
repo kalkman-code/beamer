@@ -205,7 +205,9 @@ class NotchBeam(NotchIsland):
         self.halo_at = None
 
     def update(self, kind):
-        if self.disabled or kind not in ("pressure", "tick", "cross"):
+        if (self.disabled
+                or not getattr(getattr(self.controller, "cfg", None), "crossing", {}).get("glow", True)
+                or kind not in ("pressure", "tick", "cross")):
             return
         try:
             if kind == "tick":

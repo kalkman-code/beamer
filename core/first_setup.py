@@ -73,6 +73,9 @@ class SetupRecord:
         self.reopened = False
         # Steps whose one-time system request was made; later presses open System Settings.
         self.asked = frozenset()
+        # Permissions this machine previously observed as granted, or the user reported already on.
+        self.granted = frozenset()
+        self.stale_claimed = frozenset()
         self.admin_prompt_release = ""
         self.admin_prompt_disabled = False
         try:
@@ -81,7 +84,7 @@ class SetupRecord:
             return
         if not isinstance(data, dict):
             return
-        for name in ("skipped", "asked"):
+        for name in ("skipped", "asked", "granted", "stale_claimed"):
             keys = data.get(name)
             if isinstance(keys, list) and all(isinstance(key, str) for key in keys):
                 setattr(self, name, frozenset(keys))
@@ -95,10 +98,30 @@ class SetupRecord:
         self.asked = self.asked | {key}
         self.save(self.skipped, self.reopened)
 
+    def mark_granted(self, key) -> None:
+        if key not in self.granted or key in self.stale_claimed:
+            self.granted = self.granted | {key}
+            self.stale_claimed = self.stale_claimed - {key}
+            self.save(self.skipped, self.reopened)
+
+    def mark_stale(self, key) -> None:
+        if key not in self.stale_claimed:
+            self.stale_claimed = self.stale_claimed | {key}
+            self.save(self.skipped, self.reopened)
+
+    def is_stale(self, key, *, granted: bool) -> bool:
+        if granted:
+            return False
+        return key in self.granted or key in self.stale_claimed
+
     def save(self, skipped, reopened) -> None:
         self.skipped, self.reopened = frozenset(skipped), bool(reopened)
         data = {"version": 1, "skipped": sorted(self.skipped), "reopened": self.reopened,
                 "asked": sorted(self.asked)}
+        if self.granted:
+            data["granted"] = sorted(self.granted)
+        if self.stale_claimed:
+            data["stale_claimed"] = sorted(self.stale_claimed)
         if self.admin_prompt_release:
             data["admin_prompt_release"] = self.admin_prompt_release
         if self.admin_prompt_disabled:

@@ -720,6 +720,38 @@ class MessageTests(unittest.TestCase):
     def test_a_local_change_after_a_far_ahead_stamp_still_stamps_held_plus_one(self):
         self.assertEqual(settings_sync.next_stamp(NOW + 5000, NOW), NOW + 5001)
 
+    def test_policy_stamp_clears_design_and_per_key_stamps_so_turning_off_sticks(self):
+        mac = b64(b"\x01" * 16)
+        linux = b64(b"\x02" * 16)
+        stamps = {"resistance_px": [NOW + 4, mac], "glow_style": [NOW + 2, linux]}
+        off_stamp = settings_sync.policy_stamp(NOW, NOW, stamps=stamps, design_set_at=NOW + 3)
+        self.assertEqual(off_stamp, NOW + 5)
+
+        # Peer turning sharing off with policy_stamp overrides peer with lower on=True state in both directions.
+        off_msg = settings_sync.message_data(False, off_stamp, by=mac, groups=[])
+        merged = settings_sync.merge(
+            off_msg, stamps, NOW + 4, KEYS, by_here=linux, on_here=True, now=NOW + 5,
+            current_groups=["crossing"],
+        )
+        self.assertIsNotNone(merged["policy"])
+        self.assertFalse(merged["on"])
+        self.assertEqual(merged["groups"], ())
+        self.assertFalse(merged["answer"])
+
+        # A stale peer message with on=True at the old stamp cannot flip sharing back on.
+        stale_on = settings_sync.message_data(
+            True, NOW + 4, settings_sync.mac_values(mac_raw(resistance_px=120)),
+            by=linux, groups=["crossing"], stamps=stamps,
+        )
+        bounced = settings_sync.merge(
+            stale_on, stamps, off_stamp, KEYS, by_here=mac, on_here=False, now=NOW + 5,
+            current_groups=[],
+        )
+        self.assertIsNone(bounced["policy"])
+        self.assertFalse(bounced["on"])
+        self.assertEqual(bounced["values"], {})
+        self.assertFalse(bounced["answer"])
+
 
 class AdapterTests(unittest.TestCase):
     def test_left_out_fields_are_ignored_when_applying_synced_values(self):

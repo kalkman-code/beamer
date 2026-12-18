@@ -59,6 +59,8 @@ class FirewallStatus:
     # Rule presence controls automatic setup; profile coverage only controls advice.
     pairing_covered: bool = True
     pairing_tcp_covered: bool = True
+    # Active LAN firewall profiles where Group Policy sets AllowLocalFirewallRules = False.
+    local_rules_ignored: tuple = ()
 
 
 def missing_rule(status: "FirewallStatus") -> bool:
@@ -120,14 +122,55 @@ def _protocol_matches(value, wanted: str = "tcp") -> bool:
     return text in ("any", wanted, {"tcp": "6", "udp": "17"}[wanted])
 
 
+_ALL_PROFILES = frozenset(("Domain", "Private", "Public"))
+
+
+def _program_matches(rule: dict, exe: str) -> bool:
+    program = str(rule.get("program", "")).strip()
+    if _normalise_path(program) == _normalise_path(exe):
+        return True
+    # Group Policy rules on managed networks are commonly port-scoped (Program = Any)
+    # because Beamer installs under each signed-in user's profile.
+    return (
+        str(rule.get("store", "")).strip().lower() == "grouppolicy"
+        and program.lower() in ("", "any")
+    )
+
+
 def _rule_applies(rule: dict, exe: str, port: int, protocol: str = "tcp") -> bool:
     return (
         str(rule.get("enabled", "")).lower() == "true"
         and str(rule.get("direction", "Inbound")).lower() == "inbound"
-        and _normalise_path(str(rule.get("program", ""))) == _normalise_path(exe)
+        and _program_matches(rule, exe)
         and _protocol_matches(rule.get("protocol"), protocol)
         and _port_matches(rule.get("localPort"), port)
     )
+
+
+def _disabled_local_profiles(payload: dict) -> set:
+    disabled = set()
+    for entry in payload.get("profiles", ()) or ():
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name", "")).strip()
+        if not name:
+            continue
+        enabled = str(entry.get("enabled", "true")).strip().lower()
+        allow_local = str(entry.get("allowLocal", "true")).strip().lower()
+        if enabled != "false" and allow_local == "false":
+            disabled.add(name)
+    return disabled
+
+
+def _effective_profiles(rule: dict, disabled_local: set) -> Optional[set]:
+    profiles = _profiles(rule.get("profile"))
+    if not disabled_local or str(rule.get("store", "")).strip().lower() == "grouppolicy":
+        return profiles
+    # Local firewall rules have no effect on profiles where active Group Policy
+    # sets AllowLocalFirewallRules = False.
+    effective = set(_ALL_PROFILES) if profiles is None else set(profiles)
+    effective -= disabled_local
+    return effective
 
 
 def _lan_networks(networks: Sequence[dict]) -> list:
@@ -161,8 +204,9 @@ def interpret(payload: dict, exe: str, port: int, elevated: bool = True) -> Fire
     lan = _lan_networks(networks)
     lan_profiles = tuple(sorted({str(n.get("category", "")) for n in lan if n.get("category")}))
 
-    allow_profiles = [_profiles(r.get("profile")) for r in rules if str(r.get("action", "")).lower() == "allow"]
-    block_profiles = [_profiles(r.get("profile")) for r in rules + pairing_rules["udp"] + pairing_rules["tcp"]
+    disabled_local = _disabled_local_profiles(payload)
+    allow_profiles = [_effective_profiles(r, disabled_local) for r in rules if str(r.get("action", "")).lower() == "allow"]
+    block_profiles = [_effective_profiles(r, disabled_local) for r in rules + pairing_rules["udp"] + pairing_rules["tcp"]
                       if str(r.get("action", "")).lower() == "block"]
 
     def touches(profile_set: Optional[set], wanted: Iterable[str]) -> bool:
@@ -178,10 +222,12 @@ def interpret(payload: dict, exe: str, port: int, elevated: bool = True) -> Fire
     covered = covers(allow_profiles)
     public = tuple((int(n.get("index", 0)), str(n.get("alias", ""))) for n in lan if str(n.get("category", "")) == "Public")
     pairing_profiles = {
-        transport: [_profiles(rule.get("profile")) for rule in matching
+        transport: [_effective_profiles(rule, disabled_local) for rule in matching
                     if str(rule.get("action", "")).lower() == "allow"]
         for transport, matching in pairing_rules.items()
     }
+    lan_firewall_names = {"Domain" if name == "DomainAuthenticated" else name for name in lan_profiles}
+    local_rules_ignored = tuple(sorted(disabled_local & lan_firewall_names))
 
     return FirewallStatus(
         port=port,
@@ -197,6 +243,7 @@ def interpret(payload: dict, exe: str, port: int, elevated: bool = True) -> Fire
         pairing_tcp_allowed=bool(pairing_profiles["tcp"]),
         pairing_covered=covers(pairing_profiles["udp"]),
         pairing_tcp_covered=covers(pairing_profiles["tcp"]),
+        local_rules_ignored=local_rules_ignored,
     )
 
 
@@ -294,15 +341,39 @@ foreach ($filter in $({filters})) {{
         name = $rule.Name; display = $rule.DisplayName; enabled = [string]$rule.Enabled
         action = [string]$rule.Action; direction = [string]$rule.Direction; profile = [string]$rule.Profile
         program = $filter.Program; protocol = [string]$portFilter.Protocol; localPort = @($portFilter.LocalPort)
+        store = [string]$rule.PolicyStoreSourceType
     }}
 }}
+$profiles = @()
+try {{
+    $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction SilentlyContinue | ForEach-Object {{
+        [pscustomobject]@{{
+            name = [string]$_.Name; enabled = [string]$_.Enabled
+            allowLocal = [string]$_.AllowLocalFirewallRules
+        }}
+    }})
+    $leaf = Split-Path -Leaf $exe
+    foreach ($gpoRule in @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True -ErrorAction SilentlyContinue | Where-Object {{ [string]$_.PolicyStoreSourceType -eq 'GroupPolicy' }})) {{
+        $appFilter = $gpoRule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
+        $prog = if ($appFilter) {{ [string]$appFilter.Program }} else {{ '' }}
+        if ($prog -and $prog -ne 'Any' -and -not ($prog -like ('*\\' + $leaf))) {{ continue }}
+        $portFilter = $gpoRule | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue
+        $rules += [pscustomobject]@{{
+            name = $gpoRule.Name; display = $gpoRule.DisplayName; enabled = [string]$gpoRule.Enabled
+            action = [string]$gpoRule.Action; direction = [string]$gpoRule.Direction; profile = [string]$gpoRule.Profile
+            program = $prog; protocol = if ($portFilter) {{ [string]$portFilter.Protocol }} else {{ 'Any' }}
+            localPort = if ($portFilter) {{ @($portFilter.LocalPort) }} else {{ @('Any') }}
+            store = 'GroupPolicy'
+        }}
+    }}
+}} catch {{}}
 $networks = @(Get-NetConnectionProfile | ForEach-Object {{
     [pscustomobject]@{{
         alias = $_.InterfaceAlias; index = [int]$_.InterfaceIndex; category = [string]$_.NetworkCategory
         ipv4 = [string]$_.IPv4Connectivity; ipv6 = [string]$_.IPv6Connectivity
     }}
 }})
-[pscustomobject]@{{ rules = @($rules); networks = $networks }} | ConvertTo-Json -Depth 4 -Compress
+[pscustomobject]@{{ rules = @($rules); networks = $networks; profiles = $profiles }} | ConvertTo-Json -Depth 4 -Compress
 }} catch {{
     $category = [int]$_.CategoryInfo.Category
     $denied = $_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::PermissionDenied
@@ -382,7 +453,13 @@ def status(exe: str, port: int) -> FirewallStatus:
         raw = _powershell(_STATUS_SCRIPT.format(exe=_quote(exe), filters=_RULES_FOR_LEAF))
         payload = json.loads(raw)
         if "error" not in payload:
-            return interpret(payload, exe, port, elevated)
+            result = interpret(payload, exe, port, elevated)
+            if result.local_rules_ignored and not (result.covered and result.pairing_covered and result.pairing_tcp_covered):
+                LOGGER.warning(
+                    "Windows Firewall Group Policy ignores local rules on active profile(s): %s",
+                    ", ".join(result.local_rules_ignored),
+                )
+            return result
         error = "permission-denied" if payload["error"] == "permission-denied" else "query-failed"
         LOGGER.warning("Firewall status query failed: %s", payload)
     except Exception:

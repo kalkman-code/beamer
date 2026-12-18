@@ -34,6 +34,14 @@ def distance(value, source, peer, target, default):
     return value.get("distances", {}).get(pair(source, peer, target), default)
 
 
+def own_screen_distance(value, source, target, default):
+    """Push distance for a seam between two displays on this computer.
+
+    Uses the explicit per-crossing override when `same` is False and this seam is
+    configured (0 means no resistance at all and no warp); otherwise uses `default`."""
+    return distance(value, source, "", target, default)
+
+
 def seams(layout, own, excluded=()):
     """Yield each visible local crossing once, with its source side and span."""
     if own not in layout or own in excluded:

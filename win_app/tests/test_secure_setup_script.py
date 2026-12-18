@@ -40,6 +40,31 @@ class SecureSetupScriptTests(unittest.TestCase):
         self.assertIn('Type: dirifempty; Name: "{commonpf64}\\Beamer Secure Desktop"', SETUP)
         self.assertNotIn('Type: filesandordirs; Name: "{commonpf64}', SETUP)
 
+    def test_script_protects_lock_prepared_marker_and_admin_owned_install_files(self):
+        # Domain GPO NoDefaultAdminOwner=1 makes new files owned by the admin's own SID;
+        # the manager normalises only its own lock/marker and files owned by the current
+        # elevated admin inside an already-protected installation folder.
+        self.assertIn("function Set-ProtectedFile", SCRIPT)
+        self.assertIn("function Set-ProtectedInstallOwners", SCRIPT)
+        self.assertIn("if (-not $lockExisted) { Set-ProtectedFile $lockPath }", SCRIPT)
+        self.assertIn("Set-ProtectedFile $PreparedFile", SCRIPT)
+        install = SCRIPT[SCRIPT.index("'Install' {") : SCRIPT.index("'Grant' {")]
+        self.assertLess(install.index("Set-ProtectedInstallOwners $InstallDir"),
+                        install.index("Assert-ProtectedTree $InstallDir"))
+        normaliser = SCRIPT[SCRIPT.index("function Set-ProtectedInstallOwners") : SCRIPT.index("function Stop-OwnedService")]
+        self.assertIn("GetCurrent().User.Value", normaliser)
+        self.assertIn("-ceq $selfSid", normaliser)
+
+    def test_release_build_stages_and_signs_shipped_powershell_scripts(self):
+        build_script = (WIN_APP / "build_win_app.ps1").read_text(encoding="utf-8")
+        self.assertIn("$SignedScriptsDir = Join-Path $ScriptDir 'build\\scripts'", build_script)
+        for name in ("Manage-SecureDesktop.ps1", "Install-Maintenance.ps1",
+                     "Invoke-InstallMaintenance.ps1", "Get-InstallDirectory.ps1"):
+            self.assertIn(name, build_script)
+            self.assertIn(f"{{#SignedScriptsDir}}\\{name}", SETUP)
+        self.assertIn("Sign-BeamerArtifact $StagedScript", build_script)
+        self.assertIn("/DSignedScriptsDir=$SignedScriptsDir", build_script)
+
 
 if __name__ == "__main__":
     unittest.main()

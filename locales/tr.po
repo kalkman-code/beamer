@@ -424,6 +424,11 @@ msgstr "{name} kaynağından gelen ses düzeyi"
 msgid "Saved choice (unavailable)"
 msgstr "Kaydedilen seçim (kullanılamıyor)"
 
+#: core/audio_page_model.py core/audio_status_copy.py
+#, python-brace-format
+msgid "{name} didn’t answer. Try again from Audio."
+msgstr "{name} yanıt vermedi. Ses bölümünden tekrar deneyin."
+
 #: core/audio_page_model.py win_app/kvm_bridge_win.py
 msgid "Ask again"
 msgstr "Yeniden iste"
@@ -441,18 +446,13 @@ msgstr "Otomatik ses için {name} bilgisayarında Beamer’ı güncelle"
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "Audio approval is needed for {name}"
-msgstr "{name} için ses onayı gerekiyor"
-
-#: core/audio_page_model.py
-#, python-brace-format
 msgid "Ask {name} to allow audio"
 msgstr "{name} bilgisayarından ses izni iste"
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "The audio request to {name} expired. Select Ask again."
-msgstr "{name} için ses isteğinin süresi doldu. Yeniden iste’yi seçin."
+msgid "Permission needed on {name}"
+msgstr "{name} üzerinde izin gerekiyor"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -473,6 +473,11 @@ msgstr "{name} çevrimdışı. {name} üzerinde Beamer’ı açın."
 #, python-brace-format
 msgid "Update Beamer on {name} to route audio directly"
 msgstr "Sesi doğrudan yönlendirmek için {name} bilgisayarında Beamer’ı güncelleyin"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Audio approval is needed for {name}"
+msgstr "{name} için ses onayı gerekiyor"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -732,15 +737,13 @@ msgstr "Sanal mikrofon aygıtı bulunamadı. Bu Mac'te uzak mikrofon almak için
 msgid "No virtual microphone device found. Install VB-CABLE to receive a remote microphone on this PC."
 msgstr "Sanal mikrofon aygıtı bulunamadı. Bu PC'de uzak mikrofon almak için VB-CABLE yükleyin."
 
-# Machine-translated, review requested.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow Beamer to use your microphone."
-msgstr "Beamer’ın mikrofonunuzu kullanmasına izin verin."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again."
+msgstr "macOS, Beamer için eski bir izni tutuyor. Eksi düğmesiyle Beamer’ı Ekran ve Sistem Sesi Kaydı listesinden kaldırın, ardından yeniden ekleyin."
 
-# Machine-translated draft, awaiting native speaker review.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow system audio recording."
-msgstr "Sistem sesi kaydına izin ver."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "Open Screen & System Audio Recording"
+msgstr "Ekran ve Sistem Sesi Kaydı’nı aç"
 
 #: core/audio_product.py
 msgid "If macOS asks, quit and reopen Beamer after changing access."
@@ -767,22 +770,15 @@ msgstr "{name} kullanılamıyor. Burada görünmesi için uygulamayı açıp ses
 msgid "Audio stopped. Check your headphones and choose the output again."
 msgstr "Ses durduruldu. Kulaklığınızı kontrol edip çıkışı yeniden seçin."
 
-#: core/audio_product.py
-msgid "Allow microphone"
-msgstr "Mikrofona izin ver"
-
-#: core/audio_product.py
-msgid "Allow system audio"
-msgstr "Sistem sesine izin ver"
-
 # Machine-translated, review requested.
-#: core/audio_product.py
-msgid "Open microphone settings"
-msgstr "Mikrofon ayarlarını aç"
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow Beamer to use your microphone."
+msgstr "Beamer’ın mikrofonunuzu kullanmasına izin verin."
 
-#: core/audio_product.py
-msgid "Open privacy settings"
-msgstr "Gizlilik ayarlarını aç"
+# Machine-translated draft, awaiting native speaker review.
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow system audio recording."
+msgstr "Sistem sesi kaydına izin ver."
 
 # Machine-translated, review requested.
 #: core/audio_product.py
@@ -801,6 +797,23 @@ msgstr "Ses durduruldu. Çıkış aygıtı kullanılamıyor."
 #: core/audio_product.py
 msgid "Audio is muted. All audio streams are stopped."
 msgstr "Ses sessize alındı. Tüm ses akışları durduruldu."
+
+#: core/audio_product.py
+msgid "Allow microphone"
+msgstr "Mikrofona izin ver"
+
+#: core/audio_product.py
+msgid "Allow system audio"
+msgstr "Sistem sesine izin ver"
+
+# Machine-translated, review requested.
+#: core/audio_product.py
+msgid "Open microphone settings"
+msgstr "Mikrofon ayarlarını aç"
+
+#: core/audio_product.py
+msgid "Open privacy settings"
+msgstr "Gizlilik ayarlarını aç"
 
 # Machine-translated, review requested.
 #: core/audio_product.py core/audio_status_copy.py
@@ -1248,6 +1261,11 @@ msgstr "{name} ile ses burada engellendi. {fix}"
 #, python-brace-format
 msgid "{name} declined audio. Open Audio in Beamer to ask again."
 msgstr "{name} sesi reddetti. Yeniden istemek için Beamer’da Ses’i açın."
+
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "Permission needed on {name}. Open Audio or Readiness on {name} to allow system audio recording."
+msgstr "{name} üzerinde izin gerekiyor. Sistem sesi kaydına izin vermek için {name} üzerinde Ses veya Hazırlık sayfasını açın."
 
 #: core/audio_status_copy.py
 #, python-brace-format
@@ -6985,6 +7003,10 @@ msgstr "Uygulama karıştırıcı {arrow}"
 #: mac_app/automatic_audio.py
 msgid "Waiting for macOS permission…"
 msgstr "macOS izni bekleniyor…"
+
+#: mac_app/automatic_audio.py mac_app/readiness_page.py
+msgid "Already on in System Settings"
+msgstr "Sistem Ayarları’nda zaten açık"
 
 #: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/setup_once_ui.py
 msgid "Turn on"

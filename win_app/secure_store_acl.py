@@ -8,9 +8,30 @@ from secure_desktop_win import a32, k32, signature
 signature(a32, "GetNamedSecurityInfoW", w.DWORD, w.LPCWSTR, c.c_int, w.DWORD,
           c.POINTER(w.LPVOID), w.LPVOID, c.POINTER(w.LPVOID), w.LPVOID, c.POINTER(w.LPVOID))
 signature(a32, "ConvertSidToStringSidW", w.BOOL, w.LPVOID, c.POINTER(w.LPWSTR))
+signature(a32, "ConvertStringSecurityDescriptorToSecurityDescriptorW", w.BOOL,
+          w.LPCWSTR, w.DWORD, c.POINTER(w.LPVOID), w.LPVOID)
+signature(a32, "SetFileSecurityW", w.BOOL, w.LPCWSTR, w.DWORD, w.LPVOID)
 signature(a32, "GetAce", w.BOOL, w.LPVOID, w.DWORD, c.POINTER(w.LPVOID))
 signature(k32, "LocalFree", w.HANDLE, w.HANDLE)
 TRUSTED = frozenset(("S-1-5-18", "S-1-5-32-544"))
+# Owner BUILTIN\Administrators (assignable under UAC without SeRestorePrivilege) and a
+# protected DACL granting FullControl only to SYSTEM and Administrators. Setting this
+# explicitly keeps grants readable when domain GPO sets NoDefaultAdminOwner = 1.
+_PROTECTED_SDDL = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+_PROTECTED_SECURITY_INFO = 0x80000005  # PROTECTED_DACL_SECURITY_INFORMATION | OWNER | DACL
+
+
+def protect_file(path):
+    """Set Administrators ownership and a SYSTEM/Administrators-only protected DACL."""
+    descriptor = w.LPVOID()
+    if not a32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            _PROTECTED_SDDL, 1, c.byref(descriptor), None):
+        raise PermissionError("Cannot build secure store permissions")
+    try:
+        if not a32.SetFileSecurityW(str(path), _PROTECTED_SECURITY_INFO, descriptor):
+            raise PermissionError("Cannot protect secure store permissions")
+    finally:
+        k32.LocalFree(descriptor)
 
 
 def _sid_text(pointer):

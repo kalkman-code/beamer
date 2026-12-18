@@ -231,6 +231,7 @@ class WindowsInput:
     def send_settings(self, data, source=None) -> bool:
         """This Mac's settings state to every machine linked to it that keeps it and that this Mac
         has no link open to, `source` (a b64 id, the machine a newer state came from) excepted."""
+        source = protocol.id_text(source) if isinstance(source, bytes) else source
         sent = False
         desktops = {protocol.read_id(peer.get("id")) for peer in peerlist.desktops(self._controller.book.peers())}
         for peer in self.server.links():

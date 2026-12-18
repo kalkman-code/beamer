@@ -1,12 +1,15 @@
 """Per-computer secure input approval through the protected administrator manager."""
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import subprocess
 import sys
 
 from core import first_setup, protocol, feature_flags
 from core.i18n import tr
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -85,15 +88,19 @@ def change(action, peer_id, config_path):
             raise OSError(tr("Windows could not start the permission change."))
         try:
             win32event.WaitForSingleObject(process, win32event.INFINITE)
-            if win32process.GetExitCodeProcess(process) != 0:
+            exit_code = win32process.GetExitCodeProcess(process)
+            if exit_code != 0:
+                LOGGER.warning("Secure input %s manager exited with code %s", action, exit_code)
                 raise OSError(tr("Secure input permission could not be changed. Check its status and try again."))
         finally:
             win32api.CloseHandle(process)
     except Exception as exc:
         if getattr(exc, "winerror", None) == 1223:
+            LOGGER.info("Secure input %s cancelled at administrator prompt", action)
             raise OSError(tr("Administrator permission was cancelled. No permission was changed.")) from exc
         if isinstance(exc, OSError):
             raise
+        LOGGER.warning("Secure input %s failed to start (%s)", action, type(exc).__name__)
         raise OSError(tr("Windows could not change secure input permission.")) from exc
     finally:
         pythoncom.CoUninitialize()

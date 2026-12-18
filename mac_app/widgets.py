@@ -914,6 +914,12 @@ def keyboard_focus_visible(view):
             and bool(getattr(window, 'keyboard_navigation', False)))
 
 
+def set_keyboard_navigation(window, enabled):
+    """Update keyboard_navigation on windows that track focus-ring mode; plain NSPanels do not."""
+    if window is not None and hasattr(window, "keyboard_navigation"):
+        window.keyboard_navigation = bool(enabled)
+
+
 class Pressable(AppKit.NSView):
     """A view that acts on a click or Space, the base for every custom control here. A focus ring in
     `signal` is drawn as its own sublayer, outside the view unless `ring_inset` says inside."""
@@ -1025,7 +1031,7 @@ class Pressable(AppKit.NSView):
 
     def mouseDown_(self, _event):
         if self.window() is not None:
-            self.window().keyboard_navigation = False
+            set_keyboard_navigation(self.window(), False)
             self._ring(False)
 
     def mouseUp_(self, event):
@@ -1035,7 +1041,7 @@ class Pressable(AppKit.NSView):
 
     def keyDown_(self, event):
         if self.window() is not None and is_navigation_key(event):
-            self.window().keyboard_navigation = True
+            set_keyboard_navigation(self.window(), True)
         if event.charactersIgnoringModifiers() in (" ", "\r"):
             self.press()
         else:
@@ -1288,7 +1294,7 @@ class _WrappingButton(AppKit.NSButton):
 
     def mouseDown_(self, event):
         if self.window() is not None:
-            self.window().keyboard_navigation = False
+            set_keyboard_navigation(self.window(), False)
             self._ring(False)
         objc.super(_WrappingButton, self).mouseDown_(event)
 
@@ -3746,8 +3752,7 @@ class Sidebar:
         self.peer.view.setAccessibilityLabel_(peer)
 
     def step(self, direction):
-        if self.view.window() is not None:
-            self.view.window().keyboard_navigation = True
+        set_keyboard_navigation(self.view.window(), True)
         index = min(max(self.keys.index(self.selected) + direction, 0), len(self.keys) - 1)
         key = self.keys[index]
         self._choose(key)

@@ -613,7 +613,8 @@ AUDIO_SWITCH_CAPABILITY = "audio_switch_v1"
 AUDIO_APPROVAL_SCOPE = "sound_and_mic_both_roles"
 AUDIO_APPROVAL_TYPES = frozenset(
     "audio_approval_" + kind for kind in (
-        "request", "accept", "decline", "cancel", "ack", "revoke", "sync", "disabled", "check", "missing"
+        "request", "accept", "decline", "expired", "permission_needed",
+        "cancel", "ack", "revoke", "sync", "disabled", "check", "missing",
     )
 )
 AUDIO_STATUS_TYPES = frozenset(('audio_follows_status', 'audio_follows_highlight'))

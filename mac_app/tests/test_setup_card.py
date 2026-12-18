@@ -334,6 +334,37 @@ class SetupCardTests(Base):
         self.assertEqual(self.window.microphone_status.text, "Granted")
         self.assertTrue(self.window.microphone_button.view.isHiddenOrHasHiddenAncestor())
 
+        # After an earlier grant, a later build swap reporting not_determined surfaces the stale guidance.
+        state["system_audio"] = "not_determined"
+        self.window._refresh_key = None
+        self.window.refresh()
+        settle(self.window.window)
+        row = self.window.readiness_permission_rows["system_audio"][0]
+        self.assertIn("minus button", row.description.text)
+        self.assertEqual(self.window.system_audio_button.title, "Open Screen & System Audio Recording")
+        self.assertTrue(self.window.system_audio_already_on_button.view.isHiddenOrHasHiddenAncestor())
+        self.opened.clear()
+        self.click(self.window.system_audio_button)
+        self.assertEqual(self.opened, [setup_card.SYSTEM_AUDIO_URL])
+
+    def test_readiness_system_audio_already_on_button_marks_stale(self):
+        state = {"system_audio": "not_determined", "microphone": "ready"}
+        adapter = mock.Mock(supported=True)
+        adapter.system_audio_permission.side_effect = lambda: state["system_audio"]
+        adapter.mic_permission_status.side_effect = lambda: state["microphone"]
+        self.window.controller.audio_service = mock.Mock(adapter=adapter, available=True)
+        self.show()
+        self.window._refresh_key = None
+        self.window.refresh()
+        settle(self.window.window)
+        self.assertFalse(self.window.system_audio_already_on_button.view.isHiddenOrHasHiddenAncestor())
+        self.click(self.window.system_audio_already_on_button)
+        settle(self.window.window)
+        row = self.window.readiness_permission_rows["system_audio"][0]
+        self.assertIn("minus button", row.description.text)
+        self.assertEqual(self.window.system_audio_button.title, "Open Screen & System Audio Recording")
+        self.assertTrue(self.window.system_audio_already_on_button.view.isHiddenOrHasHiddenAncestor())
+
     def test_macos_27_pane_wording_matches_each_os_version(self):
         fresh = first_setup.SetupRecord(self.store.path.with_name("wording-fresh.json"))
         asked = first_setup.SetupRecord(self.store.path.with_name("wording-asked.json"))

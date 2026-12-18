@@ -853,20 +853,27 @@ class AudioProduct:
         return ''
 
     def local_automatic_fix(self, reason, snapshot):
-        action, url, details = 'retry', '', ''
+        action, url, details, stale = 'retry', '', '', False
         if self.platform == 'macos' and reason in ('sound_permission_required', 'sound_permission_denied',
                                                      'mic_permission_required', 'mic_permission_denied'):
             mic = reason.startswith('mic_')
-            message = (tr('Allow Beamer to use your microphone.') if mic
-                       else tr('Allow system audio recording.'))
-            if reason.endswith('_required'):
-                label = tr('Allow microphone') if mic else tr('Allow system audio')
-                action = 'request_permission'
-            else:
-                label = tr('Open microphone settings') if mic else tr('Open privacy settings')
-                pane = 'Privacy_Microphone' if mic else 'Privacy_AudioCapture'
-                action, url = 'open_url', f'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{pane}'
+            stale = not mic and bool(snapshot.get('sound_permission_stale'))
+            if stale:
+                message = tr('macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again.')
+                label = tr('Open Screen & System Audio Recording')
+                action, url = 'open_url', 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture'
                 details = tr('If macOS asks, quit and reopen Beamer after changing access.')
+            else:
+                message = (tr('Allow Beamer to use your microphone.') if mic
+                           else tr('Allow system audio recording.'))
+                if reason.endswith('_required'):
+                    label = tr('Allow microphone') if mic else tr('Allow system audio')
+                    action = 'request_permission'
+                else:
+                    label = tr('Open microphone settings') if mic else tr('Open privacy settings')
+                    pane = 'Privacy_Microphone' if mic else 'Privacy_AudioCapture'
+                    action, url = 'open_url', f'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{pane}'
+                    details = tr('If macOS asks, quit and reopen Beamer after changing access.')
         elif self.platform == 'macos' and reason in ('mic_missing', 'output_missing', 'unsafe_sound_capture'):
             message = {
                 'mic_missing': tr('Choose a microphone in Sound settings.'),
@@ -910,7 +917,10 @@ class AudioProduct:
             message, label = tr('Beamer couldn’t start audio.'), tr('Try again')
         else:
             return None
-        return dict(action=action, label=label, message=message, details=details, url=url)
+        result = dict(action=action, label=label, message=message, details=details, url=url)
+        if stale:
+            result['stale'] = True
+        return result
 
     def automatic_endpoint(self, direction, snapshot):
         if 'hear_controlled' in self.settings:

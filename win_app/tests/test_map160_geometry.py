@@ -136,8 +136,8 @@ class PageMapGeometry(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         qt_geometry_collector.validate_absolute_path(bad_windows, path_cls=PureWindowsPath)
             for good_windows in (
-                r'C:\Users\Example\tools\ui_geometry_beamer_qt.py',
-                'C:/Users/Example/tools/ui_geometry_beamer_qt.py',
+                r'C:\Users\example\tools\ui_geometry_beamer_qt.py',
+                'C:/Users/example/tools/ui_geometry_beamer_qt.py',
                 r'\\server\share\ui_geometry_beamer_qt.py',
             ):
                 with self.subTest(good_windows=good_windows):

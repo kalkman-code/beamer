@@ -37,6 +37,10 @@ NOTICE_BLOCKER_COPY = {
 def route_problem(name, reason, owner, *, notice=False):
     if reason == 'declined':
         return tr('{name} declined audio. Open Audio in Beamer to ask again.').format(name=name)
+    if reason == 'expired':
+        return tr('{name} didn’t answer. Try again from Audio.').format(name=name)
+    if reason == 'permission_needed':
+        return tr('Permission needed on {name}. Open Audio or Readiness on {name} to allow system audio recording.').format(name=name)
     if reason == 'indirect':
         return tr('Audio with {name} needs a direct connection. Connect both computers to the same network.').format(name=name)
     if reason == 'secure':

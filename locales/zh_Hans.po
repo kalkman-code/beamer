@@ -424,6 +424,11 @@ msgstr "来自 {name} 的音量"
 msgid "Saved choice (unavailable)"
 msgstr "已保存的选项（不可用）"
 
+#: core/audio_page_model.py core/audio_status_copy.py
+#, python-brace-format
+msgid "{name} didn’t answer. Try again from Audio."
+msgstr "{name} 未回应。请从“音频”重试。"
+
 #: core/audio_page_model.py win_app/kvm_bridge_win.py
 msgid "Ask again"
 msgstr "重新请求"
@@ -441,18 +446,13 @@ msgstr "请更新 {name} 上的 Beamer 以使用自动音频"
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "Audio approval is needed for {name}"
-msgstr "需要 {name} 的音频授权"
-
-#: core/audio_page_model.py
-#, python-brace-format
 msgid "Ask {name} to allow audio"
 msgstr "请求 {name} 允许共享音频"
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "The audio request to {name} expired. Select Ask again."
-msgstr "向 {name} 发送的音频请求已过期。请选择“重新请求”。"
+msgid "Permission needed on {name}"
+msgstr "{name} 上需要权限"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -473,6 +473,11 @@ msgstr "{name} 当前离线。请在 {name} 上打开 Beamer。"
 #, python-brace-format
 msgid "Update Beamer on {name} to route audio directly"
 msgstr "请更新 {name} 上的 Beamer 以直接路由音频"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Audio approval is needed for {name}"
+msgstr "需要 {name} 的音频授权"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -732,15 +737,13 @@ msgstr "未找到虚拟麦克风设备。请安装 BlackHole 以在此 Mac 上�
 msgid "No virtual microphone device found. Install VB-CABLE to receive a remote microphone on this PC."
 msgstr "未找到虚拟麦克风设备。请安装 VB-CABLE 以在此电脑上接收远程麦克风。"
 
-# Machine-translated, review requested.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow Beamer to use your microphone."
-msgstr "允许 Beamer 使用麦克风。"
+#: core/audio_product.py mac_app/setup_card.py
+msgid "macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again."
+msgstr "macOS 仍保留着 Beamer 的旧权限。请点击减号按钮将 Beamer 从“录屏与系统录音”中移除，然后再重新添加。"
 
-# Machine-translated draft, awaiting native speaker review.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow system audio recording."
-msgstr "请允许录制系统音频。"
+#: core/audio_product.py mac_app/setup_card.py
+msgid "Open Screen & System Audio Recording"
+msgstr "打开“录屏与系统录音”"
 
 #: core/audio_product.py
 msgid "If macOS asks, quit and reopen Beamer after changing access."
@@ -767,22 +770,15 @@ msgstr "{name} 不可用。请打开此应用并播放音频，即可在此处�
 msgid "Audio stopped. Check your headphones and choose the output again."
 msgstr "音频已停止。请检查您的耳机并重新选择输出。"
 
-#: core/audio_product.py
-msgid "Allow microphone"
-msgstr "允许麦克风"
-
-#: core/audio_product.py
-msgid "Allow system audio"
-msgstr "允许录制系统音频"
-
 # Machine-translated, review requested.
-#: core/audio_product.py
-msgid "Open microphone settings"
-msgstr "打开麦克风设置"
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow Beamer to use your microphone."
+msgstr "允许 Beamer 使用麦克风。"
 
-#: core/audio_product.py
-msgid "Open privacy settings"
-msgstr "打开隐私设置"
+# Machine-translated draft, awaiting native speaker review.
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow system audio recording."
+msgstr "请允许录制系统音频。"
 
 # Machine-translated, review requested.
 #: core/audio_product.py
@@ -801,6 +797,23 @@ msgstr "已停止音频。输出设备不可用。"
 #: core/audio_product.py
 msgid "Audio is muted. All audio streams are stopped."
 msgstr "音频已静音。所有音频流已停止。"
+
+#: core/audio_product.py
+msgid "Allow microphone"
+msgstr "允许麦克风"
+
+#: core/audio_product.py
+msgid "Allow system audio"
+msgstr "允许录制系统音频"
+
+# Machine-translated, review requested.
+#: core/audio_product.py
+msgid "Open microphone settings"
+msgstr "打开麦克风设置"
+
+#: core/audio_product.py
+msgid "Open privacy settings"
+msgstr "打开隐私设置"
 
 # Machine-translated, review requested.
 #: core/audio_product.py core/audio_status_copy.py
@@ -1248,6 +1261,11 @@ msgstr "与 {name} 的音频在此处被阻止。{fix}"
 #, python-brace-format
 msgid "{name} declined audio. Open Audio in Beamer to ask again."
 msgstr "{name} 拒绝了音频请求。请在 Beamer 中打开“音频”以重新请求。"
+
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "Permission needed on {name}. Open Audio or Readiness on {name} to allow system audio recording."
+msgstr "{name} 上需要权限。请在 {name} 上打开“音频”或“就绪状态”以允许录制系统音频。"
 
 #: core/audio_status_copy.py
 #, python-brace-format
@@ -6982,6 +7000,10 @@ msgstr "应用混音器 {arrow}"
 #: mac_app/automatic_audio.py
 msgid "Waiting for macOS permission…"
 msgstr "正在等待 macOS 授权…"
+
+#: mac_app/automatic_audio.py mac_app/readiness_page.py
+msgid "Already on in System Settings"
+msgstr "已在“系统设置”中开启"
 
 #: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/setup_once_ui.py
 msgid "Turn on"

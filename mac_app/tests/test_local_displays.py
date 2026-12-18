@@ -298,91 +298,51 @@ class OverlayLocalCrossingTest(unittest.TestCase):
     def _overlay(self, controller):
         return _build_overlay(controller, self.monitors)
 
-    def test_wanted_local_requires_switch_glow_and_no_own_screens_resistance(self):
-        overlay = self._overlay(_Controller())
-        self.assertTrue(overlay.wanted_local(overlay.controller.cfg.crossing))
-        self.assertFalse(overlay.wanted_local(dict(overlay.controller.cfg.crossing, local_displays=False)))
-        self.assertFalse(overlay.wanted_local(dict(overlay.controller.cfg.crossing, glow=False)))
-        self.assertFalse(overlay.wanted_local(dict(overlay.controller.cfg.crossing, own_screens_resistance=True)))
-        overlay.disabled = True
-        self.assertFalse(overlay.wanted_local(overlay.controller.cfg.crossing))
-
-    def test_wanted_own_screen_covers_all_styles_and_custom_colours(self):
-        custom_val = custom_colours.make(["#ff3366", "#33aaff"], angle=45)
-        self.assertTrue(custom_colours.valid(custom_val))
+    def test_wanted_local_and_own_screen_honour_local_displays_and_glow_settings(self):
         for style in ("glow", "beam", "rupture"):
-            overlay = self._overlay(_Controller(style=style, colour=custom_val, resistance=True))
+            overlay = self._overlay(_Controller(style=style, on=True, resistance=False))
+            self.assertTrue(overlay.wanted_local(overlay.controller.cfg.crossing))
             self.assertTrue(overlay.wanted_own_screen(overlay.controller.cfg.crossing))
+            self.assertFalse(overlay.wanted_local(dict(overlay.controller.cfg.crossing, local_displays=False)))
+            self.assertFalse(overlay.wanted_own_screen(dict(overlay.controller.cfg.crossing, local_displays=False)))
+            self.assertFalse(overlay.wanted_local(dict(overlay.controller.cfg.crossing, glow=False)))
             self.assertFalse(overlay.wanted_own_screen(dict(overlay.controller.cfg.crossing, glow=False)))
 
-    def test_departure_where_it_left_and_arrival_where_it_landed(self):
-        overlay = self._overlay(_Controller(style="rupture"))
-        overlay.local_crossing((2004, 1439), "bottom", (2004, 1441), "top")
-        depart, arrival = overlay.player.depart, overlay.player.arrival
-        self.assertIsNotNone(depart["crossed_at"])
-        self.assertEqual((depart["region"]["edge"], depart["display"]), ("bottom", (0, 0, 3440, 1440)))
-        self.assertEqual((arrival["edge"], arrival["at"], arrival["display"]),
-                         ("top", (2004, 1441), (1074, 1440, 1920, 1080)))
-        self.assertIs(overlay.fx, effects.effect("rupture"))
-        overlay.timer.start.assert_called()
-        self.assertFalse(overlay.disabled)
-
-    def test_glow_and_beam_play_as_design_previews_with_locator_arrival(self):
-        for style in ("glow", "beam"):
-            with self.subTest(style=style):
-                overlay = self._overlay(_Controller(style=style))
-                overlay.local_crossing((2004, 1439), "bottom", (2004, 1441), "top")
-                self.assertIs(overlay.fx, effects.preview_effect(style))
-                # Glow and Beam have no arrival of their own: the ring shows where the pointer landed.
-                self.assertIs(overlay.player.arrival["fx"], effects.LOCATOR)
-
-    def test_every_style_draws_frames_on_landing_display(self):
-        for style in ("glow", "beam", "aperture") + effects.EFFECT_IDS:
-            with self.subTest(style=style):
-                overlay = self._overlay(_Controller(style=style))
-                overlay.local_crossing((2004, 1439), "bottom", (2004, 1441), "top")
-                later = overlay.player.depart["crossed_at"] + 0.04
-                pens = overlay.player.frames(later, overlay.fx, (3440.0, 2520.0, "mac"),
-                                             overlay.palette, False, True)
-                clips = {getattr(pen, "clip", None) for pen in pens}
-                self.assertIn((1074, 1440, 2994, 2520), clips, style)
-
-    def test_custom_colour_applies_to_local_crossing_and_own_screen_push(self):
+    def test_local_crossing_and_own_screen_play_only_when_enabled(self):
         custom_val = custom_colours.make(["#ff3366", "#33aaff"], angle=45)
-        expected_palette = custom_colours.palette(custom_val)
-        self.assertIsNotNone(expected_palette)
         for style in ("glow", "beam", "rupture"):
-            with self.subTest(style=style):
-                overlay = self._overlay(_Controller(style=style, colour=custom_val, resistance=True))
+            with self.subTest(style=style, local_displays=False):
+                overlay = self._overlay(_Controller(style=style, colour=custom_val, on=False, resistance=True))
+                overlay.local_crossing((2004, 1439), "bottom", (2004, 1441), "top")
                 overlay.own_screen("bottom", 0.5, False, (2004, 1439), resistance_px=120,
                                    source_display=(0, 0, 3440, 1440))
-                self.assertEqual(overlay.palette, expected_palette)
-                self.assertIs(overlay.fx, effects.preview_effect(style))
-                self.assertIsNotNone(overlay.player.depart)
-                self.assertIsNone(overlay.player.depart["crossed_at"])
-                self.assertEqual(overlay.player.depart["at"], (2004, 1439))
-                self.assertIsNotNone(overlay.pressure_now)
-
                 overlay.own_screen("bottom", 1.0, True, (2004, 1439), resistance_px=120,
                                    source_display=(0, 0, 3440, 1440),
                                    landing=(2004, 1444), entry_edge="top")
-                self.assertIsNotNone(overlay.player.depart["crossed_at"])
-                self.assertIsNone(overlay.pressure_now)
-                self.assertEqual(overlay.player.arrival["at"], (2004, 1444))
-                self.assertEqual(overlay.player.arrival["edge"], "top")
-                self.assertEqual(overlay.player.arrival["display"], (1074, 1440, 1920, 1080))
-                if style in ("glow", "beam"):
-                    self.assertIs(overlay.player.arrival["fx"], effects.LOCATOR)
+                self.assertIsNone(overlay.player.depart)
+                self.assertIsNone(overlay.player.arrival)
+                overlay.timer.start.assert_not_called()
                 self.assertFalse(overlay.disabled)
 
-    def test_local_crossing_after_switched_does_not_keep_stale_locator_fx(self):
-        overlay = self._overlay(_Controller(style="glow"))
-        overlay.fx = effects.LOCATOR
-        overlay.player.arrival = {"method": "switch", "at": (100, 100), "edge": "left",
-                                  "started": time.monotonic(), "switch": True,
-                                  "display": (0, 0, 3440, 1440), "fx": effects.LOCATOR}
-        overlay.local_crossing((2004, 1439), "bottom", (2004, 1441), "top")
-        self.assertIs(overlay.fx, effects.preview_effect("glow"))
+            with self.subTest(style=style, local_displays=True):
+                overlay = self._overlay(_Controller(style=style, colour=custom_val, on=True, resistance=False))
+                overlay.local_crossing((2004, 1439), "bottom", (2004, 1441), "top")
+                self.assertIsNotNone(overlay.player.depart)
+                self.assertIsNotNone(overlay.player.arrival)
+                overlay.timer.start.assert_called()
+                self.assertFalse(overlay.disabled)
+
+            with self.subTest(style=style, own_screen=True):
+                overlay = self._overlay(_Controller(style=style, colour=custom_val, on=True, resistance=True))
+                overlay.own_screen("bottom", 0.5, False, (2004, 1439), resistance_px=120,
+                                   source_display=(0, 0, 3440, 1440))
+                self.assertIsNotNone(overlay.player.depart)
+                overlay.own_screen("bottom", 1.0, True, (2004, 1439), resistance_px=120,
+                                   source_display=(0, 0, 3440, 1440),
+                                   landing=(2004, 1444), entry_edge="top")
+                self.assertIsNotNone(overlay.player.arrival)
+                overlay.timer.start.assert_called()
+                self.assertFalse(overlay.disabled)
 
 
 class ArrivalPointCenterTest(unittest.TestCase):

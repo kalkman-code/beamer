@@ -588,17 +588,18 @@ class EffectsOverlay:
 
     def wanted_local(self, feel):
         """Whether a passive (zero-hold) slide between this Mac's own displays plays: any style,
-        Glow and Beam as the Design pages' previews draw them, while crossings are animated,
-        `local_displays` is on, and `own_screens_resistance` is off so the two never double-fire."""
+        Glow and Beam as the Design pages' previews draw them, while crossings are animated and
+        `local_displays` is on."""
         return (not self.disabled
                 and bool(feel.get("glow", True))
-                and bool(feel.get("local_displays", False))
-                and not bool(feel.get("own_screens_resistance", False)))
+                and bool(feel.get("local_displays", False)))
 
     def wanted_own_screen(self, feel):
-        """Whether active own-display resistance/proportional crossings render through this overlay:
-        true for every 1.6 crossing style and custom colour while crossings are animated."""
-        return not self.disabled and bool(feel.get("glow", True))
+        """Whether active own-display resistance crossings render through this overlay:
+        true while crossings are animated and `local_displays` is on."""
+        return (not self.disabled
+                and bool(feel.get("glow", True))
+                and bool(feel.get("local_displays", False)))
 
     def local_crossing(self, exit_point, exit_edge, entry_point, entry_edge, feel=None):
         """The pointer slid from one of this Mac's displays onto another, in Quartz global points:
@@ -606,6 +607,9 @@ class EffectsOverlay:
         self._guard(self._local_crossing, exit_point, exit_edge, entry_point, entry_edge, feel)
 
     def _local_crossing(self, exit_point, exit_edge, entry_point, entry_edge, feel=None):
+        active = feel if feel is not None else getattr(getattr(self.controller, "cfg", None), "crossing", {})
+        if not (active.get("glow", True) and active.get("local_displays", False)):
+            return
         now = time.monotonic()
         self._begin(feel=feel, force=True, local=True)
         if self.fx.id == "dissolve":
@@ -633,6 +637,9 @@ class EffectsOverlay:
 
     def _own_screen(self, edge, pressure, crossed, cursor, resistance_px=120, source_display=None,
                     landing=None, entry_edge=None, feel=None):
+        active = feel if feel is not None else getattr(getattr(self.controller, "cfg", None), "crossing", {})
+        if not (active.get("glow", True) and active.get("local_displays", False)):
+            return
         now = time.monotonic()
         starting = self.player.depart is None or self.player.depart["crossed_at"] is not None
         self._begin(feel=feel, force=starting, local=True)
@@ -685,6 +692,9 @@ class EffectsOverlay:
     def _departure(self, kind, step, feel=None):
         if step.region is None or kind not in ("pressure", "tick", "cross"):
             return
+        active = feel if feel is not None else getattr(getattr(self.controller, "cfg", None), "crossing", {})
+        if not active.get("glow", True):
+            return
         now = time.monotonic()
         self._begin(feel=feel)
         if self.fx.id == "dissolve":
@@ -716,6 +726,9 @@ class EffectsOverlay:
         self._guard(self._return_push, edge, pressure, crossed, cursor, corner, feel)
 
     def _return_push(self, edge, pressure, crossed, cursor, corner=None, feel=None):
+        active = feel if feel is not None else getattr(getattr(self.controller, "cfg", None), "crossing", {})
+        if not active.get("glow", True):
+            return
         now = time.monotonic()
         self._begin(feel=feel)
         if self.fx.id == "dissolve":
@@ -742,6 +755,9 @@ class EffectsOverlay:
         self._guard(self._arrival, method, x, y, edge, feel, portal_view)
 
     def _arrival(self, method, x, y, edge, feel=None, portal_view=None):
+        active = feel if feel is not None else getattr(getattr(self.controller, "cfg", None), "crossing", {})
+        if not active.get("glow", True):
+            return
         self._begin(feel=feel)
         display, at = self._display((x - self.box[0], y - self.box[1]))
         self.player.arrive(time.monotonic(), method, at, edge, display, portal_view=portal_view)
@@ -762,6 +778,8 @@ class EffectsOverlay:
     def _switched(self, x, y):
         from design_page_model import shortcut_colour
         feel = dict(self.controller.cfg.crossing)
+        if not (feel.get("glow", True) and feel.get("shortcut_arrival", True)):
+            return
         feel["glow_colour"] = shortcut_colour(feel)
         self._begin(surprise_crossing=False, feel=feel, force=True)
         display, at = self._display((x - self.box[0], y - self.box[1]))

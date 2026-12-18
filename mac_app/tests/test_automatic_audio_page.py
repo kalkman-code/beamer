@@ -116,5 +116,193 @@ class AutomaticAudioPageTests(unittest.TestCase):
         self.open_url.assert_called_once_with(self.service.mic_setup_fix['url'])
 
 
+class HearPromptInteractionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        AppKit.NSApplication.sharedApplication()
+
+    def _mouse_event(self, window, view, kind):
+        point = view.convertPoint_toView_(
+            (view.bounds().size.width / 2.0, view.bounds().size.height / 2.0), None)
+        return AppKit.NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+            kind, point, 0, 0.0, window.windowNumber(), None, 1, 1, 1.0)
+
+    def _click_button_in_panel(self, panel, button):
+        """Exercise the real mouseDown_ path on a plain NSPanel without blocking in AppKit tracking."""
+        down = self._mouse_event(panel, button.view, AppKit.NSEventTypeLeftMouseDown)
+        # Post matching mouseUp so NSButton's internal tracking loop completes immediately
+        # and fires the target/action just like a real user click.
+        up = self._mouse_event(panel, button.view, AppKit.NSEventTypeLeftMouseUp)
+        AppKit.NSApplication.sharedApplication().postEvent_atStart_(up, True)
+        button.view.mouseDown_(down)
+
+    def test_hear_prompt_offer_buttons_click_through_nspanel_and_hide(self):
+        from automatic_audio import HearPrompt
+        from core import protocol
+        from core.audio_product import CAPABILITY
+        from core.audio_service import Attachment, AudioService
+        from core.tests.test_audio_security import A, B, TOKEN, pair
+
+        peer_id = protocol.id_text(B)
+        for button_index, expect_request in ((0, True), (1, False)):
+            with self.subTest(button_index=button_index):
+                session, _ = pair(TOKEN)
+                session.bind_media_peer(A, B)
+                posted = []
+                service = AudioService(platform='macos')
+                self.addCleanup(service.close)
+                service.raw = {'hear_controlled': True, 'mic_enabled': False}
+                self.assertTrue(service.approvals.attach('link-1', session, lambda msg: posted.append(msg) or True))
+                service.links['link-1'] = Attachment(
+                    session, peer_id, '192.0.2.10', lambda msg: posted.append(msg) or True,
+                    peer_caps=frozenset((CAPABILITY, protocol.AUDIO_APPROVAL_CAPABILITY)),
+                )
+                self.assertTrue(service.confirm_control('link-1', session, 1, role='controller'))
+                offer = service.hear_prompt()
+                self.assertIsNotNone(offer)
+
+                prompt = HearPrompt()
+                self.addCleanup(prompt.hide)
+                prompt.show('Hear Studio PC here?', ('Turn on', 'Not now'),
+                            lambda *, allow: service.respond_to_hear_prompt(offer, allow=allow))
+                self.assertFalse(hasattr(prompt.panel, 'keyboard_navigation'))
+
+                self._click_button_in_panel(prompt.panel, prompt.buttons[button_index])
+                self.assertFalse(prompt.panel.isVisible())
+                self.assertIsNone(prompt.decision)
+                if expect_request:
+                    self.assertTrue(any(
+                        m['type'] == 'audio_approval_request' and m['destination'] == peer_id for m in posted))
+                else:
+                    self.assertEqual(service.approvals.snapshot(peer_id).state, 'dismissed')
+
+    def test_hear_prompt_incoming_buttons_reply_to_pc_and_hide(self):
+        from functools import partial
+        from automatic_audio import HearPrompt
+        from core import protocol
+        from core.audio_service import AudioService
+        from core.tests.test_audio_security import A, B, TOKEN, pair
+
+        own_id = protocol.id_text(A)
+        peer_id = protocol.id_text(B)
+        for allow, expected_type, button_index in (
+            (True, 'audio_approval_accept', 0),
+            (False, 'audio_approval_decline', 1),
+        ):
+            with self.subTest(allow=allow):
+                request_id = protocol.id_text(bytes(range(65, 81)))
+                session, _ = pair(TOKEN)
+                session.bind_media_peer(A, B)
+                posted = []
+                service = AudioService(platform='macos')
+                self.addCleanup(service.close)
+                self.assertTrue(service.approvals.attach('link-1', session, lambda msg: posted.append(msg) or True))
+                self.assertTrue(service.approvals.handle('link-1', {
+                    'type': 'audio_approval_request', 'version': 1,
+                    'scope': protocol.AUDIO_APPROVAL_SCOPE,
+                    'source': peer_id, 'destination': own_id, 'request': request_id,
+                }))
+
+                prompt = HearPrompt()
+                self.addCleanup(prompt.hide)
+                opened = []
+                prompt.show('Studio PC wants to hear this Mac', ('Allow', 'Decline'),
+                            partial(service.respond_to_audio_approval, peer_id, request_id),
+                            open_audio=lambda: opened.append(True) or True)
+
+                self._click_button_in_panel(prompt.panel, prompt.buttons[button_index])
+                self.assertFalse(prompt.panel.isVisible())
+                self.assertIsNone(prompt.decision)
+                self.assertTrue(any(
+                    m['type'] == expected_type and m['destination'] == peer_id and m['request'] == request_id
+                    for m in posted
+                ))
+
+    def test_hear_prompt_hides_when_stale_decision_returns_false(self):
+        from automatic_audio import HearPrompt
+
+        prompt = HearPrompt()
+        self.addCleanup(prompt.hide)
+        calls = []
+        prompt.show('Hear Studio PC here?', ('Turn on', 'Not now'),
+                    lambda *, allow: calls.append(allow) or False)
+        self._click_button_in_panel(prompt.panel, prompt.buttons[1])
+        self.assertEqual(calls, [False])
+        self.assertFalse(prompt.panel.isVisible())
+        self.assertIsNone(prompt.decision)
+
+    def test_pressable_in_plain_nspanel_handles_mouse_and_navigation_keys(self):
+        import widgets
+
+        panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((0, 0), (200, 80)),
+            AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskNonactivatingPanel,
+            AppKit.NSBackingStoreBuffered, False)
+        self.addCleanup(panel.close)
+        pressed = []
+        control = widgets.Pressable.alloc().initWithFrame_(((0, 0), (120, 32)))
+        control.callback = lambda: pressed.append(True)
+        panel.contentView().addSubview_(control)
+        down = self._mouse_event(panel, control, AppKit.NSEventTypeLeftMouseDown)
+        up = self._mouse_event(panel, control, AppKit.NSEventTypeLeftMouseUp)
+        control.mouseDown_(down)
+        control.mouseUp_(up)
+        self.assertEqual(pressed, [True])
+
+    def test_audio_page_expired_and_stale_mac_permission_guidance(self):
+        from types import SimpleNamespace
+        from automatic_audio import AutomaticAudio
+        from core.audio_approval import ApprovalState
+        from core.tests.audio_page_fixture import PEER, AudioFixture
+
+        fixture = AudioFixture()
+        stale = [False]
+        opened = []
+
+        def sound_setup():
+            if stale[0]:
+                return dict(
+                    action='open_url',
+                    label='Open Screen & System Audio Recording',
+                    message='macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again.',
+                    url='x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture',
+                    details='',
+                    stale=True,
+                )
+            return dict(
+                action='request_permission',
+                label='Allow system audio',
+                message='Allow system audio recording.',
+                url='',
+                details='',
+            )
+
+        fixture.sound_capture_setup = sound_setup
+        fixture.report_sound_permission_already_on = lambda: stale.__setitem__(0, True) or True
+        page = SimpleNamespace(error='', set_error=lambda text: setattr(page, 'error', text),
+                               refresh=lambda: panel.refresh(fixture.settings),
+                               open_more=lambda: None, _change=lambda **_: None,
+                               set_hearing=lambda _: None, _resume=lambda: None)
+        panel = AutomaticAudio(page, fixture, lambda: None, opened.append)
+
+        # Unanswered request shows plain "didn’t answer" copy rather than "declined".
+        fixture.states[PEER] = ApprovalState('expired', request='req-1')
+        panel.refresh(fixture.settings)
+        self.assertIn('didn’t answer. Try again from Audio.', panel.incoming.description.text)
+        self.assertNotIn('declined', panel.incoming.description.text.casefold())
+
+        # Stale permission flow: user clicks "Already on in System Settings", then opens the pane.
+        fixture.states.clear()
+        panel.refresh(fixture.settings)
+        self.assertEqual(panel.sound_setup.buttons[0].title, 'Allow system audio')
+        self.assertEqual(panel.sound_setup.buttons[1].title, 'Already on in System Settings')
+        panel.sound_setup.press(1)
+        self.assertIn('minus button', panel.sound_setup.description.text)
+        self.assertEqual(panel.sound_setup.buttons[0].title, 'Open Screen & System Audio Recording')
+        self.assertTrue(panel.sound_setup.buttons[1].view.isHidden())
+        panel.sound_setup.press(0)
+        self.assertEqual(opened, ['x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture'])
+
+
 if __name__ == '__main__':
     unittest.main()

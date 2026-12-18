@@ -63,6 +63,14 @@ def build(control, body):
         action.addArrangedSubview_(button.view)
         row = permissions.add(OptionRow(name, action, description))
         row.status_pill = pill
+        if key == "system_audio":
+            control.system_audio_already_on_button = widgets.action_button(
+                tr("Already on in System Settings"),
+                lambda: control.markSystemAudioAlreadyOn_(None),
+                style="quiet",
+            )
+            control.system_audio_already_on_button.view.setHidden_(True)
+            row.add(control.system_audio_already_on_button.view)
         permission_rows[key] = (row, button, status)
     control.readiness_permission_rows = permission_rows
     yield
@@ -202,20 +210,35 @@ def refresh_computers(control):
 
 
 def refresh_actions(control):
-    from setup_card import permission_title
+    from setup_card import STALE_SYSTEM_AUDIO_DESCRIPTION, permission_title
     setup = control.setup_card.current
     setup_key = setup.key if setup is not None else None
     audio_available = control._audio_permissions_available()
+    already_on = getattr(control, "system_audio_already_on_button", None)
     for key, (row, button, status) in control.readiness_permission_rows.items():
+        stale = False
         if key in ("system_audio", "microphone"):
             if not audio_available:
                 button.view.setHidden_(True)
                 row.view.setHidden_(True)
+                if key == "system_audio" and already_on is not None:
+                    already_on.view.setHidden_(True)
                 continue
-            denied = control._audio_permission_state(key) == "denied"
+            state = control._audio_permission_state(key)
+            denied = state == "denied"
+            if key == "system_audio":
+                if state == "ready":
+                    control.setup_flow.record.mark_granted("system_audio")
+                stale = control.setup_flow.record.is_stale("system_audio", granted=(state == "ready"))
+                row.description.set(
+                    tr(STALE_SYSTEM_AUDIO_DESCRIPTION) if stale
+                    else tr("Lets Beamer share this Mac's sound with a paired computer.")
+                )
+                if already_on is not None:
+                    already_on.view.setHidden_(setup_key == key or state == "ready" or stale)
         else:
             denied = False
-        button.set_title(permission_title(control.setup_flow.record, key, denied=denied))
+        button.set_title(permission_title(control.setup_flow.record, key, denied=denied, stale=stale))
         button.view.setHidden_(setup_key == key or status.text == tr("Granted"))
         row.view.setHidden_(setup_key == key)
     control.setup_again_button.view.setHidden_(setup_key is not None)

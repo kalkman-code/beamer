@@ -388,3 +388,30 @@ if unexpected:
                 with self.assertRaises(PermissionError):
                     worker.run_worker("synthetic-stop")
                 create.assert_not_called()
+
+    def test_write_grant_protects_temporary_file_before_replacing_grants_dat(self):
+        grant = worker.make_grant(self.source, Path.cwd() / "synthetic-settings.json", [self.peer])
+        events = []
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            real_replace = worker.os.replace
+
+            def record_protect(path):
+                events.append(("protect", Path(path).parent, Path(path).name))
+
+            def record_replace(src, dst):
+                events.append(("replace", Path(src).name, Path(dst).name))
+                return real_replace(src, dst)
+
+            with patch.object(worker, "state_directory", return_value=folder), \
+                    patch.object(worker, "require_plain_path", side_effect=Path), \
+                    patch.object(worker, "protect", return_value=b"synthetic ciphertext"), \
+                    patch.object(acl, "require_protected_acl"), \
+                    patch.object(acl, "protect_file", side_effect=record_protect), \
+                    patch.object(worker.os, "replace", side_effect=record_replace):
+                worker.write_grant(grant)
+            self.assertEqual(len(events), 2)
+            self.assertEqual(events[0][0], "protect")
+            self.assertEqual(events[0][1], folder)
+            self.assertEqual(events[1], ("replace", events[0][2], "grants.dat"))
+            self.assertEqual((folder / "grants.dat").read_bytes(), b"synthetic ciphertext")

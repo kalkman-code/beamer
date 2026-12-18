@@ -46,10 +46,15 @@ codesign --force --sign - --options runtime --timestamp=none "$APP/Contents/Fram
 codesign --force --sign - --options runtime --timestamp=none "$APP/Contents/MacOS/BeamerFinder.app"
 codesign --force --sign - --options runtime --timestamp=none --entitlements "$ENT" --identifier "$BUNDLE_ID" "$APP"
 codesign --verify --deep --strict "$APP"
-# Confirm the microphone entitlement that sign.sh must preserve.
+# Confirm the microphone entitlement and bundle identifier that sign.sh must preserve
+# (--preserve-metadata=entitlements,identifier).
 for target in "$APP" "$APP/Contents/MacOS/python" "$APP/Contents/MacOS/beamer-audio"; do
     [ -e "$target" ] || continue
     grep -Fq '<key>com.apple.security.device.audio-input</key>' <<<"$(codesign -d --entitlements - --xml "$target" 2>/dev/null || true)" \
         || { echo "no microphone entitlement on $target" >&2; exit 1; }
 done
+if [ -e "$APP/Contents/MacOS/beamer-audio" ]; then
+    audio_id="$(codesign -dv "$APP/Contents/MacOS/beamer-audio" 2>&1 | sed -n 's/^Identifier=//p')"
+    [ "$audio_id" = "$BUNDLE_ID" ] || { echo "beamer-audio identifier is $audio_id, not $BUNDLE_ID" >&2; exit 1; }
+fi
 echo "PRESIGNED $APP (ad hoc, release entitlements in place); next: sign.sh $APP"

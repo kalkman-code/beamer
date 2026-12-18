@@ -76,6 +76,47 @@ function Assert-ProtectedTree([string]$Path, [switch]$Confidential) {
     }
 }
 
+function Set-ProtectedFile([string]$Path) {
+    Assert-PlainPath $Path
+    $admin = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetOwner($admin)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($admin, $system)) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', 'None', 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Set-ProtectedInstallOwners([string]$Path) {
+    # Domain GPO (NoDefaultAdminOwner = 1) makes files written by an elevated installer owned by
+    # the administrator's own SID instead of BUILTIN\Administrators. Inside an installation folder
+    # that Prepare already locked to SYSTEM and Administrators, normalise only items owned by the
+    # current elevated administrator; any other user's file is left untouched so Assert-ProtectedTree
+    # still rejects it.
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Assert-PlainPath $Path
+    $rootAcl = Get-Acl -LiteralPath $Path
+    if ($rootAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @('S-1-5-18', 'S-1-5-32-544')) { return }
+    foreach ($rule in $rootAcl.Access) {
+        $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        if ($rule.AccessControlType -eq 'Allow' -and $sid -notin @('S-1-5-18', 'S-1-5-32-544') -and
+            ([int64]$rule.FileSystemRights -band 0x500D0156)) { return }
+    }
+    $selfSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $admin = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    foreach ($item in @(Get-ChildItem -Force -LiteralPath $Path -Recurse)) {
+        Assert-PlainPath $item.FullName
+        $itemAcl = Get-Acl -LiteralPath $item.FullName
+        if ($itemAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $selfSid) {
+            $itemAcl.SetOwner($admin)
+            Set-Acl -LiteralPath $item.FullName -AclObject $itemAcl
+        }
+    }
+}
+
 function Stop-OwnedService {
     $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($service) {
@@ -229,7 +270,10 @@ $OperationLock = $null
 if ($Action -in @('Prepare', 'Install', 'Grant', 'Approve', 'Revoke', 'Disable')) {
     Assert-ProtectedTree $StateDir -Confidential
     Set-ProtectedDirectory $StateDir
-    $OperationLock = [IO.File]::Open((Join-Path $StateDir 'operation.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $lockPath = Join-Path $StateDir 'operation.lock'
+    $lockExisted = Test-Path -LiteralPath $lockPath
+    $OperationLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    if (-not $lockExisted) { Set-ProtectedFile $lockPath }
 }
 
 try {
@@ -244,6 +288,7 @@ switch ($Action) {
         Set-ProtectedDirectory $StateDir
         # Install reads this to decide whether an upgrade may start the service again.
         [IO.File]::WriteAllText($PreparedFile, $startType)
+        Set-ProtectedFile $PreparedFile
         Write-Output 'Protected secure desktop directories prepared; service stopped'
     }
     'Stop' {
@@ -253,6 +298,7 @@ switch ($Action) {
     }
     'Install' {
         if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) { throw 'The secure worker was not installed' }
+        Set-ProtectedInstallOwners $InstallDir
         Assert-ProtectedTree $InstallDir
         Assert-ProtectedTree $StateDir -Confidential
         Stop-OwnedService

@@ -50,6 +50,7 @@ choices.append(f"{name} · " + status)
 QLabel(tr("System Settings"))
 QPushButton(tr("Open Computers"))
 widgets.action_button(tr("Start App Beam"), callback)
+widgets.action_button(tr("Already on in System Settings"), callback)
 QPushButton(tr("Choose a USB device"))
 """
         self.assertEqual(ui_lint.lint_source(source), [])

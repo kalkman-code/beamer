@@ -52,7 +52,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         controller._display_peer_result = {"routes": [], "inactive": {}}
         controller.responder = None
         controller.owner = SimpleNamespace(input_mode="both", on=None, away=False)
-        controller.cfg = SimpleNamespace(crossing_modifier="", crossing=dict(resistance_px=20, **settings))
+        controller.cfg = SimpleNamespace(crossing_modifier="", crossing={"resistance_px": 20, **settings})
         controller.translator = SimpleNamespace(movement_event_types={1})
         controller.quartz = SimpleNamespace(CGEventGetLocation=lambda event: event["point"],
                                             CGEventGetDoubleValueField=lambda event, field: event[field],
@@ -73,12 +73,72 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         self.assertGreaterEqual(self.positions[-1][0], 104)
         self.assertFalse(controller.redirecting)
 
-    def test_mac_maps_unequal_screens_with_resistance_off(self):
+    def test_mac_zero_resistance_passes_without_warp_and_nonzero_maps_unequal_screens(self):
         controller = self.mac()
         controller.cfg.crossing["resistance_px"] = 0
         controller._current_displays = lambda: [(0, 0, 100, 100), (100, 0, 200, 200)]
+        event = dict(point=(105, 25), dx=10, dy=0)
+        self.assertIs(controller._handle_local_mouse(1, event), event)
+        self.assertEqual(self.positions, [])
+
+        # With non-zero resistance, breakthrough still maps proportionally onto the taller display.
+        controller.cfg.crossing["resistance_px"] = 5
+        controller._local_screens_pointer = None
         self.assertIsNone(controller._handle_local_mouse(1, dict(point=(105, 25), dx=10, dy=0)))
         self.assertEqual(self.positions[-1], (105, 50))
+
+    def test_mac_per_seam_zero_and_own_screens_toggle_pass_without_warp_with_peer_present(self):
+        # Reporter layout: Mac Retina (1440x900) + external QG241Y (1920x1080), peer to the left.
+        controller = self.mac(
+            resistance_px=120,
+            own_screens_resistance=False,
+            own_screens_drag_bypass=True,
+            crossing_resistance={"same": False, "distances": {crossing_resistance.pair("0", "", "1"): 0}},
+        )
+        controller._current_displays = lambda: [(0, 0, 1440, 900), (1440, 0, 3360, 1080)]
+        controller._current_desktop_bounds = lambda: (0, 0, 3360, 1080)
+        controller.notch_range = None
+        controller._crossing_ready = lambda peer: True
+        controller.crossing = CrossingEngine(resistance_px=120, ways=[
+            Ways("ubuntu-peer", frozenset({"edge"}), "left", frozenset(), "top_left",
+                 "0", "0", "right", (0, 1), (0, 1))])
+        callbacks = []
+        controller.on_local_screens = lambda *args: callbacks.append(args)
+
+        # Sliding across the Mac's own display seam at 0 px passes untouched: no warp, no callback.
+        event = dict(point=(1445, 450), dx=10, dy=0)
+        self.assertIs(controller._handle_local_mouse(1, event), event)
+        self.assertEqual(self.positions, [])
+        self.assertEqual(callbacks, [])
+
+        # Same=True with global resistance=0 also passes untouched; Same=True with 120 px holds uniformly.
+        controller.cfg.crossing[crossing_resistance.KEY] = {"same": True, "distances": {}}
+        controller.cfg.crossing["resistance_px"] = 0
+        controller._local_screens_pointer = None
+        event2 = dict(point=(1445, 450), dx=10, dy=0)
+        self.assertIs(controller._handle_local_mouse(1, event2), event2)
+        self.assertEqual(self.positions, [])
+        self.assertEqual(callbacks, [])
+        controller.cfg.crossing["resistance_px"] = 120
+
+        # Setting an explicit non-zero override on the own seam with same=False holds as configured.
+        controller.cfg.crossing[crossing_resistance.KEY] = {
+            "same": False, "distances": {crossing_resistance.pair("0", "", "1"): 80},
+        }
+        controller._local_screens_pointer = None
+        self.assertIsNone(controller._handle_local_mouse(1, dict(point=(1445, 450), dx=10, dy=0)))
+        self.assertEqual(self.positions[-1], (1439, 450))
+        self.assertEqual(len(callbacks), 1)
+
+        # Dragging across that 80 px seam with bypass ON passes untouched; bypass OFF holds.
+        controller.translator = SimpleNamespace(movement_event_types={1, 2})
+        controller.local_screens.reset()
+        controller._local_screens_pointer = None
+        drag_event = dict(point=(1445, 450), dx=10, dy=0)
+        self.assertIs(controller._handle_local_mouse(2, drag_event), drag_event)
+        controller.cfg.crossing["own_screens_drag_bypass"] = False
+        controller._local_screens_pointer = None
+        self.assertIsNone(controller._handle_local_mouse(2, dict(point=(1445, 450), dx=10, dy=0)))
 
     def test_mac_configured_crossing_takes_precedence_over_local_mapping(self):
         controller = self.mac()
@@ -102,7 +162,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
 
     def test_mac_local_warp_replaces_stale_crossing_motion_history(self):
         controller = self.mac()
-        controller.cfg.crossing["resistance_px"] = 0
+        controller.cfg.crossing["resistance_px"] = 5
         controller._current_displays = lambda: [(0, 0, 100, 100), (100, 0, 200, 200)]
         controller._current_desktop_bounds = lambda: (0, 0, 200, 200)
         controller.notch_range = None
@@ -171,10 +231,14 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         self.assertTrue(sender._press_local_screens(30, 0, (99, 50)))
         self.assertGreaterEqual(self.positions[-1][0], 104)
 
-    def test_qt_maps_unequal_screens_with_resistance_off(self):
+    def test_qt_zero_resistance_passes_without_warp_and_nonzero_maps_unequal_screens(self):
         sender = self.qt()
         sender._config.crossing_resistance_px = 0
         sender._cached_monitors = lambda: [MONITORS[0], return_edge.Rect(100, 0, 100, 200)]
+        self.assertFalse(sender._press_local_screens(10, 0, (95, 25)))
+        self.assertEqual(self.positions, [])
+
+        sender._config.crossing_resistance_px = 5
         self.assertTrue(sender._press_local_screens(10, 0, (95, 25)))
         self.assertEqual(self.positions[-1], (105, 50))
 

@@ -81,8 +81,9 @@ class AudioApprovalTests(unittest.TestCase):
         self.assertEqual(self.a.snapshot(B_ID).state, 'off')
         self.assertEqual(self.b.snapshot(A_ID).state, 'off')
 
-    def test_incoming_approval_times_out_as_declined(self):
-        with patch('core.audio_approval.monotonic', return_value=100) as clock:
+    def test_incoming_approval_times_out_as_expired_not_declined(self):
+        with patch('core.audio_approval.monotonic', return_value=100) as clock, \
+                self.assertLogs('core.audio_approval', level='INFO') as logs:
             self.assertTrue(self.a.request(B_ID))
             self.assertTrue(self.deliver_b())
             pending = self.b.snapshot(A_ID)
@@ -95,11 +96,18 @@ class AudioApprovalTests(unittest.TestCase):
                                                     lambda: self.fail('opened stale request'), allow=True))
             self.assertEqual(self.b.refresh(), [A_ID])
             self.assertFalse(self.b.refresh())
-            self.assertTrue(self.deliver_a())
-            self.assertEqual(self.a.snapshot(B_ID).state, 'declined')
+            wire = self.sa.open(self.to_a.popleft())
+            self.assertEqual(wire['type'], 'audio_approval_expired')
+            self.assertTrue(self.a.handle('a', wire))
+            self.assertEqual(self.a.snapshot(B_ID).state, 'expired')
             self.assertEqual(self.b.snapshot(A_ID).state, 'off')
             self.assertTrue(self.a.request(B_ID))
             self.assertNotEqual(self.a.snapshot(B_ID).request, pending.request)
+        joined = '\n'.join(logs.output)
+        self.assertIn('Audio approval request sent:', joined)
+        self.assertIn('Audio approval request received:', joined)
+        self.assertIn('Audio approval expired:', joined)
+        self.assertIn('Audio approval expired by peer:', joined)
 
     def test_unanswered_outgoing_request_can_still_be_retried(self):
         with patch('core.audio_approval.monotonic', return_value=100) as clock:
@@ -376,6 +384,105 @@ class AudioApprovalTests(unittest.TestCase):
         with patch('core.audio_approval.monotonic', return_value=float('inf')):
             self.a.refresh()
         self.assertEqual(self.store_a.load()['pairs'], {})
+
+    def test_new_to_old_peer_compatibility_for_expired_and_permission_needed(self):
+        old_types = frozenset(
+            'audio_approval_' + kind for kind in (
+                'request', 'accept', 'decline', 'cancel', 'ack', 'revoke', 'sync', 'disabled', 'check', 'missing'
+            )
+        )
+        with patch('core.audio_approval.monotonic', return_value=100) as clock:
+            self.assertTrue(self.a.request(B_ID))
+            request = self.a.snapshot(B_ID).request
+            self.assertTrue(self.deliver_b())
+            clock.return_value = 120
+            self.assertEqual(self.b.refresh(), [A_ID])
+            expired_msg = self.sa.open(self.to_a.popleft())
+            self.assertEqual(expired_msg['type'], 'audio_approval_expired')
+            perm_msg = dict(expired_msg, type='audio_approval_permission_needed')
+            with patch('core.protocol.AUDIO_APPROVAL_TYPES', old_types):
+                self.assertIsNone(protocol.read_audio_approval(expired_msg))
+                self.assertIsNone(protocol.read_audio_approval(perm_msg))
+                self.assertFalse(self.a.handle('a', expired_msg))
+                self.assertFalse(self.a.handle('a', perm_msg))
+            self.assertEqual(self.a.snapshot(B_ID).state, 'waiting')
+            self.assertEqual(self.a.snapshot(B_ID).request, request)
+            self.assertIsNone(self.a.active_grant('a'))
+
+    def test_old_to_new_peer_compatibility_preserves_decline(self):
+        self.assertTrue(self.a.request(B_ID))
+        request = self.a.snapshot(B_ID).request
+        self.assertTrue(self.deliver_b())
+        old_decline = {
+            'type': 'audio_approval_decline',
+            'version': 1,
+            'scope': protocol.AUDIO_APPROVAL_SCOPE,
+            'source': B_ID,
+            'destination': A_ID,
+            'request': request,
+        }
+        with self.assertLogs('core.audio_approval', level='INFO') as logs:
+            self.assertTrue(self.a.handle('a', old_decline))
+        self.assertEqual(self.a.snapshot(B_ID).state, 'declined')
+        self.assertIsNone(self.a.active_grant('a'))
+        self.assertIn('decision=decline', '\n'.join(logs.output))
+
+    def test_deferred_prompt_does_not_start_20s_timer_until_unlocked(self):
+        visible = [(False, 'locked_session')]
+        self.b = AudioApprovals(prompt_visibility=lambda: visible[0])
+        self.connect()
+        with patch('core.audio_approval.monotonic', return_value=100) as clock, \
+                self.assertLogs('core.audio_approval', level='INFO') as logs:
+            self.assertTrue(self.a.request(B_ID))
+            self.assertTrue(self.deliver_b())
+            pending = self.b.snapshot(A_ID)
+            self.assertEqual(pending.state, 'incoming')
+            self.assertIsNone(pending.expires_at)
+            # After 25 s while still locked, it must not have silently timed out.
+            clock.return_value = 125
+            self.assertEqual(self.b.refresh(), [])
+            self.assertEqual(self.b.snapshot(A_ID).state, 'incoming')
+            # Session unlocks: prompt is shown and gets a fresh 20 s timer.
+            visible[0] = (True, '')
+            deadline = self.b.mark_prompt_shown(A_ID, pending.request)
+            self.assertEqual(deadline, 145)
+            self.assertEqual(self.b.snapshot(A_ID).expires_at, 145)
+            self.assertTrue(self.b.respond(A_ID, pending.request, allow=True))
+        joined = '\n'.join(logs.output)
+        self.assertIn('deferred_reason=locked_session', joined)
+        self.assertIn('decision=allow', joined)
+
+    def test_unshowable_prompt_expires_with_reason_in_log(self):
+        self.b = AudioApprovals(prompt_visibility=lambda: (False, 'no_window_server'))
+        self.connect()
+        with patch('core.audio_approval.monotonic', return_value=100), \
+                self.assertLogs('core.audio_approval', level='INFO') as logs:
+            self.assertTrue(self.a.request(B_ID))
+            self.assertTrue(self.deliver_b())
+            self.assertEqual(self.b.refresh(), [A_ID])
+            wire = self.sa.open(self.to_a.popleft())
+            self.assertEqual(wire['type'], 'audio_approval_expired')
+            self.assertTrue(self.a.handle('a', wire))
+            self.assertEqual(self.a.snapshot(B_ID).state, 'expired')
+        joined = '\n'.join(logs.output)
+        self.assertIn('reason=no_window_server', joined)
+
+    def test_mac_not_determined_permission_reports_permission_needed_without_decline(self):
+        self.b = AudioApprovals(local_permission_check=lambda: 'not_determined')
+        self.connect()
+        with self.assertLogs('core.audio_approval', level='INFO') as logs:
+            self.assertTrue(self.a.request(B_ID))
+            self.assertTrue(self.deliver_b())
+            self.assertEqual(self.b.snapshot(A_ID).state, 'off')
+            wire = self.sa.open(self.to_a.popleft())
+            self.assertEqual(wire['type'], 'audio_approval_permission_needed')
+            self.assertTrue(self.a.handle('a', wire))
+            self.assertEqual(self.a.snapshot(B_ID).state, 'permission_needed')
+            # Requester can retry once permission is granted.
+            self.assertTrue(self.a.request(B_ID))
+        joined = '\n'.join(logs.output)
+        self.assertIn('action=permission_needed', joined)
+        self.assertIn('needs permission on peer', joined)
 
     def test_extended_desktop_capability_preserves_legacy_offer(self):
         caps = [*test_link.CAPS, CAPABILITY]

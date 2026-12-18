@@ -45,6 +45,16 @@ case "$authority" in
     "Developer ID Application:"*) echo "signed by: $authority" ;;
     *) echo "refusing: $APP is not Developer ID signed (Authority: ${authority:-none}); sign it with sign.sh first" >&2; exit 1 ;;
 esac
+if [ -f "$APP/Contents/MacOS/beamer-audio" ]; then
+    app_id="$(codesign -dv "$APP" 2>&1 | sed -n 's/^Identifier=//p')"
+    audio_id="$(codesign -dv "$APP/Contents/MacOS/beamer-audio" 2>&1 | sed -n 's/^Identifier=//p')"
+    app_req="$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')"
+    audio_req="$(codesign -d -r- "$APP/Contents/MacOS/beamer-audio" 2>&1 | sed -n 's/^designated => //p')"
+    if [ "$audio_id" != "$app_id" ] || [ -z "$app_req" ] || [ "$audio_req" != "$app_req" ]; then
+        echo "refusing: beamer-audio signing identity/requirement ($audio_id) differs from Beamer.app ($app_id); re-sign preserving identifier (--preserve-metadata=entitlements,identifier)" >&2
+        exit 1
+    fi
+fi
 if [ -f "$APP/Contents/Resources/SOURCE_SHA" ] && git -C "$SOURCE_ROOT" rev-parse HEAD >/dev/null 2>&1; then
     app_sha="$(tr -d '[:space:]' < "$APP/Contents/Resources/SOURCE_SHA")"
     src_sha="$(git -C "$SOURCE_ROOT" rev-parse HEAD)"

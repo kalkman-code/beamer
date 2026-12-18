@@ -203,6 +203,33 @@ class AutomaticAudioTest(unittest.TestCase):
         self.panel.routes['sound'].buttons[0].click()
         self.assertFalse(self.fixture.calls)
 
+    def test_expired_and_permission_needed_wording_and_prompt_logging(self):
+        self.fixture.states[PEER] = ApprovalState('expired', request='exp-1')
+        self.page.refresh()
+        self.assertIn('didn’t answer. Try again from Audio.', self.panel.incoming.description.text())
+        self.assertNotIn('declined', self.panel.incoming.description.text().casefold())
+
+        # Deferred prompt when session is locked logs failure and does not show the panel.
+        self.fixture.states[PEER] = ApprovalState('incoming', request='inc-1')
+        deferred = []
+        self.fixture.approvals.defer_incoming = lambda peer, req, *, reason, expire_now=False: deferred.append(
+            (peer, req, reason, expire_now)) or True
+        shown_calls = []
+        self.fixture.approvals.mark_prompt_shown = lambda peer, req: shown_calls.append((peer, req)) or (monotonic() + 20)
+        with self.assertLogs('audio_page', level='INFO') as logs:
+            self.assertFalse(self.page.show_audio_prompt(self.page, inline=False,
+                                                         visibility=lambda: (False, 'locked_session')))
+            self.assertEqual(deferred, [(PEER, 'inc-1', 'locked_session', False)])
+            self.assertEqual(shown_calls, [])
+            self.assertTrue(self.page.show_audio_prompt(self.page, inline=False,
+                                                        visibility=lambda: (True, '')))
+            self.assertEqual(shown_calls, [(PEER, 'inc-1')])
+        self.addCleanup(self.page._heard_notice.close)
+        joined = '\n'.join(logs.output)
+        self.assertIn('Audio approval prompt failed to show:', joined)
+        self.assertIn('reason=locked_session', joined)
+        self.assertIn('Audio approval prompt shown:', joined)
+
 
 if __name__ == '__main__':
     unittest.main()

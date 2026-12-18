@@ -149,10 +149,13 @@ def project(settings, value):
         crossing["methods"] = settings_sync._with_shortcut(crossing["methods"], settings.get("shortcut", True))
     groups = _groups(settings)
     if value.get("same_names") != ("names" in groups):
+        had_groups = bool(groups)
         groups.discard("names")
         if value.get("same_names") is True:
             groups.add("names")
         settings["same_groups"] = list(settings_sync.normalise_groups(groups))
+        if settings.get("same_on_both") is True or not had_groups:
+            settings["same_on_both"] = bool(settings["same_groups"])
 
 
 def refresh(settings, profile_ids, active, *, previous=None):
@@ -191,7 +194,9 @@ def stamp_switch(before, after, *, platform, now=None):
     if stamp is not None or groups_changed:
         after["same_stamps"] = settings_sync.stored_stamps(stamps)
     if groups_changed:
-        after["same_set_at"] = settings_sync.next_stamp(after.get("same_set_at", 0), now)
+        after["same_set_at"] = settings_sync.policy_stamp(
+            after.get("same_set_at", 0), now,
+            stamps=after.get("same_stamps"), design_set_at=after.get("design_set_at", 0))
         after["same_by"] = machine
     design_changed = any(old.get(key) != new.get(key) for key in _DESIGN_KEYS)
     if design_changed:

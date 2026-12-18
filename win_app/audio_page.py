@@ -1,6 +1,9 @@
 """Standalone virtual audio switch, per-programme mixer, and device preferences for Qt (Windows & Linux)."""
 
+import logging
 from functools import partial
+
+LOGGER = logging.getLogger(__name__)
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
@@ -831,30 +834,69 @@ class AudioPage(QWidget):
         self.output.setFocus()
         widgets.reveal(self.output_row)
 
-    def show_audio_prompt(self, owner, *, inline):
+    def show_audio_prompt(self, owner, *, inline, visibility=None):
         try:
             settings = self._settings()
         except (ConfigError, OSError):
-            return
+            return False
         _raw, _peer, _sound, _mic, offer, incoming = audio_page_model(settings, self._service)
+        if incoming and inline:
+            peer, request, _message = incoming
+            if callable(getattr(getattr(self._service, 'approvals', None), 'mark_prompt_shown', None)):
+                self._service.approvals.mark_prompt_shown(peer, request)
+            LOGGER.info('Audio approval prompt shown: peer=%s request=%s surface=inline platform=%s',
+                        peer, request, self._platform)
         if inline or not (offer or incoming):
             if self._heard_notice is not None:
                 self._heard_notice.hide()
-            return
+            return bool(incoming and inline)
+        if incoming and callable(visibility):
+            can_show, reason = visibility()
+            if not can_show:
+                peer, request, _message = incoming
+                if callable(getattr(getattr(self._service, 'approvals', None), 'defer_incoming', None)):
+                    self._service.approvals.defer_incoming(
+                        peer, request, reason=reason, expire_now=(reason == 'no_window_server'))
+                LOGGER.info('Audio approval prompt failed to show: peer=%s request=%s reason=%s platform=%s',
+                            peer, request, reason, self._platform)
+                if self._heard_notice is not None:
+                    self._heard_notice.hide()
+                return False
         if self._heard_notice is None:
             self._heard_notice = HearPrompt(owner)
         if incoming:
             peer, request, message = incoming
             open_audio = partial(activate_audio_approval, self._service, peer, request,
                                  lambda: owner._open_audio_page(peer=peer))
-            self._heard_notice.present(message, (tr('Allow'), tr('Decline')),
-                                       partial(self._service.respond_to_audio_approval, peer, request),
-                                       open_audio=open_audio, deadline=self._service.approvals.snapshot(peer).expires_at)
+            approvals = getattr(self._service, 'approvals', None)
+            deadline = (approvals.mark_prompt_shown(peer, request)
+                        if callable(getattr(approvals, 'mark_prompt_shown', None))
+                        else approvals.snapshot(peer).expires_at)
+            try:
+                shown = self._heard_notice.present(
+                    message, (tr('Allow'), tr('Decline')),
+                    partial(self._service.respond_to_audio_approval, peer, request),
+                    open_audio=open_audio, deadline=deadline)
+            except Exception:
+                shown = False
+                LOGGER.info('Audio approval prompt failed to show: peer=%s request=%s reason=exception platform=%s',
+                            peer, request, self._platform, exc_info=True)
+            if shown is False:
+                if callable(getattr(approvals, 'defer_incoming', None)):
+                    approvals.defer_incoming(peer, request, reason='prompt_failed', expire_now=True)
+                LOGGER.info('Audio approval prompt failed to show: peer=%s request=%s reason=prompt_failed platform=%s',
+                            peer, request, self._platform)
+                return False
+            LOGGER.info('Audio approval prompt shown: peer=%s request=%s surface=panel platform=%s',
+                        peer, request, self._platform)
+            return True
         elif offer:
             ticket, message = offer
             self._heard_notice.present(message, (tr('Turn on'), tr('Not now')),
                                        partial(self._service.respond_to_hear_prompt, ticket),
-                                         deadline=self._service.hear_prompt_deadline(ticket))
+                                       deadline=self._service.hear_prompt_deadline(ticket))
+            return True
+        return False
 
     def notification_request(self, *, peer=None):
         try:

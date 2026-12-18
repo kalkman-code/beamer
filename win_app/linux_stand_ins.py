@@ -30,6 +30,7 @@ class FirewallStatus:
     pairing_covered: bool = True
     pairing_tcp_allowed: bool = True
     pairing_tcp_covered: bool = True
+    local_rules_ignored: tuple = ()
 
 
 @dataclass(frozen=True)

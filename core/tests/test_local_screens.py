@@ -18,7 +18,7 @@ class LocalScreenCrossing(unittest.TestCase):
         result = self.engine.feed(self.monitors, (99, 50), 200, 0)
         self.assertEqual(result.action, return_edge.PASS)
 
-    def test_unequal_edges_map_proportionally_in_all_directions(self):
+    def test_unequal_edges_map_proportionally_when_resistance_is_active_and_pass_when_off(self):
         for target, point, delta, expected in (
                 (return_edge.Rect(100, 0, 100, 200), (99, 25), (1, 0), (104, 50)),
                 (return_edge.Rect(-100, -50, 100, 200), (0, 25), (-1, 0), (-5, 0)),
@@ -26,7 +26,9 @@ class LocalScreenCrossing(unittest.TestCase):
                 (return_edge.Rect(0, 100, 200, 100), (25, 99), (0, 1), (50, 104))):
             with self.subTest(target=target):
                 self.monitors[1] = target
-                result = self.feed(point, *delta, enabled=False)
+                self.assertEqual(self.feed(point, *delta, enabled=False).action, return_edge.PASS)
+                self.assertEqual(self.feed(point, *delta, enabled=True, resistance_px=0).action, return_edge.PASS)
+                result = self.feed(point, *delta, enabled=True, resistance_px=1)
                 self.assertEqual(result.action, return_edge.CROSS)
                 self.assertEqual(result.position, expected)
 
@@ -177,8 +179,15 @@ class LocalScreenCrossing(unittest.TestCase):
         self.assertEqual(result.action, return_edge.HOLD)
         self.assertAlmostEqual(result.pressure, 20 / 120)
 
-    def test_zero_resistance_crosses_without_a_push(self):
-        self.assertEqual(self.feed(dx=1, resistance_px=0).action, return_edge.CROSS)
+    def test_zero_resistance_passes_without_warp_or_push(self):
+        self.assertEqual(self.feed(dx=1, resistance_px=0).action, return_edge.PASS)
+        # Unequal displays (e.g. MacBook Retina 1440x900 + external 1920x1080) also pass without warp at 0.
+        self.monitors = [return_edge.Rect(0, 0, 1440, 900), return_edge.Rect(1440, 0, 1920, 1080)]
+        self.assertEqual(self.feed(point=(1439, 450), dx=10, resistance_px=0).action, return_edge.PASS)
+        # Explicit centre-on-landing still centres the target display even at threshold 0.
+        centred = self.feed(point=(1439, 450), dx=10, resistance_px=0, centre_landing=lambda *_: True)
+        self.assertEqual(centred.action, return_edge.CROSS)
+        self.assertEqual(centred.position, (1440 + 960, 540))
 
     def test_non_finite_motion_fails_open_and_drops_pressure(self):
         self.feed(dx=100)
@@ -227,7 +236,7 @@ class LocalScreenCrossing(unittest.TestCase):
 
     def test_exact_seam_coordinate_reported_for_hold_cross_and_diagonal_approach(self):
         # Diagonal approach from inside hits the right seam at y = 20 + (89/200)*40 = 37.8
-        crossed = self.feed(point=(10, 20), dx=200, dy=40, resistance_px=0)
+        crossed = self.feed(point=(10, 20), dx=200, dy=40, resistance_px=10)
         self.assertEqual(crossed.action, return_edge.CROSS)
         self.assertEqual(crossed.edge, "right")
         self.assertEqual(crossed.side, "left")
@@ -239,7 +248,7 @@ class LocalScreenCrossing(unittest.TestCase):
 
         # Unequal displays: seam_position stays at source crossing coordinate while position maps proportionally.
         self.monitors[1] = return_edge.Rect(100, 0, 100, 200)
-        unequal = self.feed(point=(99, 25), dx=1, dy=0, enabled=False)
+        unequal = self.feed(point=(99, 25), dx=1, dy=0, enabled=True, resistance_px=1)
         self.assertEqual(unequal.action, return_edge.CROSS)
         self.assertEqual(unequal.seam_position, (99, 25))
         self.assertEqual(unequal.position, (104, 50))

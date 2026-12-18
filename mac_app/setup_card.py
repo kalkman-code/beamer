@@ -87,17 +87,24 @@ def open_settings(url):
     return bool(opened)
 
 
-def request_permission(record, key, request, *, denied=False):
+STALE_SYSTEM_AUDIO_DESCRIPTION = N_(
+    "macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again."
+)
+
+
+def request_permission(record, key, request, *, denied=False, stale=False):
     # A declined request may never prompt again. The request's return value
     # cannot distinguish denial from a prompt that is still on screen.
-    if key in record.asked or denied:
+    if key in record.asked or denied or stale:
         open_settings(PERMISSION_URLS[key])
     else:
         request()
         record.mark_asked(key)
 
 
-def permission_title(record, key, *, denied=False, version=None):
+def permission_title(record, key, *, denied=False, stale=False, version=None):
+    if stale and key == "system_audio":
+        return tr("Open Screen & System Audio Recording")
     if key in record.asked or denied:
         if key == "screen_recording":
             return tr("Open Screen Recording settings")

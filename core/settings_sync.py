@@ -741,6 +741,18 @@ def next_stamp(held, now):
     return max(int(now), int(held or 0) + 1)
 
 
+def policy_stamp(same_set_at, now, *, stamps=None, design_set_at=0):
+    """The stamp for a sharing policy change made here: strictly newer than the held policy stamp,
+    the design stamp, and every held per-key stamp, so turning sharing off or changing groups is
+    never beaten by a prior value edit's higher stamp."""
+    floor = max(int(same_set_at or 0), int(design_set_at or 0))
+    if isinstance(stamps, dict):
+        for pair in stamps.values():
+            if isinstance(pair, (list, tuple)) and len(pair) == 2 and type(pair[0]) is int:
+                floor = max(floor, pair[0])
+    return next_stamp(floor, now)
+
+
 def rename_peer(entry, text, by, now=None):
     """The fields to store for a local rename of a paired machine."""
     now = time.time() if now is None else now

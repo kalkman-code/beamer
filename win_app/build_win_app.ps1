@@ -250,7 +250,18 @@ if ($Release -or $PrivateSetup) {
         $ReleaseDir = [IO.Path]::GetFullPath((Join-Path $ProjectDir "..\docs\beamer-releases\$Version"))
         $SetupName = "Beamer-Setup-$Version.exe"
     }
-    $IsccArgs = @("/O$ReleaseDir")
+    # Stage and Authenticode-sign the shipped PowerShell scripts outside the git tree so
+    # domain-joined PCs with Group Policy ExecutionPolicy=AllSigned can run Setup and
+    # Secure desktop management (no-op for unsigned private builds).
+    $SignedScriptsDir = Join-Path $ScriptDir 'build\scripts'
+    if (Test-Path -LiteralPath $SignedScriptsDir) { Remove-Item -LiteralPath $SignedScriptsDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $SignedScriptsDir | Out-Null
+    foreach ($ScriptName in @('Manage-SecureDesktop.ps1', 'Install-Maintenance.ps1', 'Invoke-InstallMaintenance.ps1', 'Get-InstallDirectory.ps1')) {
+        $StagedScript = Join-Path $SignedScriptsDir $ScriptName
+        Copy-Item -LiteralPath (Join-Path $ScriptDir $ScriptName) -Destination $StagedScript -Force
+        Sign-BeamerArtifact $StagedScript
+    }
+    $IsccArgs = @("/O$ReleaseDir", "/DSignedScriptsDir=$SignedScriptsDir")
     if ($PrivateSetup) { $IsccArgs += '/DPrivateTest' }
     if ($SignTool) {
         # Same signtool line as Sign-BeamerArtifact. Inno Setup turns $q into a quote and $f into the

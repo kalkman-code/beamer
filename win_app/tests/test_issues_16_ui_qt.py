@@ -385,12 +385,10 @@ class GroupedUi16QtTests(unittest.TestCase):
         self.assertEqual(audio.on_focus_changed.call_args_list[0].args, (protocol.id_text(harness.B),))
         self.assertEqual(audio.on_focus_changed.call_args_list[1].args, (None,))
 
-    def test_own_screens_pressure_anchors_exact_seam_position(self):
+    def test_own_screens_pressure_does_not_trigger_crossing_effect(self):
         window, _path = self._window()
         captured = []
-        # No physical display is named, so the monitor list only has to exist; the real
-        # Win32 geometry call is unavailable off Windows.
-        with mock.patch.object(window.sender, "_cached_monitors", return_value=[]), mock.patch.object(
+        with mock.patch.object(
             window,
             "_on_pressure",
             side_effect=lambda edge, pressure, crossed, part=None, monitor=None, cursor=None: captured.append(
@@ -398,13 +396,8 @@ class GroupedUi16QtTests(unittest.TestCase):
             ),
         ):
             window._on_own_screens_pressure("right", 0.5, False, display=None, position=(1920, 420))
-        self.assertEqual(len(captured), 1)
-        edge, _pressure, _crossed, _monitor, cursor = captured[0]
-        expected = kvm_bridge_win.logical_point(1920, 420)
-        self.assertEqual(edge, "right")
-        self.assertIsInstance(cursor, QPointF)
-        self.assertAlmostEqual(cursor.x(), expected.x(), delta=1.0)
-        self.assertAlmostEqual(cursor.y(), expected.y(), delta=1.0)
+            window._on_own_screens_pressure("right", 1.0, True, display=None, position=(1920, 420))
+        self.assertEqual(captured, [])
 
     def test_clipboard_toggle_flushes_and_file_paste_routes_offers(self):
         window, _path = self._window(clipboard_file_paste=True)

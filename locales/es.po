@@ -424,6 +424,11 @@ msgstr "Volumen entrante de {name}"
 msgid "Saved choice (unavailable)"
 msgstr "Selección guardada (no disponible)"
 
+#: core/audio_page_model.py core/audio_status_copy.py
+#, python-brace-format
+msgid "{name} didn’t answer. Try again from Audio."
+msgstr "{name} no respondió. Vuelve a intentarlo desde Audio."
+
 #: core/audio_page_model.py win_app/kvm_bridge_win.py
 msgid "Ask again"
 msgstr "Volver a pedir"
@@ -441,18 +446,13 @@ msgstr "Actualiza Beamer en {name} para usar el audio automático"
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "Audio approval is needed for {name}"
-msgstr "Se necesita permiso de audio para {name}"
-
-#: core/audio_page_model.py
-#, python-brace-format
 msgid "Ask {name} to allow audio"
 msgstr "Pedir a {name} que permita el audio"
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "The audio request to {name} expired. Select Ask again."
-msgstr "La solicitud de audio a {name} ha caducado. Selecciona «Volver a pedir»."
+msgid "Permission needed on {name}"
+msgstr "Se necesita permiso en {name}"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -473,6 +473,11 @@ msgstr "{name} está sin conexión. Abre Beamer en {name}."
 #, python-brace-format
 msgid "Update Beamer on {name} to route audio directly"
 msgstr "Actualiza Beamer en {name} para dirigir el audio directamente"
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "Audio approval is needed for {name}"
+msgstr "Se necesita permiso de audio para {name}"
 
 #: core/audio_page_model.py
 #, python-brace-format
@@ -732,15 +737,13 @@ msgstr "No se encontró ningún dispositivo de micrófono virtual. Instala Black
 msgid "No virtual microphone device found. Install VB-CABLE to receive a remote microphone on this PC."
 msgstr "No se encontró ningún dispositivo de micrófono virtual. Instala VB-CABLE para recibir un micrófono remoto en este PC."
 
-# Machine-translated, review requested.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow Beamer to use your microphone."
-msgstr "Permite que Beamer use tu micrófono."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "macOS is holding an old permission for Beamer. Remove Beamer from Screen & System Audio Recording with the minus button, then add it again."
+msgstr "macOS conserva un permiso antiguo para Beamer. Elimina Beamer de Grabación de pantalla y audio del sistema con el botón menos y vuelve a añadirlo."
 
-# Machine-translated draft, awaiting native speaker review.
-#: core/audio_product.py core/audio_status_copy.py
-msgid "Allow system audio recording."
-msgstr "Permite la grabación del audio del sistema."
+#: core/audio_product.py mac_app/setup_card.py
+msgid "Open Screen & System Audio Recording"
+msgstr "Abrir Grabación de pantalla y audio del sistema"
 
 #: core/audio_product.py
 msgid "If macOS asks, quit and reopen Beamer after changing access."
@@ -767,22 +770,15 @@ msgstr "{name} no está disponible. Abre la aplicación y reproduce audio para q
 msgid "Audio stopped. Check your headphones and choose the output again."
 msgstr "El audio se ha detenido. Comprueba tus auriculares y vuelve a elegir la salida."
 
-#: core/audio_product.py
-msgid "Allow microphone"
-msgstr "Permitir micrófono"
-
-#: core/audio_product.py
-msgid "Allow system audio"
-msgstr "Permitir el audio del sistema"
-
 # Machine-translated, review requested.
-#: core/audio_product.py
-msgid "Open microphone settings"
-msgstr "Abrir los ajustes del micrófono"
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow Beamer to use your microphone."
+msgstr "Permite que Beamer use tu micrófono."
 
-#: core/audio_product.py
-msgid "Open privacy settings"
-msgstr "Abrir los ajustes de privacidad"
+# Machine-translated draft, awaiting native speaker review.
+#: core/audio_product.py core/audio_status_copy.py
+msgid "Allow system audio recording."
+msgstr "Permite la grabación del audio del sistema."
 
 # Machine-translated, review requested.
 #: core/audio_product.py
@@ -801,6 +797,23 @@ msgstr "Audio detenido. El dispositivo de salida no está disponible."
 #: core/audio_product.py
 msgid "Audio is muted. All audio streams are stopped."
 msgstr "El audio está silenciado. Todos los flujos de audio se detuvieron."
+
+#: core/audio_product.py
+msgid "Allow microphone"
+msgstr "Permitir micrófono"
+
+#: core/audio_product.py
+msgid "Allow system audio"
+msgstr "Permitir el audio del sistema"
+
+# Machine-translated, review requested.
+#: core/audio_product.py
+msgid "Open microphone settings"
+msgstr "Abrir los ajustes del micrófono"
+
+#: core/audio_product.py
+msgid "Open privacy settings"
+msgstr "Abrir los ajustes de privacidad"
 
 # Machine-translated, review requested.
 #: core/audio_product.py core/audio_status_copy.py
@@ -1248,6 +1261,11 @@ msgstr "El audio con {name} está bloqueado aquí. {fix}"
 #, python-brace-format
 msgid "{name} declined audio. Open Audio in Beamer to ask again."
 msgstr "{name} rechazó el audio. Abre Audio en Beamer para volver a pedirlo."
+
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "Permission needed on {name}. Open Audio or Readiness on {name} to allow system audio recording."
+msgstr "Se necesita permiso en {name}. Abre Audio o Preparación en {name} para permitir la grabación del audio del sistema."
 
 #: core/audio_status_copy.py
 #, python-brace-format
@@ -6985,6 +7003,10 @@ msgstr "Mezclador de aplicaciones {arrow}"
 #: mac_app/automatic_audio.py
 msgid "Waiting for macOS permission…"
 msgstr "Esperando el permiso de macOS…"
+
+#: mac_app/automatic_audio.py mac_app/readiness_page.py
+msgid "Already on in System Settings"
+msgstr "Ya está activado en Ajustes del Sistema"
 
 #: mac_app/automatic_audio.py mac_app/kvm_bridge_app.py mac_app/setup_once_ui.py win_app/audio_page.py win_app/automatic_audio.py win_app/kvm_bridge_win.py win_app/setup_once_ui.py
 msgid "Turn on"

@@ -62,8 +62,7 @@ class _ColourCell(widgets.Pressable):
 
     def keyDown_(self, event):
         if event.keyCode() in (123, 124):
-            if self.window() is not None:
-                self.window().keyboard_navigation = True
+            widgets.set_keyboard_navigation(self.window(), True)
             self.owner.move(-1 if event.keyCode() == 123 else 1)
         else:
             objc.super(_ColourCell, self).keyDown_(event)
