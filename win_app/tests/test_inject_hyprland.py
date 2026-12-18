@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import desktop_portal
 import inject_hyprland
+import inject_portal
 from win_app.tests.test_inject_portal import FakeKeymap
 
 
@@ -470,6 +471,24 @@ class HyprlandInjectionTests(unittest.TestCase):
         control_presses = [event for event in self.native.events
                            if event[0] == 'key' and event[2:] == (29, True)]
         self.assertEqual(len(control_presses), 1)
+
+
+class HyprlandClipboardFallbackTests(unittest.TestCase):
+    """Hyprland's portal has no Clipboard interface and this backend opens no RemoteDesktop session,
+    so the backend itself must tell clipboard_portal to use its Wayland fallback."""
+
+    def test_start_reports_no_portal_clipboard_and_stop_ends_the_fallback(self):
+        calls = []
+        remote = mock.Mock()
+        with mock.patch.object(inject_hyprland, '_remote', remote), \
+                mock.patch.object(inject_portal, 'on_clipboard_state', lambda enabled: calls.append(('state', enabled))), \
+                mock.patch.object(inject_portal, 'on_clipboard_stop', lambda: calls.append(('stop',))):
+            inject_hyprland.start()
+            self.assertEqual(calls, [('state', False)])
+            remote.start.assert_called_once_with()
+            inject_hyprland.stop()
+            self.assertEqual(calls, [('state', False), ('stop',)])
+            remote.stop.assert_called_once_with()
 
 
 if __name__ == '__main__':
