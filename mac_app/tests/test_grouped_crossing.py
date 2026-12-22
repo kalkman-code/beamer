@@ -228,3 +228,54 @@ class GroupedCrossing(unittest.TestCase):
         settle(control.window)
         self.assertFalse(control.home_chord.view.isHiddenOrHasHiddenAncestor())
         self.assertIs(search.targets[('crossing', 'crossing:back')][0], control.crossing_page.sections['back'].view)
+
+    def test_map_header_has_fit_and_match_buttons_and_fit_resets_zoom(self):
+        from unittest import mock
+
+        control = self.control
+        heading = control.crossing_page.sections['map'].heading_row
+        arranged = list(heading.arrangedSubviews())
+        buttons = (control.identify_screens_button, control.fit_map_button, control.match_real_sizes_button)
+        for button in buttons:
+            self.assertIs(button.view.superview(), heading)
+            self.assertFalse(button.view.isHiddenOrHasHiddenAncestor())
+            self.assertTrue(button.view.isEnabled())
+        indices = [arranged.index(button.view) for button in buttons]
+        self.assertEqual(indices, sorted(indices))
+        self.assertEqual(control.fit_map_button.title, 'Fit')
+        self.assertEqual(control.match_real_sizes_button.title, 'Match reported screen sizes')
+
+        for width in (640, 900, 1800):
+            control.window.setFrame_display_(((100000, 100000), (width, 860)), False)
+            settle(control.window)
+            for button in buttons:
+                rect = button.view.convertRect_toView_(button.view.bounds(), heading)
+                self.assertGreaterEqual(AppKit.NSMinX(rect), -1)
+                self.assertLessEqual(AppKit.NSMaxX(rect), heading.bounds().size.width + 1)
+
+        canvas = control.atlas_canvas
+        frames, fit_scale = canvas._map()
+        self.assertEqual(canvas.viewport.zoom, 1.0)
+        canvas.viewport.zoom_at(200, 120, canvas.bounds().size.width, canvas.bounds().size.height, -0.5)
+        canvas._draw(False)
+        self.assertNotEqual(canvas.viewport.zoom, 1.0)
+        self.assertTrue(canvas._show_recentre())
+        self.assertEqual(canvas.recentre_label.string(), 'Recentre' if canvas._can_recentre_tile() else 'Fit')
+
+        control.fit_map_button.view.performClick_(None)
+        settle(control.window)
+        self.assertEqual(canvas.viewport.zoom, 1.0)
+        self.assertEqual(canvas.viewport.pan, (0.0, 0.0))
+        self.assertEqual(canvas._map(), (frames, fit_scale))
+
+        canvas.viewport.zoom_at(200, 120, canvas.bounds().size.width, canvas.bounds().size.height, 0.6)
+        canvas._draw(False)
+        self.assertNotEqual(canvas.viewport.zoom, 1.0)
+        self.assertTrue(canvas.recentre_selected())
+        self.assertEqual(canvas.viewport.zoom, 1.0)
+        self.assertEqual(canvas.viewport.pan, (0.0, 0.0))
+
+        with mock.patch.object(control.controller, 'crossing_event',
+                               return_value={'accepted': True, 'reason': 'ok'}) as event:
+            control.match_real_sizes_button.view.performClick_(None)
+        event.assert_called_once()

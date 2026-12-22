@@ -10,11 +10,16 @@ import objc
 import awdl_mac
 import link_state
 from settings_store import SettingsError
-from core import crossing_state, feature_flags, peerlist, profiles
+from core import crossing_state, feature_flags, peerlist, profiles, quit_reason
 from core.audio_page_model import PENDING_AUDIO_CAPTION, incoming_approval
 from core.i18n import tr
 from core.tray_audio import apply_audio_action, audio_menu
 from core.tray_menu import DesktopPresence, desktop_labels
+
+
+def _quit_from_tray(owner):
+    quit_reason.record("tray")
+    owner.quit_app(None)
 
 
 @dataclass(frozen=True)
@@ -223,10 +228,13 @@ class TrayMenu(AppKit.NSObject):
             with store.lock:
                 settings = store.current()
                 _desktops, online, _status = self._connections(settings)
-                apply_audio_action(settings, owner.controller.audio_service, online, action, value,
-                                   window._save_audio_follow)
+                changed = apply_audio_action(settings, owner.controller.audio_service, online, action, value,
+                                             window._save_audio_follow)
         except (SettingsError, OSError, ValueError):
             owner.logger.exception("Could not change audio from the menu bar")
+        else:
+            if changed and action == "resume" and hasattr(window, "audio_page"):
+                window.audio_page.refresh()
 
     @objc.python_method
     def _targets(self, desktops, peers):
@@ -353,5 +361,5 @@ class TrayMenu(AppKit.NSObject):
             _Row("log", tr("Open log folder"), partial(owner.open_log_folder, None)),
             _Row("reload", tr("Reload settings from disk"), partial(owner.reload_config, None)),
             _Row("about", tr("About Beamer"), partial(window.showAbout_, None)))))
-        rows.extend((_Row("quit-divider"), _Row("quit", tr("Quit Beamer"), partial(owner.quit_app, None))))
+        rows.extend((_Row("quit-divider"), _Row("quit", tr("Quit Beamer"), partial(_quit_from_tray, owner))))
         return rows

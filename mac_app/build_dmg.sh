@@ -33,14 +33,35 @@ RELEASE=0
 APP_ONLY=0
 UNSIGNED_APP_ONLY=0
 NOTARY_PREFLIGHT=0
-case "${1:-}" in
-    "") ;;
-    --app-only) APP_ONLY=1 ;;
-    --unsigned-app-only) APP_ONLY=1; UNSIGNED_APP_ONLY=1 ;;
-    --notary-preflight) NOTARY_PREFLIGHT=1 ;;
-    --release) RELEASE=1 ;;
-    *) echo "usage: $0 [--app-only|--unsigned-app-only|--notary-preflight|--release]" >&2; exit 2 ;;
-esac
+UPDATE_MANIFEST=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --app-only) APP_ONLY=1 ;;
+        --unsigned-app-only) APP_ONLY=1; UNSIGNED_APP_ONLY=1 ;;
+        --notary-preflight) NOTARY_PREFLIGHT=1 ;;
+        --release) RELEASE=1 ;;
+        --update-manifest) UPDATE_MANIFEST=1 ;;
+        *) echo "usage: $0 [--app-only|--unsigned-app-only|--notary-preflight|--release [--update-manifest]]" >&2; exit 2 ;;
+    esac
+    shift
+done
+if [ "$UPDATE_MANIFEST" -eq 1 ] && [ "$RELEASE" -ne 1 ]; then
+    echo "--update-manifest is only valid with --release" >&2
+    exit 2
+fi
+
+APP_SIGN_IDENTITY="${BEAMER_SIGN_IDENTITY:-}"
+if [ "$APP_ONLY" -eq 1 ] || [ "$RELEASE" -eq 1 ] || [ "$UNSIGNED_APP_ONLY" -eq 1 ]; then
+    APP_SIGN_IDENTITY=""
+fi
+DEV_BUILD=0
+BUNDLE_NAME="Beamer"
+if [ -n "$APP_SIGN_IDENTITY" ] && ! [[ "$APP_SIGN_IDENTITY" = 'Developer ID Application: '?* ]]; then
+    DEV_BUILD=1
+    BUNDLE_NAME="Beamer Dev"
+    APP="$SCRIPT_DIR/dist/Beamer Dev.app"
+    DMG="$SCRIPT_DIR/dist/Beamer-Dev.dmg"
+fi
 
 cd "$SCRIPT_DIR"
 if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
@@ -119,7 +140,11 @@ fi
 .venv/bin/python3 "$PROJECT_DIR/tools/i18n_extract.py" --check --complete
 
 rm -rf "${SCRIPT_DIR:?}/build" "${SCRIPT_DIR:?}/dist"
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python3 -B setup.py py2app
+BEAMER_SIGN_IDENTITY="$APP_SIGN_IDENTITY" BEAMER_DEV_BUILD="$DEV_BUILD" \
+    PYTHONDONTWRITEBYTECODE=1 .venv/bin/python3 -B setup.py py2app
+if [ "$DEV_BUILD" -eq 1 ] && [ -d "$SCRIPT_DIR/dist/Beamer.app" ] && [ "$APP" != "$SCRIPT_DIR/dist/Beamer.app" ]; then
+    mv "$SCRIPT_DIR/dist/Beamer.app" "$APP"
+fi
 if [ "$RELEASE" -eq 1 ]; then
     git -C "$PROJECT_DIR" rev-parse HEAD > "$APP/Contents/Resources/SOURCE_SHA"
 else
@@ -196,6 +221,11 @@ lipo -create "$STAGING_DIR/launcher-x86_64" "$STAGING_DIR/launcher-arm64" -outpu
 FINDER_APP="$APP/Contents/MacOS/BeamerFinder.app"
 mkdir -p "$FINDER_APP/Contents/MacOS" "$FINDER_APP/Contents/Resources"
 cp "$PROJECT_DIR/native/beamto_mac/Info.plist" "$FINDER_APP/Contents/Info.plist"
+if [ "$DEV_BUILD" -eq 1 ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier uk.co.kalkman.beamer.dev.finder" "$FINDER_APP/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleName Beamer Dev Finder" "$FINDER_APP/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Beamer Dev Finder" "$FINDER_APP/Contents/Info.plist"
+fi
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION%%-*}" "$FINDER_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BEAMER_BUILD" "$FINDER_APP/Contents/Info.plist"
 cp -R "$PROJECT_DIR"/native/beamto_mac/*.lproj \
@@ -264,13 +294,13 @@ fi
 .venv/bin/python3 -m pip download -q --no-deps --only-binary=:all: --python-version "$PY_TAG" \
     $OTHER_PLATFORMS "cffi==$CFFI_VERSION" -d "$STAGING_DIR/cffi-other"
 unzip -q -o "$STAGING_DIR"/cffi-other/cffi-*.whl '_cffi_backend*.so' -d "$STAGING_DIR/cffi-other/x"
-for ours in $(find "$APP/Contents" -name '_cffi_backend*.so'); do
+while IFS= read -r -d '' ours; do
     theirs="$(ls "$STAGING_DIR"/cffi-other/x/_cffi_backend*.so)"
     if [ "$(lipo -archs "$ours" | wc -w)" -lt 2 ]; then
         lipo -create "$ours" "$theirs" -output "$STAGING_DIR/cffi-fused.so"
         cp "$STAGING_DIR/cffi-fused.so" "$ours"
     fi
-done
+done < <(find "$APP/Contents" -name '_cffi_backend*.so' -print0)
 
 # py2app can retain a relocated builder's loader-relative paths after moving its launcher.
 # Canonicalise only the pinned runtime links; the content/closure check below rejects drift.
@@ -352,15 +382,29 @@ fi
 # Every build runs under the hardened runtime. Local builds use no secure timestamp; releases require one.
 if [ "$RELEASE" -eq 1 ]; then TIMESTAMP="--timestamp"; else TIMESTAMP="--timestamp=none"; fi
 PROBE_ID=uk.co.kalkman.beamer.rosetta-probe
-if ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
-    "$APP/Contents/Info.plist" CFBundleIdentifier uk.co.kalkman.beamer; then
-    echo 'the Beamer app plist has no expected bundle identifier' >&2
-    exit 1
-fi
-
 APP_SIGN_IDENTITY="${BEAMER_SIGN_IDENTITY:-}"
 if [ "$APP_ONLY" -eq 1 ] || [ "$RELEASE" -eq 1 ]; then
     APP_SIGN_IDENTITY=""
+fi
+EXPECTED_BUNDLE_ID=uk.co.kalkman.beamer
+EXPECTED_BUNDLE_NAME="Beamer"
+if [ -n "$APP_SIGN_IDENTITY" ] && ! [[ "$APP_SIGN_IDENTITY" = 'Developer ID Application: '?* ]]; then
+    EXPECTED_BUNDLE_ID=uk.co.kalkman.beamer.dev
+    EXPECTED_BUNDLE_NAME="Beamer Dev"
+fi
+if ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
+    "$APP/Contents/Info.plist" CFBundleIdentifier "$EXPECTED_BUNDLE_ID"; then
+    echo "the Beamer app plist has no expected bundle identifier ($EXPECTED_BUNDLE_ID)" >&2
+    exit 1
+fi
+if [ "$EXPECTED_BUNDLE_ID" = uk.co.kalkman.beamer.dev ]; then
+    if ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
+        "$APP/Contents/Info.plist" CFBundleDisplayName "$EXPECTED_BUNDLE_NAME" \
+        || ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
+        "$APP/Contents/Info.plist" CFBundleName "$EXPECTED_BUNDLE_NAME"; then
+        echo "dev builds must carry CFBundleName and CFBundleDisplayName '$EXPECTED_BUNDLE_NAME'" >&2
+        exit 1
+    fi
 fi
 SIGNING_RESULT="$STAGING_DIR/signed-with"
 BEAMER_SIGN_AUDIO_HELPER_REQUIRED="$AUDIO_FOLLOW_BUILD" \
@@ -479,6 +523,13 @@ echo 'Mac release link gate: PASS (arm64 and x86_64, 600 seconds each)'
 # The app is notarised and stapled before it goes into the image, so the copy a user drags out
 # carries its own ticket; the image then gets a submission of its own.
 if [ "$RELEASE" -eq 1 ]; then
+    IDENTITY_MANIFEST="${BEAMER_IDENTITY_MANIFEST:-$SCRIPT_DIR/identity-manifest.json}"
+    CHANGELOG_FILE="${BEAMER_CHANGELOG:-$PROJECT_DIR/CHANGELOG.md}"
+    if [ "$UPDATE_MANIFEST" -eq 1 ]; then
+        python3 -B "$PROJECT_DIR/tools/mac_identity_manifest.py" \
+            --update-manifest "$IDENTITY_MANIFEST" --changelog "$CHANGELOG_FILE" "$APP"
+    fi
+    python3 -B "$PROJECT_DIR/tools/mac_identity_manifest.py" --check "$IDENTITY_MANIFEST" "$APP"
     ditto -c -k --keepParent "$APP" "$STAGING_DIR/Beamer.zip"
     /bin/bash "$SCRIPT_DIR/notarise.sh" submit "$STAGING_DIR/Beamer.zip"
     xcrun stapler staple "$APP"
@@ -490,7 +541,7 @@ fi
 # do, laid out by dmgbuild so no Finder scripting (and no Automation prompt) is involved.
 rm -f "$DMG"
 .venv/bin/python3 -m dmgbuild -s "$SCRIPT_DIR/dmg/settings.py" -D app="$APP" \
-    -D background="$SCRIPT_DIR/dmg/background.png" "Beamer" "$DMG"
+    -D background="$SCRIPT_DIR/dmg/background.png" "${BUNDLE_NAME:-Beamer}" "$DMG"
 
 if [ "$RELEASE" -eq 1 ]; then
     if ! IFS= read -r verified_leaf < "$SIGNING_RESULT" || ! [[ "$verified_leaf" =~ ^[0-9A-F]{40}$ ]]; then

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path
@@ -29,6 +31,36 @@ def bundle_localizations(locales_dir: Path = LOCALES_DIR) -> list[str]:
     catalogue_names = {path.stem for path in locales_dir.glob("*.po")}
     catalogues = sorted({name.replace("_", "-") for name in catalogue_names} - {"en"})
     return ["en", *catalogues]
+RELEASE_BUNDLE_ID = "uk.co.kalkman.beamer"
+DEV_BUNDLE_ID = "uk.co.kalkman.beamer.dev"
+RELEASE_BUNDLE_NAME = "Beamer"
+DEV_BUNDLE_NAME = "Beamer Dev"
+
+
+def is_dev_sign_identity(identity: str | None) -> bool:
+    """Return True when *identity* selects ad-hoc or any non-Developer-ID signing."""
+    value = (identity or "").strip()
+    return bool(value) and not value.startswith("Developer ID Application: ")
+
+
+def bundle_identity(
+    sign_identity: str | None = None,
+    *,
+    dev_build: bool | None = None,
+) -> tuple[str, str]:
+    """Return (CFBundleIdentifier, display/bundle name) for the requested signing identity."""
+    if dev_build is None:
+        dev_build = os.environ.get("BEAMER_DEV_BUILD") == "1"
+    if sign_identity is None:
+        sign_identity = os.environ.get("BEAMER_SIGN_IDENTITY", "")
+    if dev_build or is_dev_sign_identity(sign_identity):
+        return DEV_BUNDLE_ID, DEV_BUNDLE_NAME
+    return RELEASE_BUNDLE_ID, RELEASE_BUNDLE_NAME
+
+
+BUNDLE_ID, BUNDLE_NAME = bundle_identity()
+
+
 # Launch Services accepts only three integers in CFBundleShortVersionString, so a beta such as
 # 1.5.0-beta.1 carries its release number there; the bundled VERSION file says beta to the user.
 PLIST_VERSION = VERSION.split("-")[0]
@@ -176,9 +208,9 @@ setup(
                        if path.stem != "__init__"),
             "iconfile": "../Beamer.icns",
             "plist": {
-                "CFBundleDisplayName": "Beamer",
-                "CFBundleIdentifier": "uk.co.kalkman.beamer",
-                "CFBundleName": "Beamer",
+                "CFBundleDisplayName": BUNDLE_NAME,
+                "CFBundleIdentifier": BUNDLE_ID,
+                "CFBundleName": BUNDLE_NAME,
                 "CFBundleShortVersionString": PLIST_VERSION,
                 "CFBundleVersion": BUILD,
                 "LSMinimumSystemVersion": MACOS_MINIMUM,

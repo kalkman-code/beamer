@@ -142,10 +142,7 @@ class NodeEditor(QDialog):
         label.setWordWrap(True)
         label.setTextFormat(Qt.TextFormat.PlainText)
         if heading:
-            font = label.font()
-            font.setBold(True)
-            font.setPointSizeF(font.pointSizeF() + 3)
-            label.setFont(font)
+            label.setFont(theme.font(theme.TYPE["section"], 700))
         self.body.addWidget(label)
         return label
 

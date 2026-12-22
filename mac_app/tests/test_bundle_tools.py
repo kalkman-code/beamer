@@ -159,9 +159,23 @@ class AudioSigningTests(unittest.TestCase):
                 'case "$*" in *"--architecture x86_64 "*) ;; *) exit 2;; esac\n'
                 'case "$*" in *libopus.0.dylib*) team="$LIBRARY_TEAM";; *) team="$SIGN_TEAM";; esac\n'
                 'printf "TeamIdentifier=%s\\n" "$team" >&2\n')
-            # The preflight now sits at the head of run_probe, before any probe file is read.
+            # The preflight now sits at the head of run_probe (e6f55fea2), where it uses
+            # `return 1`; invoke the extracted guard inside a function so Bash 4+/5+ does not
+            # fail with exit code 2 on a top-level `return`, and prove it returns early.
             marker = '\n    if ! probe_loads "$app" "$architecture"; then\n'
-            top_level = 'app="$APP"\narchitecture=x86_64' + marker + source.split(marker, 1)[1].split('\n    fi', 1)[0] + '\nfi\n'
+            preflight_guard = (
+                marker
+                + source.split(marker, 1)[1].split('\n    fi', 1)[0]
+                + '\n    fi\n'
+            )
+            preflight = (
+                'preflight() {\n'
+                '    local app="$1" architecture="$2"\n'
+                + preflight_guard
+                + '    printf "probe-started\\n"\n'
+                '}\n'
+                'preflight "$APP" x86_64\n'
+            )
             cases = (('1', 'not set', 'not set', '0', False, 1),
                      ('0', 'not set', 'not set', '0', False, 0),
                      ('1', 'TEAM', 'TEAM', '0', False, 0),
@@ -177,9 +191,16 @@ class AudioSigningTests(unittest.TestCase):
                 env.update(AUDIO_ENTITLEMENT_STATUS=audio_status, SIGN_TEAM=team,
                     LIBRARY_TEAM=library_team, SIGN_VERIFY_STATUS=verified)
                 checked = subprocess.run([bash, '-c', 'export PATH="$SIGN_TOOLS:$PATH"\n'
-                    + functions + top_level], cwd=root, env=env, capture_output=True)
+                    + functions + preflight], cwd=root, env=env, capture_output=True, text=True)
                 self.assertEqual(checked.returncode, expected,
                     'unsafe audio must fail the preflight before any runtime probe runs')
+                self.assertNotIn('return: can only', checked.stderr)
+                if expected:
+                    self.assertEqual(checked.stdout, '',
+                        'unsafe audio must return before any runtime probe runs')
+                    self.assertIn('The runtime probe was not run:', checked.stderr)
+                else:
+                    self.assertEqual(checked.stdout, 'probe-started\n')
 
             # A missing release probe stops the build before any probe could be skipped.
             guard = next(line for line in source.splitlines() if 'Required Mac release probes missing' in line)
@@ -928,10 +949,21 @@ class SignExistingTests(unittest.TestCase):
                 self.assertIn("bundle identifier", result.stderr)
                 self.assertFalse(self.trace.exists())
 
+    def _set_dev_bundle_plist(self):
+        with (self.app / "Contents/Info.plist").open("wb") as plist_file:
+            plistlib.dump({
+                "CFBundleIdentifier": "uk.co.kalkman.beamer.dev",
+                "CFBundleName": "Beamer Dev",
+                "CFBundleDisplayName": "Beamer Dev",
+            }, plist_file)
+
     def test_explicit_adhoc_build_and_rosetta_probe_skip_identity_lookup(self):
+        self._set_dev_bundle_plist()
         result = self.run_rosetta_sign(BEAMER_SIGN_IDENTITY="-")
         self.assertEqual((self.root / "signed-with").read_text().splitlines()[0], "-")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "Beamer.app.fixture-identifier").read_text().strip(),
+                         "uk.co.kalkman.beamer.dev")
         signature = self.root / "Beamer Rosetta Probe.app.fixture-signature"
         self.assertEqual(signature.read_text().strip(), "-")
         probe_calls = [line for line in self.trace.read_text().splitlines()
@@ -941,7 +973,17 @@ class SignExistingTests(unittest.TestCase):
         self.assertNotIn("security find-identity", self.build_trace.read_text())
         self.assertNotIn("--keychain", self.trace.read_text())
 
+    def test_adhoc_and_self_signed_builds_refuse_release_bundle_id(self):
+        for identity in ("-", "Beamer Self Signed"):
+            with self.subTest(identity=identity):
+                self.trace.unlink(missing_ok=True)
+                result = self.run_rosetta_sign(BEAMER_SIGN_IDENTITY=identity)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("uk.co.kalkman.beamer.dev", result.stderr)
+                self.assertFalse(self.trace.exists())
+
     def test_adhoc_signature_must_have_no_team_or_authority(self):
+        self._set_dev_bundle_plist()
         for options in ({"ADHOC_TEAM": "OTHERTEAM1"}, {"ADHOC_AUTHORITY": "1"}):
             with self.subTest(options=options):
                 result = self.run_rosetta_sign(BEAMER_SIGN_IDENTITY="-", **options)
@@ -1123,13 +1165,13 @@ class DeclaredLocalizationsTests(unittest.TestCase):
 
         declared = captured["options"]["py2app"]["plist"]["CFBundleLocalizations"]
         self.assertEqual(declared, expected)
-        self.assertIn("pt-BR", declared)
-        self.assertIn("zh-Hans", declared)
-        self.assertIn("tr", declared)
+        self.assertEqual(len(declared), len(set(declared)))
+        self.assertTrue({"ru", "es", "pt-BR", "zh-Hans", "tr"} <= set(declared))
         self.assertTrue(all("_" not in code for code in declared))
 
         from core.i18n import LANGUAGES
-        self.assertEqual(set(declared), {code.replace("_", "-") for code in LANGUAGES})
+        written = plistlib.loads(plistlib.dumps({"CFBundleLocalizations": declared}))
+        self.assertEqual(set(written["CFBundleLocalizations"]), {code.replace("_", "-") for code in LANGUAGES})
 
     def test_bundle_localizations_derives_from_catalogue_directory(self):
         namespace, _ = self._run_setup()
@@ -1143,6 +1185,23 @@ class DeclaredLocalizationsTests(unittest.TestCase):
                 (root / name).write_text("", encoding="utf-8")
             self.assertEqual(bundle_localizations(root), ["en", "fr", "pt-BR", "zh-Hans"])
             self.assertEqual(bundle_localizations(root).count("pt-BR"), 1)
+
+    def test_dev_sign_identity_uses_dev_bundle_id_and_name(self):
+        cases = (
+            ("", "uk.co.kalkman.beamer", "Beamer"),
+            ("Developer ID Application: Toby Kalkman (YNL35YT683)", "uk.co.kalkman.beamer", "Beamer"),
+            ("-", "uk.co.kalkman.beamer.dev", "Beamer Dev"),
+            ("Beamer Self Signed", "uk.co.kalkman.beamer.dev", "Beamer Dev"),
+            ("Apple Development: Toby Kalkman", "uk.co.kalkman.beamer.dev", "Beamer Dev"),
+        )
+        for identity, expected_id, expected_name in cases:
+            with self.subTest(identity=identity):
+                with patch.dict(os.environ, {"BEAMER_SIGN_IDENTITY": identity, "BEAMER_DEV_BUILD": "0"}):
+                    _, captured = self._run_setup()
+                plist = captured["options"]["py2app"]["plist"]
+                self.assertEqual(plist["CFBundleIdentifier"], expected_id)
+                self.assertEqual(plist["CFBundleName"], expected_name)
+                self.assertEqual(plist["CFBundleDisplayName"], expected_name)
 
 
 class ToolchainJobCountTests(unittest.TestCase):

@@ -138,6 +138,8 @@ RADIUS = {
 # Every hover, pressed, focus and selected fill keeps this inner padding (horizontal, vertical)
 # between its edge and the control's content, so a highlight never hugs the words it marks.
 STATE_PADDING = (8, 3)
+# Text links use the same breathing room on both desktop toolkits.
+LINK_PADDING = (10, 5)
 
 # Cards own this inset; nested rows and control chrome do not add it again.
 CARD_PADDING = 16.0

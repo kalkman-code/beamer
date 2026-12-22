@@ -426,10 +426,13 @@ def _stop_process(process):
 class _LocalPlayback:
     """A separate helper owns restoration even if the capture pipe stalls."""
 
-    def __init__(self, helper, capture_pid, source_pid):
+    def __init__(self, helper, capture_pid, source_pid, *, level=0):
+        command = [helper, 'local-playback', str(capture_pid), str(source_pid)]
+        if level:
+            command.append(str(level))
+        self.level = level
         self.process = subprocess.Popen(
-            [helper, 'local-playback', str(capture_pid), str(source_pid)],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             creationflags=NO_WINDOW, bufsize=0, close_fds=True)
         self._stderr = bytearray()
         self._stderr_reader = threading.Thread(
@@ -449,6 +452,16 @@ class _LocalPlayback:
                 del self._stderr[:-4096]
         except (OSError, ValueError):
             pass
+
+    def set_level(self, level):
+        if level != self.level:
+            # One byte per change. The helper polls, so an unread level never fills the pipe in practice,
+            # and read_frame already stops the capture if the helper has gone.
+            try:
+                self.process.stdin.write(bytes([level]))
+                self.level = level
+            except (OSError, ValueError):
+                pass
 
     def error_detail(self):
         return bytes(self._stderr).decode('utf-8', 'replace').strip()[:512]
@@ -528,8 +541,15 @@ class WindowsCaptureWorker:
         self.stderr_reader.start()
         self.reader.start()
 
-    def mute_programme(self, helper, pid):
-        self._local_playback = _LocalPlayback(helper, self.process.pid, pid)
+    def mute_programme(self, helper, pid, *, level=0):
+        self._local_playback = _LocalPlayback(helper, self.process.pid, pid, level=level)
+
+    def set_local_level(self, level):
+        if self._local_playback is not None and not self.closed.is_set():
+            self._local_playback.set_level(level)
+
+    def local_playback_problem(self):
+        return ''  # A helper that cannot hold the level stops the capture in read_frame.
 
     def _drain_stderr(self):
         try:
@@ -672,6 +692,13 @@ class _MixedCapture:
         self.workers = workers
         self._on_close = on_close
         self._closed = False
+
+    def set_local_level(self, level):
+        for worker in self.workers:
+            worker.set_local_level(level)
+
+    def local_playback_problem(self):
+        return next(filter(None, (worker.local_playback_problem() for worker in self.workers)), '')
 
     def read_frame(self, timeout):
         if not isinstance(timeout, (int, float)) or not 0 < timeout <= 5:
@@ -1121,7 +1148,8 @@ class WindowsAudioAdapter:
                                                   and cap['exclude_verified']),
                         supports_per_app_routing=mixer_ok,
                         supports_per_app_remote_only=mixer_ok,
-                        supports_other_apps_exclusion=mixer_ok)
+                        supports_other_apps_exclusion=mixer_ok,
+                        supports_local_level=mixer_ok and feature_flags.audio_local_level_enabled())
 
     def snapshot_automatic(self, role):
         with self._lock:
@@ -1176,7 +1204,7 @@ class WindowsAudioAdapter:
             self._automatic_workers.add(worker)
             return worker
 
-    def capture_program(self, pids, *, mute_local=False):
+    def capture_program(self, pids, *, mute_local=False, local_level=0):
         """Capture one programme's PID set via WASAPI process loopback."""
         if not feature_flags.audio_mixer_enabled():
             raise OSError('Per-programme audio capture is disabled')
@@ -1193,7 +1221,7 @@ class WindowsAudioAdapter:
                 for pid in clean:
                     workers.append(WindowsCaptureWorker(self.helper, pid))
                     if mute_local:
-                        workers[-1].mute_programme(self.helper, pid)
+                        workers[-1].mute_programme(self.helper, pid, level=local_level)
             except BaseException:
                 for worker in workers:
                     worker.close()

@@ -299,6 +299,45 @@ class EffectLibraryTests(unittest.TestCase):
         self.assertFalse(any(value is not None for value in self.auditions))
         self.assertEqual(self.saved, [])
 
+    def test_escape_in_embedded_gallery_restores_without_closing_settings_window(self):
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+        class _DummyPreview(QWidget):
+            def __init__(self, key):
+                super().__init__()
+                self.effect_id = key
+                self.crossing_style = key
+                self.switching = False
+                self.playing_since = None
+                self._image = None
+
+            def set_effect(self, key, crossing_style, switching):
+                self.effect_id, self.crossing_style, self.switching = key, crossing_style, switching
+
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        auditions = []
+        gallery = EffectLibrary(
+            [("Glow", [("glow", "Glow", "Soft edge")]), ("Beam", [("beam", "Beam", "Edge line")])],
+            "glow",
+            on_change=lambda: None,
+            on_audition=auditions.append,
+            preview_factory=_DummyPreview,
+        )
+        layout.addWidget(gallery.view)
+        self.addCleanup(host.close)
+        self.addCleanup(host.deleteLater)
+        host.show()
+        self.app.processEvents()
+        button = gallery._family_buttons["Beam"]
+        button.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(button, Qt.Key.Key_Escape)
+        self.app.processEvents()
+        self.assertTrue(host.isVisible())
+        self.assertEqual(gallery.value, "glow")
+        self.assertIsNone(auditions[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

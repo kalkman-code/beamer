@@ -327,20 +327,24 @@ class EdgeGlow(QWidget):
             self.hide()
             return
         now = time.monotonic()
-        if edge != self._edge or part != self._part or owner != self._owner_override or self.isHidden():
+        was_hidden = self.isHidden()
+        geometry_changed = edge != self._edge or part != self._part or owner != self._owner_override
+        if was_hidden or geometry_changed:
             self._edge, self._part = edge, part
             self._owner_override = owner
             self._place(owner)
         self._state.push(pressure, crossed)
         self._updated_at = now
-        if self.isHidden():
+        if was_hidden:
             self._ticked_at = now
             self._dark = system_dark()
             self._state.restart()
             self.show()
             start_paced(self._timer, self)
-        keep_on_top(self)
-        self.update()
+        # The frame timer paints steady pressure changes at the display rate.
+        if was_hidden or geometry_changed or crossed:
+            keep_on_top(self)
+            self.update()
 
     def _place(self, owner_override=None) -> None:
         screens = QApplication.screens()

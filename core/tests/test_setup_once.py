@@ -634,6 +634,91 @@ class SetupTests(TestCase):
         self.assertTrue(setup.can_set_up_screen(self.b, peers=self.known[self.a]))
         peers_mock.assert_not_called()
 
+    def _route_for(self, ident):
+        def route(peer, _cap=setup_once.CAPABILITY):
+            if not self.connected:
+                return False, None
+            return True, lambda msg: (self.delivered.append((ident, peer, msg)), True)[1]
+        return route
+
+    def test_disconnected_startup_tick_does_not_throttle_media_setup_on_connect(self):
+        from core import key_routes
+        self.connected = False
+        book_a = SimpleNamespace(peers=lambda: self.known[self.a], setup_once_received=None)
+        book_b = SimpleNamespace(peers=lambda: self.known[self.b], setup_once_received=None)
+        sender = setup_once.DesktopSetup(
+            setup_once.journal(self.root / "mac_startup"), book_a, self.a,
+            self._route_for(self.a),
+            str, lambda *_: True, lambda *_: False, lambda *_: False, lambda: None, lambda: None)
+        target = setup_once.DesktopSetup(
+            setup_once.journal(self.root / "win_startup"), book_b, self.b,
+            self._route_for(self.b),
+            str, lambda *_: True, lambda *_: False, lambda *_: False, lambda: None, lambda: None)
+
+        # Persist target while offline, then cold-restart from disk and run migrate + poll offline.
+        routes = {name: self.b for name in key_routes.MEDIA_KEYS}
+        sender.migrate(None, "send", "send", routes)
+        sender.poll()
+        self.assertEqual(len(self.delivered), 0)
+
+        restarted = setup_once.DesktopSetup(
+            setup_once.journal(self.root / "mac_startup"), book_a, self.a,
+            self._route_for(self.a),
+            str, lambda *_: True, lambda *_: False, lambda *_: False, lambda: None, lambda: None)
+        restarted.queue._clock = lambda: self.now
+        restarted.migrate(None, "send", "send", routes)
+        restarted.poll()
+        self.assertEqual(len(self.delivered), 0)
+
+        # Link connects immediately (now is still 0, well inside RETRY_SECONDS): must bind at once.
+        self.connected = True
+        restarted.peer_connected(self.b)
+        while self.delivered:
+            source, dest, message = self.delivered.popleft()
+            (target if dest == self.b else restarted).receive(source, self.key, message)
+        self.assertTrue(target.media_allowed(self.a, self.key))
+        self.assertEqual(restarted.queue.decision(self.b, "media_receive"), "allowed")
+
+    def test_ensure_media_grant_reapplies_same_revision_without_overriding_declined(self):
+        book_a = SimpleNamespace(peers=lambda: self.known[self.a], setup_once_received=None)
+        book_b = SimpleNamespace(peers=lambda: self.known[self.b], setup_once_received=None)
+        sender = setup_once.DesktopSetup(
+            setup_once.journal(self.root / "mac_grant"), book_a, self.a,
+            self._route_for(self.a),
+            str, lambda *_: True, lambda *_: False, lambda *_: False, lambda: None, lambda: None)
+        target = setup_once.DesktopSetup(
+            setup_once.journal(self.root / "win_grant"), book_b, self.b,
+            self._route_for(self.b),
+            str, lambda *_: True, lambda *_: False, lambda *_: False, lambda: None, lambda: None)
+
+        sender.media_targets({self.b})
+        while self.delivered:
+            source, dest, message = self.delivered.popleft()
+            (target if dest == self.b else sender).receive(source, self.key, message)
+        self.assertEqual(sender.queue.decision(self.b, "media_receive"), "allowed")
+
+        # Target loses its setup-once journal on reinstall/restore; ensure_media_grant re-applies rev 1.
+        fresh_target = setup_once.DesktopSetup(
+            setup_once.journal(self.root / "win_grant_fresh"), book_b, self.b,
+            self._route_for(self.b),
+            str, lambda *_: True, lambda *_: False, lambda *_: False, lambda: None, lambda: None)
+        self.assertFalse(fresh_target.media_allowed(self.a, self.key))
+        self.assertTrue(sender.ensure_media_grant(self.b))
+        while self.delivered:
+            source, dest, message = self.delivered.popleft()
+            (fresh_target if dest == self.b else sender).receive(source, self.key, message)
+        self.assertTrue(fresh_target.media_allowed(self.a, self.key))
+        self.assertEqual(sender.queue._state[self.b]["out"]["media_receive"]["revision"], 1)
+
+        # When target revokes media keys, ensure_media_grant respects declined and never re-enables.
+        fresh_target.revoke_media(self.a)
+        while self.delivered:
+            source, dest, message = self.delivered.popleft()
+            (fresh_target if dest == self.b else sender).receive(source, self.key, message)
+        self.assertEqual(sender.queue.decision(self.b, "media_receive"), "declined")
+        self.assertFalse(sender.ensure_media_grant(self.b))
+        self.assertFalse(fresh_target.media_allowed(self.a, self.key))
+
 
 class SetupTransportTests(TestCase):
     def connect(self, client_caps, server_caps):

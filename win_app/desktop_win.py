@@ -301,8 +301,8 @@ def full_screen_app():
     return None
 
 
-def foreground_app():
-    """The foreground application's process name (without .exe), or None for Beamer/shell."""
+def foreground_app(*, path=False):
+    """The foreground application's process stem or executable path, excluding Beamer and the shell."""
     _require()
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
@@ -312,17 +312,17 @@ def foreground_app():
         return None
     if _window_class_name(hwnd) in _SHELL_CLASSES:
         return None
-    return _foreground_app_name(hwnd)
+    return _foreground_app_path(hwnd) if path else _foreground_app_name(hwnd)
 
 
 def foreground_app_ids() -> Tuple[str, ...]:
-    """Process identifiers (stem and executable name) for the foreground application."""
-    name = foreground_app()
-    if not name:
+    """Process stem, executable name and full path for the foreground application."""
+    path = foreground_app(path=True)
+    if not path:
         return ()
-    if name.lower().endswith(".exe") and len(name) > 4:
-        return (name[:-4], name)
-    return (name, f"{name}.exe")
+    name = path.rsplit("\\", 1)[-1]
+    stem = name[:-4] if name.lower().endswith(".exe") and len(name) > 4 else name
+    return (stem, name, path)
 
 
 def _window_process_id(hwnd):
@@ -411,6 +411,14 @@ def button_down(name: str) -> bool:
 
 
 def _foreground_app_name(hwnd=None):
+    path = _foreground_app_path(hwnd)
+    if path is None:
+        return None
+    name = path.rsplit("\\", 1)[-1]
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def _foreground_app_path(hwnd=None):
     if hwnd is None:
         hwnd = user32.GetForegroundWindow()
     if not hwnd:
@@ -421,12 +429,11 @@ def _foreground_app_name(hwnd=None):
     if not handle:
         return None
     try:
-        size = ctypes.c_ulong(260)
+        size = ctypes.c_ulong(32768)
         buffer = ctypes.create_unicode_buffer(size.value)
         if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
             return None
-        name = buffer.value.rsplit("\\", 1)[-1]
-        return name[:-4] if name.lower().endswith(".exe") else name
+        return buffer.value
     finally:
         kernel32.CloseHandle(handle)
 

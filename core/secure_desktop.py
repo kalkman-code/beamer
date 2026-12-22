@@ -79,7 +79,9 @@ def _sanitise_zone(zone, allowed_ids):
         cleaned["target_side"] = zone["target_side"]
     for span_key in ("contact_span", "target_span"):
         if span_key in zone and zone[span_key] is not None:
-            span = return_edge._normalised_span(zone[span_key])
+            normalise = (return_edge.normalise_contact_span
+                         if span_key == "contact_span" else return_edge._normalised_span)
+            span = normalise(zone[span_key])
             if span is None:
                 return None
             cleaned[span_key] = list(span)
@@ -365,6 +367,13 @@ class _SecureReceiver(receiver.LinkResponder):
             after.extend(self._end_locked(link))
             link.close()
             self._set_status(receiver.ServerState.ERROR, "Secure input desktop geometry failed")
+
+    def peers_changed(self):
+        # The worker polls every 200 ms: close stale links as soon as Winlogon leaves,
+        # even when the driver is briefly idle after clicking a UAC prompt.
+        if not self._check_available():
+            return
+        super().peers_changed()
 
     def _ready(self):
         try:

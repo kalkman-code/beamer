@@ -194,6 +194,43 @@ class BeamEditorUiTests(unittest.TestCase):
         self.assertTrue(page.cancel_capture.isHidden())
         page.deleteLater()
 
+    def test_cancel_capture_is_polled_only_while_armed_and_shown(self):
+        class Owner:
+            _beam_capture = type("Capture", (), {"active": False})()
+
+            def cancel(self):
+                pass
+
+        owner = Owner()
+        page = BeamSettingsPage(
+            self.store, capture_available=True, capture_reason="",
+            preferences={}, on_preferences=lambda _changes: True, on_cancel_capture=owner.cancel,
+        )
+        self.addCleanup(page.deleteLater)
+        page.show()
+        self.assertFalse(page._capture_timer.isActive())
+        # Arming alone, with no feedback message, shows the button and starts the poll.
+        owner._beam_capture.active = True
+        page.capture_armed()
+        self.assertFalse(page.cancel_capture.isHidden())
+        self.assertTrue(page._capture_timer.isActive())
+        page.hide()
+        self.assertFalse(page._capture_timer.isActive())
+        page.show()
+        self.assertTrue(page._capture_timer.isActive())
+        owner._beam_capture.active = False
+        QTest.qWait(250)
+        self.assertTrue(page.cancel_capture.isHidden())
+        self.assertFalse(page._capture_timer.isActive())
+        # A page armed while hidden picks the capture up when it is shown.
+        page.hide()
+        owner._beam_capture.active = True
+        page.capture_armed()
+        self.assertFalse(page._capture_timer.isActive())
+        page.show()
+        self.assertFalse(page.cancel_capture.isHidden())
+        self.assertTrue(page._capture_timer.isActive())
+
     def test_changing_set_can_be_cancelled_without_losing_editor_state(self):
         self.page._new_action()
         self.page.name.setText("Unsaved")

@@ -94,7 +94,7 @@ class ScreenNumber(QWidget):
         painter.setBrush(QColor(tokens.PALETTE["panel"]))
         painter.setPen(QPen(QColor(tokens.PALETTE["edge"]), 1.0))
         painter.drawRoundedRect(card, 12, 12)
-        painter.setFont(theme.mono_font(size * 0.54, 700))
+        painter.setFont(theme.mono_font(size * 0.54, 700, exact=True))
         painter.setPen(QColor(tokens.PALETTE["ink"]))
         painter.drawText(card, Qt.AlignmentFlag.AlignCenter, str(self.number))
 

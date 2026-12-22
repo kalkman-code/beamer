@@ -1074,6 +1074,34 @@ class ControllerTests(unittest.TestCase):
             controller._check_tap_watchdog()
         self.assertTrue(controller.redirecting)
 
+    def test_hid_input_the_tap_never_asks_for_does_not_send_input_home(self):
+        class GestureOnlyHIDQuartz(FakeQuartz):
+            kCGEventSourceStateHIDSystemState = 1
+            kCGAnyInputEventType = 0
+            any_age = 25.0
+
+            @classmethod
+            def CGEventSourceSecondsSinceLastEventType(cls, source, event_type):
+                return cls.any_age if event_type == cls.kCGAnyInputEventType else 25.0
+
+        controller = make_controller(self.clock, quartz=GestureOnlyHIDQuartz, cleanup=self.addCleanup)
+        self.addCleanup(controller.stop_event.set)
+        bring_up(controller)
+        controller.event_tap = object()
+        event = {FakeQuartz.kCGMouseEventDeltaX: 1, FakeQuartz.kCGMouseEventDeltaY: 0}
+        controller._event_tap_callback(None, FakeQuartz.kCGEventMouseMoved, event, None)
+        self.assertTrue(controller.set_redirecting(True))
+        self.clock.value += 3.0
+        GestureOnlyHIDQuartz.any_age = 0.0
+        with self.assertNoLogs(controller.logger, level="WARNING"):
+            controller._check_tap_watchdog()
+            self.clock.value += 2.5
+            controller._check_tap_watchdog()
+            self.clock.value += 10.0
+            controller._check_tap_watchdog()
+        self.assertTrue(controller.redirecting)
+        self.assertTrue(controller.owner.away)
+
     def test_watchdog_logs_one_info_line_with_evidence_when_sending_input_home(self):
         class DetailedHIDQuartz(FakeQuartz):
             hid_ages = {
@@ -2544,8 +2572,15 @@ class CrossingWiringTests(unittest.TestCase):
 
         self.controller.crossing_paused = False
         self.controller._peers_up.clear()
+        self.assertFalse(self.controller.cfg.crossing["own_screens_resistance"])
         event, returned = self._move(105, 50, 10)
-        # A local display still owns this seam when the remote peer is offline.
+        self.assertIs(returned, event)
+        self.assertEqual(FakeQuartz.warp_calls, [])
+        self.assertEqual(self.controller.crossing.pressure, 0.0)
+
+        self.controller.cfg.crossing["own_screens_resistance"] = True
+        self.controller._local_screens_pointer = None
+        event, returned = self._move(105, 50, 10)
         self.assertIsNone(returned)
         self.assertEqual(FakeQuartz.warp_calls, [(99, 50)])
         self.assertFalse(self.controller.redirecting)
@@ -3071,6 +3106,48 @@ class LocalScreensWiringTests(unittest.TestCase):
         self.assertEqual(FakeQuartz.warp_calls, [(99, 50)])
         self.assertEqual(len(self.controller.book.peers()), 0)
         self.assertEqual(self.feedback[0][-1], (0, 0, 100, 100))
+
+    def crossed_freely(self):
+        FakeQuartz.reset_cursor_spies()
+        self.feedback.clear()
+        self.controller.local_screens.reset()
+        self.controller._local_screens_pointer = None
+        event = {
+            "location": (105, 50),
+            FakeQuartz.kCGMouseEventDeltaX: 10,
+            FakeQuartz.kCGMouseEventDeltaY: 0,
+        }
+        self.clock.value += 0.01
+        returned = self.controller._handle_local_mouse(FakeQuartz.kCGEventMouseMoved, event)
+        if returned is event:
+            self.assertEqual(FakeQuartz.warp_calls, [])
+            self.assertEqual(self.feedback, [])
+            return True
+        self.assertIsNone(returned)
+        self.assertEqual(FakeQuartz.warp_calls, [(99, 50)])
+        return False
+
+    def test_own_screens_switch_reaches_the_running_controller(self):
+        from core import crossing_resistance
+
+        crossing = self.controller.cfg.crossing
+        tracker = self.controller.local_screens
+        seam = crossing_resistance.pair("0", "", "1")
+        for name, overrides in (("same on", {"same": True, "distances": {}}),
+                                ("same off, seam set", {"same": False, "distances": {seam: 60}}),
+                                ("same off, seam unset", {"same": False, "distances": {}})):
+            with self.subTest(map=name):
+                crossing[crossing_resistance.KEY] = overrides
+                crossing["own_screens_resistance"] = True
+                self.assertFalse(self.crossed_freely())
+                self.assertEqual(self.feedback[0][4], overrides["distances"].get(seam, crossing["resistance_px"]))
+                crossing["own_screens_resistance"] = False
+                self.assertTrue(self.crossed_freely())
+                del crossing["own_screens_resistance"]
+                self.assertTrue(self.crossed_freely())
+                crossing["own_screens_resistance"] = True
+                self.assertFalse(self.crossed_freely())
+        self.assertIs(self.controller.local_screens, tracker)
 
     def test_local_full_screen_hold_is_independent_of_resistance(self):
         self.controller.cfg.crossing["own_screens_resistance"] = False
@@ -3913,8 +3990,10 @@ class Wave12BridgeWiringTests(unittest.TestCase):
         ctrl, _clock = self._controller(cfg=cfg)
         ctrl.foreground_app = ("com.riotgames.valorant", "Valorant")
         self.assertEqual(ctrl.full_screen_app, "Valorant")
+        self.assertEqual(ctrl.excluded_crossing_app, "Valorant")
         ctrl.foreground_app = ("com.apple.Safari", "Safari")
         self.assertIsNone(ctrl.full_screen_app)
+        self.assertIsNone(ctrl.excluded_crossing_app)
 
     def test_cursor_centering_on_shortcut_and_edge_arrivals(self):
         cfg = crossing_config(PAIRED_TOKEN, cursor_centering="shortcut")

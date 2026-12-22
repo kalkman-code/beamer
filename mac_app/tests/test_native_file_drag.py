@@ -43,6 +43,8 @@ class EdgePanelTests(unittest.TestCase):
                 self.assertTrue(x <= point[0] < x + width and y <= point[1] < y + height)
 
     def require_uncovered(self, point):
+        if os.environ.get("BEAMER_LIVE_DESKTOP_TESTS") != "1":
+            self.skipTest("live desktop window-server hit test requires BEAMER_LIVE_DESKTOP_TESTS=1")
         owner = _covering_window(point)
         if owner:
             self.skipTest(f"the live desktop covers {tuple(point)} with {owner} (screen locked or an overlay app)")
@@ -91,33 +93,34 @@ class EdgePanelTests(unittest.TestCase):
             panel.close()
 
     def test_pointer_probe_logs_once_per_press_with_the_window_under_the_pointer(self):
-        AppKit.NSApplication.sharedApplication()
-        screen = AppKit.NSScreen.mainScreen().frame()
-        frame = AppKit.NSMakeRect(screen.origin.x + 450,
-                                 screen.origin.y + screen.size.height - 2, 150, 2)
-        panel = drag._panel(frame)
+        frame = AppKit.NSMakeRect(450, 998, 150, 2)
+        panel = mock.Mock()
+        panel.frame.return_value = ((frame.origin.x, frame.origin.y), (frame.size.width, frame.size.height))
+        panel.isVisible.return_value = True
+        panel.windowNumber.return_value = 9001
         adapter = drag.NativeFileDrag.alloc().init()
         adapter.targets, adapter._probe = [panel], None
-        try:
-            panel.setContentView_(drag.EdgeView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 150, 2)))
-            panel.orderFrontRegardless()
-            Foundation.NSRunLoop.currentRunLoop().runUntilDate_(
-                Foundation.NSDate.dateWithTimeIntervalSinceNow_(.5))
-            outside = Foundation.NSMakePoint(frame.origin.x + 75, frame.origin.y - 50)
-            inside = Foundation.NSMakePoint(frame.origin.x + 75, frame.origin.y + 1)
-            self.require_uncovered((inside.x, inside.y))
-            with self.assertLogs("Beamer", level="INFO") as captured, \
-                    mock.patch.object(drag.AppKit, "NSEvent", mock.Mock(**{"mouseLocation.side_effect": [outside, inside, inside]})):
-                adapter._probe_pointer()
-                adapter._probe_pointer()
-                adapter._probe_pointer()
-                drag.LOGGER.info("end")
-            probes = [line for line in captured.output if "pointer at edge target" in line]
-            self.assertEqual(1, len(probes))
-            self.assertIn("drag_session_started=False under_point=target", probes[0])
-        finally:
-            panel.orderOut_(None)
-            panel.close()
+        outside = Foundation.NSMakePoint(frame.origin.x + 75, frame.origin.y - 50)
+        inside = Foundation.NSMakePoint(frame.origin.x + 75, frame.origin.y + 1)
+        pasteboard = mock.Mock(changeCount=mock.Mock(return_value=7))
+        window_cls = mock.Mock(windowNumberAtPoint_belowWindowWithWindowNumber_=mock.Mock(return_value=9001))
+        with self.assertLogs("Beamer", level="INFO") as captured, \
+                mock.patch.object(drag.AppKit, "NSPasteboard", mock.Mock(
+                    pasteboardWithName_=mock.Mock(return_value=pasteboard),
+                    NSPasteboardNameDrag="drag")), \
+                mock.patch.object(drag.AppKit, "NSEvent", mock.Mock(**{"mouseLocation.side_effect": [outside, inside, inside]})), \
+                mock.patch.object(drag.AppKit, "NSWindow", window_cls), \
+                mock.patch.object(drag.Quartz, "CGWindowListCopyWindowInfo", return_value=[{
+                    drag.Quartz.kCGWindowOwnerName: "Beamer",
+                    drag.Quartz.kCGWindowLayer: AppKit.NSStatusWindowLevel,
+                }]):
+            adapter._probe_pointer()
+            adapter._probe_pointer()
+            adapter._probe_pointer()
+            drag.LOGGER.info("end")
+        probes = [line for line in captured.output if "pointer at edge target" in line]
+        self.assertEqual(1, len(probes))
+        self.assertIn("drag_session_started=False under_point=target", probes[0])
 
 
 class TimerTests(unittest.TestCase):

@@ -18,10 +18,13 @@ for entry in (ROOT, ROOT / "win_app", ROOT / "win_app" / "tests"):
 
 try:
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QWidget
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit, QWidget
     import app_config
     import kvm_bridge_win as kvm
+    import machines_win
     import theme
+    import tokens
     from core import protocol
     from core.tests import responder_harness
     from phone_features_fixture import phone_features
@@ -82,6 +85,82 @@ class FreshStartFontTests(unittest.TestCase):
             if family not in (chosen, mono):
                 stale.append(f"{type(widget).__name__} {text[:30]!r} in {family}")
         self.assertEqual(stale, [])
+
+    def test_saved_zoomed_window_adopts_saved_font_and_retargets_while_hidden(self):
+        theme.init_fonts("default")
+        self.app.setFont(theme.font(theme.TYPE["body"]))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="beamer-zoom-font-")))
+        settings = app_config.migrate(None, machine_id=protocol.id_text(responder_harness.HERE))
+        settings.update(port=responder_harness.free_port(), check_updates=False, ui_font="readable", ui_zoom=1.25)
+        settings["peers"] = [responder_harness.entry(responder_harness.B, "Synthetic workstation", side="right")]
+        path = folder / "settings.json"
+        app_config.write_settings(path, settings)
+
+        window = SyntheticWindow(path, input_controller_available=False)
+        window.full_screen_timer.stop()
+        window.refresh_timer.stop()
+        window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+
+        def close_zoomed():
+            window.server.stop()
+            if window.beam_endpoint is not None and window.beam_endpoint.runtime is not None:
+                window.beam_endpoint.runtime.close()
+            window.close()
+            window.deleteLater()
+            self.app.processEvents()
+
+        self.addCleanup(close_zoomed)
+
+        # Saved zoomed: _zoom_content lives in ZoomView's scene (parentless), yet startup
+        # already styled, adopted and measured it before first show.
+        self.assertIsNone(window._zoom_content.parentWidget())
+        self.assertIsNotNone(getattr(window._zoom_content, "_beamer_appearance", None))
+        window.resize(1100, 900)
+        window.show()
+        self.app.processEvents()
+
+        def stale_in_zoom_content():
+            chosen = (theme.sans(), theme.mono())
+            bad = []
+            for widget in (window._zoom_content, *window._zoom_content.findChildren(QWidget)):
+                if not isinstance(widget, (QAbstractButton, QComboBox, QLabel, QLineEdit)):
+                    continue
+                text = widget.currentText() if isinstance(widget, QComboBox) else widget.text()
+                if not text.strip():
+                    continue
+                family = widget.font().family()
+                if family not in chosen:
+                    bad.append(f"{type(widget).__name__} {text[:30]!r} in {family}")
+            return bad
+
+        self.assertEqual(stale_in_zoom_content(), [])
+        view = window.appearance_choice.view
+        self.assertEqual({button.y() for button in view.buttons}, {0})
+
+        # Live font switch while hidden/zoomed must still retarget parentless _zoom_content
+        # and keep static mono inputs on PreferDefaultHinting under bundled Hanken Grotesk.
+        window._zoom_content.hide()
+        self.app.processEvents()
+        window._ui_font_chosen("default")
+        self.app.processEvents()
+        self.assertEqual(stale_in_zoom_content(), [])
+        for entry in window.custom_colour_stops:
+            self.assertEqual(entry.font().family(), tokens.MONO_FAMILY)
+            self.assertEqual(entry.font().hintingPreference(), QFont.HintingPreference.PreferDefaultHinting)
+            self.assertEqual(entry.font().styleStrategy(), QFont.StyleStrategy.PreferDefault)
+        pair_edits = [
+            widget for widget in window._zoom_content.findChildren(QWidget)
+            if isinstance(widget, machines_win.PairCodeEdit)
+        ]
+        self.assertTrue(pair_edits)
+        for edit in pair_edits:
+            self.assertEqual(edit.font().family(), tokens.MONO_FAMILY)
+            self.assertEqual(edit.font().hintingPreference(), QFont.HintingPreference.PreferDefaultHinting)
+            self.assertEqual(edit.font().styleStrategy(), QFont.StyleStrategy.PreferDefault)
+
+        window._ui_font_chosen("system")
+        self.app.processEvents()
+        self.assertEqual(stale_in_zoom_content(), [])
 
 
 if __name__ == "__main__":

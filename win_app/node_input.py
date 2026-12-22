@@ -57,6 +57,8 @@ class Backend:
         if hasattr(self.hooks, 'barriers_from'):
             self.hooks.barriers_from(self.sender.zone_models)
             self.hooks.on_home = self.release
+            if hasattr(self.hooks, 'notify_away'):
+                self.sender.capture_away_notify = self.hooks.notify_away
             self.sender.input_held = lambda: self.hooks.holding
             self.sender.push_out = lambda peer, accepted, refused: self.hooks.push_through(
                 self.sender.models_toward(peer), accepted, refused)

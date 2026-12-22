@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from core import crossing_gate
 from core.tests.app_methods import load_methods
 from core.tests.test_ui_refresh_scheduling import Timer
 
@@ -11,8 +12,9 @@ from core.tests.test_ui_refresh_scheduling import Timer
 class IdleDiagnosticClockTests(unittest.TestCase):
     def window(self, interval=1000):
         cls = load_methods('win_app/kvm_bridge_win.py', 'WindowsApplication',
-            ['_refresh_window_tick', '_refresh_window', '_hide_addresses'],
-            dict(theme=SimpleNamespace(state_tone=lambda _state: 'signal'), LOGGER=Mock()))
+            ['_refresh_window_tick', '_refresh_window', '_hide_addresses', '_refresh_crossing_exclusion_status'],
+            dict(theme=SimpleNamespace(state_tone=lambda _state: 'signal'), LOGGER=Mock(),
+                 crossing_gate=crossing_gate))
         window = cls()
         window._closing = False
         window._settings_window_active = lambda **_kwargs: True

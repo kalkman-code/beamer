@@ -9,7 +9,8 @@ from core import feature_flags
 
 
 def _reload_pages():
-    for name in ("pages_win", "win_app.pages_win", "pages", "mac_app.pages"):
+    for name in ("core.support_matrix", "support_matrix", "mac_app.support_matrix",
+                 "pages_win", "win_app.pages_win", "pages", "mac_app.pages"):
         module = sys.modules.get(name)
         if module is not None:
             importlib.reload(module)

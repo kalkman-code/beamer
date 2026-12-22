@@ -52,6 +52,20 @@ def _write_minimal_settings(folder: Path, **overrides) -> Path:
 class AppConfig16Tests(unittest.TestCase):
     """Pure-Python persistence and validation tests for every new 1.6.0 config field."""
 
+    def test_migrates_legacy_app_pause_list(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = _write_minimal_settings(Path(folder))
+            raw = json.loads(path.read_text())
+            raw.pop("crossing_excluded_apps", None)
+            raw["pause_while_frontmost"] = [r"C:\Games\Game.exe"]
+            path.write_text(json.dumps(raw))
+            cfg = app_config.load_config(path, unpaired_ok=True)
+            self.assertEqual(cfg.crossing_excluded_apps, [r"C:\Games\Game.exe"])
+            app_config.save_config(path, cfg)
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved["crossing_excluded_apps"], cfg.crossing_excluded_apps)
+            self.assertNotIn("pause_while_frontmost", saved)
+
     def test_defaults_match_16_contract(self):
         cfg = app_config.default_config()
         self.assertIs(cfg.escape_home, False)
@@ -288,6 +302,14 @@ class GroupedUi16QtTests(unittest.TestCase):
             ["Steam", "Overwatch.exe"],
         )
 
+        window.sender.foreground_app = ("Steam", "Steam.exe")
+        window._refresh_crossing_exclusion_status()
+        self.assertEqual(window.crossing_exclusions_status.text(), "Crossing paused while Steam is in front.")
+        self.assertFalse(window.crossing_exclusions_status.isHidden())
+        window.sender.foreground_app = ("Other", "Other.exe")
+        window._refresh_crossing_exclusion_status()
+        self.assertTrue(window.crossing_exclusions_status.isHidden())
+
         # Own-screens drag bypass (#31 / PR #40)
         self.assertTrue(window.own_screens_drag_bypass_switch.isChecked())
         window.own_screens_drag_bypass_switch.setChecked(False)
@@ -335,7 +357,7 @@ class GroupedUi16QtTests(unittest.TestCase):
             self.assertEqual(app_config.load_config(path, unpaired_ok=True).ui_font, "readable")
             self.assertEqual(theme.ui_font_choice(), "readable")
         finally:
-            theme.apply_ui_font(ui_font.DEFAULT, windows=(window,))
+            theme.apply_ui_font(ui_font.DEFAULT)
 
     def test_identity_advertises_new_capabilities_and_linux_file_drag(self):
         window, _path = self._window()

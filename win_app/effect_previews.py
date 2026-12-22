@@ -85,8 +85,8 @@ class ShakeStill(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(theme.colour("well")))
-        elapsed = min(max(0.0, time.monotonic() - self.playing_since), shake_effects.DURATION - 0.01) \
-            if self.playing_since is not None else 0.35
+        elapsed = (min(max(0.0, time.monotonic() - self.playing_since), shake_effects.DURATION - 0.01)
+                   if self.playing_since is not None and not system_reduced_motion() else 0.35)
         pen = shake_effects.frame(self.animation, elapsed, (self.width() / 2, self.height() / 2),
                                   dark=theme.is_dark())
         if pen is not None:

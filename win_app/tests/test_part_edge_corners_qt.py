@@ -169,17 +169,25 @@ class PartEdgeCornersTests(unittest.TestCase):
         window._layout_dropped(layout, peer)
         parity.settle(window)
         canvas = window.atlas_canvas
-        grip = canvas._resize_grip_rect(peer)
-        self.assertLessEqual(grip.width(), 5)
+        self.assertIsNone(canvas._resize_grip_rect(peer))
         band = band_point(canvas, "end", "right")
         self.assertEqual(canvas._third_at(QPointF(band)), (peer, "end"))
         self.assertIsNone(canvas._resize_at(QPointF(band)))
-        outside = QPointF(grip.right() + 8, grip.bottom() + 4)
-        self.assertIsNone(canvas._third_at(outside))
-        self.assertEqual(canvas._resize_at(outside), peer)
-        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=outside.toPoint())
+        rect = canvas.tile_rect(peer)
+        steps = 0
+        while rect.width() < 2 * diagram.RESIZE_GRIP and steps < 20:
+            canvas.viewport.zoom_at(rect.center().x(), rect.center().y(), canvas.width(), canvas.height(), 0.5)
+            canvas._geometry()
+            rect = canvas.tile_rect(peer)
+            steps += 1
+        grip = canvas._resize_grip_rect(peer)
+        self.assertIsNotNone(grip)
+        inside = QPointF(grip.right() - 2, grip.bottom() - 2)
+        self.assertIsNone(canvas._third_at(inside))
+        self.assertEqual(canvas._resize_at(inside), peer)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=inside.toPoint())
         self.assertTrue(canvas._resizing)
-        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=outside.toPoint())
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=inside.toPoint())
 
     def test_band_is_five_pixels_wide_and_available_when_edge_is_off(self):
         window, peer = self.window, self.peers[0]["id"]

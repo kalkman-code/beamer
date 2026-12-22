@@ -505,7 +505,13 @@ def refresh_fonts(view, *, seen=None, visible_only: bool = False) -> None:
         refresh(view)
     view.setNeedsLayout_(True)
     view.setNeedsDisplay_(True)
-    for subview in view.subviews() or ():
+    try:
+        import closed_rows
+    except ImportError:
+        subviews = view.subviews() or ()
+    else:
+        subviews = closed_rows.subviews(view)
+    for subview in subviews:
         refresh_fonts(subview, seen=seen, visible_only=visible_only)
 
 
@@ -540,9 +546,12 @@ class AppearanceWatch(AppKit.NSObject):
         return self
 
     def observeValueForKeyPath_ofObject_change_context_(self, _path, _object, _change, _context):
-        self.callback()
+        callback = self.callback
+        if callback is not None:
+            callback()
 
     def stop(self):
+        self.callback = None
         if not self._watching:
             return
         self._watching = False

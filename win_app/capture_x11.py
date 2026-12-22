@@ -741,6 +741,10 @@ class Hooks:
     def pointer_position(self):
         return self._last_pointer_position
 
+    def sync_pointer_position(self, point) -> None:
+        """Record a programmatic cursor warp (e.g. return landing) that makes no raw XInput move."""
+        self._last_pointer_position = None if point is None else (int(point[0]), int(point[1]))
+
     def configure_seams(self, monitors, resistance_px: int, display_map=None, models=()) -> None:
         """Enable X11 internal-monitor seam holds using X root-pixel rectangles.
 

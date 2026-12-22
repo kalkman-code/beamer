@@ -1,7 +1,10 @@
+import gc
 import json
 import unittest
+import weakref
 
 import AppKit
+import objc
 
 from core import crossing_designs
 
@@ -103,6 +106,26 @@ class NodeEditorTests(unittest.TestCase):
         self.assertEqual(1, len(self.editor.draft.policy['targets']))
         self.assertEqual(1, self.editor.routes.numberOfItems())
         self.assertEqual('display-1', self.editor.draft.policy['targets'][0]['display'])
+
+    def test_discarded_editor_is_collected_after_close(self):
+        session = Session()
+        with objc.autorelease_pool():
+            editor = NodeEditor(session)
+            editor.peers.selectItemAtIndex_(1)
+            AppKit.NSApp.sendAction_to_from_(editor.peers.action(), editor.peers.target(), editor.peers)
+            self.click(editor.consent)
+            self.click(editor.actions['manage'])
+            self.assertEqual('manage', session.calls[-1][0])
+            action = editor.actions['manage'].target()
+            reference = weakref.ref(editor)
+            editor.window.close()
+            del editor
+            gc.collect()
+        gc.collect()
+        self.assertIsNone(reference(), 'Native action callbacks retain the discarded editor')
+        calls_before = len(session.calls)
+        action.fire_(None)
+        self.assertEqual(calls_before, len(session.calls))
 
 
 if __name__ == '__main__':

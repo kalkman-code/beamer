@@ -241,6 +241,65 @@ class MacKeyboardLayoutLanguageTests(unittest.TestCase):
         queued[0]()  # Late delivery after cancellation must do nothing.
         self.assertEqual(calls, [])
 
+    def test_select_language_waits_for_already_started_call_past_timeout(self):
+        keyboard_layout._language = "en"
+        queued, outcomes, changes = [], [], []
+        posted, admitted, release = threading.Event(), threading.Event(), threading.Event()
+
+        def post(callback):
+            queued.append(callback)
+            posted.set()
+
+        def native(language, allowed=None):
+            admitted.set()
+            if not release.wait(3.0):
+                raise RuntimeError("Fake native selection was not released")
+            changes.append(language)
+            return True
+
+        with mock.patch.object(keyboard_layout, "_select_language", side_effect=native), \
+                mock.patch.object(keyboard_layout, "_dispatch_on_main", side_effect=post):
+            worker = threading.Thread(target=lambda: outcomes.append(keyboard_layout.select_language("ru", timeout=0.05)))
+            executor = None
+            worker.start()
+            try:
+                self.assertTrue(posted.wait(2.0))
+                executor = threading.Thread(target=queued[0])
+                executor.start()
+                self.assertTrue(admitted.wait(2.0))
+                worker.join(0.15)
+                self.assertTrue(worker.is_alive())
+                self.assertEqual(outcomes, [])
+                self.assertEqual(changes, [])
+            finally:
+                release.set()
+                worker.join(3.0)
+                if executor is not None:
+                    executor.join(3.0)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(executor.is_alive())
+            self.assertEqual(outcomes, [True])
+            self.assertEqual(changes, ["ru"])
+
+    def test_select_language_respects_admit_callback_on_and_off_main_thread(self):
+        keyboard_layout._language = "en"
+        with mock.patch.object(keyboard_layout, "_select_language", return_value=True) as native:
+            self.assertFalse(keyboard_layout.select_language("ru", admit=lambda _op: False))
+            native.assert_not_called()
+            self.assertTrue(keyboard_layout.select_language("ru", admit=lambda op: op()))
+            native.assert_called_once_with("ru", allowed=keyboard_layout.keyboard_sync.LANGUAGES)
+
+        with mock.patch.object(keyboard_layout, "_select_language", return_value=True) as native, \
+                mock.patch.object(keyboard_layout, "_dispatch_on_main", side_effect=lambda fn: fn()):
+            out = []
+            t = threading.Thread(
+                target=lambda: out.append(keyboard_layout.select_language("ru", timeout=0.5, admit=lambda _op: False))
+            )
+            t.start()
+            t.join(2.0)
+            self.assertEqual(out, [False])
+            native.assert_not_called()
+
     def test_carbon_ctypes_tis_filtering_and_cfrelease(self):
         # Exercise _Carbon's CoreFoundation/TIS helpers with pure-Python ctypes stubs.
         carbon = keyboard_layout._Carbon.__new__(keyboard_layout._Carbon)
@@ -310,6 +369,175 @@ class MacKeyboardLayoutLanguageTests(unittest.TestCase):
         if current is not None:
             self.assertIsInstance(current, str)
             self.assertTrue(2 <= len(current) <= 3)
+
+
+class FnLanguageControllerTests(unittest.TestCase):
+    def setUp(self):
+        import bridge
+        from bridge_fakes import (
+            PAIRED_TOKEN,
+            FakeClipboard,
+            FakeClock,
+            make_config,
+            quiet_logger,
+            redirect_to,
+            stop_controller,
+        )
+        from core import protocol
+        from fake_link import PEER_ID, FakeLink, bring_up
+
+        self.bridge = bridge
+        self.protocol = protocol
+        cfg = make_config(PAIRED_TOKEN)
+        cfg.keyboard_sync = True
+        self.controller = bridge.KVMController(
+            cfg,
+            logger=quiet_logger(),
+            quartz=Q,
+            clock=FakeClock(),
+            clipboard=FakeClipboard(),
+            link_factory=FakeLink,
+            desktop_bounds=lambda: (0, 0, 1920, 1080),
+        )
+        self.addCleanup(stop_controller, self.controller)
+        self.link = bring_up(self.controller, PEER_ID, caps=("text", protocol.INPUT_LANGUAGE_CAPABILITY))
+        redirect_to(self.controller, self.link.peer_id)
+        self.link.sent.clear()
+
+    def tap(self):
+        for down in (True, False):
+            self.controller._event_tap_callback(None, Q.kCGEventFlagsChanged, fn(down), None)
+        while not self.controller.outbound.empty():
+            self.controller._process_outbound(self.controller.outbound.get_nowait())
+
+    def test_fn_toggle_passes_admit_and_sends_input_language(self):
+        language = ["ru"]
+
+        def select(value, *, admit):
+            def operation():
+                language[0] = value
+                return True
+            return admit(operation)
+
+        with mock.patch.object(keyboard_layout, "current_language", side_effect=lambda: language[0]), \
+                mock.patch.object(keyboard_layout, "select_language", side_effect=select) as selected, \
+                mock.patch.object(self.controller, "_alert") as alert:
+            self.tap()
+        selected.assert_called_once_with("en", admit=mock.ANY)
+        alert.assert_not_called()
+        self.assertEqual(
+            [m for m in self.link.sent if m.get("type") == self.protocol.MSG_INPUT_LANGUAGE],
+            [{"type": self.protocol.MSG_INPUT_LANGUAGE, "data": {"language": "en"}}],
+        )
+
+    def test_visit_ending_while_queued_prevents_native_selection_and_alert(self):
+        queued = []
+        posted = threading.Event()
+
+        def post(callback):
+            queued.append(callback)
+            posted.set()
+
+        with mock.patch.object(keyboard_layout, "current_language", return_value="en"), \
+                mock.patch.object(keyboard_layout, "_select_language") as native, \
+                mock.patch.object(keyboard_layout, "_dispatch_on_main", side_effect=post), \
+                mock.patch.object(self.controller, "_alert") as alert:
+            worker = threading.Thread(target=self.tap)
+            worker.start()
+            try:
+                self.assertTrue(posted.wait(2.0))
+                self.controller._step(lambda owner: owner.go(None))
+                queued[0]()
+                worker.join(3.0)
+            finally:
+                worker.join(3.0)
+            self.assertFalse(worker.is_alive())
+            native.assert_not_called()
+            alert.assert_not_called()
+        self.assertFalse(any(m.get("type") == self.protocol.MSG_INPUT_LANGUAGE for m in self.link.sent))
+
+    def test_admitted_selection_precedes_ownership_release(self):
+        queued, order = [], []
+        posted, admitted, release, home = [threading.Event() for _ in range(4)]
+
+        def post(callback):
+            queued.append(callback)
+            posted.set()
+
+        def native(_language, allowed=None):
+            admitted.set()
+            if not release.wait(3.0):
+                raise RuntimeError("Fake native selection was not released")
+            order.append("selected")
+            return True
+
+        def return_home():
+            self.controller._step(lambda owner: owner.go(None))
+            order.append("home")
+            home.set()
+
+        with mock.patch.object(keyboard_layout, "current_language", return_value="en"), \
+                mock.patch.object(keyboard_layout, "_select_language", side_effect=native), \
+                mock.patch.object(keyboard_layout, "_dispatch_on_main", side_effect=post):
+            worker, executor, owner = threading.Thread(target=self.tap), None, None
+            worker.start()
+            try:
+                self.assertTrue(posted.wait(2.0))
+                executor = threading.Thread(target=queued[0])
+                executor.start()
+                self.assertTrue(admitted.wait(2.0))
+                owner = threading.Thread(target=return_home)
+                owner.start()
+                self.assertFalse(home.wait(0.05))
+            finally:
+                release.set()
+                worker.join(3.0)
+                for thread in (executor, owner):
+                    if thread is not None:
+                        thread.join(3.0)
+            self.assertFalse(any(thread is not None and thread.is_alive()
+                                 for thread in (worker, executor, owner)))
+        self.assertEqual(order, ["selected", "home"])
+
+    def test_wire_send_does_not_cross_into_a_new_visit(self):
+        original_step = self.controller._step
+        original_target = self.controller._fn_sync_target()
+        self.assertIsNotNone(original_target)
+        raced = False
+
+        def step(call):
+            nonlocal raced
+            if not raced:
+                raced = True
+                original_step(lambda owner: owner.go(None))
+                original_step(lambda owner: owner.go(self.link.peer_id))
+                self.assertIsNotNone(self.controller._fn_sync_target())
+                self.assertNotEqual(original_target, self.controller._fn_sync_target())
+            return original_step(call)
+
+        def select(_language, *, admit):
+            return admit(lambda: True)
+
+        with mock.patch.object(keyboard_layout, "current_language", return_value="en"), \
+                mock.patch.object(keyboard_layout, "select_language", side_effect=select), \
+                mock.patch.object(self.controller, "_step", side_effect=step):
+            self.tap()
+        self.assertTrue(raced)
+        self.assertFalse(any(m.get("type") == self.protocol.MSG_INPUT_LANGUAGE for m in self.link.sent))
+
+    def test_missing_layout_shows_translated_alert_and_sends_nothing(self):
+        for current, expected in (("en", "RU"), ("ru", "EN"), (None, "RU/EN")):
+            with self.subTest(current=current, expected=expected):
+                self.link.sent.clear()
+                with mock.patch.object(keyboard_layout, "current_language", return_value=current), \
+                        mock.patch.object(keyboard_layout, "select_language", return_value=False), \
+                        mock.patch.object(self.controller, "_alert") as alert:
+                    self.tap()
+                self.assertFalse(any(m.get("type") == self.protocol.MSG_INPUT_LANGUAGE for m in self.link.sent))
+                alert.assert_called_once()
+                self.assertEqual(alert.call_args.args[0], "Beamer")
+                self.assertIn(expected, alert.call_args.args[1])
+                self.assertIn("Enable", alert.call_args.args[1])
 
 
 if __name__ == "__main__":

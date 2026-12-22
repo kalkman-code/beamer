@@ -43,7 +43,11 @@ class DockWindowTests(unittest.TestCase):
         path = Path(self.directory.name) / "config.json"
         # A settings file from before the switch existed: no show_in_dock in it.
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
-        raw.update(host="192.0.2.20", auth_token=PAIRED_TOKEN)
+        raw.update(
+            host="192.0.2.20",
+            auth_token=PAIRED_TOKEN,
+            files_destination=str(Path(self.directory.name) / "Downloads" / "Beamer"),
+        )
         path.write_text(json.dumps(raw))
         self.store = settings_store.SettingsStore(path)
         logger = logging.getLogger("test-dock-window")
@@ -53,12 +57,12 @@ class DockWindowTests(unittest.TestCase):
         self.addCleanup(stop_controller, controller)
         controller.start_input_capture = mock.Mock()
         controller._set_cursor_follows_mouse = mock.Mock()
-        with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
-                mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
-            self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                controller, self.store, logger)
-            from test_window_geometry import preload_pages
-            preload_pages(self.window)
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=[])
+        self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
+            controller, self.store, logger)
+        from test_window_geometry import preload_pages
+        preload_pages(self.window)
         self.addCleanup(self.window.appearance_watch.stop)
         self.sent = []
         self.window.controller.send_settings = lambda data, source=None: self.sent.append(data) or True

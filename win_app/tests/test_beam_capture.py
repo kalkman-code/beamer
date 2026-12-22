@@ -1,9 +1,9 @@
 import json
 import unittest
 from pathlib import Path
-from threading import Event
+from threading import Event, current_thread
 
-from core.beam_gestures import CaptureContext, GateEvent, MODEL_VERSION, RecognitionResult
+from core.beam_gestures import CaptureContext, CaptureResult, GateEvent, MODEL_VERSION, RecognitionResult
 from win_app.beam_capture import BeamCaptureController, beam_gesture_capability
 
 
@@ -44,6 +44,30 @@ class BeamCaptureControllerTests(unittest.TestCase):
         self.assertEqual(self.results[0].event, GateEvent.RECOGNISED)
         self.assertEqual(self.results[0].shape, "circle")
         self.assertEqual(self.results[0].context, self.context)
+
+    def test_arming_is_reported_from_the_worker_without_a_feedback_consumer(self):
+        armed, threads = Event(), []
+        self.controller._on_armed = lambda: (threads.append(current_thread().name), armed.set())
+        self.controller.enabled = True
+        self.assertTrue(self.controller.button_event("back", True))
+        self.assertTrue(armed.wait(1))
+        self.assertEqual(set(threads), {"Beamer-beam-recogniser"})
+
+    def test_arming_is_reported_when_a_full_results_queue_drops_the_armed_result(self):
+        entered, release, armed = Event(), Event(), Event()
+        self.controller._on_feedback = lambda _result: (entered.set(), release.wait(2))
+        self.controller._on_armed = armed.set
+        self.controller.enabled = True
+        filler = CaptureResult(GateEvent.CANCELLED)
+        self.controller._feedback(filler)
+        self.assertTrue(entered.wait(1))
+        for _ in range(self.controller._results.maxsize):
+            self.controller._feedback(filler)
+        self.assertTrue(self.controller._results.full())
+        self.assertTrue(self.controller.button_event("back", True))
+        self.assertFalse(armed.is_set())
+        release.set()
+        self.assertTrue(armed.wait(1))
 
     def test_held_nontrigger_input_prevents_capture_and_trigger_is_not_suppressed(self):
         self.controller.enabled = True

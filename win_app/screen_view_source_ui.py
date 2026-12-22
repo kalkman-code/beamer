@@ -75,7 +75,7 @@ class _ConsentDialog(QDialog):
         heading.setTextFormat(Qt.TextFormat.PlainText)
         heading.setAccessibleName(tr("Screen sharing request"))
         heading.setProperty("vernier", "heading")
-        heading.setStyleSheet("font-size: 18px; font-weight: 650;")
+        theme.keep_text_style(heading, lambda: f"font-size: {theme.text_px(18)}px; font-weight: 650;")
         layout.addWidget(heading)
 
         if prompt.display_id is None:

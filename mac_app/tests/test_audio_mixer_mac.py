@@ -164,6 +164,35 @@ class MacAudioMixerTests(unittest.TestCase):
         self.assertTrue(local.local_mute_note.view.isHidden())
         self.assertTrue(music.local_mute_button.view.isHidden())
 
+    def test_level_here_is_off_until_its_own_switch_is_on(self):
+        self.assertIsNone(self.page.local_row.here_slider)
+        self.assertFalse(self.page.set_local_mix(shared_here_volume=10))
+        self.assertFalse(self.service.calls)
+
+    @patch.object(feature_flags, 'AUDIO_LOCAL_LEVEL_ENABLED', True)
+    def test_level_here_changes_only_what_shared_apps_play_on_this_mac(self):
+        page = AudioPage(lambda: self.service.settings, self.service.save, service=self.service)
+        local = page.local_row
+        page.set_local_route(PEER)
+        self.assertFalse(local.here_row.isHidden())
+        self.assertEqual(local.here_slider.accessibilityLabel(), 'MacBook Pro, Volume here')
+        self.assertEqual(local.here_slider.accessibilityHelp(), 'Shared apps only')
+        self.activate(local.here_slider, 35)
+        prefs = self.service.settings['audio_follow']
+        self.assertEqual((prefs['shared_here_volume'], prefs['local_volume']), (35, 100))
+        self.assertNotIn('mute_shared_here', prefs)
+        self.assertEqual(local.here_label.text, '35%')
+        self.activate(local.local_mute_button.view)
+        self.assertEqual(local.here_label.text, '35%')  # Unmuting returns to the chosen level.
+        self.assertTrue(local.here_note.view.isHidden())
+        self.service.switch_model['local_playback_problem'] = 'silent'
+        page.refresh()
+        self.assertFalse(local.here_note.view.isHidden())
+        self.assertIn('silent here', local.here_note.text)
+        self.service.switch_model['capabilities']['supports_local_level'] = False
+        page.refresh()
+        self.assertTrue(local.here_row.isHidden())
+
     def test_solo_restores_individual_mutes_and_recovers_a_missing_computer(self):
         self.service.switch_model.update(active_receive_peers=[PEER, PEER_TWO],
                                          peer_levels={PEER: 0.42, PEER_TWO: 0.33}, master_level=0.31)

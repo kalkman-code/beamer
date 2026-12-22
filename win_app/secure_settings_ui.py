@@ -158,5 +158,10 @@ class SecureInputSettings(QWidget):
 
     def _finished(self, message):
         self.busy = False
+        try:
+            import secure_desktop_win
+            secure_desktop_win.reset_service_cache()
+        except Exception:
+            pass
         self.result.setText(message)
         self.refresh()

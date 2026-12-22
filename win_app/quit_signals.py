@@ -7,14 +7,13 @@ Qt's event loop, in C, until something wakes it. So the signal's byte goes to a 
 Python's set_wakeup_fd writes, a QSocketNotifier on its other end wakes the loop, and the handler
 then runs and asks for quit() on the next turn of the loop."""
 
-import logging
 import signal
 import socket
 from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, QSocketNotifier, QTimer
 
-LOGGER = logging.getLogger(__name__)
+from core import quit_reason
 
 SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGINT") if hasattr(signal, name))
 
@@ -43,8 +42,12 @@ class QuitSignals(QObject):
         if self._quitting:
             return
         self._quitting = True
-        LOGGER.info("%s received; quitting", signal.Signals(number).name)
-        QTimer.singleShot(0, self._on_quit)
+        reason = quit_reason.signal_reason(number)
+        QTimer.singleShot(0, lambda: self._dispatch(reason))
+
+    def _dispatch(self, reason: str) -> None:
+        quit_reason.record(reason)
+        self._on_quit()
 
     def close(self) -> None:
         if self._reader.fileno() == -1:

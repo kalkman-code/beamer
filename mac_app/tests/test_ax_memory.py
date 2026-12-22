@@ -19,8 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "docs" / "MEMLEAK-0
 from ax_fixture import OwnedAXServer, SYNTHETIC_HELP
 
 # Reading another process's AX attributes needs Accessibility (TCC) trust for this Python; without it every read
-# returns kAXErrorAPIDisabled (-25211). Headless hosts cannot grant that, so only the live-server test is skipped there.
-AX_TRUSTED = bool(AX.AXIsProcessTrusted())
+# returns kAXErrorAPIDisabled (-25211). Headless hosts cannot grant that, and automated runs must not query live
+# TCC state, so the live-server test only checks AXIsProcessTrusted when explicitly opted in.
+AX_TRUSTED = os.environ.get("BEAMER_LIVE_AX_TESTS") == "1" and bool(AX.AXIsProcessTrusted())
 
 
 class AXMemory(unittest.TestCase):

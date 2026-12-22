@@ -353,7 +353,7 @@ class OverviewLayoutRenderTests(unittest.TestCase):
 
     def check_sections_above_fold(self, page, clip, scene):
         self.assertAlmostEqual(clip.bounds().origin.y, 0, delta=.5)
-        self.assertFalse(page.more.is_open)
+        self.assertFalse(page.connection_details.isDescendantOf_(page.body))
         self.assertTrue(page.node_switch.view.isHiddenOrHasHiddenAncestor())
         expected = FOLD['common'] + [
             element for variant in FOLD['variants'] if scene in variant['scenes']
@@ -397,7 +397,7 @@ class OverviewLayoutRenderTests(unittest.TestCase):
     def check_wide_quick_sections(self, page):
         self.assertEqual(set(page.controls), {'send', 'receive', 'crossing'})
         self.assertEqual(set(page.sections), {'every-page', 'quick'})
-        self.assertFalse(page.more.is_open)
+        self.assertFalse(page.connection_details.isDescendantOf_(page.body))
         edges = []
         for key in ('crossing', 'send', 'receive'):
             row = page.rows[key]
@@ -647,19 +647,21 @@ class OverviewLayoutRenderTests(unittest.TestCase):
         for appearance in ('light', 'dark'):
             control._apply_appearance(appearance)
             resize(*SIZES[-1])
-            page.more.set_open(True)
+            page.connection_link.view.accessibilityPerformPress()
             settle(window)
-            self.assertTrue(page.more.is_open)
+            self.assertEqual(control.page, 'computers')
+            detail_clip = control.pages['computers'].contentView()
             views = [page.node_link.view, page.node_switch.view, page.live_fields['address'][1].view]
             if page._node_state.manage:
                 views.append(page.node_policy.view)
             for view in views:
                 view.scrollRectToVisible_(view.bounds())
                 settle(window)
-                self.assert_fully_visible(view, clip)
+                self.assert_fully_visible(view, detail_clip)
             self.assertEqual(page.live_fields['address'][1].text, '192.0.2.20:24820')
+            control._select_page('overview')
+            settle(window)
             self.check_quick_sections(page, clip, window.frame().size.width)
-            page.more.set_open(False)
             scroll_to(0)
             settle(window)
             link = page.connection_link.view

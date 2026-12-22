@@ -254,6 +254,28 @@ class TrayMenuQtTests(unittest.TestCase):
         self.assertIsNotNone(self.open_menu())
         self.assertEqual(self.window.audio_status_action.text(), 'Studio PC’s sound plays here')
 
+    def test_tray_offers_and_dispatches_resume_for_paused_per_computer_route(self):
+        key = protocol.id_text(harness.B)
+        self.save(peers=[harness.entry(harness.B, 'Studio PC')],
+                  audio=audio_product.set_local_route(dict(hear_controlled=False), key))
+        self.audio_service.switch_model['paused'] = True
+
+        def do_resume():
+            self.audio_service.calls.append(('resume',))
+            self.audio_service.switch_model['paused'] = False
+
+        self.audio_service.resume = do_resume
+        menu = self.open_menu()
+        self.assertEqual(self.window.audio_status_action.text(), 'Audio is paused')
+        resume_action = self.action(menu, 'Resume audio')
+        self.assertTrue(resume_action.isEnabled())
+        self.assertFalse(resume_action.isCheckable())
+        self.click(menu, 'Resume audio')
+        self.assertEqual(self.audio_service.calls, [('resume',)])
+        self.menu.close()
+        menu = self.open_menu()
+        self.assertFalse(any(a.isVisible() and a.text() == 'Resume audio' for a in menu.actions()))
+
     def test_connected_peer_requires_remote_input_permission(self):
         entries = [harness.entry(harness.B, "Studio PC"), harness.entry(harness.C, "Laptop")]
         self.save(peers=entries)

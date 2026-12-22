@@ -129,6 +129,7 @@ def apply(owner):
     privacy = next(row for row in access.rows if getattr(row, 'control', None) is owner.hide_switch)
     access.rows.remove(privacy)
     connection.add(privacy)
+    connection.add(OptionRow(content=owner.overview_page.connection_details))
     # The old caption has no control left beneath it.
     for caption in list(access.rows):
         if isinstance(caption, GroupCaption) and caption.label.text() == tr('Addresses'):
@@ -266,7 +267,7 @@ def apply(owner):
             # has room for its padding without shifting the other rows or clipping the fill.
             host = panel.parentWidget().layout()
             margins = host.contentsMargins()
-            panel.link_gutter = min(margins.left(), tokens.STATE_PADDING[0] + 2)
+            panel.link_gutter = min(margins.left(), tokens.LINK_PADDING[0] + 2)
             host.setContentsMargins(margins.left() - panel.link_gutter, margins.top(),
                                     margins.right(), margins.bottom())
             reading = QVBoxLayout()

@@ -86,6 +86,27 @@ class BeamLinkTests(unittest.TestCase):
         _, _, welcome = self.connect(caps=['text'])
         self.assertEqual(welcome['caps'], ['text', 'phone_layout_v1', 'settings'])
 
+    def test_held_desktop_beam_is_unreachable_from_paired_phones(self):
+        for platform in ('ios', 'android'):
+            with self.subTest(platform=platform):
+                machine = Machine([entry(B, 'Pocket', platform=platform, port=0)],
+                    caps=feature_flags.headless_capabilities([
+                        'text', 'phone_layout_v1', 'desktop_actions_v1']))
+                machine.start()
+                self.addCleanup(self._stop_machine, machine)
+                phone = Initiator(machine)
+                self.addCleanup(phone.close)
+                welcome = phone.handshake(phone.hello(platform=platform, port=0,
+                    caps=['beam_v1', 'beam_flows_v1', 'desktop_actions_v1', 'text']))
+                self.assertIn('phone_layout_v1', welcome['caps'])
+                self.assertTrue({'beam_v1', 'beam_flows_v1', 'desktop_actions_v1'}.isdisjoint(welcome['caps']))
+                self.assertTrue(wait_for(lambda: B in machine.responder.links()))
+                self.assertFalse(machine.responder._beam_allowed(machine.responder._links[B]))
+                phone.send(request(set_id=None))
+                self.assertIsNone(phone.expect('beam_menu', timeout=.2))
+                phone.close()
+                self._stop_machine(machine)
+
     def test_remote_edit_conflict_and_exact_edit_revocation(self):
         _, phone, _ = self.connect()
         def put(base):

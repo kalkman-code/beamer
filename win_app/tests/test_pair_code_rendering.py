@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -37,6 +37,12 @@ class PairCodeRenderingTests(unittest.TestCase):
         cls.app.setFont(theme.font(theme.TYPE["body"]))
         cls.app.setStyleSheet(theme.stylesheet())
 
+    def _dispose_widget(self, widget):
+        widget.close()
+        widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
     def setUp(self):
         self.sheet = machines_win.PairingSheet(lambda: None, lambda: None, lambda *_: None, lambda *_: None)
         self.sheet.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
@@ -44,7 +50,7 @@ class PairCodeRenderingTests(unittest.TestCase):
         self.sheet.resize(432, 900)
         self.sheet.show()
         self.app.processEvents()
-        self.addCleanup(self.sheet.deleteLater)
+        self.addCleanup(self._dispose_widget, self.sheet)
 
     def test_full_digit_ink_fits_at_minimum_width_and_larger_text(self):
         self.sheet.show_code("482913", 60, "", None, "")
@@ -664,6 +670,8 @@ class PairCodeRenderingTests(unittest.TestCase):
 
     def test_pair_action_precedes_the_machines_list(self):
         module = machines_win.MachinesModule(*([lambda *_: None] * 6))
+        self.addCleanup(self._dispose_widget, module)
+        module.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         module.resize(560, 300)
         module.show()
         self.app.processEvents()
@@ -785,9 +793,7 @@ class PairCodeRenderingTests(unittest.TestCase):
                                     self.assertFalse(first.intersects(second),
                                                      f"buttons overlapped in {code}@{width}: {first} vs {second}")
                 finally:
-                    sheet.close()
-                    sheet.deleteLater()
-                    self.app.processEvents()
+                    self._dispose_widget(sheet)
         finally:
             i18n.install(previous_language)
 

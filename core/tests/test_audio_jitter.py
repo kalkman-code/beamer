@@ -265,6 +265,62 @@ class JitterTests(unittest.TestCase):
         self.assertTrue(recovery)
         self.assertGreaterEqual(state['drift_corrections'], len(recovery))
 
+    def test_recurring_jitter_dips_do_not_oscillate_between_hold_and_shed(self):
+        for interval in (1.5, 6.0):
+            with self.subTest(interval=interval):
+                mixer = AudioMixer(decoder_factory=Decoder)
+                self.addCleanup(mixer.close)
+                mixer.add_source('a', delay=.040)
+                total = 6000
+                arrivals = []
+                for seq in range(total):
+                    nominal = seq * .01
+                    phase = nominal % interval
+                    at = nominal - phase + .045 if nominal >= .5 and phase < .045 else nominal
+                    arrivals.append((at, seq))
+                arrivals.sort()
+                cursor = 0
+                for tick in range(int(60.5 / .002)):
+                    now = tick * .002
+                    while cursor < len(arrivals) and arrivals[cursor][0] <= now + 1e-9:
+                        at, seq = arrivals[cursor]
+                        self.push(mixer, seq, at)
+                        cursor += 1
+                        if cursor == len(arrivals):
+                            mixer.finish('a', total)
+                    mixer.render(now, max_lateness=.015)
+                state = mixer.stats('a')
+                self.assertLessEqual(state['buffer_holds'], 8)
+                self.assertLessEqual(state['shed'], 4)
+                self.assertEqual((state['missing'], state['late']), (0, 0))
+                self.assertLessEqual(state['delay_ms'], 100)
+
+    def test_backed_off_shrink_window_recovers_after_recurring_jitter_ends(self):
+        mixer = AudioMixer(decoder_factory=Decoder)
+        self.addCleanup(mixer.close)
+        mixer.add_source('a', delay=.040)
+        total = 3000
+        arrivals = []
+        for seq in range(total):
+            nominal = seq * .01
+            phase = nominal % 1.5
+            at = nominal - phase + .045 if .5 <= nominal < 10.0 and phase < .045 else nominal
+            arrivals.append((at, seq))
+        arrivals.sort()
+        cursor = 0
+        for tick in range(int(30.5 / .002)):
+            now = tick * .002
+            while cursor < len(arrivals) and arrivals[cursor][0] <= now + 1e-9:
+                at, seq = arrivals[cursor]
+                self.push(mixer, seq, at)
+                cursor += 1
+                if cursor == len(arrivals):
+                    mixer.finish('a', total)
+            mixer.render(now, max_lateness=.015)
+        state = mixer.stats('a')
+        self.assertLessEqual(state['buffer_holds'], 5)
+        self.assertLessEqual(state['delay_ms'], 40)
+
 
 if __name__ == '__main__':
     unittest.main()

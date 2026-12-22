@@ -24,7 +24,7 @@ from pathlib import Path
 
 from platform_parts import capture as capture_win
 from beam_capture import validate_trigger
-from core import crossing_resistance, screen_options
+from core import crossing_gate as _crossing_gate, crossing_resistance, screen_options
 from core import crossing_designs, effects, media_key_policy, effect_gallery
 from core.app_version import read_app_version
 from core.feature_panels import SETTING_ROWS
@@ -175,6 +175,7 @@ class Config:
     hide_addresses: bool = False
     language: str = "auto"
     ui_font: str = "default"
+    ui_text_size: str = "standard"
     # Same on all machines: the Crossing and Design pages kept in step with the Mac's, and the unix
     # seconds of the last change to that or to a shared value; see settings_sync.
     same_on_both: bool = False
@@ -342,7 +343,7 @@ def validate_config(config: Config) -> None:
         validate_trigger(config.beam_trigger)
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
-    from core import crossing_gate as _crossing_gate, ui_font as _ui_font
+    from core import crossing_gate as _crossing_gate, ui_font as _ui_font, ui_text_size as _ui_text_size
     for key in ("mouse_back_home", "mouse_forward_cycle", "independent_sources", "escape_home",
                 "sync_keyboard_layout", "shared_pointer_mode", "clipboard_file_paste", "own_screens_drag_bypass"):
         if type(getattr(config, key)) is not bool:
@@ -359,6 +360,8 @@ def validate_config(config: Config) -> None:
         raise ConfigError(str(exc)) from exc
     if not isinstance(config.ui_font, str) or config.ui_font not in _ui_font.CHOICES:
         raise ConfigError(f"ui_font must be one of: {', '.join(_ui_font.CHOICES)}")
+    if not isinstance(config.ui_text_size, str) or config.ui_text_size not in _ui_text_size.CHOICES:
+        raise ConfigError(f"ui_text_size must be one of: {', '.join(_ui_text_size.CHOICES)}")
     if (isinstance(config.clipboard_file_paste_max_mb, bool)
             or not isinstance(config.clipboard_file_paste_max_mb, int)
             or not 1 <= config.clipboard_file_paste_max_mb <= 65536):
@@ -593,6 +596,7 @@ def validate_config(config: Config) -> None:
 def config_from_dict(raw: dict) -> Config:
     if not isinstance(raw, dict):
         raise ConfigError("config.json must contain a JSON object")
+    raw = _crossing_gate.migrate_exclusions(copy.deepcopy(raw))
     missing = [key for key in ("host", "port", "auth_token") if key not in raw]
     if missing:
         raise ConfigError(f"config.json is missing required field(s): {', '.join(missing)}")
@@ -604,7 +608,7 @@ def config_from_dict(raw: dict) -> Config:
         raise ConfigError(f"effect_size must be one of: {', '.join(sizes)}")
     if raw.get("shake_animation", "standard") not in ("standard", "cloud-dust", "firefly-flick"):
         raise ConfigError("shake_animation must be standard, cloud-dust, or firefly-flick")
-    from core import file_transfer as _file_transfer, ui_font as _ui_font
+    from core import file_transfer as _file_transfer, ui_font as _ui_font, ui_text_size as _ui_text_size
     trigger_key = raw.get("trigger_key", "cmd_r")
     try:
         glow_style, glow_colour, switch_style = effects.offered(
@@ -655,6 +659,7 @@ def config_from_dict(raw: dict) -> Config:
             hide_addresses=raw.get("hide_addresses", False),
             language=raw.get("language_1_6", raw.get("language", "auto")),
             ui_font=_ui_font.normalise(raw.get("ui_font", _ui_font.DEFAULT)),
+            ui_text_size=_ui_text_size.normalise(raw.get("ui_text_size", _ui_text_size.DEFAULT)),
             same_on_both=raw.get("same_on_both", False),
             same_set_at=_stamp(raw.get("same_set_at", 0)),
             same_groups=raw.get("same_groups", ["crossing", "design", "shortcut", "names"]
@@ -813,6 +818,7 @@ def config_to_dict(config: Config) -> dict:
         "language": config.language if config.language in ("auto", "en", "it") else "auto",
         "language_1_6": config.language,
         "ui_font": config.ui_font,
+        "ui_text_size": config.ui_text_size,
         "same_on_both": config.same_on_both,
         "same_set_at": int(config.same_set_at),
         "same_groups": list(config.same_groups),
@@ -1021,6 +1027,7 @@ def migrate(legacy, machine_id=None) -> dict:
     }
     if not isinstance(legacy, dict):
         return settings
+    legacy = _crossing_gate.migrate_exclusions(copy.deepcopy(legacy))
     settings.update({key: legacy[key] for key in KEPT_FIELDS if key in legacy})
     settings["port"] = _legacy_port(legacy)
     methods, _corner, _parts = _zone_fields(legacy)
@@ -1225,6 +1232,7 @@ def load_settings(path: Path) -> dict:
     ):
         raise SettingsFileError(f"{path} is not a version {SCHEMA} Beamer settings file, and is left as it is")
     original = copy.deepcopy(settings)
+    _crossing_gate.migrate_exclusions(settings)
     if feature_flags.AUDIO_FOLLOW_ENABLED or 'audio_follow' in settings:
         settings['audio_follow'] = audio_product.desktop_preferences(settings.get('audio_follow'))
     settings, notes = profiles.before_load(settings)

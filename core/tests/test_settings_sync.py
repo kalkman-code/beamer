@@ -1078,5 +1078,89 @@ class SameUndoBoundsTests(unittest.TestCase):
         self.assertFalse(settings_sync.undo_ended_by(None, {"policy": None, "stamps": {}}))
 
 
+class DesignOlderPeerAndPayloadTests(unittest.TestCase):
+    OWN, PEER = (b64(bytes([n]) * 16) for n in (41, 42))
+
+    def test_unknown_custom_colour_keeps_peers_previous_recognised_choice(self):
+        from types import SimpleNamespace
+
+        config = SimpleNamespace(
+            glow_style="glow", glow_colour="sunset", shortcut_colour="ocean",
+            effect_length="normal", effect_size="medium", effect_pace=1.0,
+            effect_size_fraction=0.045, frame_rate="full", shortcut_arrival=True,
+            shortcut_arrival_style="match", surprise_style=False, surprise_style_pool="all",
+            surprise_styles=[], surprise_colour=False, surprise_size=False, surprise_length=False,
+            crossing_designs={}, style_favourites={"crossing": [], "switch": []},
+            crossing_resistance_px=120, block_while_dragging=True, cursor_centering="preserve",
+            trigger_key="right_alt", shortcut_goes_to="last", trigger_style="double_tap",
+            double_tap_ms=300, home_chord="", pause_chord="", crossing_methods=["edge"],
+            machine_id=self.OWN,
+        )
+        incoming = settings_sync.message_data(
+            True, 500,
+            values={
+                "glow_style": "beam",
+                "glow_colour": "future_unknown_colour_v9",
+                "shortcut_colour": "future_unknown_shortcut_v9",
+                "effect_pace": 1.25,
+            },
+            by=self.PEER,
+            groups=["design"],
+        )
+        merged = settings_sync.merge(
+            incoming, {}, 0, trigger_keys=("right_alt",), by_here=self.OWN,
+            on_here=True, now=500, current_groups=("design",),
+        )
+        self.assertIsNotNone(merged)
+        self.assertNotIn("glow_colour", merged["values"])
+        self.assertNotIn("shortcut_colour", merged["values"])
+        self.assertEqual(merged["values"]["glow_style"], "beam")
+        self.assertEqual(merged["values"]["effect_pace"], 1.25)
+        settings_sync.apply_pc(config, merged["values"])
+        self.assertEqual(config.glow_colour, "sunset")
+        self.assertEqual(config.shortcut_colour, "ocean")
+        self.assertEqual(config.glow_style, "beam")
+        self.assertEqual(config.effect_pace, 1.25)
+
+    def test_applied_library_design_never_leaks_library_metadata_over_link(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from core import design_presets as presets
+        from core.design_library_flow import Flow
+
+        values = dict(
+            glow_style="beam", glow_colour="custom:45:#112233,#445566", effect_pace=1.5,
+            effect_size_fraction=0.05, effect_length="normal", effect_size="medium",
+            shortcut_arrival_style="match", shortcut_colour="match",
+            frame_rate="quarter", shortcut_arrival=True, surprise_style=False,
+        )
+
+        def commit(updated):
+            values.update({key: updated[key] for key in presets.SETTING_KEYS if key in updated})
+            return True
+
+        with tempfile.TemporaryDirectory() as folder:
+            library_dir = Path(folder) / "private-design-library-path"
+            flow = Flow(library_dir, lambda: dict(values), commit, lambda: False, lambda _c: ["#112233", "#445566"])
+            entry = flow.save("UniqueDesignTitle64", "UniqueCreatorText80")
+            entry["preset"]["licence"] = "CC-BY-4.0"
+            flow.apply(entry["preset"])
+            design_state = {
+                "set_at": 1000, "by": self.OWN,
+                "values": {key: values[key] for key in settings_sync.FOLLOW_KEYS if key in values},
+                "path": [self.OWN],
+            }
+            wire = settings_sync.message_data(
+                True, 1000, values=values, by=self.OWN, groups=["design"],
+                design_state=design_state,
+            )
+            encoded = json.dumps(wire)
+            for forbidden in ("private-design-library-path", entry["id"], "UniqueDesignTitle64",
+                              "UniqueCreatorText80", "CC-BY-4.0", "beamerdesign", "licence", "author"):
+                self.assertNotIn(forbidden, encoded)
+            self.assertEqual(wire["design"]["glow_colour"], "custom:45:#112233,#445566")
+
+
 if __name__ == "__main__":
     unittest.main()

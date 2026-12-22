@@ -393,24 +393,36 @@ def select_language(
     *,
     timeout: float = 0.5,
     allowed: Optional[Collection[str]] = keyboard_sync.LANGUAGES,
+    admit=None,
 ) -> bool:
-    """TIS APIs run on the main thread; a timed-out queued change is cancelled."""
+    """TIS APIs run on the main thread; cancel unstarted work and wait for an admitted call to finish."""
     target = keyboard_sync.normalise_language(language, allowed=allowed)
     if target is None:
         return False
+
+    def select() -> bool:
+        operation = lambda: _select_language(target, allowed=allowed)
+        return bool(admit(operation) if admit is not None else operation())
+
     if threading.current_thread() is threading.main_thread():
-        return _select_language(target, allowed=allowed)
+        return select()
     if current_language() == target:
         return True
     done = threading.Event()
     cancelled = threading.Event()
+    admission_lock = threading.Lock()
+    started = False
     result = []
 
     def apply():
-        if cancelled.is_set():
-            return
+        nonlocal started
+        with admission_lock:
+            if cancelled.is_set():
+                done.set()
+                return
+            started = True
         try:
-            result.append(_select_language(target, allowed=allowed))
+            result.append(select())
         except Exception:
             LOGGER.exception("Could not select the keyboard input source")
         finally:
@@ -422,9 +434,13 @@ def select_language(
         LOGGER.exception("Could not queue keyboard input-source change on the main thread")
         return False
     if not done.wait(max(0.0, float(timeout))):
-        cancelled.set()
-        LOGGER.warning("Timed out waiting for the keyboard input-source change")
-        return False
+        with admission_lock:
+            if not started:
+                cancelled.set()
+                LOGGER.warning("Timed out waiting for the keyboard input-source change")
+                return False
+        # TIS cannot cancel a call already running. Wait for it to finish before returning.
+        done.wait()
     return bool(result and result[0])
 
 

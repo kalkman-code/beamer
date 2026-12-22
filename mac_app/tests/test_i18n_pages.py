@@ -11,10 +11,14 @@ import os
 import re
 import resource
 import socket
+import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from core.i18n import install, tr
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from window_teardown import release_window  # before the app: its queued calls go through the guard
 
 # macOS reports ru_maxrss in bytes. Leave room for large Retina document bitmaps
 # while stopping a regression before it can put the host under memory pressure.
@@ -56,19 +60,30 @@ class _Localised(unittest.TestCase):
         # before _release_control removes observers and drops the class reference.
         cls.control = offscreen_control_window(paired=True, cleanup=cls.addClassCleanup)
 
+    def setUp(self):
+        import objc
+        self.enterContext(objc.autorelease_pool())
+
     @classmethod
     def _release_control(cls):
         control = cls.control
         del cls.control
-        if control is None:
+        if control is None or not getattr(control, "__dict__", None):
             return
         centre = cls.AppKit.NSNotificationCenter.defaultCenter()
-        centre.removeObserver_(control.scroller_style_observer)
-        control.scroller_style_observer = None
-        control.appearance_watch.callback = None
+        observer = getattr(control, "scroller_style_observer", None)
+        if observer is not None:
+            centre.removeObserver_(observer)
+            control.scroller_style_observer = None
+        watch = getattr(control, "appearance_watch", None)
+        if watch is not None:
+            watch.callback = None
         # Detaching the content view can trigger layout on a closed window.
         # Match the app's close path and leave the view attached.
-        control.window.setDelegate_(None)
+        window = getattr(control, "window", None)
+        if window is not None:
+            window.setDelegate_(None)
+        release_window(control)
 
 
 class PseudoLanguageTests(_Localised):

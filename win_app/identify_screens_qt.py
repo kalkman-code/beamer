@@ -30,7 +30,7 @@ class ScreenNumber(QWidget):
         painter.setBrush(QColor(theme.colour("panel")))
         painter.drawRoundedRect(QRectF(self.rect()), theme.RADIUS["keycap"], theme.RADIUS["keycap"])
         painter.setPen(QColor(theme.colour("ink")))
-        painter.setFont(theme.font(min(theme.TYPE["code"], self.height() * .6), 600))
+        painter.setFont(theme.font(min(theme.TYPE["code"], self.height() * .6), 600, exact=True))
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.number)
         painter.end()
 

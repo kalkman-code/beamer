@@ -5,6 +5,7 @@ import re
 import sys
 from pathlib import Path
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -16,7 +17,7 @@ if str(ROOT / "win_app") not in sys.path:
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, Qt
-    from PySide6.QtGui import QFont, QFontMetrics
+    from PySide6.QtGui import QFont, QFontInfo, QFontMetrics
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
     import theme
     import tokens
@@ -91,6 +92,77 @@ class UiFontWinTests(unittest.TestCase):
         self.assertIn('font-family: "Segoe UI"', system_sheet)
         self.assertIn('font-family: "Consolas"', system_sheet)
 
+    def test_windows_registers_script_fallbacks_for_hanken_grotesk_without_changing_latin_hinting(self):
+        expected_fallbacks = ("Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic")
+        expected_chain = [tokens.UI_FAMILY, *expected_fallbacks]
+        expected_qss = (
+            'font-family: "Hanken Grotesk", "Segoe UI", "Microsoft YaHei UI", '
+            '"Yu Gothic UI", "Malgun Gothic";'
+        )
+        win_available = {"Hanken Grotesk", "B612 Mono", "Segoe UI", "Consolas", "Verdana"}
+
+        # Both explicit platform="win32" and real sys.platform == "win32" register the ordered chain.
+        with mock.patch.object(sys, "platform", "win32"):
+            theme.init_fonts("default")
+            # Repeated init_fonts must stay idempotent without duplicating substitutes.
+            theme.init_fonts("default")
+
+        substitutes = [name.casefold() for name in QFont.substitutes(tokens.UI_FAMILY)]
+        self.assertEqual(substitutes[: len(expected_fallbacks)], [name.casefold() for name in expected_fallbacks])
+        self.assertEqual(len(substitutes), len(set(substitutes)))
+
+        self.assertEqual(theme.sans(), tokens.UI_FAMILY)
+        self.assertEqual(theme.sans_families(), tuple(expected_chain))
+
+        face = theme.font(tokens.TYPE["body"], 600)
+        self.assertEqual(face.family(), tokens.UI_FAMILY)
+        self.assertEqual(face.families(), expected_chain)
+        self.assertEqual(QFontInfo(face).family(), tokens.UI_FAMILY)
+        self.assertEqual(face.hintingPreference(), QFont.HintingPreference.PreferNoHinting)
+        self.assertEqual(face.styleStrategy(), QFont.StyleStrategy.PreferAntialias)
+
+        sheet = theme.stylesheet()
+        self.assertGreaterEqual(sheet.count(expected_qss), 2)
+        editor = QLineEdit("Привет 你好 こんにちは 안녕하세요")
+        readout = QLabel("Καλώς ήρθατε")
+        readout.setProperty("vernier", "readout")
+        self.addCleanup(editor.deleteLater)
+        self.addCleanup(readout.deleteLater)
+        editor.setStyleSheet(sheet)
+        readout.setStyleSheet(sheet)
+        editor.ensurePolished()
+        readout.ensurePolished()
+        for widget in (editor, readout):
+            self.assertEqual(widget.font().family(), tokens.UI_FAMILY)
+            self.assertEqual(widget.font().families(), expected_chain)
+            self.assertEqual(QFontInfo(widget.font()).family(), tokens.UI_FAMILY)
+
+        # Switching away clears the Hanken Grotesk fallback chain; switching back restores it.
+        theme.set_ui_font("system", platform="win32", available=win_available)
+        retargeted_system = theme._retarget_qfont(face, monospace=False)
+        self.assertEqual(retargeted_system.family(), "Segoe UI")
+        self.assertEqual(retargeted_system.families(), ["Segoe UI"])
+        self.assertEqual(retargeted_system.hintingPreference(), QFont.HintingPreference.PreferDefaultHinting)
+        self.assertNotIn("Microsoft YaHei UI", theme.stylesheet())
+
+        theme.set_ui_font("default", platform="win32", available=win_available)
+        retargeted_default = theme._retarget_qfont(retargeted_system, monospace=False)
+        self.assertEqual(retargeted_default.family(), tokens.UI_FAMILY)
+        self.assertEqual(retargeted_default.families(), expected_chain)
+        self.assertEqual(retargeted_default.hintingPreference(), QFont.HintingPreference.PreferNoHinting)
+        self.assertEqual(retargeted_default.styleStrategy(), QFont.StyleStrategy.PreferAntialias)
+
+        retargeted_mono = theme._retarget_qfont(face, monospace=True)
+        self.assertEqual(retargeted_mono.family(), tokens.MONO_FAMILY)
+        self.assertEqual(retargeted_mono.families(), [tokens.MONO_FAMILY])
+        self.assertEqual(retargeted_mono.hintingPreference(), QFont.HintingPreference.PreferDefaultHinting)
+
+        # Non-Windows platforms do not append Windows fallbacks or register Windows substitutes.
+        theme.init_fonts("default", platform="linux")
+        self.assertEqual(QFont.substitutes(tokens.UI_FAMILY), [])
+        self.assertEqual(theme.font(tokens.TYPE["body"]).families(), [tokens.UI_FAMILY])
+        self.assertNotIn("Microsoft YaHei UI", theme.stylesheet())
+
     def test_action_button_built_after_a_saved_choice_takes_the_active_face(self):
         # polish300 #3: main() sets the app font in the default face before the saved choice is
         # read; an ActionButton that only inherited it stayed in Hanken Grotesk on a fresh start.
@@ -100,7 +172,7 @@ class UiFontWinTests(unittest.TestCase):
         self.addCleanup(button.deleteLater)
         self.assertNotEqual(self.app.font().family(), theme.sans())
         self.assertEqual(button.font().family(), theme.sans())
-        theme.apply_ui_font("default", app=self.app, windows=(button,))
+        theme.apply_ui_font("default", app=self.app)
         self.assertEqual(button.font().family(), tokens.UI_FAMILY)
 
     def test_live_font_switch_updates_window_stylesheet_and_explicit_widgets(self):
@@ -144,7 +216,7 @@ class UiFontWinTests(unittest.TestCase):
         self.assertEqual(mono.font().family(), tokens.MONO_FAMILY)
         self.assertEqual(option.font().hintingPreference(), QFont.HintingPreference.PreferNoHinting)
 
-        theme.apply_ui_font("system", app=self.app, windows=(window,))
+        theme.apply_ui_font("system", app=self.app)
         self.app.processEvents()
         system_sans = theme.sans()
         system_mono = theme.mono()
@@ -163,7 +235,7 @@ class UiFontWinTests(unittest.TestCase):
         self.assertIn(f'font-family: "{system_mono}"', window.styleSheet())
         self.assertGreaterEqual(custom.refreshes, 1)
 
-        theme.apply_ui_font("default", app=self.app, windows=(window,))
+        theme.apply_ui_font("default", app=self.app)
         self.app.processEvents()
         self.assertEqual(self.app.font().family(), tokens.UI_FAMILY)
         self.assertEqual(option.font().family(), tokens.UI_FAMILY)
@@ -239,6 +311,28 @@ class UiFontWinTests(unittest.TestCase):
                 view.deleteLater()
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 self.app.processEvents()
+
+    def test_pair_code_edit_keeps_default_mono_hinting_and_retargets_on_switch(self):
+        import machines_win
+
+        theme.init_fonts("default")
+        self.app.setFont(theme.font(tokens.TYPE["body"]))
+        self.assertEqual(self.app.font().hintingPreference(), QFont.HintingPreference.PreferNoHinting)
+
+        edit = machines_win.PairCodeEdit()
+        self.addCleanup(edit.deleteLater)
+        self.assertEqual(edit.font().family(), tokens.MONO_FAMILY)
+        self.assertEqual(edit.font().hintingPreference(), QFont.HintingPreference.PreferDefaultHinting)
+        self.assertEqual(edit.font().styleStrategy(), QFont.StyleStrategy.PreferDefault)
+
+        theme.apply_ui_font("system", app=self.app, windows=(edit,))
+        self.assertEqual(edit.font().family(), theme.mono())
+        self.assertEqual(edit.font().hintingPreference(), QFont.HintingPreference.PreferDefaultHinting)
+
+        theme.apply_ui_font("default", app=self.app, windows=(edit,))
+        self.assertEqual(edit.font().family(), tokens.MONO_FAMILY)
+        self.assertEqual(edit.font().hintingPreference(), QFont.HintingPreference.PreferDefaultHinting)
+        self.assertEqual(edit.font().styleStrategy(), QFont.StyleStrategy.PreferDefault)
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ import action_gate
 import beam_page
 from core import alpha as core_alpha
 from core import desk_zones, edge_segments
-from core import crossing_gate, ui_font, ui_zoom
+from core import crossing_gate, ui_font, ui_text_size, ui_zoom
 from core.settings_catalogue import TASK_HELP, TASK_LABEL
 from core import disk_usage
 from window_zoom import ZoomView
@@ -101,6 +101,7 @@ from app_config import (
     save_config,
 )
 from core import crash_log
+from core import quit_reason
 from core import shell_send
 from core import portable_runtime
 from core import first_setup
@@ -1074,27 +1075,13 @@ class _PurposeLabel(QLabel):
         # line of the body face, not the note face it shows, and the column fit kept it as the
         # label's base. sizeHint holds the height until the first show fits it (windows-82).
 
-    def _fit_wrapped_height(self):
-        base = getattr(self, "_column_fit_base_height", self.minimumHeight())
-        self._column_fit_base_height = base
-        self.setMinimumHeight(max(0, base, self.heightForWidth(max(1, self.width()))))
-
-    @theme.qt_override
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if event.size().width() != event.oldSize().width():
-            self._fit_wrapped_height()
-
-    @theme.qt_override
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._fit_wrapped_height()
-
     def set_elided(self, elided: bool) -> None:
         self.elided = elided
         self.setWordWrap(not elided)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored if elided else QSizePolicy.Policy.Preferred,
-                           QSizePolicy.Policy.Preferred)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored if elided else QSizePolicy.Policy.Preferred,
+                             QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(not elided)
+        self.setSizePolicy(policy)
         self._refresh_text()
         self._fit_height()
 
@@ -1124,25 +1111,31 @@ class _PurposeLabel(QLabel):
         return hint
 
     def refresh_fonts(self) -> None:
-        # theme.refresh_fonts hook. The floor measured in the old face pinned the label (and the
-        # column fit's remembered base) at the old height after a live switch (windows-82).
+        # theme font hook. The column fit's remembered base was measured in the old face, and
+        # pinned the label at the old height after a live switch (windows-82).
         self.__dict__.pop("_column_fit_base_height", None)
         self.__dict__.pop("_column_fit_applied_height", None)
-        # QLabel's height for a width includes its current floor, so a floor from an older face
-        # would keep itself; measure without it. Only here, so an ordinary refit changes nothing.
-        self.setMinimumHeight(0)
         self._refresh_text()
         self._fit_height()
 
     def _fit_height(self) -> None:
         if self.wordWrap() and self.width() > 0:
-            # QLabel's height for a width includes its current floor, so a floor from an older
-            # face or width would keep itself; measure without it.
+            key = (self.text(), self.width(), self.font().key())
+            if key == self.__dict__.get("_fitted_height_key"):
+                return
+            self._fitted_height_key = key
+            # QLabel's height for a width includes its current floor, so a floor from an older face
+            # or a narrower width kept itself: the header held a blank line under a purpose that
+            # had wrapped while the page was being built. Measure without it.
+            if self.minimumHeight():
+                self.setMinimumHeight(0)
             height = max(0, self.heightForWidth(self.width()))
         else:
+            self.__dict__.pop("_fitted_height_key", None)
             height = max(0, QLabel.sizeHint(self).height())
         if self.minimumHeight() != height:
             self.setMinimumHeight(height)
+        self.updateGeometry()
 
     def _refresh_text(self) -> None:
         text = self.full_text
@@ -1183,6 +1176,7 @@ class StatusBridge(QObject):
     owner = Signal(str)
     # A link learnt something about a peer and saved it, or came up or went down.
     peers_changed = Signal()
+    key_routes_changed = Signal()
     audio_approval_changed = Signal(str)
     audio_portal_activated = Signal(object, str, object)
     notice_activated = Signal(str, object)
@@ -1206,6 +1200,7 @@ class StatusBridge(QObject):
     input_blocked = Signal(object, str)
     ssh_copy = Signal(str)
     beam_feedback = Signal(str)
+    beam_armed = Signal()
     # (version, url) when a newer Beamer is out, else None.
     update = Signal(object)
     update_check = Signal(str, object)
@@ -1308,6 +1303,24 @@ def send_instance_quit(name: Optional[str] = None, timeout_ms: int = 5000, *, pi
     return False
 
 
+def _connection_peer_pid(connection) -> Optional[int]:
+    getter = getattr(connection, "socketDescriptor", None)
+    if not callable(getter):
+        return None
+    try:
+        descriptor = getter()
+    except Exception:
+        return None
+    if sys.platform == "win32":
+        try:
+            from drop_helper_ipc import pipe_pid
+            pid = pipe_pid(descriptor, True)
+            return pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+        except Exception:
+            return None
+    return quit_reason.unix_peer_pid(descriptor)
+
+
 class InstanceSignal(QObject):
     def __init__(self, activate, name: Optional[str] = None, parent=None, *, peers=None, send=None, control=None, quit=None, control_enabled=None):
         super().__init__(parent)
@@ -1336,23 +1349,26 @@ class InstanceSignal(QObject):
                     connection.deleteLater()
                     continue
                 quit_only = scope == 'quit'
+            peer_pid = _connection_peer_pid(connection)
             connection.setReadBufferSize(shell_send.MAX_FRAME + 1)
             connection.disconnected.connect(connection.deleteLater)
             timer = QTimer(connection)
             timer.setSingleShot(True)
             timer.timeout.connect(lambda socket=connection: socket.abort())
             timer.start(5000)
-            connection.readyRead.connect(lambda socket=connection, restricted=quit_only: self._read(socket, restricted))
+            connection.readyRead.connect(
+                lambda socket=connection, restricted=quit_only, pid=peer_pid: self._read(socket, restricted, pid))
             if connection.bytesAvailable():
-                self._read(connection, quit_only)
+                self._read(connection, quit_only, peer_pid)
 
-    def _read(self, connection, quit_only=False) -> None:
+    def _read(self, connection, quit_only=False, peer_pid=None) -> None:
         if connection.bytesAvailable() > shell_send.MAX_FRAME:
             connection.abort()
             return
         if not connection.canReadLine():
             return
         quit_callback = None
+        quit_source = None
         try:
             request = shell_send.read_request(bytes(connection.readLine()))
             if request.get('op') == 'quit':
@@ -1360,6 +1376,13 @@ class InstanceSignal(QObject):
                 response = {'ok': allowed}
                 if allowed:
                     quit_callback = self.quit
+                    resolved_pid = peer_pid if peer_pid is not None else _connection_peer_pid(connection)
+                    if resolved_pid is None:
+                        caller = request.get('caller_pid')
+                        if isinstance(caller, int) and not isinstance(caller, bool) and caller > 0:
+                            resolved_pid = caller
+                    quit_source = quit_reason.peer_pid_source(
+                        resolved_pid, detail="cross-session" if quit_only else None)
             elif quit_only:
                 connection.abort()
                 return
@@ -1385,7 +1408,10 @@ class InstanceSignal(QObject):
             def after_written(_count=0):
                 if not scheduled[0] and connection.bytesToWrite() == 0:
                     scheduled[0] = True
-                    QTimer.singleShot(0, self, quit_callback)
+                    def _run_quit(callback=quit_callback, source=quit_source):
+                        quit_reason.record("instance-pipe", source=source)
+                        callback()
+                    QTimer.singleShot(0, self, _run_quit)
             connection.bytesWritten.connect(after_written)
             connection.flush()
             after_written()
@@ -1764,6 +1790,7 @@ class WindowsApplication(QWidget):
         self._cursor_overlay = None
         self._idle_pointer = self._make_idle_pointer()
         self.bridge.peers_changed.connect(self._on_peers_changed)
+        self.bridge.key_routes_changed.connect(self._refresh_key_route_status)
         self.bridge.reverse_offers_changed.connect(self._on_reverse_offers_changed)
         self.bridge.groups_changed.connect(self._groups_changed)
         self.bridge.arrangement.connect(self._on_arrangement)
@@ -1790,7 +1817,11 @@ class WindowsApplication(QWidget):
         self._pairing_machine = None
         self._pairing_target = ""
         self._peer_entries: list = []
+        self._peers_loaded: bool = False
         self._zone_entries: list = []
+        self._setup_peers_lock = threading.Lock()
+        self._reconnected_setup_peers: set = set()
+        self._missing_media_grant_peers: set = set()
         # The machine the Crossing page shows and edits, by id; the first paired one until a choice.
         self._chosen: Optional[str] = None
         self._crossing_seen = None
@@ -2001,7 +2032,7 @@ class WindowsApplication(QWidget):
                 or feature_flags.PRESENTER_LENS_ENABLED):
             self._start_research_services()
         self.sender.reverse_responder = self.server
-        self.sender.key_route_changed = self.server.key_route_link_changed
+        self.sender.key_route_changed = self._on_key_route_link_changed
         flatpak = False
         if sys.platform.startswith("linux"):
             try:
@@ -2127,6 +2158,7 @@ class WindowsApplication(QWidget):
         self.bridge.file_receive_consent.connect(self._show_file_receive_prompt)
         self.bridge.ssh_copy.connect(self._copy_ssh_command)
         self.bridge.beam_feedback.connect(self._set_beam_feedback)
+        self.bridge.beam_armed.connect(self._show_beam_armed)
         self.sender.beam_result_callback = self._beam_execution_status
         hook_callbacks = (self._on_hook_key, self._on_hook_mouse, self._on_hook_motion)
         self._precision_touchpad_source = None
@@ -2176,6 +2208,10 @@ class WindowsApplication(QWidget):
             self.sender.caps_lock_sent = self.hooks.caps_lock_sent
         if hasattr(self.hooks, "rearm_for_mode"):
             self.sender.rearm_hooks = self.hooks.rearm_for_mode
+        if hasattr(self.hooks, "sync_pointer_position"):
+            self.sender.sync_pointer_position = self.hooks.sync_pointer_position
+        if hasattr(self.hooks, "notify_away"):
+            self.sender.capture_away_notify = self.hooks.notify_away
         if hasattr(self.hooks, "shared_pointer_from"):
             self.hooks.shared_pointer_from(lambda: self.sender.shared_pointer_mode)
         # Wayland: only the desktop captures input, at barriers on this machine's zones, and it
@@ -2233,6 +2269,7 @@ class WindowsApplication(QWidget):
                 input_epoch=self._beam_capture_epoch,
                 on_result=self._beam_result,
                 on_feedback=self._beam_result,
+                on_armed=self.bridge.beam_armed.emit,
                 enabled=(feature_flags.BEAM_ENABLED and self._config.beam_capture_enabled
                          and platform_parts.BEAM_GESTURE_CAPTURE_AVAILABLE),
             )
@@ -2307,23 +2344,19 @@ class WindowsApplication(QWidget):
         # Before any widget is built: every control takes its colours from the palette in use.
         appearance = self._config.appearance if self._config is not None else "system"
         theme.set_dark(theme.wants_dark(appearance, theme.system_dark()))
-        theme.set_ui_font(self._config.ui_font if self._config is not None else ui_font.DEFAULT)
-        # main() set the application font before the saved choice was read, in the default face.
-        # Widgets without a font of their own (every ActionButton) inherit it, so a fresh start
-        # with "readable" or "system" left them in Hanken Grotesk; the live switch resets it too.
-        application = QApplication.instance()
-        if application is not None:
-            application.setFont(theme.font(theme.TYPE["body"]))
+        # main() set the application font before the saved choice was read, in the default face and
+        # size. Widgets without a font of their own (every ActionButton) inherit it, so a fresh
+        # start with "readable" or "system" left them in Hanken Grotesk. The live switch resets it
+        # too, and reaches the buttons built at the top of _construct, before the choice was read.
+        theme.apply_ui_text(self._config.ui_font if self._config is not None else ui_font.DEFAULT,
+                            self._config.ui_text_size if self._config is not None else ui_text_size.DEFAULT)
         # Before the event loop runs, QApplication.setFont does not reach widgets that already
         # exist, and this window was made before the saved choice was read. Every widget built
         # below inherits the window's font, so containers and the widgets that paint their own
         # text (badges, swatches, family tiles) kept the default face on a fresh start, while a
-        # live switch gave them the chosen one (windows-82). Set explicitly, refresh_fonts
-        # retargets it on a live switch.
+        # live switch gave them the chosen one (windows-82). Set explicitly, a live switch
+        # retargets it.
         self.setFont(theme.font(theme.TYPE["body"]))
-        # Built at the top of _construct, before the choice was read.
-        for early in (self.pause_button, self.crossing_layout_button):
-            theme.refresh_fonts(early)
 
         self.setWindowTitle(tr("Beamer"))
         self.resize(900, 640)
@@ -2357,12 +2390,19 @@ class WindowsApplication(QWidget):
         self._build_window()
         self._apply_theme()
         # Controls the stylesheet resolved in the old face (Switch, plain QPushButton, WayTile) take
-        # the saved choice now; refresh_fonts keeps them current on a live switch.
-        theme.adopt_ui_font(self)
+        # the saved choice now; apply_ui_text keeps them current on a live switch.
+        roots = self._font_roots()
+        if self._zoom_content.parentWidget() is None:
+            # Saved zoomed, the pages are held by the zoom view's scene and are no children of this
+            # window: they need the same steps, with their own style sheet first.
+            theme.apply_parentless_window_appearance(self._zoom_content)
+        for root in roots:
+            theme.adopt_ui_font(root)
         # What was measured from text while the window was built (subtitle floors, Rename's
         # width, segmented caps) measured the body face before the window's style sheet reached
         # it; measure again in the faces now showing, as a live switch does (windows-82).
-        theme.run_font_hooks(self)
+        for root in roots:
+            theme.run_font_hooks(root)
         self._build_tray()
         theme.watch_system(self._apply_appearance)
 
@@ -2640,7 +2680,7 @@ class WindowsApplication(QWidget):
         if hasattr(self, 'settings_filter'):
             self.settings_filter.back_shortcut.setKey(QKeySequence(back))
             self.settings_filter.back_shortcut.setEnabled(bool(back))
-        self.quit_shortcut = bind("quit", self.quit)
+        self.quit_shortcut = bind("quit", lambda: (quit_reason.record("shortcut"), self.quit()))
         bind("close", self.close)
         for index, key in enumerate(pages_win.KEYS):
             command = "page:" + key
@@ -2778,7 +2818,8 @@ class WindowsApplication(QWidget):
             self.crossing_tool_buttons["redraw"].setAccessibleDescription(redraw_help)
             toolbar.addWidget(widgets.detach_widget(self.atlas_legend))
             toolbar.addWidget(widgets.detach_widget(self.identify_button))
-            toolbar.addWidget(self.match_real_sizes_button)
+            toolbar.addWidget(widgets.detach_widget(self.fit_map_button))
+            toolbar.addWidget(widgets.detach_widget(self.match_real_sizes_button))
             stage_layout.addWidget(map_controls)
             self.crossing_zone_editor.refreshed.connect(self._refresh_crossing_tools)
             if hasattr(self, "arrangement_module"):
@@ -3179,6 +3220,7 @@ class WindowsApplication(QWidget):
         self.design_moment_choice = widgets.Choice(
             (("crossing", tr("Crossing")), ("switch", tr("Shortcut")), ("shake", tr("Shake"))),
             columns=3, current="crossing", on_change=self._design_moment_changed)
+        self.design_moment_choice.view.setAccessibleName(tr("Animation moment"))
         top_bar = QGridLayout()
         top_bar.setContentsMargins(0, 0, 0, 0)
         saved_designs = widgets.with_alpha(self.saved_designs_button, "design-saved-designs")
@@ -3601,6 +3643,7 @@ class WindowsApplication(QWidget):
     def _restart_for_node_mode(self):
         from core.node_receiver_runtime import launch_again
         launch_again(self.config_path)
+        quit_reason.record("node-restart")
         self.quit()
         QApplication.instance().quit()
 
@@ -3674,6 +3717,18 @@ class WindowsApplication(QWidget):
         self.ui_font_choice.setCurrentIndex(max(0, font_index))
         self.ui_font_choice.currentIndexChanged.connect(
             lambda _index: self._ui_font_chosen(self.ui_font_choice.currentData()))
+        self.ui_text_size_choice = None
+        if feature_flags.UI_TEXT_SIZE_ENABLED:
+            self.ui_text_size_choice = QComboBox()
+            self.ui_text_size_choice.setAccessibleName(tr("Text size"))
+            self.ui_text_size_choice.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            for key, label in (("standard", N_("Standard")), ("large", N_("Large")),
+                               ("larger", N_("Extra large"))):
+                self.ui_text_size_choice.addItem(tr(label), key)
+            self._show_text_choice(self.ui_text_size_choice, ui_text_size.normalise(
+                (self._config or self._ledger_config).ui_text_size))
+            self.ui_text_size_choice.currentIndexChanged.connect(
+                lambda _index: self._ui_text_size_chosen(self.ui_text_size_choice.currentData()))
         self.sidebar_task_switch = widgets.Switch(tr(TASK_LABEL))
         self._reflect_sidebar_layout((self._config or self._ledger_config).sidebar_by_task)
         self.sidebar_task_switch.toggled.connect(self._set_sidebar_by_task)
@@ -3685,6 +3740,9 @@ class WindowsApplication(QWidget):
             row(TASK_LABEL, self.sidebar_task_switch, TASK_HELP),
             row(N_("Interface font"), self.ui_font_choice,
                 N_("Choose Beamer’s font, your system font or a font designed for easier reading.")),
+            *([row(N_("Text size"), self.ui_text_size_choice,
+                   N_("Makes the words in Beamer larger without zooming the whole window."))]
+              if self.ui_text_size_choice is not None else []),
         ])
         window_size.controls = block([row(N_("Settings text and controls size"), self.window_size_choice,
                                          N_("Changes the scale of the contents in this window."))])
@@ -3953,13 +4011,16 @@ class WindowsApplication(QWidget):
             # Show the incoming page at the final viewport height after the footer changes.
             self._zoom_content.layout().activate()
         self.stack.setCurrentIndex(index)
+        if arriving and key == "crossing":
+            self.atlas_canvas.fit_map()
         response = None
         if hasattr(self, "sidebar") and hasattr(self, "status_heading"):
             response = self._refresh_response_time()
         current_scroll = self.stack.currentWidget()
         fit_after_footer = key == 'overview' and (arriving or footer_changed)
-        if key == 'overview':
-            self.overview_page.refresh(refit=not (fit_after_footer and current_scroll.isVisible()), response=response)
+        if key in ('overview', 'computers'):
+            self.overview_page.refresh(refit=key == 'overview' and not (fit_after_footer and current_scroll.isVisible()),
+                                       response=response)
         if arriving and hasattr(current_scroll, "verticalScrollBar"):
             current_scroll.verticalScrollBar().setValue(0)
         ledger = self.features_page if key == "features" else self._page_ledgers.get(key)
@@ -5015,6 +5076,7 @@ class WindowsApplication(QWidget):
             self._refresh_admin_mode()
             return
         if error is None:
+            quit_reason.record("admin-switch")
             self.quit()
             return
         self.admin_switch.blockSignals(True)
@@ -5187,7 +5249,7 @@ class WindowsApplication(QWidget):
             self._sync_mobile_services()
         self._sync_window_activity()
         self._tick_pinned_portal()
-        previous = self.sender.full_screen_app
+        previous = (self.sender.full_screen_app, getattr(self.sender, "excluded_crossing_app", None))
 
         if feature_flags.VM_DISPLAY_ENABLED:
             self.sender.check_display_peer_viewers()
@@ -5224,9 +5286,17 @@ class WindowsApplication(QWidget):
                 self.sender.full_screen_app = None
                 self.sender.set_local_full_screen(False)
                 LOGGER.exception("Could not tell whether an app is full screen")
+        self._refresh_crossing_exclusion_status()
         self._refresh_tray_state()
-        if self.sender.full_screen_app != previous:
+        if (self.sender.full_screen_app, getattr(self.sender, "excluded_crossing_app", None)) != previous:
             self._request_window_refresh()
+
+    def _refresh_crossing_exclusion_status(self):
+        status = getattr(self, "crossing_exclusions_status", None)
+        if status is not None:
+            name = getattr(self.sender, "excluded_crossing_app", None)
+            status.setText(crossing_gate.app_pause_status(name))
+            status.setVisible(name is not None)
 
     def _on_input_blocked(self, blocker, kind: str) -> None:
         if self._closing:
@@ -6125,6 +6195,14 @@ class WindowsApplication(QWidget):
             LOGGER.exception("The file transfer permissions could not be read")
             self.bridge.peers_changed.emit()
             return
+        if up:
+            lock = self.__dict__.get("_setup_peers_lock")
+            peer_text = protocol.id_text(peer)
+            if lock is not None:
+                with lock:
+                    self.__dict__.setdefault("_reconnected_setup_peers", set()).add(peer_text)
+            else:
+                self.__dict__.setdefault("_reconnected_setup_peers", set()).add(peer_text)
         with self._files_link_lock:
             caps = frozenset(self._file_peer_caps().get(peer, ()))
             entry = next((entry for entry in peers if entry.get("id") == protocol.id_text(peer)), {})
@@ -6193,6 +6271,11 @@ class WindowsApplication(QWidget):
         if capture is not None:
             capture.cancel("escape")
 
+    def _show_beam_armed(self) -> None:
+        page = getattr(self, "beam_settings_page", None)
+        if page is not None:
+            page.capture_armed()
+
     def _set_beam_feedback(self, message: str) -> None:
         page = getattr(self, "beam_settings_page", None)
         if page is not None:
@@ -6222,6 +6305,7 @@ class WindowsApplication(QWidget):
                 input_epoch=self._beam_capture_epoch,
                 on_result=self._beam_result,
                 on_feedback=self._beam_result,
+                on_armed=self.bridge.beam_armed.emit,
                 enabled=(feature_flags.BEAM_ENABLED and self._config.beam_capture_enabled
                          and platform_parts.BEAM_GESTURE_CAPTURE_AVAILABLE),
             )
@@ -8844,6 +8928,9 @@ class WindowsApplication(QWidget):
         self.identify_button.setToolTip(tr("Show screen numbers here and on linked computers that support identification for 3 seconds."))
         self.identify_button.clicked.connect(self._identify_screens)
         self.identify_screens_button = self.identify_button
+        self.fit_map_button = widgets.ActionButton(tr("Fit"))
+        self.fit_map_button.setProperty("vernier", "small")
+        self.fit_map_button.clicked.connect(self.atlas_canvas.fit_map)
         self.match_real_sizes_button = widgets.ActionButton(tr("Match reported screen sizes"))
         self.match_real_sizes_button.setProperty("vernier", "small")
         self.match_real_sizes_button.setToolTip(tr("Reset the sizes of the screens on this map to the sizes reported by each computer."))
@@ -9353,6 +9440,10 @@ class WindowsApplication(QWidget):
         self.crossing_exclusions_feedback = widgets.label("", "note-fault", wrap=True)
         self.crossing_exclusions_feedback.hide()
         exclusions_layout.addWidget(self.crossing_exclusions_feedback)
+        self.crossing_exclusions_status = widgets.label("", "note", wrap=True)
+        self.crossing_exclusions_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.crossing_exclusions_status.hide()
+        exclusions_layout.addWidget(self.crossing_exclusions_status)
         module.body.addWidget(self.crossing_exclusions_block)
         return module
 
@@ -10559,8 +10650,9 @@ class WindowsApplication(QWidget):
 
     def _media_receive_changed(self, enabled):
         cfg = self._config
+        peers = getattr(self, "_media_peers", None) or getattr(self, "_desktop_media_peers", lambda: ())()
         policy, sources = key_routes.receive_settings(
-            cfg.media_policy, cfg.key_route_sources, self._media_peers, enabled)
+            cfg.media_policy, cfg.key_route_sources, peers, enabled)
         self._save_key_routes(sources=sources, media_direction="receive", media_policy=policy)
 
     def _record_home_chord(self, value: str) -> None:
@@ -10903,12 +10995,68 @@ class WindowsApplication(QWidget):
         self.route_custom_allow.toggled.connect(lambda *_: self._key_route_source_changed("custom"))
         return module
 
+    def _cached_peers(self):
+        if getattr(self, "_peers_loaded", False) or self._peer_entries:
+            return self._peer_entries
+        return self.book.peers() if hasattr(self, "book") else ()
+
+    def _desktop_media_peers(self) -> tuple:
+        peers = getattr(self, "_media_peers", None)
+        if peers:
+            return peers
+        entries = self._cached_peers()
+        return tuple(entry["id"] for entry in peerlist.desktops(entries)
+                     if protocol.read_id(entry.get("id")) is not None)
+
+    def _on_key_route_link_changed(self, link=None) -> None:
+        self.server.key_route_link_changed(link)
+        session = getattr(link, "_session", None)
+        if (link is not None and session is not None and link.live()
+                and getattr(link, "accepts_input", False) and link._paired_media_capable()
+                and not media_key_policy.MEDIA_KEYS.issubset(link.key_route_grants)
+                and getattr(link, "_checked_media_session", None) is not session):
+            link._checked_media_session = session
+            lock = self.__dict__.get("_setup_peers_lock")
+            if lock is not None:
+                with lock:
+                    self.__dict__.setdefault("_missing_media_grant_peers", set()).add(link.peer_id)
+            else:
+                self.__dict__.setdefault("_missing_media_grant_peers", set()).add(link.peer_id)
+            self.bridge.peers_changed.emit()
+        self.bridge.key_routes_changed.emit()
+
+    def _sync_paired_setup_peers(self) -> None:
+        setup = getattr(self, "paired_setup", None)
+        cfg = getattr(self, "_config", None)
+        if setup is None or cfg is None:
+            return
+        lock = self.__dict__.get("_setup_peers_lock")
+        if lock is not None:
+            with lock:
+                reconnected = tuple(self.__dict__.get("_reconnected_setup_peers", ()))
+                missing = tuple(self.__dict__.get("_missing_media_grant_peers", ()))
+                self.__dict__.setdefault("_reconnected_setup_peers", set()).clear()
+                self.__dict__.setdefault("_missing_media_grant_peers", set()).clear()
+        else:
+            reconnected = tuple(self.__dict__.get("_reconnected_setup_peers", ()))
+            missing = tuple(self.__dict__.get("_missing_media_grant_peers", ()))
+            self.__dict__.setdefault("_reconnected_setup_peers", set()).clear()
+            self.__dict__.setdefault("_missing_media_grant_peers", set()).clear()
+        if not reconnected and not missing:
+            return
+        setup.migrate(self._window_settings().get("audio_follow"),
+                      cfg.media_policy, cfg.media_route_mode, cfg.key_routes)
+        for peer in missing:
+            setup.ensure_media_grant(peer)
+        for peer in dict.fromkeys((*reconnected, *missing)):
+            setup.peer_connected(peer)
+
     def _refresh_key_routes(self, *_ignored, config=None) -> None:
         cfg = config or self._config
         if not hasattr(self, "route_custom_allow") or cfg is None:
             return
         routes, sources = cfg.key_routes, cfg.key_route_sources
-        entries = peerlist.desktops(self._peer_entries)
+        entries = peerlist.desktops(self._cached_peers())
         hide = self._hide_addresses()
         peers = {entry["id"]: peerlist.label_for(entries, peer_id=entry["id"], hide=hide) or tr("Computer")
                  for entry in entries
@@ -10976,8 +11124,9 @@ class WindowsApplication(QWidget):
             setup = getattr(self, "paired_setup", None)
             if setup is not None:
                 if routes is not None:
+                    peers = getattr(self, "_media_peers", None) or getattr(self, "_desktop_media_peers", lambda: ())()
                     setup.media_targets(key_routes.media_targets(
-                        cfg.media_policy, cfg.media_route_mode, cfg.key_routes, self._media_peers))
+                        cfg.media_policy, cfg.media_route_mode, cfg.key_routes, peers))
                 elif media_direction == "receive" and not media_key_policy.permits_receive(cfg.media_policy):
                     setup.revoke_media()
                 elif revoke:
@@ -11147,6 +11296,10 @@ class WindowsApplication(QWidget):
             setattr(self._config, field, previous)
             return False
         self.sender.update_config(self._config)
+        if field == "sync_keyboard_layout":
+            sync_changed = getattr(getattr(self, "server", None), "keyboard_sync_changed", None)
+            if sync_changed is not None:
+                sync_changed()
         setup = getattr(self, "paired_setup", None)
         if author and setup is not None:
             setup.change(feature, bool(enabled))
@@ -11454,11 +11607,18 @@ class WindowsApplication(QWidget):
         self._config.appearance = choice
         self._persist()
 
-    def _apply_ui_font(self, choice: Optional[str] = None) -> bool:
-        mode = ui_font.normalise(
-            choice if choice is not None else (self._config.ui_font if self._config is not None else ui_font.DEFAULT)
-        )
-        changed = theme.apply_ui_font(mode, windows=(self,))
+    def _font_roots(self) -> tuple[QWidget, ...]:
+        zoom_content = getattr(self, "_zoom_content", None)
+        if zoom_content is not None and zoom_content.parentWidget() is None:
+            return (self, zoom_content)
+        return (self,)
+
+    def _apply_ui_text(self, font_choice: Optional[str] = None, text_size: Optional[str] = None) -> bool:
+        """Show the interface font and text size given, or keep the one left out."""
+        if ((font_choice is None or ui_font.normalise(font_choice) == theme.ui_font_choice())
+                and (text_size is None or ui_text_size.active(text_size) == theme.ui_text_size_choice())):
+            return False
+        changed = theme.apply_ui_text(font_choice, text_size)
         if changed:
             self._apply_theme()
             # The profile card's shortcut line names the mono face inside its rich text, so it
@@ -11467,17 +11627,32 @@ class WindowsApplication(QWidget):
                 self._reflect_profiles(self._profile_settings())
         return changed
 
+    @staticmethod
+    def _show_text_choice(control, value) -> None:
+        """Select `value` in a font or text size menu without choosing it again."""
+        if control is None:
+            return
+        index = control.findData(value)
+        if index >= 0 and control.currentIndex() != index:
+            with QSignalBlocker(control):
+                control.setCurrentIndex(index)
+
     def _ui_font_chosen(self, choice: str) -> None:
         mode = ui_font.normalise(choice)
-        self._apply_ui_font(mode)
-        if hasattr(self, "ui_font_choice"):
-            index = self.ui_font_choice.findData(mode)
-            if index >= 0 and self.ui_font_choice.currentIndex() != index:
-                with QSignalBlocker(self.ui_font_choice):
-                    self.ui_font_choice.setCurrentIndex(index)
+        self._apply_ui_text(font_choice=mode)
+        self._show_text_choice(getattr(self, "ui_font_choice", None), mode)
         if self._config is None:
             return
         self._config.ui_font = mode
+        self._persist()
+
+    def _ui_text_size_chosen(self, choice: str) -> None:
+        size = ui_text_size.normalise(choice)
+        self._apply_ui_text(text_size=size)
+        self._show_text_choice(getattr(self, "ui_text_size_choice", None), size)
+        if self._config is None:
+            return
+        self._config.ui_text_size = size
         self._persist()
 
     def _on_screen_module(self, current: Config) -> QWidget:
@@ -11793,7 +11968,7 @@ class WindowsApplication(QWidget):
     def _build_custom_colour_editor(self) -> None:
         """Custom colour, laid out around a large live preview. Like the rest of Design, a valid
         colour applies as you make it; Undo colour changes goes back to the colour you started from."""
-        from colour_choice import AngleDial, ColourBand, StopSwatch
+        from colour_choice import AngleDial, ColourBand, FittedSpinBox, GradientShapeRow, StopSwatch
         self._custom_colour_loading = True
         self._custom_colour_picking = False
         self._custom_colour_baseline = None
@@ -11819,26 +11994,23 @@ class WindowsApplication(QWidget):
         editor_body.addWidget(self.custom_colour_preview)
 
         # Stop count and angle sit directly under the preview they shape.
-        self.custom_colour_count = QSpinBox()
+        self.custom_colour_count = FittedSpinBox()
         self.custom_colour_count.setRange(2, 8)
         self.custom_colour_count.setValue(2)
-        self.custom_colour_count.setMaximumWidth(72)
         self.custom_colour_count.setAccessibleName(tr("Gradient stop count"))
+        if self.custom_colour_count.lineEdit() is not None:
+            self.custom_colour_count.lineEdit().setAccessibleName(tr("Gradient stop count"))
         self.custom_colour_count.valueChanged.connect(self._custom_colour_count_changed)
-        self.custom_colour_angle = QSpinBox()
+        self.custom_colour_angle = FittedSpinBox()
         self.custom_colour_angle.setRange(0, 359)
         self.custom_colour_angle.setWrapping(True)
         self.custom_colour_angle.setSingleStep(5)
         self.custom_colour_angle.setSuffix("°")
-        self.custom_colour_angle.setMaximumWidth(80)
         self.custom_colour_angle.setAccessibleName(tr("Gradient angle in degrees"))
+        if self.custom_colour_angle.lineEdit() is not None:
+            self.custom_colour_angle.lineEdit().setAccessibleName(tr("Gradient angle in degrees"))
         self.custom_colour_angle.valueChanged.connect(self._custom_colour_draft_changed)
         self.custom_colour_dial = AngleDial(self.custom_colour_angle)
-        shape = QWidget()
-        shape.setProperty("vernier", "plain")
-        shape_layout = QHBoxLayout(shape)
-        shape_layout.setContentsMargins(0, 0, 0, 0)
-        shape_layout.setSpacing(8)
         count_label = widgets.label(tr("Stops"), "key")
         count_label.setBuddy(self.custom_colour_count)
         angle_label = widgets.label(tr("Angle"), "key")
@@ -11858,10 +12030,7 @@ class WindowsApplication(QWidget):
         angle_layout.addWidget(angle_label)
         angle_layout.addWidget(self.custom_colour_dial)
         angle_layout.addWidget(self.custom_colour_angle)
-        shape_layout.addWidget(self.custom_colour_count_row)
-        shape_layout.addSpacing(16)
-        shape_layout.addWidget(self.custom_colour_angle_row)
-        shape_layout.addStretch(1)
+        shape = GradientShapeRow(self.custom_colour_count_row, self.custom_colour_angle_row)
         self.custom_colour_shape_row = shape
         editor_body.addWidget(shape)
 
@@ -11884,6 +12053,7 @@ class WindowsApplication(QWidget):
             sample = StopSwatch(lambda _checked=False, number=index: self._pick_custom_colour(number))
             entry = QLineEdit()
             entry.setProperty("vernier", "code")
+            entry.setFont(theme.mono_font(theme.TYPE["field_mono"]))
             entry.setPlaceholderText(tr("#rrggbb"))
             entry.setToolTip(tr("Hex #RRGGBB or RGB 0, 128, 255"))
             entry.setAccessibleName(tr("Stop {number} hex colour").format(number=index + 1))
@@ -12686,6 +12856,7 @@ class WindowsApplication(QWidget):
         else:
             self._files_peers_changed(peers)
         self._peer_entries, self._zone_entries = peers, zones
+        self._peers_loaded = True
         self._refresh_headless_viewer_controls()
         self._refresh_setup_card()
         self._audio_settings_changed()
@@ -13877,6 +14048,7 @@ class WindowsApplication(QWidget):
         process.setProcessEnvironment(environment)
         started = process.startDetached()
         if started:
+            quit_reason.record("relaunch")
             self.quit()
 
     def save(self) -> None:
@@ -13933,6 +14105,12 @@ class WindowsApplication(QWidget):
         if callable(configure_seams):
             configure_seams(config)
         self._refresh_peers()
+        setup = getattr(self, "paired_setup", None)
+        if setup is not None:
+            setup.migrate(self._window_settings().get("audio_follow"),
+                          config.media_policy, config.media_route_mode, config.key_routes)
+            setup.peer_connected()
+        self.server.key_routes_changed()
         self._refresh_tray_directions()
         self._refresh_tray_machines()
         self._refresh_redirect_controls()
@@ -14064,9 +14242,12 @@ class WindowsApplication(QWidget):
         if getattr(self, "_theme_prewarm_armed", False):
             self._schedule_theme_prewarm()
         for window in QApplication.topLevelWidgets():
-            if (window is not self and window.parentWidget() is None and window.isVisible()
-                    and window.property("beamer_theme_window")):
+            if window is self or not window.isVisible():
+                continue
+            if window.parentWidget() is None and window.property("beamer_theme_window"):
                 theme.apply_parentless_window_appearance(window)
+            elif window.parentWidget() is self:
+                theme.apply_window_appearance(window)
         self._apply_title_bar()
         if hasattr(self, "same_master_switch"):
             self._same_controls_seen = None
@@ -14255,7 +14436,7 @@ class WindowsApplication(QWidget):
         add_tray_action(support_menu, tr("Reload settings from disk"), self.reload_config)
         add_tray_action(support_menu, tr("About Beamer"), self.show_about)
         add_tray_action(menu, separator=True)
-        add_tray_action(menu, tr("Quit Beamer"), self.quit)
+        add_tray_action(menu, tr("Quit Beamer"), lambda _checked=False: (quit_reason.record("tray"), self.quit()))
         self.tray.setContextMenu(menu)
         # Left click opens the window; right click is the
         # context menu Qt already gives QSystemTrayIcon for free.
@@ -14523,12 +14704,9 @@ class WindowsApplication(QWidget):
                     self.crossing_exclusions.setText(", ".join(config.crossing_excluded_apps))
                     self.crossing_exclusions.setCursorPosition(0)
         if hasattr(self, "ui_font_choice"):
-            font_mode = ui_font.normalise(config.ui_font)
-            index = self.ui_font_choice.findData(font_mode)
-            if index >= 0:
-                with QSignalBlocker(self.ui_font_choice):
-                    self.ui_font_choice.setCurrentIndex(index)
-            self._apply_ui_font(font_mode)
+            self._show_text_choice(self.ui_font_choice, ui_font.normalise(config.ui_font))
+            self._show_text_choice(self.ui_text_size_choice, ui_text_size.normalise(config.ui_text_size))
+            self._apply_ui_text(config.ui_font, config.ui_text_size)
         self.appearance_choice.set_value(config.appearance)
         self.design_appearance_choice.set_value(config.appearance)
         self._apply_appearance(config.appearance)
@@ -14767,8 +14945,8 @@ class WindowsApplication(QWidget):
     def _beam_own_motion(self, dx, dy, before):
         return False if self._beam_input_fenced() else self.sender.on_own_screen_motion(dx, dy, before)
 
-    def _beam_seam(self, x, y):
-        return None if self._beam_input_fenced() else self.sender.seam_clip_position(x, y)
+    def _beam_seam(self, x, y, before=None):
+        return None if self._beam_input_fenced() else self.sender.seam_clip_position(x, y, before=before)
 
     def _on_hook_motion(self, dx: int, dy: int) -> None:
         self._beam_physical()
@@ -14991,6 +15169,9 @@ class WindowsApplication(QWidget):
             self.local_actions_module.refresh_peers()
         elif not visible and hasattr(self, "local_actions_module"):
             self._settings_ui_dirty = True
+        sync_setup = getattr(self, "_sync_paired_setup_peers", None)
+        if sync_setup is not None:
+            sync_setup()
         self._publish_desk()
 
     def _on_sending(self, connected: bool, detail: str) -> None:
@@ -15255,7 +15436,10 @@ class WindowsApplication(QWidget):
             if secure is not None and secure.isVisible():
                 secure.refresh()
 
-    def quit(self) -> None:
+    def quit(self, *, reason=None, source=None) -> None:
+        if not getattr(self, "_closing", False) and not getattr(self, "_quit_logged", False):
+            self._quit_logged = True
+            quit_reason.log_quit(LOGGER, reason=reason, source=source)
         if getattr(self, "_save_pending", False) and self._config is not None:
             try:
                 self._persist()
@@ -15362,6 +15546,7 @@ class WindowsApplication(QWidget):
             super().closeEvent(event)
             return
         if not _keeps_running_on_close(getattr(self, "tray", None)):
+            quit_reason.record("window-close", source="close-event")
             self.quit()
             event.accept()
             return
@@ -15379,6 +15564,7 @@ class WindowsApplication(QWidget):
             if QSystemTrayIcon.isSystemTrayAvailable() and self.tray.isVisible():
                 self.hide()
             else:
+                quit_reason.record("window-close", source="escape")
                 self.quit()
             return
         super().keyPressEvent(event)
@@ -15708,10 +15894,11 @@ class WindowsApplication(QWidget):
         response = self._refresh_response_time(state, tone, detail)
         overview_page = getattr(self, 'overview_page', None)
         if overview_page is not None:
-            if self._page == 'overview':
-                overview_page.refresh(measurement=timed, response=response)
+            if self._page in ('overview', 'computers'):
+                overview_page.refresh(measurement=timed, refit=self._page == 'overview', response=response)
             elif timed:
                 overview_page.record_response(response)
+        self._refresh_crossing_exclusion_status()
         self.clipboard_privacy.refresh(self._config)
         file_labels = ({peer.hex(): label for peer, label in self._labels_by_id.items()}
                        if self._hide_addresses() else None)
@@ -15719,6 +15906,9 @@ class WindowsApplication(QWidget):
                       for peer, caps in self._file_peer_caps(peers=self._peer_entries).items()
                       if "files_v1" in caps)
         self.files_page.refresh(file_peers, private_labels=file_labels)
+        refresh_routes = getattr(self, "_refresh_key_route_status", None)
+        if refresh_routes is not None:
+            refresh_routes()
         if (timed and clock_state == getattr(self, "_clock_state", None)
                 and not self._pairing_open
                 and self._page not in ("audio", "mobile", "app-beam", "crossing", "transfers")
@@ -16151,6 +16341,10 @@ def main() -> None:
         app.setApplicationName("Beamer")
         app.setDesktopFileName("uk.co.kalkman.beamer")
         app.setQuitOnLastWindowClosed(False)
+        from core import quit_reason as _quit_reason
+        commit_data = getattr(app, "commitDataRequest", None)
+        if commit_data is not None:
+            commit_data.connect(lambda _manager=None: _quit_reason.record("session-end", source="commit-data"))
         theme.init_fonts()
         app.setFont(theme.font(theme.TYPE["body"]))
         if sys.platform.startswith("linux") and not arguments.hidden:
@@ -16210,6 +16404,9 @@ def main() -> None:
         if instance_signal is not None:
             _run_exit_step("instance_signal.close", lambda: instance_signal.close())
         if application is not None:
+            if not getattr(application, "_closing", False):
+                from core import quit_reason as _quit_reason
+                _quit_reason.record("event-loop-exit", overwrite=False)
             _run_exit_step("application.quit", lambda: application.quit())
         _run_exit_step("delete_top_level_widgets", _delete_top_level_widgets)
         if controller_release is not None:

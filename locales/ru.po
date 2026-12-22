@@ -6,7 +6,9 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Language: ru\n"
 "Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
-"X-Beamer-Status: draft, awaiting native speaker review\n"
+"Language-Team: Russian\n"
+"Last-Translator: smilelike36 <89850871+smilelike36@users.noreply.github.com>\n"
+"X-Beamer-Status: reviewed with PR #52 (smilelike36); newer 1.6 strings awaiting native review\n"
 
 #: core/alpha.py
 msgid "Alpha"
@@ -146,6 +148,22 @@ msgid "Volume"
 msgstr "Громкость"
 
 #: core/audio_page_model.py
+msgid "Volume here"
+msgstr "Громкость здесь"
+
+#: core/audio_page_model.py
+msgid "Shared apps only"
+msgstr "Только для приложений, звук которых передаётся"
+
+#: core/audio_page_model.py
+msgid "Shared apps are silent here because this output cannot play them at a lower volume. Set Volume here to 100% or choose another output."
+msgstr "Приложения, звук которых передаётся, здесь не слышны: это устройство вывода не может воспроизводить их тише. Установите «Громкость здесь» на 100% или выберите другое устройство вывода."
+
+#: core/audio_page_model.py
+msgid "Shared apps are still playing here at their normal volume because Beamer could not change it."
+msgstr "Приложения, звук которых передаётся, по-прежнему звучат здесь с обычной громкостью: Beamer не удалось её изменить."
+
+#: core/audio_page_model.py
 msgid "Audio routing is off."
 msgstr "Маршрутизация звука отключена."
 
@@ -233,7 +251,7 @@ msgstr "Срок запроса истёк. Запросить снова"
 
 #: core/audio_page_model.py mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Check for updates"
-msgstr "Проверить наличие обновлений"
+msgstr "Проверить обновления"
 
 #: core/audio_page_model.py
 msgid "Your microphone stays here"
@@ -314,6 +332,11 @@ msgstr "Включить исходящий звук"
 msgid "Mute send"
 msgstr "Отключить исходящий звук"
 
+#: core/audio_page_model.py mac_app/audio_page.py mac_app/diagram.py
+#, python-brace-format
+msgid "{name}, {status}"
+msgstr "{name}, {status}"
+
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Sound plays where your keyboard and mouse are. Controlling {name} from here? You hear {name} here."
@@ -337,11 +360,11 @@ msgid "Connecting microphone…"
 msgstr "Подключение микрофона…"
 
 # Machine-translated draft, awaiting native speaker review.
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/tray_audio.py
 msgid "Audio is paused"
 msgstr "Передача звука приостановлена"
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/tray_audio.py
 msgid "Resume audio"
 msgstr "Возобновить звук"
 
@@ -375,21 +398,16 @@ msgstr "Входящий звук на {name} выключен"
 
 #: core/audio_page_model.py mac_app/crossing_page.py mac_app/diagram.py mac_app/edge_tools.py mac_app/feature_previews.py mac_app/grouped_crossing_pages.py mac_app/grouped_design_pages.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/mobile_page.py mac_app/readiness_page.py mac_app/settings_ledger.py
 msgid "This Mac"
-msgstr "Этот компьютер"
+msgstr "Этот Mac"
 
 #: core/audio_page_model.py win_app/effect_previews.py win_app/feature_ledger.py win_app/grouped_crossing_pages.py win_app/grouped_remaining_pages.py win_app/kvm_bridge_win.py win_app/readiness_page.py
 msgid "This PC"
-msgstr "Этот компьютер"
+msgstr "Этот ПК"
 
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Volume limit {value}%"
 msgstr "Громкость не выше {value}%"
-
-#: core/audio_page_model.py mac_app/audio_page.py mac_app/diagram.py
-#, python-brace-format
-msgid "{name}, {status}"
-msgstr "{name}, {status}"
 
 #: core/audio_page_model.py
 msgid "Only this one"
@@ -1554,7 +1572,7 @@ msgstr "Нажать клавишу"
 
 #: core/beam_editor.py core/settings_sync.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/settings_ledger.py win_app/design_library.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/virtual_desktop_controls.py
 msgid "Shortcut"
-msgstr "Комбинация клавиш"
+msgstr "Сочетание клавиш"
 
 #: core/beam_editor.py
 msgid "Type text"
@@ -1960,11 +1978,11 @@ msgstr "Цветовой круг"
 
 #: core/colour_catalogue.py core/fx_membrane.py
 msgid "Oil slick"
-msgstr "Масляная плёнка"
+msgstr "Нефтяная плёнка"
 
 #: core/colour_catalogue.py mac_app/pages.py win_app/pages_win.py
 msgid "Aurora"
-msgstr "Северное сияние"
+msgstr "Сияние"
 
 #: core/colour_catalogue.py
 msgid "Yellow, blue and white"
@@ -1996,7 +2014,7 @@ msgstr "Нефрит и золото"
 
 #: core/colour_catalogue.py core/effects.py
 msgid "Citron"
-msgstr "Лаймовый"
+msgstr "Лимонный"
 
 #: core/colour_catalogue.py
 msgid "Laser green"
@@ -2012,7 +2030,7 @@ msgstr "Фуксия"
 
 #: core/colour_catalogue.py core/effects.py
 msgid "Ultraviolet"
-msgstr "Ультрафиолетовый"
+msgstr "Ультрафиолет"
 
 #: core/colour_catalogue.py
 msgid "Scarlet"
@@ -2084,7 +2102,7 @@ msgstr "Пастельная радуга"
 
 #: core/colour_catalogue.py core/fx_membrane.py
 msgid "Pearl"
-msgstr "Жемчужный"
+msgstr "Жемчуг"
 
 #: core/colour_catalogue.py core/effects.py
 msgid "Silver"
@@ -2152,11 +2170,11 @@ msgstr "Васильковый"
 
 #: core/colour_catalogue.py
 msgid "Terracotta"
-msgstr "Терракотовый"
+msgstr "Терракота"
 
 #: core/colour_catalogue.py core/fx_folio.py
 msgid "Vellum"
-msgstr "Веллум"
+msgstr "Пергамент"
 
 #: core/colour_catalogue.py
 msgid "Carbon blue"
@@ -2236,7 +2254,7 @@ msgstr "Морские водоросли"
 
 #: core/colour_catalogue.py core/fx_sparks.py
 msgid "Ember"
-msgstr "Тлеющий уголь"
+msgstr "Уголёк"
 
 #: core/colour_catalogue.py
 msgid "Molten metal"
@@ -2244,7 +2262,7 @@ msgstr "Расплавленный металл"
 
 #: core/colour_catalogue.py core/fx_sparks.py
 msgid "Sparkler gold"
-msgstr "Фейерверк золотой"
+msgstr "Золотые искры"
 
 #: core/colour_catalogue.py core/fx_instrument.py
 msgid "Sodium"
@@ -2364,7 +2382,7 @@ msgstr "Задаёт цвет полосы отправления по мере 
 
 #: core/colour_choices.py core/effects.py mac_app/pages.py win_app/pages_win.py
 msgid "Mono"
-msgstr "Моно"
+msgstr "Монохромный"
 
 #: core/crossing_gate.py
 #, python-brace-format
@@ -2448,6 +2466,11 @@ msgstr "Option"
 #: core/crossing_gate.py mac_app/mobile_page.py win_app/kvm_bridge_win.py win_app/mobile_page.py
 msgid "Win"
 msgstr "Win"
+
+#: core/crossing_gate.py
+#, python-brace-format
+msgid "Crossing paused while {name} is in front."
+msgstr "Переход приостановлен, пока {name} находится на переднем плане."
 
 #: core/design_library_flow.py
 msgid "Designs use built-in animations. Applying one changes style, colours, timing, size and arrival animation, and turns off shuffle. Animation switches, reduced motion, frame rate and permissions stay here. Design sharing still applies. Older computers may keep unsupported choices."
@@ -2556,13 +2579,13 @@ msgstr "Физика & рукоделие"
 msgid "Comic & Arcade"
 msgstr "Комиксы & аркады"
 
-#: core/effect_gallery.py mac_app/audio_page.py mac_app/grouped_input_pages.py mac_app/grouped_remaining_pages.py mac_app/machines_panel.py mac_app/overview_page.py mac_app/readiness_page.py win_app/audio_page.py win_app/crossing_page_qt.py win_app/effect_library.py win_app/grouped_input_pages.py win_app/grouped_remaining_pages.py win_app/machines_win.py win_app/overview_page.py win_app/page_homes.py win_app/readiness_page.py
+#: core/effect_gallery.py mac_app/audio_page.py mac_app/grouped_input_pages.py mac_app/grouped_remaining_pages.py mac_app/machines_panel.py mac_app/readiness_page.py win_app/audio_page.py win_app/crossing_page_qt.py win_app/effect_library.py win_app/grouped_input_pages.py win_app/grouped_remaining_pages.py win_app/machines_win.py win_app/page_homes.py win_app/readiness_page.py
 msgid "More"
 msgstr "Другое"
 
 #: core/effects.py core/overview.py mac_app/pages.py win_app/pages_win.py
 msgid "Light"
-msgstr "Свет"
+msgstr "Лёгкий"
 
 #: core/effects.py
 msgid "Bright"
@@ -2570,7 +2593,7 @@ msgstr "Яркий"
 
 #: core/effects.py mac_app/pages.py
 msgid "Quiet"
-msgstr "Спокойный"
+msgstr "Сдержанный"
 
 #: core/effects.py mac_app/pages.py
 msgid "Medium"
@@ -2578,7 +2601,7 @@ msgstr "Средний"
 
 #: core/effects.py mac_app/pages.py
 msgid "Showpiece"
-msgstr "Зрелищный"
+msgstr "Эффектный"
 
 #: core/effects.py mac_app/kvm_bridge_app.py mac_app/pages.py win_app/kvm_bridge_win.py
 msgid "Ring"
@@ -2586,7 +2609,7 @@ msgstr "Кольцо"
 
 #: core/effects.py
 msgid "A ring in the chosen colours closes onto the pointer."
-msgstr "Кольцо в выбранных цветах замыкается на указателе."
+msgstr "Кольцо выбранных цветов смыкается вокруг указателя."
 
 #: core/effects.py core/fx_two_portals.py
 msgid "Two portals"
@@ -2614,15 +2637,15 @@ msgstr "Искры"
 
 #: core/effects.py
 msgid "Instrument"
-msgstr "Инструмент"
+msgstr "Прибор"
 
 #: core/effects.py
 msgid "Folio"
-msgstr "Фоллио"
+msgstr "Бумага"
 
 #: core/effects.py
 msgid "Selvedge"
-msgstr "Край ткани"
+msgstr "Кромка"
 
 #: core/effects.py core/fx_swirl_gate.py
 msgid "Swirl gate"
@@ -2678,7 +2701,7 @@ msgstr "Свечение"
 
 #: core/effects.py mac_app/pages.py win_app/pages_win.py
 msgid "A band of light that deepens the harder you push."
-msgstr "Полоса света, которая становится глубже, чем сильнее вы нажимаете."
+msgstr "Световая полоса становится насыщеннее по мере нажатия."
 
 #: core/effects.py mac_app/kvm_bridge_app.py mac_app/pages.py win_app/kvm_bridge_win.py win_app/pages_win.py
 msgid "Beam"
@@ -2686,7 +2709,7 @@ msgstr "Луч"
 
 #: core/effects.py mac_app/pages.py win_app/pages_win.py
 msgid "A thin line with a comet of light running along it."
-msgstr "Тонкая линия с комой света, скользящей вдоль неё."
+msgstr "Тонкая линия с бегущей по ней световой кометой."
 
 #: core/effects.py mac_app/pages.py win_app/pages_win.py
 msgid "Aperture"
@@ -2698,21 +2721,21 @@ msgstr "Когда вы проталкиваете указатель через
 
 #: core/effects.py
 msgid "Short"
-msgstr "Коротко"
+msgstr "Короткий"
 
 #: core/effects.py core/profiles.py win_app/virtual_desktop_controls.py
 msgid "Normal"
-msgstr "Нормально"
+msgstr "Обычный"
 
 #: core/effects.py
 msgid "Long"
-msgstr "Долго"
+msgstr "Длинный"
 
 #: core/effects.py core/phone_zone.py
 msgid "Small"
 msgstr "Маленький"
 
-#: core/effects.py core/phone_zone.py
+#: core/effects.py core/phone_zone.py win_app/kvm_bridge_win.py
 msgid "Large"
 msgstr "Большой"
 
@@ -2730,7 +2753,7 @@ msgstr "Четверть"
 
 #: core/effects.py mac_app/pages.py win_app/design_library.py
 msgid "Same as crossing"
-msgstr "Как в переходе"
+msgstr "Как при переходе"
 
 #: core/effects.py mac_app/kvm_bridge_app.py mac_app/pages.py
 msgid "Randomise"
@@ -2806,7 +2829,7 @@ msgstr "Разрешите удалённые действия рабочих с
 
 #: core/feature_panels.py mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Shake to come home"
-msgstr "Потрясите, чтобы вернуться домой"
+msgstr "Встряхнуть для возврата"
 
 #: core/feature_panels.py
 msgid "Shake your mouse or trackpad to bring input back to this computer."
@@ -3204,7 +3227,7 @@ msgstr "Этот компьютер настроен."
 
 #: core/first_setup.py core/overview.py mac_app/setup_card.py
 msgid "Accessibility"
-msgstr "Специальные возможности"
+msgstr "Универсальный доступ"
 
 #: core/first_setup.py mac_app/kvm_bridge_app.py mac_app/readiness_page.py
 msgid "Control this Mac"
@@ -3224,7 +3247,7 @@ msgstr "Запись экрана"
 
 #: core/first_setup.py win_app/kvm_bridge_win.py
 msgid "Windows Firewall"
-msgstr "Фаервол Windows"
+msgstr "Брандмауэр Windows"
 
 #: core/first_setup.py win_app/kvm_bridge_win.py
 msgid "Run Beamer as administrator"
@@ -3296,27 +3319,27 @@ msgstr "Мелкие частицы расходятся от указателя
 
 #: core/fx_folio.py
 msgid "Crease"
-msgstr "Загиб"
+msgstr "Сгиб"
 
 #: core/fx_folio.py
 msgid "A small paper crease lifts under pressure, parts, then settles flat where you arrive."
-msgstr "Небольшой загиб бумаги поднимается под давлением, раздвигается, затем ложится ровно там, где вы появляетесь."
+msgstr "Небольшой бумажный сгиб приподнимается под нажимом, раскрывается и разглаживается на месте появления указателя."
 
 #: core/fx_folio.py
 msgid "Pleat"
-msgstr "Пликация"
+msgstr "Складки"
 
 #: core/fx_folio.py
 msgid "Six alternating folds gather at the edge, slide apart and unfold on the other screen."
-msgstr "Шсть чередующихся сгибов собираются у края, разъезжаются и раскрываются на другом экране."
+msgstr "Шесть чередующихся складок собираются у края, расходятся и раскрываются на другом экране."
 
 #: core/fx_folio.py
 msgid "Concertina"
-msgstr "Аккордеон"
+msgstr "Гармошка"
 
 #: core/fx_folio.py
 msgid "A scored paper fan rises along the boundary, opens a passage and folds itself away behind you."
-msgstr "Бумажный веер по линии сгиба поднимается, открывает проход и складывается за вашей спиной."
+msgstr "Бумажный веер поднимается вдоль границы, открывает проход и складывается за указателем."
 
 #: core/fx_folio.py
 msgid "Carbon copy"
@@ -3324,7 +3347,7 @@ msgstr "Копирка"
 
 #: core/fx_folio.py
 msgid "Marbled"
-msgstr "Мрамор"
+msgstr "Мраморная бумага"
 
 #: core/fx_ink_splat.py
 msgid "A flat ink drop swells at the edge, flicks through, then lands as a splat with droplets that dry away."
@@ -3344,7 +3367,7 @@ msgstr "Когда вы проталкиваете указатель через
 
 #: core/fx_instrument.py
 msgid "Gauge"
-msgstr "Шкала"
+msgstr "Индикатор"
 
 #: core/fx_instrument.py
 msgid "A dial turns as you push, then closes at the crossing. A ring tightens round the arriving pointer."
@@ -3360,7 +3383,7 @@ msgstr "Когда вы проталкиваете указатель через
 
 #: core/fx_instrument.py
 msgid "Phosphor"
-msgstr "Фосфор"
+msgstr "Люминофор"
 
 #: core/fx_instrument.py
 msgid "Contrast"
@@ -3396,7 +3419,7 @@ msgstr "Статика"
 
 #: core/fx_membrane.py
 msgid "Skin"
-msgstr "Кожа"
+msgstr "Плёнка"
 
 #: core/fx_membrane.py
 msgid "A fine coloured line bends as you push, parts at the crossing, then closes with a ripple."
@@ -3404,7 +3427,7 @@ msgstr "Когда вы проталкиваете указатель через
 
 #: core/fx_membrane.py
 msgid "Film"
-msgstr "Плёнка"
+msgstr "Интерференция"
 
 #: core/fx_membrane.py
 msgid "Coloured bands gather as you push, then peel back. The arriving pointer leaves two ripples."
@@ -3476,15 +3499,15 @@ msgstr "Нить"
 
 #: core/fx_selvedge.py
 msgid "Two fine yarns tighten, part for the pointer and stitch the seam closed behind it."
-msgstr "Две тонкие нитки стягиваются, расходятся к указателю и зашивают шов сзади."
+msgstr "Две тонкие нити натягиваются, пропускают указатель и сшивают стык за ним."
 
 #: core/fx_selvedge.py
 msgid "Weave"
-msgstr "Ткань"
+msgstr "Плетение"
 
 #: core/fx_selvedge.py
 msgid "A woven border gathers tension, opens between its strands and gently mends on arrival."
-msgstr "Тканая кромка собирает напряжение, раскрывается между нитями и бережно зашивает себя по прибытии."
+msgstr "Тканая кайма натягивается, раскрывается между нитями и мягко восстанавливается на другом экране."
 
 #: core/fx_selvedge.py
 msgid "Jacquard"
@@ -3492,7 +3515,7 @@ msgstr "Жаккард"
 
 #: core/fx_selvedge.py
 msgid "A diamond-patterned textile tightens across the edge, opens its weave and settles behind you."
-msgstr "Ткань с ромбическим узором стягивается по краю, раскрывает переплетение и оседает за вашей спиной."
+msgstr "Ткань с ромбовидным узором натягивается вдоль края, раскрывает плетение и разглаживается за указателем."
 
 #: core/fx_shortcut_return.py
 msgid "Home fold"
@@ -3520,11 +3543,11 @@ msgstr "Дерево и резинка"
 
 #: core/fx_sparks.py
 msgid "Flint"
-msgstr "Огонь"
+msgstr "Кремень"
 
 #: core/fx_sparks.py
 msgid "A single hot point at the pointer draws in a few close sparks as you push, snaps them through the edge, and a pinch of sparks pops out where you land. Small enough to leave on all day."
-msgstr "Одна горячая точка у указателя притягивает несколько близких искр, когда вы разгоняетесь, просовывает их через край, и горсть искр выстреливает туда, где вы приземляетесь. Достаточно мало, чтобы оставить на весь день."
+msgstr "Горячая точка у указателя притягивает несколько искр по мере нажатия, перебрасывает их через край и выпускает горсть искр на месте появления. Ненавязчивый эффект для повседневной работы."
 
 #: core/fx_sparks.py
 msgid "Filings"
@@ -3552,7 +3575,7 @@ msgstr "Магний"
 
 #: core/fx_sparks.py
 msgid "Forge"
-msgstr "Кузница"
+msgstr "Горн"
 
 #: core/fx_swirl_gate.py
 msgid "A rippling green vortex winds tighter under pressure, pinches shut at the crossing and unfurls on arrival."
@@ -3737,7 +3760,7 @@ msgstr "Backspace"
 
 #: core/key_routes.py mac_app/kvm_bridge_app.py mac_app/mobile_page.py win_app/kvm_bridge_win.py win_app/mobile_page.py
 msgid "Delete"
-msgstr "Delete"
+msgstr "Удалить"
 
 #: core/key_routes.py
 msgid "Left arrow"
@@ -3887,7 +3910,7 @@ msgstr "{name} закрыл подключение и, возможно, уда�
 
 #: core/link.py
 msgid "This pairing was removed"
-msgstr "Это сопряжение было удалено"
+msgstr "Это сопряжение удалено"
 
 #: core/link.py
 #, python-brace-format
@@ -3911,7 +3934,7 @@ msgstr "Подключение к {host}:{port}"
 
 #: core/link.py
 msgid "This link was stopped"
-msgstr "Эта связь была остановлена"
+msgstr "Это соединение остановлено"
 
 #: core/link.py
 #, python-brace-format
@@ -3921,12 +3944,12 @@ msgstr "Обновите Beamer на {name}. Если он уже актуале
 #: core/link.py
 #, python-brace-format
 msgid "Connected to {name} via the secure macOS 27 fallback"
-msgstr "Подключение к {name} через защищённый резервный канал macOS 27"
+msgstr "{name}: подключено через защищённый обходной канал macOS 27"
 
 #: core/link.py
 #, python-brace-format
 msgid "Connected to {name}"
-msgstr "Подключение к {name}"
+msgstr "{name}: подключено"
 
 #: core/link.py
 #, python-brace-format
@@ -3945,12 +3968,12 @@ msgstr "От имени {name} ответил другой Beamer. Провер�
 #: core/link.py
 #, python-brace-format
 msgid "{name} stopped acknowledging input"
-msgstr "{name} перестал подтверждать ввод"
+msgstr "{name}: подтверждения ввода больше не поступают"
 
 #: core/link.py
 #, python-brace-format
 msgid "{name} stopped accepting data"
-msgstr "{name} перестал принимать данные"
+msgstr "{name}: приём данных остановлен"
 
 #: core/link.py
 #, python-brace-format
@@ -3990,16 +4013,16 @@ msgstr "Сбой соединения с {name}. Проверьте его се�
 #: core/link.py
 #, python-brace-format
 msgid "{name} took too long to send one message"
-msgstr "{name} слишком долго отправлял одно сообщение"
+msgstr "{name}: слишком долгая отправка одного сообщения"
 
 #: core/link.py
 msgid "macOS 27 blocked direct LAN access. Open /Applications/Beamer Tunnel.command."
-msgstr "macOS 27 заблокировал прямой доступ к LAN. Откройте /Applications/Beamer Tunnel.command."
+msgstr "macOS 27 заблокировала прямой доступ к локальной сети. Откройте /Applications/Beamer Tunnel.command."
 
 #: core/link.py
 #, python-brace-format
 msgid "{name} stopped responding"
-msgstr "{name} перестал отвечать"
+msgstr "{name}: устройство перестало отвечать"
 
 #: core/link.py
 #, python-brace-format
@@ -4009,7 +4032,7 @@ msgstr "{name} не ответил как Beamer. Проверьте его ад
 #: core/link.py core/receiver.py
 #, python-brace-format
 msgid "Update Beamer on {name}: it is older than this one"
-msgstr "Обновите Beamer на {name}: он старше этого"
+msgstr "{name}: обновите Beamer — там установлена более старая версия"
 
 #: core/link.py
 #, python-brace-format
@@ -4047,7 +4070,7 @@ msgstr "Центрировать указатель при переходе"
 
 #: core/node_editor_model.py win_app/kvm_bridge_win.py
 msgid "Shortcut key"
-msgstr "Клавиша комбинации"
+msgstr "Клавиша переключения"
 
 #: core/node_editor_model.py
 msgid "Shortcut destination"
@@ -4282,7 +4305,7 @@ msgstr "Связать компьютер"
 
 #: core/overview.py mac_app/machines_panel.py mac_app/mobile_page.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/page_homes.py win_app/pocket_pairing.py
 msgid "Pair a phone"
-msgstr "Сопрячь телефон"
+msgstr "Подключить телефон"
 
 #: core/overview.py mac_app/overview_page.py win_app/overview_page.py
 msgid "Not measured"
@@ -4328,7 +4351,7 @@ msgstr "Постоянный стиль"
 
 #: core/overview.py core/phone_zone.py core/settings_sync.py mac_app/awdl_mac.py mac_app/effect_library.py mac_app/kvm_bridge_app.py mac_app/settings_ledger.py mac_app/shortcut_customiser.py win_app/design_library.py win_app/effect_library.py win_app/feature_ledger.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/shortcut_customiser.py win_app/zone_painter.py
 msgid "Off"
-msgstr "Выключено"
+msgstr "Выкл."
 
 #: core/overview.py
 msgid "Allow crossing"
@@ -4441,7 +4464,7 @@ msgstr "Сопряжено: {count}"
 
 #: core/overview.py core/phone_zone.py core/profiles.py mac_app/diagram.py mac_app/edge_tools.py win_app/diagram.py win_app/kvm_bridge_win.py win_app/zone_painter.py
 msgid "Offline"
-msgstr "Вне сети"
+msgstr "Не в сети"
 
 #: core/overview.py mac_app/settings_ledger.py
 msgid "Receive"
@@ -4576,11 +4599,11 @@ msgstr "Нажмите Enter, чтобы сохранить, или Esc, что�
 
 #: core/peerlist.py
 msgid "This pairing needs to be set up again."
-msgstr "Это сопряжение нужно настроить снова."
+msgstr "Необходимо повторить сопряжение."
 
 #: core/peerlist.py
 msgid "A wrong code was tried, so this code was cancelled. Show a new one to try again."
-msgstr "Пытался ввести неверный код, поэтому этот код отменён. Покажите новый код, чтобы попробовать снова."
+msgstr "Введён неверный код, поэтому этот код отменён. Покажите новый код для повторной попытки."
 
 #: core/peerlist.py
 msgid "The two versions of Beamer cannot pair. Update Beamer on both computers."
@@ -4588,7 +4611,7 @@ msgstr "Эти две версии Beamer несовместимы для соп
 
 #: core/peerlist.py
 msgid "The code expired. Show a new one."
-msgstr "Код истёк. Показать новый."
+msgstr "Срок действия кода истёк. Покажите новый код."
 
 #: core/peerlist.py
 msgid "That computer may already be paired here, or the code was wrong. Show a new code to try again."
@@ -4644,7 +4667,7 @@ msgstr "Сопряжение завершено, но Beamer не смог со�
 
 #: core/peerlist.py
 msgid "Another pairing is still finishing. Try again in a moment."
-msgstr "Другое сопряжение всё ещё завершается. Попробуйте снова через мгновение."
+msgstr "Другое сопряжение ещё завершается. Повторите попытку чуть позже."
 
 #: core/peerlist.py
 msgid "Paired with another computer."
@@ -4750,12 +4773,12 @@ msgstr "Обнови Beamer на {name}, чтобы отправлять кла�
 #: core/peerlist.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Paired with {name}."
-msgstr "Сопряжён с {name}."
+msgstr "{name}: сопряжение выполнено."
 
 #: core/peerlist.py
 #, python-brace-format
 msgid "{name} is already paired here. Remove it from the list first to pair again."
-msgstr "{name} уже сопряжён здесь. Убери его из списка, чтобы поврать сопряжение."
+msgstr "{name}: уже есть в списке сопряжений. Сначала удалите устройство, чтобы повторить сопряжение."
 
 #: core/peerlist.py
 #, python-brace-format
@@ -4770,12 +4793,12 @@ msgstr "Компьютер {name} уже сопряжён с этим компь
 #: core/peerlist.py
 #, python-brace-format
 msgid "{name} is not showing a code. Show one in Beamer on it, then try again."
-msgstr "{name} не показывает код. Выведите его в Beamer на этом компьютере, затем повторите попытку."
+msgstr "{name}: код не отображается. Покажите код в Beamer на том устройстве и повторите попытку."
 
 #: core/peerlist.py
 #, python-brace-format
 msgid "That code was not accepted, and {name} has cancelled it. Show a new one there to try again."
-msgstr "Этот код не подошёл, и {name} его отменил. Покажи новый, чтобы попробовать снова."
+msgstr "{name}: код отклонён и отменён. Покажите новый код на том устройстве для повторной попытки."
 
 #: core/peerlist.py
 #, python-brace-format
@@ -4805,7 +4828,7 @@ msgstr "Beamer не смог прочитать код сопряжения. П�
 #: core/peerlist.py
 #, python-brace-format
 msgid "Can't cross to {name}: it is being driven from {other}."
-msgstr "Не могу совершить переход на {name}: его сейчас управляют из {other}."
+msgstr "Нельзя перейти к устройству {name}: им управляет {other}."
 
 #: core/peerlist.py
 #, python-brace-format
@@ -4815,7 +4838,7 @@ msgstr "Нельзя перейти на {name}: им управляет дру�
 #: core/peerlist.py
 #, python-brace-format
 msgid "Can't cross to {name}: it is driving {other}."
-msgstr "Не могу совершить переход на {name}: он управляет {other}."
+msgstr "Нельзя перейти к устройству {name}: оно управляет устройством {other}."
 
 #: core/peerlist.py
 #, python-brace-format
@@ -4835,7 +4858,7 @@ msgstr "Другие адреса: {addresses} · порт {port}"
 #: core/peerlist.py
 #, python-brace-format
 msgid "{name} is already paired here, since {when}. Remove it from the list first to pair again."
-msgstr "{name} уже сопряжён здесь с {when}. Убери его из списка, чтобы поврать сопряжение."
+msgstr "{name}: уже сопряжено с {when}. Сначала удалите устройство из списка, чтобы повторить сопряжение."
 
 #: core/peerlist.py
 #, python-brace-format
@@ -4921,7 +4944,7 @@ msgstr "Уже активно четыре перехода. Завершите 
 msgid "Standard"
 msgstr "Стандарт"
 
-#: core/phone_zone.py
+#: core/phone_zone.py win_app/kvm_bridge_win.py
 msgid "Extra large"
 msgstr "Очень большой"
 
@@ -4959,19 +4982,19 @@ msgstr "Нижний центр"
 
 #: core/phone_zone.py core/ways.py mac_app/ledger.py mac_app/local_actions_ui.py win_app/crossing_ledger.py win_app/virtual_desktop_controls.py
 msgid "Top left"
-msgstr "Левый верх"
+msgstr "Верхний левый"
 
 #: core/phone_zone.py core/ways.py mac_app/ledger.py mac_app/local_actions_ui.py win_app/crossing_ledger.py win_app/virtual_desktop_controls.py
 msgid "Top right"
-msgstr "В правом верхнем углу"
+msgstr "Верхний правый"
 
 #: core/phone_zone.py core/ways.py mac_app/ledger.py mac_app/local_actions_ui.py win_app/crossing_ledger.py win_app/virtual_desktop_controls.py
 msgid "Bottom left"
-msgstr "В левом нижнем углу"
+msgstr "Нижний левый"
 
 #: core/phone_zone.py core/ways.py mac_app/ledger.py mac_app/local_actions_ui.py win_app/crossing_ledger.py win_app/virtual_desktop_controls.py
 msgid "Bottom right"
-msgstr "В правом нижнем углу"
+msgstr "Нижний правый"
 
 #: core/phone_zone.py
 msgid "left centre"
@@ -4991,19 +5014,19 @@ msgstr "внизу по центру"
 
 #: core/phone_zone.py core/ways.py mac_app/kvm_bridge_app.py
 msgid "top left"
-msgstr "в левом верхнем углу"
+msgstr "верхний левый"
 
 #: core/phone_zone.py core/ways.py mac_app/kvm_bridge_app.py
 msgid "top right"
-msgstr "в правом верхнем углу"
+msgstr "верхний правый"
 
 #: core/phone_zone.py core/ways.py mac_app/kvm_bridge_app.py
 msgid "bottom left"
-msgstr "в левом нижнем углу"
+msgstr "нижний левый"
 
 #: core/phone_zone.py core/ways.py mac_app/kvm_bridge_app.py
 msgid "bottom right"
-msgstr "в правом нижнем углу"
+msgstr "нижний правый"
 
 #: core/phone_zone.py mac_app/phone_zone_mac.py
 msgid "Send to phone…"
@@ -5065,7 +5088,7 @@ msgstr "Телефон"
 
 #: core/phone_zone.py mac_app/machines_panel.py mac_app/mobile_onboarding.py mac_app/settings_ledger.py win_app/feature_ledger.py win_app/kvm_bridge_win.py win_app/overview_page.py
 msgid "Connected"
-msgstr "Подключён"
+msgstr "Подключено"
 
 #: core/phone_zone.py
 #, python-brace-format
@@ -5138,28 +5161,28 @@ msgstr "Поделиться настройками перехода с сопр
 
 #: core/profiles.py
 msgid "Uses the desk's ways"
-msgstr "Использует способы стола"
+msgstr "Общие переходы"
 
 #: core/profiles.py mac_app/diagram.py win_app/diagram.py
 msgid "Desk"
-msgstr "Рабочий стол"
+msgstr "Рабочее место"
 
 #. on a map tile, a machine running a Beamer too old to share ways. Keep it short.
 #: core/profiles.py
 msgid "Older"
-msgstr "Устаревшее"
+msgstr "Устарело"
 
 #: core/profiles.py mac_app/diagram.py win_app/diagram.py
 msgid "Own"
-msgstr "Своё"
+msgstr "Свои"
 
 #: core/profiles.py
 msgid "An older Beamer. Its ways are set on it; update it to set them here. Read only"
-msgstr "Устаревший Beamer. Его настройки заданы в нём; перенесите их сюда. Только для чтения"
+msgstr "Старая версия Beamer. Переходы настраиваются на самом устройстве; обновите его для настройки отсюда. Только просмотр"
 
 #: core/profiles.py
 msgid "Offline. It takes these when it next connects"
-msgstr "Вне сети. Применит эти настройки при следующем подключении"
+msgstr "Не в сети. Настройки применятся при следующем подключении"
 
 #: core/profiles.py
 msgid "Sending…"
@@ -5167,7 +5190,7 @@ msgstr "Отправка…"
 
 #: core/profiles.py
 msgid "Keeps its own ways. The desk's are saved for when it uses them"
-msgstr "Сохраняет свои настройки. Настройки рабочего стола сохраняются для их использования"
+msgstr "Использует свои переходы. Общие сохранены на случай их включения"
 
 #: core/profiles.py
 msgid "Low"
@@ -5180,12 +5203,12 @@ msgstr "Высокая"
 #: core/profiles.py
 #, python-brace-format
 msgid "Last heard {time}"
-msgstr "Последний раз был на связи {time}"
+msgstr "Последняя связь: {time}"
 
 #: core/profiles.py
 #, python-brace-format
 msgid "Needs pairing with {name}"
-msgstr "Нужно сопряжение с {name}"
+msgstr "Требуется сопряжение с устройством {name}"
 
 #: core/profiles.py
 #, python-brace-format
@@ -5212,7 +5235,7 @@ msgstr "Ожидание запуска захвата ввода."
 
 #: core/readiness.py
 msgid "Beamer's firewall check is not yet on Linux."
-msgstr "Проверка фаервола Beamer пока не поддерживается на Linux."
+msgstr "Проверка брандмауэра Beamer пока недоступна в Linux."
 
 #: core/readiness.py
 msgid "Grant both permissions separately, then relaunch Beamer so macOS lets it read the keyboard."
@@ -5234,11 +5257,11 @@ msgstr "Предоставьте оставшееся разрешение и п
 #: core/readiness.py
 #, python-brace-format
 msgid "Retrying input capture… {detail}"
-msgstr "Повторная попытка захвата ввода… {detail}"
+msgstr "Повторный запуск захвата ввода… {detail}"
 
 #: core/receiver.py
 msgid "Listening stopped"
-msgstr "Прослушивание остановлено"
+msgstr "Приём соединений остановлен"
 
 #: core/receiver.py
 msgid "Unlocking Windows…"
@@ -5250,7 +5273,7 @@ msgstr "Выбранный маршрут клавиш завершён"
 
 #: core/receiver.py
 msgid "Windows is locked — unlock it at the PC"
-msgstr "Windows заблокирована — разблокируйте её на компьютере"
+msgstr "Windows заблокирована — разблокируйте её на ПК"
 
 #: core/receiver.py
 #, python-brace-format
@@ -5260,9 +5283,9 @@ msgstr "Запуск на порту {port}"
 #: core/receiver.py
 #, python-brace-format
 msgid "Input error from {name}; see log"
-msgstr "Ошибка ввода от {name}; см. журнал"
+msgstr "{name}: ошибка ввода; см. журнал"
 
-#: core/receiver.py
+#: core/receiver.py mac_app/bridge.py
 #, python-brace-format
 msgid "Could not select the {language} keyboard layout. Enable it in your operating system or select it manually."
 msgstr "Не удалось выбрать раскладку клавиатуры «{language}». Включите её в операционной системе или выберите вручную."
@@ -5270,7 +5293,7 @@ msgstr "Не удалось выбрать раскладку клавиатур
 #: core/receiver.py
 #, python-brace-format
 msgid "Connected to {names}"
-msgstr "Подключено к {names}"
+msgstr "Подключено: {names}"
 
 #: core/receiver.py
 #, python-brace-format
@@ -5280,7 +5303,7 @@ msgstr "Ожидание на порту {port}"
 #: core/receiver.py
 #, python-brace-format
 msgid "Listener failed: {error}"
-msgstr "Ошибка слушателя: {error}"
+msgstr "Сбой приёма соединений: {error}"
 
 #: core/receiver.py
 #, python-brace-format
@@ -5712,7 +5735,7 @@ msgstr "Имена"
 
 #: core/settings_sync.py
 msgid "drag protection"
-msgstr "Защита от перетаскивания"
+msgstr "защита перетаскивания"
 
 #: core/settings_sync.py
 msgid "Connected computers with compatible Beamer versions update now; others catch up when they reconnect. Zones, sides, other jump keys, full-screen hold, animation enable and appearance stay on each computer."
@@ -5748,7 +5771,7 @@ msgstr "Выкл.: на каждом компьютере сохраняются
 
 #: core/settings_sync.py
 msgid "Style, colour, length, size and landing animation stay in step. Animation enable and window appearance stay local."
-msgstr "Стиль, цвет, длина, размер и анимация приземления синхронизируются. Включение анимации и оформление окна остаются локальными."
+msgstr "Стиль, цвет, длительность, размер и анимация появления синхронизируются. Включение анимации и внешний вид окна настраиваются отдельно."
 
 #: core/settings_sync.py
 msgid "Connected computers with compatible Beamer versions update now; others catch up when they reconnect. Zones, sides, other jump keys, full-screen hold, animation enable and appearance stay on each computer. Notch and trackpad controls stay on this Mac."
@@ -5815,7 +5838,7 @@ msgstr "Сопротивление, защита от перетаскивани
 
 #: core/settings_sync.py
 msgid "Style, colour, length, size and landing animation stay in step. Animation enable and window appearance stay local. Notch and trackpad controls stay local."
-msgstr "Стиль, цвет, длина, размер и анимация приземления синхронизируются. Включение анимации и оформление окна остаются локальными. Управление вырезом и трекпадом остается локальным."
+msgstr "Стиль, цвет, длительность, размер и анимация появления синхронизируются. Включение анимации, внешний вид окна, вырез и трекпад настраиваются отдельно."
 
 #: core/settings_sync.py
 #, python-brace-format
@@ -6042,7 +6065,7 @@ msgstr "Не удалось подготовить эти файлы. Прове
 
 #: core/shortcut_customiser.py mac_app/kvm_bridge_app.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/tray_menu.py win_app/kvm_bridge_win.py win_app/node_shell_qt.py win_app/node_window.py
 msgid "Quit Beamer"
-msgstr "Выйти из Beamer"
+msgstr "Завершить Beamer"
 
 #: core/shortcut_customiser.py mac_app/node_window.py win_app/node_window.py
 msgid "Close window"
@@ -6106,7 +6129,7 @@ msgstr "Отменить"
 
 #: core/shortcut_customiser.py mac_app/kvm_bridge_app.py mac_app/mobile_page.py
 msgid "Redo"
-msgstr "Повтор"
+msgstr "Повторить"
 
 #: core/shortcut_customiser.py mac_app/kvm_bridge_app.py mac_app/mobile_page.py
 msgid "Cut"
@@ -6142,7 +6165,7 @@ msgstr "Всегда возвращаться на свой компьютер"
 
 #: core/shortcut_customiser.py mac_app/bridge.py mac_app/kvm_bridge_app.py mac_app/tray_menu.py win_app/kvm_bridge_win.py
 msgid "Pause crossing"
-msgstr "Приостановить переход"
+msgstr "Приостановить переходы"
 
 #: core/shortcut_customiser.py
 msgid "Spotlight"
@@ -6545,19 +6568,19 @@ msgstr "Соедините экраны перетаскиванием. Нажм
 
 #: core/ways.py win_app/diagram.py
 msgid "left"
-msgstr "левая"
+msgstr "слева"
 
 #: core/ways.py win_app/diagram.py
 msgid "right"
-msgstr "правая"
+msgstr "справа"
 
 #: core/ways.py win_app/diagram.py
 msgid "top"
-msgstr "верхняя"
+msgstr "сверху"
 
 #: core/ways.py win_app/diagram.py
 msgid "bottom"
-msgstr "нижняя"
+msgstr "снизу"
 
 #: core/ways.py
 msgid "this PC"
@@ -6573,19 +6596,19 @@ msgstr "этот компьютер"
 
 #: core/ways.py mac_app/diagram.py
 msgid "middle"
-msgstr "средняя"
+msgstr "середина"
 
 #: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Top"
-msgstr "Вверху"
+msgstr "Верх"
 
 #: core/ways.py mac_app/easy_edge_popover.py mac_app/ledger.py win_app/beam_page.py win_app/easy_edge_popover.py
 msgid "Middle"
-msgstr "Посередине"
+msgstr "Середина"
 
 #: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Bottom"
-msgstr "Внизу"
+msgstr "Низ"
 
 #: core/ways.py mac_app/easy_edge_popover.py mac_app/grouped_crossing_pages.py mac_app/ledger.py mac_app/local_actions_ui.py mac_app/pages.py win_app/beam_page.py win_app/crossing_ledger.py win_app/easy_edge_popover.py win_app/grouped_crossing_pages.py win_app/pages_win.py win_app/virtual_desktop_controls.py win_app/zone_painter.py
 msgid "Left"
@@ -6598,32 +6621,32 @@ msgstr "Справа"
 #: core/ways.py
 #, python-brace-format
 msgid "Set on {first} or {second}."
-msgstr "Настройте на {first} или {second}."
+msgstr "Настраивается на устройстве {first} или {second}."
 
 #: core/ways.py
 #, python-brace-format
 msgid "Crosses between {first} and {second}."
-msgstr "Переходит между {first} и {second}."
+msgstr "Переход между устройствами {first} и {second}."
 
 #: core/ways.py
 #, python-brace-format
 msgid "No edge leads to {name}. The shortcut and the menu still reach it."
-msgstr "На {name} нет перехода. Ярлык и меню всё равно до него доходят."
+msgstr "{name}: ни один край не ведёт к устройству. Переход по сочетанию клавиш и через меню доступен."
 
 #: core/ways.py
 #, python-brace-format
 msgid "Edge to {name} is off. Tick Edge to turn it back on."
-msgstr "Переход на {name} выключен. Поставьте галочку «Переход», чтобы включить его."
+msgstr "{name}: переход через край отключён. Включите «Край», чтобы восстановить его."
 
 #: core/ways.py
 #, python-brace-format
 msgid "None of the thirds picked for {name} touch its tile. Click a third along its edge."
-msgstr "Ни один из выбранных третей для {name} не касается его плитки. Кликните по трети на его краю."
+msgstr "{name}: ни одна выбранная треть не соприкасается с плиткой устройства. Нажмите на треть его края."
 
 #: core/ways.py
 #, python-brace-format
 msgid "{first} overlaps {second}. Drag them apart."
-msgstr "{first} накладывается на {second}. Разведите их."
+msgstr "{first}: перекрытие с устройством {second}. Раздвиньте их."
 
 #: core/ways.py
 msgid "Whole edge or the thirds you pick"
@@ -6641,30 +6664,30 @@ msgstr "{key}, следующий по порядку"
 #: core/ways.py
 #, python-brace-format
 msgid "the {parts} of the {edge} edge"
-msgstr "{parts} ребра {edge}"
+msgstr "части {parts} края {edge}"
 
 #: core/ways.py
 #, python-brace-format
 msgid "{first} and {last} thirds"
-msgstr "{first} и {last} трети"
+msgstr "трети: {first} и {last}"
 
 #: core/ways.py
 msgid "a phone cannot be a jump target"
-msgstr "телефон не может быть целью перехода"
+msgstr "телефон нельзя выбрать для перехода"
 
 #: core/ways.py
 msgid "choose a modifier and one non-modifier key"
-msgstr "выберите модификатор и один немодификатор"
+msgstr "выберите модификатор и одну обычную клавишу"
 
 #: core/ways.py
 msgid "that key is the trigger shortcut's: pick a chord without it"
-msgstr "это ключ триггерной комбинации: выберите аккорд без него"
+msgstr "эта клавиша уже запускает переход: выберите сочетание без неё"
 
 #. {where} names the screen region and {here} is this PC or Mac.
 #: core/ways.py
 #, python-brace-format
 msgid "{first} and {second} would both lead from {where} of {here}. Move one of them to another side, or give each its own thirds of the edge."
-msgstr "{first} и {second} обе ведут из {where} у {here}. Переместите одну на другую сторону или дайте каждой свои трети ребра"
+msgstr "{first} и {second}: оба перехода ведут из области {where} устройства {here}. Переместите один на другую сторону или выделите каждому свои трети края."
 
 #. {here} is this PC or Mac; {side} is the side of its screen.
 #: core/ways.py
@@ -6680,7 +6703,7 @@ msgstr "Ни один край компьютера {name} не ведёт об�
 #: core/ways.py
 #, python-brace-format
 msgid "{name} no longer has this pairing, so it has no way in. Remove {name} here and pair the two again."
-msgstr "{name} больше не имеет этого сопряжения, поэтому у него нет входа. Удалите {name} здесь и сопрягите их снова"
+msgstr "{name}: это сопряжение больше не сохранено, поэтому переход недоступен. Удалите устройство {name} здесь и повторите сопряжение."
 
 #: core/ways.py
 #, python-brace-format
@@ -6690,7 +6713,7 @@ msgstr "{key}, следующий из отмеченных"
 #: core/ways.py
 #, python-brace-format
 msgid "{key}, to where input last went"
-msgstr "{key}, туда, куда ввод шёл в последний раз"
+msgstr "{key}, туда, где ввод был в последний раз"
 
 #: core/ways.py
 #, python-brace-format
@@ -6702,17 +6725,17 @@ msgstr "{head} или {last}"
 #: core/ways.py
 #, python-brace-format
 msgid "While {drivers} drives {here}, this way to {target} does nothing: none of them is paired with {target}. Pair them to use it from there too."
-msgstr "Пока {drivers} управляет {here}, этот путь к {target} не работает: ни один из них не сопряжён с {target}. Сопрягите их, чтобы использовать и оттуда"
+msgstr "Пока {drivers} управляет устройством {here}, этот путь к устройству {target} не работает: ни один из управляющих компьютеров не сопряжён с устройством {target}. Выполните сопряжение для перехода оттуда."
 
 #: core/ways.py
 #, python-brace-format
 msgid "Place it beside {here} on the map"
-msgstr "Разместите его рядом с {here} на карте"
+msgstr "Расположите рядом с устройством {here} на карте"
 
 #: core/ways.py
 #, python-brace-format
 msgid "{name} third"
-msgstr "{name} треть"
+msgstr "треть: {name}"
 
 #: core/ways.py
 msgid "that key is already assigned to another computer"
@@ -6731,19 +6754,19 @@ msgstr "вырез"
 #: core/ways.py
 #, python-brace-format
 msgid "Two of the ways to {name} cover {where} of {here}. Keep one of them."
-msgstr "Два из способов {name} покрывают {where} из {here}. Оставьте один из них."
+msgstr "{name}: два пути занимают область {where} устройства {here}. Оставьте один."
 
 #. {where} names the screen region and {here} is this PC or Mac.
 #: core/ways.py
 #, python-brace-format
 msgid "{first} and {second} would both lead from {where} of {here}. Turn the notch off for one of them."
-msgstr "{first} и {second} обе пролегали бы из {where} из {here}. Отключите notch для одного из них."
+msgstr "{first} и {second}: оба пути ведут из области {where} устройства {here}. Отключите вырез для одного из них."
 
 #. {where} names the screen region and {here} is this PC or Mac.
 #: core/ways.py
 #, python-brace-format
 msgid "{first} and {second} would both lead from {where} of {here}. Choose another corner for one of them."
-msgstr "{first} и {second} обе пролегали бы из {where} из {here}. Выберите другой угол для одного из них."
+msgstr "{first} и {second}: оба пути ведут из области {where} устройства {here}. Выберите другой угол для одного из них."
 
 #: core/ways.py
 #, python-brace-format
@@ -6760,7 +6783,7 @@ msgstr "У {name} больше нет этого сопряжения. Если 
 #: core/ways.py
 #, python-brace-format
 msgid "While {name} drives {here}, this way to {target} does nothing: {name} is not paired with {target}. Pair them to use it from there too."
-msgstr "Пока {name} управляет {here}, этот путь к {target} ничего не делает: {name} не сопряжена с {target}. Сопрягите их, чтобы использовать и оттуда."
+msgstr "Пока {name} управляет устройством {here}, путь к устройству {target} не работает: {name} не сопряжено с устройством {target}. Выполните сопряжение для перехода оттуда."
 
 #: core/ways.py
 #, python-brace-format
@@ -6772,7 +6795,7 @@ msgstr "{first} или {last}"
 #: core/ways.py
 #, python-brace-format
 msgid "While {drivers} drives {here}, this way to {target} does nothing: neither is paired with {target}. Pair them to use it from there too."
-msgstr "Пока {drivers} управляет {here}, этот путь к {target} ничего не делает: ни один из них не сопряжен с {target}. Сопрягите их, чтобы использовать и оттуда."
+msgstr "Пока {drivers} управляют устройством {here}, путь к устройству {target} не работает: ни один из них не сопряжён с устройством {target}. Выполните сопряжение для перехода оттуда."
 
 #: core/ways.py
 #, python-brace-format
@@ -6787,7 +6810,7 @@ msgstr "У {name} на стороне {facing} также есть {other}, по
 #: core/ways.py
 #, python-brace-format
 msgid "That shortcut clashes with the jump key {key}; the jump key has been kept."
-msgstr "Эта ярлык конфликтует с клавишей прыжка {key}; клавиша прыжка была сохранена."
+msgstr "Это сочетание конфликтует с клавишей перехода {key}; сохранена клавиша перехода."
 
 #: core/ways.py
 #, python-brace-format
@@ -6797,7 +6820,7 @@ msgstr "угол {corner}"
 #: core/ways.py
 #, python-brace-format
 msgid "the {edge} edge"
-msgstr "ребро {edge}"
+msgstr "край {edge}"
 
 #: mac_app/app_beam_page.py win_app/app_beam_page.py
 msgid "Ready to share one app"
@@ -6981,10 +7004,6 @@ msgstr "Уровень звука"
 msgid "{name}, play on"
 msgstr "{name}, воспроизводить на"
 
-#: mac_app/audio_page.py win_app/audio_page.py
-msgid "Shared apps only"
-msgstr "Только для приложений, звук которых передаётся"
-
 #: mac_app/audio_page.py mac_app/automatic_audio.py win_app/audio_page.py win_app/automatic_audio.py
 msgid "The audio setting could not be saved. Try again."
 msgstr "Настройку звука не удалось сохранить. Попробуйте ещё раз."
@@ -7071,7 +7090,7 @@ msgstr "Полные сведения о действии"
 msgid "Complete action, branches, text values and local bindings"
 msgstr "Полное описание действия, ветвей, текстовых значений и локальных привязок"
 
-#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
+#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/readiness_page.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
 msgid "Cancel"
 msgstr "Отмена"
 
@@ -7947,12 +7966,12 @@ msgstr "{name} не принимает ввод с этого Mac. На {name} �
 #: mac_app/bridge.py
 #, python-brace-format
 msgid "{name} could not read the request to take it"
-msgstr "{name} не удалось прочитать запрос на принятие"
+msgstr "{name}: не удалось прочитать запрос управления"
 
 #: mac_app/bridge.py
 #, python-brace-format
 msgid "{name} refused the input"
-msgstr "{name} отклонил ввод"
+msgstr "{name}: ввод отклонён"
 
 #: mac_app/bridge.py
 msgid "Settings saved; reconnecting"
@@ -7998,7 +8017,7 @@ msgstr "сопряжённый компьютер"
 
 #: mac_app/bridge.py
 msgid "Input returned to this Mac"
-msgstr "Ввод отправлен на этот Mac"
+msgstr "Ввод возвращён на этот Mac"
 
 #: mac_app/bridge.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -8012,7 +8031,7 @@ msgstr "Скопированные файлы предложены в разде
 #: mac_app/bridge.py win_app/sender.py
 #, python-brace-format
 msgid "Skipped {name}: not connected."
-msgstr "{name} пропущен: не подключён."
+msgstr "{name}: пропущено — нет подключения."
 
 #: mac_app/bridge.py
 #, python-brace-format
@@ -8022,12 +8041,12 @@ msgstr "Ввод вернулся с {name}. Измените «Встряхив
 #: mac_app/bridge.py win_app/sender.py
 #, python-brace-format
 msgid "Cannot switch — {status}"
-msgstr "Невозможно переключить — {status}"
+msgstr "Нельзя переключиться — {status}"
 
 #: mac_app/bridge.py
 #, python-brace-format
 msgid "{machine} took over {name}"
-msgstr "{machine} взял {name} под контроль"
+msgstr "{machine}: перехвачено управление устройством {name}"
 
 #: mac_app/bridge.py
 #, python-brace-format
@@ -8037,7 +8056,7 @@ msgstr "Другой компьютер перехватил управлени�
 #: mac_app/bridge.py
 #, python-brace-format
 msgid "{name} could not be reached"
-msgstr "{name} не удалось достичь"
+msgstr "{name}: устройство недоступно"
 
 #: mac_app/clipboard_mac.py
 msgid "Clipboard is unavailable"
@@ -8103,6 +8122,10 @@ msgstr "Инструмент карты"
 #: mac_app/crossing_page.py
 msgid "Offline computers keep their crossing ways."
 msgstr "Компьютеры вне сети сохраняют свои способы перехода."
+
+#: mac_app/crossing_page.py mac_app/diagram.py win_app/kvm_bridge_win.py
+msgid "Fit"
+msgstr "Вписать"
 
 #: mac_app/crossing_page.py win_app/kvm_bridge_win.py
 msgid "Match reported screen sizes"
@@ -8208,6 +8231,10 @@ msgstr "Удалить последнюю точку градиента"
 #: mac_app/custom_colour_editor.py
 msgid "Add stop"
 msgstr "Добавить цветовую точку"
+
+#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
+msgid "Custom colour mode"
+msgstr "Свой режим цвета"
 
 #: mac_app/custom_colour_editor.py win_app/colour_choice.py
 msgid "Custom colour preview"
@@ -8332,6 +8359,30 @@ msgid "Saved design"
 msgstr "Сохранённый дизайн"
 
 #: mac_app/design_library.py win_app/design_library.py
+msgid "Save current design…"
+msgstr "Сохранить текущий дизайн…"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Undo last design application"
+msgstr "Отменить последнее применение дизайна"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Import design…"
+msgstr "Импортировать дизайн…"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Export design…"
+msgstr "Экспортировать дизайн…"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Remove saved design…"
+msgstr "Удалить сохранённый дизайн…"
+
+#: mac_app/design_library.py
+msgid "Saved on this computer · available offline"
+msgstr "Сохранено на этом компьютере · доступно без сети"
+
+#: mac_app/design_library.py win_app/design_library.py
 msgid "Save current"
 msgstr "Сохранить текущий"
 
@@ -8356,26 +8407,6 @@ msgid "Remove"
 msgstr "Удалить"
 
 #: mac_app/design_library.py win_app/design_library.py
-msgid "Save current design…"
-msgstr "Сохранить текущий дизайн…"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Undo last design application"
-msgstr "Отменить последнее применение дизайна"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Import design…"
-msgstr "Импортировать дизайн…"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Export design…"
-msgstr "Экспортировать дизайн…"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Remove saved design…"
-msgstr "Удалить сохранённый дизайн…"
-
-#: mac_app/design_library.py win_app/design_library.py
 msgid "No saved designs. Save your current choices or import a .beamerdesign file."
 msgstr "Нет сохранённых дизайнов. Сохраните текущий выбор или импортируйте файл .beamerdesign."
 
@@ -8398,10 +8429,6 @@ msgstr "Имя дизайна"
 #: mac_app/design_library.py win_app/design_library.py win_app/kvm_bridge_win.py
 msgid "Continue"
 msgstr "Продолжить"
-
-#: mac_app/design_library.py
-msgid "Saved on this computer · available offline"
-msgstr "Сохранено на этом компьютере · доступно без сети"
 
 #: mac_app/design_library.py win_app/design_library.py
 msgid "Adds a .beamerdesign file to this library. Apply it separately."
@@ -8458,7 +8485,7 @@ msgstr "Текущие настройки сохранятся."
 msgid "Sharing terms"
 msgstr "Условия распространения"
 
-#: mac_app/design_library.py
+#: mac_app/design_library.py win_app/design_library.py
 msgid "Sharing licence"
 msgstr "Лицензия на распространение"
 
@@ -8555,11 +8582,11 @@ msgstr "Вариант {name}"
 
 #: mac_app/diagram.py
 msgid "right of"
-msgstr "правее"
+msgstr "справа от"
 
 #: mac_app/diagram.py
 msgid "left of"
-msgstr "левее"
+msgstr "слева от"
 
 #: mac_app/diagram.py mac_app/pages.py
 msgid "below"
@@ -8575,11 +8602,11 @@ msgstr "начало"
 
 #: mac_app/diagram.py
 msgid "end"
-msgstr "завершение"
+msgstr "конец"
 
 #: mac_app/diagram.py win_app/diagram.py
 msgid "Overlaps"
-msgstr "Пересечения"
+msgstr "Перекрытие"
 
 #: mac_app/diagram.py win_app/diagram.py
 msgid "Drag to touch"
@@ -8587,11 +8614,11 @@ msgstr "Перетащите до касания"
 
 #: mac_app/diagram.py win_app/diagram.py
 msgid "Edge off"
-msgstr "Граница отключена"
+msgstr "Край отключён"
 
 #: mac_app/diagram.py win_app/crossing_ledger.py win_app/diagram.py
 msgid "In the shortcut's cycle"
-msgstr "В цикле ярлыка"
+msgstr "В цикле переключения"
 
 #: mac_app/diagram.py mac_app/feature_previews.py win_app/crossing_ledger.py win_app/diagram.py win_app/feature_previews.py win_app/sender.py
 msgid "Other computer"
@@ -8615,11 +8642,11 @@ msgstr "Стрелки — размер, Delete — объединить"
 
 #: mac_app/diagram.py
 msgid "Drag a corner to resize, or use Option and the arrow keys."
-msgstr "Перетащите угол для изменения размера или используйте клавишу Option и клавиши со стрелками."
+msgstr "Потяните за угол для изменения размера или используйте Option и клавиши со стрелками."
 
 #: mac_app/diagram.py
 msgid "Whole desk layout"
-msgstr "Планировка всего рабочего стола"
+msgstr "Схема рабочего места"
 
 #: mac_app/diagram.py
 msgid "No computers paired."
@@ -8633,12 +8660,12 @@ msgstr "Этот экран заблокирован. Разблокируйте
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "{name}, {side} This Mac, {third} third. {outcome}."
-msgstr "{side} {outcome} {name}, этот компьютер, {third} третий."
+msgstr "{name}, {side} от этого Mac, треть: {third}. {outcome}."
 
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "{name}, {side} This Mac. {outcome}."
-msgstr "{side} {name}, этот компьютер. {outcome}."
+msgstr "{name}, {side} от этого Mac. {outcome}."
 
 #. third names are one of the three sections of a screen edge.
 #: mac_app/diagram.py
@@ -8653,24 +8680,16 @@ msgstr "нажмите, чтобы включить"
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "Current pressure {pressure} of {value} pointer units at the {edge} edge."
-msgstr "Текущее давление {pressure} из {value} единиц указателя на ребре {edge}."
-
-#: mac_app/diagram.py win_app/crossing_ledger.py
-msgid "computer"
-msgstr "компьютер"
+msgstr "Текущий нажим: {pressure} из {value} единиц указателя у края {edge}."
 
 #: mac_app/diagram.py
 msgid "Set elsewhere"
-msgstr "Задать в другом месте"
-
-#: mac_app/diagram.py win_app/diagram.py
-msgid "Recentre"
-msgstr "Повторно центрировать"
+msgstr "Задано на другом устройстве"
 
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "{name} third: {detail}"
-msgstr "{name} третий: {detail}"
+msgstr "Треть {name}: {detail}"
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -8701,25 +8720,24 @@ msgctxt "push distance"
 msgid "Firm"
 msgstr "Сильное"
 
-#: mac_app/diagram.py win_app/diagram.py
-#, python-brace-format
-msgid "Recentre {name}"
-msgstr "Центрировать {name}"
+#: mac_app/diagram.py win_app/crossing_ledger.py
+msgid "computer"
+msgstr "компьютер"
 
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "{name}, In the shortcut's cycle"
-msgstr "{name}, в цикле ярлыка"
+msgstr "{name}, в цикле переключения"
 
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "{name} is in the shortcut's cycle."
-msgstr "{name} находится в цикле ярлыка."
+msgstr "{name}: включено в цикл переключения."
 
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "{name} is out of the shortcut's cycle."
-msgstr "{name} находится вне цикла ярлыка."
+msgstr "{name}: исключено из цикла переключения."
 
 #: mac_app/diagram.py win_app/diagram.py
 #, python-brace-format
@@ -8729,12 +8747,21 @@ msgstr "Выбранный компьютер: {name}"
 #: mac_app/diagram.py win_app/diagram.py
 #, python-brace-format
 msgid "{name} resized."
-msgstr "{name} изменён по размеру."
+msgstr "{name}: размер изменён."
+
+#: mac_app/diagram.py win_app/diagram.py
+msgid "Recentre"
+msgstr "По центру"
 
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "No push. Current pressure is 0 of {value} pointer units."
-msgstr "Без отправки. Текущее давление равно 0 из {value} единиц указателя."
+msgstr "Нажима нет. Текущий нажим: 0 из {value} единиц указателя."
+
+#: mac_app/diagram.py win_app/diagram.py
+#, python-brace-format
+msgid "Recentre {name}"
+msgstr "По центру: {name}"
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -8744,7 +8771,7 @@ msgstr "Разделитель перемещён на {percent}%."
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "{name}: drag a corner to resize, or use Option and the arrow keys."
-msgstr "{name}: перетащите угол для изменения размера или используйте Option и клавиши со стрелками."
+msgstr "{name}: потяните за угол для изменения размера или используйте Option и клавиши со стрелками."
 
 #: mac_app/diagram.py
 msgid "Merged segments."
@@ -9636,7 +9663,7 @@ msgstr "Выберите, появляется ли указатель у кра
 
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Shake sensitivity"
-msgstr "Чуткость тряски"
+msgstr "Чувствительность"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Switching key"
@@ -9644,11 +9671,11 @@ msgstr "Клавиша переключения"
 
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "How you press it"
-msgstr "Как вы его нажимаете"
+msgstr "Способ нажатия"
 
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Shortcut goes to"
-msgstr "Переход по сочетанию клавиш"
+msgstr "Куда ведёт сочетание"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py
 msgid "Pause edge crossing for these apps"
@@ -9696,7 +9723,7 @@ msgstr "Открыть «Расширенные границы»…"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Dismiss"
-msgstr "Закрыть"
+msgstr "Скрыть"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Edit in Advanced edges…"
@@ -9736,7 +9763,7 @@ msgstr "Изменить анимацию встряхивания в разде
 
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py
 msgid "Push back the way you came: where an edge leads back to This Mac"
-msgstr "Вернуться назад: туда, где край ведёт обратно к This Mac"
+msgstr "Вернитесь тем же путём: через край, ведущий к этому Mac"
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Click Home to send input back to the computer it came from."
@@ -9760,7 +9787,7 @@ msgstr "Удерживать клавишу-модификатор для пер
 
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Applies when this physical pointer pushes through this screen's ways; visiting pointers are not protected by this switch."
-msgstr "Применяется, когда этот физический указатель проходит через этот экран; указатели, появляющиеся извне, этим переключателем не защищены."
+msgstr "Действует, когда физический указатель проходит через переходы этого экрана. Указатели других компьютеров этим переключателем не защищены."
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Selected crossings"
@@ -9867,7 +9894,7 @@ msgstr "Настройте отклик при переходе с этого Ma
 
 #: mac_app/grouped_design_pages.py mac_app/kvm_bridge_app.py
 msgid "Ticks at"
-msgstr "Тикать в"
+msgstr "Отметки"
 
 #: mac_app/grouped_design_pages.py win_app/grouped_design_pages.py win_app/kvm_bridge_win.py
 msgid "Window appearance"
@@ -9903,7 +9930,7 @@ msgstr "Анимация на экране"
 
 #: mac_app/grouped_design_pages.py mac_app/kvm_bridge_app.py win_app/grouped_design_pages.py win_app/kvm_bridge_win.py
 msgid "Match design with"
-msgstr "Соответствовать дизайну с"
+msgstr "Дизайн как на"
 
 #: mac_app/grouped_design_pages.py
 msgid "Trackpad feedback details"
@@ -9939,7 +9966,7 @@ msgstr "Синхронизировать раскладки клавиатуры
 
 #: mac_app/grouped_input_pages.py win_app/kvm_bridge_win.py
 msgid "Match the active input language with paired computers."
-msgstr "Синхронизируйте текущий язык ввода со связанными компьютерами."
+msgstr "Синхронизировать текущий язык ввода с сопряжёнными компьютерами."
 
 #: mac_app/grouped_input_pages.py win_app/grouped_input_pages.py
 msgid "Keep keys and mouse buttons on this computer"
@@ -10139,7 +10166,7 @@ msgstr "Открыть эту настройку"
 #: mac_app/home_pill.py win_app/home_pill.py
 #, python-brace-format
 msgid "Home — {name}"
-msgstr "Home — {name}"
+msgstr "Домой — {name}"
 
 #: mac_app/inline_choice.py mac_app/widgets.py
 msgid "No choices available"
@@ -10167,7 +10194,7 @@ msgstr "Ввод на этом Mac"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Input held on this Mac; crossing is off"
-msgstr "Вход удерживается на этом Mac; переход отключён"
+msgstr "Ввод удерживается на этом Mac; переходы отключены"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Input on another computer"
@@ -10193,7 +10220,7 @@ msgstr "О Beamer"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Hide Others"
-msgstr "Скрыть другие"
+msgstr "Скрыть остальные"
 
 #: mac_app/kvm_bridge_app.py mac_app/mobile_page.py win_app/mobile_page.py
 msgid "Edit"
@@ -10201,7 +10228,7 @@ msgstr "Правка"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Select All"
-msgstr "Выделить всё"
+msgstr "Выбрать всё"
 
 #: mac_app/kvm_bridge_app.py
 msgid "View"
@@ -10331,7 +10358,7 @@ msgstr "Делиться настройками между компьютера�
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Older Beamer versions share known Crossing and Design settings without group choices."
-msgstr "В более ранних версиях Beamer общие настройки перехода и проектирования без учёта групп."
+msgstr "Старые версии Beamer синхронизируют известные настройки переходов и оформления без выбора групп."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Restore previous shared settings"
@@ -10339,27 +10366,27 @@ msgstr "Восстановить предыдущие общие настрой�
 
 #: mac_app/kvm_bridge_app.py
 msgid "Start Beamer when you log in"
-msgstr "Запуск Beamer при входе в систему"
+msgstr "Запускать Beamer при входе в систему"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Open Login Items settings"
-msgstr "Открыть настройки элементов входа"
+msgstr "Открыть настройки объектов входа"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Show in Dock"
-msgstr "Показать в доке"
+msgstr "Показывать в Dock"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Show in menu bar"
-msgstr "Показать в строке меню"
+msgstr "Показывать в строке меню"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Automatically check for updates"
-msgstr "Проверять обновления автоматически"
+msgstr "Автоматически проверять обновления"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Download"
-msgstr "Скачать"
+msgstr "Загрузить"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Preview support report…"
@@ -10463,11 +10490,11 @@ msgstr "Задержка"
 
 #: mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/tray_menu.py win_app/kvm_bridge_win.py win_app/machines_win.py
 msgid "Send input"
-msgstr "Отправить ввод"
+msgstr "Передавать ввод"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Hold this Mac's edges while an app on it is full screen"
-msgstr "Удерживать края этого Mac, пока на нём запущено полноэкранное приложение"
+msgstr "Удерживать края этого Mac при полноэкранном приложении"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "When on, a full-screen app here stops pointer crossings, including from another computer. Shortcuts and jump keys still work."
@@ -10475,7 +10502,7 @@ msgstr "Если включено, полноэкранное приложени
 
 #: mac_app/kvm_bridge_app.py
 msgid "This screen's setting applies to every pointer on it."
-msgstr "Настройки этого экрана применяются ко всем указателям на нём."
+msgstr "Настройка этого экрана действует для всех указателей на нём."
 
 #: mac_app/kvm_bridge_app.py
 msgid "Apps that pause crossing"
@@ -10519,7 +10546,7 @@ msgstr "Удалить эти несвязанные компьютеры из �
 
 #: mac_app/kvm_bridge_app.py
 msgid "Don't cross while dragging with this Mac's pointer"
-msgstr "Не делать переход при перемещении указателем этого Mac"
+msgstr "Не переходить при перетаскивании указателем этого Mac"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Back button brings input home"
@@ -10531,11 +10558,11 @@ msgstr "Кнопка «Вперёд» перебирает подключённ�
 
 #: mac_app/kvm_bridge_app.py
 msgid "The desk is full. Remove an unused profile before adding more ways."
-msgstr "Рабочий полный. Удалите неиспользуемый профиль перед добавлением новых способов."
+msgstr "Рабочее место заполнено. Удалите неиспользуемый профиль, прежде чем добавлять переходы."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Give the profile a name of 1 to 32 characters."
-msgstr "Задайте имени профиля от 1 до 32 символов."
+msgstr "Введите имя профиля длиной от 1 до 32 символов."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Show a return button while this computer is controlled"
@@ -10547,7 +10574,7 @@ msgstr "Трижды нажать Esc, чтобы вернуть ввод"
 
 #: mac_app/kvm_bridge_app.py win_app/overview_page.py
 msgid "Profile name"
-msgstr "Имя профиля"
+msgstr "Название профиля"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Remove unavailable routes"
@@ -10563,7 +10590,7 @@ msgstr "Прежние маршруты переходов ▴"
 
 #: mac_app/kvm_bridge_app.py
 msgid "hold"
-msgstr "удерживать"
+msgstr "удержание"
 
 #: mac_app/kvm_bridge_app.py
 msgid "double-tap"
@@ -10575,7 +10602,7 @@ msgstr "Синхронизировать сочетания переключен
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Time between taps"
-msgstr "Время между нажатиями"
+msgstr "Интервал между нажатиями"
 
 #: mac_app/kvm_bridge_app.py win_app/pages_win.py
 msgid "With Hold, input goes to the last computer."
@@ -10628,6 +10655,10 @@ msgstr "Задаёт глубину изображения в процентах
 #: mac_app/kvm_bridge_app.py
 msgid "Use a colourable animation"
 msgstr "Выбрать анимацию с настраиваемыми цветами"
+
+#: mac_app/kvm_bridge_app.py win_app/colour_choice.py
+msgid "Colour source"
+msgstr "Источник цвета"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Use Crossing colour"
@@ -10683,9 +10714,9 @@ msgstr "Язык"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Beamer changes language when it next opens."
-msgstr "Beamer изменит язык при следующем открытии."
+msgstr "Язык изменится при следующем запуске Beamer."
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py win_app/kvm_bridge_win.py
 msgid "Relaunch Beamer"
 msgstr "Перезапустить Beamer"
 
@@ -10729,9 +10760,9 @@ msgstr "Разрешает Beamer передавать звук с микроф�
 msgid "Request Microphone access…"
 msgstr "Запросить доступ к микрофону…"
 
-#: mac_app/kvm_bridge_app.py win_app/readiness_page.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py win_app/readiness_page.py
 msgid "Required"
-msgstr "Требуется"
+msgstr "Необходимо"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Saved. Connecting…"
@@ -10747,7 +10778,7 @@ msgstr "Маршрут ввода: неактивен"
 
 #: mac_app/kvm_bridge_app.py mac_app/readiness_page.py
 msgid "Granted"
-msgstr "Предоставлено"
+msgstr "Разрешено"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Settings reloaded"
@@ -10775,7 +10806,7 @@ msgstr "Мерцание светлячков"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Off: the trackpad stays still while you push."
-msgstr "Выключено: трекпад остаётся неподвижным, пока вы двигаете"
+msgstr "Выкл.: трекпад не вибрирует при нажатии."
 
 #: mac_app/kvm_bridge_app.py
 msgid "Custom key mapping is kept."
@@ -10811,7 +10842,7 @@ msgstr "Подключите этот компьютер, чтобы измен�
 
 #: mac_app/kvm_bridge_app.py
 msgid "Refused: that position is already occupied."
-msgstr "Отказано: эта позиция уже занята."
+msgstr "Отклонено: это место уже занято."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Matching sizes would change the arrangement. Resize screens by hand."
@@ -10823,7 +10854,7 @@ msgstr "Для некоторых экранов нет надёжных дан�
 
 #: mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/settings_ledger.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
 msgid "Not paired"
-msgstr "Не сопряжено"
+msgstr "Нет сопряжения"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Which sides"
@@ -10839,11 +10870,11 @@ msgstr "Включить весь общий доступ"
 
 #: mac_app/kvm_bridge_app.py
 msgid "At login"
-msgstr "При входе"
+msgstr "При входе в систему"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Dock and menu bar"
-msgstr "Док и строка меню"
+msgstr "Dock и строка меню"
 
 #: mac_app/kvm_bridge_app.py win_app/page_homes.py win_app/virtual_desktop_controls.py
 msgid "Set and check system desktop shortcuts"
@@ -10943,7 +10974,7 @@ msgstr "● Офлайн, способы сохранены"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Back to This Mac"
-msgstr "Назад к This Mac"
+msgstr "Назад к этому Mac"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Share shortcuts"
@@ -10984,15 +11015,15 @@ msgstr "До Beamer 1.5.5"
 
 #: mac_app/kvm_bridge_app.py win_app/pages_win.py
 msgid "From an older Beamer"
-msgstr "Из более старого Beamer"
+msgstr "Из старой версии Beamer"
 
 #: mac_app/kvm_bridge_app.py win_app/pages_win.py
 msgid "When Same ways went off"
-msgstr "Когда переходы были выключены"
+msgstr "При отключении общих переходов"
 
 #: mac_app/kvm_bridge_app.py win_app/pages_win.py
 msgid "When Same ways went on"
-msgstr "Когда переходы были включены"
+msgstr "При включении общих переходов"
 
 #: mac_app/kvm_bridge_app.py win_app/pages_win.py
 msgid "Before you changed it"
@@ -11044,7 +11075,7 @@ msgstr "Нажмите сочетание клавиш…"
 
 #: mac_app/kvm_bridge_app.py mac_app/ledger.py mac_app/widgets.py win_app/kvm_bridge_win.py win_app/widgets.py
 msgid "Click again to cancel"
-msgstr "Нажмите ещё раз, чтобы отменить"
+msgstr "Нажмите ещё раз для отмены"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Timing and switching details"
@@ -11056,11 +11087,11 @@ msgstr "При «Удержании» ввод переходит на перв�
 
 #: mac_app/kvm_bridge_app.py
 msgid "Stays on this Mac"
-msgstr "Остается на этом Mac"
+msgstr "Остаётся на этом Mac"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "That key is the shortcut; it always stays with Beamer."
-msgstr "Эта клавиша — комбинация; она всегда остается за Beamer"
+msgstr "Эта клавиша запускает переход; она всегда остаётся у Beamer."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "On screen"
@@ -11076,11 +11107,15 @@ msgstr "Локальное управление недоступно в этой
 
 #: mac_app/kvm_bridge_app.py
 msgid "Saved. Changes apply as you make them."
-msgstr "Сохранено. Изменения применяются по мере их внесения"
+msgstr "Сохранено. Изменения применяются сразу."
+
+#: mac_app/kvm_bridge_app.py
+msgid "Could not reset the old permission automatically. Use Open settings to update it."
+msgstr "Не удалось автоматически сбросить старое разрешение. Откройте настройки, чтобы обновить его."
 
 #: mac_app/kvm_bridge_app.py
 msgid "Quit Beamer and start it again."
-msgstr "Выйдите из Beamer и запустите его снова."
+msgstr "Завершите Beamer и запустите снова."
 
 #: mac_app/kvm_bridge_app.py
 msgid "This Mac cannot send input. Allow Beamer in Input Monitoring."
@@ -11095,13 +11130,13 @@ msgstr "Этот Mac пока не может отправлять ввод. П�
 msgid "Input route: {route}"
 msgstr "Маршрут ввода: {route}"
 
-#: mac_app/kvm_bridge_app.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py
 msgid "Optional"
 msgstr "Необязательно"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Not yet learned"
-msgstr "Пока не обучено"
+msgstr "Ещё неизвестно"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Beamer learns the hardware address on the first local connection."
@@ -11109,7 +11144,7 @@ msgstr "Beamer запоминает аппаратный адрес при пе�
 
 #: mac_app/kvm_bridge_app.py mac_app/tray_menu.py win_app/kvm_bridge_win.py
 msgid "Resume crossing"
-msgstr "Восстановить переход"
+msgstr "Возобновить переходы"
 
 #: mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/pages.py mac_app/tray_menu.py win_app/kvm_bridge_win.py win_app/machines_win.py
 msgid "Bring input back"
@@ -11117,7 +11152,7 @@ msgstr "Вернуть ввод"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Beamer • Local"
-msgstr "Beamer • Локальный"
+msgstr "Beamer • Локально"
 
 # Machine-translated draft, awaiting native speaker review.
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
@@ -11154,11 +11189,11 @@ msgstr "Возврат встряхиванием выключен, поэтом
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Same as crossing: {name}"
-msgstr "То же, что и переход: {name}"
+msgstr "Как при переходе: {name}"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Shortcut and menu"
-msgstr "Ярлыки и меню"
+msgstr "Сочетание и меню"
 
 #: mac_app/kvm_bridge_app.py
 msgid " macOS plays them only while a finger is on the trackpad, so press and hold Test trackpad feedback."
@@ -11175,7 +11210,7 @@ msgstr "Ввод остаётся на другом компьютере, пок
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Tap twice to switch; tap twice again to come back."
-msgstr "Дважды нажмите, чтобы переключиться; дважды снова, чтобы вернуться."
+msgstr "Дважды нажмите для переключения; ещё дважды — для возврата."
 
 #: mac_app/kvm_bridge_app.py
 msgid "Choose an action, then drag along a screen edge. Drawing over a zone replaces the covered part."
@@ -11261,7 +11296,7 @@ msgstr "Проверяет GitHub при запуске и раз в день. �
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Checks GitHub at startup and once a day. Updates are downloaded and installed by you."
-msgstr "Проверяет GitHub при запуске и раз в день. Обновления вы скачиваете и устанавливаете сами."
+msgstr "Проверяет GitHub при запуске и раз в день. Обновления загружаете и устанавливаете вы сами."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Preview a safe report to save and attach to your feedback. Nothing is sent automatically."
@@ -11273,7 +11308,7 @@ msgstr "Проверка обновлений…"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Beamer is up to date."
-msgstr "Установлена актуальная версия Beamer."
+msgstr "Установлена последняя версия Beamer."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Update available."
@@ -11281,12 +11316,12 @@ msgstr "Доступно обновление."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Could not check for updates. Check your connection and try again."
-msgstr "Не удалось проверить наличие обновлений. Проверьте подключение и повторите попытку."
+msgstr "Не удалось проверить обновления. Проверьте соединение и повторите попытку."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Beamer {version} is available."
-msgstr "Beamer {version} доступен."
+msgstr "Доступна версия Beamer {version}."
 
 #: mac_app/kvm_bridge_app.py mac_app/login_item.py
 msgid "Start at login is not available on this macOS."
@@ -11298,7 +11333,7 @@ msgstr "Внешний вид"
 
 #: mac_app/kvm_bridge_app.py
 msgid "System follows your Mac's light or dark setting."
-msgstr "Система следует настройке светлой или тёмной темы вашего Mac."
+msgstr "«Системный» следует светлому или тёмному оформлению Mac."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Settings text and controls size"
@@ -11427,7 +11462,7 @@ msgstr "Проверьте соединение и папку назначени
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Link"
-msgstr "Переход"
+msgstr "Соединение"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Connection check"
@@ -11475,11 +11510,11 @@ msgstr "Последний компьютер"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Next in order"
-msgstr "Следующий по порядку"
+msgstr "По порядку"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Next among ticked"
-msgstr "Следующий среди отмеченных"
+msgstr "Из отмеченных"
 
 #: mac_app/kvm_bridge_app.py
 msgid "This keyboard shortcut is always local. Media-key combinations are not used because keyboards report them inconsistently."
@@ -11495,7 +11530,7 @@ msgstr "Оставьте кнопку мыши «Назад» для локал�
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Turns crossing and landing animations on or off on this screen. Saved style choices stay in place."
-msgstr "Включает или выключает анимацию перехода и посадки на этом экране. Сохранённые настройки стиля остаются без изменений."
+msgstr "Включает и выключает анимации перехода и появления на этом экране. Выбранные стили сохраняются."
 
 #: mac_app/kvm_bridge_app.py
 msgid "For shortcut, menu and jump arrivals; requires Animate crossings on this Mac."
@@ -11548,19 +11583,19 @@ msgstr "Каждую четверть"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Halfway"
-msgstr "На полпути"
+msgstr "На середине"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Only when through"
-msgstr "Только когда полностью пройдёт"
+msgstr "При переходе"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Feel it"
-msgstr "Ощущать"
+msgstr "Вибрация"
 
 #: mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/kvm_bridge_win.py
 msgid "Same shortcuts"
-msgstr "Те же ярлыки"
+msgstr "Те же сочетания"
 
 #: mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/kvm_bridge_win.py
 msgid "Same positions"
@@ -11568,7 +11603,7 @@ msgstr "Те же позиции"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Wake-on-LAN"
-msgstr "Включение по LAN"
+msgstr "Пробуждение по сети"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Reduce pointer stalls on Wi-Fi. Discovery resumes when Beamer disconnects or quits."
@@ -11580,11 +11615,11 @@ msgstr "Состояние Wi-Fi AWDL"
 
 #: mac_app/kvm_bridge_app.py
 msgid "A new address or port takes effect when you connect."
-msgstr "Новый адрес или порт начнут работать при подключении."
+msgstr "Новый адрес или порт применяется при подключении."
 
 #: mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/settings_ledger.py win_app/machines_win.py
 msgid "Connect"
-msgstr "Подключить"
+msgstr "Подключиться"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Continue to macOS approval…"
@@ -11629,7 +11664,7 @@ msgstr "Настройки не перезагружены"
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Plays {name}"
-msgstr "Воспроизводит {name}"
+msgstr "Эффект: {name}"
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
@@ -11655,7 +11690,7 @@ msgstr "{edge} {start}–{end}%"
 
 #: mac_app/kvm_bridge_app.py mac_app/link_state.py win_app/zone_painter.py
 msgid "Held"
-msgstr "Приостановлено"
+msgstr "Удерживается"
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
@@ -11731,13 +11766,13 @@ msgstr "Открыть страницу загрузок Beamer {version}"
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Download Beamer {version}"
-msgstr "Скачать Beamer {version}"
+msgstr "Загрузить Beamer {version}"
 
 #. {reason} is the system's reason for refusing the login item.
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "macOS refused: {reason}"
-msgstr "macOS отказал: {reason}"
+msgstr "macOS отклонила: {reason}"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Only pointer departures require this key. Shortcuts and returning home still work."
@@ -11878,12 +11913,12 @@ msgstr "Редактирование способов {name}"
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Jump keys and permissions are set on {name}."
-msgstr "Горячие клавиши и разрешения задаются на {name}."
+msgstr "Клавиши перехода и разрешения настраиваются на устройстве {name}."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Changes go to {name} at once."
-msgstr "Изменения применяются к {name} сразу."
+msgstr "Изменения сразу отправляются на устройство {name}."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Restore"
@@ -11895,7 +11930,7 @@ msgstr "Порядок следует плиткам сверху вниз, за
 
 #: mac_app/kvm_bridge_app.py
 msgid "The order follows the tiles from top to bottom, then left to right. This Mac is always in the cycle."
-msgstr "Порядок следует за плитками сверху вниз, затем слева направо. Этот Mac всегда в цикле."
+msgstr "Порядок: сверху вниз, затем слева направо по плиткам. Этот Mac всегда в цикле."
 
 #. {name} is the machine name.
 #: mac_app/kvm_bridge_app.py mac_app/machines_panel.py win_app/machines_win.py
@@ -11910,7 +11945,7 @@ msgstr "Изменить цвета комбинации клавиш"
 #: mac_app/kvm_bridge_app.py mac_app/link_state.py
 #, python-brace-format
 msgid "Waking {name}. It connects on its own once it is up."
-msgstr "Пробуждаю {name}. Подключается автоматически, как только станет доступен."
+msgstr "{name}: пробуждение. Подключится автоматически после запуска."
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "The setting could not be saved. This transfer was allowed once."
@@ -11957,16 +11992,16 @@ msgstr "Не удалось сохранить имя компьютера: {err
 
 #: mac_app/kvm_bridge_app.py
 msgid "Login item status: Requires approval. Allow Beamer in System Settings, General, Login Items."
-msgstr "Статус элемента запуска: требуется разрешение. Разрешите Beamer в настройках системы, разделе «Общее» → «Элементы запуска»."
+msgstr "Автозапуск: требуется разрешение. Разрешите Beamer в «Системные настройки» → «Основные» → «Объекты входа»."
 
 #: mac_app/kvm_bridge_app.py
 msgid "Login item status: Requires approval. Move Beamer to Applications and reopen it before allowing it in Login Items."
-msgstr "Статус элемента запуска: требуется разрешение. Переместите Beamer в «Приложения» и заново запустите его перед разрешением в «Элементах запуска»."
+msgstr "Автозапуск: требуется разрешение. Переместите Beamer в «Программы» и откройте снова, затем разрешите его в объектах входа."
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "Could not open Login Items settings: {reason}"
-msgstr "Не удалось открыть настройки элементов запуска: {reason}"
+msgstr "Не удалось открыть настройки объектов входа: {reason}"
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
@@ -12004,17 +12039,17 @@ msgstr "Сохранено в: {path}"
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "{name}'s ways"
-msgstr "Способы {name}"
+msgstr "Переходы: {name}"
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "{name} has no way back to {machine} except the shortcut and a shake."
-msgstr "У {name} нет пути обратно к {machine}, кроме сочетания клавиш и встряски."
+msgstr "{name}: путь назад к устройству {machine} доступен только сочетанием или встряхиванием."
 
 #: mac_app/kvm_bridge_app.py win_app/pages_win.py
 #, python-brace-format
 msgid "Before {name} changed it"
-msgstr "До того, как {name} это изменило"
+msgstr "До изменения на устройстве {name}"
 
 #: mac_app/kvm_bridge_app.py win_app/pages_win.py
 #, python-brace-format
@@ -12029,7 +12064,7 @@ msgstr "Измените здесь первое сопряжение ({name}). 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "Crossing to {name} while it sleeps sends a wake-up packet and waits for it."
-msgstr "Переход к {name}, пока оно спит, отправляет пакет пробуждения и ждёт ответа."
+msgstr "При переходе к спящему устройству {name} отправляется пакет пробуждения и ожидается его запуск."
 
 #. {error} is the system error message.
 #: mac_app/kvm_bridge_app.py mac_app/machines_panel.py
@@ -12049,7 +12084,7 @@ msgstr "{name}, {intensity}"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Login item status: Not found. Check Beamer is installed in Applications, then turn it on again."
-msgstr "Статус элемента запуска: не найден. Убедитесь, что Beamer установлен в «Приложениях», затем включите его снова."
+msgstr "Автозапуск: не найден. Проверьте, установлен ли Beamer в «Программы», и включите снова."
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
@@ -12073,35 +12108,35 @@ msgstr "Переключиться на «{style}», чтобы изменить
 #: mac_app/kvm_bridge_app.py mac_app/wake.py win_app/peers_view.py win_app/sender.py
 #, python-brace-format
 msgid "Waking {name}…"
-msgstr "Пробуждаем {name}…"
+msgstr "Пробуждение: {name}…"
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "Login item status: {status}. Move Beamer to Applications and open it there to start at login."
-msgstr "Состояние элемента запуска: {status}. Переместите Beamer в «Приложения» и откройте его там, чтобы запускать при входе."
+msgstr "Автозапуск: {status}. Переместите Beamer в «Программы» и откройте оттуда для запуска при входе."
 
 #: mac_app/kvm_bridge_app.py
 msgid "Login item status: Enabled. Beamer will start when you log in."
-msgstr "Состояние элемента запуска: включено. Beamer запустится при входе в систему."
+msgstr "Автозапуск: включён. Beamer будет запускаться при входе в систему."
 
 #: mac_app/kvm_bridge_app.py mac_app/machines_panel.py win_app/machines_win.py
 #, python-brace-format
 msgid "Wake {name}"
-msgstr "Пробудить {name}"
+msgstr "Разбудить {name}"
 
 #: mac_app/kvm_bridge_app.py
 msgid "Login item status: Not registered. Turn on Start Beamer when you log in."
-msgstr "Состояние элемента запуска: не зарегистрирован. Включите «Запуск Beamer при входе»."
+msgstr "Автозапуск: не зарегистрирован. Включите «Запускать Beamer при входе в систему»."
 
 #: mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/pages.py mac_app/tray_menu.py win_app/kvm_bridge_win.py win_app/machines_win.py
 #, python-brace-format
 msgid "Send input to {name}"
-msgstr "Отправить ввод на {name}"
+msgstr "Передать ввод: {name}"
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "Login item status: {status}."
-msgstr "Состояние элемента запуска: {status}."
+msgstr "Автозапуск: {status}."
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Change jump shortcut"
@@ -12117,7 +12152,7 @@ msgstr "Переименовать в разделе «Компьютеры»"
 
 #: mac_app/ledger.py
 msgid "Return saves, Escape cancels"
-msgstr "Return сохраняет, Escape отменяет"
+msgstr "Return — сохранить, Escape — отменить"
 
 #: mac_app/ledger.py mac_app/machines_panel.py
 msgid "Only on this Mac"
@@ -12125,7 +12160,7 @@ msgstr "Только на этом Mac"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Place it on the map"
-msgstr "Разместить на карте"
+msgstr "Расположите на карте"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Remove drawn crossing"
@@ -12133,7 +12168,7 @@ msgstr "Удалить нарисованный переход"
 
 #: mac_app/ledger.py
 msgid "No notch"
-msgstr "Без выреза"
+msgstr "Нет выреза"
 
 #: mac_app/ledger.py
 msgid "Change cycle membership in Computers"
@@ -12145,11 +12180,11 @@ msgstr "Возвращаться через вырез"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Jump"
-msgstr "Переход"
+msgstr "Перейти"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py win_app/diagram.py
 msgid "Left out"
-msgstr "Не включён"
+msgstr "Исключено"
 
 #: mac_app/ledger.py
 msgid "After crossing through the notch, push back through the matching part of the other computer's edge. The layout edge also works."
@@ -12161,7 +12196,7 @@ msgstr "Компьютеры и способы перехода"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Edges"
-msgstr "Рёбра"
+msgstr "Края"
 
 #: mac_app/ledger.py
 msgid "Corners & notch"
@@ -12169,7 +12204,7 @@ msgstr "Углы и вырез"
 
 #: mac_app/ledger.py mac_app/mobile_page.py win_app/crossing_ledger.py
 msgid "Keys"
-msgstr "Ключи"
+msgstr "Клавиши"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Drawn on screen"
@@ -12177,11 +12212,11 @@ msgstr "Нарисовано на экране"
 
 #: mac_app/ledger.py mac_app/link_state.py mac_app/machines.py win_app/crossing_ledger.py win_app/kvm_bridge_win.py win_app/peers_view.py
 msgid "Linked"
-msgstr "Связано"
+msgstr "Подключено"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py win_app/kvm_bridge_win.py
 msgid "Offline, ways kept"
-msgstr "Вне сети, путей сохранено"
+msgstr "Не в сети, переходы сохранены"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
@@ -12198,7 +12233,7 @@ msgstr "Исключить этот компьютер из переходов �
 
 #: mac_app/ledger.py
 msgid "Notch, no notch"
-msgstr "Вырез, без выреза"
+msgstr "Вырез недоступен"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Come back through the notch, on"
@@ -12217,12 +12252,12 @@ msgstr "Открывает сочетания переключения для {n
 #: mac_app/ledger.py
 msgctxt "switch state"
 msgid "on"
-msgstr "включено"
+msgstr "вкл."
 
 #: mac_app/ledger.py
 msgctxt "switch state"
 msgid "off"
-msgstr "выключено"
+msgstr "выкл."
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
@@ -12240,16 +12275,16 @@ msgstr "Beamer {version} · только сторона"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Notch, on"
-msgstr "Вырез, включено"
+msgstr "Вырез включён"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Notch, off"
-msgstr "Вырез, выключено"
+msgstr "Вырез отключён"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
 msgid "Push into the notch to reach {name}"
-msgstr "Надвиньте на вырез, чтобы добраться до {name}"
+msgstr "Нажмите в вырез для перехода к устройству {name}"
 
 #: mac_app/ledger.py mac_app/machines_panel.py
 #, python-brace-format
@@ -12263,7 +12298,7 @@ msgstr "Край {side}"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 msgid "Left out: Put back to change its ways"
-msgstr "Не в списке: верните, чтобы изменить"
+msgstr "Исключено: верните для изменения переходов"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
@@ -12277,92 +12312,92 @@ msgstr "недоступно"
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "Put back {name}"
-msgstr "Верните {name}"
+msgstr "Вернуть {name}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "Leave out {name}"
-msgstr "Не включать {name}"
+msgstr "Исключить {name}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}: touches {name}; click to turn it {state}"
-msgstr "{edge}: касается {name}; нажмите, чтобы сделать {state}"
+msgstr "{edge}: соприкасается с устройством {name}; нажмите для переключения в состояние {state}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}, touches {name}, {state}"
-msgstr "{edge}, касается {name}, {state}"
+msgstr "{edge}, соприкасается с устройством {name}, {state}"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{corner} corner, {state}"
-msgstr "{corner} угол, {state}"
+msgstr "Угол {corner}, {state}"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side}, wraps"
-msgstr "{side}, оборачивает"
+msgstr "{side}, обход"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge} wraps round to {name}; click to remove"
-msgstr "{edge} огибает {name}; нажмите, чтобы убрать"
+msgstr "{edge}: ведёт обходным путём к устройству {name}; нажмите для удаления"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}, wraps round, {state}"
-msgstr "{edge}, оборачивается вокруг, {state}"
+msgstr "{edge}, обход, {state}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{corner} corner: click to turn it off"
-msgstr "{corner} угол: нажмите, чтобы отключить"
+msgstr "Угол {corner}: нажмите для отключения"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{corner} corner: click to turn it on"
-msgstr "{corner} угол: нажмите, чтобы включить"
+msgstr "Угол {corner}: нажмите для включения"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{name}'s corner"
-msgstr "{name} угол"
+msgstr "Угол устройства {name}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "Place {name} beside this Mac first"
-msgstr "Сначала разместите {name} рядом с этим Mac"
+msgstr "Сначала расположите {name} рядом с этим Mac"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "held by {name}"
-msgstr "удерживается {name}"
+msgstr "занято устройством {name}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}, wraps round, kept"
-msgstr "{edge}, оборачивается вокруг, сохраняется"
+msgstr "{edge}, обход, сохранено"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}, {third} third, {state}"
-msgstr "{edge}, {third} третье, {state}"
+msgstr "{edge}, треть {third}, {state}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge} wraps round to {name} once Edge is on; click to turn Edge on"
-msgstr "{edge} ведёт к {name}, когда край включён; нажмите, чтобы включить край"
+msgstr "{edge}: после включения «Край» ведёт обходным путём к устройству {name}; нажмите для включения"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}: none of it is free just now; click to remove"
-msgstr "{edge}: сейчас ничего нет в свободном доступе; нажмите, чтобы убрать"
+msgstr "{edge}: сейчас нет свободных частей; нажмите для удаления"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}: click to wrap round to {name}"
-msgstr "{edge}: нажмите, чтобы перейти на {name}"
+msgstr "{edge}: нажмите для обходного перехода к устройству {name}"
 
 #: mac_app/ledger.py win_app/crossing_ledger.py
 #, python-brace-format
@@ -12372,26 +12407,26 @@ msgstr "{side}, {name}"
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}: {name}'s"
-msgstr "{edge}: {name}"
+msgstr "{edge}: занято устройством {name}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{edge}, held by {name}"
-msgstr "{edge}, удерживается {name}"
+msgstr "{edge}, занято устройством {name}"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{third} third: click to leave it out"
-msgstr "{third} третье: нажмите, чтобы исключить его"
+msgstr "Треть {third}: нажмите для исключения"
 
 #: mac_app/ledger.py
 #, python-brace-format
 msgid "{third} third: click to turn it on"
-msgstr "{third} третье: нажмите, чтобы включить его"
+msgstr "Треть {third}: нажмите для включения"
 
 #: mac_app/link_state.py
 msgid "Beamer keeps trying to reconnect."
-msgstr "Beamer продолжает пытаться переподключиться"
+msgstr "Beamer продолжает попытки подключения."
 
 #: mac_app/link_state.py
 msgid "Disconnected"
@@ -12403,7 +12438,7 @@ msgstr "Потеряно"
 
 #: mac_app/link_state.py mac_app/machines.py
 msgid "Live"
-msgstr "В сети"
+msgstr "На связи"
 
 #: mac_app/link_state.py
 msgid "Waking"
@@ -12429,7 +12464,7 @@ msgstr "Выполните сопряжение в разделе «Компью
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{host} port {port}"
-msgstr "{host} порт {port}"
+msgstr "{host}, порт {port}"
 
 #: mac_app/link_state.py
 msgid "Pairing removed"
@@ -12437,7 +12472,7 @@ msgstr "Сопряжение удалено"
 
 #: mac_app/link_state.py mac_app/machines.py win_app/machines_win.py win_app/pages_win.py win_app/peers_view.py
 msgid "Refused"
-msgstr "Отказано"
+msgstr "Отклонено"
 
 #: mac_app/link_state.py
 msgid "Pairing mismatch"
@@ -12445,7 +12480,7 @@ msgstr "Несоответствие сопряжения"
 
 #: mac_app/link_state.py
 msgid "Version mismatch"
-msgstr "Несоответствие версии"
+msgstr "Версии не совпадают"
 
 #: mac_app/link_state.py
 msgid "Did not wake"
@@ -12457,7 +12492,7 @@ msgstr "Нет ответа"
 
 #: mac_app/link_state.py
 msgid "macOS 27 blocked direct LAN access. Open Beamer Tunnel from Applications."
-msgstr "macOS 27 блокирует прямой доступ по LAN. Откройте Beamer Tunnel в Приложениях."
+msgstr "macOS 27 заблокировала прямой доступ к локальной сети. Откройте Beamer Tunnel в папке «Программы»."
 
 #: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
 msgid "Unreachable"
@@ -12465,11 +12500,11 @@ msgstr "Недоступно"
 
 #: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
 msgid "Not listening"
-msgstr "Не слушает"
+msgstr "Нет приёма соединений"
 
 #: mac_app/link_state.py mac_app/machines.py
 msgid "No receiver"
-msgstr "Нет приёмника"
+msgstr "Нет получателя"
 
 #: mac_app/link_state.py mac_app/machines.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/peers_view.py
 msgid "Waiting"
@@ -12482,12 +12517,12 @@ msgstr "Поиск"
 #: mac_app/link_state.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Driving {name}"
-msgstr "Управление {name}"
+msgstr "Управление устройством {name}"
 
 #: mac_app/link_state.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Driven by {name}"
-msgstr "Управляется с {name}"
+msgstr "Управляется устройством {name}"
 
 #: mac_app/link_state.py
 msgid "Separate sources"
@@ -12496,12 +12531,12 @@ msgstr "Разные источники"
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name}'s keyboard is on this Mac. Its mouse stays local. Use Bring input back to end sharing."
-msgstr "Клавиатура {name} на этом Mac. Её мышь остаётся локальной. Используйте «Bring input back», чтобы прекратить обмен."
+msgstr "Клавиатура {name} на этом Mac. Мышь остаётся на том компьютере. Используйте «Вернуть ввод», чтобы завершить обмен."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name}'s mouse is on this Mac. Its keyboard stays local. Use Bring input back to end sharing."
-msgstr "Мышь {name} на этом Mac. Её клавиатура остаётся локальной. Используйте «Bring input back», чтобы прекратить обмен."
+msgstr "Мышь {name} на этом Mac. Клавиатура остаётся на том компьютере. Используйте «Вернуть ввод», чтобы завершить обмен."
 
 #: mac_app/link_state.py
 msgid "Unlocking"
@@ -12509,12 +12544,12 @@ msgstr "Разблокировка"
 
 #: mac_app/link_state.py mac_app/pages.py win_app/pages_win.py
 msgid "Held: an app is full screen."
-msgstr "Приостановлено: приложение развёрнуто на весь экран."
+msgstr "Удерживается: приложение открыто на весь экран."
 
 #: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
 #, python-brace-format
 msgid "{status}. Beamer keeps trying to reconnect."
-msgstr "{status}. Beamer продолжает пытаться переподключиться."
+msgstr "{status}. Beamer продолжает попытки подключения."
 
 #: mac_app/link_state.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -12529,37 +12564,37 @@ msgstr "Мышь на {name}"
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "From {name}"
-msgstr "От {name}"
+msgstr "От устройства {name}"
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name}'s keyboard and pointer are on this Mac. Push its pointer back through the edge it arrived by to send them home."
-msgstr "{name} — клавиатура и указатель на этом Mac. Верните их домой: толкните указатель через ту грань, откуда он пришёл."
+msgstr "Клавиатура и указатель устройства {name} находятся на этом Mac. Верните указатель через край, откуда он пришёл, чтобы отправить их домой."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "Keyboard is on {name}. The mouse stays here. Use Bring input back to end sharing."
-msgstr "Клавиатура на {name}. Мышь остаётся здесь. Верните ввод через «Bring input back» в режиме обмена."
+msgstr "Клавиатура на {name}. Мышь остаётся здесь. Используйте «Вернуть ввод», чтобы завершить обмен."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "Mouse is on {name}. The keyboard stays here. Use Bring input back to end sharing."
-msgstr "Мышь на {name}. Клавиатура остаётся здесь. Верните ввод через «Bring input back» в режиме обмена."
+msgstr "Мышь на {name}. Клавиатура остаётся здесь. Используйте «Вернуть ввод», чтобы завершить обмен."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "Connected to {name} through the macOS 27 tunnel."
-msgstr "Подключение к {name} через туннель macOS 27."
+msgstr "{name}: подключено через туннель macOS 27."
 
 #: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
 #, python-brace-format
 msgid "Connected to {name}."
-msgstr "Подключение к {name}."
+msgstr "{name}: подключено."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name} no longer has this pairing: remove {name} here and pair the two again."
-msgstr "{name} больше не имеет этого сопряжения: удалите {name} здесь и сопрягите устройства снова."
+msgstr "{name}: это сопряжение больше не сохранено. Удалите устройство {name} здесь и повторите сопряжение."
 
 #: mac_app/link_state.py
 #, python-brace-format
@@ -12569,52 +12604,52 @@ msgstr "Устройство «{name}» отклонило это сопряже
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name} runs a different Beamer from this Mac. Update both to the same version."
-msgstr "{name} работает на другой версии Beamer, что и на этом Mac. Обновите обе до одной версии."
+msgstr "{name}: версия Beamer отличается от версии на этом Mac. Обновите оба приложения до одной версии."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name} did not answer within a minute of the wake-up packet."
-msgstr "{name} не ответил в течение минуты после пробуждающего пакета."
+msgstr "{name}: нет ответа в течение минуты после пакета пробуждения."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{address} is not answering. {name} may be asleep or off this network."
-msgstr "{address} не отвечает. {name}, возможно, спит или не в этой сети."
+msgstr "{address}: нет ответа. Возможно, {name} спит или находится в другой сети."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name} answers, but Beamer is not listening on port {port}. Open Beamer on {name}."
-msgstr "{name} отвечает, но Beamer не слушает порт {port}. Откройте Beamer на {name}."
+msgstr "{name}: устройство отвечает, но Beamer не принимает соединения на порту {port}. Откройте Beamer на устройстве {name}."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name} stopped responding. Beamer keeps trying to reconnect."
-msgstr "{name} перестал отвечать. Beamer продолжает пытаться переподключиться."
+msgstr "{name}: устройство перестало отвечать. Beamer продолжает попытки подключения."
 
 #: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
 #, python-brace-format
 msgid "Looking for {name}. It connects on its own once Beamer is open there."
-msgstr "{name} ищется. Он подключится сам, как только Beamer будет открыт там."
+msgstr "Поиск устройства {name}. Подключение произойдёт автоматически, когда на нём откроется Beamer."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "{name} is at its lock screen and is unlocking itself; input follows once the desktop is back."
-msgstr "{name} на экране блокировки и разблокирует себя сам; ввод появится, когда вернётся рабочий стол."
+msgstr "{name}: экран блокировки закрывается; ввод возобновится после появления рабочего стола."
 
 #: mac_app/link_state.py mac_app/widgets.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "On {name}"
-msgstr "На {name}"
+msgstr "На устройстве {name}"
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "Keyboard and pointer are on {name}. Do the same again to bring them home."
-msgstr "Клавиатура и указатель на {name}. Сделайте то же снова, чтобы вернуть их домой."
+msgstr "Клавиатура и указатель находятся на устройстве {name}. Повторите действие для возврата."
 
 #: mac_app/link_state.py
 #, python-brace-format
 msgid "Connected to {name}. Crossing is held, so you can lean on an edge."
-msgstr "Подключение к {name}. Переход удерживается, можно опереться на грань."
+msgstr "{name}: подключено. Переходы удерживаются, можно упираться в край."
 
 #: mac_app/local_actions_ui.py
 msgid "Next Space"
@@ -12694,7 +12729,7 @@ msgstr "Сочетание клавиш активации Beamer"
 
 #: mac_app/local_actions_ui.py win_app/virtual_desktop_controls.py
 msgid "Trigger shortcut"
-msgstr "Спустить ярлык"
+msgstr "Вызвать сочетание"
 
 #: mac_app/local_actions_ui.py win_app/virtual_desktop_controls.py
 msgid "Computer whose desktop changes"
@@ -12726,7 +12761,7 @@ msgstr "Номер настраиваемого рабочего стола"
 
 #: mac_app/local_actions_ui.py
 msgid "Recorded OS shortcut"
-msgstr "Записанный системный ярлык"
+msgstr "Записанное системное сочетание"
 
 #: mac_app/local_actions_ui.py win_app/virtual_desktop_controls.py
 msgid "Sends the recorded shortcut now and may switch your desktop."
@@ -12806,7 +12841,7 @@ msgstr "Проверить сочетание"
 
 #: mac_app/local_actions_ui.py
 msgid "I checked this shortcut’s destination"
-msgstr "Я проверил пункт назначения этого ярлыка"
+msgstr "Я проверил назначение этого сочетания"
 
 #: mac_app/local_actions_ui.py win_app/virtual_desktop_controls.py
 msgid "Numbered desktop shortcuts"
@@ -12936,7 +12971,7 @@ msgstr "Отсчитывайте слева или сверху. Конец до
 
 #: mac_app/local_actions_ui.py
 msgid "Enable or change Mission Control shortcuts in System Settings → Keyboard → Keyboard Shortcuts. Beamer cannot verify which desktop a shortcut reaches. Check that the normal shortcut leads to your normal desktop. Relative escape may reach another fullscreen Space; an app can change its own fullscreen state when focus moves."
-msgstr "Включите или измените сочетания клавиш для Mission Control в «Настройки системы» → «Клавиатура» → «Сочетания клавиш». Beamer не может проверить, какой именно рабочий стол достигает сочетание. Убедитесь, что обычное сочетание ведёт на ваш обычный рабочий стол. Относительный побег может привести к другому полноэкранному Space; приложение может изменить своё полноэкранное состояние при смене фокуса."
+msgstr "Включите или измените сочетания клавиш для Mission Control в «Настройки системы» → «Клавиатура» → «Сочетания клавиш». Beamer не может проверить, какой именно рабочий стол открывает сочетание. Убедитесь, что обычное сочетание ведёт на ваш обычный рабочий стол. Относительный выход может привести в другое полноэкранное пространство Space; приложение может изменить своё полноэкранное состояние при смене фокуса."
 
 #: mac_app/local_actions_ui.py win_app/virtual_desktop_controls.py
 msgid "Known host"
@@ -13005,7 +13040,7 @@ msgstr "Базовое действие: {actions}."
 
 #: mac_app/local_actions_ui.py
 msgid "Desktop shortcut not configured"
-msgstr "Ярлык на рабочем столе не настроен"
+msgstr "Сочетание рабочего стола не настроено"
 
 #: mac_app/local_actions_ui.py
 msgid "Focuses only the selected local terminal window. No command runs."
@@ -13022,7 +13057,7 @@ msgstr "Нет доступного терминала для открытия �
 
 #: mac_app/local_actions_ui.py
 msgid "Check the desktop shortcut’s destination before enabling this action."
-msgstr "Проверьте назначение ярлыка на рабочем столе перед включением этого действия."
+msgstr "Проверьте назначение сочетания клавиш рабочего стола перед включением этого действия."
 
 #: mac_app/local_actions_ui.py mac_app/settings_ledger.py win_app/feature_ledger.py win_app/kvm_bridge_win.py win_app/virtual_desktop_controls.py
 msgid "Available"
@@ -13038,7 +13073,7 @@ msgstr "Прямоугольник"
 
 #: mac_app/local_actions_ui.py
 msgid "Shortcut not configured"
-msgstr "Ярлык не настроен"
+msgstr "Сочетание не настроено"
 
 #: mac_app/local_actions_ui.py
 msgid "Check the shortcut’s destination before enabling full-screen escape."
@@ -13058,7 +13093,7 @@ msgstr "Включено"
 
 #: mac_app/login_item.py
 msgid "Requires approval"
-msgstr "Требуется подтверждение"
+msgstr "Требуется разрешение"
 
 #: mac_app/login_item.py
 msgid "Not found"
@@ -13098,15 +13133,15 @@ msgstr "Нужно подтвердить участие в группе, пре
 
 #: mac_app/machines.py mac_app/machines_panel.py win_app/machines_win.py win_app/peers_view.py
 msgid "Pair again"
-msgstr "Сопрячь снова"
+msgstr "Повторить сопряжение"
 
 #: mac_app/machines.py
 msgid "Driving this Mac"
-msgstr "Управление этим Mac"
+msgstr "Управляет этим Mac"
 
 #: mac_app/machines.py
 msgid "Input here"
-msgstr "Ввод сюда"
+msgstr "Ввод здесь"
 
 #: mac_app/machines.py win_app/machines_win.py win_app/peers_view.py
 msgid "Version"
@@ -13120,7 +13155,7 @@ msgstr "{address} · порт {port}"
 #: mac_app/machines.py
 #, python-brace-format
 msgid "{name} is not in use on this Mac."
-msgstr "{name} не используется на этом Mac."
+msgstr "{name}: не используется на этом Mac."
 
 #: mac_app/machines.py
 #, python-brace-format
@@ -13130,17 +13165,17 @@ msgstr "{name} использует старое сопряжение. Выпо�
 #: mac_app/machines.py
 #, python-brace-format
 msgid "{name}'s keyboard and pointer are on this Mac. Push the pointer back through the edge it arrived by to send them home."
-msgstr "Клавиатура и указатель {name} на этом Mac. Отправьте указатель обратно через край, с которого он пришёл, чтобы отправить их домой."
+msgstr "Клавиатура и указатель устройства {name} находятся на этом Mac. Верните указатель через край, откуда он пришёл, чтобы отправить их домой."
 
 #: mac_app/machines.py
 #, python-brace-format
 msgid "This Mac's keyboard and pointer are on {name}. Do the same again to bring them home."
-msgstr "Клавиатура и указатель этого Mac на {name}. Сделайте то же снова, чтобы вернуть их домой."
+msgstr "Клавиатура и указатель этого Mac находятся на устройстве {name}. Повторите действие для возврата."
 
 #: mac_app/machines.py win_app/peers_view.py
 #, python-brace-format
 msgid "Waiting for {name} to connect."
-msgstr "Ожидание подключения {name}."
+msgstr "Ожидание подключения: {name}."
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Desktop context off"
@@ -13173,7 +13208,7 @@ msgstr "Остановить просмотр экрана"
 #: mac_app/machines_panel.py win_app/machines_win.py win_app/pocket_pairing.py
 #, python-brace-format
 msgid "Expires in {n} s"
-msgstr "Истекает через {n} с"
+msgstr "Истечёт через {n} с"
 
 #: mac_app/machines_panel.py
 msgid "No computers paired yet."
@@ -13249,7 +13284,7 @@ msgstr "Выберите ближайший компьютер, чтобы пр�
 
 #: mac_app/machines_panel.py
 msgid "Nearby pairing digits"
-msgstr "Цифры кода для сопряжения рядом"
+msgstr "Цифры сопряжения рядом"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Numbers match"
@@ -13318,12 +13353,12 @@ msgstr "Обновите Beamer на этом компьютере"
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "{name} is not showing a code yet. Show one in Beamer on it first."
-msgstr "{name} пока не показывает код. Сначала покажите его в Beamer на этом компьютере."
+msgstr "{name}: код ещё не отображается. Сначала покажите код в Beamer на том устройстве."
 
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "Six digits, as shown on {name}."
-msgstr "Шесть цифр, как на {name}."
+msgstr "Шесть цифр с экрана устройства {name}."
 
 #: mac_app/machines_panel.py
 msgid " and "
@@ -13379,7 +13414,7 @@ msgstr "Этот Mac управляет им"
 
 #: mac_app/machines_panel.py
 msgid "It drives this Mac"
-msgstr "Управляет этим Mac"
+msgstr "Он управляет этим Mac"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Neither direction"
@@ -13403,7 +13438,7 @@ msgstr "Не удалось запросить доступ к приложен�
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Keep"
-msgstr "Сохранить"
+msgstr "Оставить"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Numbers differ"
@@ -13486,7 +13521,7 @@ msgstr "Включено: {name} может подключаться к этом
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "Off: {name} cannot connect or drive this Mac. Turn it back on here to reconnect."
-msgstr "Выключено: {name} не может подключиться или управлять этим компьютером. Включите его здесь, чтобы восстановить подключение."
+msgstr "Выкл.: {name} не может подключаться и управлять этим Mac. Включите здесь для переподключения."
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 #, python-brace-format
@@ -13573,17 +13608,17 @@ msgstr "Этому компьютеру не удалось открыть со�
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "Code shown on {name}"
-msgstr "Код на {name}"
+msgstr "Код с устройства {name}"
 
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "Pairing with {name}…"
-msgstr "Сопряжение с {name}…"
+msgstr "Сопряжение с устройством {name}…"
 
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "Paired with {name}. Connecting…"
-msgstr "Сопряжено с {name}. Подключение…"
+msgstr "{name}: сопряжение выполнено. Подключение…"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 #, python-brace-format
@@ -13619,18 +13654,18 @@ msgstr "Для медиа и презентаций нужен доступ к m
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "Confirm removing {name}"
-msgstr "Удалить {name}"
+msgstr "Подтвердить удаление: {name}"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 #, python-brace-format
 msgid "Keep {name}"
-msgstr "Сохранить {name}"
+msgstr "Оставить {name}"
 
 #. {error} is the system error message.
 #: mac_app/machines_panel.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Nearby pairing is not available: {error}"
-msgstr "Рядом с сопряжением проблема: {error}"
+msgstr "Сопряжение рядом недоступно: {error}"
 
 #: mac_app/machines_panel.py
 #, python-brace-format
@@ -13640,7 +13675,7 @@ msgstr "Beamer не может искать компьютеры: {reason}"
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "The code is {n} digits."
-msgstr "Код состоит из {n} цифр."
+msgstr "В коде {n} цифр."
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 #, python-brace-format
@@ -13668,11 +13703,11 @@ msgstr "Не выбрано"
 
 #: mac_app/machines_panel.py
 msgid "No network address found"
-msgstr "Адрес сети не найден"
+msgstr "Сетевой адрес не найден"
 
 #: mac_app/machines_panel.py win_app/machines_win.py
 msgid "The same code as a QR, for a phone to scan."
-msgstr "Тот же код, что и в QR, для сканирования телефоном."
+msgstr "Тот же код в виде QR для сканирования телефоном."
 
 #: mac_app/machines_panel.py
 #, python-brace-format
@@ -13681,12 +13716,12 @@ msgstr "Ожидание подключения {name}. Для подключе�
 
 #: mac_app/machines_panel.py
 msgid "No QR while this Mac has no address."
-msgstr "Нет QR, пока у этого Mac нет адреса."
+msgstr "Нет QR-кода: у этого Mac нет адреса."
 
 #: mac_app/machines_panel.py
 #, python-brace-format
 msgid "No QR: {reason}"
-msgstr "Нет QR: {reason}"
+msgstr "Нет QR-кода: {reason}"
 
 #: mac_app/mobile_onboarding.py win_app/kvm_bridge_win.py
 msgid "Pair a phone to use this"
@@ -13945,11 +13980,11 @@ msgstr "В старых версиях Pocket введите адрес комп
 
 #: mac_app/mobile_page.py mac_app/settings_ledger.py win_app/crossing_ledger.py win_app/feature_ledger.py
 msgid "on"
-msgstr "вкл"
+msgstr "вкл."
 
 #: mac_app/mobile_page.py mac_app/settings_ledger.py win_app/crossing_ledger.py
 msgid "off"
-msgstr "выкл"
+msgstr "выкл."
 
 #: mac_app/mobile_page.py
 msgid "A character"
@@ -14260,10 +14295,6 @@ msgstr "Профиль настроек"
 msgid "Applies to all settings"
 msgstr "Применяется ко всем настройкам"
 
-#: mac_app/overview_page.py win_app/overview_page.py
-msgid "More about Node mode and this connection"
-msgstr "Подробнее о режиме Node и этом подключении"
-
 #: mac_app/overview_page.py
 msgid "Retry"
 msgstr "Повторить"
@@ -14335,7 +14366,7 @@ msgstr "Сменить профиль"
 
 #: mac_app/pages.py
 msgid "This Mac only."
-msgstr "Только этот компьютер."
+msgstr "Только на этом Mac."
 
 #: mac_app/pages.py
 msgid "Notch settings apply to this Mac only."
@@ -14343,7 +14374,7 @@ msgstr "Настройки выреза действуют только на э�
 
 #: mac_app/pages.py win_app/pages_win.py
 msgid "Changes apply as you make them."
-msgstr "Изменения применяются по мере их внесения."
+msgstr "Изменения применяются сразу."
 
 #: mac_app/pages.py
 msgid "Closing this window keeps Beamer running."
@@ -14351,7 +14382,7 @@ msgstr "После закрытия этого окна Beamer продолжи�
 
 #: mac_app/pages.py
 msgid "Simple"
-msgstr "Просто"
+msgstr "Простой"
 
 #: mac_app/pages.py
 msgid "Each feature says whose input, screen or settings it changes."
@@ -14403,7 +14434,7 @@ msgstr "Сигнал"
 
 #: mac_app/pages.py win_app/pages_win.py
 msgid "Colourful"
-msgstr "Сочный"
+msgstr "Разноцветный"
 
 #: mac_app/pages.py
 msgid "to the left of"
@@ -14415,11 +14446,11 @@ msgstr "справа от"
 
 #: mac_app/pages.py win_app/pages_win.py
 msgid "On. Pause it to lean on an edge without switching."
-msgstr "Включено. Приостановите, чтобы опереться на границу без переключения."
+msgstr "Вкл. Приостановите, чтобы упираться в край без переключения."
 
 #: mac_app/pages.py
 msgid "the edge"
-msgstr "границу"
+msgstr "край"
 
 #: mac_app/pages.py
 msgid "a corner"
@@ -14479,7 +14510,7 @@ msgstr "Нет подключения ни к одному компьютеру,
 
 #: mac_app/pages.py win_app/pages_win.py
 msgid "Only the shortcut is switched on; there is nothing to pause."
-msgstr "Включено только сочетание; нечего приостанавливать."
+msgstr "Включено только сочетание; приостанавливать нечего."
 
 #: mac_app/pages.py win_app/pages_win.py
 msgid "Pauses pointer crossing through this screen, including another computer's pointer. Shortcuts and jump keys still work. Resets when Beamer restarts."
@@ -14487,20 +14518,20 @@ msgstr "Приостанавливает переход указателя че�
 
 #: mac_app/pages.py
 msgid "This Mac has no notch, so this only shows how it would look."
-msgstr "У этой Mac нет выреза, поэтому здесь только показано, как это выглядело бы."
+msgstr "У этого Mac нет выреза; здесь только пример эффекта."
 
 #: mac_app/pages.py
 #, python-brace-format
 msgid "{names} already cross from the {side} edge of this Mac. The thirds you pick go to {name}; the rest stay where they are."
-msgstr "{names} уже переходят с края {side} этой Mac. Трети, которые вы выбираете, идут в {name}; остальное остаётся на месте."
+msgstr "{names}: край {side} этого Mac уже используется для переходов. Выбранные трети будут вести к устройству {name}, остальные останутся на месте."
 
 #: mac_app/pages.py
 msgid "Plays Glow"
-msgstr "Играть Glow"
+msgstr "Эффект «Свечение»"
 
 #: mac_app/pages.py
 msgid "Closes onto the pointer"
-msgstr "Переходит под курсор"
+msgstr "Смыкается вокруг указателя"
 
 #: mac_app/pages.py
 msgid "Chooses an animation for each arrival"
@@ -14509,17 +14540,17 @@ msgstr "Выбирает анимацию для каждого прибытия
 #: mac_app/pages.py
 #, python-brace-format
 msgid "{names} already crosses from the {side} edge of this Mac. The thirds you pick go to {name}; the rest stay with {holder}."
-msgstr "{names} уже переходит с края {side} этого компьютера. Третики, которые вы выбираете, идут на {name}; остальное остаётся у {holder}."
+msgstr "{names}: край {side} этого Mac уже используется для перехода. Выбранные трети будут вести к устройству {name}, остальные останутся у устройства {holder}."
 
 #: mac_app/pages.py
 #, python-brace-format
 msgid "Not placed yet: {names}"
-msgstr "Ещё не размещено: {names}"
+msgstr "Ещё не расположено: {names}"
 
 #: mac_app/pages.py
 #, python-brace-format
 msgid "Where {name} is"
-msgstr "Где находится {name}"
+msgstr "Расположение устройства {name}"
 
 #: mac_app/pages.py
 #, python-brace-format
@@ -14529,12 +14560,12 @@ msgstr "{place} отключён. Включите его в разделе «П
 #: mac_app/pages.py
 #, python-brace-format
 msgid "{name} draws its own form round the notch."
-msgstr "{name} рисует свою форму вокруг выреза."
+msgstr "Эффект {name} рисует собственную форму вокруг выреза."
 
 #: mac_app/pages.py
 #, python-brace-format
 msgid "With only the notch or a corner on, input arrives by the notch's or corner's own side, so this choice does nothing on this Mac; {name}'s own push still follows it."
-msgstr "Когда включены только вырез или угол, ввод поступает через свой край выреза или угла, поэтому этот выбор ничего не делает на этом компьютере; собственный толчок {name} всё равно следует за ним."
+msgstr "Если включён только вырез или угол, указатель приходит с их собственной стороны, поэтому этот выбор не действует на этом Mac. Движение с устройства {name} по-прежнему следует выбранной стороне."
 
 #: mac_app/pages.py
 msgid "Share one app window with a paired computer. Each session needs approval."
@@ -14543,16 +14574,16 @@ msgstr "Передавайте одно окно приложения на со�
 #: mac_app/pages.py
 #, python-brace-format
 msgid "{name} is {position} this Mac."
-msgstr "{name} находится {position} этого компьютера."
+msgstr "{name}: расположено {position} этого Mac."
 
 #: mac_app/pages.py
 #, python-brace-format
 msgid "{name} is not placed yet."
-msgstr "{name} ещё не размещён."
+msgstr "{name}: ещё не расположено."
 
 #: mac_app/pages.py
 msgid "No way in is on."
-msgstr "Переход включён."
+msgstr "Ни один путь входа не включён."
 
 #: mac_app/pages.py
 #, python-brace-format
@@ -14577,7 +14608,7 @@ msgstr "Верхний вырез → {name}"
 #: mac_app/pages.py mac_app/pinned_portal_settings.py mac_app/tray_menu.py win_app/kvm_bridge_win.py win_app/pinned_portal_settings.py
 #, python-brace-format
 msgid "{name} is unavailable"
-msgstr "{name} недоступен"
+msgstr "{name}: недоступно"
 
 #: mac_app/pages.py win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -14698,6 +14729,18 @@ msgstr "Общий доступ к экрану недоступен. Порта
 msgid "Effect preview"
 msgstr "Предпросмотр эффекта"
 
+#: mac_app/readiness_page.py
+msgid "macOS has an old entry for Beamer. Reset it and ask again?"
+msgstr "В macOS есть старая запись Beamer. Сбросить её и запросить разрешение снова?"
+
+#: mac_app/readiness_page.py
+msgid "Relaunch Beamer to finish"
+msgstr "Перезапустите Beamer для завершения"
+
+#: mac_app/readiness_page.py
+msgid "Relaunch"
+msgstr "Перезапустить"
+
 #: mac_app/readiness_page.py win_app/page_homes.py
 msgid "Change startup in App"
 msgstr "Изменить запуск в разделе «Приложение»"
@@ -14726,6 +14769,23 @@ msgstr "Другие настройки группы"
 msgid "More sharing settings"
 msgstr "Другие настройки общего доступа"
 
+#: mac_app/readiness_page.py mac_app/setup_card.py win_app/page_homes.py
+#, python-brace-format
+msgid "Open {page} settings"
+msgstr "Открыть настройки {page}"
+
+#: mac_app/readiness_page.py
+msgid "Allow…"
+msgstr "Разрешить…"
+
+#: mac_app/readiness_page.py
+msgid "Open settings"
+msgstr "Открыть настройки"
+
+#: mac_app/readiness_page.py
+msgid "Reset & ask"
+msgstr "Сбросить и запросить снова"
+
 #: mac_app/readiness_page.py
 msgid "Input capture"
 msgstr "Захват ввода"
@@ -14740,8 +14800,28 @@ msgstr "Ожидающие запросы группы"
 
 #: mac_app/readiness_page.py
 #, python-brace-format
+msgid "Allow {name}"
+msgstr "Разрешить {name}"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Reset {name} permission and ask again"
+msgstr "Сбросить разрешение {name} и запросить снова"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Cancel resetting {name} permission"
+msgstr "Отменить сброс разрешения {name}"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
 msgid "Change in {page}"
 msgstr "Изменить в разделе «{page}»"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Relaunch Beamer to finish {name}"
+msgstr "Перезапустите Beamer, чтобы завершить {name}"
 
 #: mac_app/screen_view_capture.py win_app/screen_view_capture.py
 msgid "Everything visible on the selected screen is shared until you press Stop."
@@ -15062,7 +15142,7 @@ msgstr "Не применимо"
 
 #: mac_app/settings_ledger.py win_app/feature_ledger.py win_app/sender.py
 msgid "Not connected"
-msgstr "Не подключено"
+msgstr "Нет подключения"
 
 #: mac_app/settings_ledger.py win_app/feature_ledger.py
 msgid "Not shared"
@@ -15243,11 +15323,6 @@ msgstr "Открыть настройки записи экрана"
 #: mac_app/setup_card.py
 msgid "Open Local Network settings"
 msgstr "Открыть настройки локальной сети"
-
-#: mac_app/setup_card.py win_app/page_homes.py
-#, python-brace-format
-msgid "Open {page} settings"
-msgstr "Открыть настройки {page}"
 
 #: mac_app/setup_card.py
 #, python-brace-format
@@ -15477,7 +15552,7 @@ msgstr "{name} · Не в сети"
 
 #: mac_app/tray_menu.py win_app/kvm_bridge_win.py
 msgid "Open log folder"
-msgstr "Открыть папку с логами"
+msgstr "Открыть папку журналов"
 
 #: mac_app/tray_menu.py win_app/kvm_bridge_win.py
 msgid "Reload settings from disk"
@@ -15486,16 +15561,16 @@ msgstr "Перечитать настройки с диска"
 #: mac_app/wake.py win_app/sender.py
 #, python-brace-format
 msgid "{name} did not wake"
-msgstr "{name} не удалось разбудить"
+msgstr "{name}: не удалось разбудить"
 
 #: mac_app/wake.py win_app/sender.py
 msgid "Could not send the wake-up packet"
-msgstr "Не удалось отправить пробуждающий пакет"
+msgstr "Не удалось отправить пакет пробуждения"
 
 #: mac_app/wake.py win_app/sender.py
 #, python-brace-format
 msgid "{name} is awake — switch again to send input"
-msgstr "{name} уже активен — снова переключитесь, чтобы отправить ввод"
+msgstr "{name}: устройство проснулось — переключитесь снова для передачи ввода"
 
 #: mac_app/widgets.py
 msgid "Press a key…"
@@ -15503,15 +15578,15 @@ msgstr "Нажмите клавишу…"
 
 #: mac_app/widgets.py win_app/kvm_bridge_win.py
 msgid "Click, then press the key"
-msgstr "Нажмите, затем нажмите клавишу"
+msgstr "Нажмите здесь, затем клавишу"
 
 #: mac_app/widgets.py win_app/widgets.py
 msgid "Click, then press a key combination"
-msgstr "Нажмите, затем нажмите комбинацию клавиш"
+msgstr "Нажмите здесь, затем сочетание клавиш"
 
 #: mac_app/widgets.py win_app/crossing_ledger.py
 msgid "Set a key"
-msgstr "Задать клавишу"
+msgstr "Назначить клавишу"
 
 #: mac_app/widgets.py win_app/kvm_bridge_win.py
 msgid "Add a key or button"
@@ -15523,7 +15598,7 @@ msgstr "Нажмите клавишу или кнопку…"
 
 #: mac_app/widgets.py win_app/kvm_bridge_win.py win_app/widgets.py
 msgid "Click, then press it"
-msgstr "Нажмите, затем нажмите её"
+msgstr "Нажмите здесь, затем нужную клавишу"
 
 #: mac_app/widgets.py win_app/kvm_bridge_win.py
 msgid "Undo shared name changes"
@@ -15531,24 +15606,24 @@ msgstr "Отменить изменения общих имён"
 
 #: mac_app/widgets.py win_app/widgets.py
 msgid "Choose a key combination"
-msgstr "Выберите комбинацию клавиш"
+msgstr "Выберите сочетание клавиш"
 
 #: mac_app/widgets.py
 msgid "Add a key or button that stays on this Mac"
-msgstr "Добавить клавишу или кнопку, работающую только на этом Mac"
+msgstr "Добавить клавишу или кнопку, остающуюся на этом Mac"
 
 #. {key} is the key combination recorded by the person.
 #: mac_app/widgets.py
 #, python-brace-format
 msgid "Shortcut key, {key}"
-msgstr "Комбинация клавиш, {key}"
+msgstr "Клавиша переключения: {key}"
 
 #. {key} is the key combination recorded by the person.
 #. {key} is the key combination recorded for a machine.
 #: mac_app/widgets.py win_app/widgets.py
 #, python-brace-format
 msgid "Jump straight here key, {key}"
-msgstr "Клавиша быстрого перехода, {key}"
+msgstr "Клавиша прямого перехода сюда: {key}"
 
 #: mac_app/widgets.py
 #, python-brace-format
@@ -15564,7 +15639,7 @@ msgstr "{name} ⌘{key}"
 #: mac_app/widgets.py
 #, python-brace-format
 msgid "{name}, needs attention"
-msgstr "{name} требует внимания"
+msgstr "{name}, требует внимания"
 
 #: win_app/admin_mode.py
 msgid "This setting is only available on Windows."
@@ -15572,15 +15647,15 @@ msgstr "Эта настройка доступна только в Windows."
 
 #: win_app/admin_mode.py
 msgid "Install Beamer to control administrator windows. This setting is unavailable in portable mode."
-msgstr "Установите Beamer, чтобы управлять окнами администратора. В переносном режиме эта настройка недоступна."
+msgstr "Установите Beamer, чтобы управлять окнами администратора. В переносной версии эта настройка недоступна."
 
 #: win_app/admin_mode.py
 msgid "This setting needs Beamer to run as the signed-in account."
-msgstr "Для этой настройки Beamer должен работать от имени текущей учётной записи."
+msgstr "Для этой настройки Beamer должен быть запущен от имени текущей учётной записи."
 
 #: win_app/admin_mode.py
 msgid "Enable Windows User Account Control to use this setting."
-msgstr "Включите контроль учётных записей Windows, чтобы использовать эту настройку."
+msgstr "Для этой настройки включите контроль учётных записей Windows."
 
 #: win_app/admin_mode.py
 msgid "Windows could not check this account's administrator permission."
@@ -15604,7 +15679,7 @@ msgstr "Не удалось изменить запуск при входе в �
 
 #: win_app/admin_mode.py
 msgid "Windows could not find the desktop shell. Start Windows Explorer and try again. Your previous setting has been kept."
-msgstr "Windows не удалось найти оболочку рабочего стола. Запустите проводник Windows и повторите попытку. Предыдущая настройка сохранена."
+msgstr "Windows не удалось найти оболочку рабочего стола. Запустите Проводник и попробуйте снова. Предыдущая настройка сохранена."
 
 #: win_app/admin_mode.py
 msgid "Administrator permission was cancelled. Your previous setting has been kept."
@@ -15849,10 +15924,6 @@ msgstr "Импортировать Beamer Flow"
 #: win_app/beam_page.py
 msgid "Beamer Flow (*.beamerflow)"
 msgstr "Файл Beamer Flow (*.beamerflow)"
-
-#: win_app/beam_page.py win_app/kvm_bridge_win.py
-msgid "Beam armed. Draw, then release; Cancel stops capture."
-msgstr "Луч заряжен. Нарисуйте, затем отпустите; отмена прерывает захват."
 
 #: win_app/beam_page.py
 msgid "Beam action"
@@ -16173,10 +16244,6 @@ msgstr "Изображение буфера обмена превышает ли
 msgid "Gradient direction"
 msgstr "Направление градиента"
 
-#: win_app/colour_choice.py
-msgid "Colour source"
-msgstr "Источник цвета"
-
 #: win_app/crossing_ledger.py
 msgid "Return saves, Escape cancels · Only on this computer"
 msgstr "Return сохраняет, Escape отменяет · Только на этом компьютере"
@@ -16187,7 +16254,7 @@ msgstr "Настройки компьютера"
 
 #: win_app/crossing_ledger.py win_app/kvm_bridge_win.py
 msgid "Leave out"
-msgstr "Не включать"
+msgstr "Исключить"
 
 #: win_app/crossing_ledger.py
 msgid "Clear jump key"
@@ -16211,7 +16278,7 @@ msgstr "Как достигается каждый компьютер"
 
 #: win_app/crossing_ledger.py
 msgid "turn it off"
-msgstr "выключить"
+msgstr "отключить"
 
 #: win_app/crossing_ledger.py
 msgid "turn it on"
@@ -16220,101 +16287,101 @@ msgstr "включить"
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge, {third} third, {state}"
-msgstr "{side} край, {third} третий, {state}"
+msgstr "Край {side}, треть {third}, {state}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{third} third: click to {action}"
-msgstr "{third} третий: нажмите, чтобы {action}"
+msgstr "Треть {third}: нажмите, чтобы {action}"
 
 #: win_app/crossing_ledger.py
 msgid "leave it out"
-msgstr "не использовать"
+msgstr "исключить"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "Press {key} to send input to {name}; press again to bring it home."
-msgstr "Нажмите {key}, чтобы отправить ввод в {name}; нажмите ещё раз, чтобы вернуть домой."
+msgstr "Нажмите {key} для передачи ввода на устройство {name}; нажмите ещё раз для возврата."
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "Choose a key combination to jump to {name} and back."
-msgstr "Выберите комбинацию клавиш, чтобы переходить к {name} и обратно."
+msgstr "Выберите сочетание для перехода к устройству {name} и обратно."
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge, touches {name}, {state}"
-msgstr "{side} край, соприкасается с {name}, {state}"
+msgstr "Край {side}, соприкасается с устройством {name}, {state}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{corner} corner, held by {name}"
-msgstr "{corner} угол, удерживается {name}"
+msgstr "Угол {corner}, занят устройством {name}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge: touches {name}; click to {action}"
-msgstr "{side} край: соприкасается с {name}; нажмите, чтобы {action}"
+msgstr "Край {side}: соприкасается с устройством {name}; нажмите, чтобы {action}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge, wraps round, on"
-msgstr "{side} край, огибает, вкл"
+msgstr "Край {side}, обход, вкл."
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{corner} corner, unavailable"
-msgstr "{corner} угол, недоступен"
+msgstr "Угол {corner}, недоступен"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge wraps round to {name}; click to remove"
-msgstr "{side} край огибает и переходит к {name}; нажмите, чтобы убрать"
+msgstr "Край {side} ведёт обходным путём к устройству {name}; нажмите для удаления"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge, wraps round, kept"
-msgstr "{side} край, огибает, сохранён"
+msgstr "Край {side}, обход, сохранено"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "Place {name} beside this {platform} first"
-msgstr "Сначала поместите {name} рядом с этой {platform}"
+msgstr "Сначала расположите {name} рядом с этим {platform}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{corner} corner: click to turn it {state}"
-msgstr "{corner} угол: нажмите, чтобы переключить {state}"
+msgstr "Угол {corner}: нажмите для переключения в состояние {state}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge wraps round to {name} once Edge is on; click to turn Edge on"
-msgstr "{side} край ведёт к {name}, когда он включён; нажмите, чтобы включить край"
+msgstr "Край {side}: после включения «Край» ведёт обходным путём к устройству {name}; нажмите для включения"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge: none of it is free just now; click to remove"
-msgstr "{side} край: сейчас нет свободной части; нажмите, чтобы убрать"
+msgstr "Край {side}: сейчас нет свободных частей; нажмите для удаления"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge: {name}'s"
-msgstr "{side} край: {name}'s"
+msgstr "Край {side}: занят устройством {name}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge, held by {name}"
-msgstr "{side} край, удерживается {name}"
+msgstr "Край {side}, занят устройством {name}"
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge, wraps round, off"
-msgstr "{side} край, огибает, выкл"
+msgstr "Край {side}, обход, выкл."
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge: click to wrap round to {name}"
-msgstr "{side} край: нажмите, чтобы огибать и переходить к {name}"
+msgstr "Край {side}: нажмите для обходного перехода к устройству {name}"
 
 #: win_app/crossing_page_qt.py win_app/kvm_bridge_win.py
 msgid "Read Linux desktop guidance"
@@ -16334,11 +16401,31 @@ msgstr "Стиль"
 
 #: win_app/design_library.py win_app/kvm_bridge_win.py
 msgid "Length"
-msgstr "Длина"
+msgstr "Длительность"
 
 #: win_app/design_library.py win_app/kvm_bridge_win.py
 msgid "Shortcut & menu arrival"
 msgstr "Эффект при вызове сочетанием клавиш & из меню"
+
+#: win_app/design_library.py
+msgid "Saved design details"
+msgstr "Сведения о сохранённом дизайне"
+
+#: win_app/design_library.py
+msgid "Selected design details"
+msgstr "Сведения о выбранном дизайне"
+
+#: win_app/design_library.py
+msgid "Design changes"
+msgstr "Изменения дизайна"
+
+#: win_app/design_library.py
+msgid "Design library error"
+msgstr "Ошибка библиотеки дизайнов"
+
+#: win_app/design_library.py
+msgid "Library status"
+msgstr "Состояние библиотеки"
 
 #: win_app/design_library.py
 msgid "Local library · available offline"
@@ -16374,7 +16461,7 @@ msgstr "Расположение"
 
 #: win_app/diagram.py
 msgid "Crossing layout"
-msgstr "Расположение переходов"
+msgstr "Схема переходов"
 
 #: win_app/diagram.py
 msgid "at a corner of This computer"
@@ -16410,10 +16497,6 @@ msgid "Split segment"
 msgstr "Разделить сегмент"
 
 #: win_app/diagram.py
-msgid "Click to change what this edge or corner does."
-msgstr "Нажмите, чтобы изменить действие этой границы или угла."
-
-#: win_app/diagram.py
 msgid "Rename this computer in Computers."
 msgstr "Переименуйте этот компьютер в разделе «Компьютеры»."
 
@@ -16425,17 +16508,17 @@ msgstr "{side} этого компьютера"
 #: win_app/diagram.py
 #, python-brace-format
 msgid ", {part} third"
-msgstr ", {part} треть"
+msgstr ", треть {part}"
 
 #: win_app/diagram.py
 #, python-brace-format
 msgid "Current pressure {pressure} of {threshold} pointer units at the {edge} edge."
-msgstr "Текущее давление {pressure} из {threshold} единиц указателя на ребре {edge}."
+msgstr "Текущий нажим: {pressure} из {threshold} единиц указателя у края {edge}."
 
 #: win_app/diagram.py
 #, python-brace-format
 msgid "No push. Current pressure is 0 of {threshold} pointer units."
-msgstr "Нет отправки. Текущее давление равно 0 из {threshold} единиц указателя."
+msgstr "Нажима нет. Текущий нажим: 0 из {threshold} единиц указателя."
 
 #: win_app/diagram.py
 msgid "Not in use"
@@ -16448,6 +16531,10 @@ msgstr "Потяните для изменения размера"
 #: win_app/diagram.py
 msgid "Click to edit; + to split"
 msgstr "Нажмите для правки; + для разделения"
+
+#: win_app/diagram.py
+msgid "Click to change what this edge or corner does."
+msgstr "Нажмите, чтобы изменить действие этой границы или угла."
 
 #: win_app/display_peer_controls.py
 msgid "Choose Keyboard and mouse in Input to send before hosting a VM screen."
@@ -16780,11 +16867,11 @@ msgstr "Не удалось отправить файлы. Проверьте п
 
 #: win_app/firewall_win.py
 msgid "Windows treats this network as public; if you trust it, change its network profile to Private in Windows Settings."
-msgstr "Windows считает эту сеть общедоступной; если вы ей доверяете, измените профиль сети на «Частная» в параметрах Windows."
+msgstr "Windows считает эту сеть общедоступной. Если вы ей доверяете, измените её профиль на «Частная» в параметрах Windows."
 
 #: win_app/firewall_win.py
 msgid "Beamer's firewall rules need attention; run the Beamer installer again to repair them for private networks."
-msgstr "Правила межсетевого экрана Beamer требуют внимания; снова запустите установщик Beamer, чтобы восстановить их для частных сетей."
+msgstr "Правила брандмауэра Beamer требуют внимания. Запустите установщик Beamer снова, чтобы восстановить их для частных сетей."
 
 #: win_app/firewall_win.py win_app/kvm_bridge_win.py win_app/linux_stand_ins.py
 msgid "Check again"
@@ -16792,15 +16879,15 @@ msgstr "Проверить снова"
 
 #: win_app/firewall_win.py
 msgid "Beamer cannot check Windows Firewall without administrator permission; run the Beamer installer again to repair its rules."
-msgstr "Beamer не может проверить брандмауэр Windows без разрешения администратора; снова запустите установщик Beamer, чтобы восстановить его правила."
+msgstr "Beamer не может проверить брандмауэр Windows без прав администратора. Запустите установщик Beamer снова, чтобы восстановить правила."
 
 #: win_app/firewall_win.py
 msgid "Beamer could not check Windows Firewall. Check again; if the problem continues, run the Beamer installer again to repair its rules."
-msgstr "Beamer не удалось проверить брандмауэр Windows. Проверьте ещё раз; если проблема сохраняется, снова запустите установщик Beamer, чтобы восстановить его правила."
+msgstr "Beamer не удалось проверить брандмауэр Windows. Повторите проверку; если проблема останется, снова запустите установщик Beamer, чтобы восстановить правила."
 
 #: win_app/firewall_win.py
 msgid "Windows Firewall has a block rule affecting Beamer's input or pairing traffic; ask your administrator to review Beamer's inbound block rules in Windows Firewall."
-msgstr "В брандмауэре Windows есть правило блокировки, влияющее на трафик ввода или сопряжения Beamer; попросите администратора проверить входящие правила блокировки Beamer в брандмауэре Windows."
+msgstr "В брандмауэре Windows есть правило, блокирующее ввод или сопряжение Beamer. Попросите администратора проверить входящие блокирующие правила Beamer."
 
 #: win_app/firewall_win.py
 msgid "this private network"
@@ -16818,12 +16905,12 @@ msgstr "Брандмауэр Windows разрешает другим вашим 
 #: win_app/firewall_win.py
 #, python-brace-format
 msgid "This managed network needs Windows Firewall rules for Beamer; ask your administrator to allow its receiver on TCP {port} and pairing on UDP and TCP {pairing_port} for the Domain profile."
-msgstr "Этой управляемой сети нужны правила брандмауэра Windows для Beamer; попросите администратора разрешить его приёмник на TCP {port} и сопряжение на UDP и TCP {pairing_port} для профиля домена."
+msgstr "Для этой управляемой сети нужны правила брандмауэра Windows. Попросите администратора разрешить приём Beamer на TCP {port} и сопряжение на UDP и TCP {pairing_port} для доменного профиля."
 
 #: win_app/firewall_win.py
 #, python-brace-format
 msgid "Beamer uses custom port {port}; ask your administrator to allow that port for Beamer on trusted networks."
-msgstr "Beamer использует нестандартный порт {port}; попросите администратора разрешить этот порт для Beamer в доверенных сетях."
+msgstr "Beamer использует нестандартный порт {port}. Попросите администратора разрешить этот порт для Beamer в доверенных сетях."
 
 #: win_app/flatpak_startup_qt.py win_app/kvm_bridge_win.py
 msgid "At sign-in"
@@ -16946,7 +17033,7 @@ msgstr "Рабочий стол управляет положением окна
 
 #: win_app/identify_overlay.py
 msgid "Beamer — Identify screens"
-msgstr "Beamer — Определение экранов"
+msgstr "Beamer — Номера экранов"
 
 #: win_app/input_blocker.py
 msgid "the foreground window"
@@ -16979,7 +17066,7 @@ msgstr "Windows заблокировала ввод Beamer, когда {app} б�
 
 #: win_app/kvm_bridge_win.py
 msgid "Receiver stopped"
-msgstr "Приёмник остановлен"
+msgstr "Приём остановлен"
 
 #: win_app/kvm_bridge_win.py
 msgid "Waiting for a computer"
@@ -16991,7 +17078,7 @@ msgstr "Компьютер подключён"
 
 #: win_app/kvm_bridge_win.py
 msgid "Receiver needs attention"
-msgstr "Приёмнику требуется внимание"
+msgstr "Приёмник требует внимания"
 
 #: win_app/kvm_bridge_win.py
 msgid "Stopped"
@@ -17027,19 +17114,19 @@ msgstr "Подходящий приёмник Beamer не найден"
 
 #: win_app/kvm_bridge_win.py
 msgid "Top-left"
-msgstr "Слева сверху"
+msgstr "Верхний левый"
 
 #: win_app/kvm_bridge_win.py
 msgid "Top-right"
-msgstr "Справа сверху"
+msgstr "Верхний правый"
 
 #: win_app/kvm_bridge_win.py
 msgid "Bottom-left"
-msgstr "Слева снизу"
+msgstr "Нижний левый"
 
 #: win_app/kvm_bridge_win.py
 msgid "Bottom-right"
-msgstr "Справа снизу"
+msgstr "Нижний правый"
 
 #: win_app/kvm_bridge_win.py
 msgid "Mac keyboard layout"
@@ -17059,7 +17146,7 @@ msgstr "Beamer запущен без прав администратора. Wind
 
 #: win_app/kvm_bridge_win.py
 msgid "Sets effect depth relative to the shorter screen edge."
-msgstr "Задаёт глубину эффекта относительно короткого края экрана."
+msgstr "Задаёт глубину эффекта относительно короткой стороны экрана."
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -17069,7 +17156,7 @@ msgstr "Меняет длительность эффекта. 100 % — обыч
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Sets effect depth relative to the shorter screen edge. Current value: {value}."
-msgstr "Задаёт глубину эффекта относительно короткого края экрана. Текущее значение: {value}."
+msgstr "Задаёт глубину эффекта относительно короткой стороны экрана. Текущее значение: {value}."
 
 #: win_app/kvm_bridge_win.py
 msgid "Layout"
@@ -17112,6 +17199,10 @@ msgid "Check desktop destinations"
 msgstr "Проверить назначения рабочих столов"
 
 #: win_app/kvm_bridge_win.py
+msgid "Animation moment"
+msgstr "Момент анимации"
+
+#: win_app/kvm_bridge_win.py
 msgid "Additional design features"
 msgstr "Дополнительные функции оформления"
 
@@ -17137,7 +17228,7 @@ msgstr "Вернуться к управлению"
 
 #: win_app/kvm_bridge_win.py
 msgid "This PC only."
-msgstr "Только этот компьютер."
+msgstr "Только на этом ПК."
 
 #: win_app/kvm_bridge_win.py
 msgid "Hold a key and draw a gesture to trigger a shortcut."
@@ -17281,7 +17372,7 @@ msgstr "На Wayland рабочий стол позволяет передава
 
 #: win_app/kvm_bridge_win.py
 msgid "On Wayland Beamer cannot see a full-screen app, or a mouse button held before the pointer reaches an edge, so the edges are never held for one and a drag can cross."
-msgstr "На Wayland Beamer не видит полноэкранное приложение или зажатую кнопку мыши до того, как указатель достиг края, поэтому края не удерживаются, и перетягивание может выполняться через переход."
+msgstr "В Wayland Beamer не видит полноэкранное приложение или кнопку мыши, нажатую до достижения края. Поэтому полноэкранный режим не удерживает края, а перетаскивание может вызвать переход."
 
 #: win_app/kvm_bridge_win.py
 msgid "Full-screen crossing"
@@ -17325,7 +17416,7 @@ msgstr "Имена и адреса скрыты. Чтобы показать т�
 
 #: win_app/kvm_bridge_win.py
 msgid "Windows could not identify the signed-in account, so start at sign-in is unavailable."
-msgstr "Windows не удалось определить учётную запись, поэтому запуск при входе в систему недоступен."
+msgstr "Windows не смогла определить текущую учётную запись, поэтому автозапуск недоступен."
 
 #: win_app/kvm_bridge_win.py
 msgid "Crossing computers"
@@ -17459,7 +17550,7 @@ msgstr "удерживайте {key}"
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "double-tap {key}"
-msgstr "двойной тап {key}"
+msgstr "дважды нажмите {key}"
 
 #: win_app/kvm_bridge_win.py
 msgid "This PC's pointer"
@@ -17467,7 +17558,7 @@ msgstr "Указатель этого ПК"
 
 #: win_app/kvm_bridge_win.py
 msgid "Don't cross while dragging with this PC's pointer"
-msgstr "Не делать переход при перемещении указателем этого ПК"
+msgstr "Не переходить при перетаскивании указателем этого ПК"
 
 #: win_app/kvm_bridge_win.py
 msgid "For example: Steam, Overwatch"
@@ -17487,11 +17578,11 @@ msgstr "«Автоматически» принимает доступный и�
 
 #: win_app/kvm_bridge_win.py
 msgid "Stays on this PC"
-msgstr "Оставаться на этом ПК"
+msgstr "Остаётся на этом ПК"
 
 #: win_app/kvm_bridge_win.py
 msgid "On Wayland the shortcut only brings input back: the desktop lets input go to another computer only when the pointer pushes through an edge, and keys on the Stays on this PC list cannot stay here while input is away."
-msgstr "На Wayland ярлык только возвращает ввод: рабочий стол позволяет направить ввод на другой компьютер только когда указатель проходит через край, а клавиши из списка «Оставаться на этом ПК» не могут оставаться здесь, когда ввод направлен в сторону."
+msgstr "На Wayland сочетание только возвращает ввод: рабочий стол позволяет перевести ввод на другой компьютер только при переходе указателя через край, а клавиши из списка «Остаются на этом ПК» не могут оставаться здесь, пока ввод на другом компьютере."
 
 #: win_app/kvm_bridge_win.py
 msgid "Use a shortcut to send input on Wayland"
@@ -17503,15 +17594,15 @@ msgstr "По умолчанию — Super+Shift+B. Среда рабочего �
 
 #: win_app/kvm_bridge_win.py
 msgid "None: this PC keeps its own Design."
-msgstr "Нет: этот ПК сохраняет свой собственный Дизайн."
+msgstr "Нет: этот ПК сохраняет собственное оформление."
 
 #: win_app/kvm_bridge_win.py
 msgid "System follows your Linux desktop's light or dark setting."
-msgstr "Следовать за настройкой светлой или тёмной темы рабочего стола Linux."
+msgstr "«Системный» следует светлому или тёмному оформлению рабочей среды Linux."
 
 #: win_app/kvm_bridge_win.py
 msgid "System follows Windows' light or dark setting."
-msgstr "Следовать за настройкой светлой или тёмной темы Windows."
+msgstr "«Системный» следует светлому или тёмному оформлению Windows."
 
 #: win_app/kvm_bridge_win.py
 msgid "Animate crossings on this PC"
@@ -17519,11 +17610,11 @@ msgstr "Анимировать переходы на этом ПК"
 
 #: win_app/kvm_bridge_win.py
 msgid "Jump arrivals use this screen's landing animation too."
-msgstr "Прыжки прибытия тоже используют анимацию посадки этого экрана."
+msgstr "Прямые переходы тоже используют анимацию появления этого экрана."
 
 #: win_app/kvm_bridge_win.py
 msgid "Hover to preview"
-msgstr "Наведите для предпросмотра"
+msgstr "Наведите для просмотра"
 
 #: win_app/kvm_bridge_win.py
 msgid "Shows the animation at an edge, corner or notch. Use Crossing to change where you actually cross."
@@ -17531,7 +17622,7 @@ msgstr "Показывает анимацию у края, угла или вы�
 
 #: win_app/kvm_bridge_win.py
 msgid "For shortcut, menu and jump arrivals. Same as crossing uses this screen's crossing style."
-msgstr "Для ярлыков, меню и быстрого перехода. Как и при переходе, здесь используется стиль экрана для перехода."
+msgstr "Для появления при переключении сочетанием, через меню или клавишей перехода. «Как при переходе» использует стиль перехода этого экрана."
 
 #: win_app/kvm_bridge_win.py
 msgid "Shake animation preview"
@@ -17543,11 +17634,7 @@ msgstr "Настройки эффектов"
 
 #: win_app/kvm_bridge_win.py
 msgid "For the crossing and the shortcut alike"
-msgstr "И для перехода, и для ярлыка"
-
-#: win_app/kvm_bridge_win.py
-msgid "Custom colour mode"
-msgstr "Свой режим цвета"
+msgstr "Для перехода и сочетания клавиш"
 
 #: win_app/kvm_bridge_win.py
 msgid "Gradient stop count"
@@ -17567,7 +17654,7 @@ msgstr "Ввод на этом ПК"
 
 #: win_app/kvm_bridge_win.py
 msgid "Current chain: Idle"
-msgstr "Текущая цепочка: Бездействует"
+msgstr "Текущая цепочка: нет активности"
 
 #: win_app/kvm_bridge_win.py win_app/page_homes.py win_app/readiness_page.py
 msgid "Addresses"
@@ -17575,7 +17662,7 @@ msgstr "Адреса"
 
 #: win_app/kvm_bridge_win.py
 msgid "This PC's address"
-msgstr "Адрес этого компьютера"
+msgstr "Адрес этого ПК"
 
 #: win_app/kvm_bridge_win.py
 msgid "Local listening port"
@@ -17603,7 +17690,7 @@ msgstr "Проверить"
 
 #: win_app/kvm_bridge_win.py
 msgid "Linux firewall"
-msgstr "Фаервол Linux"
+msgstr "Брандмауэр Linux"
 
 #: win_app/kvm_bridge_win.py
 msgid "Beamer lost access to this keyboard and mouse. Restart Beamer to try again."
@@ -17623,7 +17710,7 @@ msgstr "Разблокировать Beamer Portable"
 
 #: win_app/kvm_bridge_win.py
 msgid "Enter the passphrase for this portable folder."
-msgstr "Введите пароль для этой портативной папки."
+msgstr "Введите парольную фразу для этой переносной папки."
 
 #: win_app/kvm_bridge_win.py
 msgid "Unlock Beamer"
@@ -17786,6 +17873,10 @@ msgid "Preview, then save locally"
 msgstr "Предпросмотр, затем локальное сохранение"
 
 #: win_app/kvm_bridge_win.py
+msgid "Text size"
+msgstr "Размер текста"
+
+#: win_app/kvm_bridge_win.py
 msgid "Use Beamer on this PC"
 msgstr "Использовать Beamer на этом ПК"
 
@@ -17795,11 +17886,11 @@ msgstr "Настроить собственные экраны"
 
 #: win_app/kvm_bridge_win.py
 msgid "Beamer requests keyboard and pointer access when each Wayland session starts."
-msgstr "Beamer запрашивает доступ к клавиатуре и указателю при каждом входе в сессию Wayland."
+msgstr "Beamer запрашивает доступ к клавиатуре и указателю при запуске каждого сеанса Wayland."
 
 #: win_app/kvm_bridge_win.py win_app/pages_win.py
 msgid "Not requested"
-msgstr "Не запрашивается"
+msgstr "Не запрошено"
 
 #: win_app/kvm_bridge_win.py
 msgid "Don't show again"
@@ -17807,7 +17898,7 @@ msgstr "Больше не показывать"
 
 #: win_app/kvm_bridge_win.py
 msgid "Download portable zip"
-msgstr "Скачать портативный zip"
+msgstr "Загрузить переносной ZIP"
 
 #: win_app/kvm_bridge_win.py
 msgid "Open release page"
@@ -17823,11 +17914,11 @@ msgstr "Задержка:"
 
 #: win_app/kvm_bridge_win.py
 msgid "Use Windows permission prompts locally."
-msgstr "Использовать запросы разрешений Windows локально."
+msgstr "Подтверждайте запросы разрешений Windows непосредственно на этом ПК."
 
 #: win_app/kvm_bridge_win.py
 msgid "Beamer could not read this PC's administrator setting. Restart Beamer to try again."
-msgstr "Beamer не удалось прочитать настройку администратора этого ПК. Перезапустите Beamer и повторите попытку."
+msgstr "Beamer не удалось прочитать настройку запуска от имени администратора на этом ПК. Перезапустите Beamer и попробуйте снова."
 
 #: win_app/kvm_bridge_win.py
 msgid "Beamer is running as administrator for this session. Quit and reopen Beamer to return to your account."
@@ -17867,7 +17958,7 @@ msgstr "Сопрягите и подключите телефон, чтобы о
 
 #: win_app/kvm_bridge_win.py
 msgid "Start at sign-in needs Beamer to run as the signed-in account."
-msgstr "Для запуска при входе в систему Beamer должен работать от имени текущей учётной записи."
+msgstr "Для автозапуска Beamer должен работать от имени вошедшего пользователя."
 
 #: win_app/kvm_bridge_win.py
 msgid "Starts in the tray when you sign in, as administrator."
@@ -17875,7 +17966,7 @@ msgstr "Запускается в трее при входе в систему �
 
 #: win_app/kvm_bridge_win.py
 msgid "Starts in the tray when you sign in, without an administrator prompt."
-msgstr "Запускается в трее при входе в систему, без запроса прав администратора."
+msgstr "Запускается в области уведомлений при входе, без запроса прав администратора."
 
 #: win_app/kvm_bridge_win.py
 msgid "When enabled, Beamer starts in the tray as administrator."
@@ -17883,7 +17974,7 @@ msgstr "Если включено, Beamer запускается в трее о�
 
 #: win_app/kvm_bridge_win.py
 msgid "When enabled, Beamer starts in the tray with your normal permissions."
-msgstr "Если включено, Beamer запускается в трее с вашими обычными правами."
+msgstr "При включении Beamer запускается в области уведомлений с вашими обычными правами."
 
 #: win_app/kvm_bridge_win.py
 msgid "Display"
@@ -17947,7 +18038,7 @@ msgstr "HEVC использует декодирование на GPU с час�
 
 #: win_app/kvm_bridge_win.py
 msgid "Push back the way you came: where an edge leads back to This PC"
-msgstr "Возвращайтесь по тому пути, которым пришли: куда край снова ведёт на этот компьютер"
+msgstr "Вернитесь тем же путём: через край, ведущий к этому ПК"
 
 #: win_app/kvm_bridge_win.py
 msgid "This PC only. While its mouse is away, enabled buttons are reserved for Beamer. At Home, or when sending keyboard only, they work normally. Forward follows the map order, then returns Home; it does not change your keyboard shortcut."
@@ -17963,7 +18054,7 @@ msgstr "Переход → Переключаться сочетанием кл�
 
 #: win_app/kvm_bridge_win.py
 msgid "This desk is full. Remove an unused profile before adding more ways."
-msgstr "Этот стол заполнен. Удалите неиспользуемый профиль перед добавлением новых способов."
+msgstr "Рабочее место заполнено. Удалите неиспользуемый профиль, прежде чем добавлять переходы."
 
 #: win_app/kvm_bridge_win.py
 msgid "That key conflicts with the input shortcut; choose another combination."
@@ -17987,15 +18078,15 @@ msgstr "Для трекпада или мыши любой машины, упр�
 
 #: win_app/kvm_bridge_win.py
 msgid "That could not be saved, so the list is unchanged."
-msgstr "Это не удалось сохранить, поэтому список без изменений"
+msgstr "Не удалось сохранить, поэтому список не изменён."
 
 #: win_app/kvm_bridge_win.py
 msgid "That key cannot be the shortcut. Choose a modifier such as Right Ctrl, a function key, or a key like Insert or Scroll Lock."
-msgstr "Эта клавиша не может быть комбинацией. Выберите модификатор, например Right Ctrl, функциональную клавишу или клавишу вроде Insert или Scroll Lock"
+msgstr "Эту клавишу нельзя использовать для переключения. Выберите модификатор, например правый Ctrl, функциональную клавишу, Insert или Scroll Lock."
 
 #: win_app/kvm_bridge_win.py
 msgid "For shortcut, menu and jump arrivals; requires Animate crossings on this screen."
-msgstr "Для появления через ярлыки, меню и переходы; требуется «Анимировать переходы на этом экране»."
+msgstr "Для появления при переключении сочетанием, через меню или клавишей перехода; требуется включить анимацию переходов на этом экране."
 
 #: win_app/kvm_bridge_win.py
 msgid "#rrggbb"
@@ -18028,7 +18119,7 @@ msgstr "Текущая цепочка: {names}"
 
 #: win_app/kvm_bridge_win.py
 msgid "Pairing is not available: this PC's settings could not be read."
-msgstr "Сопряжение недоступно: настройки этого компьютера не удалось прочитать"
+msgstr "Сопряжение недоступно: не удалось прочитать настройки этого ПК."
 
 #: win_app/kvm_bridge_win.py
 msgid "This PC could not open a pairing connection. Go back to choose another pairing method."
@@ -18079,7 +18170,7 @@ msgstr "Клавиатура и мышь этого компьютера нах�
 
 #: win_app/kvm_bridge_win.py
 msgid "Portable — settings and pairing keys stay in this folder, protected by your passphrase. Administrator apps cannot be controlled."
-msgstr "Портативный режим: настройки и ключи сопряжения остаются в этой папке, защищены вашей парольной фразой. Управлять приложениями администратора нельзя."
+msgstr "Переносной режим: настройки и ключи сопряжения остаются в этой папке и защищены парольной фразой. Управление приложениями администратора недоступно."
 
 #: win_app/kvm_bridge_win.py
 msgid "Use at least 12 characters. You’ll need it whenever Beamer Portable starts. A forgotten passphrase cannot be recovered."
@@ -18087,7 +18178,7 @@ msgstr "Используйте не менее 12 символов. Фраза �
 
 #: win_app/kvm_bridge_win.py
 msgid "Enter the passphrase again."
-msgstr "Ещё раз введите парольную фразу."
+msgstr "Введите парольную фразу ещё раз."
 
 #: win_app/kvm_bridge_win.py
 msgid "Create protected settings"
@@ -18144,7 +18235,7 @@ msgstr "На этом рабочем столе нет области уведо
 
 #: win_app/kvm_bridge_win.py
 msgid "Update through your software store, or download the Flatpak from the release page and open it."
-msgstr "Обновите приложение через магазин программ или скачайте Flatpak со страницы релиза и откройте его."
+msgstr "Обновите приложение через магазин ПО или загрузите Flatpak со страницы выпуска и откройте его."
 
 #: win_app/kvm_bridge_win.py
 msgid "The saved setting is on."
@@ -18196,7 +18287,7 @@ msgstr "Сопряжённый Mac"
 
 #: win_app/kvm_bridge_win.py
 msgid "Seam crossings need X11 on Linux."
-msgstr "Переходы швов требуют X11 на Linux."
+msgstr "Для переходов через стыки в Linux нужен X11."
 
 #: win_app/kvm_bridge_win.py
 msgid "On Wayland, mouse shortcuts work only while portal capture is active."
@@ -18205,7 +18296,7 @@ msgstr "На Wayland горячие клавиши мыши работают т�
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Shortcut: {shortcut} (set in {link})"
-msgstr "Сокращение: {shortcut} (задано в {link})"
+msgstr "Сочетание: {shortcut} (задано в {link})"
 
 #: win_app/kvm_bridge_win.py
 msgid "That position cannot connect this computer."
@@ -18248,7 +18339,7 @@ msgstr "Постоянная отправка выбранных клавиш н
 
 #: win_app/kvm_bridge_win.py
 msgid "The effects stopped working and are off until Beamer restarts, so crossings show Glow in the same colours. The log says why."
-msgstr "Эффекты перестали работать и выключены до перезапуска Beamer, поэтому переходы показываются в тех же цветах. В журнале указано почему."
+msgstr "Эффекты перестали работать и отключены до перезапуска Beamer. Переходы используют «Свечение» тех же цветов. Причина указана в журнале."
 
 #: win_app/kvm_bridge_win.py
 msgid "Group membership must be reconciled before input can move."
@@ -18256,7 +18347,7 @@ msgstr "Членство в группе нужно согласовать, пр
 
 #: win_app/kvm_bridge_win.py
 msgid "Beamer could not save the removal. Try again in a moment."
-msgstr "Beamer не смог сохранить удаление. Попробуйте ещё раз через мгновение."
+msgstr "Beamer не смог сохранить удаление. Повторите попытку чуть позже."
 
 #: win_app/kvm_bridge_win.py
 msgid "Pairing could not start on this PC. Choose Back and try another method."
@@ -18272,7 +18363,7 @@ msgstr "Не удалось сохранить"
 
 #: win_app/kvm_bridge_win.py
 msgid "Another Beamer copy controls input on this PC. Quit it to use input in this copy."
-msgstr "Другая копия Beamer управляет вводом на этом ПК. Закройте её, чтобы использовать ввод в этой копии."
+msgstr "Другая копия Beamer управляет вводом на этом ПК. Завершите её, чтобы использовать ввод в этой копии."
 
 #: win_app/kvm_bridge_win.py
 msgid "No Beam gesture recognised."
@@ -18289,15 +18380,15 @@ msgstr "Выбрать парольную фразу"
 
 #: win_app/kvm_bridge_win.py
 msgid "Use at least 12 characters for the passphrase."
-msgstr "Используйте минимум 12 символов для парольной фразы."
+msgstr "Используйте парольную фразу длиной не менее 12 символов."
 
 #: win_app/kvm_bridge_win.py
 msgid "The passphrases do not match. Try again."
-msgstr "Парольные фразы не совпадают. Попробуйте ещё раз."
+msgstr "Парольные фразы не совпадают. Повторите попытку."
 
 #: win_app/kvm_bridge_win.py
 msgid "The portable settings could not be unlocked or saved. Check the passphrase and that the folder is writable. Existing pairing keys have been kept."
-msgstr "Портативные настройки не удалось разблокировать или сохранить. Проверьте парольную фразу и доступность папки для записи. Существующие ключи сопряжения сохранены."
+msgstr "Не удалось разблокировать или сохранить переносные настройки. Проверьте парольную фразу и доступность папки для записи. Существующие ключи сопряжения сохранены."
 
 #: win_app/kvm_bridge_win.py
 msgid "The listener did not acknowledge the request in time"
@@ -18429,7 +18520,7 @@ msgstr "Язык · {value}"
 
 #: win_app/kvm_bridge_win.py
 msgid "No portable download is available for this release. See What's new."
-msgstr "Для этого выпуска нет портативной версии. См. раздел «Что нового»."
+msgstr "Для этого выпуска нет переносной версии. См. «Что нового»."
 
 #: win_app/kvm_bridge_win.py
 msgid "Lets Beamer control administrator windows. Changing this restarts Beamer and may require Windows approval."
@@ -18449,7 +18540,7 @@ msgstr "Не удалось начать сопряжение. Проверьт�
 
 #: win_app/kvm_bridge_win.py
 msgid "Only the installed app can start at sign-in."
-msgstr "Запускать только установленное приложение при входе в систему."
+msgstr "Автозапуск доступен только для установленного приложения."
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -18458,16 +18549,16 @@ msgstr "Дисплей {number}"
 
 #: win_app/kvm_bridge_win.py
 msgid "These ways could not be changed."
-msgstr "Эти способы нельзя изменить."
+msgstr "Не удалось изменить эти переходы."
 
 #: win_app/kvm_bridge_win.py
 msgid "These ways could not be saved. Try again."
-msgstr "Эти способы не удалось сохранить. Попробуйте ещё раз."
+msgstr "Не удалось сохранить эти переходы. Повторите попытку."
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "{version} · only sees which side"
-msgstr "{version} · только видит, с какой стороны"
+msgstr "{version} · видит только сторону"
 
 #: win_app/kvm_bridge_win.py
 msgid "Could not save excluded apps. Check the list and try again."
@@ -18552,12 +18643,12 @@ msgstr "Подключение"
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Could not save this PC's name: {error}"
-msgstr "Не удалось сохранить имя этого компьютера: {error}"
+msgstr "Не удалось сохранить имя этого ПК: {error}"
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Windows refused: {error}"
-msgstr "Windows отказал: {error}"
+msgstr "Windows отклонила: {error}"
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -18572,7 +18663,7 @@ msgstr "Переход · {join}"
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Nearby pairing could not continue: {error}"
-msgstr "Сопряжение поблизости нельзя продолжить: {error}"
+msgstr "Не удалось продолжить сопряжение рядом: {error}"
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
@@ -18582,7 +18673,15 @@ msgstr "{name} · {state}"
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Could not reload the configuration: {error}"
-msgstr "Не удалось перезагрузить конфигурацию: {error}"
+msgstr "Не удалось перечитать конфигурацию: {error}"
+
+#: win_app/kvm_bridge_win.py
+msgid "Beam armed. Draw, then release; Cancel stops capture."
+msgstr "Луч заряжен. Нарисуйте, затем отпустите; отмена прерывает захват."
+
+#: win_app/kvm_bridge_win.py
+msgid "Makes the words in Beamer larger without zooming the whole window."
+msgstr "Увеличивает текст в Beamer, не меняя масштаб всего окна."
 
 #: win_app/kvm_bridge_win.py
 msgid "Unknown local request"
@@ -18606,12 +18705,12 @@ msgstr "Темп · {value}×"
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "the change failed: {error}"
-msgstr "изменение не удалось: {error}"
+msgstr "не удалось внести изменение: {error}"
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "{blurb} It plays around the pointer when the shortcut or a menu brings input to this PC."
-msgstr "{blurb} Он двигается вокруг указателя, когда ярлык или меню возвращает ввод на этот компьютер."
+msgstr "{blurb} Эффект воспроизводится вокруг указателя при переходе на этот ПК через сочетание или меню."
 
 #: win_app/linux_stand_ins.py
 msgid "Beamer cannot check the firewall on Linux. Check your system firewall settings."
@@ -18671,7 +18770,7 @@ msgstr "Закрепить адрес"
 
 #: win_app/machines_win.py
 msgid "This PC drives it"
-msgstr "Этот компьютер управляет им"
+msgstr "Этот ПК управляет им"
 
 #: win_app/machines_win.py
 msgid "Input moves only when this PC enables this switch and the other computer enables It drives this PC."
@@ -18679,7 +18778,7 @@ msgstr "Ввод перемещается только когда этот ко�
 
 #: win_app/machines_win.py
 msgid "It drives this PC"
-msgstr "Управляет этим компьютером"
+msgstr "Он управляет этим ПК"
 
 #: win_app/machines_win.py
 msgid "Input moves only when the other computer enables its switch to drive this PC and this PC enables this switch."
@@ -18696,7 +18795,7 @@ msgstr "Для подключения откройте Beamer Pocket на это
 #: win_app/machines_win.py
 #, python-brace-format
 msgid "Off on this PC: {name} cannot connect or drive it. Turn it back on here to reconnect."
-msgstr "На этом компьютере выключено: {name} не может подключиться или управлять им. Включите снова здесь, чтобы переподключиться."
+msgstr "Отключено на этом ПК: {name} не может подключаться или управлять им. Включите здесь для переподключения."
 
 #: win_app/machines_win.py win_app/phone_zone_qt.py
 msgid "Paired phones"
@@ -18708,19 +18807,19 @@ msgstr "Управление группами"
 
 #: win_app/machines_win.py
 msgid "QR code for the pairing code"
-msgstr "QR-код для кода сопряжения"
+msgstr "QR-код сопряжения"
 
 #: win_app/machines_win.py
 msgid "Time left"
-msgstr "Оставшееся время"
+msgstr "Осталось времени"
 
 #: win_app/machines_win.py
 msgid "Nearby pairing status"
-msgstr "СтатусNearby сопряжения"
+msgstr "Статус сопряжения рядом"
 
 #: win_app/machines_win.py
 msgid "Nearby pairing time left"
-msgstr "Оставшееся времяNearby сопряжения"
+msgstr "Время до завершения сопряжения рядом"
 
 #: win_app/machines_win.py
 msgid "Address of the other computer"
@@ -18760,7 +18859,7 @@ msgstr "Скрыть группы"
 
 #: win_app/machines_win.py
 msgid "Show a code on this PC"
-msgstr "Показать код на этом компьютере"
+msgstr "Показать код на этом ПК"
 
 #: win_app/machines_win.py
 msgid "Pairing digits"
@@ -18777,7 +18876,7 @@ msgstr "Выберите, что этот телефон может получа
 #: win_app/machines_win.py
 #, python-brace-format
 msgid "Pin address for {name}"
-msgstr "Закрепить адрес для {name}"
+msgstr "Закрепить адрес: {name}"
 
 #: win_app/machines_win.py
 #, python-brace-format
@@ -18792,12 +18891,12 @@ msgstr "Подтвердите удаление {name}"
 #: win_app/machines_win.py
 #, python-brace-format
 msgid "Input moves only when this PC enables this switch and {name} enables It drives this PC."
-msgstr "Ввод работает только когда этот компьютер включает этот переключатель, а {name} включает его. Он управляет этим компьютером."
+msgstr "Ввод передаётся, только если этот ПК включает этот переключатель, а {name} включает «Он управляет этим ПК»."
 
 #: win_app/machines_win.py
 #, python-brace-format
 msgid "Input moves only when {name} enables This PC drives it and this PC enables this switch."
-msgstr "Ввод работает только когда {name} включает этот компьютер, а этот компьютер включает этот переключатель."
+msgstr "Ввод передаётся, только если {name} включает «Этот ПК управляет им», а этот ПК включает этот переключатель."
 
 #: win_app/machines_win.py
 #, python-brace-format
@@ -18821,12 +18920,12 @@ msgstr "Удалить {name}? {note}"
 #: win_app/machines_win.py
 #, python-brace-format
 msgid "Pairing digits {digits}"
-msgstr "Цифры сопряжения {digits}"
+msgstr "Цифры сопряжения: {digits}"
 
 #: win_app/machines_win.py
 #, python-brace-format
 msgid "Pairing code {digits}"
-msgstr "Код сопряжения {digits}"
+msgstr "Код сопряжения: {digits}"
 
 #: win_app/machines_win.py
 msgid "On Wayland, move the pointer through the screen edge to send input."
@@ -18977,7 +19076,7 @@ msgstr "Недоступно в этой сборке. При входе в Wind
 
 #: win_app/pages_win.py
 msgid "Closing this window keeps Beamer running in the tray."
-msgstr "Закрытие этого окна оставит Beamer работать в трее."
+msgstr "После закрытия окна Beamer продолжает работать в области уведомлений."
 
 #: win_app/pages_win.py
 msgid "Closing this window quits Beamer."
@@ -19009,19 +19108,19 @@ msgstr "Клавиши-модификаторы и ввод, остающийс�
 
 #: win_app/pages_win.py
 msgid "top-left"
-msgstr "левый верхний угол"
+msgstr "верхний левый"
 
 #: win_app/pages_win.py
 msgid "top-right"
-msgstr "правый верхний угол"
+msgstr "верхний правый"
 
 #: win_app/pages_win.py
 msgid "bottom-left"
-msgstr "левый нижний угол"
+msgstr "нижний левый"
 
 #: win_app/pages_win.py
 msgid "bottom-right"
-msgstr "правый нижний угол"
+msgstr "нижний правый"
 
 #: win_app/pages_win.py
 msgid "to the right of this computer"
@@ -19045,7 +19144,7 @@ msgstr "Сопрягайте компьютеры, задавайте им им�
 
 #: win_app/pages_win.py
 msgid "Send input — Input Capture"
-msgstr "Передавать ввод — Захват ввода"
+msgstr "Передача ввода — захват ввода"
 
 #: win_app/pages_win.py
 msgid "Request permission to send input again"
@@ -19053,7 +19152,7 @@ msgstr "Запросить разрешение на отправку ввода
 
 #: win_app/pages_win.py
 msgid "Receive input — Remote Desktop"
-msgstr "Принимать ввод — Удалённый рабочий стол"
+msgstr "Приём ввода — удалённый рабочий стол"
 
 #: win_app/pages_win.py
 msgid "Request permission to receive input again"
@@ -19061,7 +19160,7 @@ msgstr "Запросить разрешение на приём ввода сн�
 
 #: win_app/pages_win.py
 msgid "A fine lens of light opens under pressure and closes softly behind the arriving pointer."
-msgstr "Тонкая линза света раскрывается под давлением и мягко закрывается за прибывающим указателем."
+msgstr "Тонкая световая линза раскрывается под нажимом и плавно закрывается за указателем на другом экране."
 
 #: win_app/pages_win.py
 msgid "Not paired yet, so no edge or shortcut moves input until you pair a computer above."
@@ -19089,7 +19188,7 @@ msgstr "{names} уже переходят с края {side} этого комп
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "Not learned yet: choose a side here or on {name}."
-msgstr "Ещё не изучено: выберите край здесь или на {name}."
+msgstr "Сторона ещё неизвестна: выберите её здесь или на устройстве {name}."
 
 #: win_app/pages_win.py
 #, python-brace-format
@@ -19106,7 +19205,7 @@ msgstr "{head} или {last}"
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "Input moves to {name} when you {ways}."
-msgstr "Действие для передачи ввода на {name}: {ways}."
+msgstr "Для передачи ввода на устройство {name}: {ways}."
 
 #: win_app/pages_win.py
 msgid "The order follows the tiles from top to bottom, then left to right. This computer is always in the cycle."
@@ -19123,7 +19222,7 @@ msgstr "{first} {second} {third}"
 
 #: win_app/pages_win.py
 msgid "Earlier ways"
-msgstr "Ранние способы"
+msgstr "Прежние переходы"
 
 #. {side} is the direction of the screen edge.
 #: win_app/pages_win.py
@@ -19149,7 +19248,7 @@ msgstr "Нет подключения к {name}, поэтому края и со
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "{key}, held"
-msgstr "{key}, удерживается"
+msgstr "{key}, удержание"
 
 #. Two ways to move input, offered as alternatives.
 #: win_app/pages_win.py
@@ -19166,7 +19265,7 @@ msgstr "Ввод не перейдёт на {name}, пока этот компь
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "Nothing moves input to {name}: choose at least one way below."
-msgstr "Сигнал не передаётся в {name}: выберите хотя бы один способ ниже."
+msgstr "Передача ввода на устройство {name} недоступна: выберите хотя бы один путь ниже."
 
 #: win_app/pages_win.py
 #, python-brace-format
@@ -19176,12 +19275,12 @@ msgstr "Действие для передачи ввода на {name}: {ways}.
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "Not placed yet: {machines}"
-msgstr "Ещё не размещено: {machines}"
+msgstr "Ещё не расположено: {machines}"
 
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "{name} is {position}"
-msgstr "{name} — это {position}"
+msgstr "{name}: расположено {position}"
 
 #: win_app/pages_win.py
 #, python-brace-format
@@ -19200,17 +19299,17 @@ msgstr "Ввод переходит на {name} при двойном нажат
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "push through the whole {edge} edge"
-msgstr "пройдите через всю грань {edge}"
+msgstr "нажмите в сторону края {edge} в любом месте"
 
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "push through {parts}"
-msgstr "пройдите через {parts}"
+msgstr "нажмите в сторону {parts}"
 
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "push diagonally into the {corner} corner"
-msgstr "передать по диагонали в {corner} угол"
+msgstr "двигайте по диагонали в угол {corner}"
 
 #: win_app/pages_win.py
 #, python-brace-format
@@ -19220,7 +19319,7 @@ msgstr "Ни один край или угол пока не ведёт к {name
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "No edge or corner leads to {name} yet: choose one below."
-msgstr "Пока ни один переход или угол не ведёт в {name}: выберите один ниже."
+msgstr "К устройству {name} ещё не ведут края или угол: выберите ниже."
 
 #: win_app/pages_win.py
 #, python-brace-format
@@ -19240,7 +19339,7 @@ msgstr "Ввод переходит на {name}, когда вы удержив�
 #: win_app/pages_win.py
 #, python-brace-format
 msgid "press {key} twice"
-msgstr "нажмите {key} дважды"
+msgstr "дважды нажмите {key}"
 
 #: win_app/peers_view.py
 msgid "Driving this computer"
@@ -19375,7 +19474,7 @@ msgstr "Старая версия Pocket? Введите этот адрес и 
 
 #: win_app/portable_entry.py
 msgid "Beamer Portable needs its Beamer.portable marker and a writable folder beside the app. Move the whole folder to writable storage and try again."
-msgstr "Beamer Portable нужен маркер Beamer.portable и доступная для записи папка рядом с приложением. Переместите всю папку на доступное для записи хранилище и повторите попытку."
+msgstr "Для Beamer Portable нужны файл Beamer.portable и доступная для записи папка рядом с приложением. Переместите всю папку на доступный для записи носитель и повторите попытку."
 
 #: win_app/portable_entry.py
 msgid "Beamer Portable"
@@ -19407,7 +19506,7 @@ msgstr "Безопасный рабочий стол"
 
 #: win_app/readiness_page.py
 msgid "Hides every IP and hardware address in this window and the tray."
-msgstr "Скрывает все IP- и аппаратные адреса в этом окне и в трее."
+msgstr "Скрывает все IP- и аппаратные адреса в этом окне и области уведомлений."
 
 #: win_app/readiness_page.py
 msgid "Invite, introduce or remove a computer."
@@ -19572,12 +19671,12 @@ msgstr "{name} не принимает ввод с этого компьютер
 #: win_app/sender.py
 #, python-brace-format
 msgid "{name} sent the input back"
-msgstr "{name} вернул ввод"
+msgstr "{name}: ввод отправлен обратно"
 
 #: win_app/sender.py
 #, python-brace-format
 msgid "{name} would not take the input"
-msgstr "{name} не принял ввод"
+msgstr "{name}: устройство не приняло ввод"
 
 #: win_app/sender.py
 msgid "This desktop cannot send keyboard and mouse separately. Choose Keyboard and mouse."
@@ -19590,7 +19689,7 @@ msgstr "Невозможно переключить — в этой среде �
 #: win_app/sender.py
 #, python-brace-format
 msgid "Cannot switch — {name} could not be reached"
-msgstr "Невозможно переключить — {name} недоступен"
+msgstr "Нельзя переключиться: {name} недоступно"
 
 #: win_app/sender.py
 #, python-brace-format
@@ -19600,17 +19699,17 @@ msgstr "Невозможно переключить — не удалось св
 #: win_app/sender.py
 #, python-brace-format
 msgid "Cannot switch — {reason}"
-msgstr "Невозможно переключить — {reason}"
+msgstr "Нельзя переключиться — {reason}"
 
 #: win_app/sender.py
 #, python-brace-format
 msgid "{other} took over {name}"
-msgstr "{other} взял на себя {name}"
+msgstr "{other}: перехвачено управление устройством {name}"
 
 #: win_app/sender.py
 #, python-brace-format
 msgid "{name} returned the input"
-msgstr "{name} вернул ввод"
+msgstr "{name}: ввод возвращён"
 
 #: win_app/settings_filter.py
 msgid "Matching settings"
@@ -19740,7 +19839,7 @@ msgstr "Экран {display}, {side}, от {start} до {end} процентов
 
 #: win_app/virtual_desktop_controls.py
 msgid "Shortcut sent. Arrival is unverified; check the destination before using fullscreen escape."
-msgstr "Ярлык отправлен. Прибытие не подтверждено; проверьте пункт назначения перед выходом из полноэкранного режима."
+msgstr "Сочетание отправлено. Переход не подтверждён; проверьте назначение перед использованием выхода из полноэкранного режима."
 
 #: win_app/virtual_desktop_controls.py
 msgid "Edge stretch"
@@ -19748,7 +19847,7 @@ msgstr "Растяжение по краю"
 
 #: win_app/virtual_desktop_controls.py
 msgid "OS shortcut"
-msgstr "Системный ярлык"
+msgstr "Системное сочетание"
 
 #: win_app/virtual_desktop_controls.py
 msgid "Check that the shortcut reaches the selected desktop. Other pointer-wrapping apps can interfere."
@@ -19769,34 +19868,34 @@ msgstr "Выберите допустимые экран, сочетание к�
 
 #: win_app/virtual_desktop_controls.py
 msgid "Shortcut sent. Confirm the selected desktop before marking it checked."
-msgstr "Ярлык отправлен. Подтвердите выбранный рабочий стол, прежде чем отметить его как проверенный."
+msgstr "Сочетание отправлено. Подтвердите выбранный рабочий стол, прежде чем отметить его как проверенный."
 
 #: win_app/virtual_desktop_controls.py
 msgid "Release held keys and buttons, then check the shortcut."
-msgstr "Отпустите зажатые клавиши и кнопки, затем проверьте ярлык."
+msgstr "Отпустите зажатые клавиши и кнопки, затем проверьте сочетание."
 
 #: win_app/virtual_desktop_controls.py
 msgid "The shortcut could not be sent. Check its system binding."
-msgstr "Ярлык не удалось отправить. Проверьте системное привязывание."
+msgstr "Не удалось отправить сочетание клавиш. Проверьте его системное назначение."
 
 #: win_app/virtual_desktop_controls.py
 msgid "The shortcut could not be sent. Check permissions and record its system binding."
-msgstr "Ярлык не удалось отправить. Проверьте разрешения и запишите его системное привязывание."
+msgstr "Не удалось отправить сочетание клавиш. Проверьте разрешения и запишите его системное назначение."
 
 #: win_app/virtual_desktop_controls.py
 #, python-brace-format
 msgid "{direction} desktop shortcut"
-msgstr "Ярлык рабочего стола {direction}"
+msgstr "Сочетание рабочего стола {direction}"
 
 #: win_app/virtual_desktop_controls.py
 #, python-brace-format
 msgid "Check {direction} shortcut"
-msgstr "Проверить ярлык {direction}"
+msgstr "Проверить сочетание {direction}"
 
 #: win_app/virtual_desktop_controls.py
 #, python-brace-format
 msgid "Screen {number} · {width} × {height}"
-msgstr "Screen {number} · {width} × {height}"
+msgstr "Экран {number} · {width} × {height}"
 
 #: win_app/virtual_desktop_controls.py
 msgid " · inactive conflict"
@@ -19839,7 +19938,7 @@ msgstr "Нажмите Пробел или Enter, затем сочетание 
 
 #: win_app/widgets.py
 msgid "Response time: no fresh measurement"
-msgstr "Время отклика: нет свежих измерений"
+msgstr "Время отклика: нет свежего измерения"
 
 #: win_app/widgets.py
 msgid "Open in your browser"
@@ -19851,7 +19950,7 @@ msgstr "О Beamer"
 
 #: win_app/widgets.py
 msgid "Response time: disconnected"
-msgstr "Время отклика: отключено"
+msgstr "Время отклика: нет подключения"
 
 #: win_app/widgets.py
 msgid "Response: —"

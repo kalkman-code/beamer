@@ -28,6 +28,17 @@ if [ -f "$backup/Beamer.zip" ]; then
 fi
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$candidate/Contents/Info.plist")" = "$build"
 codesign --verify --deep --strict "$candidate"
+if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$candidate/Contents/Info.plist")" = uk.co.kalkman.beamer ]; then
+    cand_sign="$(codesign -dvv "$candidate" 2>&1)"
+    cand_auth="$(printf '%s\n' "$cand_sign" | sed -n 's/^Authority=//p' | head -n 1)"
+    cand_team="$(printf '%s\n' "$cand_sign" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+    if printf '%s\n' "$cand_sign" | grep -Fxq 'Signature=adhoc' \
+        || ! [[ "$cand_auth" = 'Developer ID Application: '?* ]] \
+        || [ -z "$cand_team" ] || [ "$cand_team" = 'not set' ]; then
+        echo "Refusing to restore a non-Developer-ID build to /Applications/Beamer.app under uk.co.kalkman.beamer (Authority: ${cand_auth:-none})" >&2
+        exit 1
+    fi
+fi
 ditto -c -k --keepParent /Applications/Beamer.app "$backup/removed.zip"
 unzip -tq "$backup/removed.zip"
 if pgrep -x Beamer >/dev/null; then

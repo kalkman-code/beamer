@@ -19,6 +19,8 @@ import theme
 
 
 class LedgerTests(Page):
+    release_windows = True
+
     layout = thirds.PartEdgeThirds.layout
     row = thirds.PartEdgeThirds.row
     picked = thirds.PartEdgeThirds.picked

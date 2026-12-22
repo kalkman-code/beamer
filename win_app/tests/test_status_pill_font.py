@@ -35,7 +35,7 @@ class StatusPillFontTests(unittest.TestCase):
         host.resize(400, 80)
         host.show()
         pill.set_floor(pill.sizeHint().width())
-        theme.apply_ui_font("readable", app=self.app, windows=[host])
+        theme.apply_ui_font("readable", app=self.app)
         host.ensurePolished()
         self.app.processEvents()
         host.resize(401, 80)

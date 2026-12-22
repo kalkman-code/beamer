@@ -87,6 +87,20 @@ def _iohid_access(request_type, request=False):
         return False
 
 
+def iohid_access_state(request_type):
+    """Return 'granted', 'denied', 'not_determined', or 'unavailable' via IOHIDCheckAccess."""
+    try:
+        library = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        helper = getattr(library, "IOHIDCheckAccess")
+        # IOHIDLib.h: 0 = Granted, 1 = Denied, 2 = Unknown (not determined).
+        helper.argtypes = [ctypes.c_uint32]
+        helper.restype = ctypes.c_uint32
+        result = int(helper(request_type))
+    except (OSError, AttributeError):
+        return "unavailable"
+    return {0: "granted", 1: "denied", 2: "not_determined"}.get(result, "unavailable")
+
+
 def input_monitoring(quartz, request=False):
     name = "CGRequestListenEventAccess" if request else "CGPreflightListenEventAccess"
     helper = getattr(quartz, name, None)
@@ -160,6 +174,11 @@ def accessibility_pane_variant(version=None):
     if version >= (27, 0):
         return "device_control"
     return "accessibility"
+
+
+def post_event_shares_accessibility_pane(version=None):
+    """True on macOS 27+ where Accessibility and PostEvent live in the same System Settings pane."""
+    return accessibility_pane_variant(version) != "accessibility"
 
 
 @cache

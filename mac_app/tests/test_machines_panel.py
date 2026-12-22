@@ -156,7 +156,12 @@ class Base(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         path = Path(self.directory.name) / "config.json"
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
-        raw.update(host="192.0.2.20", auth_token=PAIRED_TOKEN, pc_name="Studio")
+        raw.update(
+            host="192.0.2.20",
+            auth_token=PAIRED_TOKEN,
+            pc_name="Studio",
+            files_destination=str(Path(self.directory.name) / "Downloads" / "Beamer"),
+        )
         path.write_text(json.dumps(raw))
         self.store = settings_store.SettingsStore(path)
         logger = logging.getLogger("test-machines-panel")
@@ -164,12 +169,12 @@ class Base(unittest.TestCase):
         book, identity = bridge.links_from_store(self.store, "1.5.0")
         self.controller = WakingController(cfg, logger=logger, book=book, identity=identity, link_factory=FakeLink)
         self.addCleanup(stop_controller, self.controller)
-        with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
-                mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
-            self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                self.controller, self.store, logger)
-            from test_window_geometry import preload_pages
-            preload_pages(self.window)
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=[])
+        self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
+            self.controller, self.store, logger)
+        from test_window_geometry import preload_pages
+        preload_pages(self.window)
         self.addCleanup(setattr, self.window.appearance_watch, "callback", None)
         self.addCleanup(self.window.appearance_watch.stop)
         self.addCleanup(self.window.window.setContentView_, None)

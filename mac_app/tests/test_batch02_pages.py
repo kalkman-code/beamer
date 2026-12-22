@@ -8,15 +8,16 @@ from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 from mac_app.tests.design_offscreen import AppKit
 from mac_app.tests.design_offscreen import settle
 from mac_app.tests.render_gate5 import opaque_capture
-from mac_app.tests.test_uibuild import UIBuildTests, walk
+from mac_app.tests import test_uibuild
+from mac_app.tests.test_uibuild import walk
 
 
 class Batch02PageTests(unittest.TestCase):
-    setUpClass = classmethod(UIBuildTests.setUpClass.__func__)
-    tearDownClass = classmethod(UIBuildTests.tearDownClass.__func__)
-    setUp = UIBuildTests.setUp
-    tearDown = UIBuildTests.tearDown
-    show = UIBuildTests.show
+    setUpClass = classmethod(test_uibuild.UIBuildTests.setUpClass.__func__)
+    tearDownClass = classmethod(test_uibuild.UIBuildTests.tearDownClass.__func__)
+    setUp = test_uibuild.UIBuildTests.setUp
+    tearDown = test_uibuild.UIBuildTests.tearDown
+    show = test_uibuild.UIBuildTests.show
 
     def test_mac_side_choice_keeps_the_selected_edge_label(self):
         editor = self.control.local_actions_editor

@@ -142,7 +142,7 @@ class DesignPageScrollTest(unittest.TestCase):
         self.assertEqual(image.pixelColor(image.width() - 5, middle).name(), theme.colour('well'))
 
     def test_sidebar_keyboard_label_fits_one_line_at_compact_width(self):
-        self.assertIn('QPushButton[vernier="page"][compact="true"] { font-size: 10.5px; }', theme.stylesheet())
+        self.assertIn('QPushButton[vernier="page"][compact="true"] { font-size: 11px; }', theme.stylesheet())
         self.window.resize(*self.window.minimumSize().toTuple())
         self.settle()
         button = self.window.sidebar._buttons["features"]

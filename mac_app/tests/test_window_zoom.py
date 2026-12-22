@@ -30,7 +30,7 @@ class WindowZoomTest(unittest.TestCase):
         self.assertEqual(control._ui_zoom, 3.0)
         self.assertEqual(control.settings_store.current()[ui_zoom.SETTING], 3.0)
         content = control.window.contentView()
-        self.assertAlmostEqual(content.bounds().size.width, content.frame().size.width / 3)
+        self.assertAlmostEqual(content.logical_size().width, content.frame().size.width / 3)
         control._change_zoom(1)
         self.assertEqual(control._ui_zoom, 3.0)
         self.assertFalse(control.window.isVisible())
@@ -42,11 +42,11 @@ class WindowZoomTest(unittest.TestCase):
         self.assertEqual(self.control._ui_zoom, 1.1)
         self.assertEqual(self.control.settings_store.current()[ui_zoom.SETTING], 1.1)
         self.assertEqual(self.control.window.frame(), original_frame)
-        self.assertAlmostEqual(content.bounds().size.width, content.frame().size.width / 1.1)
+        self.assertAlmostEqual(content.logical_size().width, content.frame().size.width / 1.1)
         self.control.window.setContentSize_((1100, 700))
-        self.assertAlmostEqual(content.bounds().size.width, 1000)
+        self.assertAlmostEqual(content.logical_size().width, 1000)
         self.control._change_zoom(0)
-        self.assertEqual(content.bounds().size.width, content.frame().size.width)
+        self.assertEqual(content.logical_size().width, content.frame().size.width)
         self.assertEqual(self.control.settings_store.current()[ui_zoom.SETTING], 1)
 
     def test_command_shortcuts_intercept_before_text_editing(self):

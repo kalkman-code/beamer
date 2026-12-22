@@ -9,7 +9,7 @@ import AppKit
 from test_machines_panel import Base, FIRST, SECOND_TOKEN, SECOND, THIRD_TOKEN
 from screen_view_feature import ScreenViewFeature
 from screen_view_window import ScreenViewWindow
-from core import picture_in_picture as pip
+from core import feature_flags, picture_in_picture as pip
 from core.tests.phone_features import phone_features
 
 
@@ -31,6 +31,7 @@ class IOSScreenActionTests(Base):
         return found
 
     def test_only_capable_ios_source_shows_action_and_selected_peer_is_requested(self):
+        self.enterContext(patch.object(feature_flags, "PHONE_VIDEO_ENABLED", True))
         self.pair(FIRST, SECOND_TOKEN, 'iPhone', platform='ios', port=0)
         self.pair(SECOND, THIRD_TOKEN, 'Android', platform='android', port=0)
         feature = ScreenViewFeature(self.controller)

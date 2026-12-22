@@ -11,6 +11,7 @@ import codecs
 import configparser
 from functools import lru_cache
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -27,14 +28,26 @@ import uuid
 from core import feature_flags
 from core.audio_apps import ALL_APPS
 from core.audio_devices import OUTPUT_MONITOR_RETRY_SECONDS
+from core.audio_product import LOCAL_FULL
 from core.i18n import tr
 
+LOGGER = logging.getLogger(__name__)
 FRAME_BYTES = 1920
 MAX_SOURCES = 4
 _X11_WM_CLASS = 'WM_CLASS'
 VIRTUAL_MIC_ID = 'pipewire:virtual-mic:beamer'
 VIRTUAL_MIC_NAME = 'Beamer Virtual Microphone'
 PIPEWIRE_TOOLS = ('pw-dump', 'pw-record', 'pw-play')
+LOCAL_ROUTE_TOOLS = ('pw-loopback', 'pw-cli', 'pw-metadata')
+LOCAL_ROUTE_PREFIX = 'beamer.audio.local.'
+LOCAL_ROUTE_RETRY_SECONDS = 30.
+# WirePlumber saves stream volumes by description and can put an old level back over a new one.
+# Version 0.5 honours these. Version 0.4 does not, so the route also checks the level it got.
+LOCAL_ROUTE_PROPS = {'node.description': 'Beamer', 'state.restore-props': False, 'state.restore-target': False}
+# The loopback must never outlive Beamer: its sink would keep an app quiet with nothing to restore it.
+# The shell ends it when this process closes the pipe, including by crashing.
+OWNED_CHILD = ('exec 3<&0; "$@" </dev/null & child=$!; trap \'kill "$child" 2>/dev/null\' TERM; '
+               'read -r _ <&3; kill "$child" 2>/dev/null; wait "$child"')
 
 
 def is_flatpak():
@@ -119,6 +132,156 @@ class _LinuxLocalSpeakerMute:
             except (OSError, subprocess.SubprocessError):
                 pass
             return False
+
+
+class _LinuxLocalRoute:
+    """Play one programme here at its own level, through a private loopback.
+
+    PipeWire applies a stream's own volume before pw-record can read it, so turning the app down
+    would also turn down the forwarded copy. Moving the app to a Beamer sink leaves its stream alone.
+    """
+
+    def __init__(self, document, identities, level, *, runner=None, popen=None):
+        self._document, self._identities = document, tuple(identities)
+        self._runner, self._popen = runner or subprocess.run, popen or subprocess.Popen
+        self._lock = threading.RLock()
+        self._process = None
+        self._sink = None
+        self._name = ''
+        self._moved = {}
+        self._level, self._applied = level, None
+        self._closed = False
+        self._retry_at = 0.
+        self._open()
+
+    def _run(self, command):
+        result = self._runner(command, capture_output=True, text=True, timeout=1.0, check=False)
+        if result.returncode:
+            raise OSError(f'{command[0]} could not change the local audio route')
+
+    def _set_level(self, level):
+        share = f'{level / 100:.2f}'
+        self._run(['pw-cli', 'set-param', str(self._sink), 'Props',
+                   f'{{ mute: {"false" if level else "true"}, channelVolumes: [ {share}, {share} ] }}'])
+        self._applied = level
+
+    def _open(self):
+        self._retry_at = time.monotonic() + LOCAL_ROUTE_RETRY_SECONDS
+        # A fresh name each time: WirePlumber can remember where an app was last sent by node name.
+        self._name = LOCAL_ROUTE_PREFIX + uuid.uuid4().hex
+        try:
+            self._process = self._popen(
+                ['/bin/sh', '-c', OWNED_CHILD, 'beamer-local-audio', 'pw-loopback', '-c', '2', '-m', '[ FL FR ]',
+                 '--capture-props', json.dumps({**LOCAL_ROUTE_PROPS, 'media.class': 'Audio/Sink',
+                                                'node.name': self._name + '.sink', 'priority.session': 0}),
+                 '--playback-props', json.dumps({**LOCAL_ROUTE_PROPS, 'node.name': self._name + '.out'})],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 1.5
+            while True:
+                nodes = _nodes(self._document())
+                self._sink = next((number for number, props in nodes.items()
+                                   if props.get('node.name') == self._name + '.sink' and _identity(props)), None)
+                if self._sink is not None:
+                    break
+                if time.monotonic() >= deadline or self._process.poll() is not None:
+                    raise OSError('PipeWire did not create the local audio route')
+                time.sleep(.025)
+            # Set the level before anything plays through it.
+            self._set_level(self._level)
+            for number, props in nodes.items():
+                if _identity(props) in self._identities:
+                    self._moved[number] = _explicit_target(self._document(), number)
+                    self._run(['pw-metadata', str(number), 'target.object',
+                               str(nodes[self._sink]['object.serial']), 'Spa:Id'])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            LOGGER.warning('Linux local audio level is unavailable', exc_info=True)
+            self._release()
+
+    def set_level(self, level):
+        with self._lock:
+            if self._closed:
+                return
+            self._level = level
+            if self._process is None or self._process.poll() is not None:
+                if time.monotonic() >= self._retry_at:
+                    self._release()
+                    self._open()
+            elif level != self._applied or self._overridden():
+                try:
+                    self._set_level(level)
+                except (OSError, subprocess.SubprocessError):
+                    LOGGER.warning('Linux local audio level did not change', exc_info=True)
+
+    def _overridden(self):
+        """Whether something else has changed the sink since the level was set."""
+        try:
+            item = next(item for item in self._document() if item.get('id') == self._sink)
+            heard = item['info']['params']['Props'][0]
+            return heard['mute'] is (self._applied > 0) or any(
+                abs(volume - self._applied / 100) > .005 for volume in heard['channelVolumes'])
+        except (OSError, ValueError, subprocess.SubprocessError, StopIteration, LookupError, TypeError):
+            return False  # PipeWire has not described the sink yet.
+
+    def problem(self):
+        with self._lock:
+            if self._process is None or self._process.poll() is not None or self._applied != self._level:
+                return LOCAL_FULL
+            try:
+                document = self._document()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return ''
+            nodes = _nodes(document)
+            # An app can refuse to move, or be moved back by the user in their sound settings.
+            return LOCAL_FULL if any(
+                link.get('output-node-id') in self._moved and link.get('input-node-id') != self._sink
+                and nodes.get(link.get('input-node-id'), {}).get('media.class') == 'Audio/Sink'
+                for link in _links(document)) else ''
+
+    def _release(self):
+        moved, self._moved = self._moved, {}
+        for number, (target, kind) in moved.items():
+            try:
+                if target is None:
+                    self._run(['pw-metadata', '-d', str(number), 'target.object'])
+                else:
+                    self._run(['pw-metadata', str(number), 'target.object', target, kind])
+            except (OSError, subprocess.SubprocessError):
+                pass  # Without its sink the app returns to the default output anyway.
+        process, self._process = self._process, None
+        self._sink = self._applied = None
+        if process is None:
+            return
+        try:
+            process.stdin.close()
+            process.wait(timeout=.5)
+        except (OSError, subprocess.TimeoutExpired):
+            _stop_process(process)
+
+    def close(self):
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._release()
+
+
+class _LocalRouteCapture:
+    """A programme capture that also owns how the programme plays here."""
+
+    def __init__(self, capture, route):
+        self._capture, self._route = capture, route
+        self.read_frame = capture.read_frame
+
+    def set_local_level(self, level):
+        self._route.set_level(level)
+
+    def local_playback_problem(self):
+        return self._route.problem()
+
+    def close(self):
+        try:
+            self._capture.close()
+        finally:
+            self._route.close()
 
 
 @lru_cache(maxsize=1)
@@ -257,6 +420,17 @@ def _default_metadata_node(document, keys):
     return None
 
 
+def _explicit_target(document, number):
+    """Where the user has sent this stream, if anywhere, so a local route can put it back."""
+    for item in document:
+        entries = item.get('metadata') if item.get('type', '').endswith(':Metadata') else None
+        for entry in entries if isinstance(entries, list) else ():
+            if (isinstance(entry, dict) and entry.get('subject') == number
+                    and entry.get('key') == 'target.object' and entry.get('value') not in (None, '', -1)):
+                return str(entry['value']), str(entry.get('type') or 'Spa:Id')
+    return None, ''
+
+
 def _default_sink(document):
     sinks = [(number, props) for number, props in _nodes(document).items()
              if props.get('media.class') == 'Audio/Sink' and _identity(props)
@@ -327,8 +501,12 @@ def _monitor_has_feedback(document, sink):
         if current in visited:
             continue
         visited.add(current)
-        props = nodes.get(current, {})
-        if str(props.get('node.name', '')).startswith('beamer.audio.'):
+        name = str(nodes.get(current, {}).get('node.name', ''))
+        if name.startswith(LOCAL_ROUTE_PREFIX):
+            # An app's own sound on its way to the speakers. Keep following it through the loopback.
+            pending.extend(number for number, props in nodes.items()
+                           if props.get('node.name') == name.removesuffix('.out') + '.sink')
+        elif name.startswith('beamer.audio.'):
             return True
         pending.extend(link.get('output-node-id') for link in links
                        if link.get('input-node-id') == current and 'output-node-id' in link)
@@ -654,12 +832,14 @@ class MixedCapture:
 
 
 class PipeWireAdapter:
-    def __init__(self, *, on_device_lost=None, graph_provider=None, local_mute_factory=None, defer_setup=False):
+    def __init__(self, *, on_device_lost=None, graph_provider=None, local_mute_factory=None, defer_setup=False,
+                 local_route_factory=None):
         if not defer_setup and not flatpak_pipewire_available():
             raise RuntimeError('Flatpak audio requires PipeWire socket access (xdg-run/pipewire-0)')
         self.on_device_lost = on_device_lost
         self._graph_provider = graph_provider
         self._local_mute_factory = local_mute_factory or _LinuxLocalSpeakerMute
+        self._local_route_factory = local_route_factory
         self._sources = ()
         self._graph_monitor = None
         self._monitor_retry_at = 0.0
@@ -705,6 +885,7 @@ class PipeWireAdapter:
                              or props['node.name'])[:512], 'available': True}
                 for props in _nodes(self._document() if document is None else document).values()
                 if props.get('media.class') == required and _identity(props)
+                and not str(props['node.name']).startswith(LOCAL_ROUTE_PREFIX)
                 and (not capture or _capture_node(props))]
 
     def enumerate_sources(self):
@@ -770,6 +951,11 @@ class PipeWireAdapter:
         if sys.platform != 'linux' or not all(shutil.which(tool) for tool in PIPEWIRE_TOOLS):
             return 'tools'
         return '' if pipewire_socket_path() else 'socket'
+
+    def _supports_local_level(self):
+        return feature_flags.audio_local_level_enabled() and bool(
+            self._local_route_factory or (not self._graph_provider
+                                          and all(shutil.which(tool) for tool in LOCAL_ROUTE_TOOLS)))
 
     def request_mic_permission(self):
         if self.request_permission() != 'ready':
@@ -837,6 +1023,10 @@ class PipeWireAdapter:
                     supports_per_app_routing=feature_flags.audio_mixer_enabled() and ready,
                     supports_per_app_remote_only=feature_flags.audio_mixer_enabled() and ready,
                     supports_other_apps_exclusion=feature_flags.audio_mixer_enabled() and ready)
+        if feature_flags.audio_local_level_enabled():
+            # Without the tools this computer can still forward apps. It just cannot quieten them here.
+            local = ready and self._supports_local_level()
+            state.update(supports_per_app_remote_only=local, supports_local_level=local)
         if automatic_role == 'controller':
             state.update(default_output=self._automatic_default(document),
                          default_mic=self._automatic_default(document, mic=True))
@@ -968,7 +1158,7 @@ class PipeWireAdapter:
     def capture_approved_app(self, nodes, _endpoint):
         return self.capture(nodes)
 
-    def capture_program(self, nodes, *, mute_local=False):
+    def capture_program(self, nodes, *, mute_local=False, local_level=0):
         """Capture one programme's PipeWire stream nodes independently."""
         if not feature_flags.audio_mixer_enabled():
             raise OSError('Per-programme audio capture is disabled')
@@ -976,14 +1166,20 @@ class PipeWireAdapter:
         if not 1 <= len(clean) <= MAX_SOURCES:
             raise ValueError('Choose between one and four PipeWire playback nodes')
         workers = []
+        # Move the app first, so the capture only ever links to a stream that has settled.
+        route = ((self._local_route_factory or _LinuxLocalRoute)(self._document, clean, local_level)
+                 if mute_local and self._supports_local_level() else None)
         try:
             for identity in clean:
                 workers.append(self._start(identity, True))
         except BaseException:
             for worker in workers:
                 worker.close()
+            if route is not None:
+                route.close()
             raise
-        return workers[0] if len(workers) == 1 else MixedCapture(workers)
+        capture = workers[0] if len(workers) == 1 else MixedCapture(workers)
+        return _LocalRouteCapture(capture, route) if route is not None else capture
 
     def capture_other_apps(self, excluded_nodes=(), *, mute_local=False):
         """Capture eligible non-Beamer stream nodes excluding overridden programmes (feedback-safe)."""

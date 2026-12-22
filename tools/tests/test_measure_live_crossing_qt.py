@@ -4,8 +4,9 @@ python -m unittest tools.tests.test_measure_live_crossing_qt
 """
 import unittest
 
-from tools.measure_live_crossing_qt import (cases_for, delivered_rate, dwm_delta, gpu_instance, gpu_totals,
-                                            gpu_window, idle_gate, late_intervals, pair_work, percentile,
+from tools.measure_live_crossing_qt import (cases_for, decode_presentmon_log, delivered_rate, dwm_delta,
+                                            gpu_instance, gpu_totals, gpu_window, idle_gate, late_intervals,
+                                            pair_work, parse_presentmon_csv, percentile, presentmon_window,
                                             summarise)
 
 
@@ -94,6 +95,32 @@ class Arithmetic(unittest.TestCase):
         bounce = cases_for(["aperture"], ["bounce"], include_glow=False, include_custom=False)
         self.assertEqual(bounce, [{"engine": "effects", "style": "aperture", "palette": "default", "kind": "edge",
                                    "bounce": True}])
+
+    def test_presentmon_csv_parsing_and_window_summary(self):
+        import tempfile
+        from pathlib import Path
+
+        csv_text = (
+            "Application,ProcessID,PresentMode,Dropped,CPUStartDateTime,MsBetweenPresents,MsUntilDisplayed\n"
+            "dwm.exe,400,Composed: Flip,0,2026-12-17 15:00:01.000000000,8.33,8.50\n"
+            "dwm.exe,400,Composed: Flip,1,2026-12-17 15:00:01.008330000,16.67,NA\n"
+            "python.exe,500,Hardware: Legacy Flip,0,2026-12-17 15:00:05.000000000,8.00,9.00\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pm.csv"
+            path.write_text(csv_text, encoding="utf-8")
+            rows = parse_presentmon_csv(path)
+        self.assertEqual(len(rows), 3)
+        start = rows[0]["t"] - 0.1
+        end = rows[1]["t"] + 0.1
+        summary = presentmon_window(rows, start, end, {400})
+        self.assertEqual(summary["frames"], 2)
+        self.assertEqual(summary["dropped"], 1)
+        self.assertEqual(summary["ms_between_p95"], 16.67)
+        self.assertEqual(summary["ms_display_p95"], 8.5)
+        self.assertEqual(summary["present_modes"], ["Composed: Flip"])
+        utf16 = "error: failed to start trace session: access denied.".encode("utf-16")
+        self.assertIn("access denied", decode_presentmon_log(utf16).lower())
 
 
 if __name__ == "__main__":

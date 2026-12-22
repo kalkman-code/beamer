@@ -15,7 +15,7 @@ from PySide6.QtCore import QMimeData, Qt, QUrl
 from PySide6.QtWidgets import QApplication
 
 import app_config
-from core import alpha, clipboard as clipboard_module, protocol, receiver
+from core import alpha, clipboard as clipboard_module, protocol, quit_reason, receiver
 from core.tests.app_methods import load_methods
 from core.tests.responder_harness import Settings, entry, token
 from files_view import FilesPage, TransferRow, byte_count, copy_local_files, local_clipboard_paths, make_receive_prompt
@@ -147,7 +147,9 @@ class FilesCallbacksTests(unittest.TestCase):
                 self.assertEqual(received, [(peer, message)] if allowed else [])
 
     def test_one_dropped_link_keeps_transfers_on_other_link(self):
-        cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_files_link"], {"ConfigError": app_config.ConfigError, "LOGGER": logging.getLogger("test_files")})
+        cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["_files_link"],
+                           {"ConfigError": app_config.ConfigError, "LOGGER": logging.getLogger("test_files"),
+                            "protocol": protocol})
         app = cls()
         app._closing = False
         app._files_link_lock = threading.RLock()
@@ -314,6 +316,8 @@ class FilesCallbacksTests(unittest.TestCase):
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication", ["quit"], {
             "platform_parts": SimpleNamespace(injector=SimpleNamespace()),
             "QApplication": SimpleNamespace(quit=lambda: calls.append("quit")),
+            "quit_reason": quit_reason,
+            "LOGGER": logging.getLogger("test_files"),
         })
         app = cls()
         app._closing = False

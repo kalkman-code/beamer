@@ -22,7 +22,8 @@ class ReleaseFlagSetTests(unittest.TestCase):
                          ['audio_switch_v1', 'setup_once_v1'])
 
     def test_release_disabled_flags_are_off(self):
-        for name in ('PHONE_VIDEO_ENABLED', 'PAIRING_QR_VISIBLE', 'ANDROID_REVERSE_ENABLED',
+        for name in ('AUDIO_LOCAL_LEVEL_ENABLED', 'PHONE_VIDEO_ENABLED', 'PAIRING_QR_VISIBLE',
+                     'PHONE_FEATURES', 'ANDROID_REVERSE_ENABLED',
                      'BEAM_ENABLED', 'EDGE_ACTIONS_ENABLED',
                      'LEGACY_ZONE_EDITOR_ENABLED',
                      'INTERNATIONAL_TYPING_ENABLED',
@@ -46,11 +47,27 @@ class MobileWorkbenchDefaultsTests(unittest.TestCase):
 
     def test_release_keeps_invited_phone_pairing_and_reverse_control_hidden(self):
         self.assertFalse(feature_flags.PAIRING_QR_VISIBLE)
+        self.assertFalse(feature_flags.phone_qr_enabled())
         self.assertFalse(feature_flags.ANDROID_REVERSE_ENABLED)
         self.assertEqual(feature_flags.headless_capabilities(['android_reverse_v1']), [])
 
-    def test_mobile_is_off_for_the_1_6_launch(self):
+    def test_mobile_is_off_for_1_6_4(self):
         self.assertIs(feature_flags.PHONE_FEATURES, False)
+
+    def test_restored_phone_capabilities_do_not_offer_desktop_actions(self):
+        from core import beam_wire
+
+        phone_caps = [
+            'phone_layout_v1', 'phone_layout_macros_v1', 'pointer_style',
+            'desktop_context_v1', 'desktop_actions_v1', 'android_reverse_v1']
+        self.assertEqual(feature_flags.headless_capabilities(phone_caps), [])
+        with mock.patch.object(feature_flags, 'PHONE_FEATURES', True):
+            base = feature_flags.headless_capabilities(phone_caps)
+            for platform in ('ios', 'android'):
+                self.assertEqual(beam_wire.capability_offer(
+                    base, ['beam_v1', 'beam_flows_v1'], platform, enabled=False),
+                    ['phone_layout_v1', 'phone_layout_macros_v1', 'pointer_style',
+                     'desktop_context_v1'])
 
     def test_vm_display_is_independent_of_headless_capture(self):
         self.assertTrue(feature_flags.VM_DISPLAY_ENABLED)

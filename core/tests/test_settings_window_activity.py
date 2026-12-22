@@ -337,6 +337,7 @@ class QtWindowAdapterTests(unittest.TestCase):
                                      check_display_peer_viewers=Mock())
         app._tick_pinned_portal = Mock()
         app._sync_mobile_services = Mock()
+        app._refresh_crossing_exclusion_status = Mock()
         app._refresh_tray_state = Mock()
         app._request_window_refresh = Mock()
         app.config_path = Path('/synthetic/settings.json')

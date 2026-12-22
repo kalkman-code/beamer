@@ -1,5 +1,8 @@
 """Native menu choices, with a typed editor for the 1,440 local-time choices."""
 
+from functools import lru_cache
+from math import ceil
+
 import AppKit
 import objc
 import widgets
@@ -91,6 +94,16 @@ def choice_state():
 MENU_FLOOR = 200
 
 
+@lru_cache(maxsize=None)
+def _chrome(_face, _size):
+    """The insets and arrows of a pop-up in this face, not a guess: 40 left 'Português (Brasil)'
+    seven points short of its title. Measuring it takes AppKit 1 ms, and every pop-up has the same."""
+    state = choice_state()
+    state.setFont_(theme.font(theme.TYPE["small"], 600))
+    state.cell().setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
+    return max(40, ceil(400 - state.cell().drawingRectForBounds_(((0, 0), (400, 28))).size.width))
+
+
 class InlineChoice(AppKit.NSStackView):
     def initWithState_(self, state):
         self = objc.super(InlineChoice, self).init()
@@ -127,6 +140,11 @@ class InlineChoice(AppKit.NSStackView):
         widgets.squeeze(state)
         for view in (state, self.explanation.view, self.options):
             widgets.add(self, view)
+        # The row is taller than the menu, and the stack asks for its top and its bottom edge
+        # equally (750), so AppKit put the menu at either end or between, differently run to run.
+        centred = state.centerYAnchor().constraintEqualToAnchor_(self.centerYAnchor())
+        centred.setPriority_(751)
+        centred.setActive_(True)
         state.presentation_ref = objc.WeakRef(self)
         self.refresh()
         return self
@@ -147,15 +165,11 @@ class InlineChoice(AppKit.NSStackView):
                      tuple((item.title(), item.isEnabled(), item.toolTip()) for item in state.itemArray()))
         changed = signature != self._signature
         if changed:
-            from math import ceil
-
             title = state.titleOfSelectedItem() or tr("No choices available")
             time_choices = is_time_choices([(i, title) for i, (title, *_rest) in enumerate(signature[3])])
             titles = [title] if time_choices else [item[0] for item in signature[3]] or [title]
-            # The cell's own chrome (insets and the arrows), not a guess: 40 left 'Português (Brasil)'
-            # seven points short of its title.
-            probe = ((0, 0), (400, 28))
-            chrome = max(40, ceil(400 - state.cell().drawingRectForBounds_(probe).size.width))
+            face = theme.font(theme.TYPE["small"], 600)
+            chrome = _chrome(str(face.fontName()), face.pointSize())
             self._natural_width = max(80, ceil(max(widgets.text_width(
                 word, theme.TYPE["small"], 600) for word in titles) + chrome))
         # Window titles can span thousands of points; the full value remains in the menu and tooltip.

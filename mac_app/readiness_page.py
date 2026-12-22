@@ -1,7 +1,12 @@
 """Reference Grouped page. Runtime and settings actions retain their original controls."""
 
+import math
+
 import AppKit
 
+import mac_permissions
+import macos_compat
+import theme
 import widgets
 import tokens
 from core.i18n import tr, N_
@@ -9,6 +14,55 @@ from core import first_setup, settings_sync
 import pages
 from grouped_settings import SectionPanel, OptionRow, ChildWell, DisclosureRow, StatusPill, destination_link, register_disclosures
 from row_controls import detach
+
+
+PERMISSION_BADGE_MIN_WIDTH = 78
+PERMISSION_BUTTON_MIN_WIDTH = 96
+PERMISSION_COL_GAP = 10
+PERMISSION_OPEN_SETTINGS_GAP = 2
+PERMISSION_RESET_PROMPT = N_("macOS has an old entry for Beamer. Reset it and ask again?")
+PERMISSION_RELAUNCH_NOTE = N_("Relaunch Beamer to finish")
+
+
+def _permission_column_widths():
+    sample = widgets.Label(
+        tr("Required"), theme.TYPE["small"], ink="ink",
+        tracking=theme.STATE_TRACKING, upper=True,
+    )
+    badge_text = 0
+    for word in (tr("Required"), tr("Optional"), tr("Granted")):
+        sample.set(word)
+        badge_text = max(badge_text, math.ceil(sample.view.intrinsicContentSize().width))
+    badge_width = max(PERMISSION_BADGE_MIN_WIDTH, badge_text + 12)
+    button_text = max(
+        math.ceil(widgets.text_width(label, theme.TYPE["small"], 600))
+        for label in (tr("Allow…"), tr("Relaunch"))
+    )
+    button_width = max(PERMISSION_BUTTON_MIN_WIDTH, button_text + 24)
+    return badge_width, button_width
+
+
+def _effective_permission_key(control, key):
+    if key == "accessibility" and macos_compat.post_event_shares_accessibility_pane():
+        return getattr(control, "_accessibility_merged_key", "accessibility")
+    return key
+
+
+def _set_open_settings_label(button, key):
+    from setup_card import permission_pane_name
+    pane_label = permission_pane_name(key)
+    label = tr("Open {page} settings").format(page=pane_label)
+    button.view.setAccessibilityLabel_(label)
+    button.view.setAccessibilityIdentifier_(f"open-settings:{key}")
+
+
+def _configure_uniform_button(button, width, title):
+    button.full_width = False
+    button.single_line = True
+    button.cap = width
+    button.view.button_cap = width
+    button.set_min_width(width)
+    button.set_title(title)
 
 
 def build(control, body):
@@ -36,6 +90,9 @@ def build(control, body):
 
     from setup_card import accessibility_pane_name, post_event_description
     permissions = section("access", tr("Permissions"), tr("This Mac"))
+    badge_width, button_width = _permission_column_widths()
+    action_width = badge_width + PERMISSION_COL_GAP + button_width
+    control.readiness_permission_grid = (badge_width, button_width, action_width)
     permission_rows = {}
     for key, name, description, status, button in (
         ("accessibility", accessibility_pane_name(),
@@ -54,14 +111,28 @@ def build(control, body):
          tr("Lets Beamer share your microphone when you turn on Share microphone."),
          control.microphone_status, control.microphone_button),
     ):
-        action = widgets.stack(False, spacing=8)
-        pill = StatusPill(status)
-        # Keep the pill fitted to its text when hiding Grant changes the action group's width.
+        action = widgets.stack(False, spacing=PERMISSION_COL_GAP)
+        action.setAlignment_(AppKit.NSLayoutAttributeCenterY)
+        pill = StatusPill(status, fixed_width=badge_width)
         widgets.hug(status.view, AppKit.NSLayoutPriorityDefaultHigh)
         action.addArrangedSubview_(pill.view)
+
         detach(button.view)
-        action.addArrangedSubview_(button.view)
+        _configure_uniform_button(button, button_width, tr("Allow…"))
+        button.view.setAccessibilityLabel_(tr("Allow {name}").format(name=name))
+        button_slot = widgets.box()
+        widgets.size(button_slot, button_width, widgets.Button.HEIGHTS["regular"])
+        button_slot.addSubview_(button.view)
+        widgets.pin(button.view, button_slot)
+        action.addArrangedSubview_(button_slot)
+        action_width_constraint = action.widthAnchor().constraintEqualToConstant_(action_width)
+        action_width_constraint.setPriority_(AppKit.NSLayoutPriorityRequired - 1)
+        action_width_constraint.setActive_(True)
+
         row = permissions.add(OptionRow(name, action, description))
+        row.view.setAccessibilityElement_(True)
+        row.view.setAccessibilityRole_(AppKit.NSAccessibilityGroupRole)
+        row.view.setAccessibilityLabel_(name)
         row.status_pill = pill
         if key == "system_audio":
             control.system_audio_already_on_button = widgets.action_button(
@@ -71,11 +142,71 @@ def build(control, body):
             )
             control.system_audio_already_on_button.view.setHidden_(True)
             row.add(control.system_audio_already_on_button.view)
+        row.permission_key = key
+        row.permission_name = name
+        row.default_description = description
+        row.badge_slot = pill.view
+        row.button_slot = button_slot
+
+        open_link = widgets.action_button(
+            tr("Open settings"),
+            lambda key=key: control._open_permission_settings(key),
+            style="link",
+            scale="small",
+            single_line=True,
+            text_alignment=AppKit.NSTextAlignmentLeft,
+            cap=180,
+        )
+        _set_open_settings_label(open_link, key)
+        row.reading.setCustomSpacing_afterView_(PERMISSION_OPEN_SETTINGS_GAP, row.description.view)
+        row.reading.addArrangedSubview_(open_link.view)
+        row.open_settings_button = open_link
+
+        confirm_box = widgets.box("well", "rule", radius=tokens.RADIUS["button"])
+        confirm_stack = widgets.stack(spacing=8)
+        confirm_label = widgets.Label(tr(PERMISSION_RESET_PROMPT), tokens.TYPE["small"], ink="ink", wrap=True)
+        widgets.add(confirm_stack, confirm_label.view)
+        confirm_buttons = widgets.stack(vertical=False, spacing=8)
+        confirm_reset = widgets.action_button(
+            tr("Reset & ask"),
+            lambda key=key: control._confirm_reset_permission(_effective_permission_key(control, key)),
+            style="primary",
+            scale="small",
+            single_line=True,
+        )
+        confirm_reset.view.setAccessibilityLabel_(
+            tr("Reset {name} permission and ask again").format(name=name)
+        )
+        confirm_cancel = widgets.action_button(
+            tr("Cancel"),
+            lambda key=key: control._cancel_reset_permission(_effective_permission_key(control, key)),
+            style="quiet",
+            scale="small",
+            single_line=True,
+        )
+        confirm_cancel.view.setAccessibilityLabel_(
+            tr("Cancel resetting {name} permission").format(name=name)
+        )
+        confirm_buttons.addArrangedSubview_(confirm_reset.view)
+        confirm_buttons.addArrangedSubview_(confirm_cancel.view)
+        confirm_buttons.addArrangedSubview_(widgets.hug(widgets.box(), AppKit.NSLayoutPriorityDefaultLow))
+        widgets.add(confirm_stack, confirm_buttons)
+        confirm_box.addSubview_(confirm_stack)
+        widgets.pin(confirm_stack, confirm_box, (8, 12, 8, 12))
+        confirm_box.setHidden_(True)
+        row.add(confirm_box)
+        row.confirm_box = confirm_box
+        row.confirm_label = confirm_label
+        row.confirm_reset_button = confirm_reset
+        row.confirm_cancel_button = confirm_cancel
+
         permission_rows[key] = (row, button, status)
     control.readiness_permission_rows = permission_rows
     yield
     capture_actions = widgets.stack(vertical=False, spacing=8)
     detach(control.relaunch_button.view)
+    _configure_uniform_button(control.relaunch_button, button_width, tr("Relaunch"))
+    control.relaunch_button.view.setAccessibilityLabel_(tr("Relaunch Beamer"))
     capture_actions.addArrangedSubview_(control.relaunch_button.view)
     capture_row = permissions.add(OptionRow(tr("Input capture"), capture_actions))
     capture_row.reading.addArrangedSubview_(control.capture_status.view)
@@ -210,36 +341,102 @@ def refresh_computers(control):
 
 
 def refresh_actions(control):
-    from setup_card import STALE_SYSTEM_AUDIO_DESCRIPTION, permission_title
+    from setup_card import STALE_SYSTEM_AUDIO_DESCRIPTION, accessibility_pane_name
     setup = control.setup_card.current
     setup_key = setup.key if setup is not None else None
     audio_available = control._audio_permissions_available()
+    confirm_key = getattr(control, "_permission_confirm_key", None)
     already_on = getattr(control, "system_audio_already_on_button", None)
+    merged_post_event = macos_compat.post_event_shares_accessibility_pane()
+    if not merged_post_event:
+        control._accessibility_merged_key = "accessibility"
     for key, (row, button, status) in control.readiness_permission_rows.items():
-        stale = False
-        if key in ("system_audio", "microphone"):
-            if not audio_available:
-                button.view.setHidden_(True)
-                row.view.setHidden_(True)
-                if key == "system_audio" and already_on is not None:
-                    already_on.view.setHidden_(True)
-                continue
-            state = control._audio_permission_state(key)
-            denied = state == "denied"
-            if key == "system_audio":
-                if state == "ready":
-                    control.setup_flow.record.mark_granted("system_audio")
-                stale = control.setup_flow.record.is_stale("system_audio", granted=(state == "ready"))
-                row.description.set(
-                    tr(STALE_SYSTEM_AUDIO_DESCRIPTION) if stale
-                    else tr("Lets Beamer share this Mac's sound with a paired computer.")
+        if key == "post_event" and merged_post_event:
+            post_state = control._permission_state("post_event")
+            status.set(
+                tr("Granted")
+                if post_state in (mac_permissions.GRANTED, mac_permissions.GRANTED_NEEDS_RELAUNCH)
+                else tr("Required"),
+                ink="ink",
+            )
+            button.view.setHidden_(True)
+            row.confirm_box.setHidden_(True)
+            row.view.setHidden_(True)
+            continue
+        if key in ("system_audio", "microphone") and not audio_available:
+            button.view.setHidden_(True)
+            row.confirm_box.setHidden_(True)
+            row.view.setHidden_(True)
+            if key == "system_audio" and already_on is not None:
+                already_on.view.setHidden_(True)
+            continue
+        if key == "accessibility":
+            pane_name = accessibility_pane_name()
+            if row.permission_name != pane_name:
+                row.permission_name = pane_name
+                row.title.set(pane_name)
+                row.view.setAccessibilityLabel_(pane_name)
+                _set_open_settings_label(row.open_settings_button, "accessibility")
+                row.confirm_reset_button.view.setAccessibilityLabel_(
+                    tr("Reset {name} permission and ask again").format(name=pane_name)
                 )
-                if already_on is not None:
-                    already_on.view.setHidden_(setup_key == key or state == "ready" or stale)
+                row.confirm_cancel_button.view.setAccessibilityLabel_(
+                    tr("Cancel resetting {name} permission").format(name=pane_name)
+                )
+        elif key == "post_event":
+            from setup_card import post_event_description
+            row.default_description = post_event_description()
+            _set_open_settings_label(row.open_settings_button, "post_event")
+        required = key in ("accessibility", "post_event", "input_monitoring")
+        if key == "accessibility" and merged_post_event:
+            active_key, state = mac_permissions.combined_accessibility_state(
+                control._permission_state("accessibility"),
+                control._permission_state("post_event"),
+            )
+            control._accessibility_merged_key = active_key
+            hidden_by_setup = setup_key in ("accessibility", "post_event")
+            confirm_matches = confirm_key in ("accessibility", "post_event")
         else:
-            denied = False
-        button.set_title(permission_title(control.setup_flow.record, key, denied=denied, stale=stale))
-        button.view.setHidden_(setup_key == key or status.text == tr("Granted"))
-        row.view.setHidden_(setup_key == key)
+            state = control._permission_state(key)
+            hidden_by_setup = setup_key == key
+            confirm_matches = confirm_key == key
+        if state == mac_permissions.GRANTED:
+            badge_text = tr("Granted")
+            row.description.set(row.default_description, ink="ink_2")
+            button.view.setHidden_(True)
+        elif state == mac_permissions.GRANTED_NEEDS_RELAUNCH:
+            badge_text = tr("Granted")
+            row.description.set(tr(PERMISSION_RELAUNCH_NOTE), ink="amber")
+            button.set_title(tr("Relaunch"))
+            button.set_style("primary")
+            button.view.setAccessibilityLabel_(
+                tr("Relaunch Beamer to finish {name}").format(name=row.permission_name)
+            )
+            button.view.setHidden_(hidden_by_setup)
+        else:
+            badge_text = tr("Required") if required else tr("Optional")
+            description = (tr(STALE_SYSTEM_AUDIO_DESCRIPTION)
+                           if key == "system_audio" and state == mac_permissions.STALE
+                           else row.default_description)
+            row.description.set(description, ink="ink_2")
+            button.set_title(tr("Allow…"))
+            button.set_style("plain")
+            button.view.setAccessibilityLabel_(tr("Allow {name}").format(name=row.permission_name))
+            button.view.setHidden_(hidden_by_setup)
+        status.set(badge_text, ink="ink")
+        if key == "system_audio" and already_on is not None:
+            already_on.view.setHidden_(hidden_by_setup or state != mac_permissions.NOT_DETERMINED)
+        show_confirm = (
+            confirm_matches
+            and state in (mac_permissions.DENIED, mac_permissions.STALE)
+            and not hidden_by_setup
+        )
+        if confirm_matches and state not in (mac_permissions.DENIED, mac_permissions.STALE):
+            control._permission_confirm_key = None
+        row.confirm_box.setHidden_(not show_confirm)
+        row.view.setHidden_(hidden_by_setup)
+    panel = getattr(control, "readiness_panels", {}).get("access")
+    if panel is not None:
+        panel.refresh()
     control.setup_again_button.view.setHidden_(setup_key is not None)
     control.readiness_setup_again_row.view.setHidden_(setup_key is not None)

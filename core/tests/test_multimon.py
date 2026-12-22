@@ -186,11 +186,13 @@ class DisplayWalls(unittest.TestCase):
                 result = model.feed(list(screens.values()), point, *PUSH[side], display_map=screens)
                 self.assertEqual(result.action, return_edge.PASS)
 
-    def test_named_wall_still_catches_one_pixel_of_internal_seam_overshoot(self):
+    def test_named_wall_holds_on_its_own_seam_and_ignores_adjacent_display(self):
         screens = {"0": Rect(-1920, 0, 1920, 1080), "1": Rect(0, 0, 1440, 900)}
         model = return_edge.ReturnEdge("right", display="0", clock=lambda: 100)
-        result = model.feed(list(screens.values()), (0, 400), 20, 0, display_map=screens)
-        self.assertEqual((result.action, result.position), (return_edge.HOLD, (-1, 400)))
+        on_neighbour = model.feed(list(screens.values()), (0, 400), 20, 0, display_map=screens)
+        self.assertEqual((on_neighbour.action, on_neighbour.position), (return_edge.PASS, None))
+        on_wall = model.feed(list(screens.values()), (-1, 400), 20, 0, display_map=screens)
+        self.assertEqual((on_wall.action, on_wall.position), (return_edge.HOLD, (-1, 400)))
 
     def test_removed_display_wall_does_not_fall_back_to_the_desktop_edge(self):
         for model_type, args in ((return_edge.ReturnEdge, ()),

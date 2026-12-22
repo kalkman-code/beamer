@@ -9,6 +9,7 @@ from mac_app.tests.design_offscreen import AppKit, settle
 
 
 class CrossingAcceptance(unittest.TestCase):
+    release_windows = fixture.PaintTools.release_windows
     setUp = fixture.PaintTools.setUp
     build = fixture.PaintTools.build
     build_tools = fixture.PaintTools.build_tools

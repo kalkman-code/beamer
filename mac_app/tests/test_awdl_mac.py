@@ -257,13 +257,26 @@ class PrivilegeRuleAndSetupTests(unittest.TestCase):
         self.assertLess(visudo_pos, mv_pos)
         self.assertIn("tester ALL=(root) NOPASSWD: /sbin/ifconfig awdl0 down, /sbin/ifconfig awdl0 up", script)
 
-    @unittest.skipUnless(sys.platform == "darwin" and os.path.exists(awdl_mac.OSASCRIPT_PATH), "requires macOS osascript")
     def test_applescript_quoting_round_trips_install_script_verbatim(self):
         script = awdl_mac.install_script("tester")
-        expr = f"return {awdl_mac._applescript_quote(script)}"
-        result = subprocess.run([awdl_mac.OSASCRIPT_PATH, "-e", expr], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.rstrip("\n"), script)
+        quoted = awdl_mac._applescript_quote(script)
+        self.assertTrue(quoted.startswith('"') and quoted.endswith('"'))
+        body = quoted[1:-1]
+        out = []
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            self.assertNotIn(ch, ("\x00", "\r", "\n"))
+            if ch == "\\":
+                self.assertLess(i + 1, len(body), "dangling escape in AppleScript string")
+                self.assertIn(body[i + 1], ("\\", '"'))
+                out.append(body[i + 1])
+                i += 2
+            else:
+                self.assertNotEqual(ch, '"', "unescaped quote in AppleScript string")
+                out.append(ch)
+                i += 1
+        self.assertEqual("".join(out), script)
 
     def test_install_and_uninstall_privilege_via_osascript(self):
         env = FakeAwdlEnv(authorised=False)

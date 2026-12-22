@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 
 from core import crossing_resistance, crossing_state, local_screens, protocol, receiver, return_edge
 
@@ -47,18 +48,56 @@ class CrossingResistanceTests(unittest.TestCase):
                                       seam_distance=lambda source, peer, target: 71)
         self.assertEqual(models[0][1].resistance_px, 71)
 
-    def test_own_screen_distance_honours_per_seam_zero_and_uniform_mode(self):
+    def test_own_screen_distance_on_uses_the_distance_the_user_set(self):
+        own = crossing_resistance.own_screen_distance
         per_seam_zero = {"same": False, "distances": {self.internal: 0}}
         per_seam_custom = {"same": False, "distances": {self.internal: 72}}
         uniform = {"same": True, "distances": {self.internal: 0}}
 
-        # Explicit 0 on own seam overrides global 120 px in both directions.
-        self.assertEqual(crossing_resistance.own_screen_distance(per_seam_zero, "0", "1", 120), 0)
-        self.assertEqual(crossing_resistance.own_screen_distance(per_seam_zero, "1", "0", 120), 0)
-        # Explicit non-zero per-seam override stands.
-        self.assertEqual(crossing_resistance.own_screen_distance(per_seam_custom, "0", "1", 120), 72)
-        # Uniform mode ("Same for every crossing" ON) applies global default everywhere.
-        self.assertEqual(crossing_resistance.own_screen_distance(uniform, "0", "1", 120), 120)
-        self.assertEqual(crossing_resistance.own_screen_distance(uniform, "0", "1", 0), 0)
-        # Unspecified seam falls back to global default.
-        self.assertEqual(crossing_resistance.own_screen_distance({"same": False, "distances": {}}, "0", "1", 120), 120)
+        self.assertEqual(own(uniform, "0", "1", 120, enabled=True), 120)
+        self.assertEqual(own(uniform, "0", "1", 0, enabled=True), 0)
+        self.assertEqual(own(None, "0", "1", 120, enabled=True), 120)
+        self.assertEqual(own(per_seam_custom, "0", "1", 120, enabled=True), 72)
+        self.assertEqual(own(per_seam_custom, "1", "0", 120, enabled=True), 72)
+        self.assertEqual(own(per_seam_zero, "0", "1", 120, enabled=True), 0)
+        self.assertEqual(own(per_seam_zero, "1", "0", 120, enabled=True), 0)
+        self.assertEqual(own({"same": False, "distances": {}}, "0", "1", 120, enabled=True), 120)
+
+    def test_own_screen_distance_off_is_no_resistance_at_all(self):
+        own = crossing_resistance.own_screen_distance
+        for name, value in (
+                ("same on", {"same": True, "distances": {}}),
+                ("same on, stale seam", {"same": True, "distances": {self.internal: 72}}),
+                ("same off, seam set", {"same": False, "distances": {self.internal: 72}}),
+                ("same off, seam unset", {"same": False, "distances": {}}),
+                ("never configured", None)):
+            with self.subTest(case=name):
+                self.assertEqual(own(value, "0", "1", 120, enabled=False), 0)
+                self.assertEqual(own(value, "1", "0", 120, enabled=False), 0)
+
+    def test_own_screen_distance_makes_the_caller_state_the_switch(self):
+        with self.assertRaises(TypeError):
+            crossing_resistance.own_screen_distance(None, "0", "1", 120)
+
+    def test_own_screens_switch_is_off_when_missing_and_honoured_when_stored(self):
+        enabled = crossing_resistance.own_screens_enabled
+        self.assertFalse(enabled({}))
+        self.assertFalse(enabled({"resistance_px": 120}))
+        self.assertFalse(enabled(None))
+        self.assertFalse(enabled(SimpleNamespace(crossing_resistance_px=120)))
+        self.assertTrue(enabled({"own_screens_resistance": True}))
+        self.assertFalse(enabled({"own_screens_resistance": False}))
+        self.assertTrue(enabled(SimpleNamespace(own_screens_resistance=True)))
+        self.assertFalse(enabled(SimpleNamespace(own_screens_resistance=False)))
+        for value in (1, "true", "on", [True], 120):
+            with self.subTest(value=value):
+                self.assertFalse(enabled({"own_screens_resistance": value}))
+                self.assertFalse(enabled(SimpleNamespace(own_screens_resistance=value)))
+
+    def test_crossings_to_other_computers_ignore_the_own_screens_switch(self):
+        stored = {"same": False, "distances": {self.external: 72, self.internal: 40}}
+        self.assertEqual(crossing_resistance.distance(stored, "1", self.peer, "0", 120), 72)
+        self.assertEqual(crossing_resistance.distance({"same": True, "distances": {}}, "1", self.peer, "0", 120), 120)
+        self.assertEqual(crossing_resistance.own_screen_distance(stored, "0", "1", 120, enabled=False), 0)
+        self.assertEqual(stored["distances"], {self.external: 72, self.internal: 40})
+        self.assertEqual(crossing_resistance.own_screen_distance(stored, "0", "1", 120, enabled=True), 40)

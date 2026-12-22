@@ -293,6 +293,7 @@ class RemoteTest(unittest.TestCase):
         inject_portal.inject_mouse_move(10, -5)
         inject_portal.inject_mouse_move(5000, 0)
         wait_for(lambda: len(self.ei.sends("absolute")) == 3, what="three moves")
+        self.remote.ask(lambda _: True)
         self.assertEqual([item[2:] for item in self.ei.sends("absolute")], [(100.0, 100.0), (110.0, 95.0), (1919.0, 95.0)])
         self.assertEqual(desktop_portal.cursor_position(), (1919, 95))
 
@@ -328,6 +329,7 @@ class RemoteTest(unittest.TestCase):
         desktop_portal.set_cursor_position(*point)
         inject_portal.inject_mouse_move(-40, 0)
         wait_for(lambda: len(self.ei.sends("absolute")) == 2, what="arrival and inward move")
+        self.remote.ask(lambda _: True)
         self.assertEqual([item[2:] for item in self.ei.sends("absolute")],
                          [(1919.0, 324.0), (1879.0, 324.0)])
         self.assertEqual(desktop_portal.cursor_position(), (1879, 324))
@@ -352,11 +354,42 @@ class RemoteTest(unittest.TestCase):
                                   Rect(4800, 0, 960, 540), Rect(5760, 0, 960, 540)])
         self.addCleanup(desktop_portal.set_zones, [])
         self.addCleanup(setattr, desktop_portal, "_screens", [])
+        desktop_portal.note_position(400, 300)
         before = len(self.ei.sends("absolute"))
 
         self.remote.place(100, 100)
+        desktop_portal.set_cursor_position(150, 200)
+        self.remote.ask(lambda _: True)
 
         self.assertEqual(len(self.ei.sends("absolute")), before)
+        self.assertEqual(desktop_portal.position(), (400, 300))
+
+    def test_place_keeps_cached_position_when_device_is_missing_or_ei_raises(self):
+        self.up()
+        desktop_portal.note_position(400, 300)
+        before = len(self.ei.sends("absolute"))
+
+        saved_devices = list(self.remote._devices)
+        self.remote._devices = [self.pointer]
+        try:
+            self.remote.place(100, 100)
+        finally:
+            self.remote._devices = saved_devices
+        self.assertEqual(len(self.ei.sends("absolute")), before)
+        self.assertEqual(desktop_portal.position(), (400, 300))
+
+        for method in ("absolute", "frame"):
+            with self.subTest(failing=method):
+                original = getattr(self.ei, method)
+                def fail(*_args):
+                    raise OSError(f"synthetic {method} failure")
+                setattr(self.ei, method, fail)
+                try:
+                    with self.assertRaises(OSError):
+                        self.remote.place(120, 220)
+                finally:
+                    setattr(self.ei, method, original)
+                self.assertEqual(desktop_portal.position(), (400, 300))
 
     def test_nothing_is_moved_for_real_while_the_capture_holds_the_pointer(self):
         self.up()

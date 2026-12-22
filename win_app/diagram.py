@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from core.i18n import N_, tr, trc
 from core import crossing_resistance
+from core.map_viewport import MapViewport
 from core import i18n
 import math
 import sys
@@ -246,7 +247,7 @@ class ArrangementDiagram(QWidget):
         top = PAD + height + PAD
         if self._unplaced:
             painter.setPen(_colour("ink_3"))
-            painter.setFont(theme.font(tokens.TYPE["note"]))
+            painter.setFont(theme.fitted_font(tokens.TYPE["note"], height=NOTE_ROW))
             line = QRectF(PAD, top, self.width() - 2 * PAD, NOTE_ROW)
             painter.drawText(line, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                              painter.fontMetrics().elidedText(self._unplaced, Qt.TextElideMode.ElideRight, int(line.width())))
@@ -342,15 +343,15 @@ SCREEN_LABEL_SIZES = (tokens.TYPE["note"], 11.0, 10.0)
 
 
 def fitted_screen_label(label, number, width, *, custom=False):
-    """Font and text for a screen tile label: smaller type, eliding custom names or falling back to number."""
+    """Font and text for a screen tile label, whose row is drawn for Standard text: smaller type, eliding custom names or falling back to number."""
     for size in SCREEN_LABEL_SIZES:
-        font = theme.font(size, 600)
+        font = theme.font(size, 600, exact=True)
         if QFontMetrics(font).horizontalAdvance(label) <= width:
             return font, label
     if custom and label:
-        font = theme.font(SCREEN_LABEL_SIZES[-1], 600)
+        font = theme.font(SCREEN_LABEL_SIZES[-1], 600, exact=True)
         return font, QFontMetrics(font).elidedText(label, Qt.TextElideMode.ElideRight, max(1, round(width)))
-    return theme.font(tokens.TYPE["note"], 600), str(number)
+    return theme.font(tokens.TYPE["note"], 600, exact=True), str(number)
 
 
 def outcome_for_tile(state, crosses, is_own=False, other_name=""):
@@ -431,6 +432,7 @@ class AtlasCanvas(QWidget):
         self.setAccessibleName(tr("Crossing layout"))
         self.setToolTip("")
         self.tiles = {}
+        self.viewport = MapViewport()
         self.labels = {}
         self.states = {}
         self.selected = None
@@ -465,17 +467,16 @@ class AtlasCanvas(QWidget):
         self._recentre_colours = None
         self.recentre_button = QPushButton(tr("Recentre"), self)
         self.recentre_button.setFont(theme.font(tokens.TYPE["note"]))
-        self.recentre_button.setFixedSize(76, 26)
         self.recentre_button.clicked.connect(self.recentre)
         self.recentre_button.setVisible(False)
         self.recentre_button.installEventFilter(self)
         self.rename_edit = QLineEdit(self)
         self.rename_edit.setAccessibleName(tr("Computer name"))
         self.rename_edit.setFont(theme.font(tokens.TYPE["body"]))
-        self.rename_edit.setFixedHeight(28)
         self.rename_edit.setStyleSheet("QLineEdit { border-radius: 4px; padding: 3px 8px; }")
         self._rename_peer = None
         self.rename_edit.setVisible(False)
+        self.refresh_fonts()
         self.rename_edit.returnPressed.connect(self._save_rename)
         self.rename_edit.installEventFilter(self)
 
@@ -810,7 +811,7 @@ class AtlasCanvas(QWidget):
                         painter.setFont(theme.mono_font(tokens.TYPE["small"], 700))
                         fm = painter.fontMetrics()
                         pw = fm.horizontalAdvance(pill_text) + 12.0
-                        ph = 18.0
+                        ph = float(theme.grow_with_text(18))
                         if side == "left":
                             px, py = pt.x() - pw - 10.0, pt.y() - ph / 2.0
                         elif side == "right":
@@ -1211,7 +1212,9 @@ class AtlasCanvas(QWidget):
         if self._separate_screens(tile):
             screens = (self.display_rect(peer, display) for display in tile["displays"])
             rect = max(screens, key=lambda screen: (screen.right(), screen.bottom())).adjusted(2, 2, -2, -2)
-        size = min(RESIZE_GRIP, rect.width(), rect.height())
+        if min(rect.width(), rect.height()) < 2 * RESIZE_GRIP:
+            return None
+        size = RESIZE_GRIP
         grip = QRectF(rect.right()-size, rect.bottom()-size, size, size)
         for other, tile in self.tiles.items():
             if other == peer or other in self.shelf_ids:
@@ -1246,22 +1249,32 @@ class AtlasCanvas(QWidget):
             return
         visible = {key: tile for key, tile in self.tiles.items() if key not in self.shelf_ids}
         if not visible:
+            self.viewport.geometry = None
+            self.viewport.reset()
             self._bounds, self._scale = (0, 0, 1, 1), 1.0
             self._origin = QPointF(12, 12)
             return
-        frames = [frame for tile in visible.values() for frame in ways._display_frames(tile)]
-        left = min([tile["x"] for tile in visible.values()] + [frame["x"] for frame in frames])
-        top = min([tile["y"] for tile in visible.values()] + [frame["y"] for frame in frames])
-        right = max([tile["x"] + tile["w"] for tile in visible.values()] +
-                    [frame["x"] + frame["w"] for frame in frames])
-        bottom = max([tile["y"] + tile["h"] for tile in visible.values()] +
-                     [frame["y"] + frame["h"] for frame in frames])
-        cx, cy = (left+right)/2, (top+bottom)/2
-        self._bounds = (cx, cy, right-left, bottom-top)
-        room_w, room_h = max(1, self.width()-24), max(1, self.height()-54)
-        scale = min(room_w/max(1, right-left), room_h/max(1, bottom-top))
-        self._scale = scale if self.ledger_height else min(scale, 1.0)
-        self._origin = QPointF(self.width()/2, self.height()/2)
+        frames = [frame for key in sorted(visible) for frame in ways._display_frames(visible[key])]
+        cx, cy, width, height, self._scale, ox, oy = self.viewport.fit(
+            [(f["x"], f["y"], f["w"], f["h"]) for f in frames], self.width(), self.height())
+        self._bounds = (cx, cy, width, height)
+        self._origin = QPointF(ox, oy)
+
+    def fit_map(self):
+        self.viewport.reset()
+        self._geometry()
+        self.update()
+
+    @theme.qt_override
+    def wheelEvent(self, event):
+        if not self._drag and self._segment_drag is None:
+            self._geometry()
+            delta = event.pixelDelta().y() / 180 if not event.pixelDelta().isNull() else event.angleDelta().y() / 600
+            point = event.position()
+            self.viewport.zoom_at(point.x(), point.y(), self.width(), self.height(), delta)
+            self._geometry()
+            self.update()
+        event.accept()
 
     @theme.qt_override
     def resizeEvent(self, event):
@@ -1301,6 +1314,12 @@ class AtlasCanvas(QWidget):
         centred = ways.place_beside({own_id: self.tiles[own_id], self.selected: tile},
                                     own_id, self.selected, side)
         return (tile["x"], tile["y"]) != (centred["x"], centred["y"])
+
+    def refresh_fonts(self):
+        # theme font hook: both controls float over the map at a fixed size.
+        self.recentre_button.setFixedSize(theme.widen_with_text(76), theme.grow_with_text(26))
+        self.rename_edit.setFixedHeight(theme.grow_with_text(28))
+        self.update()
 
     def _sync_recentre(self):
         button = self.recentre_button
@@ -1489,6 +1508,8 @@ class AtlasCanvas(QWidget):
         self.wrap_label_rects = []
         if rect.height() < 78:
             return
+        row_height = theme.grow_with_text(16)
+        pitch = row_height + 2
         painter.setFont(theme.font(tokens.TYPE["small"]))
         metrics = painter.fontMetrics()
         order = {"merged": 0, "top": 0, "left": 1, "right": 2, "bottom": 3}
@@ -1514,21 +1535,21 @@ class AtlasCanvas(QWidget):
                 rows[-1].append(label)
             else:
                 rows.append([label])
-        first, last = rect.top() + 51, rect.bottom() - 22
-        room = int((last - first) // 18) + 1 if last >= first else 0
+        first, last = rect.top() + 35 + row_height, rect.bottom() - 6 - row_height
+        room = int((last - first) // pitch) + 1 if last >= first else 0
         wanted = {"top": first, "merged": first, "left": rect.center().y() + 10,
                   "right": rect.center().y() + 10, "bottom": last}
         tops = []
         for row in rows[:room]:
-            tops.append(max(min(last, wanted[row[0][0]]), tops[-1] + 18 if tops else first))
+            tops.append(max(min(last, wanted[row[0][0]]), tops[-1] + pitch if tops else first))
         for index in range(len(tops) - 1, -1, -1):
-            tops[index] = min(tops[index], last if index == len(tops) - 1 else tops[index + 1] - 18)
+            tops[index] = min(tops[index], last if index == len(tops) - 1 else tops[index + 1] - pitch)
         for top, row in zip(tops, rows):
             for side, text, kept, alpha, width in row:
                 ink = _colour("ink_3", .8) if kept else _colour("signal", alpha)
                 x = (rect.left() + 26 if side == "left" else rect.right() - 26 - width if side == "right"
                      else rect.right() - 12 - width)
-                box = QRectF(x, top, width + 1, 16)
+                box = QRectF(x, top, width + 1, row_height)
                 if side in ("left", "right"):
                     self._paint_push_arrow(painter, QPointF(rect.left() + 16 if side == "left" else rect.right() - 16,
                                                             box.center().y()), side, ink)
@@ -1646,7 +1667,8 @@ class AtlasCanvas(QWidget):
 
     def _shows_cycle(self, peer):
         return (not self.remote and not self.read_only and self.cycle_mode == "ticked"
-                and peer != self._own_id() and peer not in self.shelf_ids)
+                and peer != self._own_id() and peer not in self.shelf_ids
+                and min(self.tile_rect(peer).width(), self.tile_rect(peer).height()) >= 30)
 
     @staticmethod
     def _cycle_box(rect):
@@ -1742,7 +1764,8 @@ class AtlasCanvas(QWidget):
                 box = QRectF(frame.left() + 5, frame.bottom() - 15, 16, 14)
             else:
                 box = QRectF(frame.left() + 6, frame.bottom() - 21, 18, 16)
-            boxes.append((display, number, box))
+            if frame.contains(box):
+                boxes.append((display, number, box))
         return boxes
 
     @staticmethod
@@ -1786,6 +1809,8 @@ class AtlasCanvas(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(_colour("ground" if inactive else "well" if is_own else "panel"))
             painter.drawRoundedRect(self.tile_rect(peer), tokens.RADIUS["button"], tokens.RADIUS["button"])
+        occupied = [self.display_rect(peer, frame["display"]) for peer, tile in self.tiles.items()
+                    if peer not in self.shelf_ids for frame in ways._display_frames(tile)]
         for peer, tile in self.tiles.items():
             if peer in self.shelf_ids:
                 continue
@@ -1818,7 +1843,8 @@ class AtlasCanvas(QWidget):
                 screen_boxes = []
                 for screen in ways._display_frames(tile):
                     full = self.display_rect(peer, screen["display"])
-                    screen_rect = full.adjusted(2, 2, -2, -2)
+                    inset = min(2, full.width() / 4, full.height() / 4)
+                    screen_rect = full.adjusted(inset, inset, -inset, -inset)
                     screen_boxes.append((screen["display"], screen_rect))
                     painter.setPen(QPen(_colour(line), 2.0 if outlined else 1.0, pen_style))
                     painter.setBrush(_colour("ground" if inactive else "well" if is_own else "panel"))
@@ -1828,8 +1854,10 @@ class AtlasCanvas(QWidget):
                         painter.setBrush(Qt.BrushStyle.NoBrush)
                         painter.drawRoundedRect(screen_rect, 4, 4)
                     locked_screen = self._is_screen_locked(peer, str(screen["display"]))
-                    if locked_screen and self.easy_mode:
+                    if locked_screen and self.easy_mode and min(screen_rect.width(), screen_rect.height()) >= 24:
                         self.lock_glyph_rects[(peer, str(screen["display"]))] = self._paint_lock_glyph(painter, screen_rect)
+                    if screen_rect.width() < 28 or screen_rect.height() < 56:
+                        continue
                     pad = 6.0
                     screen_num = all_numbers.get(screen["display"], 1)
                     custom_name = self._screen_name(peer, screen["display"])
@@ -1839,12 +1867,12 @@ class AtlasCanvas(QWidget):
                     title_rect = QRectF(screen_rect.left() + pad, top,
                                         max(1.0, screen_rect.width() - 2 * pad), 14)
                     painter.setPen(_colour("ink"))
-                    painter.setFont(theme.font(tokens.TYPE["small"], 600))
+                    painter.setFont(theme.fitted_font(tokens.TYPE["small"], 600, height=title_rect.height()))
                     title = self.labels.get(peer, tr("an unknown computer"))
                     painter.drawText(title_rect, Qt.AlignmentFlag.AlignCenter,
                                      painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight,
                                                                       round(title_rect.width())))
-                    label_room = self._beside_display_numbers(title_rect.translated(0, 13), badge_rects)
+                    label_room = self._beside_display_numbers(title_rect.translated(0, 14), badge_rects)
                     painter.setPen(_colour("ink_2"))
                     font, label = fitted_screen_label(screen_label, screen_num, label_room.width(),
                                                       custom=bool(custom_name))
@@ -1852,11 +1880,11 @@ class AtlasCanvas(QWidget):
                     painter.drawText(label_room, Qt.AlignmentFlag.AlignCenter, label)
                     self.screen_title_rects[(peer, str(screen["display"]))] = title_rect
                     self.screen_label_rects[(peer, str(screen["display"]))] = label_room
-                    if screen_rect.width() >= 24 and screen_rect.height() >= 28:
+                    if screen_rect.width() >= 54 and screen_rect.height() >= 64:
                         ownership = getattr(self, "display_peer_labels", {}).get(screen["display"], "") if is_own else ""
                         if ownership:
                             painter.setPen(_colour("ink_2"))
-                            painter.setFont(theme.font(tokens.TYPE["small"]))
+                            painter.setFont(theme.fitted_font(tokens.TYPE["small"], height=badge_space))
                             painter.drawText(screen_rect.adjusted(26, 0, -6, -4),
                                              Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight,
                                              painter.fontMetrics().elidedText(ownership, Qt.TextElideMode.ElideRight,
@@ -1876,30 +1904,36 @@ class AtlasCanvas(QWidget):
             legacy = state_data.get("legacy", False)
             if not separate:
                 first_disp = str(next(iter(displays), "0"))
-                if self._is_screen_locked(peer, first_disp) and self.easy_mode:
+                if self._is_screen_locked(peer, first_disp) and self.easy_mode and min(rect.width(), rect.height()) >= 24:
                     self.lock_glyph_rects[(peer, first_disp)] = self._paint_lock_glyph(painter, rect)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(_colour(dot_colour))
+                # The screen's row grows with the text where the tile has the height to give.
+                detail_height = min(theme.grow_with_text(16), max(16, words.height() - 48))
                 if words.height() >= 48 and words.width() >= 54:
-                    painter.drawEllipse(QPointF(words.left() + 15, words.top() + 39), 3, 3)
+                    painter.drawEllipse(QPointF(words.left() + 15, words.top() + 31 + detail_height / 2), 3, 3)
                 if self._hover == peer and not chosen and not is_own:
                     painter.setPen(QPen(_colour("ink_3"), 1.0))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.drawRoundedRect(rect, 4, 4)
                 painter.setPen(_colour("ink"))
-                painter.setFont(theme.font(10 if words.height() < 32 else tokens.TYPE["body"], 650))
                 title_room = self._title_rect(peer, rect)
-                self.screen_title_rects[(peer, first_disp)] = title_room
-                if not title_room.isEmpty():
+                painter.setFont(theme.font(10, 650, exact=True) if words.height() < 32 else
+                                theme.fitted_font(tokens.TYPE["body"], 650, height=title_room.height(),
+                                                  width=title_room.width(), text=title))
+                if title_room.width() >= 12 and title_room.height() >= painter.fontMetrics().height():
+                    self.screen_title_rects[(peer, first_disp)] = title_room
                     painter.drawText(title_room, Qt.AlignmentFlag.AlignCenter,
                                      painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight,
                                                                       max(1, round(title_room.width()))))
                 detail = self._screen_label(peer, first_disp, 1)
                 if detail and words.height() >= 48 and words.width() >= 54:
                     painter.setPen(_colour("ink_2"))
-                    painter.setFont(theme.font(tokens.TYPE["note"]))
                     detail_room = self._beside_display_numbers(
-                        QRectF(words.left() + 24, words.top() + 31, max(1, words.width() - 36), 16), badge_rects)
+                        QRectF(words.left() + 24, words.top() + 31, max(1, words.width() - 36), detail_height),
+                        badge_rects)
+                    painter.setFont(theme.fitted_font(tokens.TYPE["note"], height=detail_height,
+                                                      width=detail_room.width(), text=detail))
                     self.screen_label_rects[(peer, first_disp)] = detail_room
                     painter.drawText(detail_room,
                                      Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
@@ -1931,7 +1965,7 @@ class AtlasCanvas(QWidget):
                 pill_text = fm.elidedText(foot, Qt.TextElideMode.ElideRight,
                                           max(64, round(cluster_rect.width() + 24)))
                 pill_w = fm.horizontalAdvance(pill_text) + 16.0
-                pill_h = 17.0
+                pill_h = float(theme.grow_with_text(17))
                 pill_y = min(self.height() - pill_h - 3.0, cluster_rect.bottom() + 5.0)
                 pill_rect = QRectF(cluster_rect.center().x() - pill_w / 2.0, pill_y, pill_w, pill_h)
                 is_cross = foot == tr("Crosses") or foot == "Crosses"
@@ -1939,16 +1973,18 @@ class AtlasCanvas(QWidget):
                 fg = "signal" if is_cross else "amber" if is_warn else "ink_3"
                 painter.setPen(QPen(_colour("rule"), 1.0))
                 painter.setBrush(_colour("signal_dim") if is_cross else _colour("amber", 0.16) if is_warn else _colour("panel"))
-                painter.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0)
-                painter.setPen(_colour(fg))
-                painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, pill_text)
-                self.footer_pill_rects[peer] = pill_rect
+                if QRectF(self.rect()).contains(pill_rect) and not any(pill_rect.intersects(box) for box in occupied):
+                    painter.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0)
+                    painter.setPen(_colour(fg))
+                    painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, pill_text)
+                    self.footer_pill_rects[peer] = pill_rect
+                    occupied.append(pill_rect)
             for display, number, number_box in number_boxes:
                 self.display_number_rects.append((peer, display, number, number_box))
                 painter.setPen(QPen(_colour("edge"), 1.0))
                 painter.setBrush(_colour("ground"))
                 painter.drawRoundedRect(number_box, 3, 3)
-                painter.setFont(theme.mono_font(7 if rect.height() < 32 else 8 if rect.height() < 44 else 10, 700))
+                painter.setFont(theme.mono_font(7 if rect.height() < 32 else 8 if rect.height() < 44 else 10, 700, exact=True))
                 painter.setPen(_colour("ink"))
                 painter.drawText(number_box, Qt.AlignmentFlag.AlignCenter, str(number))
             if self._shows_cycle(peer):
@@ -2121,7 +2157,8 @@ class AtlasCanvas(QWidget):
             painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
             label = f"{editor.resistance_value(key)} px"
             width = painter.fontMetrics().horizontalAdvance(label) + 12
-            candidates = [QRectF(x1 + (x2 - x1) * at - width / 2, y1 + (y2 - y1) * at - 9, width, 18)
+            height = max(18, painter.fontMetrics().height() + 2)
+            candidates = [QRectF(x1 + (x2 - x1) * at - width / 2, y1 + (y2 - y1) * at - height / 2, width, height)
                           for at in (0.68, 0.8, 0.55, 0.2)]
             rect = next((choice for choice in candidates if self.rect().contains(choice.toAlignedRect())
                          and not any(choice.intersects(other) for other in occupied)), candidates[0])
@@ -2412,7 +2449,9 @@ class AtlasCanvas(QWidget):
                 self.setToolTip(tr("Click to edit; + to split"))
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif easy_edge is not None:
-            self.setToolTip(tr("Click to change what this edge or corner does."))
+            name = self.labels.get(hovered, "") if hovered else ""
+            screen = self._screen_name(hovered, display) if display is not None else ""
+            self.setToolTip("\n".join(filter(None, (name, screen, tr("Click to change what this edge or corner does.")))))
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif resize_peer is not None:
             self.setToolTip(self.labels.get(resize_peer, ""))
@@ -2421,7 +2460,9 @@ class AtlasCanvas(QWidget):
             self.setToolTip(self._third_tooltip(*third))
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
-            self.setToolTip(self.labels.get(hovered, "") if hovered else "")
+            name = self.labels.get(hovered, "") if hovered else ""
+            screen = self._screen_name(hovered, display) if display is not None else ""
+            self.setToolTip("\n".join(filter(None, (name, screen))))
             can_drag_display = display is not None and self._separate_screens(self.tiles[hovered]) if hovered in self.tiles else False
             self.setCursor(Qt.CursorShape.OpenHandCursor if hovered and (can_drag_display or hovered != self._own_id()) and not self.read_only
                            else Qt.CursorShape.PointingHandCursor if hovered and self.profile_mode
@@ -3055,9 +3096,9 @@ class PushStrip(QSlider):
         painter.setBrush(_colour("resistance_flash" if self._crossing else "ink"))
         painter.drawEllipse(QPointF(thumb_x, track.center().y()), 5.5, 5.5)
 
-        painter.setFont(theme.font(tokens.TYPE["note"]))
+        labels = QRectF(left, 23, span, min(self.HEIGHT - 23, theme.grow_with_text(17)))
+        painter.setFont(theme.fitted_font(tokens.TYPE["note"], height=labels.height()))
         painter.setPen(_colour("ink_2"))
-        labels = QRectF(left, 23, span, 17)
         for word, alignment in ((trc("push distance", "Light"), Qt.AlignmentFlag.AlignLeft),
                                 (trc("push distance", "Normal"), Qt.AlignmentFlag.AlignHCenter),
                                 (trc("push distance", "Firm"), Qt.AlignmentFlag.AlignRight)):

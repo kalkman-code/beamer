@@ -411,8 +411,12 @@ class AdapterTraceTests(unittest.TestCase):
         import threading
         from types import SimpleNamespace
         from core.tests.app_methods import load_methods
-        adapter = load_methods("mac_app/bridge.py", "KVMController", ["_check_tap_watchdog"],
-                               {"TAP_HID_CLOCK_SLACK_SECONDS": .05, "TAP_HID_STALL_SECONDS": 2.0})
+        import math
+        adapter = load_methods("mac_app/bridge.py", "KVMController",
+                               ["_check_tap_watchdog", "_seconds_since_tap_input"],
+                               {"TAP_HID_CLOCK_SLACK_SECONDS": .05, "TAP_HID_STALL_SECONDS": 2.0,
+                                "TAP_HID_EVENT_LABELS": (("kCGEventMouseMoved", "mouse_moved"),),
+                                "math": math})
         item = adapter()
         peer = protocol.id_text(bytes([2]) * 16)
         item.owner = SimpleNamespace(on=peer)

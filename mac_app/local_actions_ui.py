@@ -704,7 +704,7 @@ class Editor:
         row = next((row for row in self.controller.cfg.virtual_desktops["actions"] if row["id"] == self.saved.value), {})
         state = tr("Limited detection")
         try:
-            permission = self.controller.local_actions_backend.state()["permission"]
+            permission = self.controller.local_actions_backend.state(log_blocked=False)["permission"]
         except Exception:
             permission = False
         if not permission:

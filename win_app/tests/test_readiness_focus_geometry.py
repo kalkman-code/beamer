@@ -194,6 +194,8 @@ class ReadinessFocusGeometry(unittest.TestCase):
         # Reserve a wrapped firewall status taller than the viewport to exercise the same fallback
         # at every size, independent of font metrics and the actual platform's status message.
         window.firewall_button.setEnabled(False)
+        if window.secure_input_settings is not None:
+            window.secure_input_settings.setEnabled(False)
         window.firewall_note.setMinimumHeight(max(height for _, height in SETTINGS_SIZES))
         # Set up again is offered only once first-run setup is closed. On Linux the missing grants the jump
         # simulates are a setup step, so skip setup in that same state, as a user would.

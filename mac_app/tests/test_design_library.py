@@ -79,8 +79,13 @@ class DesignLibraryTests(unittest.TestCase):
 
     def test_selection_and_preview_expose_accessible_names(self):
         self.assertEqual(self.sheet.choice.accessibilityLabel(), "Saved design")
+        self.assertTrue(self.sheet.window.autorecalculatesKeyViewLoop())
+        self.assertEqual(self.sheet.window.initialFirstResponder(), self.sheet.choice)
         entry = self.selected("Quiet")
-        self.assertEqual(self.sheet.preview_host.arrangedSubviews()[0].accessibilityLabel(),
+        preview = self.sheet.preview_host.arrangedSubviews()[0]
+        self.assertTrue(preview.isAccessibilityElement())
+        self.assertEqual(preview.accessibilityRole(), AppKit.NSAccessibilityImageRole)
+        self.assertEqual(preview.accessibilityLabel(),
                          "Still preview of selected crossing design")
         self.assertEqual(self.sheet.choice.titleOfSelectedItem(), "Quiet")
         self.assertEqual(self.flow.library.get(entry["id"])["preset"]["name"], "Quiet")
@@ -98,14 +103,50 @@ class DesignLibraryTests(unittest.TestCase):
         self.assertEqual(self.commits, [])
 
     def test_follow_lock_keeps_save_and_import_but_prevents_apply(self):
+        self.assertIn("available offline", self.sheet.follow_note.view.stringValue())
         self.locked = True
         self.selected()
+        self.assertIn("Choose None in Match design with", self.sheet.follow_note.view.stringValue())
         self.assertFalse(self.sheet.buttons["Apply"].view.isEnabled())
         self.assertTrue(self.sheet.buttons["Save current"].view.isEnabled())
         self.assertTrue(self.sheet.buttons["Import"].view.isEnabled())
         self.sheet.guard(lambda: self.sheet.action("Apply"))
         self.assertIn("Choose None in Match design with", self.sheet.error.view.stringValue())
         self.assertEqual(self.commits, [])
+        self.locked = False
+        self.sheet.refresh()
+        self.assertIn("available offline", self.sheet.follow_note.view.stringValue())
+        self.assertTrue(self.sheet.buttons["Apply"].view.isEnabled())
+
+    def test_button_rows_use_responsive_rows_and_embedded_escape_restores_focus(self):
+        import widgets
+
+        self.assertEqual(len(self.sheet.button_rows), 3)
+        for row in self.sheet.button_rows:
+            self.assertIsInstance(row, widgets.ResponsiveRow)
+        trigger = widgets.Button("Saved designs…", self.sheet, "act:", scale="small")
+        host_view = widgets.stack(spacing=8)
+        host = SimpleNamespace(
+            logger=self.host.logger,
+            window=self.host.window,
+            design_library_host=host_view,
+            saved_designs_button=trigger,
+        )
+        embedded = design_library.LibrarySheet.alloc().initWithHost_flow_capability_embedded_(
+            host, self.flow, "Synthetic", True)
+        content = self.host.window.contentView()
+        content.addSubview_(trigger.view)
+        content.addSubview_(host_view)
+        widgets.add(host_view, embedded.body)
+        try:
+            self.host.window.makeFirstResponder_(embedded.buttons["Close"].view)
+            embedded.body.cancelOperation_(None)
+            self.assertTrue(host_view.isHidden())
+            self.assertEqual(self.host.window.firstResponder(), trigger.view)
+        finally:
+            self.host.window.makeFirstResponder_(None)
+            host_view.removeFromSuperview()
+            trigger.view.removeFromSuperview()
 
     def test_apply_then_undo_preserves_machine_policy(self):
         entry = self.selected()

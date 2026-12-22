@@ -33,6 +33,20 @@ class InternalSeamTests(unittest.TestCase):
             capture_win.internal_seam_position((105, 50), self.monitors, self.display_map, [edge]),
             (99, 50),
         )
+        self.assertEqual(
+            capture_win.internal_seam_position((105, 50), self.monitors, self.display_map, [edge], before=(95, 50)),
+            (99, 50),
+        )
+
+    def test_moving_inside_adjacent_monitor_does_not_clip_back_to_neighbours_armed_seam(self):
+        display_map = {"left": self.left, "right": self.right}
+        models = [ReturnEdge("right", display="left"), ReturnEdge("left", display="right")]
+        self.assertIsNone(
+            capture_win.internal_seam_position((124, 50), self.monitors, display_map, models, before=(100, 50))
+        )
+        self.assertIsNone(
+            capture_win.internal_seam_position((75, 50), self.monitors, display_map, models, before=(99, 50))
+        )
 
     def test_only_the_armed_display_edge_holds_and_only_on_its_third(self):
         edge = PartEdge("right", {"start"}, display="left")
@@ -99,6 +113,44 @@ class InternalSeamTests(unittest.TestCase):
 
         self.assertEqual(result, 99)
         on_mouse.assert_called_once()
+
+    def test_desktop_switch_resync_refreshes_pointer_before_internal_seam_check(self):
+        import desktop_win
+
+        display_map = {"left": self.left, "right": self.right}
+        models = [ReturnEdge("right", display="left"), ReturnEdge("left", display="right")]
+        hooks = capture_win.Hooks(
+            Mock(),
+            Mock(return_value=False),
+            Mock(),
+            on_seam=lambda x, y, before=None: capture_win.internal_seam_position(
+                (x, y), self.monitors, display_map, models, before=before
+            ),
+        )
+        hooks.sync_pointer_position((50, 50))
+        user32 = Mock()
+        user32.GetAsyncKeyState.return_value = 0
+        user32.SetCursorPos.return_value = 1
+        user32.CallNextHookEx.return_value = 0
+
+        def get_cursor_pos(ptr):
+            ptr._obj.x = 150
+            ptr._obj.y = 50
+            return 1
+
+        user32.GetCursorPos.side_effect = get_cursor_pos
+        data = MouseData(HookPoint(155, 50), 0, 0, 0, 0)
+
+        with patch.object(desktop_win, "_on_default_desktop", return_value=True), \
+                patch.object(capture_win, "MSLLHOOKSTRUCT", MouseData, create=True), \
+                patch.object(capture_win, "POINT", HookPoint, create=True), \
+                patch.object(capture_win, "user32", user32):
+            hooks._window_proc(0, capture_win.WM_MODIFIER_RESYNC, 0, 0)
+            result = hooks._mouse_proc(capture_win.HC_ACTION, capture_win.WM_MOUSEMOVE, ctypes.byref(data))
+
+        self.assertEqual(result, 0)
+        user32.SetCursorPos.assert_not_called()
+        self.assertEqual(hooks.pointer_position(), (155, 50))
 
 
 if __name__ == "__main__":

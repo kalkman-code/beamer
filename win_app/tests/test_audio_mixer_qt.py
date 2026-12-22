@@ -127,6 +127,42 @@ class QtAudioMixerTests(unittest.TestCase):
         self.addCleanup(page.close)
         return page, fixture, open_computers
 
+    def test_level_here_is_off_until_its_own_switch_is_on(self):
+        page, fixture, _ = self.make_page('linux')
+        self.assertIsNone(page.local_row.here_slider)
+        self.assertTrue(page.local_row.local_mute_button.isHidden())
+        self.assertFalse(page.set_local_mix(shared_here_volume=10))
+        self.assertNotIn('shared_here_volume', fixture.settings['audio_follow'])
+
+    @patch.object(feature_flags, 'AUDIO_LOCAL_LEVEL_ENABLED', True)
+    def test_level_here_changes_only_what_shared_apps_play_on_this_computer(self):
+        for platform in ('windows', 'linux'):
+            with self.subTest(platform=platform):
+                page, fixture, _ = self.make_page(platform)
+                fixture.switch_model['capabilities']['supports_per_app_remote_only'] = True
+                page.set_local_route(PEER)
+                local = page.local_row
+                self.assertFalse(local.here_row.isHidden())
+                self.assertFalse(local.local_mute_button.isHidden())
+                self.assertIn('Volume here', local.here_slider.accessibleName())
+                self.assertEqual(local.here_slider.accessibleDescription(), 'Shared apps only')
+                local.here_slider.setValue(35)
+                prefs = fixture.settings['audio_follow']
+                self.assertEqual((prefs['shared_here_volume'], prefs['local_volume']), (35, 100))
+                self.assertNotIn('mute_shared_here', prefs)
+                self.assertEqual(local.here_label.text(), '35%')
+                local.local_mute_button.click()
+                self.assertEqual(local.here_slider.value(), 35)  # Unmuting returns to the chosen level.
+                self.assertTrue(local.here_slider.property('quiet'))
+                self.assertTrue(local.here_note.isHidden())
+                fixture.switch_model['local_playback_problem'] = 'full'
+                page.refresh()
+                self.assertFalse(local.here_note.isHidden())
+                self.assertIn('normal volume', local.here_note.text())
+                fixture.switch_model['capabilities']['supports_local_level'] = False
+                page.refresh()
+                self.assertTrue(local.here_row.isHidden())
+
     def test_live_meters_do_not_rebuild_rows_discover_apps_or_keep_ticking_when_hidden(self):
         page, service, _ = self.make_page()
         service.mixer_levels = Mock(return_value=service.switch_model)

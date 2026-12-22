@@ -1,10 +1,13 @@
-# Pocket and mobile pairing stay out of 1.6.1.
+# Pocket and mobile pairing stay out of 1.6.4.
 PAIRING_QR_VISIBLE = False
 PHONE_FEATURES = False
 AUDIO_FOLLOW_ENABLED = True
 # Virtual audio switch and per-app/per-computer mixer are on by default on desktop.
 AUDIO_SWITCH_ENABLED = True
 AUDIO_MIXER_ENABLED = True
+# A level (not just a mute) for shared apps on the computer that sends them, and Mute here on Linux.
+# Off until each platform has been heard on real devices: see docs/feature-flags.md.
+AUDIO_LOCAL_LEVEL_ENABLED = False
 # Paired setup ("Set up once") is on by default in 1.6.2 test builds.
 PAIRED_SETUP_ENABLED = True
 # Compatibility builds can inspect saved 1.6 zones with the old editor.
@@ -28,6 +31,9 @@ LOCAL_CONTROL_ENABLED = True
 PRESENTER_LENS_ENABLED = False
 MULTI_INTERFACE_FAILOVER_ENABLED = True
 NATIVE_LINUX_PACKAGES_ENABLED = True
+# The Text size choice on the Windows and Linux App page (GitHub issue 82). Off hides the row and
+# draws every size at Standard; a saved choice is kept.
+UI_TEXT_SIZE_ENABLED = True
 # The 1.5.21 secure desktop service: per-computer administrator approval and its input
 # receiver at sign-in, the lock screen and UAC.
 SECURE_DESKTOP_SERVICE_ENABLED = True
@@ -56,6 +62,10 @@ def edge_actions_enabled():
 
 def audio_mixer_enabled():
     return bool(AUDIO_SWITCH_ENABLED and AUDIO_MIXER_ENABLED)
+
+
+def audio_local_level_enabled():
+    return bool(audio_mixer_enabled() and AUDIO_LOCAL_LEVEL_ENABLED)
 
 
 ANDROID_REVERSE_ENABLED = False

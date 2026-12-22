@@ -7,6 +7,8 @@ import AppKit
 import Quartz
 import objc
 
+import closed_rows
+
 DURATION = 0.2
 # Hiding runs as a fade and then the collapse, each this long, so the row has gone before the rows
 # under it close the gap over where it was.
@@ -147,6 +149,8 @@ STACK_FILL = "widgets.stack_fill"
 
 def set_hidden_now(view, hidden):
     """Hidden arranged roots must stop pulling their subtrees through every width change."""
+    if not hidden:
+        closed_rows.bring_back(view)
     # Associated, not a Python attribute: most roots are plain NSStackView or NSTextField
     # instances, which cannot carry one. The view retains the fill and frees it with itself.
     fill = objc.getAssociatedObject(view, STACK_FILL)
@@ -164,6 +168,9 @@ def set_hidden(view, hidden, done=None):
     or open its space, so the page does not jump under the pointer. `done` runs once a hide has
     collapsed, or at once when there is nothing to move."""
     hidden = bool(hidden)
+    if not hidden:
+        # Back in its stack first: whether this moves, and from where, is asked of the window.
+        closed_rows.bring_back(view)
     serial, target = _state(view)
     # Called again for where it is already going, as the window's refresh does several times a
     # second, it leaves a move in flight alone.

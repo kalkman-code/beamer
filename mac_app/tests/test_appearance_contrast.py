@@ -157,6 +157,7 @@ class AppearanceContrast(unittest.TestCase):
                               "linked": True, "side": "right", "side_set_at": 100,
                               "side_by": settings["machine_id"]}]
         settings["zones"] = [{"peer": PEER, "kind": "edge"}]
+        settings["files_destination"] = str(Path(cls.directory.name) / "Downloads" / "Beamer")
         store.save_settings(settings)
         logger = logging.getLogger("test-appearance-contrast")
         book, identity = bridge.links_from_store(store, "1.5.0")
@@ -167,12 +168,12 @@ class AppearanceContrast(unittest.TestCase):
         controller.start_input_capture = mock.Mock()
         cls.later = mock.patch.object(kvm_bridge_app.AppHelper, "callLater", lambda _delay, _call: None)
         cls.later.start()
-        with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
-                mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
-            cls.control = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                controller, store, logger)
-            from test_window_geometry import preload_pages
-            preload_pages(cls.control)
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=cls.addClassCleanup, shell_windows=[])
+        cls.control = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
+            controller, store, logger)
+        from test_window_geometry import preload_pages
+        preload_pages(cls.control)
         cls.control.windows_input = mock.Mock()
         cls.control.windows_input.server.links.return_value = []
         cls.control.windows_input.server.owner = None

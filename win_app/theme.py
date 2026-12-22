@@ -17,7 +17,7 @@ import weakref
 
 import titlebar
 import tokens
-from core import ui_font
+from core import ui_font, ui_text_size
 
 _OVERRIDE_LOG = logging.getLogger("beamer.qt_override")
 # What a guarded override answers when even the base class cannot, so Qt still receives a value
@@ -74,9 +74,12 @@ _appearance_event_filter = None
 _appearance_main_window = None
 
 _sans = "Segoe UI"
+_sans_chain: tuple[str, ...] = ("Segoe UI",)
 _mono = "Consolas"
 _font_choice = ui_font.DEFAULT
+_text_size = ui_text_size.DEFAULT
 _registered_font_paths: dict[str, set[str]] = {}
+_registered_substitutions: set[str] = set()
 _bundled_loaded: set[str] = set()
 _seen_sans_families: set[str] = {"Segoe UI", tokens.UI_FAMILY}
 _seen_mono_families: set[str] = {"Consolas", tokens.MONO_FAMILY}
@@ -133,7 +136,27 @@ def _available_qt_families() -> set[str] | None:
     return available or None
 
 
-def init_fonts(choice: str | None = None) -> None:
+def _register_font_fallbacks(*, platform: str | None = None) -> tuple[str, ...]:
+    """Register Windows Cyrillic, Greek and CJK fallbacks for bundled Hanken Grotesk."""
+    from PySide6.QtGui import QFont
+
+    family = ui_font.BUNDLED_SANS
+    fallbacks = ui_font.sans_fallbacks(family, platform=platform)
+    if fallbacks:
+        existing = list(QFont.substitutes(family))
+        wanted_keys = {name.casefold() for name in fallbacks}
+        ordered = list(fallbacks) + [name for name in existing if name.casefold() not in wanted_keys]
+        if [name.casefold() for name in existing] != [name.casefold() for name in ordered]:
+            QFont.removeSubstitutions(family)
+            QFont.insertSubstitutions(family, ordered)
+        _registered_substitutions.add(family)
+    elif family in _registered_substitutions:
+        QFont.removeSubstitutions(family)
+        _registered_substitutions.discard(family)
+    return fallbacks
+
+
+def init_fonts(choice: str | None = None, *, platform: str | None = None) -> None:
     """Loads the bundled faces and resolves the active UI font choice. A bundled face that
     fails to load falls back cleanly to the platform's system UI font."""
     global _bundled_loaded
@@ -153,16 +176,46 @@ def init_fonts(choice: str | None = None) -> None:
                 _registered_font_paths[path] = cached
         loaded.update(cached)
     _bundled_loaded = loaded
-    set_ui_font(_font_choice if choice is None else choice)
+    _register_font_fallbacks(platform=platform)
+    set_ui_font(_font_choice if choice is None else choice, platform=platform)
 
 
 def ui_font_choice() -> str:
     return _font_choice
 
 
+def ui_text_size_choice() -> str:
+    """The text size in use: 'standard' whatever is saved while the feature is off."""
+    return _text_size
+
+
+def set_ui_text_size(choice: str | None) -> bool:
+    """Select the text size for faces made from now on; `apply_ui_text` changes the ones on show."""
+    global _text_size
+    chosen = ui_text_size.active(choice)
+    changed, _text_size = chosen != _text_size, chosen
+    return changed
+
+
+def text_px(size: float) -> int:
+    """The pixels type size `size` is drawn at: for a style sheet, or a box measured in type."""
+    return ui_text_size.pixels(size, _text_size)
+
+
+def grow_with_text(size: float) -> int:
+    """A box or row height drawn around body text, `size` pixels at Standard, with room for the
+    taller line of a larger text size. Use it where a height is a number and not a measurement."""
+    return round(size) + round(1.3 * (text_px(TYPE["body"]) - round(TYPE["body"])))
+
+
+def widen_with_text(width: float) -> int:
+    """A width chosen around body text, `width` pixels at Standard, in step with the text size."""
+    return round(width * text_px(TYPE["body"]) / round(TYPE["body"]))
+
+
 def set_ui_font(choice: str | None = None, *, platform: str | None = None, available=None) -> bool:
     """Select the active UI font choice ('default', 'system', or 'readable') and resolve faces."""
-    global _font_choice, _sans, _mono
+    global _font_choice, _sans, _sans_chain, _mono
     mode = ui_font.normalise(_font_choice if choice is None else choice)
     sys_sans, sys_mono = _system_qt_families()
     families = _available_qt_families() if available is None else available
@@ -173,9 +226,16 @@ def set_ui_font(choice: str | None = None, *, platform: str | None = None, avail
         system_sans=sys_sans,
         system_mono=sys_mono,
     )
-    changed = (_font_choice != mode or _sans != new_sans or _mono != new_mono)
+    new_sans_chain = ui_font.family_chain(new_sans, platform=platform, monospace=False) or (new_sans,)
+    changed = (
+        _font_choice != mode
+        or _sans != new_sans
+        or _sans_chain != new_sans_chain
+        or _mono != new_mono
+    )
     _font_choice = mode
     _sans = new_sans
+    _sans_chain = new_sans_chain
     _mono = new_mono
     _seen_sans_families.add(_sans)
     _seen_mono_families.add(_mono)
@@ -184,6 +244,10 @@ def set_ui_font(choice: str | None = None, *, platform: str | None = None, avail
 
 def sans() -> str:
     return _sans
+
+
+def sans_families() -> tuple[str, ...]:
+    return _sans_chain
 
 
 def mono() -> str:
@@ -358,28 +422,66 @@ def _apply_font_rendering(face, family: str, weight: int, *, monospace: bool = F
     return face
 
 
-def font(size: float, weight: int = 400, *, tabular: bool = False):
+def _qss_font_family(families: tuple[str, ...]) -> str:
+    return ", ".join(f'"{name}"' for name in families)
+
+
+def _apply_families(face, families: tuple[str, ...]) -> None:
+    if families:
+        face.setFamilies(list(families))
+
+
+def font(size: float, weight: int = 400, *, tabular: bool = False, exact: bool = False):
+    """The interface face at type size `size`, drawn at the chosen text size. `exact` draws those
+    pixels whatever the choice, for text fitted to a shape, such as a screen on a map."""
     from PySide6.QtGui import QFont
 
     face = QFont(_sans)
-    face.setPixelSize(max(1, round(size)))
+    _apply_families(face, _sans_chain)
+    face.setPixelSize(max(1, round(size)) if exact else text_px(size))
     return _apply_font_rendering(face, _sans, weight, monospace=False, tabular=tabular)
 
 
-def mono_font(size: float, weight: int = 400):
+def mono_font(size: float, weight: int = 400, *, exact: bool = False):
     from PySide6.QtGui import QFont
 
     face = QFont(_mono)
-    face.setPixelSize(max(1, round(size)))
+    face.setFamilies([_mono])
+    face.setPixelSize(max(1, round(size)) if exact else text_px(size))
     return _apply_font_rendering(face, _mono, weight, monospace=True)
 
 
-def _retarget_qfont(current, *, monospace: bool):
+def fitted_font(size: float, weight: int = 400, *, height: float, width: float | None = None,
+                text: str = "", mono: bool = False):
+    """The face for text painted in a fixed box: the chosen text size, or the largest below it
+    that fits `height` and, given `text`, `width`. Never below Standard, which the box was drawn for."""
+    from PySide6.QtGui import QFontMetrics
+
+    make = mono_font if mono else font
+    standard = max(1, round(size))
+    for pixels in range(text_px(size), standard, -1):
+        face = make(pixels, weight, exact=True)
+        metrics = QFontMetrics(face)
+        if metrics.height() <= height and (width is None or metrics.horizontalAdvance(text) <= width):
+            return face
+    return make(standard, weight, exact=True)
+
+
+def _retarget_qfont(current, *, monospace: bool, drawn_at: str | None = None):
+    """`current` in the active face; from text size `drawn_at` to the active one when given."""
     from PySide6.QtGui import QFont
 
     family = _mono if monospace else _sans
     updated = QFont(current)
-    updated.setFamily(family)
+    _apply_families(updated, (_mono,) if monospace else _sans_chain)
+    drawn = current.pixelSize()
+    if drawn_at is not None and drawn > 0:
+        pixels = text_px(ui_text_size.logical(drawn, drawn_at))
+        if pixels != drawn:
+            updated.setPixelSize(pixels)
+            if current.letterSpacingType() == QFont.SpacingType.AbsoluteSpacing and current.letterSpacing():
+                updated.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing,
+                                         current.letterSpacing() * pixels / drawn)
     tabular = (hasattr(current, "featureValue") and hasattr(QFont, "Tag")
                and current.featureValue(QFont.Tag("tnum")) == 1)
     return _apply_font_rendering(updated, family, int(current.weight()), monospace=monospace, tabular=tabular)
@@ -407,51 +509,129 @@ def _apply_width_floor(widget) -> None:
         widget.setMinimumWidth(width)
 
 
-def refresh_fonts(root) -> None:
-    """Live-update explicit widget fonts inside `root` after `set_ui_font()` changes faces."""
-    from PySide6.QtCore import Qt
+def _managed_face(current) -> bool | None:
+    """Whether `current` is one of Beamer's monospace faces (True), its sans (False) or neither (None)."""
     from PySide6.QtGui import QFont
+
+    family = current.family()
+    if (current.styleHint() == QFont.StyleHint.Monospace or current.fixedPitch()
+            or ui_font.is_mono_family(family) or family in _seen_mono_families):
+        return True
+    return False if ui_font.is_sans_family(family) or family in _seen_sans_families else None
+
+
+def _every_widget(roots) -> list:
+    """`roots` and everything under them, each parent before its children."""
     from PySide6.QtWidgets import QWidget
 
-    for widget in (root, *root.findChildren(QWidget)):
+    return [widget for root in roots for widget in (root, *root.findChildren(QWidget))]
+
+
+def _application_roots(app) -> list:
+    """Every tree of widgets in the process: windows, panels, popups, and a settings page held
+    in the zoom view's scene, which no window lists among its children."""
+    return [window for window in app.topLevelWidgets() if window.parentWidget() is None]
+
+
+def _explicit_faces(widgets) -> list:
+    """Each widget with a Beamer face of its own, with that face as it is drawn now."""
+    from PySide6.QtCore import Qt
+
+    faces = []
+    for widget in widgets:
         if widget.testAttribute(Qt.WidgetAttribute.WA_SetFont):
             current = widget.font()
-            family = current.family()
-            is_mono = (
-                current.styleHint() == QFont.StyleHint.Monospace
-                or current.fixedPitch()
-                or ui_font.is_mono_family(family)
-                or family in _seen_mono_families
-            )
-            is_managed = (
-                is_mono
-                or ui_font.is_sans_family(family)
-                or family in _seen_sans_families
-            )
-            if is_managed:
-                widget.setFont(_retarget_qfont(current, monospace=is_mono))
-        widget.updateGeometry()
-        widget.update()
-    run_font_hooks(root)
+            monospace = _managed_face(current)
+            if monospace is not None:
+                faces.append((widget, current, monospace))
+    return faces
 
 
 def run_font_hooks(root) -> None:
-    """Re-measure what was measured from text: width floors and `refresh_fonts` hooks under `root`.
+    """Re-measure everything under `root` that was measured from text. See `_remeasure`."""
+    _remeasure((root,))
 
-    Hooks run after every face is retargeted: a parent's hook re-measures its children's text
-    (#82, #48). Children run first (findChildren lists a parent before its children), so a
-    parent reads hints its children already re-measured: an option row decides whether to
-    stack from its segmented control's new width, not the old face's (windows-82). A fresh start
-    runs them too, once the window's style sheet has given every widget its final face, so both
-    measure the same text in the same face.
+
+def _run_font_hook(widget) -> None:
+    refresh = getattr(widget, "refresh_fonts", None)
+    if callable(refresh):
+        refresh()
+
+
+def _measure_safely(widget, measure) -> None:
+    """Run `measure(widget)` and keep a failure to that widget: a switch covers the whole process,
+    and one page's fault must not leave every page after it in the old face."""
+    from shiboken6 import isValid
+
+    try:
+        measure(widget)
+    except Exception as error:
+        # A row taken out of its page outlives the control it named, until it is collected.
+        dismantled = isinstance(error, RuntimeError) and "already deleted" in str(error)
+        if not dismantled:
+            _OVERRIDE_LOG.exception("%s could not be measured in the new font",
+                                    type(widget).__name__ if isValid(widget) else "A closed control")
+
+
+def _remeasure(roots) -> None:
+    """Lay out everything under `roots` again in the faces now showing.
+
+    Three things were decided from the old text: width floors (`keep_width_floor`), whatever a
+    `refresh_fonts` hook measured, and every layout a widget chose in `resizeEvent` or a Resize
+    event filter. Widths rarely change with the font, so Qt sends no Resize and that last kind
+    kept the old arrangement: the App mixer button sat in the wrong place until the window was
+    resized. So each widget is sent its own size again. No page has to ask for it, and a widget
+    needs a `refresh_fonts` hook only for a measurement it does not repeat in `resizeEvent`.
+
+    Hooks run after every face is set, children before parents (#82, #48): a parent reads hints its
+    children have already re-measured, so an option row decides whether to stack from its segmented
+    control's new width (windows-82). A child that stacks on the replayed Resize then changes its
+    parent's choice, hence the second round.
+
+    A widget Qt still owes a Resize, because its page has not been shown at this size, is left to
+    that one; its size now is not the size it will have.
     """
-    from PySide6.QtWidgets import QWidget
+    from PySide6.QtCore import QCoreApplication, QEvent, Qt
+    from PySide6.QtGui import QResizeEvent
+    from shiboken6 import isValid
 
-    for widget in reversed((root, *root.findChildren(QWidget))):
-        _apply_width_floor(widget)
-        refresh = getattr(widget, "refresh_fonts", None)
-        if callable(refresh):
-            refresh()
+    for _round in range(2):
+        widgets = _every_widget(roots)
+        for widget in reversed(widgets):
+            # A hook or a replayed resize may rebuild rows, and take a widget later in this list.
+            if isValid(widget):
+                _measure_safely(widget, _apply_width_floor)
+                _measure_safely(widget, _run_font_hook)
+        for widget in widgets:
+            if isValid(widget):
+                widget.updateGeometry()
+                widget.update()
+        for widget in reversed(widgets):
+            if isValid(widget) and not widget.testAttribute(Qt.WidgetAttribute.WA_PendingResizeEvent):
+                QCoreApplication.sendEvent(widget, QResizeEvent(widget.size(), widget.size()))
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+
+
+def keep_text_style(widget, build) -> None:
+    """Give `widget` the style sheet `build()` returns, now and again after each live font or text
+    size switch. A sheet that spells out a face or a size keeps the old one until it is rebuilt."""
+    widget.__dict__["_text_style"] = build
+    _apply_text_style(widget)
+
+
+def _apply_text_style(widget) -> None:
+    build = widget.__dict__.get("_text_style")
+    if build is not None:
+        sheet = build()
+        if widget.styleSheet() != sheet:
+            widget.setStyleSheet(sheet)
+
+
+def refresh_fonts(root) -> None:
+    """Give every explicit face under `root` the active family, then lay `root` out again."""
+    for widget, face, monospace in _explicit_faces(_every_widget((root,))):
+        widget.setFont(_retarget_qfont(face, monospace=monospace))
+    _remeasure((root,))
 
 
 def adopt_ui_font(root) -> int:
@@ -482,22 +662,45 @@ def adopt_ui_font(root) -> int:
     return changed
 
 
-def apply_ui_font(choice: str | None, *, app=None, windows=None) -> bool:
-    """Switch the active UI font and live-refresh the application and open windows."""
+def apply_ui_text(font_choice: str | None = None, text_size: str | None = None, *, app=None, windows=None) -> bool:
+    """Switch the interface font, the text size or both, live, everywhere. None keeps a choice.
+
+    It covers every widget in the process instead of a list of windows or pages, so there is none
+    to forget, and each explicit size is converted exactly once. Returns whether anything changed."""
     from PySide6.QtWidgets import QApplication
 
-    changed = set_ui_font(choice)
-    target_app = QApplication.instance() if app is None else app
-    if target_app is not None:
-        target_app.setFont(font(TYPE["body"]))
-        if target_app.styleSheet():
-            apply_stylesheet(target_app)
-        targets = target_app.topLevelWidgets() if windows is None else windows
-        for window in targets:
-            refresh_fonts(window)
-            if getattr(window, "_beamer_appearance", None) is not None:
-                apply_window_appearance(window)
+    drawn_at = _text_size
+    app = QApplication.instance() if app is None else app
+    # Read every face before setting any: a child takes unset attributes from its parent, and
+    # would be scaled a second time if its parent had already grown.
+    roots = (_application_roots(app) if windows is None else list(windows)) if app is not None else []
+    faces = _explicit_faces(_every_widget(roots))
+    changed = set_ui_font(font_choice)
+    changed = set_ui_text_size(_text_size if text_size is None else text_size) or changed
+    if app is None:
+        return changed
+    # A page fit raises its labels to heights measured in the old face. QLabel counts that floor in
+    # its size hint and keeps the hint, so the floors go before the faces that will be measured.
+    import widgets as beamer_widgets
+    for root in roots:
+        beamer_widgets.retire_fit_minima(root)
+    for widget, face, monospace in faces:
+        widget.setFont(_retarget_qfont(face, monospace=monospace, drawn_at=drawn_at))
+    app.setFont(font(TYPE["body"]))
+    if app.styleSheet():
+        apply_stylesheet(app)
+    for root in roots:
+        if getattr(root, "_beamer_appearance", None) is not None:
+            apply_window_appearance(root)
+    for widget in _every_widget(roots):
+        _measure_safely(widget, _apply_text_style)
+    _remeasure(roots)
     return changed
+
+
+def apply_ui_font(choice: str | None, *, app=None, windows=None) -> bool:
+    """Switch the interface font alone. See `apply_ui_text`."""
+    return apply_ui_text(choice, app=app, windows=windows)
 
 
 def eyebrow_font(key: str = "eyebrow"):
@@ -508,7 +711,8 @@ def eyebrow_font(key: str = "eyebrow"):
     # Qt's capitals ignore the language: Turkish "i" must become "İ", so Eyebrow upper-cases it itself.
     if not i18n.turkic():
         face.setCapitalization(QFont.Capitalization.AllUppercase)
-    face.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, TYPE[key] * tokens.TRACKING[key])
+    face.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing,
+                          TYPE[key] * tokens.TRACKING[key] * face.pixelSize() / round(TYPE[key]))
     return face
 
 
@@ -572,6 +776,8 @@ def paint_row_state(painter, option, *, focused):
 
 def _stylesheet(palette, dark, contrast) -> str:
     values = dict(palette)
+    # Qt rounds a fractional font-size half up, where font() rounds half to even: 12.5 is 13 here.
+    sized = lambda size: text_px(int(size + 0.5))
     state_horizontal, state_vertical = tokens.STATE_PADDING
     selected_bg = contrast["highlight"] if contrast else palette["ink"]
     selected_ink = contrast["highlight_text"] if contrast else palette["ground"]
@@ -589,6 +795,7 @@ def _stylesheet(palette, dark, contrast) -> str:
         state_selected_hover=_mix(selected_bg, selected_ink, 0.08),
         state_selected_pressed=_mix(selected_bg, selected_ink, 0.18),
         state_horizontal=state_horizontal, state_vertical=state_vertical,
+        link_horizontal=tokens.LINK_PADDING[0], link_vertical=tokens.LINK_PADDING[1],
         choice_vertical=state_vertical + 1,
         field_vertical=state_vertical + 3,
         field_focus_vertical=state_vertical + 2,
@@ -597,20 +804,23 @@ def _stylesheet(palette, dark, contrast) -> str:
         status_fault=_mix(palette["panel"], palette["fault"], 0.22),
         tile_hover_border=f"rgba({ink[0]}, {ink[1]}, {ink[2]}, 46)",
         tile_hover_background=palette["well"] if dark else palette["panel"],
-        sans=_sans,
-        mono=_mono,
+        sans=_qss_font_family(_sans_chain),
+        mono=_qss_font_family((_mono,)),
         checkbox_check=checkbox_check,
         choice_arrow=choice_arrow,
-        body=round(TYPE["body"]),
-        section=TYPE["section"], option=TYPE["option"], child=TYPE["child"],
-        grouped_description=TYPE["note"], grouped_scope=TYPE["small"],
-        grouped_page_title=TYPE["page_title"],
-        note=round(TYPE["note"]),
-        small=round(TYPE["small"]),
-        compact_small=TYPE["small"] - 1,
-        field_mono=round(TYPE["field_mono"]),
-        pairing_entry=round(PAIRING_ENTRY),
-        button=round(TYPE["button"]),
+        body=text_px(TYPE["body"]),
+        section=sized(TYPE["section"]), option=sized(TYPE["option"]), child=sized(TYPE["child"]),
+        grouped_description=sized(TYPE["note"]), grouped_scope=sized(TYPE["small"]),
+        grouped_page_title=sized(TYPE["page_title"]),
+        note=text_px(TYPE["note"]),
+        small=text_px(TYPE["small"]),
+        compact_small=sized(TYPE["small"] - 1),
+        compact_tile=sized(12.5),
+        chip=text_px(13),
+        foot=text_px(11),
+        field_mono=text_px(TYPE["field_mono"]),
+        pairing_entry=text_px(PAIRING_ENTRY),
+        button=text_px(TYPE["button"]),
         r_field=round(RADIUS["field"]),
         r_button=round(RADIUS["button"]),
         r_keycap=round(RADIUS["keycap"]),
@@ -678,8 +888,8 @@ QLabel[vernier="note-quiet"] {{ color: {ink_3}; font-size: {note}px; }}
 QLabel[profile_warning="true"] {{ border: 1px solid {rule}; padding: 8px; }}
 QLabel[profile_heading="true"] {{ font-weight: 600; }}
 QLabel[vernier="key"] {{ color: {ink_2}; font-size: {note}px; }}
-QLabel[vernier="mono"] {{ color: {ink_2}; font-family: "{mono}"; font-size: {note}px; }}
-QLabel[vernier="readout"] {{ color: {ink}; font-family: "{sans}"; font-size: {note}px; font-weight: 700; }}
+QLabel[vernier="mono"] {{ color: {ink_2}; font-family: {mono}; font-size: {note}px; }}
+QLabel[vernier="readout"] {{ color: {ink}; font-family: {sans}; font-size: {note}px; font-weight: 700; }}
 QLabel[vernier="code"] {{ color: {ink}; }}
 QLabel[vernier="code-idle"] {{ color: {ink_3}; }}
 QLabel[vernier="count"] {{ color: {ink}; }}
@@ -703,16 +913,16 @@ QPushButton[state_fill="true"][hovered="true"] {{ background: {signal_dim}; bord
 QPushButton[state_fill="true"]:pressed {{ background: {state_fill_pressed}; border-color: transparent; }}
 QPushButton[state_fill="true"][keyboard_ring="true"]:focus {{ border-color: {signal}; padding: 0; }}
 QPushButton[overview_attention="true"] {{ background: {panel}; border-color: {fault}; border-radius: 4px; }}
-QPushButton[profile_chip="true"] {{ padding: 2px 14px; font-size: 13px; font-weight: 600; }}
+QPushButton[profile_chip="true"] {{ padding: 2px 14px; font-size: {chip}px; font-weight: 600; }}
 QPushButton[profile_chip="true"]:checked {{ background: {signal}; color: {ground}; }}
 QLabel[overview_now="true"] {{ color: {signal}; }}
 QPushButton[overview_attention="true"][hovered="true"], QPushButton[overview_attention="true"]:pressed {{ border-color: {fault}; }}
 QLabel[overview_caption="true"] {{ color: {ink}; }}
 QLabel[vernier="overview-chevron"] {{ color: {signal}; font-weight: 700; background: transparent; }}
-QPushButton[settings_link="true"] {{ background: transparent; border: 1px solid transparent; font-size: {body}px; font-weight: 400; padding: {state_vertical}px {state_horizontal}px; color: {ink_2}; }}
+QPushButton[settings_link="true"] {{ background: transparent; border: 1px solid transparent; font-size: {body}px; font-weight: 400; padding: {link_vertical}px {link_horizontal}px; color: {ink_2}; }}
 QPushButton[settings_link="true"]:hover {{ background: {state_hover}; }}
 QPushButton[settings_link="true"]:pressed {{ background: {state_pressed}; }}
-QPushButton[settings_link="true"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: {state_vertical}px {state_horizontal}px; }}
+QPushButton[settings_link="true"][keyboard_ring="true"]:focus {{ border: 1px solid {signal}; padding: {link_vertical}px {link_horizontal}px; }}
 /* A cross-page jump drawn in the link colour follows the theme; a colour fixed when the page was
    built stayed pale dark-mode cyan on the light surface. */
 QPushButton[settings_link="true"][link_tone="signal"] {{ color: {signal}; }}
@@ -783,7 +993,7 @@ QPushButton[vernier="foot"] {{
     background: transparent;
     border: 0;
     color: {signal};
-    font-size: 11px;
+    font-size: {foot}px;
     font-weight: 400;
     padding: 7px 4px 7px 16px;
     text-align: left;
@@ -819,7 +1029,7 @@ QLabel[vernier="keycap"] {{ color: {ink}; }}
 QLabel[vernier="keycap-live"] {{ color: {signal}; }}
 QLabel[vernier="small"] {{ color: {ink_3}; font-size: {small}px; }}
 QLabel[vernier="tile-name"] {{ color: {ink}; font-size: {body}px; font-weight: 600; }}
-QLabel[vernier="tile-name"][compact="true"] {{ font-size: 12.5px; }}
+QLabel[vernier="tile-name"][compact="true"] {{ font-size: {compact_tile}px; }}
 QPushButton[vernier="tile"], QPushButton[vernier="tile-on"] {{ background: {ground}; border: 1px solid {rule}; border-radius: {r_button}px; padding: 0; }}
 QPushButton[vernier="tile"]:hover {{ background: {tile_hover_background}; border: 1px solid {tile_hover_border}; }}
 QPushButton[vernier="tile"][keyboard_ring="true"]:focus, QPushButton[vernier="tile-on"][keyboard_ring="true"]:focus {{ border: 1px solid {rule}; padding: 0; }}
@@ -852,14 +1062,14 @@ QLineEdit {{
     border: 1px solid {edge};
     border-radius: {r_field}px;
     color: {ink};
-    font-family: "{sans}";
+    font-family: {sans};
     font-size: {body}px;
     padding: {field_vertical}px {state_horizontal}px;
     selection-background-color: {selection_bg};
     selection-color: {selection_ink};
     lineedit-password-character: 8226;
 }}
-QLineEdit[vernier="code"], QLineEdit[vernier="mono"] {{ font-family: "{mono}"; font-size: {field_mono}px; }}
+QLineEdit[vernier="code"], QLineEdit[vernier="mono"] {{ font-family: {mono}; font-size: {field_mono}px; }}
 QLineEdit[vernier="path-note"], QLineEdit[vernier="path-note"]:focus {{
     background: transparent;
     color: {ink_2};
@@ -906,7 +1116,7 @@ QComboBox[grouped_choice="true"]::drop-down {{ border: 0; width: 20px; }}
 QComboBox[grouped_choice="true"]::down-arrow {{ width: 8px; height: 5px; }}
 QComboBox#effect_palette {{ background: {well}; color: {ink}; border: 1px solid {edge}; border-radius: {r_field}px; padding: 6px 8px; }}
 QComboBox#effect_palette QAbstractItemView {{ background: {panel}; color: {ink}; selection-background-color: {selection_bg}; selection-color: {selection_ink}; }}
-QLineEdit[vernier="pair-code"] {{ background: transparent; border: 0; border-radius: 0; color: transparent; font-family: "{mono}"; font-size: {pairing_entry}px; padding: 0; selection-background-color: {selection_bg}; }}
+QLineEdit[vernier="pair-code"] {{ background: transparent; border: 0; border-radius: 0; color: transparent; font-family: {mono}; font-size: {pairing_entry}px; padding: 0; selection-background-color: {selection_bg}; }}
 QLineEdit[vernier="pair-code"]:focus {{ border: 0; padding: 0; }}
 
 QScrollArea {{ background: {ground}; border: 0; }}
@@ -1109,10 +1319,9 @@ def apply_window_appearance(window) -> None:
             QTimer.singleShot(0, widget, apply)
 
         def apply(self):
-            fonts = (_sans, _mono)
+            fonts = (_sans, _sans_chain, _mono, _text_size)
             key = (_dark, tuple(P.items()), _high_contrast, fonts)
             changed = self.key != key
-            fonts_changed = self.fonts is not None and self.fonts != fonts
             had_contrast = bool(self.contrast)
             if changed:
                 self.key = key
@@ -1151,8 +1360,6 @@ def apply_window_appearance(window) -> None:
                 finally:
                     self.applying_stylesheet = False
             self.applied_sheet = combined_sheet
-            if fonts_changed:
-                refresh_fonts(window)
             if changed:
                 for widget in (window, *window.findChildren(QWidget)):
                     if widget.isWindow() or widget.isVisibleTo(widget.window()) or self.native_text(widget):

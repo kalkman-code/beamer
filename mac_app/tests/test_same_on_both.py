@@ -3,6 +3,7 @@ change here going out. Built as test_appearance builds it, never put on screen; 
 sends are recorded instead."""
 
 import copy
+import gc
 import json
 import logging
 import sys
@@ -14,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import AppKit  # noqa: E402
+import objc  # noqa: E402
 
 AppKit.NSApplication.sharedApplication()
 
@@ -24,6 +26,7 @@ from bridge_fakes import PAIRED_TOKEN, stop_controller  # noqa: E402
 from core import peerlist, profiles, protocol, settings_sync, ways  # noqa: E402
 from fake_link import FakeLink, bring_up  # noqa: E402
 from wake import WakingController  # noqa: E402
+from window_teardown import release_window  # noqa: E402
 
 PEER = protocol.id_text(bytes(range(1, 17)))
 LOW = protocol.id_text(bytes(15) + b"\x01")
@@ -73,6 +76,9 @@ class SameOnBothTests(unittest.TestCase):
         self.assertEqual(recovered.toolTip(), recovered.title())
 
     def setUp(self):
+        # Nothing else drains a unittest process, so each test's window would stay until it exits.
+        self.addCleanup(gc.collect)
+        self.enterContext(objc.autorelease_pool())
         capture = mock.patch.object(WakingController, "start_input_capture")
         capture.start()
         self.addCleanup(capture.stop)
@@ -80,14 +86,19 @@ class SameOnBothTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         path = Path(self.directory.name) / "config.json"
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
-        raw.update(host="192.0.2.20", auth_token=PAIRED_TOKEN)
+        raw.update(
+            host="192.0.2.20",
+            auth_token=PAIRED_TOKEN,
+            files_destination=str(Path(self.directory.name) / "Downloads" / "Beamer"),
+        )
         raw["crossing"]["hold_full_screen"] = True
         raw["crossing"]["methods"] = ["shortcut", "edge", "notch"]
         path.write_text(json.dumps(raw))
         self.store = settings_store.SettingsStore(path)
         logger = logging.getLogger("test-same-on-both")
-        with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
-                mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=[])
+        with objc.autorelease_pool():
             self.controller = WakingController(self.store.load(), logger=logger, link_factory=FakeLink,
                                                book=self.store.book())
             self.addCleanup(stop_controller, self.controller)
@@ -96,10 +107,20 @@ class SameOnBothTests(unittest.TestCase):
             )
             from test_window_geometry import preload_pages
             preload_pages(self.window)
-        self.addCleanup(self.window.appearance_watch.stop)
-        self.addCleanup(self.window.window.setContentView_, None)
-        self.addCleanup(self.window.window.close)
-        self.addCleanup(self.window.previews.stop)
+        # Registered first so it runs last, after dispose; release_window empties what dispose leaves.
+        self.addCleanup(release_window, self.window)
+        built = self.window
+
+        def _dispose_window(win=built):
+            with objc.autorelease_pool():
+                win.dispose()
+                if getattr(self, "window", None) is win:
+                    self.window = None
+                if getattr(self, "control", None) is win:
+                    self.control = None
+            gc.collect()
+
+        self.addCleanup(_dispose_window)
         self.sent = []
         self.sources = []
         self.window.controller.send_settings = lambda data, source=None: self.sent.append(data) or self.sources.append(source) or True

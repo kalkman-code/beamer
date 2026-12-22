@@ -288,10 +288,16 @@ class MacGH95AllSymptomsTests(unittest.TestCase):
         controller._warp_cursor_to.assert_not_called()
         app.effects_overlay._run.assert_not_called()
 
-        # Non-zero per-seam distance holds normal motion, bypasses when dragging if toggle is ON.
         controller.cfg.crossing[crossing_resistance.KEY] = {
             "same": False, "distances": {crossing_resistance.pair("0", "", "1"): 60},
         }
+        controller._local_screens_pointer = None
+        ev = dict(point=(1445, 450), dx=10, dy=0)
+        self.assertIs(controller._handle_local_mouse(1, ev), ev)
+        controller._warp_cursor_to.assert_not_called()
+        app.effects_overlay._run.assert_not_called()
+
+        controller.cfg.crossing["own_screens_resistance"] = True
         controller._local_screens_pointer = None
         self.assertIsNone(controller._handle_local_mouse(1, dict(point=(1445, 450), dx=10, dy=0)))
         controller._warp_cursor_to.assert_called_once_with((1439, 450))

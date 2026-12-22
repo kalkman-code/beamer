@@ -12,13 +12,13 @@ import pages
 import theme
 import tokens
 import widgets
-from grouped_settings import DisclosureRow, OptionRow, SectionPanel, register_disclosures
+from grouped_settings import OptionRow, SectionPanel
 from row_controls import detach
 
 # The native ledger keeps a few destinations under its own names.
 _NATIVE = {'shuffle': ('design', 'shuffle'), 'appearance': ('app', 'appearance')}
 ROW_HEIGHT = SETTINGS_ROW_HEIGHT
-# The compact quick-control rows on the Overview cards (and the Node mode row) have a lower floor.
+# Compact quick controls on Overview have a lower floor.
 QUICK_ROW_HEIGHT = 32
 
 
@@ -296,12 +296,10 @@ class OverviewPage:
         widgets.add(self.panel, self.card)
         self.fields = widgets.stack(spacing=overview.FACT_GAP)
         self.quick = widgets.stack(spacing=8)
-        details = widgets.stack(spacing=8)
-        self._build_node(details)
-        widgets.add(details, self.fields)
-        self.more = self.sections['quick'].add(DisclosureRow(tr('More'), details))
-        self.more.button.view.setAccessibilityLabel_(tr('More about Node mode and this connection'))
-        register_disclosures(owner, 'overview', self.more)
+        self.connection_details = widgets.stack(spacing=8)
+        self.connection_details.setHidden_(True)
+        widgets.add(self.connection_details, self.fields)
+        self._build_node(self.connection_details)
         widgets.add(self.panel, self.quick)
         widgets.add(body, self.panel)
         self.message = widgets.Label('', theme.TYPE['body'], ink='fault', wrap=True)
@@ -415,7 +413,6 @@ class OverviewPage:
         if height is not None:
             self.body_height = height
         self._fit_profiles(width)
-        self._fit_node_caption(width - 64)
         self.header.update_orientation(width)
         self.connection_header.update_orientation(width - 2 * tokens.CARD_PADDING)
         notice_height = 0 if self.save_fault.isHidden() else self.save_fault.frame().size.height
@@ -471,12 +468,9 @@ class OverviewPage:
         spacing = self.connection_body.spacing()
         wide_readouts = self.column_width >= 800
         measured = bool(self.spark.samples)
-        needed = max((widgets.attributed(self.owner._shown(value), theme.TYPE['body'], 600).size().width
-                      / (1 if key == 'input' else 2) for key, _, value in self._field_data), default=0)
         regular = ((self.metric_strip, measured and wide_readouts, spacing),
                    (self.readout_line.view, measured and not wide_readouts, spacing),
-                   (self.events_legend.view, bool(self.spark.samples), spacing),
-                   (self.node_note.view, bool(self.node_note.text), tokens.GROUPED['description_gap']))
+                   (self.events_legend.view, bool(self.spark.samples), spacing))
 
         def cost(view, visible, gap):
             if visible == (not view.isHidden()):
@@ -494,8 +488,7 @@ class OverviewPage:
             view.setHidden_(not visible)
         self.spark.show_events = not short
         content.layoutSubtreeIfNeeded()
-        self._fit_fields(needed)
-        self.endpoint.view.setHidden_(not self.endpoint.text or self.column_width < 650 or 'address' in self._field_keys[1])
+        self.endpoint.view.setHidden_(not self.endpoint.text or self.column_width < 650)
         desired = chart_height_for_width(self.column_width - 2 * tokens.CARD_PADDING)
         if self.spark_height.constant() != desired:
             self.spark_height.setConstant_(desired)
@@ -560,13 +553,25 @@ class OverviewPage:
                     width.setActive_(True)
             widgets.add(stack, row)
 
-    def _fit_fields(self, needed):
-        inset = tokens.CARD_PADDING + 2
-        columns, _, _ = overview.dashboard_space(self.column_width - 64, 0, needed + 2 * inset + 2,
-                                                 len(self._field_data), bool(self.spark.samples))
+    def fit_connection_details(self, width):
+        if width <= 0:
+            return
         fields = self._field_data
+        shown_values = tuple((key, self.owner._shown(value)) for key, _, value in fields)
+        fit_state = (round(width, 1), self._node_caption, shown_values, bool(self.spark.samples),
+                     theme.is_dark(), getattr(self.owner, '_ui_font', None))
+        if fit_state == getattr(self, '_details_fit_state', None):
+            return
+        self._details_fit_state = fit_state
+        self._fit_node_caption(width)
+        self.node_row.arrange(width)
+        needed = max((widgets.attributed(shown, theme.TYPE['body'], 600).size().width
+                      / (1 if key == 'input' else 2) for key, shown in shown_values), default=0)
+        inset = tokens.CARD_PADDING + 2
+        columns, _, _ = overview.dashboard_space(width, 0, needed + 2 * inset + 2,
+                                                 len(fields), bool(self.spark.samples))
         keys = tuple(key for key, _, _ in fields)
-        for key, title, value in fields:
+        for (key, title, _value), (_k, shown) in zip(fields, shown_values):
             if key not in self.live_fields:
                 card = widgets.card()
                 card.setIdentifier_('overview-field-' + key)
@@ -582,9 +587,9 @@ class OverviewPage:
                 widgets.pin(content, card, (7, inset, 7, inset))
                 self.live_fields[key] = (card, value_label)
             _, label = self.live_fields[key]
-            shown = self.owner._shown(value)
-            label.set(shown)
-            label.view.setToolTip_(shown)
+            if label.text != shown:
+                label.set(shown)
+                label.view.setToolTip_(shown)
         if (columns, keys) != self._field_keys:
             self._field_keys = (columns, keys)
             self._replace_sections(self.fields, [self.live_fields[key][0] for key in keys], columns, natural_height=True)
@@ -608,7 +613,8 @@ class OverviewPage:
         widgets.add(row, self.node_policy.view, full_width=False)
         self.node_link = _Link(tr('Node mode'), lambda: self.open('computers', 'paired'), weight=600)
         self.node_link.words.view.setIdentifier_('overview-node-caption')
-        node = OptionRow(control=row, caption=self.node_link.view, row_height=QUICK_ROW_HEIGHT, padding=4)
+        # Connection details live on Computers and use the standard settings row.
+        node = OptionRow(control=row, caption=self.node_link.view)
         self.node_card = node.view
         self.node_note = widgets.Label('', theme.TYPE['small'], ink='ink_2', wrap=True)
         self.node_status = widgets.Label('', theme.TYPE['small'], ink='ink_2')
@@ -619,25 +625,40 @@ class OverviewPage:
         row.insertArrangedSubview_atIndex_(self.node_status.view, 0)
         node.add(self.node_status_detail.view)
         node.add(self.node_note.view)
+        self.node_error = widgets.Label('', theme.TYPE['small'], ink='fault', wrap=True)
+        self.node_error.view.setHidden_(True)
+        self.node_retry = widgets.action_button(tr('Retry'), self._retry_node_change, scale='small')
+        self.node_retry.view.setHidden_(True)
+        self._node_retry = None
+        node.add(self.node_error.view)
+        widgets.add(node.body, self.node_retry.view, full_width=False)
         self.node_row = node
         widgets.add(details, node.view)
 
     def change_node(self, enabled):
         self._change_node(self._node_state, enabled)
 
+    def _retry_node_change(self):
+        if self._node_retry is not None:
+            self._change_node(*self._node_retry)
+
     def _change_node(self, state, enabled):
+        self.node_error.view.setHidden_(True)
+        self.node_retry.view.setHidden_(True)
+        self._node_retry = None
         if state != self._node_state:
-            self._set_save_fault()
             return
         session = getattr(self.owner.controller, 'node_session', None)
         try:
             if node_overview.change(session, state, enabled):
-                self._set_save_fault()
                 self.refresh()
                 self.owner._restart_for_node_mode()
                 return
         except (OSError, ValueError, RuntimeError):
-            self._set_save_fault(tr('The change could not be saved. Try again here.'), lambda: self._change_node(state, enabled))
+            self.node_error.set(tr('The change could not be saved. Try again here.'))
+            self.node_error.view.setHidden_(False)
+            self.node_retry.view.setHidden_(False)
+            self._node_retry = (state, enabled)
         self.refresh()
 
     def refresh_node(self, settings, peer_id):
@@ -647,8 +668,6 @@ class OverviewPage:
             state = node_overview.snapshot(session, settings, self._node_peer)
         except (OSError, ValueError, RuntimeError):
             state = node_overview.SwitchState(tr('Node mode'), tr('Unavailable'))
-        if (state.offer or state.checked) and not self.more.is_open:
-            self.more.set_open(True)
         self._node_state = state
         caption, note = overview.node_copy(settings, self._node_peer, state)
         self._node_caption = self.owner._shown(caption)
@@ -663,9 +682,6 @@ class OverviewPage:
         status = self.owner._shown(state.status)
         self.node_status.set(status)
         self.node_status_detail.set(status)
-        self._fit_node_caption(self.column_width - 64)
-        for link in self.links.values():
-            link.view.enabled = not state.checked
         self.attention_link.view.enabled = not state.checked
         self.pair.set_enabled(not state.checked)
         if state.checked:
@@ -1104,5 +1120,7 @@ class OverviewPage:
         self._field_data = tuple(overview.dashboard_facts(raw, card, owner.overview_latency,
             input_status=link_state.input_owner(owner.controller), version=VERSION))
         self.refresh_node(raw, card['peer_id'])
-        if self.column_width and self.body_height:
+        if owner.page == 'computers':
+            self.fit_connection_details(self.connection_details.frame().size.width)
+        elif self.column_width and self.body_height:
             self.reflow(self.column_width, self.body_height)

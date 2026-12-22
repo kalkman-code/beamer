@@ -186,6 +186,52 @@ class RedirectTests(unittest.TestCase):
     def test_a_redirect_chain_is_short(self):
         self.assertLessEqual(updates._Redirects.max_redirections, 3)
 
+    def test_macos_fetch_validates_final_url_and_handles_errors(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import sys
+
+        def fake_foundation(data, status=200, final_url=updates.LATEST_URL, error=None):
+            class FakeRequest:
+                def setValue_forHTTPHeaderField_(self, value, header):
+                    pass
+
+            class FakeURL:
+                def __init__(self, text):
+                    self._text = text
+
+                def absoluteString(self):
+                    return self._text
+
+            class FakeResponse:
+                def statusCode(self):
+                    return status
+
+                def URL(self):
+                    return FakeURL(final_url) if final_url is not None else None
+
+            return SimpleNamespace(
+                NSURL=SimpleNamespace(URLWithString_=lambda u: FakeURL(u)),
+                NSURLRequestReloadIgnoringLocalCacheData=1,
+                NSMutableURLRequest=SimpleNamespace(
+                    requestWithURL_cachePolicy_timeoutInterval_=lambda *args: FakeRequest()),
+                NSURLConnection=SimpleNamespace(
+                    sendSynchronousRequest_returningResponse_error_=lambda *args: (data, FakeResponse(), error)),
+            )
+
+        with patch.object(updates.sys, "platform", "darwin"):
+            with patch.dict(sys.modules, {"Foundation": fake_foundation(b'{"tag_name":"v1.6.2"}')}):
+                self.assertEqual(updates.fetch(), b'{"tag_name":"v1.6.2"}')
+            for bad_url in ("http://api.github.com/repos/kalkman-code/beamer/releases/latest",
+                            "https://evil.example/latest", None):
+                with self.subTest(bad_url=bad_url):
+                    with patch.dict(sys.modules, {"Foundation": fake_foundation(b"{}", final_url=bad_url)}):
+                        with self.assertRaisesRegex(OSError, "redirect refused"):
+                            updates.fetch()
+            with patch.dict(sys.modules, {"Foundation": fake_foundation(b"{}", status=503)}):
+                with self.assertRaisesRegex(OSError, "503"):
+                    updates.fetch()
+
 
 class BetaTests(unittest.TestCase):
     def test_a_beta_reads_its_own_version(self):

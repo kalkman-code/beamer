@@ -54,7 +54,8 @@ class CrossingEasyQtTests(unittest.TestCase):
         self.assertTrue(page.screen_panel.isHidden())
         self.assertTrue(page.overlap_fix.isHidden())
         self.assertTrue(page.sections["map"][0].isAncestorOf(window.identify_button))
-        self.assertTrue(window.match_real_sizes_button.isHidden())
+        self.assertTrue(window.match_real_sizes_button.isVisibleTo(page))
+        self.assertTrue(window.fit_map_button.isVisibleTo(page))
         self.assertEqual(
             window.atlas_canvas_hint.text(),
             "Drag to arrange. Click an edge to change it. More tips",

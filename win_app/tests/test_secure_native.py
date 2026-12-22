@@ -38,6 +38,20 @@ class DesktopGateTests(unittest.TestCase):
             self.assertEqual(service.call_count, 2)
             self.assertEqual(desktop.call_count, 2, "a service known to be absent needs no desktop read")
 
+    def test_reset_service_cache_forces_immediate_service_recheck(self):
+        clock = [100.0]
+        with patch.object(secure, "service_running", return_value=False) as service, patch.object(
+            secure, "input_desktop_name", return_value=None
+        ):
+            self.assertTrue(secure.normal_desktop_available(clock=lambda: clock[0]))
+            self.assertEqual(service.call_count, 1)
+            service.return_value = True
+            clock[0] += 0.1
+            self.assertTrue(secure.normal_desktop_available(clock=lambda: clock[0]))
+            secure.reset_service_cache()
+            self.assertFalse(secure.normal_desktop_available(clock=lambda: clock[0]))
+            self.assertEqual(service.call_count, 2)
+
     def test_requires_own_active_console_and_winlogon(self):
         for current, console, name, expected in (
             (1, 1, "Winlogon", True), (1, 1, "Default", False),

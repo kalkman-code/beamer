@@ -171,7 +171,7 @@ def reserved_seam_position(before, point, display_map, models):
     return min(hits, key=lambda hit: hit[0])[1] if hits else None
 
 
-def internal_seam_position(point, monitors, display_map, models):
+def internal_seam_position(point, monitors, display_map, models, before=None):
     """Return the owning display edge when `point` has crossed an armed internal seam."""
     x, y = point
     for model in models:
@@ -179,6 +179,10 @@ def internal_seam_position(point, monitors, display_map, models):
         edge = getattr(model, "edge", None)
         rect = display_map.get(display) if isinstance(display, str) else None
         if rect is None or edge not in ("left", "right", "top", "bottom"):
+            continue
+        if before is not None and not (
+            rect.x <= before[0] <= rect.right and rect.y <= before[1] <= rect.bottom
+        ):
             continue
         if edge in ("left", "right"):
             if not rect.y <= y <= rect.bottom:
@@ -590,9 +594,11 @@ class Hooks:
         self._on_mouse = on_mouse
         self._on_motion = on_motion
         self._on_seam = on_seam
+        self._seam_accepts_before = self._callback_accepts_before(on_seam)
         self._on_own_motion = on_own_motion
         self._touchpad = touchpad
         self._last_mouse_point = None
+        self._pointer_sync_generation = 0
         self._window = None
         self._thread: Optional[threading.Thread] = None
         self._thread_id: Optional[int] = None
@@ -763,9 +769,29 @@ class Hooks:
                 updated.append(old_handle)
         self._handles = updated
 
+    @staticmethod
+    def _callback_accepts_before(callback) -> bool:
+        if callback is None:
+            return False
+        import inspect
+        try:
+            params = list(inspect.signature(callback).parameters.values())
+        except (TypeError, ValueError):
+            return False
+        if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params):
+            return True
+        positional = [p for p in params if p.kind in (
+            inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+        return len(positional) >= 3
+
     def pointer_position(self):
         """The last native pointer point observed by this hook thread."""
         return self._last_mouse_point
+
+    def sync_pointer_position(self, point) -> None:
+        """Record a programmatic cursor placement (e.g. return landing) that bypasses WH_MOUSE_LL."""
+        self._last_mouse_point = None if point is None else (int(point[0]), int(point[1]))
+        self._pointer_sync_generation = getattr(self, "_pointer_sync_generation", 0) + 1
 
     def _run(self) -> None:
         # Windows removes a hook that stalls: a peer book read here never waits (the settings lock, the disk).
@@ -911,6 +937,9 @@ class Hooks:
                     # Only prune observed real Ctrl presses: AltGr's synthetic Ctrl also reads down.
                     self._state.ctrl_down.intersection_update(ctrl_down)
                     self._state.altgr_down = altgr_down
+                    point = POINT()
+                    if user32.GetCursorPos(ctypes.byref(point)):
+                        self._last_mouse_point = (point.x, point.y)
             except Exception:
                 LOGGER.exception("Could not restore the keyboard state after an input desktop switch")
             return 0
@@ -1090,26 +1119,31 @@ class Hooks:
             if (self._touchpad is not None
                     and self._touchpad.consume_wheel(wparam, data.pt.x, data.pt.y, data.mouseData)):
                 return 1
-            before = None
+            sync_gen = getattr(self, "_pointer_sync_generation", 0)
+            before = self._last_mouse_point if wparam == WM_MOUSEMOVE else None
             dx = dy = 0
-            if wparam == WM_MOUSEMOVE and self._on_own_motion is not None:
-                before = self._last_mouse_point
-                if before is not None:
-                    dx, dy = data.pt.x - before[0], data.pt.y - before[1]
+            if before is not None and self._on_own_motion is not None:
+                dx, dy = data.pt.x - before[0], data.pt.y - before[1]
             if self._on_mouse(wparam, data.pt.x, data.pt.y, data.mouseData):
-                if wparam == WM_MOUSEMOVE:
+                if wparam == WM_MOUSEMOVE and getattr(self, "_pointer_sync_generation", 0) == sync_gen:
                     point = POINT()
                     if user32.GetCursorPos(ctypes.byref(point)):
                         self._last_mouse_point = (point.x, point.y)
                 return 1
-            if before is not None and (dx or dy):
+            if wparam == WM_MOUSEMOVE and getattr(self, "_pointer_sync_generation", 0) != sync_gen:
+                # A programmatic landing warp updated the cursor concurrently: swallow this stale move.
+                return 1
+            if before is not None and self._on_own_motion is not None and (dx or dy):
                 if self._on_own_motion(dx, dy, before):
                     point = POINT()
                     if user32.GetCursorPos(ctypes.byref(point)):
                         self._last_mouse_point = (point.x, point.y)
                     return 1
             if wparam == WM_MOUSEMOVE and self._on_seam is not None:
-                position = self._on_seam(data.pt.x, data.pt.y)
+                if before is not None and getattr(self, "_seam_accepts_before", False):
+                    position = self._on_seam(data.pt.x, data.pt.y, before)
+                else:
+                    position = self._on_seam(data.pt.x, data.pt.y)
                 if position is not None and user32.SetCursorPos(*position):
                     self._last_mouse_point = tuple(position)
                     return 1

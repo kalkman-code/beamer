@@ -14,7 +14,7 @@ threshold. That mechanism is what keeps a slow lean against the edge from ever b
 from dataclasses import dataclass
 import logging
 
-from core import crossing_resistance, screen_options
+from core import crossing_resistance, drawn, screen_options
 from core import return_edge
 from core.settings_catalogue import CONTROL_DEFAULTS
 
@@ -164,6 +164,20 @@ def notch_return_span(step, notch_range, bounds, *, enabled=True):
     return [max(0.0, (notch_range[0] - left) / width), min(1.0, (notch_range[1] - left) / width)]
 
 
+def _proportional_target_span(base_span, target_span, span):
+    norm_target = return_edge._normalised_span(target_span)
+    if norm_target is None or base_span is None:
+        return target_span
+    width = base_span[1] - base_span[0]
+    if width <= 1e-12:
+        return target_span
+    ratio = (norm_target[1] - norm_target[0]) / width
+    return (
+        round(norm_target[0] + (span[0] - base_span[0]) * ratio, 6),
+        round(norm_target[0] + (span[1] - base_span[0]) * ratio, 6),
+    )
+
+
 class CrossingEngine:
     def __init__(
         self,
@@ -175,10 +189,12 @@ class CrossingEngine:
         parts=("middle",),
         ways=None,
         resistance_overrides=None,
+        holds=None,
     ):
         if ways is None:
             ways = [Ways(None, frozenset(methods), edge, frozenset(parts), corner)]
         self.ways = list(ways)
+        self.holds = tuple(return_edge.normalise_holds(holds))
         self.resistance_px = float(resistance_px)
         self._carrying = False
         self.resistance_overrides = resistance_overrides
@@ -213,62 +229,178 @@ class CrossingEngine:
             resistance_px=crossing["resistance_px"],
             block_while_dragging=crossing["block_while_dragging"],
             parts=crossing.get("edge_parts", ("middle",)),
+            holds=return_edge.normalise_holds(crossing=crossing),
         )
 
     @classmethod
-    def from_zones(cls, crossing, zones, peers):
+    def from_zones(cls, crossing, zones, peers, *, holds=None):
         """An engine for every zone in use that leads to one of `peers` (settings entries, each with
         its `id` and `side`): the machines this Mac can send to now. A machine with no side keeps its
         corner and the notch, which do not need one."""
         sides = {entry.get("id"): entry.get("side") for entry in peers
                  if entry.get("id") and entry.get("in_use", True) is True}
+        resolved_holds = return_edge.normalise_holds(holds, zones=zones, crossing=crossing)
         found = {}
+
+        def record(peer, display, edge, kind, *, parts=("middle",), corner="top_right",
+                   target_display=None, target_side=None, contact_span=None, target_span=None):
+            norm_contact = return_edge.normalise_contact_span(contact_span) if contact_span is not None else None
+            norm_target = return_edge._normalised_span(target_span)
+            corner_key = corner if kind == "corner" else None
+            parts_key = tuple(parts) if kind == "part" else None
+            key = (peer, display, edge, corner_key, parts_key, target_display, norm_contact, norm_target)
+            held = found.setdefault(key, {
+                "methods": set(), "parts": tuple(parts), "corner": corner,
+                "target_display": target_display, "target_side": target_side,
+                "contact_span": norm_contact, "target_span": norm_target,
+            })
+            held["methods"].add(kind)
+
         for zone in zones:
+            if not isinstance(zone, dict) or zone.get("off") is True or return_edge.is_hold_zone(zone):
+                continue
             peer = zone.get("peer")
-            if zone.get("off") is True or peer not in sides:
+            if peer not in sides:
                 continue
             display = zone.get("display")
-            edge = zone.get("side", sides[peer])
-            corner_key = zone.get("corner") if zone.get("kind") == "corner" else None
-            contact_span = return_edge._normalised_span(zone.get("contact_span"))
+            kind = zone.get("kind")
+            edge = zone.get("side")
+            if edge is None:
+                edge = zone.get("edge") if kind == "corner" and zone.get("edge") in EDGES else sides[peer]
+            contact_span = return_edge.normalise_contact_span(zone.get("contact_span"))
             if "contact_span" in zone and contact_span is None:
                 continue
             target_span = return_edge._normalised_span(zone.get("target_span"))
-            key = (peer, display, edge, corner_key, zone.get("target_display"), contact_span, target_span)
-            held = found.setdefault(key, {"methods": set(), "parts": ("middle",), "corner": "top_right",
-                                          "target_display": zone.get("target_display"),
-                                          "target_side": zone.get("target_side"),
-                                          "contact_span": zone.get("contact_span"),
-                                          "target_span": zone.get("target_span")})
-            kind = zone.get("kind")
+            target_display = zone.get("target_display")
+            target_side = zone.get("target_side")
             if kind in ("edge", "part") and edge not in EDGES:
                 continue
-            if kind == "part":
-                held["parts"] = tuple(part for part in zone.get("parts") or () if part in return_edge.PARTS)
-            elif kind == "corner":
-                if zone.get("corner") not in CORNERS:
+            if kind == "edge":
+                unconditional_gaps = [
+                    list(h["contact_span"]) for h in resolved_holds
+                    if h["kind"] == "edge" and h["side"] == edge
+                    and (h["display"] is None or h["display"] == display)
+                ]
+                if unconditional_gaps:
+                    base_span = list(contact_span) if contact_span is not None else [0.0, 1.0]
+                    for span in drawn.cut(base_span, unconditional_gaps):
+                        record(peer, display, edge, "edge", target_display=target_display,
+                               target_side=target_side, contact_span=tuple(span),
+                               target_span=_proportional_target_span(base_span, target_span, span))
+                else:
+                    record(peer, display, edge, "edge", target_display=target_display,
+                           target_side=target_side, contact_span=contact_span, target_span=target_span)
+            elif kind == "part":
+                valid_parts = tuple(part for part in zone.get("parts") or () if part in return_edge.PARTS)
+                if not valid_parts:
                     continue
-                held["corner"] = zone["corner"]
-            elif kind not in ("edge", "notch"):
-                continue
-            held["methods"].add(kind)
+                unconditional_gaps = [
+                    list(h["contact_span"]) for h in resolved_holds
+                    if h["kind"] == "edge" and h["side"] == edge
+                    and (h["display"] is None or h["display"] == display)
+                ]
+                if unconditional_gaps:
+                    if contact_span is not None:
+                        base_span = list(contact_span)
+                        for span in drawn.cut(base_span, unconditional_gaps):
+                            if any(drawn.overlaps(span, drawn.third_span(part)) for part in valid_parts):
+                                record(peer, display, edge, "part", parts=valid_parts,
+                                       target_display=target_display, target_side=target_side,
+                                       contact_span=tuple(span),
+                                       target_span=_proportional_target_span(base_span, target_span, span))
+                    else:
+                        for part in valid_parts:
+                            for span in drawn.cut(drawn.third_span(part), unconditional_gaps):
+                                record(peer, display, edge, "part", parts=(part,),
+                                       target_display=target_display, target_side=target_side,
+                                       contact_span=tuple(span), target_span=target_span)
+                else:
+                    record(peer, display, edge, "part", parts=valid_parts,
+                           target_display=target_display, target_side=target_side,
+                           contact_span=contact_span, target_span=target_span)
+            elif kind == "corner":
+                corner_name = zone.get("corner")
+                if corner_name not in CORNERS:
+                    continue
+                corner_edges = corner_name.split("_")
+                if any((h["display"] is None or h["display"] == display)
+                       and ((h["kind"] == "corner" and h["corner"] == corner_name)
+                            or (h["kind"] == "edge" and h["side"] in corner_edges
+                                and corner_name in h.get("corners", ())))
+                       for h in resolved_holds):
+                    continue
+                record(peer, display, edge, "corner", corner=corner_name,
+                       target_display=target_display, target_side=target_side,
+                       contact_span=contact_span, target_span=target_span)
+            elif kind == "notch":
+                if any(h["kind"] == "notch" and (h["display"] is None or display is None or h["display"] == display)
+                       for h in resolved_holds):
+                    continue
+                record(peer, display, edge, "notch", target_display=target_display,
+                       target_side=target_side, contact_span=contact_span, target_span=target_span)
         ways = [Ways(peer, frozenset(held["methods"]), edge if edge in EDGES else "right",
                      frozenset(held["parts"]), held["corner"], display, held["target_display"],
-                     held["target_side"], return_edge._normalised_span(held["contact_span"]),
-                     return_edge._normalised_span(held["target_span"]))
-                for (peer, display, edge, _corner, _target_display, _contact_span, _target_span), held
+                     held["target_side"], held["contact_span"], held["target_span"])
+                for (peer, display, edge, _corner, _parts, _target_display, _contact_span, _target_span), held
                 in found.items() if held["methods"]]
         return cls(resistance_px=crossing["resistance_px"], block_while_dragging=crossing["block_while_dragging"],
-                   ways=ways, resistance_overrides=crossing.get(crossing_resistance.KEY))
+                   ways=ways, resistance_overrides=crossing.get(crossing_resistance.KEY),
+                   holds=resolved_holds)
+
+    def _way_armed(self, way):
+        boundary = way.methods & {"edge", "part", "corner", "notch"}
+        if not boundary:
+            return False
+        norm_contact = (return_edge.normalise_contact_span(way.contact_span)
+                        if way.contact_span is not None else None)
+        if way.contact_span is not None and norm_contact is None:
+            return False
+        if "notch" in boundary:
+            if not any(h["kind"] == "notch" and (h["display"] is None or h["display"] == way.display)
+                       for h in self.holds):
+                return True
+        if "corner" in boundary and way.corner in CORNERS:
+            corner_edges = way.corner.split("_")
+            if not any((h["display"] is None or h["display"] == way.display)
+                       and ((h["kind"] == "corner" and h["corner"] == way.corner)
+                            or (h["kind"] == "edge" and h["side"] in corner_edges
+                                and way.corner in h.get("corners", ())))
+                       for h in self.holds):
+                return True
+        if "edge" in boundary and way.edge in EDGES:
+            gaps = [list(h["contact_span"]) for h in self.holds
+                    if h["kind"] == "edge" and h["side"] == way.edge
+                    and (h["display"] is None or h["display"] == way.display)]
+            base = list(norm_contact) if norm_contact is not None else [0.0, 1.0]
+            if drawn.cut(base, gaps):
+                return True
+        if "part" in boundary and way.edge in EDGES:
+            gaps = [list(h["contact_span"]) for h in self.holds
+                    if h["kind"] == "edge" and h["side"] == way.edge
+                    and (h["display"] is None or h["display"] == way.display)]
+            for part in way.parts:
+                if part not in return_edge.PARTS:
+                    continue
+                third = drawn.third_span(part)
+                if norm_contact is not None:
+                    low, high = max(third[0], norm_contact[0]), min(third[1], norm_contact[1])
+                    if high - low <= drawn.MIN_SPAN:
+                        continue
+                    piece = [low, high]
+                else:
+                    piece = third
+                if drawn.cut(piece, gaps):
+                    return True
+        return False
 
     @property
     def armed(self):
-        return any(way.methods & {"edge", "part", "corner", "notch"} for way in self.ways)
+        return any(self._way_armed(way) for way in self.ways)
 
     @property
     def peers(self):
         """The machines this engine's zones lead to."""
-        return {way.peer for way in self.ways if way.methods}
+        return {way.peer for way in self.ways if self._way_armed(way) or "shortcut" in way.methods}
 
     # The one machine's settings, for an engine built the 1.4.x way.
     @property
@@ -627,6 +759,10 @@ class CrossingEngine:
                     at_x = x <= sx + EDGE_TOLERANCE if horizontal == "left" else x >= sr - 1 - EDGE_TOLERANCE
                     at_y = y <= sy + EDGE_TOLERANCE if vertical == "top" else y >= sb - 1 - EDGE_TOLERANCE
                     if near_x and near_y and (at_x or at_y):
+                        if self._is_held("corner", (x, y), edge=way.edge, corner=way.corner,
+                                         way_display=way.display, screen=screen, own=own,
+                                         bounds=bounds, display_frames=display_frames):
+                            continue
                         box_x = sx if horizontal == "left" else sr - CORNER_PX
                         box_y = sy if vertical == "top" else sb - CORNER_PX
                         self._push_box = screen
@@ -647,7 +783,6 @@ class CrossingEngine:
                 if in_corner and (crossed_x or crossed_y):
                     box_x = sx if horizontal == "left" else sr - CORNER_PX
                     box_y = sy if vertical == "top" else sb - CORNER_PX
-                    self._seam_overshoot = True
                     fractions = []
                     if crossed_x:
                         wall_x = sx if horizontal == "left" else sr
@@ -659,6 +794,11 @@ class CrossingEngine:
                     hit_x, hit_y = px + fraction * (x - px), py + fraction * (y - py)
                     pin_x = min(max(hit_x, sx), sr - 1)
                     pin_y = min(max(hit_y, sy), sb - 1)
+                    if self._is_held("corner", (pin_x, pin_y), edge=way.edge, corner=way.corner,
+                                     way_display=way.display, screen=screen, own=own,
+                                     bounds=bounds, display_frames=display_frames):
+                        continue
+                    self._seam_overshoot = True
                     self._seam_pin = (pin_x, pin_y)
                     self._seam_previous = prior
                     self._push_box = screen
@@ -668,6 +808,10 @@ class CrossingEngine:
             near_x = x <= left + CORNER_PX if horizontal == "left" else x >= x_max - CORNER_PX
             near_y = y <= top + CORNER_PX if vertical == "top" else y >= y_max - CORNER_PX
             if near_x and near_y and (at[horizontal] or at[vertical]):
+                if self._is_held("corner", (x, y), edge=way.edge, corner=way.corner,
+                                 way_display=way.display, screen=screen, own=own,
+                                 bounds=bounds, display_frames=display_frames):
+                    continue
                 box_x = left if horizontal == "left" else x_max - CORNER_PX + 1
                 box_y = top if vertical == "top" else y_max - CORNER_PX + 1
                 self._selected_way = way
@@ -691,6 +835,10 @@ class CrossingEngine:
             if "edge" in way.methods and edge_at:
                 point = overshot_pin or (x, y)
                 if not self._within_contact(way, point, screen, bounds):
+                    continue
+                if self._is_held("edge", point, edge=way.edge, way_display=way.display,
+                                 screen=screen, own=own, bounds=edge_box.get(way.edge, bounds),
+                                 display_frames=display_frames):
                     continue
                 if screen is not None and overshot_pin is not None:
                     self._seam_overshoot = True
@@ -723,6 +871,10 @@ class CrossingEngine:
                 point = overshot_pin or (x, y)
                 if not self._within_contact(way, point, screen, bounds):
                     continue
+                if self._is_held("part", point, edge=way.edge, way_display=way.display,
+                                 screen=screen, own=own, bounds=local_bounds,
+                                 display_frames=display_frames):
+                    continue
                 part = return_edge.part_of(self._offset(way.edge, point, local_bounds))
                 if part in way.parts:
                     if screen is not None and overshot_pin is not None:
@@ -741,19 +893,66 @@ class CrossingEngine:
                         continue
                 notch_left, notch_right = notch_range
                 if notch_left <= x <= notch_right:
+                    if self._is_held("notch", (x, y), way_display=way.display,
+                                     screen=display_frames.get(way.display) if way.display is not None else None,
+                                     own=own, bounds=bounds, display_frames=display_frames):
+                        continue
                     self._selected_way = way
                     return "top", (notch_left, top, notch_right - notch_left, 1), None, "notch", way.peer
         return None
+
+    def _is_held(self, kind, point, *, edge=None, corner=None, way_display=None,
+                 screen=None, own=None, bounds=None, display_frames=None):
+        if not self.holds:
+            return False
+        px, py = point
+        for hold in self.holds:
+            hold_display = hold["display"]
+            if hold_display is None:
+                hold_box = screen or own or bounds
+            elif way_display is not None:
+                if hold_display != way_display:
+                    continue
+                hold_box = screen or bounds
+            elif display_frames:
+                frame = display_frames.get(hold_display)
+                if frame is None or not (frame[0] <= px < frame[2] and frame[1] <= py < frame[3]):
+                    continue
+                hold_box = frame
+            elif hold_display == "0":
+                hold_box = bounds
+            else:
+                continue
+            if kind == "notch":
+                if hold["kind"] == "notch":
+                    return True
+            elif kind == "corner":
+                if hold["kind"] == "corner" and hold["corner"] == corner:
+                    return True
+                if (hold["kind"] == "edge" and corner in CORNERS
+                        and hold["side"] in corner.split("_")
+                        and corner in hold.get("corners", ())):
+                    return True
+            elif kind in ("edge", "part"):
+                if hold["kind"] == "edge" and hold["side"] == edge and hold_box is not None:
+                    fraction = self._offset(edge, point, hold_box)
+                    low, high = hold["contact_span"]
+                    if low <= fraction <= high:
+                        return True
+        return False
 
     @classmethod
     def _within_contact(cls, way, point, screen, bounds=None):
         if way.contact_span is None:
             return True
+        span = return_edge.normalise_contact_span(way.contact_span)
+        if span is None:
+            return False
         target = screen or bounds
         if target is None:
             return False
         fraction = cls._offset(way.edge, point, target)
-        return way.contact_span[0] <= fraction <= way.contact_span[1]
+        return span[0] <= fraction <= span[1]
 
     @staticmethod
     def _landing_offset(offset, way):

@@ -19,7 +19,7 @@ class ShellWindowTests(unittest.TestCase):
     def test_existing_menu_selects_saves_and_reopens_exact_window_without_focus(self):
         AppKit.NSApplication.sharedApplication()
         displays = {'screen': return_edge.Rect(0, 0, 1000, 1000)}
-        backend = SimpleNamespace(state=lambda: {'permission': True}, displays=lambda: displays,
+        backend = SimpleNamespace(state=lambda **_options: {'permission': True}, displays=lambda: displays,
                                   machine_zones=lambda _: [])
         controller = SimpleNamespace(cfg=SimpleNamespace(virtual_desktops=virtual_desktops.normalise(None)),
                                      local_actions=mock.Mock(), book=SimpleNamespace(peers=lambda: []),

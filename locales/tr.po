@@ -146,6 +146,22 @@ msgid "Volume"
 msgstr "Ses düzeyi"
 
 #: core/audio_page_model.py
+msgid "Volume here"
+msgstr "Buradaki ses düzeyi"
+
+#: core/audio_page_model.py
+msgid "Shared apps only"
+msgstr "Yalnızca paylaşılan uygulamalar"
+
+#: core/audio_page_model.py
+msgid "Shared apps are silent here because this output cannot play them at a lower volume. Set Volume here to 100% or choose another output."
+msgstr "Bu çıkış, paylaşılan uygulamaları daha düşük ses düzeyinde çalamadığı için burada ses duyulmuyor. Buradaki ses düzeyi ayarını %100 yapın veya başka bir çıkış seçin."
+
+#: core/audio_page_model.py
+msgid "Shared apps are still playing here at their normal volume because Beamer could not change it."
+msgstr "Beamer ses düzeyini değiştiremediği için paylaşılan uygulamalar burada normal ses düzeyinde çalmaya devam ediyor."
+
+#: core/audio_page_model.py
 msgid "Audio routing is off."
 msgstr "Ses yönlendirmesi kapalı."
 
@@ -314,6 +330,11 @@ msgstr "Giden sesi aç"
 msgid "Mute send"
 msgstr "Giden sesi kapat"
 
+#: core/audio_page_model.py mac_app/audio_page.py mac_app/diagram.py
+#, python-brace-format
+msgid "{name}, {status}"
+msgstr "{name}, {status}"
+
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Sound plays where your keyboard and mouse are. Controlling {name} from here? You hear {name} here."
@@ -337,11 +358,11 @@ msgid "Connecting microphone…"
 msgstr "Mikrofon bağlanıyor…"
 
 # Machine-translated draft, awaiting native speaker review.
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/tray_audio.py
 msgid "Audio is paused"
 msgstr "Ses duraklatıldı"
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/tray_audio.py
 msgid "Resume audio"
 msgstr "Sesi sürdür"
 
@@ -385,11 +406,6 @@ msgstr "Bu PC"
 #, python-brace-format
 msgid "Volume limit {value}%"
 msgstr "Ses sınırı %{value}"
-
-#: core/audio_page_model.py mac_app/audio_page.py mac_app/diagram.py
-#, python-brace-format
-msgid "{name}, {status}"
-msgstr "{name}, {status}"
 
 #: core/audio_page_model.py
 msgid "Only this one"
@@ -2448,6 +2464,11 @@ msgstr "Option"
 msgid "Win"
 msgstr "Win"
 
+#: core/crossing_gate.py
+#, python-brace-format
+msgid "Crossing paused while {name} is in front."
+msgstr "{name} ön plandayken geçiş duraklatılır."
+
 #: core/design_library_flow.py
 msgid "Designs use built-in animations. Applying one changes style, colours, timing, size and arrival animation, and turns off shuffle. Animation switches, reduced motion, frame rate and permissions stay here. Design sharing still applies. Older computers may keep unsupported choices."
 msgstr "Tasarımlar yerleşik animasyonları kullanır. Birini uygulamak stili, renkleri, zamanlamayı, boyutu ve varış animasyonunu değiştirir ve karıştırmayı kapatır. Animasyon anahtarları, azaltılmış hareket, kare hızı ve izinler burada kalır. Tasarım paylaşımı geçerliliğini korur. Daha eski bilgisayarlar desteklenmeyen seçimleri koruyabilir."
@@ -2555,7 +2576,7 @@ msgstr "Fiziksel ve Zanaat"
 msgid "Comic & Arcade"
 msgstr "Çizgi Roman ve Arcade"
 
-#: core/effect_gallery.py mac_app/audio_page.py mac_app/grouped_input_pages.py mac_app/grouped_remaining_pages.py mac_app/machines_panel.py mac_app/overview_page.py mac_app/readiness_page.py win_app/audio_page.py win_app/crossing_page_qt.py win_app/effect_library.py win_app/grouped_input_pages.py win_app/grouped_remaining_pages.py win_app/machines_win.py win_app/overview_page.py win_app/page_homes.py win_app/readiness_page.py
+#: core/effect_gallery.py mac_app/audio_page.py mac_app/grouped_input_pages.py mac_app/grouped_remaining_pages.py mac_app/machines_panel.py mac_app/readiness_page.py win_app/audio_page.py win_app/crossing_page_qt.py win_app/effect_library.py win_app/grouped_input_pages.py win_app/grouped_remaining_pages.py win_app/machines_win.py win_app/page_homes.py win_app/readiness_page.py
 msgid "More"
 msgstr "Daha fazla"
 
@@ -2711,7 +2732,7 @@ msgstr "Uzun"
 msgid "Small"
 msgstr "Küçük"
 
-#: core/effects.py core/phone_zone.py
+#: core/effects.py core/phone_zone.py win_app/kvm_bridge_win.py
 msgid "Large"
 msgstr "Büyük"
 
@@ -4918,7 +4939,7 @@ msgstr "Dört aktarım zaten etkin. Birini bitirin veya iptal edin, ardından ye
 msgid "Standard"
 msgstr "Standart"
 
-#: core/phone_zone.py
+#: core/phone_zone.py win_app/kvm_bridge_win.py
 msgid "Extra large"
 msgstr "Çok büyük"
 
@@ -5259,7 +5280,7 @@ msgstr "{port} bağlantı noktasında başlatılıyor"
 msgid "Input error from {name}; see log"
 msgstr "{name} bilgisayarından giriş hatası; günlüğe bakın"
 
-#: core/receiver.py
+#: core/receiver.py mac_app/bridge.py
 #, python-brace-format
 msgid "Could not select the {language} keyboard layout. Enable it in your operating system or select it manually."
 msgstr "{language} klavye düzeni seçilemedi. İşletim sisteminizde etkinleştirin veya elle seçin."
@@ -6978,10 +6999,6 @@ msgstr "Ses seviyesi"
 msgid "{name}, play on"
 msgstr "{name}, oynatma hedefi"
 
-#: mac_app/audio_page.py win_app/audio_page.py
-msgid "Shared apps only"
-msgstr "Yalnızca paylaşılan uygulamalar"
-
 #: mac_app/audio_page.py mac_app/automatic_audio.py win_app/audio_page.py win_app/automatic_audio.py
 msgid "The audio setting could not be saved. Try again."
 msgstr "Ses ayarı kaydedilemedi. Yeniden deneyin."
@@ -7068,7 +7085,7 @@ msgstr "Tüm işlem ayrıntıları"
 msgid "Complete action, branches, text values and local bindings"
 msgstr "Tüm eylem, dallar, metin değerleri ve yerel bağlamalar"
 
-#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
+#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/readiness_page.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
 msgid "Cancel"
 msgstr "İptal"
 
@@ -8100,6 +8117,10 @@ msgstr "Harita aracı"
 msgid "Offline computers keep their crossing ways."
 msgstr "Çevrimdışı bilgisayarlar geçiş yollarını korur."
 
+#: mac_app/crossing_page.py mac_app/diagram.py win_app/kvm_bridge_win.py
+msgid "Fit"
+msgstr "Sığdır"
+
 #: mac_app/crossing_page.py win_app/kvm_bridge_win.py
 msgid "Match reported screen sizes"
 msgstr "Bildirilen ekran boyutlarını kullan"
@@ -8204,6 +8225,10 @@ msgstr "Son renk durağını kaldır"
 #: mac_app/custom_colour_editor.py
 msgid "Add stop"
 msgstr "Durak ekle"
+
+#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
+msgid "Custom colour mode"
+msgstr "Özel renk modu"
 
 #: mac_app/custom_colour_editor.py win_app/colour_choice.py
 msgid "Custom colour preview"
@@ -8328,6 +8353,30 @@ msgid "Saved design"
 msgstr "Kayıtlı tasarım"
 
 #: mac_app/design_library.py win_app/design_library.py
+msgid "Save current design…"
+msgstr "Geçerli tasarımı kaydet…"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Undo last design application"
+msgstr "Son tasarım uygulamasını geri al"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Import design…"
+msgstr "Tasarımı içe aktar…"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Export design…"
+msgstr "Tasarımı dışa aktar…"
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Remove saved design…"
+msgstr "Kayıtlı tasarımı kaldır…"
+
+#: mac_app/design_library.py
+msgid "Saved on this computer · available offline"
+msgstr "Bu bilgisayarda kayıtlı · çevrimdışı kullanılabilir"
+
+#: mac_app/design_library.py win_app/design_library.py
 msgid "Save current"
 msgstr "Geçerliyi kaydet"
 
@@ -8352,26 +8401,6 @@ msgid "Remove"
 msgstr "Kaldır"
 
 #: mac_app/design_library.py win_app/design_library.py
-msgid "Save current design…"
-msgstr "Geçerli tasarımı kaydet…"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Undo last design application"
-msgstr "Son tasarım uygulamasını geri al"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Import design…"
-msgstr "Tasarımı içe aktar…"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Export design…"
-msgstr "Tasarımı dışa aktar…"
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Remove saved design…"
-msgstr "Kayıtlı tasarımı kaldır…"
-
-#: mac_app/design_library.py win_app/design_library.py
 msgid "No saved designs. Save your current choices or import a .beamerdesign file."
 msgstr "Kayıtlı tasarım yok. Geçerli seçimlerinizi kaydedin veya bir .beamerdesign dosyası içe aktarın."
 
@@ -8394,10 +8423,6 @@ msgstr "Tasarım adı"
 #: mac_app/design_library.py win_app/design_library.py win_app/kvm_bridge_win.py
 msgid "Continue"
 msgstr "Devam"
-
-#: mac_app/design_library.py
-msgid "Saved on this computer · available offline"
-msgstr "Bu bilgisayarda kayıtlı · çevrimdışı kullanılabilir"
 
 #: mac_app/design_library.py win_app/design_library.py
 msgid "Adds a .beamerdesign file to this library. Apply it separately."
@@ -8454,7 +8479,7 @@ msgstr "Geçerli seçimler olduğu gibi kalır."
 msgid "Sharing terms"
 msgstr "Paylaşım koşulları"
 
-#: mac_app/design_library.py
+#: mac_app/design_library.py win_app/design_library.py
 msgid "Sharing licence"
 msgstr "Paylaşım lisansı"
 
@@ -8651,17 +8676,9 @@ msgstr "açmak için tıklayın"
 msgid "Current pressure {pressure} of {value} pointer units at the {edge} edge."
 msgstr "{edge} kenarında geçerli basınç {value} imleç biriminden {pressure}."
 
-#: mac_app/diagram.py win_app/crossing_ledger.py
-msgid "computer"
-msgstr "bilgisayar"
-
 #: mac_app/diagram.py
 msgid "Set elsewhere"
 msgstr "Başka yerde ayarlı"
-
-#: mac_app/diagram.py win_app/diagram.py
-msgid "Recentre"
-msgstr "Ortala"
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -8697,10 +8714,9 @@ msgctxt "push distance"
 msgid "Firm"
 msgstr "Güçlü"
 
-#: mac_app/diagram.py win_app/diagram.py
-#, python-brace-format
-msgid "Recentre {name}"
-msgstr "{name} öğesini ortala"
+#: mac_app/diagram.py win_app/crossing_ledger.py
+msgid "computer"
+msgstr "bilgisayar"
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -8727,10 +8743,19 @@ msgstr "Seçili bilgisayar: {name}"
 msgid "{name} resized."
 msgstr "{name} yeniden boyutlandırıldı."
 
+#: mac_app/diagram.py win_app/diagram.py
+msgid "Recentre"
+msgstr "Ortala"
+
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "No push. Current pressure is 0 of {value} pointer units."
 msgstr "İtme yok. Geçerli basınç {value} imleç biriminden 0."
+
+#: mac_app/diagram.py win_app/diagram.py
+#, python-brace-format
+msgid "Recentre {name}"
+msgstr "{name} öğesini ortala"
 
 #: mac_app/diagram.py
 #, python-brace-format
@@ -10622,6 +10647,10 @@ msgstr "Görselin içeriye ne kadar uzandığını ekranın kısa kenarının y�
 msgid "Use a colourable animation"
 msgstr "Renklendirilebilir bir animasyon kullanın"
 
+#: mac_app/kvm_bridge_app.py win_app/colour_choice.py
+msgid "Colour source"
+msgstr "Renk kaynağı"
+
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Use Crossing colour"
 msgstr "Geçiş rengini kullan"
@@ -10678,7 +10707,7 @@ msgstr "Dil"
 msgid "Beamer changes language when it next opens."
 msgstr "Beamer, bir sonraki açılışında dili değiştirir."
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py win_app/kvm_bridge_win.py
 msgid "Relaunch Beamer"
 msgstr "Beamer'ı yeniden başlat"
 
@@ -10722,7 +10751,7 @@ msgstr "Mikrofon paylaş seçeneğini açtığınızda Beamer’ın mikrofonunuz
 msgid "Request Microphone access…"
 msgstr "Mikrofon erişimi iste…"
 
-#: mac_app/kvm_bridge_app.py win_app/readiness_page.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py win_app/readiness_page.py
 msgid "Required"
 msgstr "Gerekli"
 
@@ -11072,6 +11101,10 @@ msgid "Saved. Changes apply as you make them."
 msgstr "Kaydedildi. Değişiklikler yaptıkça uygulanır."
 
 #: mac_app/kvm_bridge_app.py
+msgid "Could not reset the old permission automatically. Use Open settings to update it."
+msgstr "Eski izin otomatik olarak sıfırlanamadı. Güncellemek için Ayarlar'ı aç."
+
+#: mac_app/kvm_bridge_app.py
 msgid "Quit Beamer and start it again."
 msgstr "Beamer'dan çıkın ve yeniden başlatın."
 
@@ -11088,7 +11121,7 @@ msgstr "Bu Mac henüz giriş gönderemiyor. Giriş yakalamayı başlatmak için 
 msgid "Input route: {route}"
 msgstr "Giriş rotası: {route}"
 
-#: mac_app/kvm_bridge_app.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py
 msgid "Optional"
 msgstr "İsteğe bağlı"
 
@@ -14250,10 +14283,6 @@ msgstr "Ayar profili"
 msgid "Applies to all settings"
 msgstr "Tüm ayarlar için geçerlidir"
 
-#: mac_app/overview_page.py win_app/overview_page.py
-msgid "More about Node mode and this connection"
-msgstr "Düğüm modu ve bu bağlantı hakkında daha fazla bilgi"
-
 #: mac_app/overview_page.py
 msgid "Retry"
 msgstr "Yeniden dene"
@@ -14688,6 +14717,18 @@ msgstr "Ekran paylaşımı kullanılamıyor. Portallar normal görünümlerini k
 msgid "Effect preview"
 msgstr "Efekt önizlemesi"
 
+#: mac_app/readiness_page.py
+msgid "macOS has an old entry for Beamer. Reset it and ask again?"
+msgstr "macOS'ta Beamer için eski bir kayıt var. Sıfırlayıp tekrar izin istensin mi?"
+
+#: mac_app/readiness_page.py
+msgid "Relaunch Beamer to finish"
+msgstr "Tamamlamak için Beamer'ı yeniden başlat"
+
+#: mac_app/readiness_page.py
+msgid "Relaunch"
+msgstr "Yeniden başlat"
+
 #: mac_app/readiness_page.py win_app/page_homes.py
 msgid "Change startup in App"
 msgstr "Başlangıcı Uygulama bölümünde değiştir"
@@ -14716,6 +14757,23 @@ msgstr "Diğer grup ayarları"
 msgid "More sharing settings"
 msgstr "Diğer paylaşım ayarları"
 
+#: mac_app/readiness_page.py mac_app/setup_card.py win_app/page_homes.py
+#, python-brace-format
+msgid "Open {page} settings"
+msgstr "{page} ayarlarını aç"
+
+#: mac_app/readiness_page.py
+msgid "Allow…"
+msgstr "İzin ver…"
+
+#: mac_app/readiness_page.py
+msgid "Open settings"
+msgstr "Ayarları aç"
+
+#: mac_app/readiness_page.py
+msgid "Reset & ask"
+msgstr "Sıfırla ve tekrar sor"
+
 #: mac_app/readiness_page.py
 msgid "Input capture"
 msgstr "Giriş yakalama"
@@ -14730,8 +14788,28 @@ msgstr "Bekleyen grup istekleri"
 
 #: mac_app/readiness_page.py
 #, python-brace-format
+msgid "Allow {name}"
+msgstr "{name} izni ver"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Reset {name} permission and ask again"
+msgstr "{name} iznini sıfırla ve tekrar sor"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Cancel resetting {name} permission"
+msgstr "{name} iznini sıfırlamayı iptal et"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
 msgid "Change in {page}"
 msgstr "{page} bölümünde değiştir"
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Relaunch Beamer to finish {name}"
+msgstr "{name} işlemini tamamlamak için Beamer'ı yeniden başlat"
 
 #: mac_app/screen_view_capture.py win_app/screen_view_capture.py
 msgid "Everything visible on the selected screen is shared until you press Stop."
@@ -15226,11 +15304,6 @@ msgstr "Ekran Kaydı ayarlarını aç"
 #: mac_app/setup_card.py
 msgid "Open Local Network settings"
 msgstr "Yerel Ağ ayarlarını aç"
-
-#: mac_app/setup_card.py win_app/page_homes.py
-#, python-brace-format
-msgid "Open {page} settings"
-msgstr "{page} ayarlarını aç"
 
 #: mac_app/setup_card.py
 #, python-brace-format
@@ -15833,10 +15906,6 @@ msgstr "Beamer Flow içe aktar"
 msgid "Beamer Flow (*.beamerflow)"
 msgstr "Beamer Flow (*.beamerflow)"
 
-#: win_app/beam_page.py win_app/kvm_bridge_win.py
-msgid "Beam armed. Draw, then release; Cancel stops capture."
-msgstr "Beam hazır. Çizip bırakın; İptal yakalamayı durdurur."
-
 #: win_app/beam_page.py
 msgid "Beam action"
 msgstr "Beam eylemi"
@@ -16156,10 +16225,6 @@ msgstr "Pano görüntüsü boyut sınırını aşıyor"
 msgid "Gradient direction"
 msgstr "Gradyan yönü"
 
-#: win_app/colour_choice.py
-msgid "Colour source"
-msgstr "Renk kaynağı"
-
 #: win_app/crossing_ledger.py
 msgid "Return saves, Escape cancels · Only on this computer"
 msgstr "Return kaydeder, Escape iptal eder · Yalnızca bu bilgisayarda"
@@ -16324,6 +16389,26 @@ msgid "Shortcut & menu arrival"
 msgstr "Kısayol ve menü varışı"
 
 #: win_app/design_library.py
+msgid "Saved design details"
+msgstr "Kaydedilen tasarım ayrıntıları"
+
+#: win_app/design_library.py
+msgid "Selected design details"
+msgstr "Seçilen tasarım ayrıntıları"
+
+#: win_app/design_library.py
+msgid "Design changes"
+msgstr "Tasarım değişiklikleri"
+
+#: win_app/design_library.py
+msgid "Design library error"
+msgstr "Tasarım kitaplığı hatası"
+
+#: win_app/design_library.py
+msgid "Library status"
+msgstr "Kitaplık durumu"
+
+#: win_app/design_library.py
 msgid "Local library · available offline"
 msgstr "Yerel kitaplık · çevrimdışı kullanılabilir"
 
@@ -16393,10 +16478,6 @@ msgid "Split segment"
 msgstr "Bölümü böl"
 
 #: win_app/diagram.py
-msgid "Click to change what this edge or corner does."
-msgstr "Bu kenar veya köşenin ne yapacağını değiştirmek için tıklayın."
-
-#: win_app/diagram.py
 msgid "Rename this computer in Computers."
 msgstr "Bu bilgisayarı Bilgisayarlar bölümünden yeniden adlandırın."
 
@@ -16431,6 +16512,10 @@ msgstr "Boyutlandırmak için sürükleyin"
 #: win_app/diagram.py
 msgid "Click to edit; + to split"
 msgstr "Düzenlemek için tıklayın; bölmek için +"
+
+#: win_app/diagram.py
+msgid "Click to change what this edge or corner does."
+msgstr "Bu kenar veya köşenin ne yapacağını değiştirmek için tıklayın."
 
 #: win_app/display_peer_controls.py
 msgid "Choose Keyboard and mouse in Input to send before hosting a VM screen."
@@ -17095,6 +17180,10 @@ msgid "Check desktop destinations"
 msgstr "Masaüstü hedeflerini denetle"
 
 #: win_app/kvm_bridge_win.py
+msgid "Animation moment"
+msgstr "Animasyon anı"
+
+#: win_app/kvm_bridge_win.py
 msgid "Additional design features"
 msgstr "Ek tasarım özellikleri"
 
@@ -17529,10 +17618,6 @@ msgid "For the crossing and the shortcut alike"
 msgstr "Hem geçiş hem de kısayol için"
 
 #: win_app/kvm_bridge_win.py
-msgid "Custom colour mode"
-msgstr "Özel renk modu"
-
-#: win_app/kvm_bridge_win.py
 msgid "Gradient stop count"
 msgstr "Degrade durak sayısı"
 
@@ -17767,6 +17852,10 @@ msgstr "Beamer'ın oturum açılışı başlatıcısını ekler veya kaldırır.
 #: win_app/kvm_bridge_win.py
 msgid "Preview, then save locally"
 msgstr "Önizle, ardından yerel olarak kaydet"
+
+#: win_app/kvm_bridge_win.py
+msgid "Text size"
+msgstr "Metin boyutu"
 
 #: win_app/kvm_bridge_win.py
 msgid "Use Beamer on this PC"
@@ -18566,6 +18655,14 @@ msgstr "{name} · {state}"
 #, python-brace-format
 msgid "Could not reload the configuration: {error}"
 msgstr "Yapılandırma yeniden yüklenemedi: {error}"
+
+#: win_app/kvm_bridge_win.py
+msgid "Beam armed. Draw, then release; Cancel stops capture."
+msgstr "Beam hazır. Çizip bırakın; İptal yakalamayı durdurur."
+
+#: win_app/kvm_bridge_win.py
+msgid "Makes the words in Beamer larger without zooming the whole window."
+msgstr "Tüm pencereyi yakınlaştırmadan Beamer’daki yazıları büyütür."
 
 #: win_app/kvm_bridge_win.py
 msgid "Unknown local request"

@@ -212,8 +212,9 @@ def read(value):
         low, high = float(span[0]), float(span[1])
         if not 0.0 <= low < high <= 1.0:
             return None
-        read_pieces.append({"side": piece["side"], "span": [low, high]})
-    return {"display": display, "path": read_pieces}
+        if high - low > MIN_SPAN:
+            read_pieces.append({"side": piece["side"], "span": [low, high]})
+    return {"display": display, "path": read_pieces} if read_pieces else None
 
 
 def overlaps(one, two):

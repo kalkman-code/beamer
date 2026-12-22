@@ -43,6 +43,7 @@ def _qt_sender(monitors, *, resistance_px=120):
         crossing_resistance_px=resistance_px,
         own_screens_hold_full_screen=False,
         own_screens_drag_bypass=True,
+        own_screens_resistance=True,
     )
     sender.crossing_paused = False
     sender._local_full_screen_active = False
@@ -197,11 +198,13 @@ class QtGH95LocalDisplayEffectTests(unittest.TestCase):
         warp.assert_not_called()
         sender._config.crossing_resistance_px = 120
 
-        # Explicit non-zero per-seam override holds, while pause and drag bypass still pass.
         sender._config.crossing_resistance = {
             "same": False,
             "distances": {crossing_resistance.pair("0", "", "1"): 80},
         }
+        self.assertFalse(sender._press_local_screens(15, 0, (1435, 450)))
+        warp.assert_not_called()
+        sender._config.own_screens_resistance = True
         self.assertTrue(sender._press_local_screens(15, 0, (1435, 450)))
         warp.assert_called_once()
 

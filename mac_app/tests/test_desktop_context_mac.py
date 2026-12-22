@@ -7,7 +7,10 @@ from pathlib import Path
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+
+if not __package__:
+    import automation_guard  # noqa: F401
 
 import desktop_context_mac as context
 
@@ -89,6 +92,22 @@ class AdapterTests(unittest.TestCase):
             "com.microsoft.Powerpoint": "unavailable",
         })
 
+    def test_frontmost_app_does_not_choose_automation_targets(self):
+        self.native.frontmost.return_value = {"id": "com.apple.iChat", "name": "Messages", "pid": 17}
+        self.native.request_access.return_value = "granted"
+        media = ("com.apple.Music", "com.spotify.client")
+        slides = ("com.apple.iWork.Keynote", "com.microsoft.Powerpoint")
+        sample = self.snapshot(include_media=True, include_presentation=True)
+        self.assertEqual(sample["app"]["id"], "com.apple.iChat")
+        self.native.request_access.assert_not_called()
+        self.assertEqual(self.native.script.call_args_list, [call(app) for app in media + slides])
+        for category, targets in (("include_media", media), ("include_presentation", slides)):
+            with self.subTest(category=category):
+                self.native.request_access.reset_mock()
+                self.assertEqual(self.adapter.request_access(**{category: True}), dict.fromkeys(targets, "granted"))
+                self.assertEqual(self.native.request_access.call_args_list, [call(app) for app in targets])
+        self.native.frontmost.assert_called_once_with()
+
     def test_music_and_spotify_are_separate_and_playing_wins(self):
         music = Script({("player state",): "paused", ("current track", "name"): "Song",
                         ("current track", "artist"): "Artist"})
@@ -149,16 +168,29 @@ class AdapterTests(unittest.TestCase):
 
 
 class NativeBoundaryTests(unittest.TestCase):
+    def test_unsupported_targets_never_reach_a_permission_check(self):
+        native = context._MacNative()
+        app = SimpleNamespace(processIdentifier=lambda: 17)
+        with patch.object(native, "_running", return_value=app) as running, \
+                patch.object(native, "_allowed", return_value=True) as allowed:
+            for target in ("com.apple.iChat", "com.apple.Messages", "com.apple.Finder", "com.apple.Music.other"):
+                with self.subTest(target=target):
+                    self.assertIsNone(native.request_access(target))
+            running.assert_not_called()
+            allowed.assert_not_called()
+
     def test_explicit_native_access_request_is_only_path_that_asks_for_consent(self):
         native = context._MacNative()
         with patch.object(native, "_running", return_value=None), patch.object(native, "_allowed") as allowed:
             self.assertIsNone(native.request_access("com.apple.Music"))
             allowed.assert_not_called()
         app = SimpleNamespace(processIdentifier=lambda: 17)
-        with patch.object(native, "_running", return_value=app), \
-                patch.object(native, "_allowed", return_value=True) as allowed:
-            self.assertEqual(native.request_access("com.apple.Music"), "granted")
-            allowed.assert_called_once_with(17, ask=True)
+        for target in ("com.apple.Music", "com.spotify.client", "com.apple.iWork.Keynote", "com.microsoft.Powerpoint"):
+            with self.subTest(target=target), patch.object(native, "_running", return_value=app) as running, \
+                    patch.object(native, "_allowed", return_value=True) as allowed:
+                self.assertEqual(native.request_access(target), "granted")
+                running.assert_called_once_with(target)
+                allowed.assert_called_once_with(17, ask=True)
 
     def test_title_preflight_explicitly_disables_accessibility_prompt(self):
         ax = Mock()
@@ -241,22 +273,38 @@ class NativeBoundaryTests(unittest.TestCase):
 
 class SafeNativeIdleTests(unittest.TestCase):
     def test_native_preflight_for_own_pid_is_noninteractive(self):
-        self.assertIsInstance(context._MacNative()._allowed(os.getpid()), bool)
+        ae = Mock()
+        ae.AECreateDesc.return_value = 0
+        ae.AEDeterminePermissionToAutomateTarget.return_value = 0
+        with patch.object(context.ctypes, "CDLL", return_value=ae):
+            self.assertIsInstance(context._MacNative()._allowed(os.getpid()), bool)
+        self.assertIs(ae.AEDeterminePermissionToAutomateTarget.call_args.args[-1], False)
+        ae.AEDisposeDesc.assert_called_once()
 
     def test_native_default_sample_is_allowlisted_without_content(self):
         results = []
-        worker = threading.Thread(target=lambda: results.append(context.DesktopContextAdapter().snapshot()))
-        worker.start()
-        worker.join(4)
+        front = SimpleNamespace(bundleIdentifier=lambda: "com.example.App", localizedName=lambda: "Example",
+                                processIdentifier=lambda: os.getpid())
+        workspace = SimpleNamespace(frontmostApplication=lambda: front)
+        appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
+        ax = Mock()
+        ax.kAXTrustedCheckOptionPrompt = "prompt"
+        ax.AXIsProcessTrustedWithOptions.return_value = False
+        volume = SimpleNamespace(stdout="50:false\n", returncode=0)
+        with patch.dict(sys.modules, {"AppKit": appkit, "ApplicationServices": ax}), \
+                patch.object(context.subprocess, "run", return_value=volume) as run_cmd:
+            worker = threading.Thread(target=lambda: results.append(context.DesktopContextAdapter().snapshot()))
+            worker.start()
+            worker.join(4)
         self.assertFalse(worker.is_alive())
         result = results[0]
         self.assertEqual(set(result), {"app", "audio", "media", "presentation"})
         self.assertIsNone(result["media"])
         self.assertIsNone(result["presentation"])
         self.assertIsNotNone(result["app"])
-        self.assertIsNotNone(result["audio"])
-        if result["app"] is not None:
-            self.assertEqual(set(result["app"]), {"id", "name"})
+        self.assertEqual(result["audio"], {"volume": 0.5, "muted": False})
+        self.assertEqual(set(result["app"]), {"id", "name"})
+        run_cmd.assert_called_once()
 
 
 class BundlePermissionTests(unittest.TestCase):

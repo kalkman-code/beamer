@@ -1948,7 +1948,7 @@ class PlatformAdapterCapabilitiesTests(unittest.TestCase):
         with mock.patch.object(audio_windows, 'WindowsCaptureWorker') as worker:
             adapter.capture_program([310004], mute_local=True)
             worker.assert_called_once_with(adapter.helper, 310004)
-            worker.return_value.mute_programme.assert_called_once_with(adapter.helper, 310004)
+            worker.return_value.mute_programme.assert_called_once_with(adapter.helper, 310004, level=0)
         with mock.patch.object(audio_windows, 'windows_build_number', return_value=20348):
             self.assertFalse(adapter.snapshot()['supports_other_apps_exclusion'])
             with self.assertRaises(OSError):
@@ -2148,6 +2148,8 @@ class AudioSwitchPageModelTests(unittest.TestCase):
                 self.assertNotIn('fixture-desktop.example', hidden.local_row.mute_accessibility.casefold())
 
     def test_older_161_and_160_peers_degrade_cleanly_with_mixer_enabled(self):
+        self.enterContext(mock.patch('core.audio_service.library_path', return_value='synthetic'))
+        self.enterContext(mock.patch('core.audio_runtime.Opus', SyntheticCodec))
         self.assertTrue(feature_flags.AUDIO_SWITCH_ENABLED)
         self.assertTrue(feature_flags.AUDIO_MIXER_ENABLED)
         for label, peer_caps, follow_works in (

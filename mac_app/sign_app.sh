@@ -13,11 +13,6 @@ if [ "$#" -ne 1 ] || [ "$1" = --sign-like ]; then
 fi
 
 APP="$1"
-if [ -n "$PINNED_RESULT" ]; then
-    EXPECTED_BUNDLE_ID=uk.co.kalkman.beamer.rosetta-probe
-else
-    EXPECTED_BUNDLE_ID=uk.co.kalkman.beamer
-fi
 SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
 REQUESTED_IDENTITY="${BEAMER_SIGN_IDENTITY:-}"
 MANAGED_IDENTITY="${BEAMER_SIGN_KEYCHAIN_IDENTITY:-}"
@@ -26,6 +21,8 @@ TIMESTAMP="${BEAMER_SIGN_TIMESTAMP:---timestamp=none}"
 EXISTING_ONLY="${BEAMER_SIGN_EXISTING:-1}"
 AUDIO_HELPER_REQUIRED="${BEAMER_SIGN_AUDIO_HELPER_REQUIRED:-0}"
 RESULT_FILE="${BEAMER_SIGN_RESULT_FILE:-}"
+DEV_SIGN=0
+DEV_SELF_SIGNED=0
 
 case "$EXISTING_ONLY" in
     0|1) ;;
@@ -36,16 +33,27 @@ case "$AUDIO_HELPER_REQUIRED" in
     *) echo 'BEAMER_SIGN_AUDIO_HELPER_REQUIRED must be 0 or 1' >&2; exit 1 ;;
 esac
 
-# Use Developer ID unless a fresh signing caller explicitly selects ad hoc. Lookup must
-# succeed with no stderr and a valid, nonzero identity count. Any signing failure stops the build.
+# Use Developer ID unless a fresh signing caller explicitly selects ad hoc or a non-Developer-ID
+# identity (which must use the dev bundle id uk.co.kalkman.beamer.dev and name "Beamer Dev").
+# Lookup must succeed with no stderr and a valid, nonzero identity count. Any signing failure stops the build.
 if [ "$MANAGED_IDENTITY" = - ]; then
     echo 'BEAMER_SIGN_KEYCHAIN_IDENTITY must name a Developer ID Application certificate' >&2
+    exit 1
+elif [ -n "$MANAGED_IDENTITY" ] && ! [[ "$MANAGED_IDENTITY" = 'Developer ID Application: '?* ]]; then
+    echo "signing requires a Developer ID Application certificate: $MANAGED_IDENTITY" >&2
     exit 1
 elif [ "$REQUESTED_IDENTITY" = - ]; then
     [ "$EXISTING_ONLY" = 0 ] || { echo 're-signing an existing app requires Developer ID' >&2; exit 1; }
     IDENTITY=-
     SIGNING_KEYCHAIN=""
     TIMESTAMP=--timestamp=none
+    DEV_SIGN=1
+elif [ -n "$REQUESTED_IDENTITY" ] && ! [[ "$REQUESTED_IDENTITY" = 'Developer ID Application: '?* ]]; then
+    [ "$EXISTING_ONLY" = 0 ] || { echo 're-signing an existing app requires Developer ID' >&2; exit 1; }
+    IDENTITY="$REQUESTED_IDENTITY"
+    TIMESTAMP=--timestamp=none
+    DEV_SIGN=1
+    DEV_SELF_SIGNED=1
 else
     IDENTITY="${MANAGED_IDENTITY:-${REQUESTED_IDENTITY:-Developer ID Application: Toby Kalkman (YNL35YT683)}}"
     if ! [[ "$IDENTITY" = 'Developer ID Application: '?* ]]; then
@@ -60,6 +68,14 @@ else
         echo 'BEAMER_SIGN_KEYCHAIN is required and must name a readable store' >&2
         exit 1
     fi
+fi
+
+if [ -n "$PINNED_RESULT" ]; then
+    EXPECTED_BUNDLE_ID=uk.co.kalkman.beamer.rosetta-probe
+elif [ "$DEV_SIGN" = 1 ]; then
+    EXPECTED_BUNDLE_ID=uk.co.kalkman.beamer.dev
+else
+    EXPECTED_BUNDLE_ID=uk.co.kalkman.beamer
 fi
 
 SELECTOR=""
@@ -132,8 +148,17 @@ fi
 
 if ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
     "$APP/Contents/Info.plist" CFBundleIdentifier "$EXPECTED_BUNDLE_ID"; then
-    echo "unable to read the expected bundle identifier from the app plist: $APP" >&2
+    echo "unable to read the expected bundle identifier from the app plist ($EXPECTED_BUNDLE_ID): $APP" >&2
     exit 1
+fi
+if [ -z "$PINNED_RESULT" ] && [ "$DEV_SIGN" = 1 ]; then
+    if ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
+        "$APP/Contents/Info.plist" CFBundleDisplayName "Beamer Dev" \
+        || ! python3 -B "$SCRIPT_DIR/plist_check.py" equals \
+        "$APP/Contents/Info.plist" CFBundleName "Beamer Dev"; then
+        echo "non-Developer-ID builds must carry CFBundleName and CFBundleDisplayName 'Beamer Dev': $APP" >&2
+        exit 1
+    fi
 fi
 BUNDLE_ID="$EXPECTED_BUNDLE_ID"
 
@@ -236,11 +261,11 @@ sign_app() {
     local identity="$1" entitlements="$SCRIPT_DIR/entitlements.plist" binary kind signed_binary=0
     local keychain=()
     [ -z "$SIGNING_KEYCHAIN" ] || keychain=(--keychain "$SIGNING_KEYCHAIN")
-    if [ "$identity" = - ]; then
+    if [ "$identity" = - ] || [ "${DEV_SELF_SIGNED:-0}" = 1 ]; then
         entitlements="$STAGING/entitlements-adhoc.plist"
         cp "$SCRIPT_DIR/entitlements.plist" "$entitlements" || return 1
         /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$entitlements" || return 1
-        echo 'ad-hoc signature: library validation is off in this build, which has no Team ID'
+        echo 'ad-hoc or dev signature: library validation is off in this build'
     fi
     # NUL fields keep the full path even when it contains colons or newlines.
     if ! find "$APP/Contents" -type f -print0 \
@@ -256,7 +281,7 @@ sign_app() {
         fi
         if [ "$binary" = "$APP/Contents/MacOS/beamer-audio" ]; then
             entitle=(--identifier "$BUNDLE_ID")
-            if [ "$identity" = - ]; then
+            if [ "$identity" = - ] || [ "${DEV_SELF_SIGNED:-0}" = 1 ]; then
                 entitle+=(--entitlements "$SCRIPT_DIR/dmg/audio-adhoc.entitlements.plist")
             else
                 entitle+=(--entitlements "$SCRIPT_DIR/dmg/audio.entitlements.plist")
@@ -329,7 +354,8 @@ signature_result() {
         fi
         return 0
     fi
-    if [ "${authority%%$'\n'*}" != "Authority=$IDENTITY" ] || [ -z "$team" ] || [ "$team" = 'not set' ] \
+    if [ "${authority%%$'\n'*}" != "Authority=$IDENTITY" ] || [ -z "$team" ] \
+        || { [ "$DEV_SELF_SIGNED" = 0 ] && [ "$team" = 'not set' ]; } \
         || [[ "$team" == *$'\n'* || "$flags" =~ [(,]adhoc[,)] ]] \
         || printf '%s\n' "$details" | grep -Fxq 'Signature=adhoc'; then
         echo "signature verification found the wrong identity for $APP ($architecture)" >&2

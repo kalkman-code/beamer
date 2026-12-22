@@ -313,8 +313,8 @@ class Setup:
                 sent_revision, sent_time = self._last_sent.get(retry_key, (0, 0))
                 interval = RETRY_SECONDS if outgoing["pending"] else 15
                 if sent_revision != revision or now - sent_time >= interval:
-                    self._last_sent[retry_key] = (revision, now)
-                    self._send(peer, self._message("set", feature, revision, value=outgoing["value"]))
+                    if self._send(peer, self._message("set", feature, revision, value=outgoing["value"])):
+                        self._last_sent[retry_key] = (revision, now)
             for feature, incoming in row["in"].items():
                 if incoming["decision"] == "apply":
                     self._finish(peer, feature, incoming, "applied" if feature in PREFERENCES else "withdrawn")
@@ -424,6 +424,32 @@ class Setup:
             return False
         self.tick()
         return True
+
+    def clear_retry(self, peer=None):
+        if peer is None:
+            self._last_sent.clear()
+            return
+        for key in [item for item in self._last_sent if item[0] == peer]:
+            del self._last_sent[key]
+
+    def ensure_media_grant(self, peer):
+        """Re-send an agreed media grant at the same revision when a connected peer lacks it."""
+        if self._state is None:
+            return False
+        for target, row in tuple(self._current()):
+            if target != peer:
+                continue
+            outgoing = row["out"].get("media_receive", {})
+            if (not outgoing.get("value") or outgoing.get("pending")
+                    or outgoing.get("decision") == "declined"):
+                return False
+            updated = copy.deepcopy(self._state)
+            updated[peer]["out"]["media_receive"]["pending"] = True
+            if not self._save(updated):
+                return False
+            self.clear_retry(peer)
+            return True
+        return False
 
 
 TRANSFER_FEATURES = frozenset(("files_receive", "file_staging", "clipboard_send",
@@ -692,6 +718,24 @@ class DesktopSetup:
 
     def needs_poll(self):
         return self.queue.needs_poll() or bool(self._confirmed)
+
+    def ensure_media_grant(self, peer):
+        peer = protocol.peer_id_text(peer)
+        changed = self.queue.ensure_media_grant(peer)
+        if changed or (self.queue.requested(peer, "media_receive")
+                       and self.queue.decision(peer, "media_receive") != "declined"):
+            self.peer_connected(peer)
+            return True
+        return False
+
+    def peer_connected(self, peer=None):
+        if peer is not None:
+            peer = protocol.peer_id_text(peer)
+        self.queue.clear_retry(peer)
+        if self.needs_poll():
+            self.poll()
+        else:
+            self._changed()
 
     def poll(self):
         self.queue.tick()

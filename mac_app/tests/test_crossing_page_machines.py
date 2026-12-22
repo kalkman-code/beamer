@@ -1,7 +1,9 @@
 """The offscreen Crossing page: stable per-machine ledger rows."""
 
 import base64
+import contextlib
 import copy
+import gc
 import json
 import logging
 import sys
@@ -13,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import AppKit
+import objc
 
 AppKit.NSApplication.sharedApplication()
 
@@ -20,7 +23,9 @@ import bridge
 import kvm_bridge_app
 import settings_store
 from bridge_fakes import FakeClipboard, FakeQuartz, PAIRED_TOKEN, stop_controller
-from core import protocol, settings_sync, ways
+from window_teardown import release_window
+import objc
+from core import crossing_resistance, protocol, settings_sync, ways
 from fake_link import FakeLink
 from wake import WakingController
 
@@ -44,7 +49,12 @@ def press(button):
 
 
 class Page(unittest.TestCase):
+    release_windows = True
+
     def setUp(self):
+        self.addCleanup(gc.collect)
+        # Nothing else drains a unittest process.
+        self.enterContext(objc.autorelease_pool())
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         path = Path(self.directory.name) / "config.json"
@@ -53,15 +63,23 @@ class Page(unittest.TestCase):
         path.write_text(json.dumps(raw))
         self.store = settings_store.SettingsStore(path)
         self.later = []
+        self.addCleanup(self.later.clear)
         patcher = mock.patch.object(kvm_bridge_app.AppHelper, "callLater", lambda _delay, call: self.later.append(call))
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def build(self, peers, zones=(), *, first_arrival=False):
+        previous = getattr(self, "window", None)
+        if previous is not None:
+            with objc.autorelease_pool():
+                previous.dispose()
+                self.window = None
+            gc.collect()
         settings = copy.deepcopy(self.store.current())
         own = settings["machine_id"]
         settings["peers"] = [entry(*peer[:3], **{"own": own, **(peer[3] if len(peer) > 3 else {})}) for peer in peers]
         settings["zones"] = list(zones)
+        settings["files_destination"] = str(Path(self.directory.name) / "Downloads" / "Beamer")
         self.store.save_settings(settings)
         logger = logging.getLogger("test-crossing-page-machines")
         book, identity = bridge.links_from_store(self.store, "1.5.2")
@@ -71,12 +89,15 @@ class Page(unittest.TestCase):
         self.addCleanup(stop_controller, self.controller)
         self.controller.start_input_capture = mock.Mock()
         self.controller._set_cursor_follows_mouse = mock.Mock()
-        with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
-                mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=[])
+        with objc.autorelease_pool():
             self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
                 self.controller, self.store, logger)
             from test_window_geometry import preload_pages
             preload_pages(self.window)
+        if self.release_windows:
+            self.addCleanup(release_window, self.window)
         select_page = self.window._select_page
         legacy_routes = {
             "crossing": ("crossing", "crossing"),
@@ -101,10 +122,16 @@ class Page(unittest.TestCase):
 
         self.window._select_page = select_current_route
         self.window.pages = RoutePages(self.window.pages)
-        self.addCleanup(self.window.appearance_watch.stop)
-        self.addCleanup(self.window.window.setContentView_, None)
-        self.addCleanup(self.window.window.close)
-        self.addCleanup(self.window.previews.stop)
+        built = self.window
+
+        def _dispose_window(win=built):
+            with objc.autorelease_pool():
+                win.dispose()
+                if getattr(self, "window", None) is win:
+                    self.window = None
+            gc.collect()
+
+        self.addCleanup(_dispose_window)
         self.window.windows_input = mock.Mock()
         self.window.windows_input.send_arrangement.return_value = True
         self.window.windows_input.server.links.return_value = [protocol.read_id(peer[0]) for peer in peers]
@@ -165,6 +192,94 @@ class Machines(Page):
         self.assertEqual(window.crossing_ledger.rows, {})
         self.assertIsNotNone(window.own_screens_module)
         self.assertIn("pair", window.own_screens_note.text.lower())
+
+    @contextlib.contextmanager
+    def own_screens_switch(self, window):
+        with mock.patch.object(window, "_local_wrap_displays",
+                               return_value=[("0", "Built-in"), ("1", "Studio")]):
+            window._show_local_wrap()
+            window._select_page("crossing")
+            window.crossing_page.show_advanced_edges(True)
+            yield window.own_screens_resistance_box
+
+    def test_own_screens_switch_is_on_the_crossing_page_and_off_by_default(self):
+        window = self.build([])
+        page = window.crossing_page
+        with self.own_screens_switch(window) as switch:
+            self.assertEqual(switch.view.accessibilityLabel(), "Add resistance between this computer’s screens")
+            self.assertTrue(switch.view.isDescendantOf_(page.advanced_edges))
+            self.assertFalse(switch.view.isHiddenOrHasHiddenAncestor())
+            self.assertFalse(switch.value)
+            self.assertFalse(self.controller.cfg.crossing["own_screens_resistance"])
+            self.assertFalse(crossing_resistance.own_screens_enabled(self.controller.cfg.crossing))
+            group = window.own_screens_module.view
+            for view in (switch.view, window.own_screens_drag_bypass_box.view, window.local_displays_box.view,
+                         window.own_screens_note.view):
+                self.assertTrue(view.isDescendantOf_(group))
+                self.assertFalse(view.isHiddenOrHasHiddenAncestor())
+            page.show_advanced_edges(False)
+            self.assertFalse(switch.view.isHidden())
+            self.assertTrue(switch.view.isHiddenOrHasHiddenAncestor())
+
+    def test_own_screens_switch_saves_applies_live_and_survives_a_restart(self):
+        window = self.build([])
+        controller = self.controller
+        before = self.store.load().crossing
+        with self.own_screens_switch(window) as switch:
+            switch._toggle()
+            self.assertTrue(switch.value)
+            self.assertIs(self.controller, controller)
+            self.assertTrue(crossing_resistance.own_screens_enabled(controller.cfg.crossing))
+            self.later[-1]()
+        saved = self.store.load().crossing
+        self.assertIs(saved["own_screens_resistance"], True)
+        for key in (crossing_resistance.KEY, "resistance_px", "own_screens_resistance_px",
+                    "hold_full_screen", "own_screens_hold_full_screen", "block_while_dragging", "edge"):
+            self.assertEqual(saved[key], before[key], key)
+
+        reopened = self.build([])
+        self.assertIsNot(self.controller, controller)
+        with self.own_screens_switch(reopened) as switch:
+            self.assertTrue(switch.value)
+            self.assertFalse(switch.view.isHiddenOrHasHiddenAncestor())
+            self.assertTrue(crossing_resistance.own_screens_enabled(self.controller.cfg.crossing))
+
+            switch._toggle()
+            self.assertFalse(crossing_resistance.own_screens_enabled(self.controller.cfg.crossing))
+            self.later[-1]()
+        self.assertIs(self.store.load().crossing["own_screens_resistance"], False)
+
+    def test_a_settings_file_without_the_own_screens_switch_loads_it_off_and_a_stored_one_is_kept(self):
+        self.build([])
+        path = self.store.path
+
+        def holders(node):
+            if isinstance(node, dict):
+                found = [node] if "own_screens_resistance" in node else []
+                return found + [item for child in node.values() for item in holders(child)]
+            if isinstance(node, list):
+                return [item for child in node for item in holders(child)]
+            return []
+
+        def rewrite(value):
+            document = json.loads(path.read_text())
+            found = holders(document)
+            self.assertGreater(len(found), 0)
+            for node in found:
+                if value is None:
+                    del node["own_screens_resistance"]
+                else:
+                    node["own_screens_resistance"] = value
+            path.write_text(json.dumps(document))
+            if value is None:
+                self.assertEqual(len(holders(json.loads(path.read_text()))), 0)
+            return settings_store.SettingsStore(path).load().crossing
+
+        missing = rewrite(None)
+        self.assertIs(missing["own_screens_resistance"], False)
+        self.assertFalse(crossing_resistance.own_screens_enabled(missing))
+        self.assertIs(rewrite(True)["own_screens_resistance"], True)
+        self.assertIs(rewrite(False)["own_screens_resistance"], False)
 
     def test_own_screen_controls_save_locally_without_a_peer(self):
         window = self.build([])

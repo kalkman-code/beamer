@@ -6,7 +6,17 @@ from unittest.mock import Mock, patch
 import display_brightness as brightness
 
 
+class _FakeComError(Exception):
+    pass
+
+
 class DisplayBrightnessTests(unittest.TestCase):
+    def setUp(self):
+        for name in ("_WARNED_UNAVAILABLE", "_WMI_UNSUPPORTED"):
+            patcher = patch.object(brightness, name, False)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def monitor(self, name, current=40, levels=(100, 0, 60, 20, 40), status=0):
         screen = SimpleNamespace(InstanceName=name, CurrentBrightness=current, Level=levels)
         parameters = SimpleNamespace()
@@ -69,3 +79,51 @@ class DisplayBrightnessTests(unittest.TestCase):
         self.assertIs(logged.records[0].exc_info[1], failure)
         com.CoInitialize.assert_called_once()
         com.CoUninitialize.assert_called_once()
+
+    def test_wmi_not_supported_probes_once_caches_unsupported_and_logs_one_info(self):
+        error = _FakeComError(-2147217396, "OLE error 0x8004100c", None, None)
+
+        class LazyGetItemResult:
+            def __getitem__(self, _index):
+                raise error
+
+        class LazyIterResult:
+            def __iter__(self):
+                raise error
+
+        for label, lazy_factory in (("getitem", LazyGetItemResult), ("iter", LazyIterResult)):
+            with self.subTest(lazy=label):
+                brightness._WARNED_UNAVAILABLE = False
+                brightness._WMI_UNSUPPORTED = False
+                screen, method, _ = self.monitor("internal")
+                dispatch = self.dispatch([screen], lazy_factory())
+                with self.assertLogs(brightness.LOGGER, level="INFO") as logged:
+                    self.assertFalse(brightness.adjust(1, dispatch))
+                    self.assertFalse(brightness.adjust(1, dispatch))
+                self.assertTrue(brightness._WMI_UNSUPPORTED)
+                self.assertEqual(dispatch.call_count, 1)
+                self.assertEqual(len(logged.records), 1)
+                self.assertEqual(logged.records[0].levelname, "INFO")
+                self.assertIsNone(logged.records[0].exc_info)
+                method.ExecMethod_.assert_not_called()
+
+    def test_unexpected_com_error_logs_error_and_leaves_supported_displays_working(self):
+        error = _FakeComError(-2147217407, "OLE error 0x80041001", None, None)
+
+        class LazyErrorResult:
+            def __getitem__(self, _index):
+                raise error
+
+        screen, method, params = self.monitor("internal")
+        with self.assertLogs(brightness.LOGGER, level="ERROR") as logged:
+            self.assertFalse(brightness.adjust(1, self.dispatch([screen], LazyErrorResult())))
+        self.assertFalse(brightness._WMI_UNSUPPORTED)
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].levelname, "ERROR")
+        self.assertEqual(logged.records[0].getMessage(), "Windows display brightness failed")
+        self.assertIs(logged.records[0].exc_info[1], error)
+        method.ExecMethod_.assert_not_called()
+
+        self.assertTrue(brightness.adjust(1, self.dispatch([screen], [method])))
+        self.assertEqual(params.Brightness, 60)
+        method.ExecMethod_.assert_called_once_with("WmiSetBrightness", params)

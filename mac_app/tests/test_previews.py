@@ -148,6 +148,14 @@ class TileHoverTest(unittest.TestCase):
             self.loop.hover(self.screens[1])
         self.loop.clock.start.assert_not_called()
 
+    def test_start_under_reduce_motion_leaves_hovered_clock_stopped(self):
+        from unittest import mock
+        self.loop.running = False
+        self.loop.hovered = self.screens[1]
+        with mock.patch.object(previews.effects_overlay, "reduce_motion", return_value=True):
+            self.loop.start()
+        self.loop.clock.start.assert_not_called()
+
     def test_a_tile_plays_on_from_its_held_push(self):
         self.loop.set_resting([self.screens[0]])
         self.loop._tick()

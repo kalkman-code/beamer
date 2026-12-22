@@ -64,6 +64,19 @@ def other_cpu_share(census):
     return _other_cpu_share(*census)
 
 
+def instructions():
+    """Instructions this process has retired, or None where the system does not count them. The work
+    done, whatever else the machine is doing."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+    usage = (ctypes.c_uint64 * 64)()
+    # rusage_info_v4: a 16-byte UUID, then 64-bit fields; ri_instructions is the thirtieth.
+    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(os.getpid(), 4, ctypes.byref(usage)) != 0:
+        return None
+    return usage[2 + 29] or None
+
+
 def measure(pages, click_and_paint, idle, *, initial_page=None, startup=None):
     pages = tuple(pages)
     if initial_page is not None and initial_page not in pages:

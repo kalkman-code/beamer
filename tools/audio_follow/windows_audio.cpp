@@ -195,37 +195,34 @@ struct LocalSpeakerMuteGuard {
 
 // Process loopback is upstream of the programme's render session. Pin the
 // session itself, never the default endpoint or a similarly named application.
-struct SessionMute {
+struct RenderSessionVolume {
     ComPtr<ISimpleAudioVolume> volume;
-    bool changed = false;
-    SessionMute() = default;
-    static std::unique_ptr<SessionMute> try_create(IAudioSessionControl* session) {
-        auto mute = std::make_unique<SessionMute>();
-        if (FAILED(session->QueryInterface(IID_PPV_ARGS(&mute->volume))) || !mute->volume)
-            return nullptr;
+    bool get(float& level, bool& mute) {
         BOOL muted = FALSE;
-        float level = 0;
-        if (FAILED(mute->volume->GetMute(&muted)) ||
-            FAILED(mute->volume->GetMasterVolume(&level)))
-            return nullptr;
-        const auto target = local_playback_target(level, muted != FALSE, 0);
-        if (muted != target.mute) {
-            if (FAILED(mute->volume->SetMute(target.mute, nullptr)))
-                return nullptr;
-            mute->changed = true;
-        }
-        return mute;
+        if (!volume || FAILED(volume->GetMute(&muted)) || FAILED(volume->GetMasterVolume(&level))) return false;
+        mute = muted != FALSE;
+        return true;
     }
-    ~SessionMute() {
-        BOOL muted = FALSE;
-        if (changed && volume && SUCCEEDED(volume->GetMute(&muted)) && muted)
-            volume->SetMute(FALSE, nullptr);
+    bool set_level(float level) { return SUCCEEDED(volume->SetMasterVolume(level, nullptr)); }
+    bool set_mute(bool mute) { return SUCCEEDED(volume->SetMute(mute ? TRUE : FALSE, nullptr)); }
+};
+
+struct SessionMute {
+    SessionLevel<RenderSessionVolume> level;
+    explicit SessionMute(RenderSessionVolume volume) : level(volume) {}
+    static std::unique_ptr<SessionMute> try_create(IAudioSessionControl* session, unsigned char percent) {
+        RenderSessionVolume volume;
+        if (FAILED(session->QueryInterface(IID_PPV_ARGS(&volume.volume))) || !volume.volume) return nullptr;
+        auto held = std::make_unique<SessionMute>(volume);
+        // The destructor puts back whatever a partial change managed to set.
+        return held->level.apply(percent) ? std::move(held) : nullptr;
     }
+    ~SessionMute() { level.restore(); }
 };
 
 // EOF or capture exit restores the sessions even if the sender disappears.
 // Re-enumerate on device changes, holding each original session only once.
-static void local_playback(DWORD capturePid, DWORD sourcePid) {
+static void local_playback(DWORD capturePid, DWORD sourcePid, unsigned char percent) {
     ProcessWatch capture(capturePid), source(sourcePid);
     const HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
     if (GetFileType(pipe) != FILE_TYPE_PIPE) throw std::runtime_error("local playback control pipe");
@@ -234,6 +231,16 @@ static void local_playback(DWORD capturePid, DWORD sourcePid) {
     while (capture.alive() && source.alive()) {
         DWORD available = 0;
         if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) return;
+        if (available) {
+            // One byte per change. Only the newest level matters.
+            unsigned char levels[64];
+            DWORD read = 0;
+            if (!ReadFile(pipe, levels, std::min<DWORD>(available, sizeof(levels)), &read, nullptr) || !read) return;
+            if (levels[read - 1] < 100 && levels[read - 1] != percent) {
+                percent = levels[read - 1];
+                for (auto& session : owned) session.second->level.apply(percent);
+            }
+        }
         ComPtr<IMMDeviceCollection> devices;
         if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || !devices) {
             if (WaitForSingleObject(capture.handle, 200) != WAIT_TIMEOUT) return;
@@ -267,7 +274,7 @@ static void local_playback(DWORD capturePid, DWORD sourcePid) {
                 CoTaskMemFree(raw);
                 current.insert(key);
                 if (owned.count(key) || !source.alive() || !capture.alive()) continue;
-                if (auto mute = SessionMute::try_create(session.Get())) {
+                if (auto mute = SessionMute::try_create(session.Get(), percent)) {
                     owned.emplace(key, std::move(mute));
                 }
             }
@@ -765,12 +772,15 @@ int main(int argc, char** argv) {
             mute_local_set(std::strcmp(argv[2], "1") == 0);
             return 0;
         }
-        if (argc == 4 && std::strcmp(argv[1], "local-playback") == 0) {
+        if ((argc == 4 || argc == 5) && std::strcmp(argv[1], "local-playback") == 0) {
             DWORD capturePid = std::strtoul(argv[2], nullptr, 10);
             DWORD sourcePid = std::strtoul(argv[3], nullptr, 10);
             if (!capturePid || !sourcePid || capturePid == sourcePid)
                 throw std::runtime_error("invalid programme playback arguments");
-            local_playback(capturePid, sourcePid);
+            char* end = nullptr;
+            const unsigned long percent = argc == 5 ? std::strtoul(argv[4], &end, 10) : 0;
+            if (argc == 5 && (end == argv[4] || *end || percent > 99)) throw std::runtime_error("invalid local level");
+            local_playback(capturePid, sourcePid, static_cast<unsigned char>(percent));
             return 0;
         }
         const bool selectedMic = argc == 6 && std::strcmp(argv[5], "--selected") == 0;

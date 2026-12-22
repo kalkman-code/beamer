@@ -26,11 +26,15 @@ AppKit = kvm_bridge_app.AppKit
 # Design 644, Computers 441, Readiness 161 and App 549. Warmed maxima were
 # Crossing 322, Features 138, Design 270, Transfers 101, Computers 208 and
 # App 236, down from 399, 186, 309, 151, 274 and 306 on 1.6.0.
+# 16-12-2026: warmed pages are in the window before the click, and the warmed
+# ceilings are those maxima times the work left on the mini (test_page_deck's
+# instruction counts: 43, 38, 61, 41, 48 and 34%), plus 10%. Not yet measured
+# on a MacBook. Cold ceilings are unchanged.
 FIRST_VISIT_CPU_MS = {
     "cold": {"overview": 100, "crossing": 890, "features": 500, "design": 710, "mobile": 290,
              "transfers": 290, "audio": 310, "computers": 490, "readiness": 180, "app": 610},
-    "warmed": {"overview": 100, "crossing": 360, "features": 160, "design": 300, "mobile": 100,
-               "transfers": 120, "audio": 120, "computers": 230, "readiness": 100, "app": 260},
+    "warmed": {"overview": 100, "crossing": 160, "features": 100, "design": 190, "mobile": 100,
+               "transfers": 100, "audio": 120, "computers": 120, "readiness": 100, "app": 100},
 }
 FIRST_VISIT_FLOOR_MS = 100
 DISPATCH_MS = 12.6
@@ -208,7 +212,7 @@ class PageSwitchLatencyTests(unittest.TestCase):
         control = self.make_control(self.addCleanup)
         control._start_page_warming()
         self.wait_until(lambda: control._prepared_pages == set(control._page_text))
-        self.assertEqual(control._mounted_pages, {control.page})
+        self.assertEqual(control._visited_pages, {control.page})
         for key in kvm_bridge_app.pages.KEYS:
             phases = self.click_and_paint(control, key)
             print(f"Mac ready click page={key} paint_ms={wall(phases):.2f} phases={phases}", flush=True)

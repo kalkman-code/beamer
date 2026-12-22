@@ -17,6 +17,7 @@ from enum import Enum
 from typing import Callable, Optional, Tuple
 
 from . import return_edge as crossing
+from . import drawn
 from . import peerlist
 from . import feature_flags
 from . import idle_quiet
@@ -270,7 +271,22 @@ def corner_offset(corner: str, edge: str) -> float:
     return 0.0 if horizontal == "left" else 1.0
 
 
-def zone_models(zones, peers, allowed, resistance_px: int, notch_span=None, *, seam_distance=None) -> list:
+def _proportional_target_span(base_span, target_span, span):
+    norm_target = crossing._normalised_span(target_span)
+    if norm_target is None or base_span is None:
+        return target_span
+    width = base_span[1] - base_span[0]
+    if width <= 1e-12:
+        return target_span
+    ratio = (norm_target[1] - norm_target[0]) / width
+    return [
+        round(norm_target[0] + (span[0] - base_span[0]) * ratio, 6),
+        round(norm_target[0] + (span[1] - base_span[0]) * ratio, 6),
+    ]
+
+
+def zone_models(zones, peers, allowed, resistance_px: int, notch_span=None, *, seam_distance=None,
+                holds=None) -> list:
     """[(peer id, model)] for this machine's zones (section 8) that lead to a peer in `allowed`, at
     `resistance_px`, in the order they are checked: corners, then edges, then parts, then the notch.
     `peers` are the settings' peer entries, for each peer's `side`; `notch_span` is the Mac's
@@ -281,9 +297,10 @@ def zone_models(zones, peers, allowed, resistance_px: int, notch_span=None, *, s
         ident = protocol.read_id(peer.get("id")) if isinstance(peer, dict) else None
         if ident is not None and peer.get("in_use", True) is True and peer.get("port") != 0:
             sides[ident] = peer.get("side")
+    resolved_holds = crossing.normalise_holds(holds, zones=zones)
     found = {"corner": [], "edge": [], "part": [], "notch": []}
     for zone in zones or ():
-        if not isinstance(zone, dict) or zone.get("off") is True:
+        if not isinstance(zone, dict) or zone.get("off") is True or crossing.is_hold_zone(zone):
             continue
         peer = protocol.read_id(zone.get("peer"))
         if peer is None or peer not in allowed or peer not in sides:
@@ -295,7 +312,8 @@ def zone_models(zones, peers, allowed, resistance_px: int, notch_span=None, *, s
         target_side = zone.get("target_side")
         contact_span = zone.get("contact_span")
         target_span = zone.get("target_span")
-        if "contact_span" in zone and crossing._normalised_span(contact_span) is None:
+        norm_contact = crossing.normalise_contact_span(contact_span)
+        if "contact_span" in zone and norm_contact is None:
             continue
         if display is not None and (not isinstance(display, str) or not display or not display.isascii()):
             continue
@@ -303,29 +321,122 @@ def zone_models(zones, peers, allowed, resistance_px: int, notch_span=None, *, s
             continue
         threshold = (seam_distance(display, zone["peer"], target_display)
                      if seam_distance is not None and kind in ("edge", "part") else resistance_px)
+        created = []
         try:
             if kind == "edge" and side in crossing.EDGES:
-                model = crossing.ReturnEdge(side, threshold, display=display,
-                                            target_display=target_display, target_side=target_side,
-                                            contact_span=contact_span, target_span=target_span)
+                unconditional_gaps = [
+                    list(h["contact_span"]) for h in resolved_holds
+                    if h["kind"] == "edge" and h["side"] == side
+                    and (h["display"] is None or h["display"] == display)
+                ]
+                scoped_holds = [
+                    (h["display"], h["contact_span"]) for h in resolved_holds
+                    if h["kind"] == "edge" and h["side"] == side
+                    and display is None and h["display"] is not None
+                ]
+                if unconditional_gaps:
+                    base_span = list(norm_contact) if norm_contact is not None else [0.0, 1.0]
+                    kept = drawn.cut(base_span, unconditional_gaps)
+                    for span in kept:
+                        mapped_target = _proportional_target_span(base_span, target_span, span)
+                        created.append(crossing.ReturnEdge(
+                            side, threshold, display=display,
+                            target_display=target_display, target_side=target_side,
+                            contact_span=span, target_span=mapped_target,
+                            held_spans=scoped_holds,
+                        ))
+                else:
+                    created.append(crossing.ReturnEdge(
+                        side, threshold, display=display,
+                        target_display=target_display, target_side=target_side,
+                        contact_span=contact_span, target_span=target_span,
+                        held_spans=scoped_holds,
+                    ))
             elif kind == "part" and side in crossing.EDGES and isinstance(zone.get("parts"), list):
-                model = crossing.PartEdge(side, [part for part in zone["parts"] if isinstance(part, str)],
-                                          threshold, display=display, target_display=target_display,
-                                          target_side=target_side, contact_span=contact_span,
-                                          target_span=target_span)
+                valid_parts = [part for part in zone["parts"] if isinstance(part, str) and part in crossing.PARTS]
+                if not valid_parts:
+                    continue
+                unconditional_gaps = [
+                    list(h["contact_span"]) for h in resolved_holds
+                    if h["kind"] == "edge" and h["side"] == side
+                    and (h["display"] is None or h["display"] == display)
+                ]
+                scoped_holds = [
+                    (h["display"], h["contact_span"]) for h in resolved_holds
+                    if h["kind"] == "edge" and h["side"] == side
+                    and display is None and h["display"] is not None
+                ]
+                if unconditional_gaps:
+                    if norm_contact is not None:
+                        base_span = list(norm_contact)
+                        for span in drawn.cut(base_span, unconditional_gaps):
+                            if any(drawn.overlaps(span, drawn.third_span(part)) for part in valid_parts):
+                                mapped_target = _proportional_target_span(base_span, target_span, span)
+                                created.append(crossing.PartEdge(
+                                    side, valid_parts, threshold, display=display,
+                                    target_display=target_display, target_side=target_side,
+                                    contact_span=span, target_span=mapped_target,
+                                    held_spans=scoped_holds,
+                                ))
+                    elif display is None:
+                        kept_parts = [part for part in valid_parts
+                                      if drawn.cut(drawn.third_span(part), unconditional_gaps)]
+                        if kept_parts:
+                            created.append(crossing.PartEdge(
+                                side, kept_parts, threshold, display=display,
+                                target_display=target_display, target_side=target_side,
+                                contact_span=None, target_span=target_span,
+                                held_spans=[(None, tuple(gap)) for gap in unconditional_gaps] + scoped_holds,
+                            ))
+                    else:
+                        for part in valid_parts:
+                            for span in drawn.cut(drawn.third_span(part), unconditional_gaps):
+                                created.append(crossing.PartEdge(
+                                    side, [part], threshold, display=display,
+                                    target_display=target_display, target_side=target_side,
+                                    contact_span=span, target_span=target_span,
+                                    held_spans=scoped_holds,
+                                ))
+                else:
+                    created.append(crossing.PartEdge(
+                        side, valid_parts, threshold, display=display,
+                        target_display=target_display, target_side=target_side,
+                        contact_span=contact_span, target_span=target_span,
+                        held_spans=scoped_holds,
+                    ))
             elif kind == "corner" and isinstance(zone.get("corner"), str) and zone.get("edge") in zone["corner"].split("_"):
-                model = crossing.CornerPush(zone["corner"], zone["edge"], resistance_px, display=display,
-                                            target_display=target_display, target_side=target_side,
-                                            contact_span=contact_span, target_span=target_span)
+                corner_name = zone["corner"]
+                corner_edge = zone["edge"]
+                matching_corner_holds = [
+                    h for h in resolved_holds
+                    if (h["kind"] == "corner" and h["corner"] == corner_name)
+                    or (h["kind"] == "edge" and h["side"] == corner_edge and corner_name in h.get("corners", ()))
+                ]
+                if any(h["display"] is None or h["display"] == display for h in matching_corner_holds):
+                    continue
+                scoped_corner_displays = [
+                    h["display"] for h in matching_corner_holds
+                    if display is None and h["display"] is not None
+                ]
+                created.append(crossing.CornerPush(
+                    corner_name, corner_edge, resistance_px, display=display,
+                    target_display=target_display, target_side=target_side,
+                    contact_span=contact_span, target_span=target_span,
+                    held_displays=scoped_corner_displays,
+                ))
             elif kind == "notch" and notch_span is not None:
-                model = crossing.SpanEdge("top", notch_span, resistance_px)
+                if any(h["kind"] == "notch" and (h["display"] is None or display is None or h["display"] == display)
+                       for h in resolved_holds):
+                    continue
+                created.append(crossing.SpanEdge("top", notch_span, resistance_px))
             else:
                 continue
         except ValueError:
             continue
-        if threshold != resistance_px:
-            model.resistance_override = threshold
-        found[kind].append((peer, model))
+        for model in created:
+            if threshold != resistance_px:
+                model.resistance_override = threshold
+            found[kind].append((peer, model))
     return found["corner"] + found["edge"] + found["part"] + found["notch"]
 
 
@@ -558,7 +669,8 @@ class _Link:
     socket."""
 
     def __init__(self, sock, session, peer_id, key_id, host, name, caps, own_id, own_caps, allow_drive,
-                 platform="", port=None, ping_rtt=False, disk_usage_enabled=False, idle_quiet_enabled=False) -> None:
+                 platform="", port=None, ping_rtt=False, disk_usage_enabled=False, idle_quiet_enabled=False,
+                 keyboard_sync_enabled=None) -> None:
         self.sock = sock
         self.quiet = idle_quiet.Quiet(idle_quiet_enabled, time.monotonic())
         self.timing = LinkTiming("inbound")
@@ -572,6 +684,11 @@ class _Link:
         self.caps = frozenset(caps)
         self.own_id = own_id
         self.own_caps = frozenset(own_caps)
+        self.keyboard_sync_enabled = (
+            protocol.INPUT_LANGUAGE_CAPABILITY in self.own_caps
+            if keyboard_sync_enabled is None
+            else bool(keyboard_sync_enabled)
+        )
         self.response_time_enabled = ping_rtt or "ping_rtt" in self.caps and "ping_rtt" in self.own_caps
         self.response_time = ResponseTime()
         self.peer_response_time = ResponseTime()
@@ -852,7 +969,7 @@ class LinkResponder:
     _shared_pointer_provider = None
     shared_pointer_mode = False
     _keyboard_sync_provider = None
-    keyboard_sync = False
+    _keyboard_sync = False
     _layout_switcher = None
     _owns_layout_switcher = False
     _keyboard_sync_notice_at = float("-inf")
@@ -989,7 +1106,7 @@ class LinkResponder:
         self.shared_pointer_mode = bool(shared_pointer) if not callable(shared_pointer) else False
         self._shared_drivers = {}
         self._keyboard_sync_provider = keyboard_sync if callable(keyboard_sync) else None
-        self.keyboard_sync = bool(keyboard_sync) if not callable(keyboard_sync) else False
+        self._keyboard_sync = bool(keyboard_sync) if not callable(keyboard_sync) else False
         self._layout_switcher = layout_switcher
         self._owns_layout_switcher = False
         self._keyboard_sync_notice_at = float("-inf")
@@ -1215,6 +1332,54 @@ class LinkResponder:
     def input_mode(self) -> str:
         """Union of remotely leased categories, including `both` for two distinct sources."""
         return self._input_mode if self._owner is not None else "both"
+
+    @property
+    def keyboard_sync(self) -> bool:
+        return bool(getattr(self, "_keyboard_sync", False))
+
+    @keyboard_sync.setter
+    def keyboard_sync(self, enabled) -> None:
+        enabled = bool(enabled)
+        # Status polling must not wait on input that queued selection to this thread.
+        if getattr(self, "_keyboard_sync", False) == enabled:
+            return
+        with self._lock:
+            if self._keyboard_sync == enabled:
+                return
+            self._keyboard_sync = enabled
+            links, after = self._close_stale_keyboard_sync_links_locked(enabled)
+        self._finish_keyboard_sync_change(enabled, links, after)
+
+    def keyboard_sync_changed(self) -> None:
+        """Close desktop links whose advertised input_language capability no longer matches opt-in."""
+        enabled = self._keyboard_sync_enabled()
+        with self._lock:
+            links, after = self._close_stale_keyboard_sync_links_locked(enabled)
+        self._finish_keyboard_sync_change(enabled, links, after)
+
+    def _close_stale_keyboard_sync_links_locked(self, enabled: bool):
+        links = [
+            link for link in self._links.values()
+            if link.platform in ("macos", "windows", "linux") and link.keyboard_sync_enabled != enabled
+        ]
+        if not links:
+            return [], []
+        self._generation += 1
+        after = []
+        for link in links:
+            after += self._end_locked(link)
+            self._release_key_routes_locked(link)
+            link.close()
+        return links, after
+
+    def _finish_keyboard_sync_change(self, enabled: bool, links, after) -> None:
+        if not enabled:
+            switcher = getattr(self, "_layout_switcher", None)
+            if switcher is not None:
+                switcher.cancel_pending()
+        if links:
+            self._run(after)
+            self._rearm_fresh()
 
     def links(self) -> set:
         with self._lock:
@@ -1792,6 +1957,13 @@ class LinkResponder:
                 self._answer(connection, host, session.seal(protocol.invalid_hello_v6()))
                 return None
             identity = self._identity()
+            with self._lock:
+                keyboard_sync_enabled = self._keyboard_sync_enabled()
+            if not keyboard_sync_enabled:
+                identity = dict(
+                    identity,
+                    caps=[cap for cap in identity["caps"] if cap != protocol.INPUT_LANGUAGE_CAPABILITY],
+                )
             identity = dict(identity, caps=protocol.caps_for_peer(identity["caps"], hello["platform"],
                                                                 extended=hello.get('caps_extended', False)))
             if (hello["platform"] in ("ios", "android") and hello["port"] == 0
@@ -1849,7 +2021,8 @@ class LinkResponder:
                 identity['caps'], hello['caps'], hello['platform'],
                 enabled=self._shortcuts_provider is not None and hello['port'] == 0))
             if self._screen_view_service is not None and (hello['platform'] in portal_wire.DESKTOPS
-                    or hello['platform'] == 'ios' and hello['port'] == 0 and pip.CAPABILITY in hello['caps']):
+                    or feature_flags.PHONE_VIDEO_ENABLED and hello['platform'] == 'ios'
+                    and hello['port'] == 0 and pip.CAPABILITY in hello['caps']):
                 identity = dict(identity, caps=protocol.offer_capability(identity['caps'], pip.CAPABILITY))
                 if hello['platform'] in portal_wire.DESKTOPS and pip.SHARP_CAPABILITY in hello['caps']:
                     identity = dict(identity, caps=pip.offer_capabilities(identity['caps']))
@@ -1877,7 +2050,8 @@ class LinkResponder:
         return _Link(connection, session, hello["id"], key_id, host, hello["name"], hello["caps"], own_id, identity["caps"], allow_drive,
                      platform=hello["platform"], port=hello["port"], ping_rtt=hello.get("ping_rtt", False),
                      disk_usage_enabled=welcome["data"].get("disk_usage_v1") is True,
-                     idle_quiet_enabled=welcome["data"].get(idle_quiet.FIELD) is True)
+                     idle_quiet_enabled=welcome["data"].get(idle_quiet.FIELD) is True,
+                     keyboard_sync_enabled=keyboard_sync_enabled)
 
     def _hardware_towards(self, host, identity):
         """The `hw` for the welcome to `host`, as the initiator's hook does for its hello: the hook is
@@ -1953,6 +2127,10 @@ class LinkResponder:
             pass
         link.timing.connected(link.sock, link.peer_id, link.session)
         with self._lock:
+            if (link.platform in ("macos", "windows", "linux")
+                    and link.keyboard_sync_enabled != self._keyboard_sync_enabled()):
+                link.close()
+                return
             earlier = self._links.get(link.peer_id)
             self._links[link.peer_id] = link
             # Step 10: an earlier link from this peer is closed, its ownership ended first, and
@@ -2030,6 +2208,7 @@ class LinkResponder:
                         if self._links.get(current.peer_id) is current else False,
                     name=link.name, available=lambda current=link: self._screen_stream_allowed(current)
                         and (self._video_service is None or not self._video_service.busy()))
+            LOGGER.info("inbound link state=up allow_drive=%s", "true" if link.allow_drive else "false")
             self._callback("link", link.peer_id, True)
             self._report()
             try:
@@ -3411,18 +3590,24 @@ class LinkResponder:
             self._armed, self._zones_live = [], False
             return
         try:
-            active_zones = list(zones)
+            active_zones = [
+                zone for zone in zones
+                if isinstance(zone, dict)
+                and not ("contact_span" in zone and not crossing.is_hold_zone(zone)
+                         and crossing.normalise_contact_span(zone.get("contact_span")) is None)
+            ]
+            route_zones = [zone for zone in active_zones if not crossing.is_hold_zone(zone)]
             layout_return = None
             if self._display_peer_zone is not None:
                 active_zones = [self._display_peer_zone]
             elif self._way_back is not None:
                 peer, display, side = self._way_back
                 has_way = any(zone.get("peer") == peer and zone.get("kind") in ("edge", "part")
-                              and zone.get("off") is not True for zone in zones)
+                              and zone.get("off") is not True for zone in route_zones)
                 arrival_covered = any(zone.get("peer") == peer and zone.get("kind") in ("edge", "part")
                                       and zone.get("off") is not True
                                       and zone.get("display") == display and zone.get("side") == side
-                                      for zone in zones)
+                                      for zone in route_zones)
                 # A driver left out here has no zone, yet its input must still have a way home: with
                 # none, every push went on to another machine and back. An explicitly
                 # disabled arrival-side wrap stays off; the layout-facing return is added below.
@@ -3446,7 +3631,7 @@ class LinkResponder:
                                                  .get(zone["display"]), crossing.Rect))
                               and (zone.get("kind") != "part"
                                    or any(part in crossing.PARTS for part in zone.get("parts", ())))
-                              for zone in active_zones)
+                              for zone in active_zones if not crossing.is_hold_zone(zone))
                 if facing in crossing.EDGES and not covered:
                     layout_return = {"peer": peer, "kind": "edge", "side": facing,
                                      "target_side": crossing.OPPOSITE[facing]}
@@ -3763,6 +3948,8 @@ class LinkResponder:
                         self._claiming = None
                 if why is not None:
                     reason, other = why
+                    edge = focus.get("edge") if focus.get("edge") in crossing.EDGES else "none"
+                    LOGGER.info("crossing focus result=refused reason=%s edge=%s", reason, edge)
                     link.post(protocol.refuse_msg(focus["route"], reason, other=other))
                     return
                 if ((self._owner is link or link in self._lease_modes)
@@ -3817,6 +4004,11 @@ class LinkResponder:
                 if "inputs" in focus:
                     answer["data"]["inputs"] = focus["inputs"]
                 posted = link.post(answer)
+                edge = focus.get("edge") if focus.get("edge") in crossing.EDGES else "none"
+                if answer["type"] == protocol.MSG_ACCEPT:
+                    LOGGER.info("crossing focus result=accepted edge=%s", edge)
+                else:
+                    LOGGER.info("crossing focus result=refused reason=malformed edge=%s", edge)
                 if posted and answer['type'] == protocol.MSG_ACCEPT and self._owner is link:
                     self._sync_audio_owner_locked()
             stale = focus["here"] and generation != self._generation
@@ -4455,7 +4647,8 @@ class LinkResponder:
 
     def _screen_allowed(self, link):
         with self._lock:
-            source = (link.platform == 'ios' and type(link.port) is int and link.port == 0)
+            source = (feature_flags.PHONE_VIDEO_ENABLED and link.platform == 'ios'
+                      and type(link.port) is int and link.port == 0)
             desktop = (link.platform in portal_wire.DESKTOPS and type(link.port) is int and link.port > 0)
             if (self._screen_view_service is None or self._links.get(link.peer_id) is not link
                     or link.closed.is_set() or not (source or desktop)
@@ -4984,7 +5177,7 @@ class LinkResponder:
             except Exception:
                 LOGGER.exception("Could not read keyboard_sync setting")
                 return False
-        return bool(getattr(self, "keyboard_sync", False))
+        return bool(getattr(self, "_keyboard_sync", False))
 
     def _cursor_centering_mode(self) -> str:
         provider = getattr(self, "_cursor_centering_provider", None)

@@ -3,10 +3,15 @@
 import unittest
 
 from mac_app.tests.design_offscreen import AppKit
-from mac_app.tests.test_uibuild import UIBuildTests, click, walk
+from mac_app.tests import test_uibuild
+from mac_app.tests.test_uibuild import click, walk
 
 
-class MobileCardWidthTests(UIBuildTests):
+class MobileCardWidthTests(unittest.TestCase):
+    setUpClass = classmethod(test_uibuild.UIBuildTests.setUpClass.__func__)
+    tearDownClass = classmethod(test_uibuild.UIBuildTests.tearDownClass.__func__)
+    show = test_uibuild.UIBuildTests.show
+
     def test_phone_card_fills_its_panel_with_every_permission_on(self):
         self.show("mobile", 640)
         def switches():

@@ -63,7 +63,12 @@ class WindowAppearanceTests(unittest.TestCase):
         cls.addClassCleanup(cls.directory.cleanup)
         path = Path(cls.directory.name) / "config.json"
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
-        raw.update(host="192.0.2.20", auth_token="synthetic", appearance="dark")
+        raw.update(
+            host="192.0.2.20",
+            auth_token="synthetic",
+            appearance="dark",
+            files_destination=str(Path(cls.directory.name) / "Downloads" / "Beamer"),
+        )
         path.write_text(json.dumps(raw))
         store = settings_store.SettingsStore(path)
         logger = logging.getLogger("test-appearance")
@@ -72,13 +77,13 @@ class WindowAppearanceTests(unittest.TestCase):
                                       desktop_bounds=lambda: (0, 0, 1920, 1080))
         cls.addClassCleanup(stop_controller, controller)
         controller.start_input_capture = mock.Mock()
-        with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
-                mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
-            cls.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                controller, store, logger
-            )
-            from test_window_geometry import preload_pages
-            preload_pages(cls.window)
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=cls.addClassCleanup, shell_windows=[])
+        cls.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
+            controller, store, logger
+        )
+        from test_window_geometry import preload_pages
+        preload_pages(cls.window)
 
     @classmethod
     def tearDownClass(cls):

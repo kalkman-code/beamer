@@ -163,6 +163,33 @@ class TrayNativeMenuTests(unittest.TestCase):
         self.assertIn('Studio PC’s sound plays here', titles(self.menu))
         self.assertNotIn('Audio options', titles(self.menu))
 
+    def test_tray_offers_and_dispatches_resume_for_paused_per_computer_route(self):
+        self.pair(peer(STUDIO, 'Studio PC'))
+        self.connect(STUDIO)
+        self.settings['audio_follow'] = audio_product.set_peer_route(
+            dict(hear_controlled=False), STUDIO, play_on=audio_product.ROUTE_LOCAL)
+        service = self.controller.audio_service
+        service.switch_model['paused'] = True
+        self.window.audio_page = SimpleNamespace(refresh=mock.Mock())
+
+        def do_resume():
+            service.calls.append(('resume',))
+            service.switch_model['paused'] = False
+
+        service.resume = do_resume
+        self.update()
+        self.assertIn('Audio is paused', titles(self.menu))
+        self.assertIn('Resume audio', titles(self.menu))
+        resume_item = item(self.menu, 'Resume audio')
+        self.assertTrue(resume_item.isEnabled())
+        self.assertEqual(resume_item.state(), AppKit.NSControlStateValueOff)
+        perform(self.menu, 'Resume audio')
+        self.assertEqual(service.calls, [('resume',)])
+        self.window._save_audio_follow.assert_not_called()
+        self.window.audio_page.refresh.assert_called_once_with()
+        self.update()
+        self.assertNotIn('Resume audio', titles(self.menu))
+
     def test_send_target_is_revalidated_while_menu_is_tracking(self):
         self.pair(peer(STUDIO, 'Studio PC'), peer(LAPTOP, 'Laptop'))
         self.connect(STUDIO)

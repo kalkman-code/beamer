@@ -40,6 +40,17 @@ class InlineChoiceBoundsTests(unittest.TestCase):
         self.assertGreaterEqual(choice.popup.bounds().size.width, 80)
         self.assertLessEqual(choice.view.bounds().size.width, row.body.bounds().size.width + 1)
 
+    def test_the_menu_is_centred_in_its_row(self):
+        choice = widgets.MenuChoice([('one', 'One'), ('two', 'Two')], label='Scope')
+        host = AppKit.NSView.alloc().initWithFrame_(((0, 0), (300, 30)))
+        host.addSubview_(choice.view)
+        AppKit.NSLayoutConstraint.activateConstraints_([
+            getattr(choice.view, edge)().constraintEqualToAnchor_(getattr(host, edge)())
+            for edge in ('leadingAnchor', 'topAnchor', 'bottomAnchor')])
+        host.layoutSubtreeIfNeeded()
+        self.assertLess(choice.popup.frame().size.height, 30)
+        self.assertAlmostEqual(AppKit.NSMidY(choice.popup.frame()), 15, delta=.5)
+
     def test_short_titles_stay_whole_in_a_row_narrower_than_them(self):
         # polish3 #2: in zh_Hans nothing else widens the App page at 300% in a 640 pt window, and
         # the Language and Design pop-ups truncated 'Português (Brasil)' and 'Beamer (Vernier)'.

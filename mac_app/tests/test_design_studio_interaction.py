@@ -149,6 +149,40 @@ class DesignStudioInteractionTests(unittest.TestCase):
         self.assertTrue((choice.popup is not None and _shown(choice.popup))
                         or all(_shown(cell) for _key, cell, _words in choice.cells))
 
+    def test_keyboard_walk_empty_favourites_and_voiceover_labels(self):
+        from types import SimpleNamespace
+        control = self.control
+        self.assertEqual(control.colour_source_select.view.accessibilityLabel(), "Colour source")
+        self.assertEqual(control.custom_colour_editor.mode.view.accessibilityLabel(), "Custom colour mode")
+        for preview in control.glow_style_select.previews.values():
+            self.assertFalse(preview.isAccessibilityElement())
+
+        # Empty favourites filter must never raise on acceptsFirstResponder or arrow keys.
+        library = control.glow_style_select
+        library.favourites.clear()
+        library.filter.value = "favourites"
+        library.refresh()
+        self.assertEqual(library.keys, [])
+        sample_cell = next(iter(library.cells.values()))[0]
+        self.assertFalse(sample_cell.acceptsFirstResponder())
+        sample_cell.keyDown_(SimpleNamespace(keyCode=lambda: 124))
+
+        # Arrow navigation turns on keyboard focus ring after a mouse click.
+        library.filter.value = "all"
+        library.refresh()
+        self.window.keyboard_navigation = False
+        library.radio_cells[library.value].keyDown_(SimpleNamespace(keyCode=lambda: 124))
+        self.assertTrue(self.window.keyboard_navigation)
+
+        self.window.keyboard_navigation = False
+        swatch = control.glow_colour_select.grid_cells[control.glow_colour_select.focus_value()]
+        swatch.keyDown_(SimpleNamespace(keyCode=lambda: 124))
+        self.assertTrue(self.window.keyboard_navigation)
+
+        self.window.keyboard_navigation = False
+        control.length_select.slider.keyDown_(SimpleNamespace(keyCode=lambda: 124))
+        self.assertTrue(self.window.keyboard_navigation)
+
 
 if __name__ == "__main__":
     unittest.main()

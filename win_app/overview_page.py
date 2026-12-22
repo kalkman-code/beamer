@@ -10,15 +10,14 @@ from core.i18n import tr
 import theme
 import tokens
 import widgets
-from grouped_settings import DisclosureRow, OptionRow, SectionPanel
+from grouped_settings import OptionRow, SectionPanel
 
 ROW_HEIGHT = 34
-# How far a link's fill reaches into its row's leading inset. Two pixels of the inset stay clear,
-# so a fill never meets the row's border.
-LINK_OVERHANG = 6
+# Extend the hover fill into the card inset while keeping its words aligned with the other readouts.
+LINK_OVERHANG = tokens.LINK_PADDING[0] - 2
 CARD_INSET = max(round(tokens.CARD_PADDING), 8)
 # Where a card's words start once a link's fill hangs into its inset; every card keeps its words here.
-WORDS_INSET = CARD_INSET - LINK_OVERHANG + tokens.STATE_PADDING[0]
+WORDS_INSET = CARD_INSET - LINK_OVERHANG + tokens.LINK_PADDING[0]
 ATTENTION_MAX = 320
 NARROW_WIDTH = 550
 PANEL_GAP = 8
@@ -244,7 +243,7 @@ class OverviewPage(QObject):
         sections = QVBoxLayout(self.panel)
         sections.setContentsMargins(0, 0, 0, 0)
         sections.setSpacing(PANEL_GAP)
-        self.fields = QWidget(self.panel)
+        self.fields = QWidget()
         self.field_grid = QGridLayout(self.fields)
         self.field_grid.setContentsMargins(0, 0, 0, 0)
         self.field_grid.setSpacing(8)
@@ -273,14 +272,13 @@ class OverviewPage(QObject):
         sections.addWidget(self.connection)
         sections.addWidget(self.audio_status)
         sections.addSpacing(RESPONSE_CARD_GAP - PANEL_GAP)
-        details = QWidget()
-        details.setProperty('vernier', 'plain')
-        detail_rows = QVBoxLayout(details)
+        self.connection_details = QWidget()
+        self.connection_details.setProperty('vernier', 'plain')
+        detail_rows = QVBoxLayout(self.connection_details)
         detail_rows.setContentsMargins(0, 0, 0, 0)
-        self._build_node(detail_rows)
         detail_rows.addWidget(self.fields)
-        self.more = self.groups['quick'].add(DisclosureRow(tr('More'), details))
-        self.more.button.setAccessibleName(tr('More about Node mode and this connection'))
+        self._build_node(detail_rows)
+        self.connection_details.installEventFilter(self)
         sections.addWidget(self.quick)
         # Spare page height stays below the cards: handed to the grids it stretched one-row
         # cards to twice their content with empty space under the control.
@@ -318,7 +316,7 @@ class OverviewPage(QObject):
         words.setContentsMargins(0, 0, 0, 0)
         words.setSpacing(0)
         title = widgets.label(tr('Profile'), 'grouped-section')
-        title.setStyleSheet(f"font-size: {tokens.TYPE['option']}px")
+        theme.keep_text_style(title, lambda: f"font-size: {theme.text_px(tokens.TYPE['option'])}px")
         title.setObjectName('overview-heading-profile')
         self.headings['profile'] = title
         words.addWidget(title)
@@ -546,20 +544,23 @@ class OverviewPage(QObject):
         self.node_status = _wrapped('', 'note')
         self.node_status.setMaximumWidth(node.maximumWidth())
         column.addWidget(self.node_status)
+        self.node_error = _wrapped('')
+        self.node_error.setProperty('vernier', 'note-amber')
+        self.node_error.hide()
+        column.addWidget(self.node_error)
         layout.addWidget(node)
 
     def change_node(self, enabled):
         session = getattr(self.owner, 'node_session', None)
+        self.node_error.hide()
         try:
             if node_overview.change(session, self._node_state, enabled):
                 self.refresh()
                 self.owner._restart_for_node_mode()
                 return
         except (OSError, ValueError, RuntimeError):
-            self.error = tr('The change could not be saved. Try again here.')
-            self._error_group = None
-            # A Node fault belongs with the page.
-            self.layout.addWidget(self.message)
+            self.node_error.setText(tr('The change could not be saved. Try again here.'))
+            self.node_error.show()
         self.refresh()
 
     def refresh_node(self, settings, peer_id):
@@ -569,19 +570,24 @@ class OverviewPage(QObject):
             state = node_overview.snapshot(session, settings, self._node_peer)
         except (OSError, ValueError, RuntimeError):
             state = node_overview.SwitchState(tr('Node mode'), tr('Unavailable'))
-        if state != self._node_state and (state.offer or state.checked):
-            self.more.set_open(True)
         self._node_state = state
-        self.node_switch.setText(self.owner._shown(state.caption))
-        self.node_switch.setChecked(state.checked)
-        self.node_switch.setEnabled(state.enabled)
+        caption = self.owner._shown(state.caption)
+        if self.node_switch.text() != caption:
+            self.node_switch.setText(caption)
+        if self.node_switch.isChecked() != state.checked:
+            self.node_switch.setChecked(state.checked)
+        if self.node_switch.isEnabled() != state.enabled:
+            self.node_switch.setEnabled(state.enabled)
         if state.manage:
-            self.node_policy.set_full_text(overview.node_policy_label(
-                dict(settings, hide_addresses=self.owner._hide_addresses()), self._node_peer))
-        self.node_policy.setVisible(state.manage)
-        self.node_status.setText(self.owner._shown(state.status))
-        for link in self.links.values():
-            link.setEnabled(not state.checked)
+            policy_label = overview.node_policy_label(
+                dict(settings, hide_addresses=self.owner._hide_addresses()), self._node_peer)
+            if self.node_policy.full_text != policy_label:
+                self.node_policy.set_full_text(policy_label)
+        if self.node_policy.isHidden() == state.manage:
+            self.node_policy.setVisible(state.manage)
+        status = self.owner._shown(state.status)
+        if self.node_status.text() != status:
+            self.node_status.setText(status)
         self.attention_link.setEnabled(not state.checked)
         self.pair.setEnabled(not state.checked)
         if state.checked:
@@ -607,7 +613,6 @@ class OverviewPage(QObject):
         self.narrow = width < NARROW_WIDTH
         gap = PANEL_GAP + round(max(0, min(40, (height - 800) * 40 / 496)))
         self.panel.layout().setSpacing(gap)
-        self.field_grid.setVerticalSpacing(gap)
         self.quick_grid.setVerticalSpacing(gap)
         if not self._section_keys:
             self._section_keys = (1, ('quick',))
@@ -615,9 +620,6 @@ class OverviewPage(QObject):
         node_compact = minimum_height and self._node_state.checked and not self._error_group
         for key in overview.QUICK_HELP:
             self.rows[key].setVisible(not node_compact)
-        self._fit_fields(width, height)
-        if node_compact:
-            self.fields.hide()
         self._fit_connection(width)
         if minimum_height:
             self.connection_metrics.hide()
@@ -664,8 +666,14 @@ class OverviewPage(QObject):
         for column in range(columns):
             layout.setColumnStretch(column, 1)
 
-    def _fit_fields(self, width, height):
-        columns, _ = overview.field_capacity(width - 64, height)
+    @theme.qt_override
+    def eventFilter(self, watched, event):
+        if watched is self.connection_details and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._fit_fields(watched.width())
+        return False
+
+    def _fit_fields(self, width):
+        columns, _ = overview.field_capacity(width, 720)
         fields = self._field_data
         columns = _balanced_columns(len(fields), columns, width)
         keys = tuple(key for key, _, _ in fields)
@@ -687,7 +695,8 @@ class OverviewPage(QObject):
         if (columns, keys) != self._field_keys:
             self._field_keys = (columns, keys)
             self._grid(self.field_grid, self.live_fields, keys, columns)
-        self.fields.setVisible(bool(keys))
+        if self.fields.isHidden() == bool(keys):
+            self.fields.setVisible(bool(keys))
 
     # Actions
 
@@ -827,10 +836,13 @@ class OverviewPage(QObject):
         # Keeps a paired alert's well off the column edge; its text already sits inside the well's
         # own padding. 2 px lets the input-permissions alert pair with Manage profiles at 640 px.
         end_inset = tokens.STATE_PADDING[0] // 4
-        profile_width = 0 if profile.isHidden() else self.profile_controls.sizeHint().width()
         reason = self._attention_reason
+        # Reclaim the small gaps between profile controls before splitting the padded warning.
+        self.profile_controls.setSpacing(4 if reason and width < NARROW_WIDTH else 6)
+        profile_width = 0 if profile.isHidden() else self.profile_controls.sizeHint().width()
         if not reason:
             self.attention.hide()
+            self.profile_manage.setMinimumHeight(28)
             actions.setContentsMargins(0, 0, 0, 0)
             self._place_profile(profile_width > header_room)
             return
@@ -862,7 +874,17 @@ class OverviewPage(QObject):
             words.setText(caption)
         chevron.setVisible(full)
         label_width = warning_width - margins.left() - margins.right() - (chevron_width if full else 0)
-        label_height = words.heightForWidth(max(1, label_width)) + margins.top() + margins.bottom()
+        vertical_padding = margins.top() + margins.bottom()
+        label_height = max(words.heightForWidth(max(1, label_width)),
+                           chevron.sizeHint().height() if full else 0) + vertical_padding
+        label_margins = words.contentsMargins()
+        single_line_height = max(
+            words.fontMetrics().height() + 2 * words.margin() + label_margins.top() + label_margins.bottom(),
+            chevron.sizeHint().height() if full else 0,
+        ) + vertical_padding
+        # Keep the adjacent profile action level with a padded one-line link. A long translated
+        # warning can still wrap independently.
+        self.profile_manage.setMinimumHeight(max(28, single_line_height))
         self.attention.setFixedSize(warning_width, max(label_height, self.profile_manage.sizeHint().height()))
         self.attention.setAccessibleName(reason + ' ›')
         self.attention.setToolTip(reason)
@@ -891,9 +913,12 @@ class OverviewPage(QObject):
 
     def text(self, label, text):
         text = self.owner._shown(text)
-        label.setText(text)
-        label.setAccessibleName(text)
-        label.setToolTip(text)
+        if label.text() != text:
+            label.setText(text)
+        if label.accessibleName() != text:
+            label.setAccessibleName(text)
+        if label.toolTip() != text:
+            label.setToolTip(text)
 
     def _fit_connection(self, width=None):
         width = self.panel.width() if width is None else width
@@ -915,8 +940,7 @@ class OverviewPage(QObject):
             field.setVisible(key in visible)
         self.connection_metrics.setVisible(bool(visible))
         endpoint_room = room - overview.CONNECTION_IDENTITY_ROOM
-        field_keys = self._field_keys[1] if self._field_keys else ()
-        self.endpoint.setVisible('address' not in field_keys and bool(self.endpoint.text())
+        self.endpoint.setVisible(bool(self.endpoint.text())
                                  and width >= overview.CONNECTION_ADDRESS_WIDTH
                                  and self.endpoint.sizeHint().width() <= endpoint_room)
 
@@ -1004,5 +1028,7 @@ class OverviewPage(QObject):
         self._field_data = tuple(overview.live_fields(settings, card, input_status=input_status,
             audio_state=audio_state, transfers=files.snapshot() if files is not None else None))
         self.refresh_node(settings, card['peer_id'])
+        if self.connection_details.isVisible():
+            self._fit_fields(self.connection_details.width())
         if refit and all(self._fit_size):
             self.fit(*self._fit_size)

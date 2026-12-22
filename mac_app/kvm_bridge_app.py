@@ -2,6 +2,7 @@ import argparse
 import collections
 import copy
 import fcntl
+import functools
 import json
 import logging
 import logging.handlers
@@ -13,7 +14,9 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import uuid
+import weakref
 from dataclasses import replace
 from pathlib import Path
 
@@ -34,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import awdl_mac
 import bridge
+import closed_rows
 from instance_signal import (
     InstanceSignalServer,
     instance_socket_path,
@@ -54,6 +58,7 @@ from frame_clock import FrameClock, set_divisor
 import dock_visibility
 from core import alpha as core_alpha
 from core import crash_log
+from core import quit_reason
 from core.tray_response import TrayResponseCounter
 from tray_menu import TrayMenu
 from core import shell_send
@@ -73,6 +78,7 @@ import hardware_mac
 import ignored_titles
 import keyboard_layout
 import local_displays
+import mac_permissions
 import notch_beam
 import previews
 import crossing_page
@@ -96,6 +102,7 @@ import login_item
 import macos_compat
 import machines
 import notices
+import page_deck
 import pages
 import settings_ledger
 import feature_details
@@ -155,6 +162,9 @@ WARM_FIRST = ("crossing",)
 # every 20 ms so a login stays light.
 LAUNCH_PREWARM_DELAY = 3.0
 LAUNCH_PREWARM_INTERVAL = .02
+# After a switch, a resize or a zoom step, hidden pages are put away and brought up to the new size
+# once nothing has moved for this long.
+IDLE_TIDY_DELAY = .3
 # What works where: the comparison table and the notes under it share one column width.
 PARITY_WIDTH = theme.READING_WIDTH + 32
 # Accessibility description per menu-bar state. "held" is input on this Mac with the pointer ways
@@ -1413,6 +1423,8 @@ class _DesignSlider(AppKit.NSSlider):
                                         self._design_step, self._design_page_step)
         if value is None:
             return objc.super(_DesignSlider, self).keyDown_(event)
+        if self.window() is not None:
+            self.window().keyboard_navigation = True
         self.setDoubleValue_(value)
         self.target().fire_(self)
 
@@ -1485,6 +1497,278 @@ def grab_window_png(window):
     return bytes(png), logical, window.backingScaleFactor(), (bitmap.pixelsWide(), bitmap.pixelsHigh())
 
 
+_CONTROL_EXTERNAL_ATTRS = frozenset({
+    "controller",
+    "settings_store",
+    "logger",
+    "windows_input",
+    "haptics",
+    "preview",
+    "update_checker",
+    "diagnostics",
+    "activation_policy_handler",
+    "refresh_activity_handler",
+    "direction_handler",
+    "left_out_handler",
+    "desktop_context_handler",
+    "desktop_context_access_handler",
+    "update_handler",
+    "update_notice_handler",
+    "screen_ink_overlay",
+})
+
+_DISPOSE_SKIP_PY_TYPES = (
+    type,
+    types.ModuleType,
+    logging.Logger,
+    SettingsStore,
+    str,
+    int,
+    float,
+    bool,
+    bytes,
+)
+
+_DISPOSE_SKIP_OBJC_TYPES = (
+    AppKit.NSApplication,
+    AppKit.NSScreen,
+    AppKit.NSColor,
+    AppKit.NSFont,
+    AppKit.NSImage,
+    AppKit.NSNotificationCenter,
+    AppKit.NSWorkspace,
+    AppKit.NSRunLoop,
+    AppKit.NSThread,
+    AppKit.NSBundle,
+    AppKit.NSAppearance,
+)
+
+_OBJC_SYSTEM_MODULES = frozenset({"AppKit", "Foundation", "Quartz", "objc", "builtins"})
+_EXTERNAL_WRAPPER_PREFIXES = (
+    "unittest",
+    "logging",
+    "tempfile",
+    "pathlib",
+    "threading",
+    "core.",
+    "bridge",
+    "wake",
+    "settings_store",
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _is_python_objc_type(cls):
+    return (
+        cls not in weakref.ProxyTypes
+        and issubclass(cls, AppKit.NSObject)
+        and cls.__module__ not in _OBJC_SYSTEM_MODULES
+        and bool(getattr(cls, "__hasdict__", False))
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _is_dispose_skip_objc_type(cls):
+    return issubclass(cls, _DISPOSE_SKIP_OBJC_TYPES)
+
+
+@functools.lru_cache(maxsize=None)
+def _view_teardown_caps(cls):
+    return (
+        issubclass(cls, AppKit.NSControl),
+        bool(cls.instancesRespondToSelector_(b"delegate")),
+        bool(cls.instancesRespondToSelector_(b"setDelegate:")),
+        issubclass(cls, AppKit.NSScrollView),
+        issubclass(cls, AppKit.NSStackView),
+        issubclass(cls, AppKit.NSBox),
+        _is_python_objc_type(cls),
+    )
+
+
+def _is_python_objc(obj):
+    return _is_python_objc_type(type(obj))
+
+
+def _clear_python_objc(obj, skip=()):
+    if obj is None or obj in skip:
+        return
+    if _is_python_objc(obj):
+        obj.__dict__.clear()
+
+
+def _teardown_menu(menu, skip=()):
+    if menu is None:
+        return
+    if hasattr(menu, "delegate"):
+        _clear_python_objc(menu.delegate(), skip)
+        menu.setDelegate_(None)
+    for item in list(menu.itemArray() or ()):
+        _clear_python_objc(item.target(), skip)
+        item.setTarget_(None)
+        item.setAction_(None)
+        item.setRepresentedObject_(None)
+        submenu = item.submenu()
+        if submenu is not None:
+            _teardown_menu(submenu, skip)
+
+
+def _collect_owned_objc(control):
+    """Gather NSViews, NSWindows, NSMenus, Python NSObject helpers and UI wrappers owned by `control`."""
+    seen = {id(control)}
+    views = []
+    windows = []
+    menus = []
+    py_objc = []
+    py_wrappers = []
+
+    stack = [
+        val for key, val in list(control.__dict__.items())
+        if key not in _CONTROL_EXTERNAL_ATTRS and val is not None
+    ]
+    proxy_types = weakref.ProxyTypes
+    ns_object = AppKit.NSObject
+    ns_view = AppKit.NSView
+    ns_window = AppKit.NSWindow
+    ns_menu = AppKit.NSMenu
+    ns_popover = AppKit.NSPopover
+    while stack:
+        obj = stack.pop()
+        if obj is None:
+            continue
+        cls = type(obj)
+        if cls in proxy_types or isinstance(obj, (weakref.ReferenceType, objc.WeakRef)):
+            continue
+        oid = id(obj)
+        if oid in seen:
+            continue
+        seen.add(oid)
+
+        if isinstance(obj, ns_object):
+            if isinstance(obj, ns_view):
+                views.append(obj)
+                _is_ctrl, _hd, _hsd, is_scroll, is_stack, is_box, is_py = _view_teardown_caps(cls)
+                for subview in list(obj.subviews() or ()):
+                    stack.append(subview)
+                if is_stack:
+                    for arranged in list(obj.arrangedSubviews() or ()):
+                        stack.append(arranged)
+                    for piece in closed_rows._held(obj):
+                        stack.append(piece.view)
+                if is_scroll:
+                    document = obj.documentView()
+                    if document is not None:
+                        stack.append(document)
+                if is_box:
+                    box_content = obj.contentView()
+                    if box_content is not None:
+                        stack.append(box_content)
+                if is_py:
+                    stack.extend(v for v in obj.__dict__.values() if v is not None)
+                continue
+            if _is_dispose_skip_objc_type(cls):
+                continue
+            if isinstance(obj, ns_window):
+                windows.append(obj)
+                content = obj.contentView()
+                if content is not None:
+                    stack.append(content)
+                continue
+            if isinstance(obj, ns_menu):
+                menus.append(obj)
+                continue
+            if isinstance(obj, ns_popover):
+                controller = obj.contentViewController()
+                if controller is not None and controller.view() is not None:
+                    stack.append(controller.view())
+                obj.setDelegate_(None)
+                obj.close()
+                continue
+            if _is_python_objc_type(cls):
+                py_objc.append(obj)
+                stack.extend(v for v in obj.__dict__.values() if v is not None)
+            continue
+
+        if isinstance(obj, _DISPOSE_SKIP_PY_TYPES):
+            continue
+        if isinstance(obj, dict):
+            stack.extend(v for v in obj.values() if v is not None)
+        elif isinstance(obj, (list, tuple, set, frozenset, collections.deque)):
+            stack.extend(v for v in obj if v is not None)
+        elif not isinstance(obj, (types.FunctionType, types.MethodType)) and hasattr(obj, "__dict__"):
+            if not cls.__module__.startswith(_EXTERNAL_WRAPPER_PREFIXES):
+                py_wrappers.append(obj)
+                for key, val in list(obj.__dict__.items()):
+                    if key not in _CONTROL_EXTERNAL_ATTRS and val is not None:
+                        stack.append(val)
+
+    return views, windows, menus, py_objc, py_wrappers
+
+
+def _teardown_owned_objc(control, views, windows, menus, py_objc, py_wrappers):
+    skip = (control,)
+    for menu in menus:
+        _teardown_menu(menu, skip)
+
+    assoc_keys = ("widgets.action_target", motion._STATE, widgets.CONTENT_REFRESH_KEY,
+                  closed_rows._HELD, closed_rows._OUT)
+    for view in reversed(views):
+        is_ctrl, has_delegate, has_set_delegate, is_scroll, is_stack, _is_box, is_py = _view_teardown_caps(type(view))
+        if is_ctrl:
+            _clear_python_objc(view.target(), skip)
+            view.setTarget_(None)
+            view.setAction_(None)
+        if has_delegate:
+            try:
+                _clear_python_objc(view.delegate(), skip)
+            except Exception:
+                pass
+        if has_set_delegate:
+            try:
+                view.setDelegate_(None)
+            except Exception:
+                pass
+        menu = view.menu()
+        if menu is not None:
+            _teardown_menu(menu, skip)
+            view.setMenu_(None)
+        for key in assoc_keys:
+            assoc = objc.getAssociatedObject(view, key)
+            if assoc is not None:
+                _clear_python_objc(assoc, skip)
+                objc.setAssociatedObject(view, key, None)
+        for area in list(view.trackingAreas() or ()):
+            _clear_python_objc(area.owner(), skip)
+            view.removeTrackingArea_(area)
+        if is_scroll:
+            view.setDocumentView_(None)
+        if is_stack:
+            for arranged in list(view.arrangedSubviews() or ()):
+                view.removeArrangedSubview_(arranged)
+        superview = view.superview()
+        if superview is not None and not isinstance(superview, (AppKit.NSScrollView, AppKit.NSSplitView)):
+            view.removeFromSuperview()
+        if is_py:
+            view.__dict__.clear()
+
+    for helper in py_objc:
+        AppKit.NSObject.cancelPreviousPerformRequestsWithTarget_(helper)
+        helper.__dict__.clear()
+
+    proxy_types = weakref.ProxyTypes
+    method_type = types.MethodType
+    for wrapper in py_wrappers:
+        for key, val in list(wrapper.__dict__.items()):
+            if type(val) in proxy_types:
+                continue
+            if val is control or (isinstance(val, method_type) and val.__self__ is control):
+                setattr(wrapper, key, None)
+
+    for win in windows:
+        win.setDelegate_(None)
+        win.close()
+        win.setContentView_(None)
+
+
 class ControlWindow(AppKit.NSObject):
     SAME_EVERYTHING_TAG = 5
     _refresh_grants = None
@@ -1516,6 +1800,11 @@ class ControlWindow(AppKit.NSObject):
         # made during this run needs a relaunch before the keyboard crosses, however ready the tap looks.
         self._capture_grants = (accessibility_granted(), input_monitoring_granted())
         self.granted_at_launch = all(self._capture_grants)
+        self._permission_confirm_key = None
+        self._fresh_probe_results = {}
+        self._fresh_probe_inflight = set()
+        self._permission_probe_fn = None
+        self._permission_reset_runner = None
         self.update_checker = None
         self.update_handler = None
         self.update_notice_handler = None
@@ -1683,6 +1972,8 @@ class ControlWindow(AppKit.NSObject):
         )
         widgets.add(pane, host)
         self.page_host = host
+        self.page_deck = page_deck.PageDeck(self.window.contentView(), host)
+        self.arriving_page = page_deck.ArrivingPage(host)
         widgets.add(pane, widgets.hairline())
         widgets.add(pane, self._commit())
 
@@ -1721,11 +2012,14 @@ class ControlWindow(AppKit.NSObject):
         self._page_text["parity"] = (N_("What works where"),
             N_("Compare desktop operating systems and the features they support."))
         self.page_disclosures = {}
-        self._mounted_pages = set()
+        self._visited_pages = set()
         self._page_steps = {}
         self._page_paint_steps = {}
         self._prepared_pages = set()
         self._page_timer = None
+        self._page_tidy = None
+        self._pairs_due = False
+        self._page_quiet_from = 0.0
         self._page_warming = False
         self._requested_page = None
         self._prewarm_timer = None
@@ -1738,15 +2032,22 @@ class ControlWindow(AppKit.NSObject):
         self.window.setDelegate_(self)
         # AppKit resets every scroll view to the preferred style when a mouse or "Show scroll bars: Always"
         # changes it; a legacy scroller would take a gutter the page column does not leave room for.
+        control_ref = objc.WeakRef(self)
+
+        def _scroller_style_changed(_note):
+            control = control_ref()
+            if control is not None:
+                AppHelper.callAfter(control._keep_overlay_scrollers)
+
         self.scroller_style_observer = AppKit.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
-            AppKit.NSPreferredScrollerStyleDidChangeNotification, None, None,
-            lambda _note: AppHelper.callAfter(self._keep_overlay_scrollers))
+            AppKit.NSPreferredScrollerStyleDidChangeNotification, None, None, _scroller_style_changed)
         return self
 
     @objc.python_method
     def _ensure_page(self, key):
         while self._step_page(key):
             pass
+        self.page_deck.finish_entering()
 
     @objc.python_method
     def _step_page(self, key):
@@ -1822,6 +2123,10 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _prewarm_step(self, _timer):
+        if not self.__dict__:
+            return
+        if self._prewarm_timer is not None and self._prewarm_timer is not _timer:
+            self._prewarm_timer.invalidate()
         self._prewarm_timer = None
         key = self._prewarm_key
         if key in self.pages or self._page_warming or self.window.isVisible():
@@ -1845,20 +2150,37 @@ class ControlWindow(AppKit.NSObject):
     def _schedule_page_step(self):
         if self._page_timer is not None or not self._page_warming:
             return
-        if self._requested_page is None and len(self._prepared_pages) == len(self._page_text):
+        if self._requested_page is not None:
+            delay = .0001
+        elif len(self._prepared_pages) < len(self._page_text) or self._page_tidy is not None:
+            delay = .002
+        elif self.page_deck.left_behind() or self.page_deck.stale():
+            delay = max(.002, self._page_quiet_from - time.perf_counter())
+        else:
             return
-        delay = .0001 if self._requested_page is not None else .002
         # Default mode gives live resizing and menu tracking the run loop until they finish.
         self._page_timer = AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(delay, False, self._warm_page)
 
     @objc.python_method
     def _warm_page(self, _timer):
+        if not self.__dict__:
+            return
+        if self._page_timer is not None and self._page_timer is not _timer:
+            self._page_timer.invalidate()
         self._page_timer = None
         requested = self._requested_page
         if requested is not None:
             destination, complete = requested
             key = pages.page_for_destination(destination)
-            if not self._advance_page_slice(key):
+            try:
+                pending = self._advance_page_slice(key)
+            except Exception:
+                # Back to the page that is still there; another click tries again.
+                self._requested_page = None
+                self.arriving_page.clear()
+                self._select_sidebar_page(self.page)
+                raise
+            if not pending:
                 self._select_page(destination)
                 if complete is not None:
                     complete()
@@ -1868,6 +2190,38 @@ class ControlWindow(AppKit.NSObject):
                         if key in self._page_text and key not in self._prepared_pages), None)
             if key is not None:
                 self._advance_page_slice(key, prepare_paint=True)
+            elif time.perf_counter() >= self._page_quiet_from:
+                self._tidy_pages()
+        self._schedule_page_step()
+
+    @objc.python_method
+    def _tidy_pages(self):
+        """One slice of putting hidden pages away and laying them out for the current width and zoom."""
+        deadline = time.perf_counter() + IDLE_PAGE_SLICE
+        if self._page_tidy is None:
+            self._page_tidy = self._tidy_steps()
+        while next(self._page_tidy, False) is not False:
+            if time.perf_counter() >= deadline:
+                return
+        self._page_tidy = None
+
+    @objc.python_method
+    def _tidy_steps(self):
+        for key in self.page_deck.left_behind():
+            self.page_deck.put_away(key)
+            yield
+        for key in self.page_deck.stale():
+            yield from self._page_width_steps(key, self.wide)
+            self._set_page_column_width(key, self.page_host.bounds().size.width)
+            self.page_deck.catch_up(key)
+            self.pages[key].layoutSubtreeIfNeeded()
+            yield
+
+    @objc.python_method
+    def _pages_moved(self):
+        """A switch, resize or zoom step starts the hidden pages' tidying over, after a pause."""
+        self._page_tidy = None
+        self._page_quiet_from = time.perf_counter() + IDLE_TIDY_DELAY
         self._schedule_page_step()
 
     @objc.python_method
@@ -1893,6 +2247,11 @@ class ControlWindow(AppKit.NSObject):
         scroll = self.pages[key]
         yield from self._page_width_steps(key, self.wide)
         self._set_page_column_width(key, self.page_host.bounds().size.width)
+        yield
+        # In the window already, the page's first visit has no constraints left to solve.
+        # What works where is a long table one link away from App, and enters when it is opened.
+        while key != "parity" and self.page_deck.enter(key, scroll):
+            yield
         yield
         clip = scroll.contentView()
         visible = clip.bounds()
@@ -1922,10 +2281,33 @@ class ControlWindow(AppKit.NSObject):
         self.settings_filter.cancel_pending_query()
         self.settings_filter.clear_highlight()
         self._requested_page = (destination, complete)
+        self._answer_page_request(pages.page_for_destination(destination))
         if self._page_timer is not None:
             self._page_timer.invalidate()
             self._page_timer = None
         self._schedule_page_step()
+
+    @objc.python_method
+    def _answer_page_request(self, key):
+        """A page that still has to be built takes over the pane at once with its title."""
+        if key in self.pages:
+            self.arriving_page.clear()
+            return
+        width = self.page_host.bounds().size.width
+        column = page_column_width(width, True, self._page_column_cap(key, width))
+        self.arriving_page.show(tr(self._page_text[key][0]), (width - column) / 2, {
+            "overview": overview.PAGE_PADDING, "crossing": CROSSING_STAGE_PINNED_TOP,
+        }.get(key, tokens.GROUPED["page_top"]))
+        self._select_sidebar_page(key)
+        # Keys typed now are not for the page going out of sight.
+        responder = self.window.firstResponder()
+        if isinstance(responder, AppKit.NSView) and responder.isDescendantOf_(self.page_host):
+            self.window.makeFirstResponder_(self.sidebar.rows[self.sidebar.selected][1])
+
+    @objc.python_method
+    def _select_sidebar_page(self, key):
+        self.sidebar.select("app" if key == "parity" else key)
+        self.page_choice.value = "app" if key == "parity" else key
 
     @objc.python_method
     def _index_page_disclosures(self, key, root):
@@ -1942,9 +2324,8 @@ class ControlWindow(AppKit.NSObject):
         target = self.pages[key]
         self._page_paint_steps.pop(key, None)
         self._prepared_pages.add(key)
-        self.page_host.addSubview_(target)
-        target.widthAnchor().constraintEqualToAnchor_(self.page_host.widthAnchor()).setActive_(True)
-        self._mounted_pages.add(key)
+        self.page_deck.mount(key, target)
+        self._visited_pages.add(key)
 
     @objc.python_method
     def _keep_overlay_scrollers(self):
@@ -1961,7 +2342,7 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _resize_settings(self, *, selecting_page=False):
-        width = self.window.contentView().bounds().size.width
+        width = self.window.contentView().logical_size().width
         if hasattr(self, "settings_filter"):
             self.settings_filter.resize(width)
         width_changed = width != getattr(self, "_last_resize_width", None)
@@ -2000,14 +2381,21 @@ class ControlWindow(AppKit.NSObject):
             self.window.contentView().layoutSubtreeIfNeeded()
             if self.page == 'overview':
                 self._fit_overview()
+            elif self.page == 'computers':
+                details = self.overview_page.connection_details
+                self.overview_page.fit_connection_details(details.frame().size.width)
             self._reflow_nested_pairs()
         if self.page == "mobile":
             self.mobile_workbench.reflow()
+        self._pages_moved()
+
+    @objc.python_method
+    def _page_column_cap(self, key, width):
+        return {'crossing': tokens.CROSSING_CONTENT_MAX, 'overview': width}.get(key, tokens.PAGE_CONTENT_MAX)
 
     @objc.python_method
     def _set_page_column_width(self, key, width):
-        cap = {'crossing': tokens.CROSSING_CONTENT_MAX, 'overview': width}
-        body_width = page_column_width(width, key in self.grouped_pages, cap.get(key, tokens.PAGE_CONTENT_MAX))
+        body_width = page_column_width(width, key in self.grouped_pages, self._page_column_cap(key, width))
         constraint = self.page_width_constraints[key]
         if constraint.constant() != body_width:
             constraint.setConstant_(body_width)
@@ -2182,6 +2570,7 @@ class ControlWindow(AppKit.NSObject):
             return
         self._ui_zoom = zoom
         self._fit_window_to_zoom()
+        self.page_deck.clear_host()
         self.window.contentView().set_zoom(zoom)
         self.windowDidResize_(None)
         if hasattr(self, "zoom_select"):
@@ -2202,6 +2591,7 @@ class ControlWindow(AppKit.NSObject):
             return
         self.controller.update_config(cfg)
         self._ui_font = mode
+        self.page_deck.finish_entering()
         theme.apply_ui_font(mode, view=self.window.contentView())
         for host in self._detached_page_hosts():
             theme.refresh_fonts(host)
@@ -2328,6 +2718,32 @@ class ControlWindow(AppKit.NSObject):
         return window_fill_frame(window)
 
     @objc.python_method
+    def row_returned(self):
+        """A closed row is back in its page: pairs inside it have not chosen a side by side layout.
+        They do once, after whatever is opening the row. A layout from inside each return left
+        AppKit's engine holding a constraint it had already dropped, and the next resize crashed."""
+        if not self._pairs_due:
+            self._pairs_due = True
+            # Held weakly: a queued call must not keep a disposed window alive.
+            owner = objc.WeakRef(self)
+
+            def reflow():
+                control = owner()
+                if control is not None:
+                    control._reflow_returned_rows()
+
+            AppHelper.callAfter(reflow)
+
+    @objc.python_method
+    def _reflow_returned_rows(self):
+        if not self.__dict__:
+            return  # disposed since the row came back
+        self._pairs_due = False
+        # The window may have closed, and let go of its content, since the row came back.
+        if self.window.contentView() is not None:
+            self._reflow_nested_pairs()
+
+    @objc.python_method
     def _apply_width(self, width):
         """Choose the wide or narrow settings layout with a buffer around the breakpoint."""
         threshold = WIDE_WIDTH if self.wide is None else WIDE_WIDTH + (-16 if self.wide else 16)
@@ -2344,15 +2760,15 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _page_width_steps(self, key, wide):
-        state = (self.window.contentView().bounds().size.width, wide)
+        state = (self.window.contentView().logical_size().width, wide)
         if self._page_width_states.get(key) == state:
             return
         narrow = not wide
-        compact = self.window.contentView().bounds().size.width < 480
+        compact = self.window.contentView().logical_size().width < 480
         top, leading, bottom, trailing = ((tokens.CARD_PADDING,) * 4 if compact
                                           else (tokens.PAGE_INSET,) * 4)
         occupied = 0 if compact else self.sidebar_width.constant() + 1
-        free = self.window.contentView().bounds().size.width - occupied
+        free = self.window.contentView().logical_size().width - occupied
         leading = trailing = tokens.CARD_PADDING if free < 640 else tokens.PAGE_INSET
         if key in getattr(self, "grouped_pages", ()):
             leading = trailing = tokens.GROUPED["column_inset"]
@@ -2378,7 +2794,7 @@ class ControlWindow(AppKit.NSObject):
             if isinstance(field, widgets.FieldRow):
                 # Hidden rows retain their constraints on every page, including Crossing.
                 field.arrange(max(1, free - leading - trailing))
-            pending.extend(view.subviews())
+            pending.extend(closed_rows.subviews(view))
             yield
         if key == "readiness":
             self.state_word.set(size=tokens.TYPE["option"])
@@ -2429,7 +2845,7 @@ class ControlWindow(AppKit.NSObject):
         if previous is not None and arriving:
             self._flush()
         self._ensure_page(key)
-        first_visit = key not in self._mounted_pages
+        first_visit = key not in self._visited_pages
         if arriving and self._same_undo.group is not None:
             self._same_undo.clear()
             if self.same_markers:
@@ -2470,16 +2886,14 @@ class ControlWindow(AppKit.NSObject):
         # The selected page inherits the window palette. Hidden pages keep their native
         # appearance so AppKit does not invalidate their layouts on a theme change.
         target.setAppearance_(None)
-        for scroll in self.page_host.arrangedSubviews():
-            if scroll != target and scroll in self.pages.values():
+        arranged = self.page_host.arrangedSubviews()
+        for name, scroll in self.pages.items():
+            if scroll != target and scroll in arranged:
                 scroll.setAppearance_(appearance)
-                self.page_host.removeArrangedSubview_(scroll)
-                scroll.setHidden_(True)
+                self.page_deck.hide(name)
         if first_visit:
             self._attach_page(key)
-        target.setHidden_(False)
-        if target not in self.page_host.arrangedSubviews():
-            self.page_host.addArrangedSubview_(target)
+        self.page_deck.show(key, target)
         if "overview" in self.pages:
             self.overview_page.sync_save_fault()
             self.overview_page.connection_link.view.set_hovered(False)
@@ -2515,7 +2929,7 @@ class ControlWindow(AppKit.NSObject):
                 self.audio_page.refresh()
             elif not detached_first_visit:
                 self._refresh_first_page_visit()
-        elif key == "overview":
+        elif key in ("overview", "computers"):
             self.overview_page.refresh()
         elif key == "mobile":
             self.mobile_workbench.refresh()
@@ -2524,8 +2938,8 @@ class ControlWindow(AppKit.NSObject):
         elif key == "app-beam":
             self.app_beam_page.refresh()
         self._resize_settings(selecting_page=True)
-        self.sidebar.select("app" if key == "parity" else key)
-        self.page_choice.value = "app" if key == "parity" else key
+        self._select_sidebar_page(key)
+        self.arriving_page.clear()
         if key == 'app' and hasattr(self, 'app_shortcut_customiser'):
             self.app_shortcut_customiser.refresh()
         ledger = self.capability_ledgers.get(key)
@@ -2545,6 +2959,8 @@ class ControlWindow(AppKit.NSObject):
                 self.local_actions_editor.refresh_status()
             self.crossing_page.refresh()
             self._fit_crossing_stage()
+            if arriving:
+                self.atlas_canvas.fit_map()
             self._reflow_nested_pairs()
             # Users with custom painted zones open straight inside the Advanced edges deck.
             if (arriving and old_destination == "crossing"
@@ -3315,13 +3731,19 @@ class ControlWindow(AppKit.NSObject):
             for zone in self._view_settings().get("zones", []):
                 side = zone.get("side") or next((peer.get("side") for peer in
                     self._view_settings().get("peers", []) if peer.get("id") == zone.get("peer")), "")
-                if (zone.get("off") or side not in core_ways.EDGES
+                if (zone.get("off") or return_edge.is_hold_zone(zone) or side not in core_ways.EDGES
                         or zone.get("display") not in (None, selected)
                         or zone.get("kind") not in ("edge", "part")):
+                    continue
+                if "contact_span" in zone and return_edge.normalise_contact_span(zone.get("contact_span")) is None:
                     continue
                 spans = ([drawn.third_span(part) for part in zone.get("parts", [])]
                          if zone.get("kind") == "part" and not zone.get("contact_span")
                          else [zone.get("contact_span", [0, 1])])
+                spans = [list(checked) for span in spans
+                         if (checked := return_edge.normalise_contact_span(span)) is not None]
+                if not spans:
+                    continue
                 paths.extend({"side": side, "span": span} for span in spans)
                 if zone.get("peer"):
                     routes.append(dict(job={"kind": "cross", "target": zone["peer"]},
@@ -4384,12 +4806,75 @@ class ControlWindow(AppKit.NSObject):
             self.depth_handle.setDoubleValue_(self.size_select.slider.doubleValue())
             self.depth_handle.setAccessibilityValueDescription_(size_text)
 
+    @objc.python_method
+    def _invalidate_page_timers(self):
+        timer = getattr(self, "_page_timer", None)
+        if timer is not None:
+            timer.invalidate()
+            self._page_timer = None
+        prewarm = getattr(self, "_prewarm_timer", None)
+        if prewarm is not None:
+            prewarm.invalidate()
+            self._prewarm_timer = None
+        self._prewarm_key = None
+
+    @objc.python_method
+    def dispose(self):
+        """Release observers, timers, previews, views and native delegate references."""
+        if not self.__dict__:
+            return
+        if getattr(self, "page_deck", None) is not None:
+            self.page_deck.finish_entering()
+        views, windows, menus, py_objc, py_wrappers = _collect_owned_objc(self)
+        self._page_warming = False
+        self._requested_page = None
+        self._invalidate_page_timers()
+        steps = getattr(self, "_page_steps", None)
+        if steps is not None:
+            steps.clear()
+        paint_steps = getattr(self, "_page_paint_steps", None)
+        if paint_steps is not None:
+            paint_steps.clear()
+        observer = getattr(self, "scroller_style_observer", None)
+        if observer is not None:
+            AppKit.NSNotificationCenter.defaultCenter().removeObserver_(observer)
+            self.scroller_style_observer = None
+        watch = getattr(self, "appearance_watch", None)
+        if watch is not None:
+            watch.stop()
+            self.appearance_watch = None
+        settings_filter = getattr(self, "settings_filter", None)
+        if settings_filter is not None:
+            settings_filter.cancel_pending_query()
+            settings_filter.clear_highlight()
+            for field in getattr(settings_filter, "fields", ()):
+                field.setDelegate_(None)
+            if getattr(settings_filter, "delegate", None) is not None:
+                settings_filter.delegate.owner = None
+        panel = getattr(self, "panel", None)
+        if panel is not None:
+            panel.stop_showing()
+        for name in ("custom_colour_editor", "shortcut_custom_colour_editor"):
+            editor = getattr(self, name, None)
+            if editor is not None and hasattr(editor, "dispose"):
+                editor.dispose()
+        if getattr(self, "previews", None) is not None:
+            tile_hover = getattr(self, "tile_hover", None)
+            if tile_hover is not None:
+                tile_hover.stop()
+            self.previews.stop()
+        window = getattr(self, "window", None)
+        if window is not None:
+            window.setDelegate_(None)
+            window.close()
+            window.setContentView_(None)
+        _teardown_owned_objc(self, views, windows, menus, py_objc, py_wrappers)
+        self.__dict__.clear()
+
     def windowWillClose_(self, _notification):
         self._page_warming = False
         self._requested_page = None
-        if self._page_timer is not None:
-            self._page_timer.invalidate()
-            self._page_timer = None
+        self._invalidate_page_timers()
         self.settings_filter.cancel_pending_query()
         self.settings_filter.clear_highlight()
         self._same_undo.clear()
@@ -4683,6 +5168,9 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _computers_page(self, body):
+        # The live connection details share the Overview's connection snapshot.
+        while self._step_page('overview'):
+            yield
         yield from self.panel.build_list_steps()
         yield
         self.diagnostics_module = self._diagnostics_module()
@@ -4728,6 +5216,7 @@ class ControlWindow(AppKit.NSObject):
     def _restart_for_node_mode(self):
         from core.node_receiver_runtime import launch_again
         launch_again(self.settings_store.path)
+        quit_reason.record("node-restart")
         self.quit_handler()
 
     @objc.python_method
@@ -4762,8 +5251,9 @@ class ControlWindow(AppKit.NSObject):
 
         self.sidebar_task_switch = widgets.Switch(tr(TASK_LABEL), on_change=self._set_sidebar_by_task)
         self.sidebar_task_switch.value = self.sidebar.by_task
-        self.appearance_select.set_cap(208)
-        self.appearance_select.set_available_width(208)
+        appearance_width = max(208, math.ceil(self.appearance_select.single_line_width))
+        self.appearance_select.set_cap(appearance_width)
+        self.appearance_select.set_available_width(appearance_width)
         self.appearance_select.view.heightAnchor().constraintEqualToConstant_(32).setActive_(True)
         self.app_modules = {
             "appearance": app_settings.module([
@@ -6247,6 +6737,10 @@ class ControlWindow(AppKit.NSObject):
             self.atlas_legend.setHidden_(hide_desktop)
             self.atlas_canvas_hint.view.setHidden_(hide_desktop)
             self.identify_screens_button.view.setHidden_(hide_desktop)
+            if hasattr(self, "fit_map_button"):
+                self.fit_map_button.view.setHidden_(hide_desktop)
+            if hasattr(self, "match_real_sizes_button"):
+                self.match_real_sizes_button.view.setHidden_(hide_desktop)
             self.zone_job_choice.view.setHidden_(hide_desktop)
             self._refresh_crossing_tool_visibility(hide_desktop)
         page = getattr(self, "crossing_page", None)
@@ -6679,8 +7173,12 @@ class ControlWindow(AppKit.NSObject):
                 widgets.add(self.design_library_host, self._design_library_sheet.body)
             self._design_library_sheet.refresh()
             self.design_library_host.setHidden_(False)
+            self.window.key_loop_pending = True
             self.window.contentView().layoutSubtreeIfNeeded()
             self.design_library_host.scrollRectToVisible_(self.design_library_host.bounds())
+            if getattr(self.window, "keyboard_navigation", False):
+                self.window.prepare_key_loop()
+                self.window.makeFirstResponder_(self._design_library_sheet.choice)
         except (OSError, ValueError) as error:
             self._say(str(error), "fault")
 
@@ -6830,6 +7328,7 @@ class ControlWindow(AppKit.NSObject):
         started = time.perf_counter()
         content = self.window.contentView()
         motion.cross_fade(content)
+        self.page_deck.finish_entering()
         Quartz.CATransaction.begin()
         Quartz.CATransaction.setDisableActions_(True)
         theme.set_dark(dark)
@@ -7062,6 +7561,14 @@ class ControlWindow(AppKit.NSObject):
             getattr(self, "_key_route_peer_names", {}), getattr(self.controller, "paired_setup", None)))
 
     @objc.python_method
+    def _desktop_media_peers(self):
+        peers = getattr(self, "_media_peers", None)
+        if peers:
+            return peers
+        return tuple(entry["id"] for entry in peerlist.desktops(self.settings_store.current().get("peers", ()))
+                     if protocol.read_id(entry.get("id")) is not None)
+
+    @objc.python_method
     def _save_key_routes(self, routes=None, sources=None, media_direction=None, media_policy=None, revoke=None):
         if getattr(self, "_save_pending", False) and hasattr(self, "_flush"):
             self._flush()
@@ -7083,8 +7590,9 @@ class ControlWindow(AppKit.NSObject):
         setup = getattr(self.controller, "paired_setup", None)
         if setup is not None:
             if routes is not None:
+                peers = getattr(self, "_media_peers", None) or getattr(self, "_desktop_media_peers", lambda: ())()
                 setup.media_targets(key_routes.media_targets(
-                    cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes, self._media_peers))
+                    cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes, peers))
             elif media_direction == "receive" and not media_key_policy.permits_receive(cfg.crossing["media_policy"]):
                 setup.revoke_media()
             elif revoke:
@@ -8047,6 +8555,8 @@ class ControlWindow(AppKit.NSObject):
         self.crossing_exclusions.cell().setSendsActionOnEndEditing_(True)
         self.crossing_exclusions_box = excluded_box
         self.crossing_exclusions_feedback = widgets.note("")
+        self.crossing_exclusions_status = widgets.note("")
+        self.crossing_exclusions_status.view.setHidden_(True)
         return module
 
     @objc.python_method
@@ -9239,8 +9749,9 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _media_receive_changed(self, enabled):
         cfg = self.controller.cfg
+        peers = getattr(self, "_media_peers", None) or getattr(self, "_desktop_media_peers", lambda: ())()
         policy, sources = key_routes.receive_settings(
-            cfg.crossing["media_policy"], cfg.key_route_sources, self._media_peers, enabled)
+            cfg.crossing["media_policy"], cfg.key_route_sources, peers, enabled)
         self._save_key_routes(sources=sources, media_direction="receive", media_policy=policy)
 
     @objc.python_method
@@ -9438,6 +9949,8 @@ class ControlWindow(AppKit.NSObject):
         self.landing_box.set_enabled(self.glow_box.value and not locked)
         self.follow_banner_label.set(settings_sync.following_banner(name) if locked else "")
         self.follow_banner.setHidden_(not locked)
+        if hasattr(self, "_design_library_sheet"):
+            self._design_library_sheet.refresh()
         self._refresh_colour_role()
 
     @objc.python_method
@@ -9478,8 +9991,8 @@ class ControlWindow(AppKit.NSObject):
             for key, (cell, _words) in library.cells.items():
                 self.tile_hover.track(cell, library.previews[key])
         yield
-        self.crossing_styles_box = self.glow_style_select.view
-        self.switch_styles_box = self.switch_style_select.view
+        self.crossing_styles_box = closed_rows.keep_out(self.glow_style_select.view)
+        self.switch_styles_box = closed_rows.keep_out(self.switch_style_select.view)
         widgets.add(libraries, self.crossing_styles_box)
         widgets.add(libraries, self.switch_styles_box)
         self.chosen_box = widgets.stack(spacing=6)
@@ -9509,7 +10022,7 @@ class ControlWindow(AppKit.NSObject):
         widgets.add(editor, self.effect_method_view)
         yield
         self.place_note = widgets.note()
-        self.notch_row = self._notch_row()
+        self.notch_row = closed_rows.keep_out(self._notch_row())
         # Every style and every switch plays at this length, so it follows the tiles either way.
         self.length_select = _DesignSliderChoice(tr("Animation duration"), 25, 250, 5, 100, (0.5, 1.0, 2.0),
                                                  effects.LENGTHS, self._design_slider_changed,
@@ -9633,6 +10146,7 @@ class ControlWindow(AppKit.NSObject):
         self.colour_source_select = widgets.Segmented(
             [("named", tr("Colour packs")), ("custom", tr("Custom colour"))],
             on_change=self._colour_source_changed)
+        self.colour_source_select.view.setAccessibilityLabel_(tr("Colour source"))
         widgets.add(body, self.colour_source_select.view, full_width=False)
         self.glow_colour_select = yield from ColourPacks.prepare(self._preset_colour_chosen)
         self.shortcut_colour_select = yield from ColourPacks.prepare(
@@ -9646,8 +10160,9 @@ class ControlWindow(AppKit.NSObject):
         yield
         self.shortcut_custom_colour_editor = CustomColourEditor(
             self._shortcut_colour_chosen, self._preview_custom_colour, self._revert_shortcut_colour)
-        widgets.add(body, self.custom_colour_editor.view)
-        widgets.add(body, self.shortcut_custom_colour_editor.view)
+        widgets.add(body, closed_rows.keep_out(self.custom_colour_editor.view))
+        widgets.add(body, closed_rows.keep_out(self.shortcut_custom_colour_editor.view))
+        closed_rows.keep_out(self.shortcut_colour_select.view)
         self.shortcut_colour_select.value = shortcut_colour(self.controller.cfg.crossing)
         self.shortcut_colour_match.value = self.controller.cfg.crossing.get("shortcut_colour", "match") == "match"
         return body
@@ -9753,9 +10268,9 @@ class ControlWindow(AppKit.NSObject):
         self.colour_source_select.set_enabled(editable and not inherited)
         self.colour_source_select.view.setHidden_(moment == "shake")
         self.glow_colour_select.view.setHidden_(switching or moment == "shake" or custom)
-        self.custom_colour_editor.view.setHidden_(switching or moment == "shake" or not custom)
-        self.shortcut_colour_select.view.setHidden_(not switching or custom)
-        self.shortcut_custom_colour_editor.view.setHidden_(not switching or not custom)
+        motion.set_hidden_now(self.custom_colour_editor.view, switching or moment == "shake" or not custom)
+        motion.set_hidden_now(self.shortcut_colour_select.view, not switching or custom)
+        motion.set_hidden_now(self.shortcut_custom_colour_editor.view, not switching or not custom)
         self.shortcut_colour_match.view.setHidden_(not switching)
         locked = not editable or inherited
         self.colour_unlock_button.view.setHidden_(not locked)
@@ -10547,33 +11062,263 @@ class ControlWindow(AppKit.NSObject):
         self._load(config_to_raw(self.controller.cfg))
         self.refresh()
 
-    def quitApp_(self, _sender):
+    def quitApp_(self, sender):
+        reason, source = _mac_quit_menu_reason(sender)
+        quit_reason.record(reason, source=source)
         self.quit_handler()
 
     def showAbout_(self, _sender):
         show_about_panel()
 
-    def requestAccessibility_(self, _sender):
+    @objc.python_method
+    def _audio_helper_path(self):
+        service = getattr(self.controller, "audio_service", None)
+        adapter = getattr(service, "adapter", None) if service is not None else None
+        helper = getattr(adapter, "helper", None) if adapter is not None else None
+        return helper if isinstance(helper, str) and helper else None
+
+    @objc.python_method
+    def _raw_permission_status(self, key):
+        memo = self._refresh_grants
+        cache_key = f"raw_perm:{key}"
+        if memo is not None and cache_key in memo:
+            return memo[cache_key]
+        if key in ("system_audio", "microphone"):
+            value = self._audio_permission_state(key)
+        elif key == "accessibility":
+            value = "granted" if self._grant("accessibility") else "not_determined"
+        elif key == "post_event":
+            if self._grant("post_event"):
+                value = "granted"
+            elif (getattr(post_event_granted, "__module__", "") == __name__
+                  and self.window.isVisible()):
+                iohid = macos_compat.iohid_access_state(0)
+                value = "denied" if iohid == "denied" else "not_determined"
+            else:
+                value = "not_determined"
+        elif key == "input_monitoring":
+            if self._grant("input_monitoring"):
+                value = "granted"
+            elif (getattr(input_monitoring_granted, "__module__", "") == __name__
+                  and self.window.isVisible()):
+                iohid = macos_compat.iohid_access_state(1)
+                value = "denied" if iohid == "denied" else "not_determined"
+            else:
+                value = "not_determined"
+        else:
+            value = "granted" if self._grant(key) else "not_determined"
+        if memo is not None:
+            memo[cache_key] = value
+        return value
+
+    @objc.python_method
+    def _finish_fresh_probe(self, key, result):
+        if not self.__dict__:
+            return
+        self._fresh_probe_inflight.discard(key)
+        previous = self._fresh_probe_results.get(key, (0.0, None))[1]
+        self._fresh_probe_results[key] = (time.monotonic(), result)
+        if result != previous:
+            self._refresh_key = None
+            self.refresh()
+
+    @objc.python_method
+    def _fresh_probe_state(self, key, raw_status):
+        record = self.setup_flow.record
+        if not mac_permissions.needs_fresh_probe(
+            key,
+            raw_status,
+            previously_asked=(key in record.asked),
+            previously_granted=(key in record.granted or key in record.stale_claimed),
+        ):
+            self._fresh_probe_results.pop(key, None)
+            return None
+        probe_fn = getattr(self, "_permission_probe_fn", None)
+        if callable(probe_fn):
+            result = probe_fn(key)
+            self._fresh_probe_results[key] = (time.monotonic(), result)
+            return result
+        now = time.monotonic()
+        checked, cached = self._fresh_probe_results.get(key, (0.0, None))
+        if not self.window.isVisible():
+            return cached
+        if now - checked >= 2.0 and key not in self._fresh_probe_inflight:
+            self._fresh_probe_inflight.add(key)
+            audio_helper = self._audio_helper_path()
+            owner = objc.WeakRef(self)
+
+            def worker():
+                result = mac_permissions.probe_permission_fresh(key, audio_helper=audio_helper)
+
+                def finish():
+                    control = owner()
+                    if control is not None:
+                        control._finish_fresh_probe(key, result)
+
+                AppHelper.callAfter(finish)
+
+            threading.Thread(target=worker, name=f"readiness-{key}-probe", daemon=True).start()
+        return cached
+
+    @objc.python_method
+    def _permission_state(self, key):
+        memo = self._refresh_grants
+        cache_key = f"perm_state:{key}"
+        if memo is not None and cache_key in memo:
+            return memo[cache_key]
+        raw = self._raw_permission_status(key)
+        record = self.setup_flow.record
+        if mac_permissions.normalise_raw_status(raw) == mac_permissions.GRANTED:
+            record.mark_granted(key)
+            self._fresh_probe_results.pop(key, None)
+            state = mac_permissions.GRANTED
+        else:
+            fresh = self._fresh_probe_state(key, raw)
+            state = mac_permissions.classify_permission_state(
+                key,
+                raw,
+                fresh_process_granted=fresh,
+                previously_asked=(key in record.asked),
+                previously_granted=(key in record.granted or key in record.stale_claimed),
+            )
+        if memo is not None:
+            memo[cache_key] = state
+        return state
+
+    @objc.python_method
+    def _invoke_permission_request(self, key):
+        if key == "accessibility":
+            ApplicationServices.AXIsProcessTrustedWithOptions(
+                {ApplicationServices.kAXTrustedCheckOptionPrompt: True}
+            )
+            self.setup_flow.record.mark_asked(key)
+        elif key == "post_event":
+            macos_compat.post_event(Quartz, request=True)
+            self.setup_flow.record.mark_asked(key)
+        elif key == "input_monitoring":
+            macos_compat.input_monitoring(Quartz, request=True)
+            self.setup_flow.record.mark_asked(key)
+        elif key == "system_audio":
+            service = getattr(self.controller, "audio_service", None)
+            adapter = getattr(service, "adapter", None) if service is not None else None
+            requester = getattr(adapter, "request_automatic_permission", None) if adapter is not None else None
+            if callable(requester):
+                self._start_audio_permission_request("system_audio", "send", requester)
+            else:
+                Quartz.CGRequestScreenCaptureAccess()
+            self.setup_flow.record.mark_asked(key)
+        elif key == "microphone":
+            service = getattr(self.controller, "audio_service", None)
+            adapter = getattr(service, "adapter", None) if service is not None else None
+            requester = getattr(adapter, "request_automatic_permission", None) if adapter is not None else None
+            if callable(requester):
+                self._start_audio_permission_request("microphone", "mic_send", requester)
+            else:
+                from setup_card import MICROPHONE_URL, open_settings
+                open_settings(MICROPHONE_URL)
+            self.setup_flow.record.mark_asked(key)
+        elif key == "screen_recording":
+            Quartz.CGRequestScreenCaptureAccess()
+            self.setup_flow.record.mark_asked(key)
+
+    @objc.python_method
+    def _setup_card_request(self, key):
         from setup_card import request_permission
-        request_permission(self.setup_flow.record, "accessibility", lambda:
-                           ApplicationServices.AXIsProcessTrustedWithOptions(
-                               {ApplicationServices.kAXTrustedCheckOptionPrompt: True}))
+        if key == "accessibility":
+            request_permission(
+                self.setup_flow.record, key,
+                lambda: ApplicationServices.AXIsProcessTrustedWithOptions(
+                    {ApplicationServices.kAXTrustedCheckOptionPrompt: True}),
+            )
+        elif key == "post_event":
+            request_permission(
+                self.setup_flow.record, key,
+                lambda: macos_compat.post_event(Quartz, request=True),
+            )
+        elif key == "input_monitoring":
+            request_permission(
+                self.setup_flow.record, key,
+                lambda: macos_compat.input_monitoring(Quartz, request=True),
+            )
         self._refresh_key = None
         self.refresh()
+
+    @objc.python_method
+    def _open_permission_settings(self, key):
+        from setup_card import PERMISSION_URLS, open_settings
+        open_settings(PERMISSION_URLS[key])
+
+    @objc.python_method
+    def _handle_permission_primary(self, key):
+        state = self._permission_state(key)
+        plan = mac_permissions.primary_action_for_state(state)
+        if plan.kind == "none":
+            return
+        if plan.kind == "relaunch":
+            self._permission_confirm_key = None
+            self.relaunch_(None)
+            return
+        if plan.kind == "confirm_reset":
+            self._permission_confirm_key = key
+            self._refresh_key = None
+            self.refresh()
+            return
+        self._permission_confirm_key = None
+        self._invoke_permission_request(key)
+        self._refresh_key = None
+        self.refresh()
+
+    @objc.python_method
+    def _confirm_reset_permission(self, key):
+        self._permission_confirm_key = None
+        runner = self._permission_reset_runner or subprocess.run
+
+        def before_request():
+            self.setup_flow.record.clear_asked(key)
+            self._fresh_probe_results.pop(key, None)
+            if key in ("system_audio", "microphone"):
+                service = getattr(self.controller, "audio_service", None)
+                adapter = getattr(service, "adapter", None) if service is not None else None
+                invalidate = getattr(adapter, "invalidate_permission_cache", None) if adapter is not None else None
+                if callable(invalidate):
+                    invalidate(key)
+
+        result = mac_permissions.reset_and_request(
+            key,
+            lambda: self._invoke_permission_request(key),
+            reset_runner=runner,
+            on_before_request=before_request,
+        )
+        if not result.ok:
+            self.logger.warning(
+                "tccutil reset %s %s failed (code=%s): %s",
+                result.service, result.bundle_id, result.returncode, result.stderr,
+            )
+            self._say(
+                tr("Could not reset the old permission automatically. Use Open settings to update it."),
+                "amber",
+            )
+        self._refresh_key = None
+        self.refresh()
+
+    @objc.python_method
+    def _cancel_reset_permission(self, key):
+        if self._permission_confirm_key == key:
+            self._permission_confirm_key = None
+        self._refresh_key = None
+        self.refresh()
+
+    def requestAccessibility_(self, _sender):
+        key = ("accessibility"
+               if not macos_compat.post_event_shares_accessibility_pane()
+               else getattr(self, "_accessibility_merged_key", "accessibility"))
+        self._handle_permission_primary(key)
 
     def requestPostEvent_(self, _sender):
-        from setup_card import request_permission
-        request_permission(self.setup_flow.record, "post_event",
-                           lambda: macos_compat.post_event(Quartz, request=True))
-        self._refresh_key = None
-        self.refresh()
+        self._handle_permission_primary("post_event")
 
     def requestInputMonitoring_(self, _sender):
-        from setup_card import request_permission
-        request_permission(self.setup_flow.record, "input_monitoring",
-                           lambda: macos_compat.input_monitoring(Quartz, request=True))
-        self._refresh_key = None
-        self.refresh()
+        self._handle_permission_primary("input_monitoring")
 
     @objc.python_method
     def _audio_permissions_available(self):
@@ -10612,39 +11357,30 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _start_audio_permission_request(self, key, direction, requester):
+        owner = objc.WeakRef(self)
+
         def worker():
             try:
                 requester(direction, "")
             finally:
-                AppHelper.callAfter(self._audio_permission_finished)
+                def finish():
+                    control = owner()
+                    if control is not None:
+                        control._audio_permission_finished()
+
+                AppHelper.callAfter(finish)
 
         threading.Thread(target=worker, name=f"readiness-{key}-permission", daemon=True).start()
 
     @objc.python_method
     def _audio_permission_finished(self):
-        self._refresh_key = None
-        self.refresh()
-
-    @objc.python_method
-    def _request_audio_permission(self, key, direction):
-        from setup_card import request_permission
-        state = self._audio_permission_state(key)
-        denied = state == "denied"
-        stale = (key == "system_audio"
-                 and self.setup_flow.record.is_stale("system_audio", granted=(state == "ready")))
-        service = getattr(self.controller, "audio_service", None)
-        adapter = getattr(service, "adapter", None) if service is not None else None
-        requester = getattr(adapter, "request_automatic_permission", None) if adapter is not None else None
-        if not callable(requester):
-            denied = True
-        request_permission(self.setup_flow.record, key,
-                           lambda: self._start_audio_permission_request(key, direction, requester),
-                           denied=denied, stale=stale)
+        if not self.__dict__:
+            return
         self._refresh_key = None
         self.refresh()
 
     def requestSystemAudio_(self, _sender):
-        self._request_audio_permission("system_audio", "send")
+        self._handle_permission_primary("system_audio")
 
     def markSystemAudioAlreadyOn_(self, _sender):
         self.setup_flow.record.mark_stale("system_audio")
@@ -10656,7 +11392,7 @@ class ControlWindow(AppKit.NSObject):
         self.refresh()
 
     def requestMicrophone_(self, _sender):
-        self._request_audio_permission("microphone", "mic_send")
+        self._handle_permission_primary("microphone")
 
     def relaunch_(self, _sender):
         """Opens this app again once this process has gone, which the single-instance lock needs,
@@ -10669,6 +11405,7 @@ class ControlWindow(AppKit.NSObject):
             ["/bin/sh", "-c", 'while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open "$1"', str(os.getpid()), bundle],
             start_new_session=True,
         )
+        quit_reason.record("relaunch")
         self.quit_handler()
 
     @objc.python_method
@@ -10804,6 +11541,13 @@ class ControlWindow(AppKit.NSObject):
                          self._audio_permission_state("microphone"))
                         if "readiness" in self.pages and self._audio_permissions_available()
                         else ())
+        perm_states = (tuple(
+            self._permission_state(name)
+            for name in ("accessibility", "post_event", "input_monitoring")
+        ) + (
+            (self._permission_state("system_audio"), self._permission_state("microphone"))
+            if self._audio_permissions_available() else ()
+        ), self._permission_confirm_key) if "readiness" in self.pages else ()
         # Mutable settings need a value snapshot: a reference misses in-place edits.
         # The rows, state and Rect values are frozen dataclasses and can be retained.
         # RTT values and expiry refresh before this cache; only response identity belongs here.
@@ -10821,7 +11565,7 @@ class ControlWindow(AppKit.NSObject):
                 self._peer_too_old(), self.panel.shortcut_destination(),
                 frozenset(controller.crossing_capable()), tuple(sorted(controller.crossing_display_map().items())),
                 # First-launch setup's Screen Recording step follows a grant made in System Settings.
-                self._grant("screen_recording"), audio_states)
+                self._grant("screen_recording"), audio_states, perm_states)
 
     @objc.python_method
     def _grant(self, name):
@@ -10864,11 +11608,13 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _refresh(self, *, timed=False):
         controller = self.controller
+        # Rows rebuilt below must all be in their page, not waiting to enter the window.
+        self.page_deck.finish_entering()
         # Expiry must run before page work and its unchanged-input shortcut. A failed page
         # refresh must not leave a previous ping painted as a live measurement.
         state = link_state.describe(controller)
         response = self._refresh_response_time(state, measurement=timed)
-        if self.page == 'overview':
+        if self.page in ('overview', 'computers'):
             self.overview_page.refresh()
         self._refresh_wifi_hint()
         if self.page == "features":
@@ -10904,6 +11650,11 @@ class ControlWindow(AppKit.NSObject):
                                           int(not access) + int(not listening))
         key = self._refresh_inputs(state, rows, response, access, post_event, listening, capture, capturing)
         unchanged = key == getattr(self, "_refresh_key", None) and not controller.redirecting
+        status = getattr(self, "crossing_exclusions_status", None)
+        if status is not None:
+            name = getattr(controller, "excluded_crossing_app", None)
+            status.set(crossing_gate.app_pause_status(name))
+            status.view.setHidden_(name is None)
         # Keep live leaf statuses above this gate; only unchanged settings-row discovery can rest.
         if (not timed or not unchanged or self.panel.open
                 or self.page in ("audio", "mobile", "app-beam", "crossing", "transfers")
@@ -10937,14 +11688,15 @@ class ControlWindow(AppKit.NSObject):
 
     @objc.python_method
     def _refresh_readiness(self, state, access, post_event, listening, capture):
-        self._permission(self.access_status, self.access_button, access)
-        self._permission(self.post_event_status, self.post_event_button, post_event)
-        self._permission(self.input_status, self.input_button, listening)
-        if self._audio_permissions_available():
-            self._permission(self.system_audio_status, self.system_audio_button,
-                             self._grant("system_audio"), required=False)
-            self._permission(self.microphone_status, self.microphone_button,
-                             self._grant("microphone"), required=False)
+        if not hasattr(self, "readiness_permission_rows"):
+            self._permission(self.access_status, self.access_button, access)
+            self._permission(self.post_event_status, self.post_event_button, post_event)
+            self._permission(self.input_status, self.input_button, listening)
+            if self._audio_permissions_available():
+                self._permission(self.system_audio_status, self.system_audio_button,
+                                 self._grant("system_audio"), required=False)
+                self._permission(self.microphone_status, self.microphone_button,
+                                 self._grant("microphone"), required=False)
         self.relaunch_button.view.setHidden_(not capture.needs_relaunch)
         capture_ink = {"neutral": "ink_2", "ready": "ink_2", "warning": "amber"}[capture.tone]
         self.capture_status.set(capture.text, ink=capture_ink)
@@ -11045,6 +11797,37 @@ class StatusItemClick(AppKit.NSObject):
             item.setMenu_(None)
 
 
+def _mac_quit_menu_reason(sender=None, current_event=None):
+    event = current_event
+    if event is None:
+        try:
+            nsapp = getattr(AppKit, "NSApp", None)
+            if nsapp is None:
+                nsapp = AppKit.NSApplication.sharedApplication()
+            event = nsapp.currentEvent() if nsapp is not None else None
+        except Exception:
+            event = None
+    try:
+        if event is not None and event.type() == AppKit.NSEventTypeKeyDown:
+            return "shortcut", "app-menu"
+    except Exception:
+        pass
+    return "app-menu", None
+
+
+def _apple_event_quit_source(event):
+    if event is not None:
+        try:
+            descriptor = event.attributeDescriptorForKeyword_(int.from_bytes(b"spid", "big"))
+            if descriptor is not None:
+                pid = int(descriptor.int32Value())
+                if pid > 0:
+                    return quit_reason.peer_pid_source(pid)
+        except Exception:
+            pass
+    return "aevt/quit"
+
+
 class _LaunchWatch(AppKit.NSObject):
     """Keeps non-default launches in the menu bar without opening a window."""
 
@@ -11069,13 +11852,15 @@ class _LaunchWatch(AppKit.NSObject):
             self.tray.apply_activation_policy(window_open=False)
 
     @objc.typedSelector(b"v@:@@")
-    def handleQuit_reply_(self, _event, _reply):
+    def handleQuit_reply_(self, event, _reply):
+        quit_reason.record("apple-event", source=_apple_event_quit_source(event))
         self.tray.quit_app()
 
 
 # What a click on the Dock icon does while no window is open. With the menu bar item switched off
 # the Dock is the only way back to Beamer, and rumps' delegate has no answer to the reopen event.
 _reopen_window = None
+_active_tray = None
 
 
 def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, has_visible_windows):
@@ -11084,9 +11869,25 @@ def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, has_visible_win
     return True
 
 
-objc.classAddMethods(rumps.rumps.NSApp, [objc.selector(
-    applicationShouldHandleReopen_hasVisibleWindows_, selector=b"applicationShouldHandleReopen:hasVisibleWindows:",
-    signature=b"Z@:@Z")])
+def applicationShouldTerminate_(self, _app):
+    tray = _active_tray
+    if tray is None or getattr(tray, "_quitting", False):
+        return AppKit.NSTerminateNow
+    quit_reason.record("application-terminate", overwrite=False)
+    reply = tray.quit_app(_from_terminate=True)
+    return AppKit.NSTerminateLater if reply == AppKit.NSTerminateLater else AppKit.NSTerminateNow
+
+
+objc.classAddMethods(rumps.rumps.NSApp, [
+    objc.selector(
+        applicationShouldHandleReopen_hasVisibleWindows_,
+        selector=b"applicationShouldHandleReopen:hasVisibleWindows:",
+        signature=b"Z@:@Z"),
+    objc.selector(
+        applicationShouldTerminate_,
+        selector=b"applicationShouldTerminate:",
+        signature=b"Q@:@"),
+])
 
 
 class TrayApp(rumps.App):
@@ -11126,8 +11927,9 @@ class TrayApp(rumps.App):
         self.control_window.tray_response_handler = lambda: self.refresh_status(None)
         self.control_window.tray_privacy_handler = self._refresh_tray_privacy
         self.control_window.refresh_activity_handler = self._sync_status_timer
-        global _reopen_window
+        global _reopen_window, _active_tray
         _reopen_window = self.control_window.show
+        _active_tray = self
         self.control_window.quit_handler = self.quit_app
         self.control_window.direction_handler = self._set_direction
         self.control_window.left_out_handler = self._set_left_out
@@ -11251,6 +12053,21 @@ class TrayApp(rumps.App):
         self.pointer_style_overlay = pointer_style_overlay.PointerStyleOverlay()
         self.windows_input.pointer_style_callback = lambda state: AppHelper.callAfter(self.pointer_style_overlay.update, state)
         controller.on_settings = self._settings
+        self._quitting = False
+        self._paired_setup_timer = AppTimer(lambda _timer: self.controller.paired_setup.poll(), 1.0)
+        controller.paired_setup = setup_once.DesktopSetup(
+            setup_once.journal(settings_store.path), controller.book,
+            protocol.id_text(bytes(controller.identity()["id"])),
+            self._paired_setup_route, self._paired_setup_label,
+            self.control_window._paired_setup_apply, self.control_window._paired_setup_satisfied,
+            self._paired_setup_show, self._paired_setup_changed, lambda: controller.responder,
+            notice=lambda message: self.notices.post(tr("Beamer"), message))
+        controller.book.setup_once_received = lambda *args: AppHelper.callAfter(self._receive_paired_setup, *args)
+        self.control_window._setup_peer_direction = self._switch_one_setup_direction
+        cfg = controller.cfg
+        controller.paired_setup.migrate(settings_store.current().get("audio_follow"),
+                                        cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes)
+        self._paired_setup_changed()
         self.windows_input.sync(controller.cfg)
         self.desktop_context = None
         # Pairing, both ways: this Mac shows a code or enters one. `peers` and `store` run on the
@@ -11291,20 +12108,6 @@ class TrayApp(rumps.App):
         self._symbol = None
         super().__init__("Beamer", title=tr("Beamer • Local"), quit_button=None)
         self.tray_menu = TrayMenu.alloc().initWithOwner_menu_(self, self.menu._menu)
-        self._quitting = False
-        self._paired_setup_timer = AppTimer(lambda _timer: self.controller.paired_setup.poll(), 1.0)
-        controller.paired_setup = setup_once.DesktopSetup(
-            setup_once.journal(settings_store.path), controller.book, protocol.id_text(identity["id"]),
-            self._paired_setup_route, self._paired_setup_label,
-            self.control_window._paired_setup_apply, self.control_window._paired_setup_satisfied,
-            self._paired_setup_show, self._paired_setup_changed, lambda: controller.responder,
-            notice=lambda message: self.notices.post(tr("Beamer"), message))
-        controller.book.setup_once_received = lambda *args: AppHelper.callAfter(self._receive_paired_setup, *args)
-        self.control_window._setup_peer_direction = self._switch_one_setup_direction
-        cfg = controller.cfg
-        controller.paired_setup.migrate(settings_store.current().get("audio_follow"),
-                                        cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes)
-        self._paired_setup_changed()
         self._status_refresh_pending = False
         self.status_timer = AppTimer(self.refresh_status, 1.0)
         from file_drag_mac import NativeFileDrag
@@ -11558,6 +12361,9 @@ class TrayApp(rumps.App):
         if feature_flags.VM_DISPLAY_ENABLED:
             self.controller.refresh_display_peers(observe=True)
         self.windows_input.sync(self.controller.cfg)
+        sync_setup = getattr(self, "_sync_paired_setup_peers", None)
+        if sync_setup is not None:
+            sync_setup()
         self.controller.audio_settings_changed()
         self.control_window.settle_presence()
         self.control_window.note_connection()
@@ -11826,6 +12632,22 @@ class TrayApp(rumps.App):
         elif not timer.is_alive():
             timer.start()
 
+    def _sync_paired_setup_peers(self):
+        setup = getattr(self.controller, "paired_setup", None)
+        drain = getattr(self.controller, "drain_setup_reconnects", None)
+        if setup is None or drain is None:
+            return
+        reconnected, missing = drain()
+        if not reconnected and not missing:
+            return
+        cfg = self.controller.cfg
+        setup.migrate(self.settings_store.current().get("audio_follow"),
+                      cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes)
+        for peer in missing:
+            setup.ensure_media_grant(peer)
+        for peer in dict.fromkeys((*reconnected, *missing)):
+            setup.peer_connected(peer)
+
     def _receive_paired_setup(self, *args):
         if not self._quitting:
             self.controller.paired_setup.receive(*args)
@@ -11847,6 +12669,11 @@ class TrayApp(rumps.App):
         # The controller first: the window's address fields read Hide addresses from it.
         privacy_changed = self.controller.cfg.hide_addresses != getattr(cfg, "hide_addresses", False)
         self.controller.update_config(cfg)
+        setup = getattr(self.controller, "paired_setup", None)
+        if setup is not None:
+            setup.migrate(self.settings_store.current().get("audio_follow"),
+                          cfg.crossing["media_policy"], cfg.media_route_mode, cfg.key_routes)
+            setup.peer_connected()
         self.controller.audio_settings_changed()
         self.control_window._load(config_to_raw(cfg))
         self.control_window._refresh_profile_pages()
@@ -11903,9 +12730,9 @@ class TrayApp(rumps.App):
         if not self.controller.input_ready:
             self.control_window.retry_capture()
             self.request_status_refresh()
-        previous = self.controller.full_screen_app
+        previous = (self.controller.full_screen_app, getattr(self.controller, "excluded_crossing_app", None))
         self.check_full_screen(timer)
-        if self.controller.full_screen_app != previous:
+        if (self.controller.full_screen_app, getattr(self.controller, "excluded_crossing_app", None)) != previous:
             self.request_status_refresh()
         self._sync_background_timer()
 
@@ -11962,8 +12789,6 @@ class TrayApp(rumps.App):
         """Feeds the controller the name of a full-screen frontmost app, or None. A failure
         stops the check for the run rather than logging once a second; crossing then simply
         stays on, as it was before this existed."""
-        if getattr(self, "_full_screen_failed", False):
-            return
         controller = self.controller
         crossing = controller.cfg.crossing
         excluded_fn = getattr(controller, "crossing_excluded_apps", None)
@@ -11992,7 +12817,7 @@ class TrayApp(rumps.App):
                 controller.foreground_app = None
         elif hasattr(controller, "foreground_app"):
             controller.foreground_app = None
-        if not hold:
+        if not hold or getattr(self, "_full_screen_failed", False):
             # Nothing reads full-screen state with both holds off, and the query is an Accessibility
             # call plus the window server's window list: 1 ms on the main thread every second.
             controller.full_screen_app = None
@@ -12635,12 +13460,13 @@ class TrayApp(rumps.App):
         if getattr(self, "_node_management_window", None) is not None:
             self._node_management_window.refresh()
 
-    def quit_app(self, _sender=None):
+    def quit_app(self, _sender=None, *, reason=None, source=None, _from_terminate=False):
         if getattr(self, "_quitting", False):
-            return
-        self.logger.info("quitting Beamer")
+            return AppKit.NSTerminateNow if _from_terminate else None
+        quit_reason.log_quit(self.logger, reason=reason, source=source)
         update_job = getattr(self.control_window, "_update_install_job", None)
         self._quitting = True
+        terminate_reply = AppKit.NSTerminateNow if _from_terminate else None
 
         def _safe(step, fn):
             try:
@@ -12708,13 +13534,22 @@ class TrayApp(rumps.App):
             _safe("controller.stop", self.controller.stop)
         finally:
             # Keep the update helper's cleanup, then use the same exit path.
+            deferred = False
             if update_job is not None:
                 try:
-                    if update_job.defer_quit(lambda: _finish_quit(_safe)):
-                        return
+                    if _from_terminate:
+                        deferred = bool(update_job.defer_quit(
+                            lambda: AppKit.NSApplication.sharedApplication().replyToApplicationShouldTerminate_(True)
+                        ))
+                        if deferred:
+                            terminate_reply = AppKit.NSTerminateLater
+                    else:
+                        deferred = bool(update_job.defer_quit(lambda: _finish_quit(_safe)))
                 except Exception:
                     self.logger.exception("could not defer quit for the update")
-            _finish_quit(_safe)
+            if not deferred and not _from_terminate:
+                _finish_quit(_safe)
+        return terminate_reply
 
 
 def _finish_quit(safe):
@@ -12912,10 +13747,11 @@ def main(argv=None):
         return True
     app.control_window._legacy_node_policy = legacy_node_policy
     app.response_diagnostics = args.response_diagnostics
-    shell_send_mac.register_service(AppKit.NSBundle.mainBundle().bundlePath(), logger)
+    shell_send_mac.register_service_in_background(AppKit.NSBundle.mainBundle().bundlePath(), logger)
     def _handle_remote_quit():
-        logger.info("quit requested via instance socket")
-        _call_on_main_common(app.quit_app)
+        pending = quit_reason.peek()
+        reason, source = pending if pending is not None else ("instance-pipe", None)
+        _call_on_main_common(lambda: app.quit_app(reason=reason, source=source))
 
     instance_server = InstanceSignalServer(
         instance_socket_path(), lambda: AppHelper.callAfter(app.open_window, None),
@@ -12933,6 +13769,12 @@ def main(argv=None):
     try:
         app.run()
     finally:
+        global _active_tray
+        if not getattr(app, "_quitting", False):
+            quit_reason.record("event-loop-exit", overwrite=False)
+            quit_reason.log_quit(logger)
+        if _active_tray is app:
+            _active_tray = None
         indicator.close()
         instance_server.close()
         instance_thread.join(timeout=1)

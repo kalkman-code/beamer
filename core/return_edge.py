@@ -32,6 +32,9 @@ LANDING_CLEAR_PX = CORNER_PX + 2
 # The thirds of an edge "Part of the edge" may use, top to bottom or left to right. Both machines'
 # engines read them through in_parts, so a third means the same stretch on each.
 PARTS = ("start", "middle", "end")
+# Matches core.drawn.MIN_SPAN: neither painter accepts a stroke this narrow, and sub-percent
+# rounding or corner-trim remnants (0-0%, 33-33%, 100-100%) carry no usable crossing width.
+MIN_CONTACT_SPAN = 0.002
 CURSOR_CENTERING_MODES = ("off", "shortcut", "always")
 CURSOR_CENTERING_DEFAULT = "off"
 CENTRE_POINTER_ON_LEAVE_DEFAULT = False
@@ -342,6 +345,131 @@ def _normalised_span(value):
     return low, high
 
 
+def normalise_contact_span(value):
+    """A [0.0, 1.0] contact span wider than MIN_CONTACT_SPAN, or None for zero-width/sliver spans."""
+    span = _normalised_span(value)
+    if span is None or span[1] - span[0] <= MIN_CONTACT_SPAN:
+        return None
+    return span
+
+
+_HOLD_MODES = ("hold", "keep_pointer_here", "blocked")
+_CORNER_STARTS = {"left": "top_left", "right": "top_right", "top": "top_left", "bottom": "bottom_left"}
+_CORNER_ENDS = {"left": "bottom_left", "right": "bottom_right", "top": "top_right", "bottom": "bottom_right"}
+
+
+def is_hold_zone(zone) -> bool:
+    """Whether a zone dictionary represents a 'Keep pointer here' hold rather than a peer route."""
+    if not isinstance(zone, dict) or zone.get("off") is True:
+        return False
+    if zone.get("kind") in ("hold", "blocked") or zone.get("mode") in _HOLD_MODES or zone.get("keep_pointer_here") is True:
+        return True
+    if "job" in zone:
+        job = zone.get("job")
+        if job is None or (isinstance(job, dict) and job.get("kind") in ("hold", "blocked")):
+            return True
+    return False
+
+
+def _valid_hold_display(display):
+    if display is None:
+        return True
+    return isinstance(display, str) and bool(display) and display.isascii()
+
+
+def normalise_holds(holds=(), zones=(), crossing=None) -> list:
+    """Collect canonical 'Keep pointer here' hold regions from explicit holds, zone lists, or config."""
+    raw_items = list(holds or ())
+    if isinstance(crossing, dict):
+        if isinstance(crossing.get("holds"), (list, tuple)):
+            raw_items.extend(crossing["holds"])
+        for side in crossing.get("held_edges") or ():
+            if side in EDGES:
+                raw_items.append({"kind": "edge", "side": side})
+        if isinstance(crossing.get("edge_modes"), dict):
+            for side, mode in crossing["edge_modes"].items():
+                if side in EDGES and mode in _HOLD_MODES:
+                    raw_items.append({"kind": "edge", "side": side})
+        if (crossing.get("edge_mode") in _HOLD_MODES or crossing.get("mode") in _HOLD_MODES) and crossing.get("edge") in EDGES:
+            raw_items.append({"kind": "edge", "side": crossing["edge"]})
+    for zone in zones or ():
+        if is_hold_zone(zone):
+            raw_items.append(zone)
+
+    result = []
+    for item in raw_items:
+        if not isinstance(item, dict) or item.get("off") is True:
+            continue
+        display = item.get("display")
+        if not _valid_hold_display(display):
+            continue
+        shape = item.get("shape")
+        kind = item.get("kind")
+        if shape == "corner" or kind == "corner":
+            corner = item.get("corner")
+            if corner in CORNERS:
+                result.append({"kind": "corner", "display": display, "corner": corner})
+            continue
+        if kind == "notch":
+            result.append({"kind": "notch", "display": display})
+            continue
+        if isinstance(item.get("path"), list):
+            for piece in item["path"]:
+                if not isinstance(piece, dict) or piece.get("side") not in EDGES:
+                    continue
+                span = normalise_contact_span(piece.get("span"))
+                if span is None:
+                    continue
+                side = piece["side"]
+                corners = []
+                if span[0] == 0.0:
+                    corners.append(_CORNER_STARTS[side])
+                if span[1] == 1.0:
+                    corners.append(_CORNER_ENDS[side])
+                result.append({
+                    "kind": "edge", "display": display, "side": side,
+                    "contact_span": span, "whole": span == (0.0, 1.0),
+                    "corners": tuple(corners),
+                })
+            continue
+        side = item.get("side") if item.get("side") in EDGES else item.get("edge")
+        if side not in EDGES:
+            continue
+        has_explicit_span = "contact_span" in item or "span" in item
+        if not has_explicit_span and isinstance(item.get("parts"), (list, tuple)):
+            spans = []
+            for part in item["parts"]:
+                if part in PARTS:
+                    idx = PARTS.index(part)
+                    spans.append((idx / 3.0, (idx + 1) / 3.0))
+        elif has_explicit_span:
+            raw_span = item["contact_span"] if "contact_span" in item else item["span"]
+            if raw_span is None:
+                spans = [(0.0, 1.0)]
+            else:
+                checked = normalise_contact_span(raw_span)
+                spans = [checked] if checked is not None else []
+        else:
+            spans = [(0.0, 1.0)]
+        explicit_corners = item.get("corners")
+        for span in spans:
+            whole = bool(item.get("whole")) if "whole" in item else (span == (0.0, 1.0))
+            if isinstance(explicit_corners, (list, tuple)):
+                corners = tuple(c for c in explicit_corners if c in CORNERS)
+            else:
+                found_corners = []
+                if span[0] == 0.0:
+                    found_corners.append(_CORNER_STARTS[side])
+                if span[1] == 1.0:
+                    found_corners.append(_CORNER_ENDS[side])
+                corners = tuple(found_corners)
+            result.append({
+                "kind": "edge", "display": display, "side": side,
+                "contact_span": span, "whole": whole, "corners": corners,
+            })
+    return result
+
+
 def keep_grace(previous, models) -> None:
     """[(peer, model)] rebuilt from `previous` (a settings change, a peer starting to accept) keep the
     arrival grace of the zone each replaces: a re-arm just after a landing must not end it."""
@@ -363,22 +491,34 @@ class ReturnEdge:
     def __init__(self, edge: str, resistance_px: int = DEFAULT_RESISTANCE_PX,
                  clock: Callable[[], float] = time.monotonic, display: str = None,
                  target_display: str = None, target_side: str = None,
-                 contact_span=None, target_span=None) -> None:
+                 contact_span=None, target_span=None, held_spans=()) -> None:
         if edge not in EDGES:
             raise ValueError(f"unknown edge {edge!r}")
         self.edge = edge
         self.display = display
         self.target_display = target_display
         self.target_side = target_side
-        self.contact_span = _normalised_span(contact_span)
+        self._has_contact_span = contact_span is not None
+        self.contact_span = normalise_contact_span(contact_span) if self._has_contact_span else None
         self.target_span = _normalised_span(target_span)
+        parsed_holds = []
+        for entry in held_spans or ():
+            if (isinstance(entry, tuple) and len(entry) == 2
+                    and (entry[0] is None or isinstance(entry[0], str))):
+                hold_display, raw_span = entry
+            else:
+                hold_display, raw_span = display, entry
+            span = normalise_contact_span(raw_span)
+            if span is not None:
+                parsed_holds.append((hold_display, span))
+        self.held_spans = tuple(parsed_holds)
         self.resistance_px = max(0, int(resistance_px))
         self._clock = clock
         self._travel = 0.0
         self._last_at = clock()
         self._arrival_at = None
         self._arrival_inward = 0.0
-        self.armed = True
+        self.armed = not (self._has_contact_span and self.contact_span is None)
 
     @property
     def pressure(self) -> float:
@@ -418,12 +558,23 @@ class ReturnEdge:
         shorter monitor in a staggered arrangement unreachable — for example,
         pushing down on a monitor whose bottom stops above its neighbour's
         could never reach the edge."""
+        if self._has_contact_span and self.contact_span is None:
+            return False
         x, y = pointer
         target = display_map.get(self.display) if self.display is not None and isinstance(display_map, dict) else None
         if self.display is not None:
-            # A removed display must not turn its saved wall into a different screen's edge.
+            # A removed display must not turn its saved wall into a different screen's edge,
+            # and a pointer already on an adjacent display must not trigger this screen's seam.
             if not isinstance(target, Rect):
                 return False
+            if not _contains(target, pointer):
+                if any(m != target and _contains(m, pointer) for m in monitors):
+                    return False
+                if isinstance(display_map, dict) and any(
+                    k != self.display and isinstance(m, Rect) and _contains(m, pointer)
+                    for k, m in display_map.items()
+                ):
+                    return False
             along = target.y <= y <= target.bottom if self.edge in ("left", "right") else target.x <= x <= target.right
             near = {
                 "left": abs(x - target.x) <= 1.5,
@@ -436,8 +587,25 @@ class ReturnEdge:
             step_x, step_y = {"left": (-1, 0), "right": (1, 0), "top": (0, -1), "bottom": (0, 1)}[self.edge]
             beyond = (x + step_x, y + step_y)
             at_edge = any(_contains(m, pointer) for m in monitors) and not any(_contains(m, beyond) for m in monitors)
-        if not at_edge or self.contact_span is None:
-            return at_edge
+        if not at_edge:
+            return False
+        if self.held_spans:
+            home = target if isinstance(target, Rect) else (
+                next((m for m in monitors if _contains(m, pointer)), None) or union(monitors))
+            for hold_display, (low, high) in self.held_spans:
+                if hold_display is None or hold_display == self.display:
+                    if low <= edge_offset(home, self.edge, pointer) <= high:
+                        return False
+                elif isinstance(display_map, dict) and isinstance(display_map.get(hold_display), Rect):
+                    hold_rect = display_map[hold_display]
+                    if _contains(hold_rect, pointer) and low <= edge_offset(hold_rect, self.edge, pointer) <= high:
+                        return False
+                elif not display_map and isinstance(hold_display, str) and hold_display.isdigit() and int(hold_display) < len(monitors):
+                    hold_rect = monitors[int(hold_display)]
+                    if _contains(hold_rect, pointer) and low <= edge_offset(hold_rect, self.edge, pointer) <= high:
+                        return False
+        if self.contact_span is None:
+            return True
         bounds = target if isinstance(target, Rect) else union(monitors)
         return self.contact_span[0] <= edge_offset(bounds, self.edge, pointer) <= self.contact_span[1]
 
@@ -506,9 +674,10 @@ class PartEdge(ReturnEdge):
 
     def __init__(self, edge: str, parts, resistance_px: int = DEFAULT_RESISTANCE_PX, clock=time.monotonic,
                  display: str = None, target_display: str = None, target_side: str = None,
-                 contact_span=None, target_span=None) -> None:
+                 contact_span=None, target_span=None, held_spans=()) -> None:
         super().__init__(edge, resistance_px, clock, display=display, target_display=target_display,
-                         target_side=target_side, contact_span=contact_span, target_span=target_span)
+                         target_side=target_side, contact_span=contact_span, target_span=target_span,
+                         held_spans=held_spans)
         self.parts = frozenset(part for part in parts if part in PARTS)
 
     def _at_edge(self, monitors: List[Rect], pointer: Tuple[int, int], display_map=None) -> bool:
@@ -548,13 +717,15 @@ class CornerPush(ReturnEdge):
 
     def __init__(self, corner: str, edge: str, resistance_px: int = DEFAULT_RESISTANCE_PX,
                  clock=time.monotonic, display: str = None, target_display: str = None,
-                 target_side: str = None, contact_span=None, target_span=None) -> None:
+                 target_side: str = None, contact_span=None, target_span=None,
+                 held_displays=()) -> None:
         if corner not in CORNERS:
             raise ValueError(f"unknown corner {corner!r}")
         super().__init__(edge, resistance_px, clock, display=display, target_display=target_display,
                          target_side=target_side, contact_span=contact_span, target_span=target_span)
         self.corner = corner
         self.vertical, self.horizontal = corner.split("_")
+        self.held_displays = tuple(d for d in (held_displays or ()) if d is None or isinstance(d, str))
 
     def _outward(self, dx: float, dy: float) -> float:
         out_x = -dx if self.horizontal == "left" else dx
@@ -570,6 +741,18 @@ class CornerPush(ReturnEdge):
         reason the edge test is: on a staggered arrangement the bounding box
         has corners no display reaches."""
         x, y = pointer
+        if self._has_contact_span and self.contact_span is None:
+            return False
+        if self.held_displays:
+            for hold_display in self.held_displays:
+                if hold_display is None or hold_display == self.display:
+                    return False
+                if isinstance(display_map, dict) and isinstance(display_map.get(hold_display), Rect):
+                    if _contains(display_map[hold_display], pointer):
+                        return False
+                elif not display_map and hold_display.isdigit() and int(hold_display) < len(monitors):
+                    if _contains(monitors[int(hold_display)], pointer):
+                        return False
         if self.display is not None:
             home = display_map.get(self.display) if isinstance(display_map, dict) else None
             if not isinstance(home, Rect) or not _contains(home, pointer):

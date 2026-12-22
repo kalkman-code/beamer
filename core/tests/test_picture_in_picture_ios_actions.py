@@ -3,19 +3,26 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from core import feature_flags
 from core.tests.app_methods import load_methods
 
 
 class IOSScreenActionsTests(unittest.TestCase):
     def test_mac_phone_action_uses_only_available_ios_source(self):
-        for platform, available, expected in [('ios', True, True), ('ios', False, False),
-                                               ('android', True, False)]:
-            with self.subTest(platform=platform, available=available):
+        for flag, platform, available, expected in [
+            (True, 'ios', True, True),
+            (True, 'ios', False, False),
+            (True, 'android', True, False),
+            (False, 'ios', True, False),
+        ]:
+            with self.subTest(phone_video=flag, platform=platform, available=available), \
+                    patch.object(feature_flags, 'PHONE_VIDEO_ENABLED', flag):
                 widgets = MagicMock()
                 widgets.field.return_value = (MagicMock(), MagicMock())
                 panel_type = load_methods('mac_app/machines_panel.py', 'MachinesPanel',
                                           ['_row_view', '_chip', '_toggle_row', '_last_shown', '_removal'],
                                           dict(widgets=widgets, AppKit=MagicMock(), theme=MagicMock(),
+                                               feature_flags=feature_flags,
                                                _RenameDelegate=MagicMock(), _ComputerActions=MagicMock(),
                                                _MachineRowView=type("MachineRowView", (), {})))
                 panel_type._last_shown = staticmethod(panel_type._last_shown)
@@ -49,11 +56,16 @@ class IOSScreenActionsTests(unittest.TestCase):
                     feature.toggle.assert_called_once_with(peer['id'])
 
     def test_qt_removal_confirmation_restores_only_available_ios_source_action(self):
-        row_type = load_methods('win_app/machines_win.py', 'PeerRow', ['_ask'], {})
-        for platform, available, expected in [('ios', True, True), ('ios', False, False),
-                                               ('android', True, False)]:
+        row_type = load_methods('win_app/machines_win.py', 'PeerRow', ['_ask'], {'feature_flags': feature_flags})
+        for flag, platform, available, expected in [
+            (True, 'ios', True, True),
+            (True, 'ios', False, False),
+            (True, 'android', True, False),
+            (False, 'ios', True, False),
+        ]:
             for asking in (True, False):
-                with self.subTest(platform=platform, available=available, asking=asking):
+                with self.subTest(phone_video=flag, platform=platform, available=available, asking=asking), \
+                        patch.object(feature_flags, 'PHONE_VIDEO_ENABLED', flag):
                     row = MagicMock()
                     row._phone, row._context_phone = True, True
                     row._entry = dict(id='synthetic-ios', platform=platform, port=0)

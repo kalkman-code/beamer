@@ -268,12 +268,17 @@ class WinExitCleanupTests(unittest.TestCase):
         fake_node_shell_qt = types.ModuleType("node_shell_qt")
         fake_node_shell_qt.run = node_run or (lambda *_a, **_kw: "node-done")
 
+        fake_quit_reason = types.ModuleType("core.quit_reason")
+        fake_quit_reason.record = lambda *_a, **_kw: None
+        fake_quit_reason.log_quit = lambda *_a, **_kw: None
+
         fake_core = types.ModuleType("core")
         fake_core.node_receiver_runtime = fake_node_mode
         fake_core.node_storage = fake_node_storage
         fake_core.thread_cpu_log = fake_thread_cpu
         fake_core.process_priority = fake_priority
         fake_core.node_runtime = fake_node_runtime
+        fake_core.quit_reason = fake_quit_reason
 
         modules = {
             "app_beam_capture": fake_beam,
@@ -286,6 +291,7 @@ class WinExitCleanupTests(unittest.TestCase):
             "core.thread_cpu_log": fake_thread_cpu,
             "core.process_priority": fake_priority,
             "core.node_runtime": fake_node_runtime,
+            "core.quit_reason": fake_quit_reason,
         }
         return namespace, modules, timers, created_apps, events, logger
 

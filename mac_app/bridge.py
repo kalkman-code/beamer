@@ -40,6 +40,7 @@ from core import ignored
 from core import input_blocked
 from core.mouse_shortcuts import MouseShortcuts
 from core import crossing_state
+from core import desk_zones
 from core.escape_home import EscapeHome
 from core import profiles
 from core import shake
@@ -141,6 +142,22 @@ TAP_HID_STALL_SECONDS = 2.0
 # The HID event time is rebuilt from an age read a moment before this process's own clock, so an
 # event the tap has had can come out a few milliseconds newer than the tap's stamp for it.
 TAP_HID_CLOCK_SLACK_SECONDS = 0.25
+TAP_HID_EVENT_LABELS = (
+    ("kCGEventMouseMoved", "mouse_moved"),
+    ("kCGEventLeftMouseDown", "left_mouse_down"),
+    ("kCGEventLeftMouseUp", "left_mouse_up"),
+    ("kCGEventRightMouseDown", "right_mouse_down"),
+    ("kCGEventRightMouseUp", "right_mouse_up"),
+    ("kCGEventLeftMouseDragged", "left_mouse_dragged"),
+    ("kCGEventRightMouseDragged", "right_mouse_dragged"),
+    ("kCGEventOtherMouseDown", "other_mouse_down"),
+    ("kCGEventOtherMouseUp", "other_mouse_up"),
+    ("kCGEventOtherMouseDragged", "other_mouse_dragged"),
+    ("kCGEventScrollWheel", "scroll_wheel"),
+    ("kCGEventKeyDown", "key_down"),
+    ("kCGEventKeyUp", "key_up"),
+    ("kCGEventFlagsChanged", "flags_changed"),
+)
 ROUND_TRIP_SAMPLES = 8
 ROUND_TRIP_MAX_AGE_SECONDS = 5.0
 # A driven Mac that is asked to drive waits this long for its owner to let go (the responder ends
@@ -1132,6 +1149,8 @@ class KVMController:
         self._letting_go = False
         # The machine this Mac's input was last on, which the shortcut goes back to.
         self._last_peer = None
+        self._reconnected_setup_peers = set()
+        self._missing_media_grant_peers = set()
         self._sync_links()
         self.crossing = self._crossing_engine()
 
@@ -1441,6 +1460,20 @@ class KVMController:
             engine.keep_grace(previous)
         return engine
 
+    def _crossing_holds(self):
+        reader = getattr(self.book, "_read_only", None)
+        settings = reader() if callable(reader) else {}
+        if (not isinstance(settings, dict)
+                or not isinstance(settings.get("crossing_desk"), dict)
+                or not isinstance(settings.get("crossing_own"), dict)
+                or not settings.get("machine_id")):
+            return []
+        try:
+            doc = desk_zones.runtime_document(profiles.effective_zone_document(settings), settings)
+            return desk_zones.held_regions(doc, settings["machine_id"])
+        except Exception:
+            return []
+
     def _fresh_crossing_engine(self):
         """A controller made from a Config alone has the flat crossing settings for its one machine."""
         if self._memory is not None:
@@ -1453,11 +1486,12 @@ class KVMController:
             return engine
         all_peers = self.reverse_crossing_settings({"peers": self.book.peers()})["peers"]
         zones = self.book.zones()
+        holds = self._crossing_holds()
         self.local_actions_backend.reserved_ways = crossing.CrossingEngine.from_zones(
-            self.cfg.crossing, zones, all_peers).ways
+            self.cfg.crossing, zones, all_peers, holds=holds).ways
         peers = [entry for entry in all_peers
                  if entry.get("in_use", True) is True and entry.get("send") is True]
-        return crossing.CrossingEngine.from_zones(self.cfg.crossing, zones, peers)
+        return crossing.CrossingEngine.from_zones(self.cfg.crossing, zones, peers, holds=holds)
 
     def zones_changed(self):
         """A machine's side or zones changed in the settings: the engine is built again from them."""
@@ -2839,6 +2873,11 @@ class KVMController:
         hold = self.app_hold()
         return hold[1] if hold is not None else None
 
+    @property
+    def excluded_crossing_app(self):
+        return crossing_gate.app_hold_reason(
+            foreground_app=self.foreground_app, excluded_apps=self.crossing_excluded_apps())
+
     def app_hold(self):
         """(reason, app name) for the app holding the edges, or None; see crossing_gate.app_hold."""
         return crossing_gate.app_hold(
@@ -3331,6 +3370,9 @@ class KVMController:
         routes_changed = getattr(self.responder, "key_routes_changed", None)
         if routes_changed is not None:
             routes_changed()
+        sync_changed = getattr(self.responder, "keyboard_sync_changed", None)
+        if sync_changed is not None:
+            sync_changed()
         self.local_actions.replace(cfg.virtual_desktops)
         frame_clock.set_divisor(effects.frame_divisor(cfg.crossing.get("frame_rate")))
         self.trigger_code = KEY_NAME_TO_CODE[cfg.trigger_key]
@@ -3392,6 +3434,9 @@ class KVMController:
         routes_changed = getattr(self.responder, "key_routes_changed", None)
         if routes_changed is not None:
             routes_changed()
+        sync_changed = getattr(self.responder, "keyboard_sync_changed", None)
+        if sync_changed is not None:
+            sync_changed()
         self.local_actions.replace(cfg.virtual_desktops)
         frame_clock.set_divisor(effects.frame_divisor(cfg.crossing.get("frame_rate")))
         # No machine's side goes from here: the flat settings only mirror the first machine's, and a
@@ -5002,15 +5047,17 @@ class KVMController:
                             display_map = {}
                     self._local_screens_display_map = display_map
                 cr_cfg = local_cfg.get(crossing_resistance.KEY)
+                own_enabled = crossing_resistance.own_screens_enabled(local_cfg)
                 before = self._local_screens_pointer or (x - dx, y - dy)
                 outcome = self.local_screens.feed(
                     monitors, before, dx, dy,
-                    enabled=True,
+                    enabled=own_enabled,
                     seam_distance=lambda source, target, first, second: crossing_resistance.own_screen_distance(
                         cr_cfg,
                         crossing_resistance.monitor_id(display_map, source, first),
                         crossing_resistance.monitor_id(display_map, target, second),
                         local_cfg["resistance_px"],
+                        enabled=own_enabled,
                     ),
                     centre_landing=lambda target, index: screen_options.landing_mode(
                         local_cfg.get(screen_options.LANDING),
@@ -5046,7 +5093,8 @@ class KVMController:
                             seam_pos = getattr(outcome, "seam_position", None) or before
                             callback(outcome.action, outcome.edge, outcome.pressure, seam_pos,
                                      crossing_resistance.own_screen_distance(
-                                         cr_cfg, src_id, dst_id, local_cfg["resistance_px"]),
+                                         cr_cfg, src_id, dst_id, local_cfg["resistance_px"],
+                                         enabled=own_enabled),
                                      source_display)
                         except Exception:
                             self.logger.exception("local screen feedback callback failed")
@@ -5747,11 +5795,43 @@ class KVMController:
         elif not link.live():
             link.refresh()
 
+    def drain_setup_reconnects(self):
+        with self._links_lock:
+            reconnected = tuple(self.__dict__.get("_reconnected_setup_peers", ()))
+            missing = tuple(self.__dict__.get("_missing_media_grant_peers", ()))
+            self.__dict__.setdefault("_reconnected_setup_peers", set()).clear()
+            self.__dict__.setdefault("_missing_media_grant_peers", set()).clear()
+        return reconnected, missing
+
+    def _on_key_route_link_changed(self, link=None):
+        if self.responder is not None:
+            self.responder.key_route_link_changed(link)
+        session = getattr(link, "_session", None)
+        if (link is not None and session is not None and link.live()
+                and getattr(link, "accepts_input", False) and link._paired_media_capable()
+                and not media_key_policy.MEDIA_KEYS.issubset(link.key_route_grants)
+                and getattr(link, "_checked_media_session", None) is not session):
+            link._checked_media_session = session
+            with self._links_lock:
+                self.__dict__.setdefault("_missing_media_grant_peers", set()).add(link.peer_id)
+        callback = getattr(self, "on_status_change", None)
+        if callback is not None:
+            callback()
+
     def on_inbound_link(self, peer, up):
         """When a peer connects inbound, nudge any stopped or waiting outbound link to it."""
         if not up or not self.started or self.stop_event.is_set():
             return
         peer_text = protocol.id_text(peer) if isinstance(peer, bytes) else peer
+        lock = getattr(self, "_links_lock", None)
+        if lock is not None:
+            with lock:
+                self.__dict__.setdefault("_reconnected_setup_peers", set()).add(peer_text)
+        else:
+            self.__dict__.setdefault("_reconnected_setup_peers", set()).add(peer_text)
+        callback = getattr(self, "on_status_change", None)
+        if callback is not None:
+            callback()
         link = self._link_of(peer_text)
         if link is None or link.live():
             return
@@ -5810,8 +5890,7 @@ class KVMController:
                         tunnel=self._connect_via_ssh_fallback if token == first else None,
                         clock=self.clock, reconnect_seconds=self.cfg.reconnect_interval_s, **hardware,
                         large=lambda link, began: self.owner.expects_clipboard(link.peer_id, began),
-                        key_route_changed=lambda link: self.responder.key_route_link_changed(link)
-                        if self.responder is not None else None,
+                        key_route_changed=self._on_key_route_link_changed,
                     )
                     self.links[token] = link
                     if self.started:
@@ -6043,6 +6122,12 @@ class KVMController:
         self._announce_to(link, fields)
         self._peer_up(link, fields)
         self._refresh_file_peer(fields["id"])
+        lock = getattr(self, "_links_lock", None)
+        if lock is not None:
+            with lock:
+                self.__dict__.setdefault("_reconnected_setup_peers", set()).add(peer)
+        else:
+            self.__dict__.setdefault("_reconnected_setup_peers", set()).add(peer)
         if link.token == self._primary_token:
             self._primary_up(link, fields)
         callback = getattr(self, 'on_status_change', None)
@@ -6821,6 +6906,9 @@ class KVMController:
                 self.logger.exception("failed to place the pointer on arrival")
             else:
                 self._warp_cursor_to(point)
+                sync = getattr(self, "_sync_after_arrival_warp", None)
+                if callable(sync):
+                    sync(point, crossed=True)
         elif return_edge.should_centre_arrival(centering, via_edge=False):
             try:
                 point = crossing.CrossingEngine.arrival_point(
@@ -6830,6 +6918,9 @@ class KVMController:
                 self.logger.exception("failed to centre the pointer on shortcut arrival")
             else:
                 self._warp_cursor_to(point)
+                sync = getattr(self, "_sync_after_arrival_warp", None)
+                if callable(sync):
+                    sync(point, crossed=False)
         # `pin` is where the pointer landed, for the arrival effect; None when it was not placed.
         self._notify_crossing("arrive", crossing.Step(
             mac_edge=edge if edge in crossing.EDGES else None,
@@ -6840,6 +6931,20 @@ class KVMController:
             peer=peer if isinstance(peer, str) else None,
             arrival_current=current,
         ))
+
+    def _sync_after_arrival_warp(self, point, *, crossed):
+        """Clear local seam/crossing tracking to the landed point after an arrival warp."""
+        local_screens = getattr(self, "local_screens", None)
+        if local_screens is not None:
+            local_screens.reset()
+        self._local_screens_pointer = point
+        self._local_action_pointer = None
+        engine = getattr(self, "crossing", None)
+        if engine is not None:
+            engine.reset()
+            engine._last_x, engine._last_y = point
+        if crossed:
+            self._waiting_for_interior_motion = True
 
     def _on_unreachable(self, unreachable):
         from core.link_trace import dump_peer
@@ -7077,6 +7182,21 @@ class KVMController:
         if deadline is not None and self.clock() >= deadline:
             self._step(lambda owner: owner.tick())
 
+    def _seconds_since_tap_input(self):
+        ages = []
+        for attr, _label in TAP_HID_EVENT_LABELS:
+            code = getattr(self.quartz, attr, None)
+            if code is None:
+                continue
+            try:
+                age = float(self.quartz.CGEventSourceSecondsSinceLastEventType(
+                    self.quartz.kCGEventSourceStateHIDSystemState, code))
+            except Exception:
+                continue
+            if math.isfinite(age):
+                ages.append(age)
+        return min(ages) if ages else None
+
     def _check_tap_watchdog(self):
         if not self.redirecting:
             self._hid_unseen_since = None
@@ -7094,6 +7214,12 @@ class KVMController:
         if latest_hid_event <= self._last_tap_event_at + TAP_HID_CLOCK_SLACK_SECONDS:
             self._hid_unseen_since = None
             return
+        tap_input_ago = self._seconds_since_tap_input()
+        if tap_input_ago is not None:
+            latest_hid_event = now - tap_input_ago
+            if latest_hid_event <= self._last_tap_event_at + TAP_HID_CLOCK_SLACK_SECONDS:
+                self._hid_unseen_since = None
+                return
         # The HID system stamps an event before the tap is called with it, so the first input after
         # a pause is always newer than the tap's last event for a few milliseconds. Comparing the two
         # times alone sent input home 18 ms after a touch that ended a 14 s pause. The
@@ -7104,22 +7230,7 @@ class KVMController:
             return
         import math as _math
 
-        hid_event_labels = (
-            ("kCGEventMouseMoved", "mouse_moved"),
-            ("kCGEventLeftMouseDown", "left_mouse_down"),
-            ("kCGEventLeftMouseUp", "left_mouse_up"),
-            ("kCGEventRightMouseDown", "right_mouse_down"),
-            ("kCGEventRightMouseUp", "right_mouse_up"),
-            ("kCGEventLeftMouseDragged", "left_mouse_dragged"),
-            ("kCGEventRightMouseDragged", "right_mouse_dragged"),
-            ("kCGEventOtherMouseDown", "other_mouse_down"),
-            ("kCGEventOtherMouseUp", "other_mouse_up"),
-            ("kCGEventOtherMouseDragged", "other_mouse_dragged"),
-            ("kCGEventScrollWheel", "scroll_wheel"),
-            ("kCGEventKeyDown", "key_down"),
-            ("kCGEventKeyUp", "key_up"),
-            ("kCGEventFlagsChanged", "flags_changed"),
-        )
+        hid_event_labels = TAP_HID_EVENT_LABELS
         last_tap = self._last_tap_event_at
         gap = latest_hid_event - last_tap
         unseen_for = now - self._hid_unseen_since
@@ -7218,12 +7329,31 @@ class KVMController:
             target = message.get("target")
             if not target or target != self._fn_sync_target():
                 return
-            changed = self._keyboard_sync.toggle_language()
+
+            def admit(operation):
+                with self._owner_lock:
+                    return bool(target == self._fn_sync_target() and operation())
+
+            current = keyboard_sync.normalise_language(
+                keyboard_layout.current_language(),
+                allowed=self._keyboard_sync.languages,
+            )
+            changed = self._keyboard_sync.toggle_language(
+                select=lambda language: keyboard_layout.select_language(language, admit=admit),
+            )
             if target != self._fn_sync_target():
                 return
             if changed:
                 self._step(lambda owner: owner.input(changed) if target == self._fn_sync_target() else [])
                 self.logger.info("Fn selected input language %s", changed["data"]["language"])
+            else:
+                language = "EN" if current == "ru" else "RU" if current == "en" else "RU/EN"
+                self._alert(
+                    "Beamer",
+                    tr(
+                        "Could not select the {language} keyboard layout. Enable it in your operating system or select it manually."
+                    ).format(language=language),
+                )
             return
         runtime = self._headless_runtime
         if runtime is not None and runtime.local_input_suppressed:

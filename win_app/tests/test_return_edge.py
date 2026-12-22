@@ -125,7 +125,7 @@ class PressureTests(unittest.TestCase):
         clock = FakeClock()
         left, right = Rect(0, 0, 100, 100), Rect(100, 0, 100, 100)
         edge = ReturnEdge("right", resistance_px=10, clock=clock, display="left")
-        first = edge.feed([left, right], (100, 50), 6, 0, display_map={"left": left, "right": right})
+        first = edge.feed([left, right], (99, 50), 6, 0, display_map={"left": left, "right": right})
         self.assertEqual((first.action, first.position), (HOLD, (99, 50)))
         second = edge.feed([left, right], (99, 50), 6, 0, display_map={"left": left, "right": right})
         self.assertEqual((second.action, second.edge, second.offset), (CROSS, "left", 0.5))
@@ -135,9 +135,26 @@ class PressureTests(unittest.TestCase):
         left, right = Rect(0, 0, 100, 100), Rect(100, 0, 100, 100)
         edge = ReturnEdge("right", resistance_px=10, clock=clock, display="left",
                           target_display="panel-right", target_side="left")
-        edge.feed([left, right], (100, 50), 6, 0, display_map={"left": left, "right": right})
+        edge.feed([left, right], (99, 50), 6, 0, display_map={"left": left, "right": right})
         result = edge.feed([left, right], (99, 50), 6, 0, display_map={"left": left, "right": right})
         self.assertEqual((result.display, result.side), ("panel-right", "left"))
+
+    def test_adjacent_display_edge_does_not_match_neighbours_display_scoped_zone(self):
+        left, right = Rect(0, 0, 100, 100), Rect(100, 0, 100, 100)
+        displays = {"left": left, "right": right}
+        left_right_edge = ReturnEdge("right", resistance_px=0, clock=FakeClock(), display="left")
+        right_left_edge = ReturnEdge("left", resistance_px=0, clock=FakeClock(), display="right")
+        # Pointer landed on right's left edge (x=100) moving right must not trigger left's right edge.
+        self.assertEqual(left_right_edge.feed([left, right], (100, 50), 5, 0, display_map=displays).action, PASS)
+        # Pointer landed on left's right edge (x=99) moving left must not trigger right's left edge.
+        self.assertEqual(right_left_edge.feed([left, right], (99, 50), -5, 0, display_map=displays).action, PASS)
+
+        top, bottom = Rect(0, 0, 100, 100), Rect(0, 100, 100, 100)
+        v_displays = {"top": top, "bottom": bottom}
+        top_bottom_edge = ReturnEdge("bottom", resistance_px=0, clock=FakeClock(), display="top")
+        bottom_top_edge = ReturnEdge("top", resistance_px=0, clock=FakeClock(), display="bottom")
+        self.assertEqual(top_bottom_edge.feed([top, bottom], (50, 100), 0, 5, display_map=v_displays).action, PASS)
+        self.assertEqual(bottom_top_edge.feed([top, bottom], (50, 99), 0, -5, display_map=v_displays).action, PASS)
 
     def test_outward_push_at_the_edge_holds_and_accumulates(self):
         outcome = self.feed((-1920, 500), -30, 4)
@@ -268,6 +285,54 @@ class LandingMonitorTests(unittest.TestCase):
         monitors = [Rect(0, 0, 1728, 1117), Rect(-2560, -200, 2560, 1440)]
         self.assertEqual(arrival_position(monitors, "left", 0.0), (-2560, -190))
         self.assertEqual(arrival_position(monitors, "right", 0.5)[0], 1727)
+
+
+class ZeroWidthAndHoldBoundaryTests(unittest.TestCase):
+    def test_zero_width_0_33_100_zones_never_arm_or_cross(self):
+        from core import protocol, receiver
+
+        peer_bytes = bytes(range(16, 32))
+        peer_id = protocol.id_text(peer_bytes)
+        peers = [{"id": peer_id, "side": "right", "port": 24820}]
+        screen = Rect(0, 0, 1000, 1000)
+        spans = (
+            [0.0, 0.0],
+            [0.33, 0.33],
+            [0.3333, 0.3333],
+            [1.0, 1.0],
+            [0.0, 0.0001],
+            [0.3333, 0.3334],
+            [0.9999, 1.0],
+        )
+        zones = [{"peer": peer_id, "kind": "edge", "side": "right", "contact_span": s} for s in spans]
+        self.assertEqual(receiver.zone_models(zones, peers, {peer_bytes}, 0), [])
+        for span in spans:
+            edge = ReturnEdge("right", resistance_px=0, clock=FakeClock(), contact_span=span)
+            self.assertFalse(edge.armed)
+            for y in (0, 330, 333, 500, 999):
+                self.assertEqual(edge.feed([screen], (999, y), 30, 0).action, PASS)
+
+    def test_keep_pointer_here_hold_blocks_right_edge_boundary_evaluation(self):
+        from core import protocol, receiver
+
+        peer_bytes = bytes(range(16, 32))
+        peer_id = protocol.id_text(peer_bytes)
+        peers = [{"id": peer_id, "side": "right", "port": 24820}]
+        screen = Rect(0, 0, 1000, 1000)
+        zones = [
+            {"peer": peer_id, "kind": "edge", "side": "right"},
+            {"peer": peer_id, "kind": "edge", "side": "right", "contact_span": [0.0, 0.0]},
+            {"peer": peer_id, "kind": "edge", "side": "right", "contact_span": [0.33, 0.33]},
+            {"peer": peer_id, "kind": "edge", "side": "right", "contact_span": [1.0, 1.0]},
+        ]
+        holds = [{"kind": "hold", "side": "right", "display": "0"}]
+        models = receiver.zone_models(zones, peers, {peer_bytes}, 0, holds=holds)
+        for y in (0, 330, 333, 500, 999):
+            for _peer, model in models:
+                self.assertEqual(
+                    model.feed([screen], (999, y), 30, 0, display_map={"0": screen}).action,
+                    PASS,
+                )
 
 
 if __name__ == "__main__":

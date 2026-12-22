@@ -6,6 +6,7 @@ is installed by default: the standalone capture probes are not desktop services.
 """
 
 import base64
+import logging
 import math
 import threading
 from typing import NamedTuple
@@ -13,6 +14,8 @@ from typing import NamedTuple
 from core import feature_flags
 from core.audio_apps import ALL_APPS
 from core.i18n import N_, tr
+
+LOGGER = logging.getLogger(__name__)
 
 
 CAPABILITY = 'audio_follow_v1'
@@ -27,6 +30,8 @@ VOLUME_MIN = 0
 VOLUME_MAX = 100
 MAX_APP_ROUTES = 64
 MAX_OUTPUT_LEVELS = 32
+# What is heard here when a local level cannot be applied. The forwarded stream carries on either way.
+LOCAL_SILENT, LOCAL_FULL = 'silent', 'full'
 _OUTPUT_PROMPT = N_('Choose connected headphones. Audio will not fall back to speakers.')
 _ACTIVE_STATUS = N_('Audio forwarding is active.')
 USAGE_DESCRIPTION = N_("Beamer captures this computer's playback only when you allow it, to send audio to your chosen paired computer. Beamer captures your microphone only when you turn on microphone sharing.")
@@ -301,6 +306,8 @@ def normalise(raw):
         result['local_muted'] = raw.get('local_muted') is True
     if type(raw.get('mute_shared_here')) is bool:
         result['mute_shared_here'] = raw['mute_shared_here']
+    if raw.get('shared_here_volume') is not None:
+        result['shared_here_volume'] = _volume(raw['shared_here_volume'])
     if 'incoming_muted' in raw:
         result['incoming_muted'] = raw.get('incoming_muted') is True
     if 'listen_only' in raw:
@@ -316,7 +323,8 @@ def normalise(raw):
     return result
 
 
-MIX_FIELDS = frozenset(('mute_shared_here', 'incoming_muted', 'listen_only', 'output_levels'))
+LOCAL_LEVEL_FIELDS = frozenset(('shared_here_volume',))
+MIX_FIELDS = LOCAL_LEVEL_FIELDS | frozenset(('mute_shared_here', 'incoming_muted', 'listen_only', 'output_levels'))
 SWITCH_FIELDS = MIX_FIELDS | frozenset((
     'local_route', 'local_volume', 'local_muted', 'peer_routes', 'app_routes', 'other_apps'))
 
@@ -329,6 +337,9 @@ def runtime_preferences(raw):
             prefs.pop(key, None)
     elif not feature_flags.audio_mixer_enabled():
         for key in MIX_FIELDS:
+            prefs.pop(key, None)
+    elif not feature_flags.audio_local_level_enabled():
+        for key in LOCAL_LEVEL_FIELDS:
             prefs.pop(key, None)
     return prefs
 
@@ -347,6 +358,7 @@ def desktop_preferences(raw):
         local_volume=raw.get('local_volume', VOLUME_MAX),
         local_muted=raw.get('local_muted', False),
         mute_shared_here=raw.get('mute_shared_here'),
+        shared_here_volume=raw.get('shared_here_volume'),
         incoming_muted=raw.get('incoming_muted', False),
         listen_only=raw.get('listen_only', ''),
         output_levels=raw.get('output_levels', {}),
@@ -530,6 +542,19 @@ def shared_here_muted(prefs, platform, *, following=False):
     return platform == 'macos' and following and not has_programme_routes(prefs)
 
 
+def shared_here_volume(prefs):
+    """The saved level of shared apps on this computer. It stays put while Mute here is on."""
+    if not feature_flags.audio_local_level_enabled():
+        return VOLUME_MAX
+    return prefs.get('shared_here_volume', VOLUME_MAX)
+
+
+def shared_here_edited(prefs):
+    """Whether the user has chosen how shared apps play here, instead of the platform's default."""
+    return 'mute_shared_here' in prefs or (
+        feature_flags.audio_local_level_enabled() and 'shared_here_volume' in prefs)
+
+
 def output_mix(prefs, *, endpoint=''):
     """Respect the physical device's ceiling even through System default or a missing output."""
     selected = prefs.get('output', '')
@@ -577,7 +602,7 @@ def set_local_route(prefs, target):
     return desktop_preferences(dict(prefs, local_route=_local_route(target)))
 
 
-def set_local_mix(prefs, *, volume=None, muted=None, mute_shared_here=None):
+def set_local_mix(prefs, *, volume=None, muted=None, mute_shared_here=None, shared_here_volume=None):
     prefs = desktop_preferences(prefs)
     updated = dict(prefs)
     if volume is not None:
@@ -586,6 +611,8 @@ def set_local_mix(prefs, *, volume=None, muted=None, mute_shared_here=None):
         updated['local_muted'] = muted is True
     if mute_shared_here is not None:
         updated['mute_shared_here'] = mute_shared_here is True
+    if shared_here_volume is not None:
+        updated['shared_here_volume'] = _volume(shared_here_volume, prefs.get('shared_here_volume', VOLUME_MAX))
     return desktop_preferences(updated)
 
 
@@ -732,7 +759,7 @@ class AudioProduct:
             except Exception:
                 self.snapshot = {}
                 self._stop_all()
-                self._paused = True
+                self._pause('snapshot_invalid', exc_info=True)
                 self.waiting = False
                 self.status = tr('Audio stopped. Check your headphones and choose the output again.')
                 return
@@ -744,7 +771,7 @@ class AudioProduct:
                                 and key[1] not in self.standalone_peers]
             if self._have_route and route != self._route and playback_streams:
                 self._stop_all()
-                self._paused = True
+                self._pause('route_changed')
             self._route, self._have_route = route, True
             mic_route = (self.settings.get('mic_output', ''), self.settings.get('mic_destination', ''))
             mic_streams = [key for key in self.streams
@@ -766,7 +793,7 @@ class AudioProduct:
                 if peer not in self.automatic_peers and peer not in self.standalone_peers)
             if device_lost:
                 self._stop_all()
-                self._paused = True
+                self._pause('device_lost')
             for direction, peer in list(self.streams):
                 if peer in self.automatic_peers or peer in self.standalone_peers:
                     continue
@@ -1156,7 +1183,7 @@ class AudioProduct:
                     self.status = tr('Microphone audio stopped. Check your microphone and virtual device settings.')
                     return False
                 self._stop_all()
-                self._paused = True
+                self._pause(f'start_{direction}_failed', exc_info=True)
                 self.waiting = False
                 self.status = tr('Audio stopped. Check your headphones and choose the output again.')
                 return False
@@ -1201,11 +1228,19 @@ class AudioProduct:
             # A later device/permission snapshot, not this return value, authorises capture.
             return granted
 
+    def _pause(self, reason, *, exc_info=False):
+        if not self._paused:
+            LOGGER.warning('Audio paused: %s', reason, exc_info=exc_info)
+        self._paused = True
+
     def resume(self):
         with self.lock:
             if not self._closed:
+                was_paused = self._paused
                 self._paused = False
                 self._update_status()
+                if was_paused:
+                    LOGGER.info('Audio resumed')
 
     def _stop(self, key):
         stream = self.streams.pop(key)

@@ -297,7 +297,7 @@ class Outbound:
     def is_remote_echo(self, language: str) -> bool:
         return self.echo_suppressor.is_echo(language)
 
-    def toggle_language(self):
+    def toggle_language(self, *, select=None):
         """Select the other local RU/EN source and return its wire command."""
         current = normalise_language(self.backend.current_language(), allowed=self.languages)
         if current == "ru" and "en" in self.languages:
@@ -309,7 +309,7 @@ class Outbound:
             desired = ordered[(ordered.index(current) + 1) % len(ordered)]
         else:
             desired = None
-        if desired and self.backend.select_language(desired):
+        if desired and (select or self.backend.select_language)(desired):
             return {"type": MESSAGE, "data": {"language": desired}}
         return None
 

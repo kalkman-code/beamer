@@ -487,6 +487,10 @@ class EffectsCanvas(AppKit.NSView):
                 self.surface_lease = None
         objc.super(EffectsCanvas, self).viewWillMoveToWindow_(window)
 
+    def viewDidChangeEffectiveAppearance(self):
+        objc.super(EffectsCanvas, self).viewDidChangeEffectiveAppearance()
+        self.setNeedsDisplay_(True)
+
     def drawRect_(self, _rect):
         painter = getattr(self, "painter", None)
         if painter is None:
@@ -1078,6 +1082,7 @@ class EffectsOverlay:
         panel.setBackgroundColor_(AppKit.NSColor.clearColor())
         panel.setIgnoresMouseEvents_(True)
         panel.setHidesOnDeactivate_(False)
+        panel.setAccessibilityElement_(False)
         panel.setCollectionBehavior_(
             AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
             | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary
@@ -1085,6 +1090,7 @@ class EffectsOverlay:
             | AppKit.NSWindowCollectionBehaviorStationary
         )
         view = EffectsCanvas.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 1, 1))
+        view.setAccessibilityElement_(False)
         view.logger = self.logger
         view.on_error = lambda: self._fail(logged=True)
         panel.setContentView_(view)

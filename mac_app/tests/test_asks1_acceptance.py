@@ -6,14 +6,14 @@ import os
 from pathlib import Path
 
 from mac_app.tests.design_offscreen import AppKit, settle
-from mac_app.tests.test_same_on_both import SameOnBothTests
+from mac_app.tests import test_same_on_both
 import settings_store
 from core import profiles, settings_sync
 
 
 class OlderAskAcceptanceTests(unittest.TestCase):
     def setUp(self):
-        SameOnBothTests.setUp(self)
+        test_same_on_both.SameOnBothTests.setUp(self)
         self.control = self.window
 
     def visit(self, key):
@@ -62,7 +62,7 @@ class OlderAskAcceptanceTests(unittest.TestCase):
             self.visit(key)
             self.assertTrue(self.control.page_titles[key].view.stringValue())
         content = self.control.window.contentView()
-        self.assertAlmostEqual(content.bounds().size.width, content.frame().size.width / 3)
+        self.assertAlmostEqual(content.logical_size().width, content.frame().size.width / 3)
 
     @unittest.skipUnless(os.environ.get("ASKS1_COMPARE_DIR"), "comparison export is opt-in")
     def test_export_current_comparison_views_from_packaged_pages(self):

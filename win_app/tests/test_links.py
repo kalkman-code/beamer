@@ -1759,6 +1759,41 @@ class Wave12SenderWiringTests(unittest.TestCase):
         self.assertTrue(events[-1][2])  # crossed=True
         self.assertEqual(events[-1][4], (1919, 320))
 
+    def test_own_screens_switch_reaches_the_running_sender(self):
+        from core import crossing_resistance
+        from core.return_edge import Rect
+
+        monitors = [Rect(0, 0, 1920, 1080), Rect(1920, 0, 1920, 1080)]
+        seam = crossing_resistance.pair("0", "", "1")
+        for name, overrides in (("same on", {"same": True, "distances": {}}),
+                                ("same off", {"same": False, "distances": {seam: 60}})):
+            with self.subTest(map=name):
+                rig = Rig(monitors=monitors, cursor=(1915, 320))
+                sender = rig.sender
+                moved = []
+                rig.desktop.set_cursor_position = lambda x, y: moved.append((x, y))
+
+                def push():
+                    sender.reset_local_screens()
+                    return sender.on_own_screen_motion(20, 0, (1915, 320))
+
+                cfg = make_config(crossing_resistance_px=120, crossing_resistance=overrides)
+                self.assertFalse(cfg.own_screens_resistance)
+                sender.update_config(cfg)
+                self.assertFalse(push())
+                self.assertEqual(moved, [])
+
+                cfg.own_screens_resistance = True
+                sender.update_config(cfg)
+                self.assertTrue(push())
+                self.assertEqual(moved, [(1919, 320)])
+
+                moved.clear()
+                cfg.own_screens_resistance = False
+                sender.update_config(cfg)
+                self.assertFalse(push())
+                self.assertEqual(moved, [])
+
     def test_crossing_excluded_apps_holds_edges_and_samples_desktop(self):
         import desktop_portal
 

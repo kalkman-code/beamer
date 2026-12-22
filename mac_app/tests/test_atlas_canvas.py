@@ -21,6 +21,8 @@ from wake import WakingController
 
 
 class AtlasCanvas(Page):
+    release_windows = True
+
     @staticmethod
     def focus_control(window, peer_token, name):
         from widgets import view_metadata

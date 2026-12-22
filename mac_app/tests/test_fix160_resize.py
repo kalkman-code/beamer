@@ -5,11 +5,9 @@ from test_window_geometry import offscreen_control_window
 from design_offscreen import AppKit, raster, settle
 
 
-# Zoom lays out all nine attached documents. The 12-12-2026 MacBook pair
-# measured 186.090 ms on 1.6.0 and 194.881 ms on 1.6.1 at 90% zoom, with no
-# stale widths through 200 switches. Allow 10% above the slower sample and
-# round up to 10 ms. The old 1.6.0 ceiling was 300 ms.
-ZOOM_BUDGET_MS = 220
+# Zoom lays out the shown page; the others stay loaded and catch up while the window is idle. It
+# laid out all nine until 1.6.2: 186 to 195 ms on the MacBook, 162 ms on the mini.
+ZOOM_BUDGET_MS = 100
 
 
 class ResizeAndNavigationTests(unittest.TestCase):
@@ -19,7 +17,7 @@ class ResizeAndNavigationTests(unittest.TestCase):
         self.addCleanup(self.window.previews.stop)
         self.addCleanup(self.window.appearance_watch.stop)
 
-    def test_zoom_reflows_all_attached_documents_within_budget(self):
+    def test_zoom_reflows_the_shown_document_within_budget(self):
         window = self.window
         window._select_page('app')
         settle(window.window)
@@ -32,19 +30,19 @@ class ResizeAndNavigationTests(unittest.TestCase):
         settings_pages = [key for key in window.sidebar.rows if key in window.pages]
         stale_widths = [(key, page.documentView().bounds().size.width)
                         for key, page in window.pages.items()
-                        if key in settings_pages
+                        if key == window.page
                         and abs(page.documentView().bounds().size.width - window.page_host.bounds().size.width) > 1]
         print(f'FIX160 zoom wall={elapsed_ms:.3f}ms process_cpu={cpu_ms:.3f}ms '
               f'attached_pages={attached} stale_widths={stale_widths}', flush=True)
         content = window.window.contentView()
-        self.assertAlmostEqual(content.bounds().size.width, content.frame().size.width / .9)
+        self.assertAlmostEqual(content.logical_size().width, content.frame().size.width / .9)
         self.assertFalse(window.window.isVisible())
         self.assertEqual(set(attached), set(settings_pages))
         self.assertEqual(stale_widths, [])
         self.assertLessEqual(elapsed_ms, ZOOM_BUDGET_MS,
                              f'Window size callback: {elapsed_ms:.3f} ms; CPU {cpu_ms:.3f} ms')
 
-    def test_every_sidebar_page_stays_attached_at_current_width_without_replacing_its_document(self):
+    def test_every_sidebar_page_stays_attached_and_shows_at_current_width_without_replacing_its_document(self):
         window = self.window
         documents = {key: page.documentView() for key, page in window.pages.items()}
         window._select_page('app')
@@ -59,9 +57,8 @@ class ResizeAndNavigationTests(unittest.TestCase):
                 attached = {name for name, page in window.pages.items() if page.window() is not None}
                 self.assertEqual(attached, set(keys))
                 self.assertIs(window.pages[key].documentView(), documents[key])
-                for name in keys:
-                    self.assertAlmostEqual(window.pages[name].frame().size.width,
-                                           window.page_host.bounds().size.width, delta=1)
+                self.assertAlmostEqual(window.pages[key].frame().size.width,
+                                       window.page_host.bounds().size.width, delta=1)
         window.sidebar.rows['app'][1].accessibilityPerformPress()
         settle(window.window)
         window.parity_button.view.scrollRectToVisible_(window.parity_button.view.bounds())

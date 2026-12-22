@@ -94,6 +94,7 @@ class QtRefreshSchedulingTests(unittest.TestCase):
         window._config = SimpleNamespace(hold_full_screen=True, own_screens_hold_full_screen=False)
         window.sender = SimpleNamespace(full_screen_app=None, set_local_full_screen=Mock(),
                                         check_display_peer_viewers=Mock())
+        window._refresh_crossing_exclusion_status = Mock()
         window._refresh_tray_state = Mock()
         window._tick_pinned_portal = Mock()
         window._sync_window_activity = Mock()
@@ -149,6 +150,7 @@ class QtRefreshSchedulingTests(unittest.TestCase):
         window._settings_window_active = lambda: False
         window.sender = SimpleNamespace(full_screen_app=None, set_local_full_screen=Mock(),
                                         check_display_peer_viewers=Mock())
+        window._refresh_crossing_exclusion_status = Mock()
         window._refresh_tray_state = Mock()
         window._config = None
         window._check_full_screen()
@@ -170,6 +172,7 @@ class QtRefreshSchedulingTests(unittest.TestCase):
         window._settings_window_active = lambda: False
         window.sender = SimpleNamespace(full_screen_app=None, set_local_full_screen=Mock(),
                                         check_display_peer_viewers=Mock())
+        window._refresh_crossing_exclusion_status = Mock()
         window._refresh_tray_state = Mock()
         window._config = None
         window._sync_mobile_services()

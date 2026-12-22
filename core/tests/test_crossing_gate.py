@@ -91,6 +91,26 @@ class CrossingExcludedAppsTests(unittest.TestCase):
         self.assertFalse(crossing_gate.app_is_excluded(("", None), exclusions))
         self.assertFalse(crossing_gate.app_is_excluded("eldenring", []))
 
+    def test_executable_path_matches_the_selected_installation(self):
+        path = r"C:\Games\EldenRing.exe"
+        ids = ("EldenRing", "EldenRing.exe", path)
+        self.assertTrue(crossing_gate.app_is_excluded(ids, [r"c:/games/ELDENRING.EXE"]))
+        self.assertFalse(crossing_gate.app_is_excluded(ids, [r"D:\Games\EldenRing.exe"]))
+        self.assertTrue(crossing_gate.app_is_excluded(ids, ["elden*"]))
+        self.assertFalse(crossing_gate.app_is_excluded(ids, ["Games"]))
+        self.assertEqual(crossing_gate.app_hold_reason(foreground_app=ids, excluded_apps=[path]), "EldenRing")
+
+    def test_legacy_pause_settings_migrate_to_current_list(self):
+        for settings in ({"pause_while_frontmost": ["game.exe"]},
+                         {"crossing": {"pause_while_frontmost": ["game.exe"]}}):
+            crossing_gate.migrate_exclusions(settings)
+            self.assertEqual(settings["crossing_excluded_apps"], ["game.exe"])
+            self.assertNotIn("pause_while_frontmost", settings)
+            self.assertNotIn("pause_while_frontmost", settings.get("crossing", {}))
+        settings = {"crossing_excluded_apps": [], "pause_while_frontmost": ["game.exe"]}
+        crossing_gate.migrate_exclusions(settings)
+        self.assertEqual(settings, {"crossing_excluded_apps": []})
+
     def test_wildcard_exe_pattern_does_not_match_non_exe_apps(self):
         self.assertFalse(crossing_gate.app_is_excluded("safari", ["*.exe"]))
         self.assertTrue(crossing_gate.app_is_excluded("game.exe", ["*.exe"]))
@@ -239,7 +259,9 @@ class WindowsBorderlessFullscreenTests(unittest.TestCase):
                 mock.patch.object(desktop_win, "_foreground_app_name", return_value=app_name):
             self.assertEqual(desktop_win.full_screen_app(), "EldenRing")
             self.assertEqual(desktop_win.foreground_app(), "EldenRing")
-            self.assertEqual(desktop_win.foreground_app_ids(), ("EldenRing", "EldenRing.exe"))
+            with mock.patch.object(desktop_win, "_foreground_app_path", return_value=r"C:\Games\EldenRing.exe"):
+                self.assertEqual(desktop_win.foreground_app_ids(),
+                                 ("EldenRing", "EldenRing.exe", r"C:\Games\EldenRing.exe"))
 
     def test_borderless_fullscreen_detected_when_quns_call_fails(self):
         user32, shell32, app_name = self._mock_win32(quns_result=-1, window_rect=(-1920, 0, 1920, 1080))

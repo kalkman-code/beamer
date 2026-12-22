@@ -753,7 +753,7 @@ def before_load(raw, *, now=None):
         # Empty painted remnants carry no area; they must not become unrestricted legacy edges.
         saved["zones"] = [zone for zone in saved["zones"]
                           if not isinstance(zone, dict) or "contact_span" not in zone
-                          or return_edge._normalised_span(zone["contact_span"]) is not None]
+                          or return_edge.normalise_contact_span(zone["contact_span"]) is not None]
     now = _now(now)
     notes = []
     own, desk = saved.get("crossing_own"), saved.get("crossing_desk")
@@ -972,7 +972,8 @@ def reconcile(settings, *, platform, capable=(), live=None, gone=None, now=None,
     runtime_zones = desk_zones.mask_automatic_zones(routes, zone_document, machine)
     known_zones = {zone_key(zone) for zone in runtime_zones}
     runtime_zones.extend(zone for zone in compiled["zones"] if zone_key(zone) not in known_zones)
-    saved["zones"] = runtime_zones + ways.legacy_zones(saved)
+    legacy = desk_zones.mask_automatic_zones(ways.legacy_zones(saved), zone_document, machine)
+    saved["zones"] = runtime_zones + legacy
     compiled_actions = compiled["actions"] if feature_flags.edge_actions_enabled() else []
     if isinstance(saved.get("virtual_desktops"), dict) or compiled_actions:
         desktops = virtual_desktops.normalise(saved.get("virtual_desktops"),
@@ -1016,6 +1017,10 @@ def reconciled(settings, *, platform, app=APP_VERSION):
     every message, and reconcile's copy of the whole settings was most of what each one cost. False
     whenever any step would write, so the caller runs reconcile itself."""
     if "crossing_own" not in settings or settings.get(UPGRADE_PENDING):
+        return False
+    if any(isinstance(zone, dict) and "contact_span" in zone
+           and return_edge.normalise_contact_span(zone.get("contact_span")) is None
+           for zone in settings.get("zones", [])):
         return False
     own, desk = settings["crossing_own"], settings["crossing_desk"]
     active, machine = desk["active"]["value"], settings.get("machine_id", "")

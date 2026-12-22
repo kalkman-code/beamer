@@ -49,7 +49,9 @@ class GlobalProfileTests(unittest.TestCase):
                                 phone_zone={"position": "left", "enabled": True, "size": "large", "screen_id": "B"},
                                 audio_follow={"enabled": False, "capture_consent": True, "destination": PEER,
                                               "sources": [OTHER], "output": "current-output", "capture_app": "current-app",
-                                              "send_muted": True, "playback_muted": False, "hear_controlled": True},
+                                              "send_muted": True, "playback_muted": False, "hear_controlled": True,
+                                              "mute_shared_here": True, "shared_here_volume": 40,
+                                              "output_levels": {"current-output": {"volume": 30, "limit": 60}}},
                                 files_max_mib=256, clipboard_send_enabled=True, same_groups=["design", "names"])
                 settings = crossing_state.set_shake(settings, False, platform=platform, now=31)["settings"]
                 active_edit = profiles.active_preferences(settings)
@@ -68,6 +70,9 @@ class GlobalProfileTests(unittest.TestCase):
                 self.assertEqual(saved["audio_follow"]["sources"], [OTHER])
                 self.assertEqual(saved["audio_follow"]["output"], "current-output")
                 self.assertEqual(saved["audio_follow"]["capture_app"], "current-app")
+                self.assertTrue(saved["audio_follow"]["mute_shared_here"])
+                self.assertEqual(saved["audio_follow"]["shared_here_volume"], 40)
+                self.assertEqual(saved["audio_follow"]["output_levels"], {"current-output": {"volume": 30, "limit": 60}})
                 self.assertTrue(saved["audio_follow"]["capture_consent"])
                 self.assertTrue(saved["audio_follow"]["muted"])
                 self.assertFalse(audio_product.desktop_preferences(saved["audio_follow"])["hear_controlled"])

@@ -124,15 +124,24 @@ class GroupedReadiness(unittest.TestCase):
         self.assertNotEqual(pill.view.layer().backgroundColor(), required_colour)
 
     def test_permission_pills_keep_intrinsic_width_at_minimum_size(self):
+        import macos_compat
         control = self.control
         control.window.setFrame_display_(((100000, 100000), (640, 540)), False)
         control.sidebar.arrange(176)
         settle(control.window)
-        for key in ("accessibility", "post_event", "input_monitoring"):
+        badge_width = control.readiness_permission_grid[0]
+        keys = (
+            ("accessibility", "input_monitoring")
+            if macos_compat.post_event_shares_accessibility_pane()
+            else ("accessibility", "post_event", "input_monitoring")
+        )
+        widths = []
+        for key in keys:
             row = control.readiness_permission_rows[key][0]
             pill = row.status_pill
-            self.assertLessEqual(pill.view.frame().size.width,
-                                 pill.label.view.intrinsicContentSize().width + 16)
+            self.assertAlmostEqual(pill.view.frame().size.width, badge_width, delta=0.5)
+            widths.append(pill.view.frame().size.width)
+        self.assertEqual(len({round(w) for w in widths}), 1)
 
     def test_setup_check_links_align_with_rendered_status_text_at_reference_and_minimum_sizes(self):
         control = self.control
@@ -479,10 +488,6 @@ class GroupedReadiness(unittest.TestCase):
             self.assertEqual(control.access_status.text, 'Granted')
             self.assertEqual(control.post_event_status.text, 'Granted')
             self.assertEqual(control.input_status.text, 'Granted')
-            self.assertEqual(control.access_button.title,
-                             setup_card.permission_title(control.setup_flow.record, 'accessibility'))
-            self.assertEqual(control.post_event_button.title, "Request control access…")
-            self.assertEqual(control.input_button.title, "Request Input Monitoring access…")
             self.assertTrue(control.access_button.view.isHiddenOrHasHiddenAncestor())
             self.assertTrue(control.post_event_button.view.isHiddenOrHasHiddenAncestor())
             self.assertTrue(control.input_button.view.isHiddenOrHasHiddenAncestor())

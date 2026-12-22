@@ -1,6 +1,7 @@
 """Local crossing gates: physical modifier requirement and per-app crossing exclusions."""
 
 import fnmatch
+import ntpath
 import time
 from typing import Optional
 
@@ -80,6 +81,26 @@ def validate_exclusions(value):
     return result
 
 
+def migrate_exclusions(settings):
+    """Move the former app-pause list into the existing local exclusion setting."""
+    crossing = settings.get("crossing")
+    if not isinstance(crossing, dict):
+        crossing = {}
+    legacy_nested = crossing.pop("pause_while_frontmost", None)
+    legacy = settings.pop("pause_while_frontmost", legacy_nested)
+    nested = crossing.pop("crossing_excluded_apps", None)
+    if "crossing_excluded_apps" not in settings:
+        if nested is not None:
+            settings["crossing_excluded_apps"] = nested
+        elif legacy is not None:
+            settings["crossing_excluded_apps"] = legacy
+    return settings
+
+
+def app_pause_status(name):
+    return tr("Crossing paused while {name} is in front.").format(name=name) if name else ""
+
+
 def _candidates(identifier):
     if identifier is None:
         return ()
@@ -108,6 +129,13 @@ def _matches_pattern(candidate: str, pattern: str) -> bool:
     pat = pattern.casefold()
     if not cand or not pat:
         return False
+    # Full Windows executable paths identify a particular installation. Keep name
+    # and wildcard matching on the separate process-name candidates.
+    if ntpath.isabs(cand) or ntpath.isabs(pat):
+        if not (ntpath.isabs(cand) and ntpath.isabs(pat)):
+            return False
+        cand, pat = ntpath.normpath(cand), ntpath.normpath(pat)
+        return cand == pat or (any(ch in _GLOB_CHARS for ch in pat) and fnmatch.fnmatchcase(cand, pat))
     has_glob = any(ch in _GLOB_CHARS for ch in pat)
     if has_glob:
         if fnmatch.fnmatchcase(cand, pat):

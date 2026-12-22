@@ -12,7 +12,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from core.audio_macos import NativeAudioWorker
 from core.audio_runtime import PlaybackHub
@@ -48,6 +48,7 @@ class MacPlaybackContinuityNativeTests(unittest.TestCase):
         result = subprocess.run([self._binary], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('Local playback level, ramp, backlog and failure: pass', result.stdout)
         self.assertIn('Offline negative control (44.1kHz per-block hostTime):', result.stdout)
         self.assertIn('Offline 44.1kHz/512 continuous (10s):', result.stdout)
         self.assertIn('clicks=0', result.stdout)
@@ -125,6 +126,7 @@ class MacPlaybackPipeTelemetryTests(unittest.TestCase):
             set_outputs_changed=lambda _cb: None,
             close=lambda: None,
         )
+        self.enterContext(patch('core.audio_service.library_path', return_value='synthetic'))
         service = AudioService(platform='macos', adapter=adapter, feature_enabled=True)
         self.addCleanup(service.close)
         service.stop.set()

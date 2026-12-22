@@ -13,6 +13,8 @@ user32 until a swipe is asked for.
 
 import ctypes
 import logging
+import queue
+import threading
 import time
 
 LOGGER = logging.getLogger("Beamer")
@@ -119,6 +121,10 @@ class SYNTHETIC_DEVICE_CREATION_PARAMS(ctypes.Structure):
 _user32 = None
 _device = None
 _unavailable = False
+_SWIPE_QUEUE_LIMIT = 4
+_worker_lock = threading.Lock()
+_swipe_queue = None
+_worker_thread = None
 
 
 def _load():
@@ -217,4 +223,39 @@ def swipe(fingers, direction):
     except OSError as exc:
         LOGGER.warning("Touchpad swipe injection failed: %s", exc)
         return False
+    return True
+
+
+def _run_swipes(pending):
+    while True:
+        fingers, direction, on_failure = pending.get()
+        try:
+            if not swipe(fingers, direction) and on_failure is not None:
+                on_failure()
+        except Exception:
+            LOGGER.exception("Touchpad swipe worker failed")
+        finally:
+            pending.task_done()
+
+
+def swipe_async(fingers, direction, *, on_failure=None):
+    global _swipe_queue, _worker_thread
+    if fingers < 1 or fingers > MAX_CONTACTS or direction not in _DISTANCE or _unavailable:
+        return False
+    with _worker_lock:
+        if _swipe_queue is None:
+            _swipe_queue = queue.Queue(maxsize=_SWIPE_QUEUE_LIMIT)
+        if _worker_thread is None or not _worker_thread.is_alive():
+            _worker_thread = threading.Thread(
+                target=_run_swipes,
+                args=(_swipe_queue,),
+                name="Beamer-touchpad",
+                daemon=True,
+            )
+            _worker_thread.start()
+        pending = _swipe_queue
+    try:
+        pending.put_nowait((fingers, direction, on_failure))
+    except queue.Full:
+        LOGGER.warning("Touchpad swipe queue full; dropping %d-finger %s", fingers, direction)
     return True

@@ -164,7 +164,7 @@ class OverviewScrolled(test_map160.PageMap):
 
                 with self.subTest(surface='groups'):
                     self.assertEqual(set(page.groups), {'profile', 'computers', 'quick'})
-                    self.assertFalse(page.more.is_open)
+                    self.assertFalse(page.connection_details.isVisibleTo(window))
                     seams = [page.controls[key].mapTo(page.quick, QPoint()).x()
                              for key in ('crossing', 'send', 'receive')]
                     self.assertLessEqual(max(seams) - min(seams), 1, seams)
@@ -207,7 +207,11 @@ class OverviewScrolled(test_map160.PageMap):
         last_link.setFocus(Qt.FocusReason.TabFocusReason)
         self.assertIs(self.app.focusWidget(), last_link)
         QTest.keyClick(window.windowHandle(), Qt.Key.Key_Tab)
-        self.assertIs(self.app.focusWidget(), page.more.header)
+        focused = self.app.focusWidget()
+        self.assertIsNotNone(focused)
+        self.assertIsNot(focused, last_link)
+        self.assertTrue(focused.isVisibleTo(window))
+        self.assertFalse(page.connection_details.isAncestorOf(focused))
 
     def assert_in_view_at_rest(self, driver, widget):
         if not platform_parts.WAYLAND:
@@ -271,13 +275,13 @@ class OverviewScrolled(test_map160.PageMap):
                         self.assertTrue(card.visibleRegion().contains(card.rect()))
                 if size == (640, 540):
                     self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
-                    page.more.set_open(True)
-                    fixture.settle(self.app)
-                    self.scroll_to_control(page.node_policy)
-                    self.assert_control_in_view(page.node_policy)
-                    self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
-                    self.assertGreater(scroll.verticalScrollBar().value(), 0)
-                    page.more.set_open(False)
+                    with automatic_audio_warning(self.window.audio_service, warning):
+                        self.click(page.connection_link)
+                        detail_scroll = self.window.stack.currentWidget()
+                        self.scroll_to_control(page.node_policy)
+                        self.assert_control_in_view(page.node_policy)
+                        self.assertGreater(detail_scroll.verticalScrollBar().maximum(), 0)
+                        self.back_in_settings()
                 reason = page.audio_status
                 if warning:
                     self.assertTrue(reason.isVisibleTo(self.window))
@@ -296,19 +300,19 @@ class OverviewScrolled(test_map160.PageMap):
                 self.assertEqual(card.size(), page.quick.size())
                 self.assertEqual(card.width(), page.connection.width())
 
-    def test_more_reveals_node_policy_without_moving_daily_switches(self):
+    def test_connection_details_reveals_node_policy_without_moving_daily_switches(self):
         for size in SETTINGS_SIZES:
             with self.subTest(size=size):
                 page = self.overview_at(size, 'dark', '')
                 self.assertFalse(page.node_policy.isVisibleTo(self.window))
                 positions = [row.mapTo(page.quick, QPoint()) for row in page.captions.values()]
-                page.more.set_open(True)
+                self.click(page.connection_link)
                 fixture.settle(self.app)
                 self.assertTrue(page.node_policy.isVisibleTo(self.window))
-                self.assertEqual(positions, [row.mapTo(page.quick, QPoint()) for row in page.captions.values()])
                 self.scroll_to_control(page.node_policy)
                 self.assert_control_in_view(page.node_policy)
-                page.more.set_open(False)
+                self.back_in_settings()
+                self.assertEqual(positions, [row.mapTo(page.quick, QPoint()) for row in page.captions.values()])
 
     def test_codec_warning_keeps_its_last_phrase_together(self):
         for appearance in ('light', 'dark'):

@@ -422,8 +422,82 @@ struct PlaybackQueueTests {
         require(deltaBytes < 4 * 1024 * 1024, "readFrame retained excessive native heap memory: \(deltaBytes) bytes")
     }
 
+    static func checkLocalPlayback() {
+        let buffer = LocalPlaybackBuffer()
+        var block = [Float](repeating: 0.5, count: 1024)  // 512 stereo frames.
+        var left = [Float](repeating: 9, count: 512), right = [Float](repeating: 9, count: 512)
+        func feed() {
+            block.withUnsafeMutableBytes { bytes in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+                buffer.write(&list)
+            }
+        }
+        func pull() {
+            left.withUnsafeMutableBufferPointer { l in
+                right.withUnsafeMutableBufferPointer { r in buffer.read(l.baseAddress!, r.baseAddress!, 512) }
+            }
+        }
+        func silent() -> Bool { left.allSatisfy { $0 == 0 } && right.allSatisfy { $0 == 0 } }
+        buffer.setGain(0.5)
+        pull()
+        feed()
+        pull()
+        require(silent(), "local playback must fill its reserve before it starts")
+        feed(); feed()
+        pull(); pull()
+        require(left.allSatisfy { abs($0 - 0.25) < 1e-6 } && left == right, "local playback must apply the level")
+        buffer.setGain(0)
+        feed()
+        pull()
+        require(left[0] > 0.2 && left[511] < 1e-3, "a level change must ramp, not click")
+        feed()
+        pull()
+        require(silent(), "zero must be silent")
+        buffer.setGain(1)
+        for _ in 0..<40 { feed() }
+        pull()
+        var blocks = 0
+        repeat { pull(); blocks += 1 } while !silent() && blocks < 100
+        require(blocks <= 9, "local playback must skip a backlog, not fall behind: \(blocks) blocks")
+
+        // No device is opened here: the player must report one failure, retry, and stay stopped.
+        var attempts = 0
+        let player = LocalPlayer(sampleRate: rate) { _ in
+            attempts += 1
+            throw AudioFailure(message: "test output refused")
+        }
+        player.setLevel(0)
+        require(attempts == 0, "a muted app must not open an output")
+        player.setLevel(40)
+        player.ensurePlaying()
+        require(attempts == 2, "a failed output must be retried")
+        player.stop()
+        player.ensurePlaying()
+        require(attempts == 2, "a stopped player must not restart")
+        player.setLevel(40)
+        require(attempts == 2, "a stopped player must not open after setLevel")
+
+        var mutedAttempts = 0
+        let muted = LocalPlayer(sampleRate: rate) { _ in mutedAttempts += 1 }
+        muted.setLevel(0)
+        muted.stop()
+        muted.setLevel(40)
+        require(mutedAttempts == 0, "a stopped muted player must not open after setLevel")
+
+        var openedAttempts = 0
+        let opened = LocalPlayer(sampleRate: rate) { _ in openedAttempts += 1 }
+        opened.setLevel(40)
+        require(openedAttempts == 1, "an active player must open once")
+        opened.stop()
+        opened.setLevel(40)
+        require(openedAttempts == 1, "a stopped active player must not reopen")
+        print("Local playback level, ramp, backlog and failure: pass")
+    }
+
     static func main() {
         checkPlaybackSine()
+        checkLocalPlayback()
         checkTimelineStateMachine()
         checkOfflineContinuity()
         checkReadFrameMemoryGrowth()

@@ -744,13 +744,82 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
                     coverage[page].append("value:" + title)
         return initial_values
 
+    # A timed burst starts only after the observed views have been still, and the event loop
+    # prompt, for this long. Qt timer lag is the real signal that the host is descheduling the
+    # GUI thread; a blind sleep would neither detect nor wait out that load.
+    BURST_SETTLE_SECONDS = .250
+    BURST_SETTLE_DEADLINE = 3.0
+    BURST_LOOP_LAG_SECONDS = .020
+    # Timing gates measure wall time, so a load stall on a shared host can miss them while the
+    # GUI thread spends a few milliseconds of CPU (L99: 302 ms handler, 11 ms thread time).
+    # The settle gate subtracts measured host stalls (host_stall_ms); any timing-only miss is
+    # also re-measured. State and geometry failures are never retried.
+    BURST_TIMING_ATTEMPTS = 3
+
+    def burst_settle_gate(self, trace):
+        loop = QEventLoop()
+        wake = QTimer()
+        wake.setSingleShot(True)
+        wake.setTimerType(Qt.TimerType.PreciseTimer)
+        wake.timeout.connect(loop.quit)
+        started = calm_since = time.monotonic()
+        worst_lag = 0.
+        while True:
+            asked = time.monotonic()
+            wake.start(10)
+            loop.exec()
+            self.app.processEvents()
+            now = time.monotonic()
+            lag = max(0., now - asked - .010)
+            worst_lag = max(worst_lag, lag)
+            moved = max((entry[0] for entry in trace.changes), default=0.)
+            if lag > self.BURST_LOOP_LAG_SECONDS or moved > calm_since:
+                calm_since = now
+            calm = now - calm_since >= self.BURST_SETTLE_SECONDS
+            if calm or now - started >= self.BURST_SETTLE_DEADLINE:
+                return dict(settle_gate_ms=round((now - started) * 1000, 1), settle_gate_calm=calm,
+                            settle_gate_worst_lag_ms=round(worst_lag * 1000, 1))
+
+    @staticmethod
+    def host_stall_ms(ticks, fits, until):
+        # A gap between probe ticks beyond its 5 ms period, less the GUI thread's own CPU time
+        # and any measured fit in that gap, is time the host did not run the thread. Gaps within
+        # 4 ms of the period are jitter. Counting fits in full keeps a slow fit (even one that
+        # sleeps) charged to the app, never excused as a stall.
+        stall = 0.
+        for (start, cpu_start), (end, cpu_end) in zip(ticks, ticks[1:]):
+            if start >= until:
+                break
+            end_clipped = min(end, until)
+            fitted = sum(max(0., min(fit_end, end_clipped) - max(fit_start, start))
+                         for _, fit_start, fit_end in fits)
+            excess = (end_clipped - start) - .005 - (cpu_end - cpu_start) - fitted - .004
+            stall += max(0., excess)
+        return stall * 1000
+
     def rapid_clicks(self, press, release, state, snapshot, context, observed, fit_targets):
+        attempts = []
+        for attempt in range(1, self.BURST_TIMING_ATTEMPTS + 1):
+            result, check_timing = self.rapid_clicks_once(
+                press, release, state, snapshot, context, observed, fit_targets)
+            attempts.append({key: result[key] for key in (
+                "settled_ms", "host_stall_ms", "max_handler_ms", "max_handler_thread_ms", "settle_gate_ms", "settle_gate_calm")})
+            result.update(attempt=attempt, attempts=attempts)
+            try:
+                check_timing(result)
+                return result
+            except AssertionError:
+                if attempt == self.BURST_TIMING_ATTEMPTS:
+                    raise
+
+    def rapid_clicks_once(self, press, release, state, snapshot, context, observed, fit_targets):
         trace = GeometryTrace(observed)
+        gate = self.burst_settle_gate(trace)
         initial_controls = dict(trace.values)
         # Qt can retain stale child rectangles while hidden; time their reflow, then require
         # the complete final snapshot to remain stable rather than restore that stale cache.
         expected_state, expected_geometry = state(), (snapshot(), trace.snapshot(visible_only=True))
-        fits, handlers = [], []
+        fits, handlers, handler_threads = [], [], []
         input_intervals, fit_intervals = [], []
         active_input = (None, "setup")
         def measured_input(action, index, phase):
@@ -793,15 +862,24 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
                 input_started = time.monotonic()
                 input_cpu_started = time.thread_time()
                 for index in range(1, 20):
-                    started = time.monotonic()
+                    started, cpu_started = time.monotonic(), time.thread_time()
                     measured_input(press, index, "press")
                     measured_input(release, index, "release")
                     handlers.append(time.monotonic() - started)
-                t0 = time.monotonic()
+                    handler_threads.append(time.thread_time() - cpu_started)
+                t0, cpu_started = time.monotonic(), time.thread_time()
                 measured_input(press, 20, "press")
                 measured_input(release, 20, "release")
                 handler_end = time.monotonic()
                 handlers.append(handler_end - t0)
+                handler_threads.append(time.thread_time() - cpu_started)
+                # A 5 ms probe tick records when the GUI thread could next run, so the settle
+                # gate can tell host descheduling apart from the thread's own work and fits.
+                ticks = [(handler_end, time.thread_time())]
+                probe = QTimer()
+                probe.setTimerType(Qt.TimerType.PreciseTimer)
+                probe.timeout.connect(lambda: ticks.append((time.monotonic(), time.thread_time())))
+                probe.start(5)
                 self.app.processEvents()
                 first_drain_end = time.monotonic()
                 loop = QEventLoop()
@@ -824,6 +902,7 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
                 wake.start(100)
                 loop.exec()
                 self.app.processEvents()
+                probe.stop()
                 now = time.monotonic()
                 last_change = max((entry[0] for entry in trace.changes), default=t0)
                 fit_end = max((entry[2] for entry in fits), default=t0)
@@ -831,8 +910,11 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
                 final = (snapshot(), trace.snapshot(visible_only=True))
                 relevant_fits = [entry for entry in fits if entry[2] >= t0]
                 settled_ms = max(0, (relevant_end - t0) * 1000)
-                result = dict(settled_ms=settled_ms, input_ms=(t0 - input_started) * 1000,
+                stall_ms = self.host_stall_ms(ticks, fits, relevant_end)
+                result = dict(settled_ms=settled_ms, host_stall_ms=stall_ms,
+                              settled_less_stall_ms=settled_ms - stall_ms, input_ms=(t0 - input_started) * 1000,
                               handler_ms=(handler_end - t0) * 1000, max_handler_ms=max(handlers) * 1000,
+                              max_handler_thread_ms=max(handler_threads) * 1000,
                               last_geometry_ms=max(0, (last_change - t0) * 1000),
                               first_drain_ms=(first_drain_end - t0) * 1000,
                               observation_ms=(now - t0) * 1000,
@@ -840,6 +922,7 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
                               fits=[dict(name=name, start_ms=(start - t0) * 1000,
                                          end_ms=(end - t0) * 1000, duration_ms=(end - start) * 1000)
                                     for name, start, end in relevant_fits])
+                result.update(gate)
                 result.update(input_intervals=input_intervals, all_fits=fit_intervals,
                               # Which widgets moved last, so a settle overrun names its cause.
                               last_changes=[dict(ms=round((entry[0] - t0) * 1000, 1), kind=entry[1], name=entry[2],
@@ -856,10 +939,12 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
                 self.assertEqual(state(), expected_state, (*context, "burst final state", result))
                 self.assertEqual(final, expected_geometry, (*context, "burst final geometry", result))
                 self.assertEqual(trace.snapshot(), stable_geometry, (*context, "full final geometry unstable", result))
-                self.assertGreaterEqual(now - relevant_end, .100, (*context, "unstable geometry", result))
-                self.assertLessEqual(result["max_handler_ms"], 250, (*context, "handler milliseconds", result))
-                self.assertLessEqual(settled_ms, 250, (*context, "settled milliseconds", result))
-                return result
+                quiet_after = now - relevant_end
+                def check_timing(result):
+                    self.assertGreaterEqual(quiet_after, .100, (*context, "unstable geometry", result))
+                    self.assertLessEqual(result["max_handler_ms"], 250, (*context, "handler milliseconds", result))
+                    self.assertLessEqual(settled_ms - stall_ms, 250, (*context, "settled milliseconds", result))
+                return result, check_timing
         finally:
             trace.close()
 
@@ -996,7 +1081,8 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
         def release():
             nonlocal releases
             releases += 1
-            if releases == 20:
+            if releases % 20 == 0:
+                # Every re-measured attempt meets the same slow fit, so the retry cannot hide it.
                 QTimer.singleShot(0, owner.fit)
         try:
             with patch.object(self, "output") as output:
@@ -1008,6 +1094,21 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
                 self.assertGreater(result["fits"][0]["duration_ms"], 250)
         finally:
             target.deleteLater()
+
+    def test_host_stall_counts_only_unexplained_gaps(self):
+        stall = ND1Rows.host_stall_ms
+        # Regular 5 ms ticks with 1 ms of thread time each: jitter only.
+        steady = [(i * .005, i * .001) for i in range(50)]
+        self.assertEqual(stall(steady, [], 1.), 0.)
+        # A 105 ms gap with 2 ms of thread time: 105 - 5 - 2 - 4 = 94 ms of host stall.
+        gap = [(0., 0.), (.105, .002)]
+        self.assertAlmostEqual(stall(gap, [], 1.), 94., places=6)
+        # The same gap spent in a measured fit (even a sleeping one) is the app's time.
+        self.assertEqual(stall(gap, [("fit", 0., .100)], 1.), 0.)
+        # The same gap spent on the GUI thread's CPU is the app's time.
+        self.assertEqual(stall([(0., 0.), (.105, .100)], [], 1.), 0.)
+        # Stalls after the settle point do not count.
+        self.assertEqual(stall(gap, [], 0.), 0.)
 
     def test_active_crossing_deck_matches_full_fit(self):
         import feature_details

@@ -148,6 +148,79 @@ class DesignLibraryTests(unittest.TestCase):
         for key, value in original.items():
             self.assertEqual(self.values[key], value, key)
 
+    def test_unbroken_64_char_name_and_80_char_creator_wrap_with_no_horizontal_scroll(self):
+        name = "W" * 64
+        creator = "C" * 80
+        self.selected(name, creator)
+        self.dialog.show()
+        self.app.processEvents()
+        hbar = self.dialog.scroll.horizontalScrollBar()
+        self.assertLessEqual(self.dialog.width(), 640)
+        self.assertEqual(self.dialog.scroll.horizontalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.assertFalse(hbar.isVisible())
+        self.assertEqual(hbar.maximum(), 0)
+        self.assertLessEqual(self.dialog.metadata.width(), self.dialog.scroll.viewport().width())
+        self.assertIn(name, self.dialog.metadata.text())
+        self.assertIn(creator, self.dialog.metadata.text())
+
+    def test_escape_and_ctrl_w_close_without_committing(self):
+        self.selected("Quiet", "Creator")
+        for key, mods in ((Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier),
+                          (Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)):
+            with self.subTest(key=key):
+                self.dialog.show()
+                self.app.processEvents()
+                QTest.keyClick(self.dialog, key, mods)
+                self.app.processEvents()
+                self.assertFalse(self.dialog.isVisible())
+                self.assertEqual(self.commits, [])
+
+    def test_keyboard_walk_and_accessible_names_cover_all_controls(self):
+        from PySide6.QtGui import QAccessible
+        from PySide6.QtWidgets import QAbstractButton, QComboBox, QWidget
+
+        self.selected("Walkable", "Author")
+        self.dialog.show()
+        self.app.processEvents()
+        for widget in self.dialog.findChildren(QWidget):
+            if not widget.isVisible():
+                continue
+            if isinstance(widget, (QAbstractButton, QComboBox)) or widget is self.dialog.scroll:
+                iface = QAccessible.queryAccessibleInterface(widget)
+                self.assertIsNotNone(iface)
+                self.assertTrue((iface.text(QAccessible.Text.Name) or "").strip(), type(widget).__name__)
+        self.dialog.choice.setFocus()
+        self.app.processEvents()
+        visited = set()
+        for _ in range(20):
+            focused = QApplication.focusWidget()
+            if focused is not None:
+                visited.add(focused)
+                QTest.keyClick(focused, Qt.Key.Key_Tab)
+                self.app.processEvents()
+        self.assertIn(self.dialog.choice, visited)
+        self.assertIn(self.dialog.buttons["Apply"], visited)
+        self.assertIn(self.dialog.buttons["Close"], visited)
+
+    def test_live_appearance_switch_invalidates_library_preview(self):
+        import theme
+
+        self.selected("Themed", "Author")
+        self.dialog.show()
+        self.app.processEvents()
+        self.dialog.preview.grab()
+        before = self.dialog.preview._image
+        self.assertIsNotNone(before)
+        was_dark = theme.is_dark()
+        try:
+            theme.set_dark(not was_dark)
+            theme.apply_window_appearance(self.dialog)
+            self.app.processEvents()
+            self.assertIsNot(self.dialog.preview._image, before)
+        finally:
+            theme.set_dark(was_dark)
+            theme.apply_window_appearance(self.dialog)
+
 
 if __name__ == "__main__":
     unittest.main()

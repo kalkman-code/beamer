@@ -15,6 +15,21 @@ from settings_store import SettingsError, SettingsStore, config_to_raw
 
 
 class SettingsStoreTests(unittest.TestCase):
+    def test_migrates_legacy_app_pause_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            settings = store.current()
+            settings.pop("crossing_excluded_apps", None)
+            settings["crossing"]["pause_while_frontmost"] = ["com.example.Game"]
+            path.write_text(json.dumps(settings))
+            cfg = SettingsStore(path).load()
+            self.assertEqual(cfg.crossing_excluded_apps, ["com.example.Game"])
+            store.save(config_to_raw(cfg))
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved["crossing_excluded_apps"], ["com.example.Game"])
+            self.assertNotIn("pause_while_frontmost", saved["crossing"])
+
     def test_sidebar_by_task_is_local_boolean_and_survives_reload(self):
         from core import settings_sync
         with tempfile.TemporaryDirectory() as directory:

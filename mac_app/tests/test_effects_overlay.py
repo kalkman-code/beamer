@@ -823,6 +823,40 @@ class OverlayFeedTest(unittest.TestCase):
         self.assertFalse(overlay.wanted(_Controller().cfg.crossing))
         logger.exception.assert_called_once()
 
+    def test_overlay_panel_and_canvas_are_excluded_from_accessibility(self):
+        panel = mock.Mock()
+        canvas = mock.Mock()
+        appkit = SimpleNamespace(
+            NSPanel=SimpleNamespace(alloc=lambda: SimpleNamespace(
+                initWithContentRect_styleMask_backing_defer_=lambda *a: panel)),
+            NSMakeRect=AppKit_rect,
+            NSWindowStyleMaskBorderless=0,
+            NSWindowStyleMaskNonactivatingPanel=1,
+            NSBackingStoreBuffered=2,
+            NSStatusWindowLevel=25,
+            NSColor=SimpleNamespace(clearColor=lambda: "clear"),
+            NSWindowCollectionBehaviorCanJoinAllSpaces=1,
+            NSWindowCollectionBehaviorFullScreenAuxiliary=2,
+            NSWindowCollectionBehaviorIgnoresCycle=4,
+            NSWindowCollectionBehaviorStationary=8,
+        )
+        canvas_cls = SimpleNamespace(alloc=lambda: SimpleNamespace(initWithFrame_=lambda *a: canvas))
+        with mock.patch.object(effects_overlay, "AppKit", appkit), \
+                mock.patch.object(effects_overlay, "EffectsCanvas", canvas_cls):
+            made_panel, made_view = self.overlay._panel((0, 0))
+        self.assertIs(made_panel, panel)
+        self.assertIs(made_view, canvas)
+        panel.setAccessibilityElement_.assert_called_once_with(False)
+        canvas.setAccessibilityElement_.assert_called_once_with(False)
+
+    def test_reduced_motion_propagates_to_overlay_and_skips_shake(self):
+        with mock.patch.object(effects_overlay, "reduce_motion", lambda: True):
+            self.overlay.arrival("edge", 10.0, 400.0, "left")
+            self.assertTrue(self.overlay.reduced)
+            self.overlay._shake = None
+            self.overlay.play_shake("cloud-dust", (100.0, 100.0))
+            self.assertIsNone(self.overlay._shake)
+
 
 class PanelExtentTest(unittest.TestCase):
     """The panel is resized only when the effect outgrows it: a window resize replaces its

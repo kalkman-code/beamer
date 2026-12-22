@@ -4,9 +4,13 @@ Additional features uses a second deck; returning restores the main deck's scrol
 Settings and action handlers belong to the window.
 """
 
+import math
+
 import AppKit
 import objc
 
+import closed_rows
+import highlight_style
 import motion
 import settings_ledger
 import theme
@@ -102,7 +106,7 @@ class _MapTools(AppKit.NSStackView):
     """Keep tools horizontal; only the status group moves below at the window minimum."""
 
     def setFrameSize_(self, size):
-        wide = size[0] >= 700
+        wide = size[0] >= 760
         if hasattr(self, "status_fill"):
             self.status_fill.setActive_(not wide)
         self.setOrientation_(AppKit.NSUserInterfaceLayoutOrientationHorizontal if wide
@@ -119,8 +123,9 @@ class _MapToolChoice(widgets.Segmented):
         super().__init__(choices, columns=3, on_change=on_change)
         widgets.paint(self.view)
         self.view.layer().setMasksToBounds_(False)
-        self.set_cap(320)
-        self.arrange(318)
+        cap = 320 + 3 * max(0, 2 * highlight_style.SEGMENT_HORIZONTAL - 8)
+        self.set_cap(cap)
+        self.arrange(cap - 2)
         for _value, cell, _words in self.cells:
             cell.layer().setCornerRadius_(5)
             cell.layer().setBorderWidth_(1)
@@ -144,7 +149,8 @@ class _MapToolChoice(widgets.Segmented):
         for row_index, row in enumerate(rows):
             gap = 8
             for index, (_value, cell, words) in enumerate(row):
-                words.view.setPreferredMaxLayoutWidth_(max(1, (width - gap * (len(row) - 1)) / len(row) - 8))
+                words.view.setPreferredMaxLayoutWidth_(
+                    max(1, math.floor((width - gap * (len(row) - 1)) / len(row) - 2 * highlight_style.SEGMENT_HORIZONTAL)))
                 constraints.extend([
                     cell.topAnchor().constraintEqualToAnchor_constant_(previous.bottomAnchor() if previous else self.grid.topAnchor(), 8 if previous else 0),
                     cell.leadingAnchor().constraintEqualToAnchor_constant_(self.grid.leadingAnchor() if index == 0 else row[index - 1][1].trailingAnchor(), 0 if index == 0 else gap),
@@ -208,9 +214,11 @@ class CrossingPage:
         self.extras = widgets.stack(spacing=12)
         self.extras.setDetachesHiddenViews_(True)
         self.extras.setHidden_(True)
+        closed_rows.keep_out(self.extras)
         self.advanced_edges = widgets.stack(spacing=12)
         self.advanced_edges.setDetachesHiddenViews_(True)
         self.advanced_edges.setHidden_(True)
+        closed_rows.keep_out(self.advanced_edges)
         yield from self._build_deck()
         _hold(widgets.add(self.body, self.main))
         _hold(widgets.add(self.body, self.extras))
@@ -290,6 +298,9 @@ class CrossingPage:
         window.atlas_legend = legend
         status.addArrangedSubview_(legend)
         status.addArrangedSubview_(window.identify_screens_button.view)
+        window.fit_map_button = widgets.action_button(
+            tr("Fit"), window.atlas_canvas.fit_map, scale="small", single_line=True)
+        status.addArrangedSubview_(window.fit_map_button.view)
         window.match_real_sizes_button = widgets.action_button(
             tr("Match reported screen sizes"), window._match_real_sizes, scale="small", single_line=True)
         window.match_real_sizes_button.view.setToolTip_(
@@ -514,7 +525,7 @@ class CrossingPage:
             self.window.shortcut_customiser.refresh()
         self.showing_extras = showing
         self.main.setHidden_(showing)
-        self.extras.setHidden_(not showing)
+        motion.set_hidden_now(self.extras, not showing)
         if showing:
             self.window.local_actions_editor.refresh_status()
         self.window.crossing_extra_button.view.setHidden_(showing)
@@ -541,7 +552,7 @@ class CrossingPage:
             self.window._refresh_zone_editor()
         self.showing_advanced_edges = showing
         self.main.setHidden_(showing)
-        self.advanced_edges.setHidden_(not showing)
+        motion.set_hidden_now(self.advanced_edges, not showing)
         if hasattr(self, 'grouped_panels'):
             self.refresh()
         self.window.window.contentView().layoutSubtreeIfNeeded()

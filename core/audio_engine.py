@@ -22,6 +22,7 @@ IDLE_SECONDS = 0.750
 # Shrink only after this long with this much unused queue at its lowest point;
 # gave the fewest glitches in a 10-minute Mac Wi-Fi trace.
 SHRINK_WINDOW = 5.0
+MAX_SHRINK_WINDOW = 30.0
 STALL_RECOVERY_WINDOW = 1.0
 STALL_RECOVERY_PERIOD = .1
 SPARE_FRAMES = 3
@@ -104,6 +105,8 @@ class _Source:
     stable_since: float | None = None
     stalled_from: float | None = None
     stall_recovery: bool = False
+    recovery_window: float = STALL_RECOVERY_WINDOW
+    last_shed_at: float | None = None
     depths: deque = field(default_factory=deque)
     loss_streak: int = 0
     peak_queue: int = 0
@@ -339,13 +342,7 @@ class AudioMixer:
                         source.stats['shed'] += 1
                     elif (not source.frames and source.finished_at is None
                             and source.delay + PERIOD <= MAX_STALL_DELAY + 1e-9):
-                        if source.stalled_from is None:
-                            source.stalled_from = source.delay
-                        source.delay += PERIOD
-                        source.stall_recovery = True
-                        source.stats['buffer_holds'] += 1
-                        source.stable_since = now
-                        source.depths.clear()
+                        self._hold_buffer(source, now)
                         continue
                     else:
                         source.decoder.decode(b'')
@@ -474,7 +471,12 @@ class AudioMixer:
             source.stopped = True
             return None
 
-        window = STALL_RECOVERY_WINDOW if source.stall_recovery else SHRINK_WINDOW
+        if (source.last_shed_at is not None
+                and now - source.last_shed_at > max(SHRINK_WINDOW, source.recovery_window)):
+            source.recovery_window = STALL_RECOVERY_WINDOW
+            source.last_shed_at = None
+        window = (STALL_RECOVERY_WINDOW if source.stall_recovery
+                  else max(SHRINK_WINDOW, source.recovery_window))
         spare_frames = self.spare_frames
         if source.reserve_frames:
             # Queue depth includes the due frame as well as the reserve behind it.
@@ -503,12 +505,17 @@ class AudioMixer:
             source.delay = max(MIN_DELAY, source.reserve_frames * PERIOD, source.delay - PERIOD)
             source.stats['shed'] += 1
             source.stats['drift_corrections'] += 1
+            source.last_shed_at = now
             self._transition(source, now, old_delay, N_('spare buffer'))
-            # Drain an isolated stall at a bounded 10% catch-up rate after a quiet
-            # second. Ordinary clock correction retains its longer measurement window.
-            recovery_period = STALL_RECOVERY_PERIOD if source.stall_recovery else 1.
-            source.stable_since = now - window + recovery_period
-            source.depths = deque((at, depth - 1) for at, depth in source.depths)
+            if (source.stall_recovery and source.delay <= MAX_DELAY
+                    and source.recovery_window >= SHRINK_WINDOW):
+                source.stall_recovery = False
+                source.stable_since = now
+                source.depths.clear()
+            else:
+                recovery_period = STALL_RECOVERY_PERIOD if source.stall_recovery else 1.
+                source.stable_since = now - window + recovery_period
+                source.depths = deque((at, depth - 1) for at, depth in source.depths)
         elif (source.stall_recovery and source.stable_since is not None
                 and now - source.stable_since >= window
                 and min(depth for _, depth in source.depths) <= spare_frames):
@@ -534,13 +541,7 @@ class AudioMixer:
                 # Preserve the delayed sequence during a bounded delivery blackout.
                 # Concealment is still counted; no future audio can be reconstructed.
                 advance = False
-                if source.stalled_from is None:
-                    source.stalled_from = source.delay
-                source.delay += PERIOD
-                source.stall_recovery = True
-                source.stats['buffer_holds'] += 1
-                source.stable_since = now
-                source.depths.clear()
+                self._hold_buffer(source, now)
             else:
                 # Later frames already queued: this one is lost, which says nothing
                 # about spare buffer, so the shrink window keeps running.
@@ -587,6 +588,24 @@ class AudioMixer:
         if source.finished_at is not None and source.next_seq >= source.finished_at:
             source.stopped = True
         return PlayedFrame(source.source_id, seq, captured_ns, valid, pcm)
+
+    @staticmethod
+    def _hold_buffer(source, now):
+        if source.stalled_from is None:
+            source.stalled_from = source.delay
+        source.delay += PERIOD
+        guard = max(SHRINK_WINDOW, source.recovery_window)
+        if source.last_shed_at is not None and now - source.last_shed_at <= guard:
+            source.recovery_window = (
+                SHRINK_WINDOW if source.recovery_window < SHRINK_WINDOW
+                else min(MAX_SHRINK_WINDOW, source.recovery_window * 2)
+            )
+            source.last_shed_at = None
+        source.stall_recovery = (source.delay > MAX_DELAY
+                                 or source.recovery_window < SHRINK_WINDOW)
+        source.stats['buffer_holds'] += 1
+        source.stable_since = now
+        source.depths.clear()
 
     @staticmethod
     def _join_concealment(pcm, tail):
@@ -673,6 +692,8 @@ class AudioMixer:
         source.stable_since = None
         source.stalled_from = None
         source.stall_recovery = False
+        source.recovery_window = STALL_RECOVERY_WINDOW
+        source.last_shed_at = None
         source.depths.clear()
         source.loss_streak = 0
         source.started = False

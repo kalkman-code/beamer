@@ -45,20 +45,24 @@ class SameWhereItActsTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         path = Path(self.directory.name) / "config.json"
         raw = settings_store.config_to_raw(settings_store.editable_default_config())
-        raw.update(host="192.0.2.20", auth_token=PAIRED_TOKEN)
+        raw.update(
+            host="192.0.2.20",
+            auth_token=PAIRED_TOKEN,
+            files_destination=str(Path(self.directory.name) / "Downloads" / "Beamer"),
+        )
         raw["crossing"]["methods"] = ["shortcut", "edge"]
         path.write_text(json.dumps(raw))
         self.store = settings_store.SettingsStore(path)
         logger = logging.getLogger("test-same-where-it-acts")
-        with mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=True), \
-                mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True):
-            controller = WakingController(self.store.load(), logger=logger, link_factory=FakeLink,
-                                          book=self.store.book())
-            self.addCleanup(stop_controller, controller)
-            self.control = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-                controller, self.store, logger)
-            from test_window_geometry import preload_pages
-            preload_pages(self.control)
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=[])
+        controller = WakingController(self.store.load(), logger=logger, link_factory=FakeLink,
+                                      book=self.store.book())
+        self.addCleanup(stop_controller, controller)
+        self.control = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
+            controller, self.store, logger)
+        from test_window_geometry import preload_pages
+        preload_pages(self.control)
         self.window = self.control.window
         self.addCleanup(self.control.appearance_watch.stop)
         self.addCleanup(self.window.setContentView_, None)

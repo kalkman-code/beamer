@@ -32,6 +32,9 @@ PLAIN = {
     'setContentsMargins': (QtWidgets.QLayout, QtWidgets.QWidget),
     'ensureWidgetVisible': (QtWidgets.QScrollArea,), 'start': (QtCore.QTimer,), 'stop': (QtCore.QTimer,),
     'close': (QtWidgets.QWidget,),
+    # Non-virtual QSpinBox setters FittedSpinBox shadows to refit; only Python calls them.
+    'setRange': (QtWidgets.QSpinBox,), 'setMinimum': (QtWidgets.QSpinBox,), 'setMaximum': (QtWidgets.QSpinBox,),
+    'setPrefix': (QtWidgets.QSpinBox,), 'setSuffix': (QtWidgets.QSpinBox,),
 }
 
 

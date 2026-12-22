@@ -16,6 +16,15 @@ class _DocumentView(AppKit.NSView):
         return True
 
 
+class _LibraryBody(AppKit.NSStackView):
+    owner_ref = None
+
+    def cancelOperation_(self, _sender):
+        owner = self.owner_ref() if self.owner_ref is not None else None
+        if owner is not None:
+            owner.close()
+
+
 class _LibraryWindow(AppKit.NSWindow):
     def performClose_(self, _sender):
         self.owner.close()
@@ -41,7 +50,12 @@ class LibrarySheet(AppKit.NSObject):
             return None
         self.host, self.flow, self.entry = host, flow, None
         self.embedded = embedded
-        self.body = widgets.stack(spacing=12)
+        self.body = widgets._autolayout(_LibraryBody.alloc().init())
+        self.body.owner_ref = objc.WeakRef(self)
+        self.body.setOrientation_(AppKit.NSUserInterfaceLayoutOrientationVertical)
+        self.body.setSpacing_(12)
+        self.body.setAlignment_(AppKit.NSLayoutAttributeLeading)
+        self.body.setDistribution_(AppKit.NSStackViewDistributionFill)
         if embedded:
             self.window = host.window
         else:
@@ -51,6 +65,7 @@ class LibrarySheet(AppKit.NSObject):
             self.window.setTitle_(core_alpha.titled(tr("Saved designs")))
             self.window.owner = self
             self.window.setReleasedWhenClosed_(False)
+            self.window.setAutorecalculatesKeyViewLoop_(True)
             self.body.setEdgeInsets_(AppKit.NSEdgeInsetsMake(20, 20, 20, 20))
             scroll = AppKit.NSScrollView.alloc().initWithFrame_(((0, 0), (580, 720)))
             scroll.setHasVerticalScroller_(True)
@@ -71,12 +86,15 @@ class LibrarySheet(AppKit.NSObject):
             ])
         widgets.add(self.body, widgets.note(tr(NOTICE)).view)
         widgets.add(self.body, widgets.note(capability).view)
-        widgets.add(self.body, widgets.note(tr(FOLLOW_NOTICE) if flow.locked() else tr("Saved on this computer · available offline")).view)
+        self.follow_note = widgets.note(tr(FOLLOW_NOTICE) if flow.locked() else tr("Saved on this computer · available offline"))
+        widgets.add(self.body, self.follow_note.view)
         self.choice = widgets.choice_state()
         self.choice.setTarget_(self)
         self.choice.setAction_("select:")
         self.choice.setAccessibilityLabel_(tr("Saved design"))
         widgets.add(self.body, widgets.themed_popup(self.choice))
+        if not embedded:
+            self.window.setInitialFirstResponder_(self.choice)
         self.metadata = widgets.note()
         self.details = widgets.note()
         self.error = widgets.note()
@@ -85,16 +103,22 @@ class LibrarySheet(AppKit.NSObject):
         self.preview_host = widgets.stack(spacing=8)
         widgets.add(self.body, self.preview_host)
         self.buttons = {}
+        self.button_rows = []
+        captions = {
+            "Save current": N_("Save current design…"),
+            "Undo": N_("Undo last design application"),
+            "Import": N_("Import design…"),
+            "Export": N_("Export design…"),
+            "Remove": N_("Remove saved design…"),
+        }
         for actions in ((N_("Save current"), N_("Import"), N_("Rename")),
-                        (N_("Apply"), N_("Undo"), N_("Export"), N_("Remove"), N_("Close"))):
-            row = widgets.stack(vertical=False, spacing=8)
-            captions = {
-                "Save current": N_("Save current design…"),
-                "Undo": N_("Undo last design application"),
-                "Import": N_("Import design…"),
-                "Export": N_("Export design…"),
-                "Remove": N_("Remove saved design…"),
-            }
+                        (N_("Apply"), N_("Undo")),
+                        (N_("Export"), N_("Remove"), N_("Close"))):
+            row = widgets._autolayout(widgets.ResponsiveRow.alloc().init())
+            row.setOrientation_(AppKit.NSUserInterfaceLayoutOrientationHorizontal)
+            row.setSpacing_(8)
+            row.setAlignment_(AppKit.NSLayoutAttributeCenterY)
+            row.setDistribution_(AppKit.NSStackViewDistributionFill)
             for action in actions:
                 button = widgets.Button(tr(captions.get(action, action)), self, "act:", scale="small")
                 button.view.setIdentifier_(action)
@@ -104,6 +128,7 @@ class LibrarySheet(AppKit.NSObject):
                     button.view.setToolTip_(tr("Choose sharing terms, then save a .beamerdesign file."))
                 self.buttons[action] = button
                 widgets.add(row, button.view, full_width=False)
+            self.button_rows.append(row)
             widgets.add(self.body, row)
         self.refresh()
         return self
@@ -116,7 +141,16 @@ class LibrarySheet(AppKit.NSObject):
     @objc.python_method
     def close(self):
         if self.embedded:
+            responder = self.window.firstResponder() if self.window is not None else None
+            inside = (isinstance(responder, AppKit.NSView)
+                      and (responder == self.body or responder.isDescendantOf_(self.body)))
             self.host.design_library_host.setHidden_(True)
+            if self.window is not None:
+                if hasattr(self.window, "key_loop_pending"):
+                    self.window.key_loop_pending = True
+                trigger = getattr(self.host, "saved_designs_button", None)
+                if inside and trigger is not None:
+                    self.window.makeFirstResponder_(trigger.view)
             return
         if self.window.sheetParent() is not None:
             self.window.sheetParent().endSheet_(self.window)
@@ -152,12 +186,16 @@ class LibrarySheet(AppKit.NSObject):
                 pace=lambda: settings["effect_pace"], effect_size=lambda: settings["effect_size"],
                 effect_size_fraction=lambda: settings["effect_size_fraction"])
             view.heightAnchor().constraintEqualToConstant_(130).setActive_(True)
+            view.setAccessibilityElement_(True)
+            view.setAccessibilityRole_(AppKit.NSAccessibilityImageRole)
             view.setAccessibilityLabel_(tr("Still preview of selected crossing design"))
             widgets.add(self.preview_host, view)
+        locked = self.flow.locked()
+        self.follow_note.set(tr(FOLLOW_NOTICE) if locked else tr("Saved on this computer · available offline"))
         for name in ("Rename", "Export", "Remove"):
             self.buttons[name].set_enabled(value is not None)
-        self.buttons["Apply"].set_enabled(value is not None and not self.flow.locked())
-        self.buttons["Undo"].set_enabled(self.flow.snapshot is not None and not self.flow.locked())
+        self.buttons["Apply"].set_enabled(value is not None and not locked)
+        self.buttons["Undo"].set_enabled(self.flow.snapshot is not None and not locked)
 
     @objc.python_method
     def guard(self, callback):
@@ -165,7 +203,13 @@ class LibrarySheet(AppKit.NSObject):
             callback()
             self.error.set("")
         except (OSError, TypeError, ValueError) as error:
-            self.error.set(str(error), ink="fault")
+            message = str(error)
+            self.error.set(message, ink="fault")
+            if isinstance(self.window, AppKit.NSWindow) and self.window.isKeyWindow():
+                AppKit.NSAccessibilityPostNotificationWithUserInfo(
+                    self.window, AppKit.NSAccessibilityAnnouncementRequestedNotification,
+                    {AppKit.NSAccessibilityAnnouncementKey: message,
+                     AppKit.NSAccessibilityPriorityKey: AppKit.NSAccessibilityPriorityHigh})
 
     @objc.python_method
     def text(self, title, caption, initial, confirm, callback):
@@ -178,6 +222,8 @@ class LibrarySheet(AppKit.NSObject):
         alert.setAccessoryView_(field)
         alert.addButtonWithTitle_(confirm)
         alert.addButtonWithTitle_(tr("Cancel"))
+        alert.layout()
+        alert.window().setInitialFirstResponder_(field)
         alert.beginSheetModalForWindow_completionHandler_(self.window,
             lambda result: self.guard(lambda: callback(field.stringValue()))
             if result == AppKit.NSAlertFirstButtonReturn else None)
@@ -238,6 +284,8 @@ class LibrarySheet(AppKit.NSObject):
             alert.setAccessoryView_(terms_view.accessory(330))
             alert.addButtonWithTitle_(tr("Choose export location…"))
             alert.addButtonWithTitle_(tr("Cancel"))
+            alert.layout()
+            alert.window().setInitialFirstResponder_(choice)
             def export(result):
                 if result != AppKit.NSAlertFirstButtonReturn:
                     return

@@ -601,6 +601,18 @@ class KeyRouteSettings(unittest.TestCase):
                         self.assertEqual(config_to_raw(reloaded)["crossing"]["media_policy"], policy)
                         self.assertEqual(panel_states.state(fresh.current(), "media-keys"), labels[policy])
 
+    def test_tray_startup_initialises_paired_setup_before_windows_input_listener(self):
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[2] / "mac_app" / "kvm_bridge_app.py").read_text(encoding="utf-8")
+        init_start = source.index("class TrayApp(")
+        init_end = source.index("def _update_found(", init_start)
+        tray_init = source[init_start:init_end]
+        setup_pos = tray_init.index("controller.paired_setup = setup_once.DesktopSetup(")
+        migrate_pos = tray_init.index("controller.paired_setup.migrate(")
+        listener_pos = tray_init.index("self.windows_input.sync(controller.cfg)")
+        self.assertLess(setup_pos, listener_pos)
+        self.assertLess(migrate_pos, listener_pos)
+
 
 if __name__ == "__main__":
     unittest.main()

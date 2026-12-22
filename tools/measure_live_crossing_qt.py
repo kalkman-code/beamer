@@ -28,9 +28,12 @@ stops early (INTERRUPTED) if console input arrives during the run.
 """
 
 import argparse
+import csv
+from datetime import datetime
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -127,6 +130,79 @@ def gpu_window(samples, start, end, key):
     if not values:
         return {"n": 0, "mean": None, "max": None}
     return {"n": len(values), "mean": round(sum(values) / len(values), 3), "max": round(max(values), 3)}
+
+
+def _parse_presentmon_time(value):
+    if not value:
+        return None
+    text = value.strip()
+    try:
+        # PresentMon --date_time format: YYYY-MM-DD HH:MM:SS.nnnnnnnnn
+        if "." in text:
+            head, frac = text.split(".", 1)
+            text = f"{head}.{frac[:6].ljust(6, '0')}"
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def _float_or_none(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.upper() in ("NA", "N/A", "NAN"):
+        return None
+    try:
+        parsed = float(text)
+        return parsed if math.isfinite(parsed) else None
+    except ValueError:
+        return None
+
+
+def decode_presentmon_log(raw):
+    """Decode PresentMon console output, which is UTF-16LE with BOM on Windows."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace").strip()
+    return raw.decode("utf-8", errors="replace").strip()
+
+
+def parse_presentmon_csv(path):
+    """Read PresentMon 2.x CSV rows into lightweight dicts with wall-clock timestamps."""
+    rows = []
+    if not Path(path).exists():
+        return rows
+    with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
+        for row in csv.DictReader(handle):
+            pid_text = (row.get("ProcessID") or row.get("ProcessId") or "").strip()
+            pid = int(pid_text) if pid_text.isdigit() else None
+            stamp = _parse_presentmon_time(row.get("CPUStartDateTime") or row.get("TimeInSeconds"))
+            rows.append({
+                "t": stamp,
+                "pid": pid,
+                "app": (row.get("Application") or "").strip(),
+                "mode": (row.get("PresentMode") or "").strip(),
+                "dropped": str(row.get("Dropped") or "0").strip() in ("1", "true", "True"),
+                "ms_between": _float_or_none(row.get("MsBetweenPresents") or row.get("FrameTime")),
+                "ms_display": _float_or_none(row.get("MsUntilDisplayed") or row.get("DisplayLatency")),
+            })
+    return rows
+
+
+def presentmon_window(rows, start, end, pids=None):
+    """Summarise PresentMon rows in [start, end], optionally filtered to `pids`."""
+    matched = [r for r in rows if r["t"] is not None and start <= r["t"] <= end
+               and (pids is None or r["pid"] in pids)]
+    between = [r["ms_between"] for r in matched if r["ms_between"] is not None]
+    display = [r["ms_display"] for r in matched if r["ms_display"] is not None]
+    modes = sorted({r["mode"] for r in matched if r["mode"]})
+    return {
+        "frames": len(matched),
+        "dropped": sum(1 for r in matched if r["dropped"]),
+        "ms_between_p50": round(percentile(between, 0.5), 3) if between else None,
+        "ms_between_p95": round(percentile(between, 0.95), 3) if between else None,
+        "ms_display_p95": round(percentile(display, 0.95), 3) if display else None,
+        "present_modes": modes,
+    }
 
 
 def idle_gate(idle_seconds, notification_state, input_desktop, required):
@@ -406,7 +482,8 @@ def live(args):
     if args.offscreen_smoke:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
     report = {"schema": 1, "tool": "tools/measure_live_crossing_qt.py", "python": sys.version,
-              "platform": sys.platform, "offscreen_smoke": args.offscreen_smoke, "gate": [],
+              "platform": sys.platform, "offscreen_smoke": args.offscreen_smoke,
+              "reduced_motion": bool(args.reduced_motion), "gate": [],
               "status": None, "rows": []}
     out_path = folder / "live-crossing.json"
 
@@ -434,6 +511,8 @@ def live(args):
     from PySide6.QtWidgets import QApplication
     import effect_overlay
     import edge_glow
+    if args.reduced_motion:
+        effect_overlay.system_reduced_motion = lambda: True
     from core import cursor_dissolve, effects
     from core import return_edge as crossing
     from frame_clock import refresh_rate
@@ -582,6 +661,10 @@ def live(args):
     report["overlays_created"] = 1
 
     sampler = None
+    presentmon_proc = None
+    presentmon_session = f"BeamerDESJ1-{os.getpid()}"
+    presentmon_csv = folder / "presentmon.csv"
+    presentmon_log = folder / "presentmon.log"
     stop_file = folder / "gpu.stop"
     gpu_path = folder / "gpu-samples.jsonl"
     dwm_pid = None
@@ -595,6 +678,32 @@ def live(args):
                                     "--pid", str(dwm_pid or 0), "--interval", str(args.gpu_interval)],
                                    creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)
         report["pids"]["gpu_sampler"] = sampler.pid
+        if args.presentmon:
+            exe = shutil.which("presentmon") or shutil.which("presentmon.exe")
+            if not exe:
+                report["presentmon"] = {"status": "not_installed"}
+            else:
+                log_handle = open(presentmon_log, "w", encoding="utf-8")
+                presentmon_proc = subprocess.Popen(
+                    [exe, "--session_name", presentmon_session, "--stop_existing_session",
+                     "--v2_metrics", "--date_time", "--no_console_stats",
+                     "--output_file", str(presentmon_csv)],
+                    stdout=log_handle, stderr=subprocess.STDOUT,
+                    creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL,
+                )
+                time.sleep(0.5)
+                rc = presentmon_proc.poll()
+                if rc is not None:
+                    log_handle.close()
+                    text = decode_presentmon_log(presentmon_log.read_bytes())
+                    status = "access_denied" if "access denied" in text.lower() else "failed"
+                    report["presentmon"] = {"status": status, "returncode": rc, "exe": exe, "output": text}
+                    presentmon_proc = None
+                else:
+                    report["presentmon"] = {"status": "recording", "exe": exe, "session": presentmon_session,
+                                            "pid": presentmon_proc.pid}
+                    report["pids"]["presentmon"] = presentmon_proc.pid
+                    presentmon_proc._log_handle = log_handle
 
     def wait(seconds):
         loop = QEventLoop()
@@ -746,6 +855,28 @@ def live(args):
         for row in report["rows"]:
             row["gpu"] = {key: gpu_window(samples, row["t_start"], row["t_end"], key)
                           for key in ("ours_3d", "dwm_3d", "total_3d")}
+    if presentmon_proc is not None:
+        exe = report["presentmon"]["exe"]
+        subprocess.run([exe, "--session_name", presentmon_session, "--terminate_existing_session"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=subprocess.CREATE_NO_WINDOW, timeout=10, check=False)
+        try:
+            presentmon_proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            presentmon_proc.kill()
+        presentmon_proc._log_handle.close()
+        pm_rows = parse_presentmon_csv(presentmon_csv)
+        target_pids = {pid for pid in (os.getpid(), dwm_pid) if pid}
+        report["presentmon"]["status"] = "recorded"
+        report["presentmon"]["total_rows"] = len(pm_rows)
+        report["presentmon"]["ours_rows"] = sum(1 for r in pm_rows if r["pid"] == os.getpid())
+        report["presentmon"]["dwm_rows"] = sum(1 for r in pm_rows if dwm_pid and r["pid"] == dwm_pid)
+        for row in report["rows"]:
+            row["presentmon"] = {
+                "ours": presentmon_window(pm_rows, row["t_start"], row["t_end"], {os.getpid()}),
+                "dwm": presentmon_window(pm_rows, row["t_start"], row["t_end"], {dwm_pid}) if dwm_pid else None,
+                "all": presentmon_window(pm_rows, row["t_start"], row["t_end"], None),
+            }
     for row in report["rows"]:
         row.pop("dwm_before", None)
         row.pop("dwm_after", None)
@@ -773,6 +904,10 @@ def main():
     parser.add_argument("--limit-seconds", type=float, default=10.0)
     parser.add_argument("--gpu-interval", type=float, default=0.1)
     parser.add_argument("--offscreen-smoke", action="store_true")
+    parser.add_argument("--reduced-motion", action="store_true",
+                        help="run live cases with EffectOverlay reduced motion enabled")
+    parser.add_argument("--presentmon", action="store_true",
+                        help="attach PresentMon ETW capture during the Windows live run")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--gpu-sampler", help=argparse.SUPPRESS)
     parser.add_argument("--stop-file", help=argparse.SUPPRESS)

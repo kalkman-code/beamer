@@ -311,7 +311,7 @@ def reset_display(value, computer, display, displays):
                 if high == 1 and ends[piece["side"]] in corners:
                     high = math.nextafter(1.0, 0.0)
                 piece["span"] = [low, high]
-            path = [piece for piece in path if piece["span"][0] < piece["span"][1]]
+            path = [piece for piece in path if piece["span"][1] - piece["span"][0] > drawn.MIN_SPAN]
             for start in range(0, len(path), MAX_PIECES):
                 result["zones"].append(dict(candidate, id=identity(row["id"]),
                                             path=path[start:start + MAX_PIECES]))
@@ -375,7 +375,7 @@ def compile_runtime(value, computer, *, display_targets=None, unavailable_target
         for index, piece in enumerate(pieces):
             action_id = zone["id"] if len(pieces) == 1 else f"{zone['id']}-piece-{index + 1}"
             if job["kind"] == "cross":
-                if piece["side"] is None:
+                if piece["side"] is None or return_edge.normalise_contact_span(piece["span"]) is None:
                     continue
                 runtime_zone = {"peer": job["target"], "kind": "edge", "drawn": True,
                                 "side": piece["side"], "contact_span": list(piece["span"])}
@@ -397,6 +397,60 @@ def compile_runtime(value, computer, *, display_targets=None, unavailable_target
                 runtime_zone["display"] = notch["display"]
             result["zones"].append(runtime_zone)
     return result
+
+
+def held_regions(value, computer):
+    """Compile explicit 'Keep pointer here' (job=None / blocked) regions for boundary evaluation."""
+    document = normalise(value)
+    claims = [zone for zone in document["zones"] if zone["computer"] == computer]
+    regions = []
+    active_corners = {(zone["display"], zone["corner"]) for zone in claims
+                      if zone.get("shape") == "corner" and zone["job"] is not None}
+    for zone in claims:
+        if zone.get("shape") == "corner" and zone["job"] is None:
+            regions.append({"kind": "corner", "display": zone["display"],
+                            "corner": zone["corner"], "edge": zone["edge"]})
+    by_edge = {}
+    other_by_edge = {}
+    for zone in claims:
+        if zone.get("shape") == "corner":
+            continue
+        bucket = by_edge if zone["job"] is None else other_by_edge
+        for piece in zone["path"]:
+            bucket.setdefault((zone["display"], piece["side"]), []).append(list(piece["span"]))
+    starts = {"left": "top_left", "right": "top_right", "top": "top_left", "bottom": "bottom_left"}
+    ends = {"left": "bottom_left", "right": "bottom_right", "top": "top_right", "bottom": "bottom_right"}
+    for (display, side), spans in by_edge.items():
+        others = other_by_edge.get((display, side), ())
+        ordered = sorted(spans, key=lambda item: (item[0], item[1]))
+        merged = []
+        for low, high in ordered:
+            if (merged and low - merged[-1][1] <= drawn.MIN_SPAN
+                    and not any(drawn.overlaps(other, [merged[-1][1], low]) for other in others)):
+                merged[-1][1] = max(merged[-1][1], high)
+            else:
+                merged.append([low, high])
+        for low, high in merged:
+            if low <= EASY_TOLERANCE and not any(drawn.overlaps(other, [0.0, low]) for other in others):
+                low = 0.0
+            if high >= 1.0 - EASY_TOLERANCE and not any(drawn.overlaps(other, [high, 1.0]) for other in others):
+                high = 1.0
+            if high - low <= drawn.MIN_SPAN:
+                continue
+            whole = low == 0.0 and high == 1.0
+            blocked_corners = []
+            if low == 0.0 and (display, starts[side]) not in active_corners and (None, starts[side]) not in active_corners:
+                blocked_corners.append(starts[side])
+            if high == 1.0 and (display, ends[side]) not in active_corners and (None, ends[side]) not in active_corners:
+                blocked_corners.append(ends[side])
+            regions.append({"kind": "edge", "display": display, "side": side,
+                            "contact_span": [low, high], "whole": whole,
+                            "corners": blocked_corners})
+    for notch in document["notches"]:
+        if (notch["computer"] == computer and isinstance(notch["job"], dict)
+                and notch["job"].get("kind") == "blocked"):
+            regions.append({"kind": "notch", "display": notch["display"]})
+    return regions
 
 
 def local_wrap_document(document, computer, display, sides, enabled, *, zone_id,
@@ -441,7 +495,7 @@ def mask_automatic_zones(zones, document, computer):
     output = []
     for source in zones:
         zone = dict(source)
-        if "contact_span" in zone and _span(zone["contact_span"]) is None:
+        if "contact_span" in zone and return_edge.normalise_contact_span(zone["contact_span"]) is None:
             continue
         display = zone.get("display")
         if zone.get("kind") == "notch" and any(
@@ -464,7 +518,8 @@ def mask_automatic_zones(zones, document, computer):
                        and (display is None or claim["display"] is None or claim["display"] == display)
                        for piece in claim["path"] if piece["side"] == side]
             if covered:
-                contact = _span(zone.get("contact_span"))
+                checked_contact = return_edge.normalise_contact_span(zone.get("contact_span"))
+                contact = list(checked_contact) if checked_contact is not None else None
                 if contact is None:
                     parts = zone.get("parts")
                     if isinstance(parts, list):
@@ -918,7 +973,37 @@ def easy_set_corner(document, computer, display, corner, job=None, *, clear=Fals
         zones = [zone for zone in base["zones"]
                  if not ((zone["computer"], zone["display"]) == (computer, display)
                          and zone.get("shape") == "corner" and zone["corner"] == corner)]
-        return normalise({"version": VERSION, "zones": zones, "notches": base["notches"]})
+        corner_edges = {
+            "top_left": {"top": "start", "left": "start"},
+            "top_right": {"top": "end", "right": "start"},
+            "bottom_left": {"bottom": "start", "left": "end"},
+            "bottom_right": {"bottom": "end", "right": "end"},
+        }[corner]
+        quantum = 10 ** -drawn.SPAN_PLACES
+        high_trim = round(1.0 - quantum, drawn.SPAN_PLACES)
+        restored = []
+        for zone in zones:
+            if (zone["computer"], zone["display"]) != (computer, display) or zone.get("shape") == "corner":
+                restored.append(zone)
+                continue
+            new_path = []
+            changed_path = False
+            for piece in zone["path"]:
+                end = corner_edges.get(piece["side"])
+                low, high = piece["span"]
+                if end == "start" and abs(low - quantum) <= 1e-9:
+                    low = 0.0
+                    changed_path = True
+                elif end == "end" and abs(high - high_trim) <= 1e-9:
+                    high = 1.0
+                    changed_path = True
+                new_path.append({"side": piece["side"], "span": [low, high]})
+            candidate = dict(zone, path=new_path) if changed_path else zone
+            if changed_path and any(_conflicts(candidate, other) for other in zones if other["id"] != zone["id"]):
+                restored.append(zone)
+            else:
+                restored.append(candidate)
+        return normalise({"version": VERSION, "zones": restored, "notches": base["notches"]})
     used = {zone["id"] for zone in base["zones"]}
     zone_id = _easy_zone_id(used, computer, display, corner)
     return paint_corner(base, computer, display, corner, job, zone_id=zone_id)

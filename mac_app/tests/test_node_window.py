@@ -1,11 +1,14 @@
 """AppKit Node controls without ordering a window onto the user's desktop."""
 
 import copy
+import gc
 import unittest
+import weakref
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import AppKit
+import objc
 
 from node_window import NodeWindow, BeamerNodeWindowDelegate
 
@@ -152,6 +155,27 @@ class NodeWindowTests(unittest.TestCase):
         self.assertIn("Input allowed locally", self.shell.permissions.stringValue())
         self.assertIn("Revision: 9", self.shell.parent_link.stringValue())
         self.assertEqual(640, self.shell.window.minSize().width)
+
+    def test_discarded_shell_is_collected_after_close(self):
+        session = Session()
+        with objc.autorelease_pool():
+            shell = NodeWindow(session)
+            self.click(shell.pause_button)
+            self.assertEqual(["pause"], session.calls)
+            self.click(shell.leave_button)
+            self.assertFalse(shell.confirmation.isHidden())
+            pause_action = shell.pause_button.target()
+            leave_action = shell.leave_button.target()
+            reference = weakref.ref(shell)
+            shell.window.close()
+            del shell
+            gc.collect()
+        gc.collect()
+        self.assertIsNone(reference(), 'Native action callbacks retain the discarded shell')
+        calls_before = len(session.calls)
+        pause_action.fire_(None)
+        leave_action.fire_(None)
+        self.assertEqual(calls_before, len(session.calls))
 
 
 if __name__ == "__main__":

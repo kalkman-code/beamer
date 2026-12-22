@@ -1,6 +1,10 @@
 """Face, measurement and launch pre-warm caches added for Mac page-switch performance (09-12-2026)."""
+import gc
 import sys
+import threading
 import unittest
+from unittest import mock
+import weakref
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -8,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import AppKit
+import objc
 from Foundation import NSDate, NSRunLoop
 
 AppKit.NSApplication.sharedApplication()
@@ -69,12 +74,17 @@ def drain(seconds):
     NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(seconds))
 
 
+def _dispose_control(control):
+    with objc.autorelease_pool():
+        control.dispose()
+    gc.collect()
+
+
 class LaunchPrewarmTests(unittest.TestCase):
     def control(self, stack):
         from mac_app.tests.test_window_geometry import offscreen_control_window
         control = offscreen_control_window(paired=True, cleanup=stack.callback, preload=False)
-        stack.callback(control.appearance_watch.stop)
-        stack.callback(control.window.close)
+        stack.callback(_dispose_control, control)
         self.assertFalse(control.window.isVisible())
         self.assertNotIn("crossing", control.pages)
         return control
@@ -89,7 +99,7 @@ class LaunchPrewarmTests(unittest.TestCase):
                 drain(.01)
             self.assertIn("crossing", control.pages)
             self.assertIsNone(control._prewarm_timer)
-            self.assertNotIn("crossing", control._mounted_pages)
+            self.assertNotIn("crossing", control._visited_pages)
             self.assertFalse(control._page_warming)
             # The page is still mounted and shown by an ordinary visit.
             control._select_page("crossing")
@@ -117,6 +127,198 @@ class LaunchPrewarmTests(unittest.TestCase):
             control._ensure_page("app")
             control.prewarm_page("app", delay=0)
             self.assertIsNone(control._prewarm_timer)
+
+    def test_window_will_close_invalidates_prewarm_timer(self):
+        with ExitStack() as stack:
+            control = self.control(stack)
+            control.prewarm_page("crossing", delay=60)
+            timer = control._prewarm_timer
+            self.assertIsNotNone(timer)
+            self.assertTrue(timer.isValid())
+            control.windowWillClose_(None)
+            self.assertIsNone(control._prewarm_timer)
+            self.assertFalse(timer.isValid())
+
+
+class ControlWindowReclamationTests(unittest.TestCase):
+    def test_appearance_watch_stop_clears_callback_and_allows_reclamation(self):
+        class Owner:
+            def __init__(self):
+                self.seen = []
+                self.watch = theme.AppearanceWatch.alloc().initWithCallback_(lambda: self.seen.append(1))
+
+        with objc.autorelease_pool():
+            owner = Owner()
+            owner_ref = weakref.ref(owner)
+            watch_ref = objc.WeakRef(owner.watch)
+            owner.watch.observeValueForKeyPath_ofObject_change_context_(
+                "effectiveAppearance", None, None, None
+            )
+            self.assertEqual(owner.seen, [1])
+            owner.watch.stop()
+            self.assertIsNone(owner.watch.callback)
+            owner.watch.stop()
+            owner.watch.observeValueForKeyPath_ofObject_change_context_(
+                "effectiveAppearance", None, None, None
+            )
+            self.assertEqual(owner.seen, [1])
+            del owner
+            gc.collect()
+        gc.collect()
+        with objc.autorelease_pool():
+            gc.collect()
+        self.assertIsNone(owner_ref(), "AppearanceWatch retained its callback owner after stop()")
+        self.assertIsNone(watch_ref(), "AppearanceWatch was not reclaimed after stop()")
+
+    def test_disposed_control_window_is_reclaimed_and_scroller_notification_is_inert(self):
+        from mac_app.tests.test_window_geometry import offscreen_control_window
+
+        for preload in (False, True):
+            with self.subTest(preload=preload):
+                with ExitStack() as stack:
+                    with objc.autorelease_pool():
+                        control = offscreen_control_window(paired=True, cleanup=stack.callback, preload=preload)
+                        if not preload:
+                            control.prewarm_page("crossing", delay=60)
+                        control_ref = objc.WeakRef(control)
+                        window_ref = objc.WeakRef(control.window)
+                        watch_ref = objc.WeakRef(control.appearance_watch)
+                        control.dispose()
+                        control.dispose()
+                        del control
+                        gc.collect()
+                    gc.collect()
+                    with objc.autorelease_pool():
+                        gc.collect()
+                self.assertIsNone(control_ref(), f"ControlWindow(preload={preload}) was retained after dispose()")
+                self.assertIsNone(window_ref(), f"NSWindow(preload={preload}) was retained after dispose()")
+                self.assertIsNone(watch_ref(), f"AppearanceWatch(preload={preload}) was retained after dispose()")
+                AppKit.NSNotificationCenter.defaultCenter().postNotificationName_object_(
+                    AppKit.NSPreferredScrollerStyleDidChangeNotification, None
+                )
+                drain(.01)
+
+    def test_disposed_control_window_ignores_fresh_probe_and_audio_permission_callbacks(self):
+        import mac_permissions
+        from PyObjCTools import AppHelper
+        from mac_app.tests.test_window_geometry import offscreen_control_window
+
+        with ExitStack() as stack:
+            started = threading.Event()
+            release = threading.Event()
+            done = threading.Event()
+            stack.callback(release.set)
+
+            def fake_probe(_key, audio_helper=None):
+                started.set()
+                release.wait(5)
+                try:
+                    return True
+                finally:
+                    done.set()
+
+            with mock.patch.object(mac_permissions, "probe_permission_fresh", side_effect=fake_probe):
+                with objc.autorelease_pool():
+                    control = offscreen_control_window(paired=True, cleanup=stack.callback, preload=False)
+                    control._permission_probe_fn = None
+                    with mock.patch.object(control.window, "isVisible", return_value=True):
+                        control._fresh_probe_state("input_monitoring", "denied")
+                    self.assertTrue(started.wait(5))
+                    control_ref = objc.WeakRef(control)
+                    control.dispose()
+                    del control
+                    gc.collect()
+                gc.collect()
+                with objc.autorelease_pool():
+                    gc.collect()
+                release.set()
+                self.assertTrue(done.wait(5))
+                drain(.05)
+        gc.collect()
+        with objc.autorelease_pool():
+            gc.collect()
+        self.assertIsNone(control_ref())
+
+        with ExitStack() as stack:
+            started = threading.Event()
+            release = threading.Event()
+            done = threading.Event()
+            stack.callback(release.set)
+
+            def fake_request(_direction, _endpoint):
+                started.set()
+                release.wait(5)
+                done.set()
+
+            with objc.autorelease_pool():
+                control = offscreen_control_window(paired=True, cleanup=stack.callback, preload=False)
+                control._start_audio_permission_request("system_audio", "out", fake_request)
+                self.assertTrue(started.wait(5))
+                control_ref = objc.WeakRef(control)
+                control.dispose()
+                del control
+                gc.collect()
+            gc.collect()
+            with objc.autorelease_pool():
+                gc.collect()
+            release.set()
+            self.assertTrue(done.wait(5))
+            drain(.05)
+        gc.collect()
+        with objc.autorelease_pool():
+            gc.collect()
+        self.assertIsNone(control_ref())
+
+        with ExitStack() as stack:
+            with objc.autorelease_pool():
+                control = offscreen_control_window(paired=True, cleanup=stack.callback, preload=False)
+                control.dispose()
+                AppHelper.callAfter(control._finish_fresh_probe, "input_monitoring", True)
+                AppHelper.callAfter(control._audio_permission_finished)
+                drain(.05)
+                del control
+            gc.collect()
+
+    def test_dispose_tears_down_views_held_in_page_deck_entering(self):
+        from mac_app.tests.test_window_geometry import offscreen_control_window
+
+        def walk(root):
+            found, pending = [], [root]
+            while pending:
+                view = pending.pop()
+                found.append(view)
+                pending.extend(view.subviews())
+            return found
+
+        with ExitStack() as stack:
+            with objc.autorelease_pool():
+                control = offscreen_control_window(paired=True, cleanup=stack.callback, preload=False)
+                control._ensure_page("computers")
+                page = control.pages["computers"]
+                before = walk(page)
+                while not control.page_deck.mounted("computers"):
+                    self.assertTrue(control.page_deck.enter("computers", page))
+                self.assertIn("computers", control.page_deck._entering)
+                present = {id(view) for view in walk(page)}
+                detached = [
+                    view for view in before
+                    if id(view) not in present
+                    and view.superview() is not None
+                    and not isinstance(view.superview(), (AppKit.NSScrollView, AppKit.NSSplitView))
+                ]
+                self.assertTrue(detached)
+                deck = control.page_deck
+                control_ref = objc.WeakRef(control)
+                control.dispose()
+                still_attached = [view for view in detached if view.superview() is not None]
+                self.assertEqual(still_attached, [])
+                self.assertEqual(deck._entering, {})
+                del page, before, detached, still_attached, deck, control
+                gc.collect()
+            gc.collect()
+            with objc.autorelease_pool():
+                gc.collect()
+        self.assertIsNone(control_ref())
 
 
 if __name__ == "__main__":

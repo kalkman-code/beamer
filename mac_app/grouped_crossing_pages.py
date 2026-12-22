@@ -611,7 +611,7 @@ def apply(owner, page_key, page):
         old = module.view
         children = list(module.body.arrangedSubviews())
         if module is owner.own_screens_module:
-            children = [view for view in children[1:] if view is not owner.own_screens_resistance_box.view]
+            children = children[1:]
         if hasattr(owner, 'crossing_mode_field'):
             children = [view for view in children if view is not owner.crossing_mode_field]
         root = widgets.stack(spacing=0)
@@ -647,10 +647,11 @@ def apply(owner, page_key, page):
     crossing.main.insertArrangedSubview_atIndex_(editor, 0)
     detach(crossing.arrange_button.view)
     crossing.arrange_button.view.setHidden_(True)
-    identify = owner.identify_screens_button.view
-    detach(identify)
-    widgets.hug(identify)
-    map_panel.heading_row.addArrangedSubview_(identify)
+    for button in (owner.identify_screens_button, owner.fit_map_button, owner.match_real_sizes_button):
+        view = button.view
+        detach(view)
+        widgets.hug(view)
+        map_panel.heading_row.addArrangedSubview_(view)
 
     # Quiet banners for Advanced active, upgrade notice, and Shared desk custom zones.
     crossing.advanced_active_banner_view = banner_row(
@@ -945,6 +946,7 @@ def apply(owner, page_key, page):
         tr('Pause edge crossing for these apps'), owner.crossing_exclusions_box,
         tr('Enter app names or bundle IDs separated by commas. Switching shortcuts still work.')))
     exclusions.add(owner.crossing_exclusions_feedback.view)
+    exclusions.add(owner.crossing_exclusions_status.view)
     if owner.crossing_modifier_choice is not None:
         guard.add(OptionRow(tr('Hold a modifier to cross'), owner.crossing_modifier_choice.view))
     drag = guard.add(_switch(owner.dragging_box, description=tr(

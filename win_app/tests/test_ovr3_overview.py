@@ -62,27 +62,53 @@ class OverviewOVR3(test_map160.PageMap):
                    abs(image.pixelColor(x, y).blue() - signal.blue())) < 30
         )
 
-    def test_summary_keeps_only_daily_switches_and_reveals_details_without_saving(self):
+    def test_quick_controls_and_connection_details_have_separate_homes(self):
         self.prepare()
         page = self.overview()
         self.assertEqual(set(page.controls), {'profile', 'crossing', 'send', 'receive'})
         self.assertEqual(set(page.links), {'computers'})
         before = Path(self.window.config_path).read_bytes()
-        self.assertFalse(page.more.is_open)
+        quick = page.groups['quick']
+        self.assertEqual(quick.rows, [page.rows[key] for key in ('crossing', 'send', 'receive')])
+        self.assertFalse(quick.isAncestorOf(page.connection_details))
         self.assertFalse(page.node_switch.isVisibleTo(self.window))
+        self.assertFalse(page.fields.isVisibleTo(self.window))
         for key in ('crossing', 'send', 'receive'):
             self.assertTrue(page.controls[key].isVisibleTo(self.window))
             self.assertTrue(page.reasons[key].text())
-        self.click(page.more.button)
+        self.click(page.connection_link)
+        self.assertEqual(self.window._page, 'computers')
+        section = self.window.settings_destinations['computers', 'connection'][0]
+        self.assertTrue(section.isAncestorOf(page.connection_details))
         self.assertTrue(page.node_switch.isVisibleTo(self.window))
         self.assertTrue(page.fields.isVisibleTo(self.window))
-        self.click(page.more.button)
+        self.assertEqual({key for key, card in page.live_fields.items() if card.isVisible()},
+                         {key for key, _, _ in page._field_data})
+        self.assertTrue(page.node_policy.isVisibleTo(self.window))
+        self.back_in_settings()
+        self.assertEqual(self.window._page, 'overview')
+        self.assertFalse(page.connection_details.isVisibleTo(self.window))
         self.assertEqual(Path(self.window.config_path).read_bytes(), before)
+
+    def test_connection_tiles_refresh_on_computers_without_visiting_overview(self):
+        window = self.window
+        self.click(window.sidebar._buttons['computers'])
+        page = window.overview_page
+        self.assertEqual(window._page, 'computers')
+        self.assertTrue(page.fields.isVisibleTo(window))
+        with patch.object(window, '_settings_window_active', return_value=True):
+            for status in ('Input on this PC', 'Driving the paired computer'):
+                with self.subTest(status=status), patch.object(window, '_drive_status', return_value=status):
+                    window._refresh_window()
+                    fixture.settle(self.app)
+                    self.assertEqual(page.live_fields['input'].value.accessibleName(), status)
+                    self.assertTrue(page.live_fields['input'].isVisibleTo(window))
+        self.assertFalse(page.quick.isVisibleTo(window))
 
     def test_node_status_keeps_the_standard_card_text_inset(self):
         self.prepare()
         page = self.overview()
-        self.click(page.more.button)
+        self.click(page.connection_link)
         card = page.node_card
         status = QRect(page.node_status.mapTo(card, QPoint()), page.node_status.size())
         self.assertEqual(status.left(), page.node_switch.mapTo(card, QPoint()).x())
@@ -96,8 +122,7 @@ class OverviewOVR3(test_map160.PageMap):
                 self.window.resize(*size)
                 page.refresh()
                 fixture.settle(self.app)
-                for spacing in (page.quick_grid.verticalSpacing(), page.field_grid.verticalSpacing(),
-                                page.panel.layout().spacing()):
+                for spacing in (page.quick_grid.verticalSpacing(), page.panel.layout().spacing()):
                     self.assertGreaterEqual(spacing, 40)
                     self.assertLessEqual(spacing, 48)
 
@@ -242,7 +267,8 @@ class OverviewOVR3(test_map160.PageMap):
             self.assertTrue(page.node_switch.isEnabled())
             self.assertFalse(page.node_switch.isChecked())
             self.assertTrue(page.groups['profile'].isVisibleTo(window))
-            QTest.mouseClick(page.node_switch, Qt.MouseButton.LeftButton)
+            self.click(page.connection_link)
+            self.click(page.node_switch)
             paired.drain()
             self.assertEqual(node.load_record(paired.documents[HERE])['status'], 'active')
             self.assertEqual(paired.documents[HERE]['crossing']['resistance_px'], 297)
@@ -252,17 +278,20 @@ class OverviewOVR3(test_map160.PageMap):
             self.assertFalse(page.attention_link.isEnabled())
             QTest.mouseClick(page.attention_link, Qt.MouseButton.LeftButton)
             fixture.settle(self.app)
-            self.assertEqual(window._page, 'overview')
+            self.assertEqual(window._page, 'computers')
             self.assertTrue(page.groups['profile'].isHidden())
             self.assertFalse(page.profile_manage.isEnabled())
             self.assertIn('Settings follow', page.node_status.text())
             window.resize(*window.minimumSize().toTuple())
             fixture.settle(self.app)
-            scroll = window.stack.currentWidget()
-            self.assertTrue(page.more.is_open)
-            self.assertTrue(all(page.rows[key].isHidden() for key in model.QUICK_HELP))
-            self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+            self.reveal(page.node_status)
             self.assertTrue(page.node_status.visibleRegion().contains(page.node_status.rect()))
+            self.back_in_settings()
+            self.assertEqual(window._page, 'overview')
+            self.assertTrue(all(page.rows[key].isHidden() for key in model.QUICK_HELP))
+            self.assertTrue(page.connection_link.isEnabled())
+            self.click(page.connection_link)
+            self.reveal(page.node_switch)
             self.capture_state('Parent policy applied and local controls are read-only', page.node_switch)
             managed = NodeWindow(session, restart=lambda: restarted.append('full'))
             self.addCleanup(managed.close)
@@ -283,9 +312,10 @@ class OverviewOVR3(test_map160.PageMap):
             self.assertFalse(page.node_switch.isChecked())
             self.assertTrue(page.controls['send'].isEnabled())
             self.assertTrue(page.attention_link.isEnabled())
-            self.assertTrue(page.groups['profile'].isVisibleTo(window))
             self.assertTrue(page.profile_manage.isEnabled())
-            self.capture_state('Full Overview after local control is restored', page.node_switch)
+            self.back_in_settings()
+            self.assertTrue(page.groups['profile'].isVisibleTo(window))
+            self.capture_state('Full Overview after local control is restored', page.controls['send'])
         self.assertEqual(restarted, ['node', 'full'])
 
     def test_manage_selected_computer_waits_for_the_first_node_refresh(self):
@@ -307,6 +337,7 @@ class OverviewOVR3(test_map160.PageMap):
         with patch.object(overview_page.OverviewPage, 'refresh_node', lambda *_args: None), \
                 patch.object(sys, 'excepthook', lambda *info: faults.append(info[1])):
             page = overview_page.OverviewPage(self.window, layout)
+            layout.addWidget(page.connection_details)
             host.resize(900, 640)
             host.show()
             fixture.settle(self.app)
@@ -401,7 +432,8 @@ class OverviewOVR3(test_map160.PageMap):
         if minimum_height:
             self.assertTrue(page.connection_metrics.isHidden())
         self.assertFalse(page.quick.isHidden())
-        self.assertEqual(page.node_switch.isVisibleTo(window), page.more.is_open)
+        self.assertFalse(page.node_switch.isVisibleTo(window))
+        self.assertFalse(page.connection_details.isVisibleTo(window))
         groups = {group for group, _title, _rows in model.GROUPS
                   if group == 'computers' or not context_only}
         expected = {key for group, _title, rows in model.GROUPS if group in groups for key, _caption, _kind in rows}
@@ -409,10 +441,8 @@ class OverviewOVR3(test_map160.PageMap):
         groups.add('profile')
         visible_rows = {key for key, row in page.rows.items() if row.isVisibleTo(window)}
         self.assertEqual(visible_rows, expected | {'computers'} | ({'readiness'} if attention else set()))
-        views = {'panel': page.panel, 'pair': page.pair, 'more': page.more.button,
+        views = {'panel': page.panel, 'pair': page.pair,
                  'manage/profile': page.profile_manage, 'scope/profile': page.profile_scope}
-        if page.more.is_open:
-            views['node'] = page.node_switch
         if page.history.isVisibleTo(window):
             views['chart'] = page.history
         for key, group in page.groups.items():
@@ -595,7 +625,6 @@ class OverviewOVR3(test_map160.PageMap):
             cards.append(('attention', page.attention, 0))
         cards.extend((f'field:{key}', card, 12) for key, card in page.live_fields.items()
                      if card.isVisibleTo(self.window))
-        cards.append(('node', page.node_switch.parentWidget(), 8))
         for key, card, inset in cards:
             containers.append(dict(id='overview-card:' + key, rect=[0, 0, card.width(), card.height()],
                                    minInset=inset, texts=collector.text_records(card, card, [])))
@@ -717,7 +746,6 @@ class OverviewOVR3(test_map160.PageMap):
                     self.assertEqual(rect(page.delay).left(), inset)
                     self.assertTrue(page.history.isHidden())
                     self.assertGreaterEqual(rect(link).top() - title.bottom(), 5)
-                    self.assertFalse(page.more.is_open)
                     self.assertFalse(node.isVisibleTo(window))
                     self.assertGreater(card.mapTo(window, QPoint()).y(), page.header.mapTo(window, QPoint()).y())
                     self.assertEqual(QAccessible.queryAccessibleInterface(heading).text(QAccessible.Text.Name),
@@ -764,12 +792,8 @@ class OverviewOVR3(test_map160.PageMap):
                 page.refresh()
                 fixture.settle(self.app)
                 shown = set(page._section_keys[1])
-                fields = set(page._field_keys[1])
-                for field, section in {'audio': 'audio', 'phones': 'mobile'}.items():
-                    if section in shown:
-                        self.assertNotIn(field, fields)
-                columns = page._field_keys[0]
-                self.assertEqual(len(fields) % columns, 0, (len(fields), columns))
+                self.assertFalse(page.fields.isVisibleTo(window))
+                self.assertFalse(page.panel.isAncestorOf(page.fields))
                 self.assertTrue(page.history.isHidden())
                 for key in shown:
                     card = page.groups[key]
@@ -1002,9 +1026,9 @@ class OverviewOVR3(test_map160.PageMap):
                     self.assertEqual(fields, model.LATENCY_FIELDS[:len(fields)])
                 else:
                     self.assertEqual(fields, expected, (scheme, width, page.panel.width()))
-                self.assertFalse(page.more.is_open)
                 self.assertFalse(any(card.isVisible() for card in page.live_fields.values()))
-                page.more.set_open(True)
+                self.click(page.connection_link)
+                self.assertEqual(window._page, 'computers')
                 fixture.settle(self.app)
                 live = [key for key, card in page.live_fields.items() if card.isVisible()]
                 self.assertEqual(live, [key for key, _, _ in page._field_data])
@@ -1014,7 +1038,8 @@ class OverviewOVR3(test_map160.PageMap):
                     self.assertEqual(page.live_fields['address'].value.text(), page.endpoint.text())
                 if width >= 1440:
                     self.assertIn('phones', live)  # This fixture enables phones.
-                page.more.set_open(False)
+                self.back_in_settings()
+                self.assertEqual(window._page, 'overview')
                 fixture.settle(self.app)
                 for key in fields:
                     self.assertGreater(page.latency_fields[key].width(), 0, key)
@@ -1453,7 +1478,7 @@ class OverviewOVR3(test_map160.PageMap):
     def test_node_policy_button_uses_available_row_width(self):
         window = self.window
         page = self.overview()
-        self.click(page.more.button)
+        self.click(page.connection_link)
         peer = dict(window._peer_entries[0], name='DESK-WIN11', label='')
         settings = {'peers': [peer]}
         for size in ((1700, 1000), (900, 640)):

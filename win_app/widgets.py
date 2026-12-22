@@ -214,10 +214,11 @@ def layout_slot(layout, control):
 def detach_widget(widget):
     parent = widget.parentWidget()
     if parent is not None:
-        # Explicit removal runs PySide's item invalidation; implicit Qt reparenting bypasses it.
         for layout in parent.findChildren(QLayout):
-            if layout.indexOf(widget) >= 0:
-                layout.removeWidget(widget)
+            index = layout.indexOf(widget)
+            if index >= 0:
+                take_widget(layout, index)
+                layout.invalidate()
                 break
     return widget
 
@@ -1564,7 +1565,7 @@ class HighlightButton(QPushButton):
     """A button whose words are child widgets in its own row, such as a caption and a chevron.
 
     The hover, pressed and focus fills paint the button's whole box, and style sheet padding never
-    reaches child widgets. So the row itself keeps tokens.STATE_PADDING inside every edge, and the
+    reaches child widgets. So the row itself keeps tokens.LINK_PADDING inside every edge, and the
     button asks for its content's width: a fill never touches the words, and never spans the spare
     width of the row it sits in. theme.py holds the one set of state rules, matched on `state_fill`."""
 
@@ -1577,7 +1578,7 @@ class HighlightButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self.content = QHBoxLayout(self)
-        horizontal, vertical = tokens.STATE_PADDING
+        horizontal, vertical = tokens.LINK_PADDING
         self.content.setContentsMargins(horizontal, vertical, horizontal, vertical)
         self.content.setSpacing(4)
 
@@ -2050,7 +2051,7 @@ class _SegmentedView(QWidget):
 
 
     def cell_width(self):
-        key = (tuple(button.text() for button in self.buttons), theme.sans(), theme.TYPE["small"])
+        key = (tuple(button.text() for button in self.buttons), theme.sans(), theme.text_px(theme.TYPE["small"]))
         if key == getattr(self, "_cell_key", None):
             return self._cell_width
         widths = []
@@ -3248,7 +3249,7 @@ class PageButton(QPushButton):
     def _caption_font(self) -> QFont:
         font = QFont(self.font())
         if self._compact:
-            font.setPixelSize(round(theme.TYPE["small"] - 0.5))
+            font.setPixelSize(theme.text_px(theme.TYPE["small"] - 0.5))
         return font
 
     def _caption_layout(self, width: int) -> QTextLayout:
@@ -3783,6 +3784,13 @@ class Sidebar(QWidget):
         self.link_peer.setAccessibleName(peer)
         self.link_peer.setToolTip(peer)
         self.link_peer.setVisible(bool(peer) and not rail)
+
+    def refresh_fonts(self) -> None:
+        # theme font hook: the light is centred on the status word's line, and the name is broken
+        # to the sidebar's width, whenever either changes; neither does when only the face does.
+        self._place_led()
+        self._fit_peer()
+        self._fit_headings()
 
     def _place_led(self) -> None:
         self.link_word.ensurePolished()

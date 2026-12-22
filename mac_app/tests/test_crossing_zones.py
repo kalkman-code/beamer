@@ -124,5 +124,110 @@ class OneMachineAsBefore(unittest.TestCase):
         self.assertEqual(machine.edge, "right")
 
 
+class ZeroWidthAndKeepPointerHereTests(unittest.TestCase):
+    def test_leftover_zero_width_zones_0_33_100_do_not_arm_or_cross(self):
+        zones = [
+            {"peer": A, "kind": "edge", "side": "right", "contact_span": span}
+            for span in (
+                [0.0, 0.0],
+                [0.33, 0.33],
+                [0.3333, 0.3333],
+                [1.0, 1.0],
+                [0.0, 0.0001],
+                [0.3333, 0.3334],
+                [0.9999, 1.0],
+            )
+        ]
+        machine = engine([peer(A, "right")], zones)
+        self.assertFalse(machine.armed)
+        self.assertEqual(machine.peers, set())
+        for y in (0.0, 368.6, 372.3, 558.0, 1116.0):
+            step = push(machine, RIGHT_X, y, 25, 0)
+            self.assertFalse(step.crossed)
+            self.assertFalse(step.hold)
+
+    def test_edge_level_keep_pointer_here_blocks_right_edge_and_allows_other_edges(self):
+        zones = [
+            {"peer": A, "kind": "edge", "side": "right"},
+            {"peer": A, "kind": "edge", "side": "right", "contact_span": [0.0, 0.0]},
+            {"peer": A, "kind": "edge", "side": "right", "contact_span": [0.33, 0.33]},
+            {"peer": A, "kind": "edge", "side": "right", "contact_span": [1.0, 1.0]},
+            {"kind": "hold", "side": "right"},
+            {"peer": B, "kind": "edge", "side": "left"},
+        ]
+        machine = engine([peer(A, "right"), peer(B, "left")], zones)
+        self.assertEqual(machine.peers, {B})
+        for y, dy in ((0.0, -20), (0.0, 0), (372.0, 0), (558.0, 0), (1116.0, 0), (1116.0, 20)):
+            step = push(machine, RIGHT_X, y, 25, dy)
+            self.assertFalse(step.crossed)
+            self.assertFalse(step.hold)
+        push(machine, LEFT_X, 558.0, -RIGHT_X, 0)
+        left_step = push(machine, LEFT_X, 558.0, -25, 0)
+        self.assertTrue(left_step.crossed)
+        self.assertEqual(left_step.peer, B)
+
+        config_held = CrossingEngine.from_config({
+            "methods": ["edge"],
+            "edge": "right",
+            "corner": "top_right",
+            "resistance_px": 0,
+            "block_while_dragging": True,
+            "edge_modes": {"right": "hold"},
+        })
+        self.assertFalse(config_held.armed)
+        self.assertFalse(push(config_held, RIGHT_X, 0.0, 25, 0).crossed)
+        self.assertFalse(push(config_held, RIGHT_X, 372.0, 25, 0).crossed)
+        self.assertFalse(push(config_held, RIGHT_X, 1116.0, 25, 0).crossed)
+
+    def test_keep_pointer_here_blocks_corner_on_either_touching_edge_and_sideless_peer(self):
+        top_edge_corner_right_hold = engine([peer(A, "right")], [
+            {"peer": A, "kind": "corner", "corner": "top_right", "edge": "top"},
+            {"kind": "hold", "side": "right"},
+        ])
+        self.assertFalse(top_edge_corner_right_hold.armed)
+        self.assertEqual(top_edge_corner_right_hold.peers, set())
+        self.assertFalse(push(top_edge_corner_right_hold, RIGHT_X, 2.0, 20, -20).crossed)
+
+        right_edge_corner_top_hold = engine([peer(A, "right")], [
+            {"peer": A, "kind": "corner", "corner": "top_right"},
+            {"kind": "hold", "side": "top"},
+        ])
+        self.assertFalse(right_edge_corner_top_hold.armed)
+        self.assertEqual(right_edge_corner_top_hold.peers, set())
+        self.assertFalse(push(right_edge_corner_top_hold, RIGHT_X, 2.0, 20, -20).crossed)
+
+        for held_side in ("left", "bottom"):
+            sideless = engine([peer(A, "")], [
+                {"peer": A, "kind": "corner", "corner": "bottom_left"},
+                {"kind": "hold", "side": held_side},
+            ])
+            self.assertFalse(sideless.armed, held_side)
+            self.assertEqual(sideless.peers, set(), held_side)
+            self.assertFalse(push(sideless, LEFT_X, 1115.0, -20, 20).crossed, held_side)
+
+        displays = [(0, 0, 1000, 1000), (1000, 0, 2000, 1000)]
+        scoped_held = engine([peer(A, "right")], [
+            {"peer": A, "kind": "corner", "corner": "top_right", "edge": "top"},
+            {"kind": "hold", "display": "1", "side": "right"},
+        ])
+        self.assertFalse(scoped_held.feed(1999.0, 1.0, 20, -20, (0, 0, 2000, 1000), 1.0, displays=displays).crossed)
+        scoped_open = engine([peer(A, "right")], [
+            {"peer": A, "kind": "corner", "corner": "top_right", "edge": "top"},
+            {"kind": "hold", "display": "0", "side": "right"},
+        ])
+        self.assertTrue(scoped_open.feed(1999.0, 1.0, 20, -20, (0, 0, 2000, 1000), 1.0, displays=displays).crossed)
+
+        config_corner = CrossingEngine.from_config({
+            "methods": ["corner"],
+            "edge": "right",
+            "corner": "top_right",
+            "resistance_px": 0,
+            "block_while_dragging": True,
+            "edge_modes": {"top": "hold"},
+        })
+        self.assertFalse(config_corner.armed)
+        self.assertFalse(push(config_corner, RIGHT_X, 2.0, 20, -20).crossed)
+
+
 if __name__ == "__main__":
     unittest.main()

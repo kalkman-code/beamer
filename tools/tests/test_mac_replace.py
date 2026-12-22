@@ -31,7 +31,11 @@ class MacReplacementTests(unittest.TestCase):
         self.bin.mkdir()
         self.env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'],
                         HOME=str(self.directory), FIXTURE_DESTINATION=str(self.destination.resolve()))
-        self.shim('codesign', 'exit 0')
+        self.shim('codesign',
+                  'if [ "$1" = -dvv ]; then\n'
+                  '  printf "Authority=Developer ID Application: Toby Kalkman (YNL35YT683)\\nTeamIdentifier=YNL35YT683\\n" >&2\n'
+                  'fi\n'
+                  'exit 0')
         self.env['FIXTURE_SIGNATURE_CHECK'] = str(self.bin / 'codesign')
         self.script = self.directory / 'replacement-fixture.sh'
         script = (ROOT / 'tools/replace_mac_app.sh').read_text()
@@ -66,7 +70,12 @@ class MacReplacementTests(unittest.TestCase):
         self.assert_apps('old')
 
     def test_failed_final_signature_restores_old_install(self):
-        self.shim('codesign', 'for last; do :; done\n'
+        self.shim('codesign',
+                  'if [ "$1" = -dvv ]; then\n'
+                  '  printf "Authority=Developer ID Application: Toby Kalkman (YNL35YT683)\\nTeamIdentifier=YNL35YT683\\n" >&2\n'
+                  '  exit 0\n'
+                  'fi\n'
+                  'for last; do :; done\n'
                   'if [ "$last" = "$FIXTURE_DESTINATION" ]; then exit 14; fi')
         self.assertNotEqual(self.run_replace().returncode, 0)
         self.assert_apps('old')
@@ -82,7 +91,12 @@ class MacReplacementTests(unittest.TestCase):
     def test_failed_first_install_does_not_leave_an_invalid_application(self):
         import shutil
         shutil.rmtree(self.destination)
-        self.shim('codesign', 'for last; do :; done\n'
+        self.shim('codesign',
+                  'if [ "$1" = -dvv ]; then\n'
+                  '  printf "Authority=Developer ID Application: Toby Kalkman (YNL35YT683)\\nTeamIdentifier=YNL35YT683\\n" >&2\n'
+                  '  exit 0\n'
+                  'fi\n'
+                  'for last; do :; done\n'
                   'if [ "$last" = "$FIXTURE_DESTINATION" ]; then exit 14; fi')
         self.assertNotEqual(self.run_replace().returncode, 0)
         self.assertFalse(self.destination.exists())
@@ -128,6 +142,60 @@ class MacReplacementTests(unittest.TestCase):
     def test_attribute_failure_precedes_replacement_and_cleans_candidates(self):
         self.shim('xattr', 'exit 9')
         self.assertNotEqual(self.run_local_installer().returncode, 0)
+        self.assert_apps('old')
+
+    def test_replace_refuses_adhoc_or_self_signed_build_under_release_bundle_id(self):
+        cases = (
+            ('adhoc', 'Signature=adhoc\nTeamIdentifier=not set\n'),
+            ('self-signed', 'Authority=Beamer Local Cert\nTeamIdentifier=not set\n'),
+            ('apple-dev', 'Authority=Apple Development: Example Developer\nTeamIdentifier=YNL35YT683\n'),
+        )
+        for label, details in cases:
+            with self.subTest(label=label):
+                self.shim('codesign',
+                          'if [ "$1" = -dvv ]; then\n'
+                          f'  printf {details!r} >&2\n'
+                          'fi\n'
+                          'exit 0')
+                result = self.run_replace()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('refusing:', result.stderr)
+                self.assert_apps('old')
+
+    def test_local_installer_refuses_adhoc_build_under_release_bundle_id(self):
+        self.shim('xattr', 'exit 0')
+        self.shim('codesign',
+                  'if [ "$1" = -dvv ]; then\n'
+                  '  printf "Signature=adhoc\\nTeamIdentifier=not set\\n" >&2\n'
+                  'fi\n'
+                  'exit 0')
+        result = self.run_local_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to install a non-Developer-ID build', result.stderr)
+        self.assert_apps('old')
+
+    def test_local_installer_refuses_dev_bundle_output(self):
+        import shutil
+        checkout = self.directory / 'checkout-dev'
+        mac = checkout / 'mac_app'
+        tools = checkout / 'tools'
+        mac.mkdir(parents=True)
+        tools.mkdir()
+        script = mac / 'Install-Beamer-Mac.command'
+        script.write_text((ROOT / 'mac_app/Install-Beamer-Mac.command').read_text().replace(
+            '/Applications', str(self.apps)))
+        shutil.copyfile(ROOT / 'tools/replace_mac_app.sh', tools / 'replace_mac_app.sh')
+        build = mac / 'build_dmg.sh'
+        build.write_text('#!/bin/bash\nset -e\nbase="$(dirname "$0")"\n'
+                         'mkdir "$base/build" "$base/dist"\n'
+                         '/usr/bin/ditto "$FIXTURE_SOURCE" "$base/dist/Beamer Dev.app"\n')
+        build.chmod(0o755)
+        self.shim('killall', 'exit 1')
+        self.env['FIXTURE_SOURCE'] = str(self.source)
+        result = subprocess.run(['/bin/bash', str(script)], env=self.env, input='\n',
+                                capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Beamer Dev', result.stderr)
         self.assert_apps('old')
 
 

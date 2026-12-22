@@ -25,7 +25,10 @@ class MacUpdateInstallTests(unittest.TestCase):
         self.calls = []
         self.command_options = []
         self.source_version = "1.6.0-beta.16"
+        self.source_plist_extra = {}
         self.source_team = self.staged_team = update_install.TEAM_ID
+        self.source_authority = self.staged_authority = f"Developer ID Application: Toby Kalkman ({update_install.TEAM_ID})"
+        self.source_adhoc = self.staged_adhoc = False
         self.extra_bundle = self.external_resource = False
         self.fail_detach = self.fail_staged_signature = False
         self.home = self.root / "home"
@@ -37,13 +40,16 @@ class MacUpdateInstallTests(unittest.TestCase):
         self.child.poll.return_value = None
         self.popen = Mock(side_effect=self.launch_child)
 
-    def bundle(self, path, version):
+    def bundle(self, path, version, extra_plist=None):
         (path / "Contents" / "Resources").mkdir(parents=True)
         (path / "Contents" / "Resources" / "VERSION").write_text(version + "\n")
-        (path / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+        plist = {
             "CFBundleIdentifier": "uk.co.kalkman.beamer",
             "CFBundleShortVersionString": version.split("-")[0],
-        }))
+        }
+        if extra_plist:
+            plist.update(extra_plist)
+        (path / "Contents" / "Info.plist").write_bytes(plistlib.dumps(plist))
 
     def runner(self, command, **kwargs):
         self.calls.append(command)
@@ -51,7 +57,7 @@ class MacUpdateInstallTests(unittest.TestCase):
         if command[0].endswith("hdiutil") and command[1] == "attach":
             mount = Path(command[command.index("-mountpoint") + 1])
             source = mount / "Beamer.app"
-            self.bundle(source, self.source_version)
+            self.bundle(source, self.source_version, self.source_plist_extra)
             if self.extra_bundle:
                 self.bundle(mount / "nested" / "Beamer.app", self.source_version)
             if self.external_resource:
@@ -65,9 +71,18 @@ class MacUpdateInstallTests(unittest.TestCase):
             if command[1] == "--verify" and stage and self.fail_staged_signature:
                 return subprocess.CompletedProcess(command, 1, "", "invalid staged signature")
             if command[1] == "-dv":
-                team = (update_install.TEAM_ID if Path(command[-1]) == self.target
+                is_target = Path(command[-1]) == self.target
+                team = (update_install.TEAM_ID if is_target
                         else self.staged_team if stage else self.source_team)
-                return subprocess.CompletedProcess(command, 0, "", "TeamIdentifier=" + team + "\n")
+                authority = (f"Developer ID Application: Toby Kalkman ({update_install.TEAM_ID})" if is_target
+                             else self.staged_authority if stage else self.source_authority)
+                adhoc = False if is_target else (self.staged_adhoc if stage else self.source_adhoc)
+                lines = [f"TeamIdentifier={team}"]
+                if authority:
+                    lines.append(f"Authority={authority}")
+                if adhoc:
+                    lines.append("Signature=adhoc")
+                return subprocess.CompletedProcess(command, 0, "", "\n".join(lines) + "\n")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     def launch_child(self, command, **kwargs):
@@ -88,6 +103,8 @@ class MacUpdateInstallTests(unittest.TestCase):
         script = prepared.helper.read_text()
         self.assertIn("/usr/bin/unzip -tq", script)
         self.assertIn("/usr/bin/ditto -c -k --keepParent", script)
+        self.assertIn("^Authority=Developer ID Application: .+", script)
+        self.assertIn("Signature=adhoc", script)
         self.assertNotIn(".old-", script)
         self.assertNotIn(".Trash", script)
         self.assertIn("1.6.0-beta.16", script)
@@ -126,6 +143,11 @@ class MacUpdateInstallTests(unittest.TestCase):
     def test_metadata_and_signing_failures_detach_and_remove_private_stage(self):
         for field, value in (("source_team", "YNL35YT683-OTHER"),
                              ("staged_team", "OTHERTEAM"),
+                             ("source_authority", "Apple Development: Toby Kalkman (YNL35YT683)"),
+                             ("staged_authority", "Beamer Self Signed"),
+                             ("source_authority", ""),
+                             ("source_adhoc", True),
+                             ("staged_adhoc", True),
                              ("source_version", "1.6.0-beta.15"),
                              ("extra_bundle", True),
                              ("external_resource", True),
@@ -227,7 +249,8 @@ class MacUpdateInstallTests(unittest.TestCase):
         self.popen.return_value = self.child
         self.child.terminate.side_effect = lambda: setattr(self.child.poll, "return_value", 1)
         prepared = self.prepare()
-        with patch.object(update_install.time, "monotonic", side_effect=[0, 0, 6]), \
+        with patch.object(update_install.time, "monotonic",
+                          side_effect=[0, 0, update_install.READY_TIMEOUT_SECONDS + 1]), \
                 patch.object(update_install.time, "sleep"):
             with self.assertRaisesRegex(update_install.UpdateInstallError, "ready"):
                 prepared.launch()
@@ -289,6 +312,88 @@ class MacUpdateInstallTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][1], "detach")
         self.assertEqual(list(self.root.glob(".Beamer-update-*.noindex")), [])
         self.popen.assert_not_called()
+
+    def test_codesign_verify_enforces_developer_id_requirement_in_prepare_and_helper(self):
+        prepared = self.prepare()
+        self.addCleanup(prepared.cleanup)
+        verify_calls = [cmd for cmd in self.calls if cmd[0].endswith("codesign") and cmd[1] == "--verify"]
+        self.assertEqual(len(verify_calls), 3)
+        expected_req = f"-R={update_install._DEVELOPER_ID_REQUIREMENT}"
+        for cmd in verify_calls:
+            self.assertIn(expected_req, cmd)
+            self.assertIn("anchor apple generic", expected_req)
+            self.assertIn("field.1.2.840.113635.100.6.1.13", expected_req)
+        script = prepared.helper.read_text()
+        self.assertIn("anchor apple generic", script)
+        self.assertIn("field.1.2.840.113635.100.6.1.13", script)
+        syntax = subprocess.run(["/bin/sh", "-n", str(prepared.helper)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+    def test_ventura_accepts_1_6_minimum_os_on_intel_and_apple_silicon(self):
+        self.set_current_version("1.6.1")
+        self.source_version = "1.6.4"
+        self.source_plist_extra = {
+            "LSMinimumSystemVersion": "13.0",
+            "LSMinimumSystemVersionByArchitecture": {"x86_64": "13.0", "arm64": "13.0"},
+        }
+        for host_os in ("13.0", "13.7.8"):
+            for arch in ("x86_64", "arm64"):
+                with self.subTest(host_os=host_os, arch=arch):
+                    with patch.object(update_install.platform, "mac_ver", return_value=(host_os, ("", "", ""), arch)), \
+                            patch.object(update_install.platform, "machine", return_value=arch):
+                        prepared = update_install.prepare_update(
+                            self.asset, "1.6.4", self.digest, self.target,
+                            pid=42, runner=self.runner, popen=self.popen)
+                        self.assertIsInstance(prepared, update_install.PreparedUpdate)
+                        prepared.cleanup()
+
+    def test_older_macos_or_higher_architecture_minimum_is_rejected_before_staging(self):
+        self.set_current_version("1.6.1")
+        self.source_version = "1.6.4"
+        cases = (
+            ("12.7.6", "x86_64", {"LSMinimumSystemVersion": "13.0",
+                                  "LSMinimumSystemVersionByArchitecture": {"x86_64": "13.0", "arm64": "13.0"}},
+             "macOS 13.0"),
+            ("13.7.8", "x86_64", {"LSMinimumSystemVersion": "14.0",
+                                  "LSMinimumSystemVersionByArchitecture": {"x86_64": "14.0", "arm64": "14.0"}},
+             "macOS 14.0"),
+            ("13.7.8", "x86_64", {"LSMinimumSystemVersion": "13.0",
+                                  "LSMinimumSystemVersionByArchitecture": {"x86_64": "14.2", "arm64": "13.0"}},
+             "macOS 14.2"),
+        )
+        for host_os, arch, extra, expected in cases:
+            with self.subTest(host_os=host_os, arch=arch, extra=extra):
+                self.source_plist_extra = extra
+                self.calls.clear()
+                with patch.object(update_install.platform, "mac_ver", return_value=(host_os, ("", "", ""), arch)), \
+                        patch.object(update_install.platform, "machine", return_value=arch):
+                    with self.assertRaisesRegex(update_install.UpdateInstallError, expected):
+                        update_install.prepare_update(
+                            self.asset, "1.6.4", self.digest, self.target,
+                            pid=42, runner=self.runner, popen=self.popen)
+                self.assertEqual(self.calls[-1][1], "detach")
+                self.assertFalse(any(cmd[0].endswith("ditto") for cmd in self.calls))
+                self.assertEqual(list(self.root.glob(".Beamer-update-*.noindex")), [])
+                self.popen.assert_not_called()
+
+    def test_invalid_minimum_macos_metadata_is_rejected_before_staging(self):
+        self.set_current_version("1.6.1")
+        self.source_version = "1.6.4"
+        for extra in ({"LSMinimumSystemVersion": "ventura"},
+                      {"LSMinimumSystemVersionByArchitecture": "13.0"},
+                      {"LSMinimumSystemVersionByArchitecture": {"x86_64": "not-a-version"}}):
+            with self.subTest(extra=extra):
+                self.source_plist_extra = extra
+                self.calls.clear()
+                with patch.object(update_install.platform, "mac_ver", return_value=("13.7.8", ("", "", ""), "x86_64")), \
+                        patch.object(update_install.platform, "machine", return_value="x86_64"):
+                    with self.assertRaisesRegex(update_install.UpdateInstallError, "minimum macOS"):
+                        update_install.prepare_update(
+                            self.asset, "1.6.4", self.digest, self.target,
+                            pid=42, runner=self.runner, popen=self.popen)
+                self.assertEqual(self.calls[-1][1], "detach")
+                self.assertEqual(list(self.root.glob(".Beamer-update-*.noindex")), [])
 
 
 if __name__ == "__main__":

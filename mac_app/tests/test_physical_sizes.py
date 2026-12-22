@@ -10,6 +10,7 @@ from core import screen_sizes, ways
 
 
 class ResolutionEditorTests(unittest.TestCase):
+    release_windows = fixture.Page.release_windows
     setUp = fixture.Page.setUp
     build = fixture.Page.build
 

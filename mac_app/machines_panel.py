@@ -732,6 +732,10 @@ class MachinesPanel:
         return getattr(getattr(self.owner, "shortcut_goes_to", None), "value", saved)
 
     def _build_rows(self, rows):
+        # A row still on its way into the window would come back beside the new ones.
+        deck = getattr(self.owner, 'page_deck', None)
+        if deck is not None:
+            deck.finish_entering()
         registered = getattr(self.owner, 'grouped_disclosures', {}).setdefault('computers', [])
         registered[:] = [row for row in registered if row not in self.computer_more.values()]
         self._cycle_controls = {}
@@ -887,7 +891,7 @@ class MachinesPanel:
                 widgets.add(body, self._context_controls(context_peer, label))
             feature = getattr(self.controller, 'screen_view_feature', None)
             ident = context_peer.get('id')
-            if (self.removing != row.token and context_peer.get('platform') == 'ios'
+            if (feature_flags.PHONE_VIDEO_ENABLED and self.removing != row.token and context_peer.get('platform') == 'ios'
                     and feature is not None and feature.service.available(ident)):
                 screen = widgets.action_button(tr('Stop screen view') if feature.service.viewing(ident) else tr('View screen'),
                     lambda peer=ident: feature.toggle(peer))
@@ -1342,9 +1346,10 @@ class MachinesPanel:
         grant = context_permissions(peer.get("desktop_context"))
         column = widgets.stack(spacing=12)
         widgets.add(column, widgets.with_alpha(widgets.note(tr("Choose what this phone may receive. These permissions stay on this Mac."), reading=False).view, "overview-phone-context"))
-        screen_note = ("Shares Beamer Pocket only, after approval on your iPhone."
-                       if peer.get('platform') == 'ios' else "Live screen viewing is unavailable on Android.")
-        widgets.add(column, widgets.note(tr(screen_note), reading=False).view)
+        if feature_flags.PHONE_VIDEO_ENABLED:
+            screen_note = ("Shares Beamer Pocket only, after approval on your iPhone."
+                           if peer.get('platform') == 'ios' else "Live screen viewing is unavailable on Android.")
+            widgets.add(column, widgets.note(tr(screen_note), reading=False).view)
         for field, title, explanation in CONTEXT_CHOICES:
             translated_title = tr(title)
             translated_explanation = tr(explanation)

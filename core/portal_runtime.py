@@ -27,7 +27,7 @@ def local_arrival_allowed(arrival, zones, peer, side, monitors, display_map, not
     configured = [z for z in zones if z.get('peer') == peer]
     if not configured:
         return side in return_edge.EDGES and arrival['edge'] == side and arrival['display'] is None
-    routes = [z for z in configured if z.get('off') is not True]
+    routes = [z for z in configured if z.get('off') is not True and not return_edge.is_hold_zone(z)]
     for zone in routes:
         edge = zone.get('side', side)
         display = zone.get('display') or None
@@ -36,7 +36,9 @@ def local_arrival_allowed(arrival, zones, peer, side, monitors, display_map, not
             continue
         if display is not None and display not in display_map:
             continue
-        span = return_edge._normalised_span(zone.get('contact_span'))
+        span = return_edge.normalise_contact_span(zone.get('contact_span'))
+        if 'contact_span' in zone and span is None:
+            continue
         if span is not None and not span[0] <= arrival['offset'] <= span[1]:
             continue
         kind = zone.get('kind')

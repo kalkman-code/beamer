@@ -542,6 +542,7 @@ def plan_key_inputs(
 _mods_down: Set[str] = set()
 _char_vk_down: Dict[str, int] = {}
 _named_down: Dict[str, Tuple[int, int, int]] = {}
+_release_generation = 0
 # One lock over the held-key bookkeeping and the send it describes: a session
 # thread injecting while a reconnect's release_all snapshots and clears would
 # otherwise press a key that nothing then remembers to release.
@@ -862,6 +863,8 @@ def release_all() -> None:
     input_injector_mac.release_all: the receiver calls it when the peer's
     input goes home or its link dies, so a modifier held through a switch
     does not stay down on this PC."""
+    global _release_generation
+    _release_generation += 1
     for name in sorted(_named_down):
         try:
             inject_key(name, down=False)
@@ -970,15 +973,26 @@ def inject_gesture(name: str, swipe=None) -> None:
         LOGGER.warning("Unknown gesture ignored: %r", name)
         return
     touchpad, chord = plan
+    with _state_lock:
+        generation = _release_generation
+
+    def press_chord() -> None:
+        with _state_lock:
+            if _release_generation != generation:
+                return
+            held = frozenset(_mods_down)
+            pressed = [key for key in chord if key not in held]
+            for key in pressed:
+                inject_key(key, down=True)
+            for key in reversed(pressed):
+                inject_key(key, down=False)
+
     if touchpad is not None:
         if swipe is None:
             import touchpad_injector
 
-            swipe = touchpad_injector.swipe
-        if swipe(*touchpad):
+            if touchpad_injector.swipe_async(*touchpad, on_failure=press_chord):
+                return
+        elif swipe(*touchpad):
             return
-    pressed = [key for key in chord if key not in _mods_down]
-    for key in pressed:
-        inject_key(key, down=True)
-    for key in reversed(pressed):
-        inject_key(key, down=False)
+    press_chord()

@@ -205,12 +205,8 @@ class SetupCard:
 
     def _grant(self):
         key = self.current.key if self.current is not None else None
-        if key == "accessibility":
-            self.control.requestAccessibility_(None)
-        elif key == "post_event":
-            self.control.requestPostEvent_(None)
-        elif key == "input_monitoring":
-            self.control.requestInputMonitoring_(None)
+        if key in ("accessibility", "post_event", "input_monitoring"):
+            self.control._setup_card_request(key)
         elif key == "screen_recording":
             request_permission(self.flow.record, key, Quartz.CGRequestScreenCaptureAccess)
         self.refresh()

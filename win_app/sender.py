@@ -46,6 +46,7 @@ from core import owner as owner_module
 from core import peerlist
 from core import protocol, feature_flags
 from core import crossing_gate
+from core import desk_zones, profiles
 from core import special_keys
 from core import receiver
 from core import reverse_desktop
@@ -220,6 +221,7 @@ class LinkSender:
         self._arrival_peer_callback = arrival_peer_callback
         self._desktop = desktop
         self.local_actions = None
+        self.sync_pointer_position = None
         self.crossing_hold_changed = None
         self.incoming_crossing_held = lambda: False
         self._local_pointer_before = None
@@ -250,6 +252,7 @@ class LinkSender:
         self._peers: dict = {}          # peer id: the entry as the settings hold it
         self._entries: list = []        # every entry, in the order the UI shows them
         self._zone_list: list = []
+        self._held_regions: list = []
         self._models: list = []         # [(peer id, model)], this PC's zones in use
         self._pressure_model = None
         self._local_screens = LocalScreens(clock=clock)
@@ -291,6 +294,8 @@ class LinkSender:
         self._escape_taps = None
         self._escape_callback = None
         self._pin_point = None
+        self._landing_in_progress = False
+        self._waiting_for_interior_motion = False
         self._monitors = None
         self._display_map = {}
         self._monitors_at = 0.0
@@ -371,6 +376,7 @@ class LinkSender:
         self.caps_lock_sent: Optional[Callable[[], None]] = None
         self._caps_case = False
         self.rearm_hooks: Optional[Callable[[bool, str], None]] = None
+        self.capture_away_notify: Optional[Callable[[bool], None]] = None
         self.reverse_responder = None
         self._reverse_peers = set()
 
@@ -753,6 +759,20 @@ class LinkSender:
             LOGGER.exception("Headless viewer emergency release failed")
         return True
 
+    def _read_held_regions(self) -> list:
+        reader = getattr(self._book, "_read_only", None)
+        settings = reader() if callable(reader) else {}
+        if (not isinstance(settings, dict)
+                or not isinstance(settings.get("crossing_desk"), dict)
+                or not isinstance(settings.get("crossing_own"), dict)
+                or not settings.get("machine_id")):
+            return []
+        try:
+            doc = desk_zones.runtime_document(profiles.effective_zone_document(settings), settings)
+            return desk_zones.held_regions(doc, settings["machine_id"])
+        except Exception:
+            return []
+
     def refresh(self) -> None:
         """Reads the peers and zones as the app holds them now, brings the links in step and
         rebuilds the zones: after any change to either, and when a link has learnt a peer's id."""
@@ -760,6 +780,7 @@ class LinkSender:
             raw_entries = self._book.peers()
             entries = self.crossing_peers(raw_entries)
             zones = list(self._zones() or [])
+            holds = self._read_held_regions()
         except Exception:
             LOGGER.exception("The peers could not be read")
             return
@@ -769,7 +790,7 @@ class LinkSender:
             if peer is not None:
                 peers[peer] = entry
         with self._lock:
-            self._entries, self._peers, self._zone_list = entries, peers, zones
+            self._entries, self._peers, self._zone_list, self._held_regions = entries, peers, zones, holds
             self._arm_locked()
         self.links.sync(raw_entries)
         if getattr(feature_flags, "ANDROID_REVERSE_ENABLED", False) and self.reverse_responder is not None and self._owner is not None:
@@ -1308,6 +1329,9 @@ class LinkSender:
         if self._headless_runtime is not None and self._headless_runtime.local_input_suppressed:
             self._warp_to_pin()
             return True
+        if getattr(self, "_landing_in_progress", False):
+            # A return landing is placing the cursor on another display; swallow in-flight moves from the old pin.
+            return True
         if not self.pointer_redirecting:
             return False
         if not self._live():
@@ -1384,6 +1408,9 @@ class LinkSender:
             if held is not None:
                 self._desktop_module().set_cursor_position(*held)
                 return True
+            if getattr(self, "_waiting_for_interior_motion", False) and (dx or dy):
+                if self._pointer_in_interior(self._cached_monitors(), point):
+                    self._waiting_for_interior_motion = False
         if self.local_actions is not None:
             self._local_pointer_before = (self._clock(), pointer_before) if pointer_before is not None else None
             last = self.local_actions.last_decision
@@ -1417,18 +1444,21 @@ class LinkSender:
             self._setting("crossing_resistance", {}).get("same") is False
             or self._setting(screen_options.LANDING, {})) else {}
 
+        own_enabled = crossing_resistance.own_screens_enabled(config)
+
         def seam_distance(source, target, source_index, target_index):
             return crossing_resistance.own_screen_distance(
                 self._setting("crossing_resistance", {}),
                 crossing_resistance.monitor_id(display_map, source, source_index),
                 crossing_resistance.monitor_id(display_map, target, target_index),
                 self._resistance(),
+                enabled=own_enabled,
             )
 
         try:
             outcome = self._local_screens.feed(
                 self._cached_monitors(), pointer_before, dx, dy,
-                enabled=True, seam_distance=seam_distance,
+                enabled=own_enabled, seam_distance=seam_distance,
                 centre_landing=lambda target, index: screen_options.landing_mode(
                     self._setting(screen_options.LANDING, {}),
                     str(crossing_resistance.monitor_id(display_map, target, index)),
@@ -1527,9 +1557,28 @@ class LinkSender:
         self._report(actions)
         return not any(action is owner_module.LOCAL for action in actions)
 
+    def _link_failure_kind(self, peer) -> str:
+        allowed = ("connected", "removed", "off", "unreachable", "refused", "timeout", "stopped", "stalled",
+                   "closed", "forgotten", "older", "newer", "not_beamer", "different", "unauthenticated",
+                   "wrong_id", "unreadable", "blocked", "failed")
+        links = getattr(self, "links", None)
+        if links is None:
+            return "unknown"
+        key_of = getattr(links, "key_of", None)
+        kind_of = getattr(links, "kind", None)
+        if not callable(key_of) or not callable(kind_of):
+            return "unknown"
+        entry = (getattr(self, "_peers", None) or {}).get(peer) or {}
+        if not entry:
+            return "none"
+        kind = kind_of(key_of(entry))
+        if not kind:
+            return "none"
+        return kind if kind in allowed else "unknown"
+
     def _explain_edge(self, reason, dx, dy):
         models = self._models if reason else self._inactive_edges
-        if not models or self.on_alert is None:
+        if not models:
             return
         try:
             pointer = self._desktop_module().cursor_position()
@@ -1538,14 +1587,24 @@ class LinkSender:
                     if not reason:
                         if self._owner.held_back(peer):
                             return
+                        entry = self._peers.get(peer) or {}
                         if self._owner.input_mode != "both":
                             reason = "split"
-                        elif self._peers[peer].get("send") is not True:
+                        elif entry.get("send") is not True:
                             reason = "disabled"
                         else:
                             reason = "receive" if self._accepts.get(peer) is False else "offline"
                     if self._blocked_push.allow(peer, reason, model._outward(dx, dy)):
-                        self._alert(crossing_gate.explanation(reason, self._name(peer), self._setting("crossing_modifier", "")))
+                        edge = model.edge if getattr(model, "edge", None) in return_edge.EDGES else "none"
+                        safe_reason = reason if reason in crossing_gate.BLOCKED else "unknown"
+                        LOGGER.info("crossing start method=edge edge=%s", edge)
+                        if safe_reason == "offline":
+                            kind = self._link_failure_kind(peer) if hasattr(self, "_link_failure_kind") else "unknown"
+                            LOGGER.info("crossing result=refused reason=offline link=%s", kind)
+                        else:
+                            LOGGER.info("crossing result=refused reason=%s", safe_reason)
+                        if self.on_alert is not None:
+                            self._alert(crossing_gate.explanation(reason, self._name(peer), self._setting("crossing_modifier", "")))
                     return
         except Exception:
             LOGGER.debug("Could not identify the paused edge", exc_info=True)
@@ -1603,6 +1662,11 @@ class LinkSender:
                     self._edge_cursor_error_logged = True
                 return
             self._edge_cursor_error_logged = False
+            if getattr(self, "_waiting_for_interior_motion", False):
+                if (dx or dy) and self._pointer_in_interior(monitors, pointer):
+                    self._waiting_for_interior_motion = False
+                else:
+                    return
             display_map = self._cached_display_map()
             if any(rect.x <= pointer[0] <= rect.right and rect.y <= pointer[1] <= rect.bottom
                    for key, rect in display_map.items() if key in self._represented_displays()):
@@ -1779,6 +1843,7 @@ class LinkSender:
         if saved is not None:
             try:
                 self._desktop_module().set_cursor_position(*saved[1])
+                self._sync_pointer_position(saved[1])
             except Exception:
                 # Secure desktops reject cursor warps; restore the source when they release it.
                 self._display_peer_recovery = saved[1]
@@ -1874,7 +1939,7 @@ class LinkSender:
                 return True
         return False
 
-    def seam_clip_position(self, x: int, y: int):
+    def seam_clip_position(self, x: int, y: int, before=None):
         """Keep a local pointer on an armed display edge when it enters an adjacent display."""
         if self.redirecting:
             return None
@@ -1884,10 +1949,10 @@ class LinkSender:
         if not models:
             return None
         monitors = self._cached_monitors()
-        display_map = {str(index): monitor for index, monitor in enumerate(monitors)}
+        display_map = self._cached_display_map() or {str(index): monitor for index, monitor in enumerate(monitors)}
         from capture_win import internal_seam_position
 
-        return internal_seam_position((x, y), monitors, display_map, models)
+        return internal_seam_position((x, y), monitors, display_map, models, before=before)
 
     def pressure_at(self, now: float | None = None) -> float:
         """The active local way's pressure fraction at `now`, without advancing its model."""
@@ -2123,8 +2188,14 @@ class LinkSender:
                 with self._lock:
                     self._note_clipboard()
                     actions = self._owner.switch(peer, read)
+                    if any(isinstance(action, owner_module.Moved) and action.to is None
+                           and action.edge in return_edge.EDGES for action in actions):
+                        self._landing_in_progress = True
                     self._queue(actions)
-                self._report(actions)
+                try:
+                    self._report(actions)
+                finally:
+                    self._landing_in_progress = False
         elif kind == protocol.MSG_CROSSING_HOLD_RESULT:
             read = protocol.read_crossing_hold(message, result=True)
             link = self.links._link(peer)
@@ -2472,6 +2543,8 @@ class LinkSender:
             self._on_clipboard(lambda message=action.message: self._set_clipboard(message))
             return
         peer = action.peer
+        if isinstance(action, owner_module.SendClipboard) and getattr(self.links, "secure", lambda _peer: False)(peer):
+            return
         if peer in getattr(self, "_reverse_peers", ()) and isinstance(action, owner_module.SendClipboard):
             return
         if peer in getattr(self, "_reverse_peers", ()) and isinstance(action, owner_module.Send):
@@ -2633,8 +2706,26 @@ class LinkSender:
                 LOGGER.exception("Clipboard work failed")
 
     def _forget_held(self, peer: bytes) -> None:
-        """`peer`'s link is lost: what waited for its clipboard is for a link that is gone."""
+        """`peer`'s link is lost: what waited for its clipboard or sat in the outbound queue is for
+        a link that is gone, so stale input never crosses onto a new desktop or triggers a false drop."""
         self._keyboard_sync.forget(peer)
+        outbound = getattr(self, "_outbound", None)
+        if outbound is not None and hasattr(outbound, "mutex"):
+            with outbound.mutex:
+                kept = collections.deque()
+                dropped = 0
+                for item in outbound.queue:
+                    if isinstance(item, (owner_module.Send, owner_module.SendClipboard)) and item.peer == peer:
+                        dropped += 1
+                    else:
+                        kept.append(item)
+                if dropped:
+                    outbound.queue.clear()
+                    outbound.queue.extend(kept)
+                    outbound.unfinished_tasks = max(0, outbound.unfinished_tasks - dropped)
+                    if outbound.unfinished_tasks == 0:
+                        outbound.all_tasks_done.notify_all()
+                    outbound.not_full.notify_all()
         with self._clip_lock:
             self._clip_wait.pop(peer, None)
         self._clipboard_channel.forget(peer)
@@ -2811,8 +2902,9 @@ class LinkSender:
         self._feed(lambda o: o.resume_failed(peer, transient=transient))
 
     def _send_failed(self, peer: bytes) -> None:
-        if self._ending(peer):
-            return  # Its link's own report, on its way, says whether this is a desktop switch.
+        owner = self._owner
+        if self._ending(peer) or (owner is not None and getattr(owner, "resuming", None) == peer):
+            return  # Its link's own report decides, or the owner is already waiting for the next desktop.
         self.links.close(peer)
         self._forget_held(peer)
         self._feed(lambda o: o.link_down(peer))
@@ -3081,37 +3173,77 @@ class LinkSender:
                     parked = return_edge.leave_park_position(self._cached_monitors(), current)
                     self._pin_point = parked if parked is not None else current
                     self._warp_to_pin()
+                    self._sync_pointer_position(self._pin_point)
                 else:
                     self._pin_point = current
+                self._waiting_for_interior_motion = (moved.edge in return_edge.EDGES and not park_on_leave
+                                                       and self._sees_free_pointer())
             LOGGER.info("input is on %s%s", self._name(moved.to), _at_edge(moved.edge))
             if callable(follow_caps):
                 follow_caps(moved.to)
             self._report_redirecting(True)
+            notify_away = getattr(self, "capture_away_notify", None)
+            if callable(notify_away):
+                self._call(notify_away, True)
             return
         if callable(follow_caps):
             follow_caps(None)
-        self._pin_point = None
         self._ignore_gate.reset()
+        local_screens = getattr(self, "_local_screens", None)
+        if local_screens is not None:
+            local_screens.reset()
         # A fresh set of models, not a reset one: a model disarms itself at breakthrough so a burst
         # of deltas still in flight cannot cross twice, and nothing else re-arms it.
         with self._lock:
+            self._pin_point = None
             self._arm_locked()
             if moved.edge in return_edge.EDGES:
                 # Landed by a crossing: the push that brought it here does not carry on through a zone.
+                self._waiting_for_interior_motion = self._sees_free_pointer()
                 for _peer, model in self._models:
                     model.start_grace()
+        landed = None
+        placed_before_show = False
+        try:
+            if moved.edge in return_edge.EDGES and isinstance(moved.offset, (int, float)):
+                place_edge = getattr(self, "_place_edge_arrival", None)
+                if callable(place_edge):
+                    landed = place_edge(moved.edge, moved.offset, moved.display, moved.side)
+                    placed_before_show = True
+            elif moved.why in ("asked", "switch"):
+                place_shortcut = getattr(self, "_place_shortcut_arrival", None)
+                if callable(place_shortcut):
+                    landed = place_shortcut(moved.display)
+                    placed_before_show = True
+            if landed is not None and self._pointer_in_interior(self._cached_monitors(), landed):
+                self._waiting_for_interior_motion = False
+        finally:
+            self._landing_in_progress = False
         LOGGER.info("input returned to this PC (%s)%s", moved.why, _at_edge(moved.edge))
         self._report_redirecting(False)
+        notify_away = getattr(self, "capture_away_notify", None)
+        if callable(notify_away):
+            self._call(notify_away, False)
         from core.link_trace import dump_peer
         dump_peer(moved.left, moved.why)
         if moved.edge in return_edge.EDGES and isinstance(moved.offset, (int, float)):
-            self._land(moved.edge, moved.offset, moved.display, moved.side, peer=moved.left, current=current)
-        elif moved.why in ("asked", "switch"):
-            land_shortcut = getattr(self, "_land_shortcut", None)
-            if callable(land_shortcut):
-                land_shortcut(moved.display, peer=moved.left, current=current)
+            if placed_before_show:
+                if landed is not None:
+                    self._report_arrival(moved.edge, landed[0], landed[1], peer=moved.left, current=current)
             else:
-                self._report_arrival(None, peer=moved.left, current=current)
+                self._land(moved.edge, moved.offset, moved.display, moved.side, peer=moved.left, current=current)
+        elif moved.why in ("asked", "switch"):
+            if placed_before_show:
+                if landed is not None:
+                    self._report_arrival(None, landed[0], landed[1], peer=moved.left, current=current)
+                else:
+                    self._report_arrival(None, peer=moved.left, current=current)
+            else:
+                land_shortcut = getattr(self, "_land_shortcut", None)
+                if callable(land_shortcut):
+                    land_shortcut(moved.display, peer=moved.left, current=current)
+                else:
+                    self._report_arrival(None, peer=moved.left, current=current)
         elif moved.why == "shared_focus":
             self._report_arrival(None, peer=moved.left, current=current)
         else:
@@ -3128,19 +3260,27 @@ class LinkSender:
                     name=self._name(moved.left))
             self._alert(reason)
 
-    def _notify_audio_focus(self, peer: Optional[bytes]) -> None:
-        service = getattr(self, "audio_service", None)
-        handler = getattr(service, "on_focus_changed", None)
-        if callable(handler):
-            self._call(handler, protocol.id_text(peer) if peer is not None else None)
+    @staticmethod
+    def _pointer_in_interior(monitors, pointer) -> bool:
+        inset = return_edge.ARRIVAL_GRACE_PX
+        x, y = pointer
+        for rect in monitors:
+            ix = min(inset, max(0, (rect.width - 1) // 2))
+            iy = min(inset, max(0, (rect.height - 1) // 2))
+            if rect.x + ix <= x <= rect.right - ix and rect.y + iy <= y <= rect.bottom - iy:
+                return True
+        return False
 
-    def _arrival_current(self, route):
-        with self._lock:
-            return route is not None and self._owner.on is None and self._owner.route == route
+    def _sees_free_pointer(self) -> bool:
+        return callable(getattr(self, "sync_pointer_position", None))
 
-    def _land(self, edge: str, offset: float, display=None, side=None, *, peer=None, current=None) -> None:
-        """The peer pushed the pointer back through its zone: land it on the edge of this PC it comes
-        back to, or at the destination monitor's centre when cursor_centering is 'always'."""
+    def _sync_pointer_position(self, point) -> None:
+        sync = getattr(self, "sync_pointer_position", None)
+        if callable(sync):
+            self._call(sync, point)
+
+    def _place_edge_arrival(self, edge: str, offset: float, display=None, side=None):
+        """Place the cursor at the returned edge and sync capture tracking before unhiding it."""
         try:
             desktop = self._desktop_module()
             display_map = getattr(desktop, "display_map", lambda: {})()
@@ -3154,13 +3294,14 @@ class LinkSender:
             x, y = return_edge.arrival_position(self._cached_monitors(), edge, offset,
                                                 display, side, display_map, centering=centering)
             desktop.set_cursor_position(x, y)
+            self._sync_pointer_position((x, y))
         except Exception:
             LOGGER.exception("Could not place the pointer at the %s edge on arrival", edge)
-            return
-        self._report_arrival(edge, x, y, peer=peer, current=current)
+            return None
+        return x, y
 
-    def _land_shortcut(self, display=None, *, peer=None, current=None) -> None:
-        """Land input returning by shortcut: keep current cursor unless cursor_centering applies."""
+    def _place_shortcut_arrival(self, display=None):
+        """Place the cursor on a shortcut return when centering applies, and sync capture tracking."""
         centering = return_edge.normalise_cursor_centering(
             self._setting("cursor_centering", return_edge.CURSOR_CENTERING_DEFAULT)
         )
@@ -3175,10 +3316,36 @@ class LinkSender:
                 )
                 if point is not None:
                     desktop.set_cursor_position(*point)
-                    self._report_arrival(None, point[0], point[1], peer=peer, current=current)
-                    return
+                    self._sync_pointer_position(point)
+                    return point
             except Exception:
                 LOGGER.exception("Could not centre the pointer on shortcut return")
+        return None
+
+    def _notify_audio_focus(self, peer: Optional[bytes]) -> None:
+        service = getattr(self, "audio_service", None)
+        handler = getattr(service, "on_focus_changed", None)
+        if callable(handler):
+            self._call(handler, protocol.id_text(peer) if peer is not None else None)
+
+    def _arrival_current(self, route):
+        with self._lock:
+            return route is not None and self._owner.on is None and self._owner.route == route
+
+    def _land(self, edge: str, offset: float, display=None, side=None, *, peer=None, current=None) -> None:
+        """The peer pushed the pointer back through its zone: land it on the edge of this PC it comes
+        back to, or at the destination monitor's centre when cursor_centering is 'always'."""
+        point = self._place_edge_arrival(edge, offset, display, side)
+        if point is None:
+            return
+        self._report_arrival(edge, point[0], point[1], peer=peer, current=current)
+
+    def _land_shortcut(self, display=None, *, peer=None, current=None) -> None:
+        """Land input returning by shortcut: keep current cursor unless cursor_centering applies."""
+        point = self._place_shortcut_arrival(display)
+        if point is not None:
+            self._report_arrival(None, point[0], point[1], peer=peer, current=current)
+            return
         self._report_arrival(None, peer=peer, current=current)
 
     def _report_arrival(self, edge, x=None, y=None, *, peer=None, current=None) -> None:
@@ -3233,8 +3400,12 @@ class LinkSender:
         from core.link_trace import dump_peer
         dump_peer(action.peer, action.why)
         why = "not_allowed" if action.why == "unreachable" and self._accepts.get(action.peer) is False else action.why
-        LOGGER.info("crossing result=refused reason=%s",
-                    why if why in (*owner_module.REFUSALS, "refused", "no_answer", "link_lost", "unreachable") else "unknown")
+        safe_why = why if why in (*owner_module.REFUSALS, "refused", "no_answer", "link_lost", "unreachable") else "unknown"
+        if safe_why == "unreachable" and not self.links.up(action.peer):
+            kind = self._link_failure_kind(action.peer) if hasattr(self, "_link_failure_kind") else "unknown"
+            LOGGER.info("crossing result=refused reason=unreachable link=%s", kind)
+        else:
+            LOGGER.info("crossing result=refused reason=%s", safe_why)
         name = self._name(action.peer)
         if action.why == "unreachable" and not self.links.up(action.peer):
             if not self.wake(action.peer):
@@ -3422,11 +3593,13 @@ class LinkSender:
             self._models = receiver.zone_models(
                 self._zone_list, self._entries, allowed, self._resistance(), None,
                 seam_distance=self._crossing_distance,
+                holds=self._held_regions,
             )
             return_edge.keep_grace(previous, self._models)
             # Explanations only. Inactive edges must never reserve a seam or capture input.
             self._inactive_edges = receiver.zone_models(
-                self._zone_list, self._entries, self._peers.keys() - allowed, self._resistance())
+                self._zone_list, self._entries, self._peers.keys() - allowed, self._resistance(),
+                holds=self._held_regions)
         except Exception:
             LOGGER.exception("Could not arm the zones")
             self._models = []
@@ -3570,7 +3743,9 @@ class LinkSet:
         self._link_class = link_class or _outbound_link()
         self._links: dict = {}          # token: OutboundLink
         self._by_peer: dict = {}        # peer id: OutboundLink, while up
+        self._ending_peers: dict = {}   # peer id: count of down reports in flight for a resumable end
         self._down_logged: dict = {}    # token: the last reason logged for its link being down
+        self._targets: dict = {}        # token: last dial-relevant entry shape
         self._lock = threading.RLock()
         self._started = False
 
@@ -3604,6 +3779,18 @@ class LinkSet:
             stale = [self._links.pop(token) for token in gone]
             for token in gone:
                 self._down_logged.pop(token, None)
+                self._targets.pop(token, None)
+            woken = []
+            for token, entry in wanted.items():
+                target = (entry.get("host"), entry.get("port"), entry.get("id"),
+                          entry.get("send") is True, entry.get("in_use", True) is True,
+                          entry.get("dormant") is True, entry.get("group_id"))
+                previous = self._targets.get(token)
+                self._targets[token] = target
+                if token not in added and previous is not None and previous != target:
+                    existing = self._links.get(token)
+                    if existing is not None and not existing.live():
+                        woken.append(existing)
             downed = []
             for link in stale:
                 # stop(wait=False) mutes the link's own down report, so the owner is told here.
@@ -3649,6 +3836,8 @@ class LinkSet:
         if started:
             for link in fresh:
                 link.start()
+            for link in woken:
+                link.refresh()
 
     def key_route_links(self):
         with self._lock:
@@ -3672,12 +3861,20 @@ class LinkSet:
 
     def ending(self, peer) -> bool:
         """A peer's link that has closed and not yet reported: its report may resume it."""
+        with self._lock:
+            if self._ending_peers.get(peer, 0) > 0:
+                return True
         link = self._link(peer)
         if link is None or link.live():
             return False
         if getattr(link, "peer_platform", "") == "windows":
             return True
         return bool(getattr(self._sender, "network_resume_enabled", lambda: False)())
+
+    def secure(self, peer) -> bool:
+        """Whether the active link to `peer` is on the Windows secure desktop endpoint."""
+        link = self._link(peer)
+        return bool(link is not None and getattr(link, "_secure_endpoint", False))
 
     def refused(self, peer) -> bool:
         """The peer answered as a Beamer and refused this one: it is awake, and waking it would hide why."""
@@ -3758,6 +3955,11 @@ class LinkSet:
                 label = peerlist.label_for(self._sender._book.peers(), token=link.token)
             except Exception:
                 label = None
+            kind_raw = getattr(link, "kind", None)
+            allowed = ("connected", "removed", "off", "unreachable", "refused", "timeout", "stopped", "stalled",
+                       "closed", "forgotten", "older", "newer", "not_beamer", "different", "unauthenticated",
+                       "wrong_id", "unreadable", "blocked", "failed")
+            LOGGER.info("outbound link state=down kind=%s", kind_raw if kind_raw in allowed else "unknown")
             LOGGER.warning(
                 "link to %s: %s",
                 label or tr("a paired computer"),
@@ -3765,24 +3967,37 @@ class LinkSet:
             )
         if not up:
             peer = protocol.read_id(link.peer_id)
+            try:
+                platform = (link.entry() or {}).get("platform") or getattr(link, "peer_platform", None)
+            except Exception:
+                platform = getattr(link, "peer_platform", None)
+            kind = getattr(link, "kind", None)
+            network_resume = bool(getattr(self._sender, "network_resume_enabled", lambda: False)())
+            mode = owner_module.resume_mode_for(platform, kind, network_resume=network_resume)
+            marked_ending = False
             with self._lock:
                 held = peer is not None and self._by_peer.get(peer) is link
                 if held:
                     del self._by_peer[peer]
-            try:
-                platform = (link.entry() or {}).get("platform")
-            except Exception:
-                platform = None
-            kind = getattr(link, "kind", None)
-            network_resume = bool(getattr(self._sender, "network_resume_enabled", lambda: False)())
-            mode = owner_module.resume_mode_for(platform, kind, network_resume=network_resume)
+                    if mode is not None:
+                        self._ending_peers[peer] = self._ending_peers.get(peer, 0) + 1
+                        marked_ending = True
             if held:
-                if mode == "desktop":
-                    self._sender.on_link(peer, False, resume=True)
-                elif mode == "network":
-                    self._sender.on_link(peer, False, resume="network")
-                else:
-                    self._sender.on_link(peer, False)
+                try:
+                    if mode == "desktop":
+                        self._sender.on_link(peer, False, resume=True)
+                    elif mode == "network":
+                        self._sender.on_link(peer, False, resume="network")
+                    else:
+                        self._sender.on_link(peer, False)
+                finally:
+                    if marked_ending:
+                        with self._lock:
+                            remaining = self._ending_peers.get(peer, 0) - 1
+                            if remaining > 0:
+                                self._ending_peers[peer] = remaining
+                            else:
+                                self._ending_peers.pop(peer, None)
                 if mode == "desktop" and getattr(link, "_secure_endpoint", False):
                     # Back on the ordinary desktop: dial its listener now, not after two seconds.
                     link.refresh()
@@ -3825,6 +4040,7 @@ class LinkSet:
                 # Its machine was removed while the handshake finished: nothing would take it out again.
                 return
             self._by_peer[peer] = link
+        LOGGER.info("outbound link state=up accepts=%s", "true" if fields.get("accepts") else "false")
         self._sender.on_link(peer, True, fields["accepts"])
         with self._lock:
             removed = self._links.get(link.token) is not link

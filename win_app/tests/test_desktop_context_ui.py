@@ -113,6 +113,15 @@ class DesktopContextRowTests(unittest.TestCase):
         self.row.context_switches["enabled"].click()
         self.changed.assert_called_once_with("token", "enabled", True)
 
+    def test_held_screen_view_stays_hidden_even_for_a_capable_phone(self):
+        self.row._screen_view_info = lambda _: (True, False)
+        self.refresh()
+        self.assertTrue(self.row.screen_view.isHidden())
+        self.assertTrue(self.row.context_screen_note.isHidden())
+        self.row._ask(True)
+        self.row._ask(False)
+        self.assertTrue(self.row.screen_view.isHidden())
+
     def test_selected_scopes_and_accessibility_name_the_peer(self):
         self.refresh(enabled=True, window_titles=True, presentation=True, notes=True)
         self.assertEqual(self.row.context_status.text(),

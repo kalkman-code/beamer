@@ -108,6 +108,11 @@ class MacOSCompatibilityTests(unittest.TestCase):
              patch.object(compat, "_system_accessibility_label",
                           return_value="System & App Protection Override"):
             self.assertEqual(compat.accessibility_pane_variant(), "accessibility")
+        self.assertFalse(compat.post_event_shares_accessibility_pane((15, 4)))
+        self.assertFalse(compat.post_event_shares_accessibility_pane((26, 2)))
+        self.assertTrue(compat.post_event_shares_accessibility_pane((27, 0)))
+        self.assertTrue(compat.post_event_shares_accessibility_pane((27, 3)))
+        self.assertTrue(compat.post_event_shares_accessibility_pane((27, 4)))
 
 
 if __name__ == "__main__":

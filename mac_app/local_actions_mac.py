@@ -125,7 +125,7 @@ class Backend:
                                            span=[(left-rect.x)/rect.width, (right-rect.x)/rect.width]))
         return result
 
-    def state(self):
+    def state(self, *, log_blocked=True):
         controller = self.controller
         displays = self.displays()
         buttons, modifiers = self.physical_held()
@@ -138,18 +138,19 @@ class Backend:
             fullscreen = "unknown"
         permitted = macos_compat.post_event_access(Quartz, ApplicationServices)
         locked = self.suspended or observation.get("locked", True)
-        if not permitted:
-            logger = self._rate_limited_logger("permission")
-            if logger is not None:
-                logger.info("local action blocked: post-event permission is not granted")
-        if locked:
-            logger = self._rate_limited_logger("locked")
-            if logger is not None:
-                logger.info("local action blocked: session is locked or suspended (suspended=%s)", self.suspended)
-        if not displays or key is None:
-            logger = self._rate_limited_logger("topology")
-            if logger is not None:
-                logger.info("local action blocked: pointer outside display topology")
+        if log_blocked:
+            if not permitted:
+                logger = self._rate_limited_logger("permission")
+                if logger is not None:
+                    logger.info("local action blocked: post-event permission is not granted")
+            if locked:
+                logger = self._rate_limited_logger("locked")
+                if logger is not None:
+                    logger.info("local action blocked: session is locked or suspended (suspended=%s)", self.suspended)
+            if not displays or key is None:
+                logger = self._rate_limited_logger("topology")
+                if logger is not None:
+                    logger.info("local action blocked: pointer outside display topology")
         cfg = controller.cfg.crossing
         return dict(machine_zones=self.machine_zones(displays), fullscreen=fullscreen,
                     fullscreen_hold=bool((cfg.get("hold_full_screen") or cfg.get("own_screens_hold_full_screen"))

@@ -192,11 +192,11 @@ class PageMap(unittest.TestCase):
               [(key, row.size()) for key, row in overview.rows.items()],
               overview.connection.size(), overview.message.size(), flush=True)
         self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
-        last_link = overview.more.button
+        last_link = overview.controls['receive']
         scroll.ensureWidgetVisible(last_link)
         fixture.settle(self.app)
         self.assertTrue(last_link.visibleRegion().contains(last_link.rect()))
-        self.capture_visible_state('Overview last control', overview.more.button)
+        self.capture_visible_state('Overview last control', overview.controls['receive'])
         self.assertEqual(set(overview.values), {'computers'})
         if window._grants_in():
             self.assertFalse(overview.attention.isVisible())
@@ -325,7 +325,9 @@ class PageMap(unittest.TestCase):
         from core.overview import DESTINATIONS
         self.click(overview.connection_link)
         self.assertEqual(window._page, 'computers')
+        self.assertTrue(overview.fields.isVisibleTo(window))
         self.assertTrue(window.port_entry.isVisible())
+        self.scroll_to_control(window.port_entry)
         self.assert_control_in_view(window.port_entry)
         self.back_in_settings()
         controls = dict(crossing=window.identify_button, input=window.input_mode_choice.view,
@@ -799,8 +801,7 @@ class PageMap(unittest.TestCase):
             self.assertEqual(overview.endpoint.accessibleName(), endpoint)
             self.assertEqual(overview.endpoint.toolTip(), endpoint)
             with patch.object(window, '_hide_addresses', return_value=True):
-                overview.more.set_open(True)
-                QTest.qWait(250)
+                self.click(overview.connection_link)
                 overview.refresh()
                 fixture.settle(self.app)
                 self.assertEqual(overview.endpoint.text(), 'Addresses hidden')
@@ -812,7 +813,8 @@ class PageMap(unittest.TestCase):
                 address = overview.live_fields.get('address')
                 label = address.value if address is not None and address.isVisibleTo(window) else overview.endpoint
                 self.assertEqual(label.accessibleName(), 'Addresses hidden')
-                self.capture_visible_state('Overview endpoint with addresses hidden', label)
+                self.capture_visible_state('Connection details endpoint with addresses hidden', label)
+                self.back_in_settings()
             self.click(overview.connection_link)
             self.assertEqual(window._page, 'computers')
             self.assertNotIn('no longer paired', window.footer_note.text())
@@ -959,7 +961,7 @@ class PageMap(unittest.TestCase):
                 window.resize(width, 660)
                 fixture.settle(self.app)
                 self.capture_visible_state(f'Overview {appearance} width {width} top', overview.controls['crossing'])
-                self.capture_visible_state(f'Overview {appearance} width {width} lower', overview.more)
+                self.capture_visible_state(f'Overview {appearance} width {width} lower', overview.controls['receive'])
         window._appearance_chosen(saved_appearance)
         overview.refresh()
         window.resize(1100, 660)
@@ -976,7 +978,7 @@ class PageMap(unittest.TestCase):
             self.capture_state(f'Overview zoom {zoom} top')
             self.assertEqual(page_scroll.value(), 0, 'The Overview heading must stay fully visible at the top')
             self.capture_visible_state(f'Overview zoom {zoom} first control', overview.controls['crossing'])
-            self.capture_visible_state(f'Overview zoom {zoom} lower', overview.more)
+            self.capture_visible_state(f'Overview zoom {zoom} lower', overview.controls['receive'])
         window._set_zoom(1.0)
         fixture.settle(self.app)
         draft = '55123'

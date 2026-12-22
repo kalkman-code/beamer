@@ -262,6 +262,48 @@ class Adapter(unittest.TestCase):
         runtime.complete(runtime.last_decision.request_id, "observed")
         self.backend.place.assert_called_once_with((15, 50))
 
+    def test_status_refresh_reads_permission_without_logging_locked_while_state_stays_locked(self):
+        self.backend.observation = {}
+        self.backend.observed_at = 0
+        self.controller.cfg.virtual_desktops = virtual_desktops.normalise(None)
+        self.controller.local_actions_backend = self.backend
+        records = []
+        self.controller.logger = SimpleNamespace(info=lambda msg, *args: records.append(msg % args if args else msg))
+        refresh_status = source(
+            "local_actions_ui.py",
+            {"refresh_status"},
+            dict(
+                time=SimpleNamespace(monotonic=lambda: self.now),
+                AppKit=SimpleNamespace(NSScreen=SimpleNamespace(screensHaveSeparateSpaces=lambda: True)),
+                tr=lambda text: text,
+                shell_targets=SimpleNamespace(option=lambda value: value),
+            ),
+            owner="Editor",
+        )["refresh_status"]
+        editor = SimpleNamespace(
+            controller=self.controller,
+            status=SimpleNamespace(set=mock.Mock()),
+            action_status=SimpleNamespace(set=mock.Mock()),
+            permissions_module=SimpleNamespace(view=SimpleNamespace(isHiddenOrHasHiddenAncestor=lambda: False)),
+            action_module=SimpleNamespace(view=SimpleNamespace(isHiddenOrHasHiddenAncestor=lambda: False)),
+            shell_checked_at=self.now,
+            refresh_shell_choices=mock.Mock(),
+            display_signature=(("screen", SCREEN),),
+            refresh_displays=mock.Mock(),
+            saved=SimpleNamespace(value=""),
+            display=SimpleNamespace(value="screen"),
+            config=virtual_desktops.normalise(None),
+            available_shells=(),
+        )
+        refresh_status(editor)
+        self.assertEqual(records, [])
+        self.assertNotIn("Needs permission", editor.status.set.call_args.args[0])
+        self.assertTrue(self.backend.state(log_blocked=False)["locked"])
+        self.assertEqual(records, [])
+        state = self.backend.state()
+        self.assertTrue(state["locked"])
+        self.assertTrue(any("session is locked or suspended" in entry for entry in records))
+
     def test_unchecked_normal_escape_cannot_post(self):
         config = action("escape", target="normal")
         config["shortcuts"] = {"normal": "ctrl+1"}

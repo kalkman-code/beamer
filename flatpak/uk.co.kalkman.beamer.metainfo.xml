@@ -29,21 +29,27 @@
   </recommends>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.1/assets/linux-overview.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.4/assets/linux-overview.png</image>
       <caption>See which machine has input and manage paired computers</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.1/assets/linux-crossing.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.4/assets/linux-crossing.png</image>
       <caption>Choose where input crosses between screens</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.1/assets/linux-design.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.4/assets/linux-design.png</image>
       <caption>Choose crossing styles and colours for screen edges and machine hand-offs</caption>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="@VERSION@" date="@DATE@" type="stable">
+      <description><p>On Wayland, coming back from the other computer no longer has a delay. A new Text size option on the App page makes the words larger, and the screen map on the Crossing page fits the window and zooms when you scroll.</p><p>The switch for resistance between your own screens works again. If you liked that resistance, turn it on after updating, under Crossing, Advanced edges. Includes a contributed fix for Hyprland clipboard.</p></description>
+    </release>
+    <release version="1.6.3" date="2026-12-18">
+      <description><p>Fixes crossing effects, zero-resistance seams and crossing sync between a computer’s own screens, makes Mac audio popup buttons work and improves unanswered-request messages and Mac audio permission handling, and fixes Windows Secure desktop and firewall checks on managed PCs.</p></description>
+    </release>
+    <release version="1.6.2" date="2026-12-16">
       <description><p>Audio is no longer Experimental. A new mixer on the Audio page lets you choose where each computer's sound plays and how loud it is.</p></description>
     </release>
     <release version="1.6.1" date="2026-12-13">

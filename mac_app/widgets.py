@@ -1311,6 +1311,12 @@ class _WrappingButton(AppKit.NSButton):
         radius = (self.layer().cornerRadius() if self.layer() is not None else tokens.RADIUS["button"]) + 2
         AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(rect, radius, radius).fill()
 
+    def setAccessibilityLabel_(self, label):
+        objc.super(_WrappingButton, self).setAccessibilityLabel_(label)
+        cell = self.cell()
+        if cell is not None:
+            cell.setAccessibilityLabel_(label)
+
 
 class Button:
     """A Vernier button. Wraps NSButton rather than subclassing it: its width is recomputed from the
@@ -1327,7 +1333,14 @@ class Button:
         self.cap = max(cap, min_width)
         self.min_width = max(0, math.ceil(min_width))
         self.text_alignment = text_alignment
-        self.view = _autolayout(_WrappingButton.buttonWithTitle_target_action_(title, target, action))
+        # Not buttonWithTitle_target_action_, which measures the title to give the button a size of
+        # its own, six times the work, before any of the style below is set.
+        self.view = _autolayout(_WrappingButton.alloc().initWithFrame_(((0, 0), (0, 0))))
+        self.view.setButtonType_(AppKit.NSButtonTypeMomentaryPushIn)
+        self.view.cell().setImageScaling_(AppKit.NSImageScaleProportionallyDown)
+        self.view.setTitle_(title)
+        self.view.setTarget_(target)
+        self.view.setAction_(action)
         self.view.button_ref = weakref.ref(self)
         self.view.button_cap = self.cap
         self.view.button_min_width = self.min_width
@@ -2129,11 +2142,16 @@ class WayTile:
 class _Track(AppKit.NSView):
     """The switch's track, drawn; the knob is its own layer so it can slide across."""
 
+    # Class defaults: a name missing from an AppKit object has PyObjC search all its selectors,
+    # 0.7 ms for every switch built.
+    on = False
+    knob = None
+
     def isFlipped(self):
         return True
 
     def drawRect_(self, _rect):
-        on = getattr(self, "on", False)
+        on = self.on
         track = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(AppKit.NSInsetRect(self.bounds(), 0.5, 0.5), 10, 10)
         theme.colour("signal" if on else "well").setFill()
         track.fill()
@@ -2142,7 +2160,7 @@ class _Track(AppKit.NSView):
 
     @objc.python_method
     def place_knob(self, on, animate):
-        knob = getattr(self, "knob", None)
+        knob = self.knob
         if knob is None:
             self.setWantsLayer_(True)
             knob = Quartz.CALayer.layer()
@@ -2223,7 +2241,7 @@ class _ControlBox(AppKit.NSView):
 
 
 # The widest a choice's cell grows before its label wraps; the chosen label is bold, so it is the one measured.
-SEGMENT_MAX = 136
+SEGMENT_MAX = 144
 
 
 class Segmented:
@@ -2293,7 +2311,7 @@ class Segmented:
         fit = self.view.heightAnchor().constraintEqualToConstant_(0)
         fit.setPriority_(AppKit.NSLayoutPriorityFittingSizeCompression)
         fit.setActive_(True)
-        measured = self._measure() + 24
+        measured = self._measure() + 2 * highlight_style.SEGMENT_HORIZONTAL + 16
         self.cap_constraint = self.view.widthAnchor().constraintLessThanOrEqualToConstant_(360)
         self.cap_constraint.setActive_(True)
         self.preference = self.view.widthAnchor().constraintEqualToConstant_(360)
@@ -2306,11 +2324,11 @@ class Segmented:
 
     def _measure(self):
         """The widest chosen (bold) label in the active face. Sets the narrowest width at which every
-        choice stays on one line: label insets 4+4 and a point of cell rounding per column, the
-        1-point separators and the 1-point border on each side."""
+        choice stays on one line: label insets, NSTextFieldCell drawing padding (4 pt) and a point of
+        cell rounding per column, the 1-point separators and the 1-point border on each side."""
         ink = max(text_width(title, theme.TYPE['small'], 600) for _, title in self.choices)
         columns = self.columns
-        self.single_line_width = (ink + 2 * highlight_style.SEGMENT_HORIZONTAL + 1) * columns + (columns - 1) + 2
+        self.single_line_width = (ink + 2 * highlight_style.SEGMENT_HORIZONTAL + 5) * columns + (columns - 1) + 2
         return ink
 
     def refit(self):
@@ -2321,7 +2339,7 @@ class Segmented:
         if self.cap == getattr(self, "measured_cap", None):
             # The build-time cap is the build face's ink: a wider face would stay capped below its
             # own single_line_width and wrap where a fresh start in that face does not.
-            self.set_cap(min(SEGMENT_MAX, ink + 24) * self.columns)
+            self.set_cap(min(SEGMENT_MAX, ink + 2 * highlight_style.SEGMENT_HORIZONTAL + 16) * self.columns)
             self.measured_cap = self.cap
         if self.available_width is not None:
             cap = min(self.cap, max(1, self.available_width))
@@ -2367,7 +2385,7 @@ class Segmented:
         columns = self.columns
         rows = [self.cells[start:start + columns] for start in range(0, len(self.cells), columns)]
         for row in rows:
-            label_width = max(1, (width - (len(row) - 1)) / len(row) - 2 * highlight_style.SEGMENT_HORIZONTAL)
+            label_width = max(1, math.floor((width - (len(row) - 1)) / len(row) - 2 * highlight_style.SEGMENT_HORIZONTAL))
             for _value, _cell, words in row:
                 if words.view.preferredMaxLayoutWidth() != label_width:
                     words.view.setPreferredMaxLayoutWidth_(label_width)

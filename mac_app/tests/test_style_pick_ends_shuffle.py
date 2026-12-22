@@ -3,11 +3,11 @@ import unittest
 
 from mac_app.tests.design_offscreen import AppKit, kvm_bridge_app, offscreen_control_window
 from core.tests.phone_features import phone_features
-from mac_app.tests.test_row_interaction import RowInteractionTests
+from mac_app.tests import test_row_interaction
 
 
 class StylePickEndsShuffleTests(unittest.TestCase):
-    click = RowInteractionTests.click
+    click = test_row_interaction.RowInteractionTests.click
     @classmethod
     def setUpClass(cls):
         AppKit.NSApplication.sharedApplication()

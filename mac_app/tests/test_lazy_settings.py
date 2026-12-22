@@ -33,7 +33,9 @@ class LazySettingsTests(unittest.TestCase):
                 control = self.make_control(paired=paired, grants=grants)
                 NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.05))
                 self.assertEqual(control.page, opener)
-                self.assertEqual(set(control.pages), {opener})
+                # Opening Computers also builds Overview to host its shared connection details.
+                expected_pages = {"computers", "overview"} if opener == "computers" else {opener}
+                self.assertEqual(set(control.pages), expected_pages)
                 if opener == "computers":
                     self.assertTrue(control.page_sections["computers"])
                     self.assertEqual(control.host_field.stringValue(), control.controller.cfg.host)
@@ -63,7 +65,7 @@ class LazySettingsTests(unittest.TestCase):
         until(lambda: set(control.pages) == set(control._page_text))
         self.assertEqual(control.page, "design")
         self.assertIs(control.pages["design"], design)
-        self.assertEqual(control._mounted_pages, {"overview", "design"})
+        self.assertEqual(control._visited_pages, {"overview", "design"})
 
     def test_disabled_mobile_has_no_search_or_sidebar_entry_and_old_links_open_overview(self):
         control = self.make_control(paired=True)
@@ -219,7 +221,7 @@ class LazySettingsTests(unittest.TestCase):
         search = control.settings_filter
         search.set_query("Automatically check for updates")
         index = next(index for index, entry in enumerate(search.matches) if entry.page == "app")
-        self.assertNotIn("app", control._mounted_pages)
+        self.assertNotIn("app", control._visited_pages)
         search.buttons[index].accessibilityPerformPress()
         self.assertEqual(control.page, "app")
         self.assertFalse(control.pages["app"].isHiddenOrHasHiddenAncestor())

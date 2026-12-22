@@ -210,13 +210,20 @@ class EdgeCanvas(AppKit.NSView):
         for group in groups:
             merged = []
             for side in ways.EDGES:
-                spans = sorted(piece["span"] for piece in group["path"] if piece["side"] == side)
+                spans = sorted(
+                    piece["span"] for piece in group["path"]
+                    if piece["side"] == side
+                    and isinstance(piece.get("span"), (list, tuple))
+                    and len(piece["span"]) == 2
+                    and piece["span"][1] - piece["span"][0] > drawn.MIN_SPAN
+                )
                 for low, high in spans:
                     if merged and merged[-1]["side"] == side and low <= merged[-1]["span"][1]:
                         merged[-1]["span"][1] = max(high, merged[-1]["span"][1])
                     else:
                         merged.append(dict(side=side, span=[low, high]))
             group["path"] = merged
+        groups = [group for group in groups if group["path"] or group["corners"] or group["notch"]]
         for marker in self.document["notches"]:
             if marker["computer"] != computer or marker["display"] not in (None, display):
                 continue

@@ -40,6 +40,8 @@ class _Swatch(widgets.Pressable):
 
     def keyDown_(self, event):
         if self.enabled and event.keyCode() in (123, 124, 125, 126):
+            if self.window() is not None:
+                self.window().keyboard_navigation = True
             delta = -1 if event.keyCode() in (123, 126) else 1
             if event.keyCode() in (125, 126):
                 delta *= self.owner.columns
@@ -172,6 +174,8 @@ class ColourPacks:
 
     def focus_value(self):
         values = self.visible_values()
+        if not values:
+            return None
         return self.value if self.value in values else values[0]
 
     def choose(self, value):
@@ -189,6 +193,8 @@ class ColourPacks:
         self.enabled = enabled
         self.view.setAlphaValue_(1 if enabled else .45)
         self.pack.enabled = enabled
+        if self.pack.popup is not None:
+            self.pack.popup.setEnabled_(enabled)
         for _key, cell, _words in self.pack.cells:
             cell.enabled = enabled
         for cell in self.grid_cells.values():

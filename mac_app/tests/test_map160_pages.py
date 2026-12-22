@@ -219,11 +219,15 @@ class MovedPages(unittest.TestCase):
         for key in page.controls:
             self.assertFalse(page.controls[key].view.isHiddenOrHasHiddenAncestor())
             self.assertTrue(page.reasons[key].text)
-        self.reveal(page.more.button.view)
-        click(page.more.button.view)
+        self.assertEqual(len(page.sections['quick'].rows), 3)
+        self.assertEqual(len(page.sections['quick'].separators), 2)
+        self.reveal(page.connection_link.view)
+        click(page.connection_link.view)
         settle(control.window)
+        self.assertEqual(control.page, 'computers')
         self.assertFalse(page.node_switch.view.isHiddenOrHasHiddenAncestor())
-        self.assertTrue(page.more.is_open)
+        self.assertTrue(page.connection_details.isDescendantOf_(control.pages['computers']))
+        self.assertFalse(page.fields.isHiddenOrHasHiddenAncestor())
 
     def test_portal_disclosure_keeps_layout_owners_when_reopened(self):
         import gc

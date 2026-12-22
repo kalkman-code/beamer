@@ -113,6 +113,10 @@ SERVICE_CHECK_SECONDS = 2.0
 _service_seen = [float("-inf"), None]
 
 
+def reset_service_cache():
+    _service_seen[:] = [float("-inf"), None]
+
+
 def _service_state(clock=time.monotonic):
     now = clock()
     if now - _service_seen[0] >= SERVICE_CHECK_SECONDS:

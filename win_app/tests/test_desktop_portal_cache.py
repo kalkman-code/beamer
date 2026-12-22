@@ -112,6 +112,38 @@ class DesktopPortalCache(unittest.TestCase):
 
         self.assertEqual(desktop_portal.display_map(), {"0": Rect(0, 0, 1280, 720)})
 
+    def test_set_cursor_position_keeps_position_when_mover_skips_or_raises(self):
+        self.addCleanup(setattr, desktop_portal, "_position", None)
+        self.addCleanup(desktop_portal.set_captured, False)
+        self.addCleanup(desktop_portal.set_mover, None)
+        self.addCleanup(desktop_portal.set_zones, [])
+        desktop_portal.set_zones([Rect(0, 0, 1920, 1080)])
+        desktop_portal.set_captured(False)
+        desktop_portal.note_position(400, 300)
+
+        seen = []
+        desktop_portal.set_mover(lambda x, y: seen.append((x, y)))
+        desktop_portal.set_cursor_position(5000, 200)
+        self.assertEqual(seen, [(1919, 200)])
+        self.assertEqual(desktop_portal.position(), (400, 300))
+
+        def failing_mover(x, y):
+            raise RuntimeError("synthetic placement error")
+
+        desktop_portal.set_mover(failing_mover)
+        with self.assertLogs(desktop_portal.LOGGER, level="ERROR"):
+            desktop_portal.set_cursor_position(150, 250)
+        self.assertEqual(desktop_portal.position(), (400, 300))
+
+        desktop_portal.set_captured(True)
+        desktop_portal.set_cursor_position(500, 600)
+        self.assertEqual(desktop_portal.position(), (500, 600))
+
+        desktop_portal.set_captured(False)
+        desktop_portal.set_mover(None)
+        desktop_portal.set_cursor_position(700, 800)
+        self.assertEqual(desktop_portal.position(), (700, 800))
+
 
 if __name__ == "__main__":
     unittest.main()

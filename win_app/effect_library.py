@@ -4,7 +4,7 @@ import time
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, QTimer, Qt
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
-from PySide6.QtWidgets import (QAbstractItemView, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QApplication, QLineEdit, QMenu, QPushButton, QScrollArea, QSizePolicy,
                                QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionViewItem, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget, QSlider)
@@ -573,9 +573,7 @@ class EffectLibrary(QObject):
         self._search_expansions = None
         for family, entries in self._family_groups:
             group = QTreeWidgetItem(self.list, [family])
-            font = group.font(0)
-            font.setBold(True)
-            group.setFont(0, font)
+            group.setFont(0, theme.font(theme.TYPE["body"], 700))
             group.setExpanded(False)
             self._groups.append(group)
             for key, name, detail in entries:
@@ -618,7 +616,12 @@ class EffectLibrary(QObject):
             self._apply_family_filter()
 
     def _style_search(self):
-        self.search.setStyleSheet(f'font-family: "{theme.sans()}"; font-size: {round(theme.TYPE["body"])}px;')
+        self.search.setStyleSheet(
+            f'font-family: "{theme.sans()}"; font-size: {theme.text_px(theme.TYPE["body"])}px;')
+        for group in getattr(self, "_groups", ()):  # An item's own font is no widget's, so no switch reaches it.
+            group.setFont(0, theme.font(theme.TYPE["body"], 700))
+        if getattr(self, "featured_buttons", None):
+            self._refresh_featured()  # Its tiles are a fixed size, with words broken to fit them.
 
     def _set_expanded(self, expanded):
         if self._independent_catalogue:
@@ -775,6 +778,8 @@ class EffectLibrary(QObject):
         from core import design_browser
         entries = design_browser.featured_styles(
             self._family_groups, self.value, self._favourites, self._featured_recent, limit=5)
+        # A picture over three lines of words.
+        tile = QSize(theme.widen_with_text(86), 78 + 3 * (theme.grow_with_text(16) - 16))
         for key, name, detail in entries:
             is_new = key in self._featured_recent and key not in self._seen_styles
             tile_detail = f"{tr('New')} · {detail}" if is_new and detail else tr("New") if is_new else detail
@@ -784,7 +789,7 @@ class EffectLibrary(QObject):
             button.setProperty("vernier", "choice")
             button.setCheckable(True)
             button.setChecked(key == self.value)
-            button.setFixedSize(86, 78)
+            button.setFixedSize(tile)
             tile_layout = QVBoxLayout(button)
             tile_layout.setContentsMargins(3, 2, 3, 2)
             tile_layout.setSpacing(0)
@@ -808,7 +813,7 @@ class EffectLibrary(QObject):
         all_styles_text = self._all_styles_label or tr("All styles")
         all_styles = QPushButton()
         all_styles.setProperty("vernier", "choice")
-        all_styles.setFixedSize(86, 78)
+        all_styles.setFixedSize(tile)
         all_styles.setText(_tile_text(all_styles, all_styles_text))
         all_styles.setAccessibleName(all_styles_text)
         all_styles.clicked.connect(self._open_full_catalogue)
@@ -816,7 +821,7 @@ class EffectLibrary(QObject):
             shuffle = QPushButton()
             shuffle.setEnabled(self._enabled)
             shuffle.setProperty("vernier", "choice")
-            shuffle.setFixedSize(86, 78)
+            shuffle.setFixedSize(tile)
             shuffle.setText(_tile_text(shuffle, tr("Shuffle")))
             shuffle.setAccessibleName(tr("Shuffle"))
             shuffle.setAccessibleDescription(tr("Choose Favourites, All styles, or Off."))
@@ -827,7 +832,7 @@ class EffectLibrary(QObject):
         self.featured_layout.addWidget(all_styles)
         self.featured_buttons["__all__"] = all_styles
         self.featured_strip.setFixedSize(self.featured_layout.sizeHint())
-        self.featured_scroll.setFixedHeight(86)
+        self.featured_scroll.setFixedHeight(tile.height() + 8)
         self.featured_scroll.setVisible(bool(entries) and not self.expanded)
         self._refresh_featured_intensity()
         if restore_focus in self.featured_buttons:
@@ -1259,7 +1264,7 @@ class EffectLibrary(QObject):
             if event.key() == Qt.Key.Key_Escape:
                 self._cancel_hover()
                 self.set_value(self.value)
-                if self.group_previews:
+                if self.group_previews and isinstance(self.view.window(), QDialog):
                     self.view.window().close()
                 return True
             if event.key() == Qt.Key.Key_Down and watched is self.search:

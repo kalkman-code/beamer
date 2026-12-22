@@ -92,3 +92,40 @@ class TouchpadTests(unittest.TestCase):
              for record in logged.records],
             [("Beamer", "WARNING", "Synthetic touchpad unavailable; gestures fall back to shortcuts: %s",
               (error,), None)])
+
+    def test_swipe_async_serializes_swipes_off_the_caller_thread(self):
+        import threading
+
+        active = 0
+        max_active = 0
+        order = []
+        gate = threading.Event()
+        done = threading.Event()
+
+        def fake_swipe(fingers, direction):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            order.append((fingers, direction))
+            if len(order) == 1:
+                gate.wait(2.0)
+            active -= 1
+            if len(order) == 2:
+                done.set()
+            return True
+
+        with patch.object(touchpad, "_unavailable", False), \
+                patch.object(touchpad, "swipe", side_effect=fake_swipe):
+            self.assertTrue(touchpad.swipe_async(3, "up"))
+            self.assertTrue(touchpad.swipe_async(4, "left"))
+            gate.set()
+            self.assertTrue(done.wait(2.0))
+        self.assertEqual(order, [(3, "up"), (4, "left")])
+        self.assertEqual(max_active, 1)
+
+    def test_swipe_async_returns_false_immediately_when_unavailable_or_invalid(self):
+        with patch.object(touchpad, "_unavailable", True):
+            self.assertFalse(touchpad.swipe_async(3, "up"))
+        with patch.object(touchpad, "_unavailable", False):
+            self.assertFalse(touchpad.swipe_async(0, "up"))
+            self.assertFalse(touchpad.swipe_async(3, "diagonal"))

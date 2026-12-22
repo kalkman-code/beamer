@@ -60,6 +60,9 @@ def exercise_node_switch(control, click, capture_state=lambda _label, _view: Non
         settle(control.window)
         assert page.node_switch.enabled and not page.node_switch.value
         assert not page.groups['profile'].isHidden() and page.profile_manage.view.isEnabled()
+        click(page.connection_link.view)
+        settle(control.window)
+        assert control.page == 'computers'
         click(page.node_switch.view)
         paired.drain()
         assert node.load_record(paired.documents[HERE])['status'] == 'active'
@@ -68,7 +71,7 @@ def exercise_node_switch(control, click, capture_state=lambda _label, _view: Non
         # The readiness link is a local control too, so Node mode greys it like the others.
         assert not page.attention_link.view.enabled
         assert not page.attention_link.view.accessibilityPerformPress()
-        assert control.page == 'overview', control.page
+        assert control.page == 'computers', control.page
         assert page.groups['profile'].isHidden()
         assert not any(button.view.isEnabled() for button in page.profile_buttons)
         assert not page.profile_more.view.isEnabled()
@@ -117,10 +120,9 @@ def overview_viewport(control, *, profile=True, attention=False):
     keys = [key for _group, _title, rows in model.GROUPS for key, _caption, _kind in rows]
     actual = {key for key, row in page.rows.items() if not row.isHiddenOrHasHiddenAncestor()}
     assert actual == set(keys) | {'computers', 'profile'} | ({'readiness'} if attention else set()), actual
-    views = {'panel': page.panel, 'pair': page.pair.view, 'chart': page.spark, 'more': page.more.button.view}
-    assert page.node_switch.view.isHiddenOrHasHiddenAncestor() != page.more.is_open
-    if page.more.is_open:
-        views['node'] = page.node_switch.view
+    views = {'panel': page.panel, 'pair': page.pair.view, 'chart': page.spark}
+    assert not page.connection_details.isDescendantOf_(page.body)
+    assert page.node_switch.view.isHiddenOrHasHiddenAncestor()
     if profile:
         keys.insert(0, 'profile')
         views.update({'group/profile': page.groups['profile'], 'heading/profile': page.headings['profile'].view,
@@ -238,9 +240,10 @@ class OverviewDefaultTests(unittest.TestCase):
             control.window.setFrame_display_(((100000, 100000), theme.MIN_WINDOW), False)
             control.windowDidResize_(None)
             page.refresh()
+            page.connection_link.view.accessibilityPerformPress()
             settle(control.window)
         status = page.node_status_detail.view
-        self.assertTrue(page.more.is_open)
+        self.assertEqual(control.page, 'computers')
         self.assertTrue(page.node_status.view.isHidden())
         self.assertFalse(status.isHiddenOrHasHiddenAncestor())
         self.assertEqual(status.stringValue(), message)
@@ -255,7 +258,7 @@ class OverviewDefaultTests(unittest.TestCase):
         self.addCleanup(control.appearance_watch.stop)
         self.addCleanup(control.tile_hover.stop)
         # A ready Mac: the attention row is for problems only.
-        for name in ('accessibility_granted', 'input_monitoring_granted'):
+        for name in ('accessibility_granted', 'post_event_granted', 'input_monitoring_granted'):
             self.enterContext(patch.object(app, name, return_value=True))
         self.enterContext(patch.object(control, 'granted_at_launch', True))
         self.enterContext(patch.object(type(control.controller), 'input_ready', new_callable=PropertyMock, return_value=True))
@@ -323,7 +326,7 @@ class OverviewDefaultTests(unittest.TestCase):
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
-        for name in ('accessibility_granted', 'input_monitoring_granted'):
+        for name in ('accessibility_granted', 'post_event_granted', 'input_monitoring_granted'):
             self.enterContext(patch.object(app, name, return_value=True))
         self.enterContext(patch.object(control, 'granted_at_launch', True))
         self.assertTrue(control.sidebar.rows['overview'][1].accessibilityPerformPress())
@@ -480,9 +483,7 @@ class OverviewDefaultTests(unittest.TestCase):
             self.assertEqual(view.ring.frame(), highlight_style.focus_frame(box, view.ring_inset))
             window.makeFirstResponder_(None)
 
-        page.more.set_open(True)
-        settle(window)
-        links = (*page.links.items(), ('node', page.node_link), ('attention', page.attention_link))
+        links = (*page.links.items(), ('attention', page.attention_link))
         for name, link in links:
             with self.subTest(control=name):
                 inset = (highlight_style.COMPACT_LINK_INSETS[1] if link is page.connection_link
@@ -501,6 +502,12 @@ class OverviewDefaultTests(unittest.TestCase):
                 check_states(view, words.view,
                              highlight_style.SEGMENT_HORIZONTAL, highlight_style.VERTICAL)
 
+        page.connection_link.view.accessibilityPerformPress()
+        settle(window)
+        check_states(page.node_link.view, page.node_link.words.view,
+                     highlight_style.LINK_HORIZONTAL, highlight_style.LINK_VERTICAL)
+        control._select_page('overview')
+        settle(window)
         self.addCleanup(control.sidebar.select, control.sidebar.selected)
         for key, (_name, row, _icon, words, _bar, _dot) in control.sidebar.rows.items():
             with self.subTest(sidebar_page=key):
@@ -516,7 +523,7 @@ class OverviewDefaultTests(unittest.TestCase):
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
         self.addCleanup(control.tile_hover.stop)
-        for name in ('accessibility_granted', 'input_monitoring_granted'):
+        for name in ('accessibility_granted', 'post_event_granted', 'input_monitoring_granted'):
             self.enterContext(patch.object(app, name, return_value=True))
         self.enterContext(patch.object(control, 'granted_at_launch', True))
         self.enterContext(patch.object(type(control.controller), 'input_ready', new_callable=PropertyMock, return_value=True))
@@ -584,10 +591,10 @@ class OverviewDefaultTests(unittest.TestCase):
                     self.assertTrue(page.readout_line.view.isHiddenOrHasHiddenAncestor())
                     if width >= 1440:
                         self.assertTrue({'average', 'range', 'jitter'}.issubset(fields), fields)
-                self.assertFalse(page.more.is_open)
                 self.assertTrue(page.fields.isHiddenOrHasHiddenAncestor())
-                page.more.set_open(True)
+                page.connection_link.view.accessibilityPerformPress()
                 settle(window)
+                self.assertEqual(control.page, 'computers')
                 live = tuple(key for key, (card, _) in page.live_fields.items()
                              if card.superview() is not None and not card.isHiddenOrHasHiddenAncestor())
                 self.assertCountEqual(live, [key for key, _, _ in page._field_data])
@@ -598,7 +605,7 @@ class OverviewDefaultTests(unittest.TestCase):
                     card.scrollRectToVisible_(card.bounds())
                     settle(window)
                     self.assertTrue(AppKit.NSContainsRect(card.visibleRect(), card.bounds()), key)
-                page.more.set_open(False)
+                control._select_page('overview')
                 control.pages['overview'].documentView().scrollPoint_((0, 0))
                 settle(window)
                 for key in fields:
@@ -705,7 +712,7 @@ class OverviewDefaultTests(unittest.TestCase):
         for stop in (paired.window.close, paired.previews.stop,
                      paired.appearance_watch.stop, paired.tile_hover.stop):
             self.addCleanup(stop)
-        for name in ('accessibility_granted', 'input_monitoring_granted'):
+        for name in ('accessibility_granted', 'post_event_granted', 'input_monitoring_granted'):
             self.enterContext(patch.object(app, name, return_value=True))
         self.enterContext(patch.object(paired, 'granted_at_launch', True))
         self.enterContext(patch.object(type(paired.controller), 'input_ready', new_callable=PropertyMock, return_value=True))
@@ -766,6 +773,4 @@ class OverviewDefaultTests(unittest.TestCase):
             if card.superview() is not None and not card.isHiddenOrHasHiddenAncestor():
                 containers.append(dict(id=f'overview-field:{key}', rect=rectangle(card, card),
                                        minInset=12, texts=text_records(card, card, AppKit)))
-        containers.append(dict(id='overview-node', rect=rectangle(page.node_card, page.node_card),
-                               minInset=8, texts=text_records(page.node_card, page.node_card, AppKit)))
         return dict(id=ident, containers=containers)

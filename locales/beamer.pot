@@ -144,6 +144,22 @@ msgid "Volume"
 msgstr ""
 
 #: core/audio_page_model.py
+msgid "Volume here"
+msgstr ""
+
+#: core/audio_page_model.py
+msgid "Shared apps only"
+msgstr ""
+
+#: core/audio_page_model.py
+msgid "Shared apps are silent here because this output cannot play them at a lower volume. Set Volume here to 100% or choose another output."
+msgstr ""
+
+#: core/audio_page_model.py
+msgid "Shared apps are still playing here at their normal volume because Beamer could not change it."
+msgstr ""
+
+#: core/audio_page_model.py
 msgid "Audio routing is off."
 msgstr ""
 
@@ -309,6 +325,11 @@ msgstr ""
 msgid "Mute send"
 msgstr ""
 
+#: core/audio_page_model.py mac_app/audio_page.py mac_app/diagram.py
+#, python-brace-format
+msgid "{name}, {status}"
+msgstr ""
+
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Sound plays where your keyboard and mouse are. Controlling {name} from here? You hear {name} here."
@@ -331,11 +352,11 @@ msgstr ""
 msgid "Connecting microphone…"
 msgstr ""
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/tray_audio.py
 msgid "Audio is paused"
 msgstr ""
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/tray_audio.py
 msgid "Resume audio"
 msgstr ""
 
@@ -375,11 +396,6 @@ msgstr ""
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Volume limit {value}%"
-msgstr ""
-
-#: core/audio_page_model.py mac_app/audio_page.py mac_app/diagram.py
-#, python-brace-format
-msgid "{name}, {status}"
 msgstr ""
 
 #: core/audio_page_model.py
@@ -2412,6 +2428,11 @@ msgstr ""
 msgid "Win"
 msgstr ""
 
+#: core/crossing_gate.py
+#, python-brace-format
+msgid "Crossing paused while {name} is in front."
+msgstr ""
+
 #: core/design_library_flow.py
 msgid "Designs use built-in animations. Applying one changes style, colours, timing, size and arrival animation, and turns off shuffle. Animation switches, reduced motion, frame rate and permissions stay here. Design sharing still applies. Older computers may keep unsupported choices."
 msgstr ""
@@ -2519,7 +2540,7 @@ msgstr ""
 msgid "Comic & Arcade"
 msgstr ""
 
-#: core/effect_gallery.py mac_app/audio_page.py mac_app/grouped_input_pages.py mac_app/grouped_remaining_pages.py mac_app/machines_panel.py mac_app/overview_page.py mac_app/readiness_page.py win_app/audio_page.py win_app/crossing_page_qt.py win_app/effect_library.py win_app/grouped_input_pages.py win_app/grouped_remaining_pages.py win_app/machines_win.py win_app/overview_page.py win_app/page_homes.py win_app/readiness_page.py
+#: core/effect_gallery.py mac_app/audio_page.py mac_app/grouped_input_pages.py mac_app/grouped_remaining_pages.py mac_app/machines_panel.py mac_app/readiness_page.py win_app/audio_page.py win_app/crossing_page_qt.py win_app/effect_library.py win_app/grouped_input_pages.py win_app/grouped_remaining_pages.py win_app/machines_win.py win_app/page_homes.py win_app/readiness_page.py
 msgid "More"
 msgstr ""
 
@@ -2675,7 +2696,7 @@ msgstr ""
 msgid "Small"
 msgstr ""
 
-#: core/effects.py core/phone_zone.py
+#: core/effects.py core/phone_zone.py win_app/kvm_bridge_win.py
 msgid "Large"
 msgstr ""
 
@@ -4880,7 +4901,7 @@ msgstr ""
 msgid "Standard"
 msgstr ""
 
-#: core/phone_zone.py
+#: core/phone_zone.py win_app/kvm_bridge_win.py
 msgid "Extra large"
 msgstr ""
 
@@ -5221,7 +5242,7 @@ msgstr ""
 msgid "Input error from {name}; see log"
 msgstr ""
 
-#: core/receiver.py
+#: core/receiver.py mac_app/bridge.py
 #, python-brace-format
 msgid "Could not select the {language} keyboard layout. Enable it in your operating system or select it manually."
 msgstr ""
@@ -6940,10 +6961,6 @@ msgstr ""
 msgid "{name}, play on"
 msgstr ""
 
-#: mac_app/audio_page.py win_app/audio_page.py
-msgid "Shared apps only"
-msgstr ""
-
 #: mac_app/audio_page.py mac_app/automatic_audio.py win_app/audio_page.py win_app/automatic_audio.py
 msgid "The audio setting could not be saved. Try again."
 msgstr ""
@@ -7030,7 +7047,7 @@ msgstr ""
 msgid "Complete action, branches, text values and local bindings"
 msgstr ""
 
-#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
+#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/readiness_page.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
 msgid "Cancel"
 msgstr ""
 
@@ -8054,6 +8071,10 @@ msgstr ""
 msgid "Offline computers keep their crossing ways."
 msgstr ""
 
+#: mac_app/crossing_page.py mac_app/diagram.py win_app/kvm_bridge_win.py
+msgid "Fit"
+msgstr ""
+
 #: mac_app/crossing_page.py win_app/kvm_bridge_win.py
 msgid "Match reported screen sizes"
 msgstr ""
@@ -8157,6 +8178,10 @@ msgstr ""
 
 #: mac_app/custom_colour_editor.py
 msgid "Add stop"
+msgstr ""
+
+#: mac_app/custom_colour_editor.py win_app/kvm_bridge_win.py
+msgid "Custom colour mode"
 msgstr ""
 
 #: mac_app/custom_colour_editor.py win_app/colour_choice.py
@@ -8282,6 +8307,30 @@ msgid "Saved design"
 msgstr ""
 
 #: mac_app/design_library.py win_app/design_library.py
+msgid "Save current design…"
+msgstr ""
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Undo last design application"
+msgstr ""
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Import design…"
+msgstr ""
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Export design…"
+msgstr ""
+
+#: mac_app/design_library.py win_app/design_library.py
+msgid "Remove saved design…"
+msgstr ""
+
+#: mac_app/design_library.py
+msgid "Saved on this computer · available offline"
+msgstr ""
+
+#: mac_app/design_library.py win_app/design_library.py
 msgid "Save current"
 msgstr ""
 
@@ -8306,26 +8355,6 @@ msgid "Remove"
 msgstr ""
 
 #: mac_app/design_library.py win_app/design_library.py
-msgid "Save current design…"
-msgstr ""
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Undo last design application"
-msgstr ""
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Import design…"
-msgstr ""
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Export design…"
-msgstr ""
-
-#: mac_app/design_library.py win_app/design_library.py
-msgid "Remove saved design…"
-msgstr ""
-
-#: mac_app/design_library.py win_app/design_library.py
 msgid "No saved designs. Save your current choices or import a .beamerdesign file."
 msgstr ""
 
@@ -8347,10 +8376,6 @@ msgstr ""
 
 #: mac_app/design_library.py win_app/design_library.py win_app/kvm_bridge_win.py
 msgid "Continue"
-msgstr ""
-
-#: mac_app/design_library.py
-msgid "Saved on this computer · available offline"
 msgstr ""
 
 #: mac_app/design_library.py win_app/design_library.py
@@ -8405,7 +8430,7 @@ msgstr ""
 msgid "Sharing terms"
 msgstr ""
 
-#: mac_app/design_library.py
+#: mac_app/design_library.py win_app/design_library.py
 msgid "Sharing licence"
 msgstr ""
 
@@ -8602,16 +8627,8 @@ msgstr ""
 msgid "Current pressure {pressure} of {value} pointer units at the {edge} edge."
 msgstr ""
 
-#: mac_app/diagram.py win_app/crossing_ledger.py
-msgid "computer"
-msgstr ""
-
 #: mac_app/diagram.py
 msgid "Set elsewhere"
-msgstr ""
-
-#: mac_app/diagram.py win_app/diagram.py
-msgid "Recentre"
 msgstr ""
 
 #: mac_app/diagram.py
@@ -8648,9 +8665,8 @@ msgctxt "push distance"
 msgid "Firm"
 msgstr ""
 
-#: mac_app/diagram.py win_app/diagram.py
-#, python-brace-format
-msgid "Recentre {name}"
+#: mac_app/diagram.py win_app/crossing_ledger.py
+msgid "computer"
 msgstr ""
 
 #: mac_app/diagram.py
@@ -8678,9 +8694,18 @@ msgstr ""
 msgid "{name} resized."
 msgstr ""
 
+#: mac_app/diagram.py win_app/diagram.py
+msgid "Recentre"
+msgstr ""
+
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "No push. Current pressure is 0 of {value} pointer units."
+msgstr ""
+
+#: mac_app/diagram.py win_app/diagram.py
+#, python-brace-format
+msgid "Recentre {name}"
 msgstr ""
 
 #: mac_app/diagram.py
@@ -10566,6 +10591,10 @@ msgstr ""
 msgid "Use a colourable animation"
 msgstr ""
 
+#: mac_app/kvm_bridge_app.py win_app/colour_choice.py
+msgid "Colour source"
+msgstr ""
+
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Use Crossing colour"
 msgstr ""
@@ -10622,7 +10651,7 @@ msgstr ""
 msgid "Beamer changes language when it next opens."
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py win_app/kvm_bridge_win.py
 msgid "Relaunch Beamer"
 msgstr ""
 
@@ -10666,7 +10695,7 @@ msgstr ""
 msgid "Request Microphone access…"
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py win_app/readiness_page.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py win_app/readiness_page.py
 msgid "Required"
 msgstr ""
 
@@ -11016,6 +11045,10 @@ msgid "Saved. Changes apply as you make them."
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
+msgid "Could not reset the old permission automatically. Use Open settings to update it."
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py
 msgid "Quit Beamer and start it again."
 msgstr ""
 
@@ -11032,7 +11065,7 @@ msgstr ""
 msgid "Input route: {route}"
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py
+#: mac_app/kvm_bridge_app.py mac_app/readiness_page.py
 msgid "Optional"
 msgstr ""
 
@@ -14189,10 +14222,6 @@ msgstr ""
 msgid "Applies to all settings"
 msgstr ""
 
-#: mac_app/overview_page.py win_app/overview_page.py
-msgid "More about Node mode and this connection"
-msgstr ""
-
 #: mac_app/overview_page.py
 msgid "Retry"
 msgstr ""
@@ -14627,6 +14656,18 @@ msgstr ""
 msgid "Effect preview"
 msgstr ""
 
+#: mac_app/readiness_page.py
+msgid "macOS has an old entry for Beamer. Reset it and ask again?"
+msgstr ""
+
+#: mac_app/readiness_page.py
+msgid "Relaunch Beamer to finish"
+msgstr ""
+
+#: mac_app/readiness_page.py
+msgid "Relaunch"
+msgstr ""
+
 #: mac_app/readiness_page.py win_app/page_homes.py
 msgid "Change startup in App"
 msgstr ""
@@ -14655,6 +14696,23 @@ msgstr ""
 msgid "More sharing settings"
 msgstr ""
 
+#: mac_app/readiness_page.py mac_app/setup_card.py win_app/page_homes.py
+#, python-brace-format
+msgid "Open {page} settings"
+msgstr ""
+
+#: mac_app/readiness_page.py
+msgid "Allow…"
+msgstr ""
+
+#: mac_app/readiness_page.py
+msgid "Open settings"
+msgstr ""
+
+#: mac_app/readiness_page.py
+msgid "Reset & ask"
+msgstr ""
+
 #: mac_app/readiness_page.py
 msgid "Input capture"
 msgstr ""
@@ -14669,7 +14727,27 @@ msgstr ""
 
 #: mac_app/readiness_page.py
 #, python-brace-format
+msgid "Allow {name}"
+msgstr ""
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Reset {name} permission and ask again"
+msgstr ""
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Cancel resetting {name} permission"
+msgstr ""
+
+#: mac_app/readiness_page.py
+#, python-brace-format
 msgid "Change in {page}"
+msgstr ""
+
+#: mac_app/readiness_page.py
+#, python-brace-format
+msgid "Relaunch Beamer to finish {name}"
 msgstr ""
 
 #: mac_app/screen_view_capture.py win_app/screen_view_capture.py
@@ -15164,11 +15242,6 @@ msgstr ""
 
 #: mac_app/setup_card.py
 msgid "Open Local Network settings"
-msgstr ""
-
-#: mac_app/setup_card.py win_app/page_homes.py
-#, python-brace-format
-msgid "Open {page} settings"
 msgstr ""
 
 #: mac_app/setup_card.py
@@ -15772,10 +15845,6 @@ msgstr ""
 msgid "Beamer Flow (*.beamerflow)"
 msgstr ""
 
-#: win_app/beam_page.py win_app/kvm_bridge_win.py
-msgid "Beam armed. Draw, then release; Cancel stops capture."
-msgstr ""
-
 #: win_app/beam_page.py
 msgid "Beam action"
 msgstr ""
@@ -16092,10 +16161,6 @@ msgstr ""
 msgid "Gradient direction"
 msgstr ""
 
-#: win_app/colour_choice.py
-msgid "Colour source"
-msgstr ""
-
 #: win_app/crossing_ledger.py
 msgid "Return saves, Escape cancels · Only on this computer"
 msgstr ""
@@ -16260,6 +16325,26 @@ msgid "Shortcut & menu arrival"
 msgstr ""
 
 #: win_app/design_library.py
+msgid "Saved design details"
+msgstr ""
+
+#: win_app/design_library.py
+msgid "Selected design details"
+msgstr ""
+
+#: win_app/design_library.py
+msgid "Design changes"
+msgstr ""
+
+#: win_app/design_library.py
+msgid "Design library error"
+msgstr ""
+
+#: win_app/design_library.py
+msgid "Library status"
+msgstr ""
+
+#: win_app/design_library.py
 msgid "Local library · available offline"
 msgstr ""
 
@@ -16329,10 +16414,6 @@ msgid "Split segment"
 msgstr ""
 
 #: win_app/diagram.py
-msgid "Click to change what this edge or corner does."
-msgstr ""
-
-#: win_app/diagram.py
 msgid "Rename this computer in Computers."
 msgstr ""
 
@@ -16366,6 +16447,10 @@ msgstr ""
 
 #: win_app/diagram.py
 msgid "Click to edit; + to split"
+msgstr ""
+
+#: win_app/diagram.py
+msgid "Click to change what this edge or corner does."
 msgstr ""
 
 #: win_app/display_peer_controls.py
@@ -17027,6 +17112,10 @@ msgid "Check desktop destinations"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
+msgid "Animation moment"
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
 msgid "Additional design features"
 msgstr ""
 
@@ -17461,10 +17550,6 @@ msgid "For the crossing and the shortcut alike"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
-msgid "Custom colour mode"
-msgstr ""
-
-#: win_app/kvm_bridge_win.py
 msgid "Gradient stop count"
 msgstr ""
 
@@ -17698,6 +17783,10 @@ msgstr ""
 
 #: win_app/kvm_bridge_win.py
 msgid "Preview, then save locally"
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "Text size"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -18495,6 +18584,14 @@ msgstr ""
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Could not reload the configuration: {error}"
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "Beam armed. Draw, then release; Cancel stops capture."
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "Makes the words in Beamer larger without zooming the whole window."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py

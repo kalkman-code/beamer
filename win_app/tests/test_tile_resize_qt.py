@@ -75,6 +75,7 @@ class TileResizeQtTests(unittest.TestCase):
     def test_corner_drag_at_minimum_size_does_not_save_unchanged_tile(self):
         from core import ways
 
+        self.canvas.resize(480, 268)
         self.canvas.tiles['peer'] = ways.resize_tile(self.canvas.tiles['peer'], ways.RESIZE_MIN)
         self.canvas._geometry()
         before = copy.deepcopy(self.canvas.tiles)
@@ -136,11 +137,17 @@ class TileResizeQtTests(unittest.TestCase):
 
     def test_thin_tiles_never_take_space_from_an_adjacent_display_for_a_grip(self):
         from PySide6.QtCore import QRectF
+        import diagram
         canvas = self.canvas
         canvas.tiles['home']['displays'] = {'main': {'x': 0, 'y': 0, 'w': 160, 'h': 120}}
         with mock.patch.object(canvas, 'tile_rect', return_value=QRectF(216.2, 12, 1.96, 58.8)):
+            with mock.patch.object(canvas, 'display_rect', return_value=QRectF(137.8, 12, 78.4, 58.8)):
+                self.assertIsNone(canvas._resize_grip_rect('peer'))
+        min_side = 2 * diagram.RESIZE_GRIP
+        with mock.patch.object(canvas, 'tile_rect', return_value=QRectF(216.2, 12, min_side, 58.8)):
             for overlap in (0.0, 0.001):
-                with mock.patch.object(canvas, 'display_rect', return_value=QRectF(137.8, 12, 78.4 + overlap, 58.8)):
+                with mock.patch.object(canvas, 'display_rect',
+                                       return_value=QRectF(137.8, 12, 78.4 + diagram.RESIZE_GRIP + overlap, 58.8)):
                     if overlap:
                         self.assertIsNone(canvas._resize_grip_rect('peer'))
                     else:

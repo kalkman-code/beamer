@@ -17,6 +17,8 @@ class PolishMacLayoutTests(unittest.TestCase):
     def setUp(self):
         if self._testMethodName == 'test_short_crossing_action_titles_keep_their_natural_width':
             self.enterContext(mock.patch('core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED', True))
+        from mac_app.tests import tcc_guard
+        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=[SYNTHETIC_SHELL])
         shells = mock.patch.object(shell_windows_mac, 'windows', return_value=[SYNTHETIC_SHELL])
         shells.start()
         self.addCleanup(shells.stop)

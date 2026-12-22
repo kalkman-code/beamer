@@ -15,6 +15,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DesktopPhoneGateTests(unittest.TestCase):
+    def test_shipping_sidebars_hide_mobile_and_app_beam(self):
+        for module in ("mac_app.pages", "win_app.pages_win"):
+            with self.subTest(platform=module):
+                pages = importlib.import_module(module)
+                self.assertNotIn("mobile", pages.KEYS)
+                self.assertNotIn("app-beam", pages.KEYS)
+                self.assertEqual(pages.page_for_destination("mobile"), "overview")
+
     def test_gate_closing_after_start_refuses_a_phone_confirmation(self):
         from core.tests.test_pairing_v3 import Rig
         rig = Rig()

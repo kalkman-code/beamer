@@ -219,6 +219,8 @@ def apply(owner, page_key, page):
         owner.hide_switch.words.view.setHidden_(True)
         connection.add(OptionRow(owner.hide_switch.words.text, owner.hide_switch.view,
                                  tr('Hide names and addresses in Beamer and the menu bar.')))
+        owner.overview_page.connection_details.setHidden_(False)
+        connection.add(OptionRow(content=owner.overview_page.connection_details))
         details = widgets.stack(spacing=12)
         for module in (owner.diagnostics_module, owner.connection_settings_module):
             widgets.embed_card(module.view)

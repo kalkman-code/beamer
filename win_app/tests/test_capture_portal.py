@@ -870,6 +870,81 @@ class HooksTest(unittest.TestCase):
         wait_for(lambda: h.releases(), what="the let-go")
         self.assertEqual(h.releases(), [(3, (0.0, 777.0))])
 
+    def test_notify_away_false_releases_immediately_without_waiting_landing_seconds(self):
+        clock = Clock()
+        h = self.make(clock=clock)
+        h.start()
+        h.cross()
+        h.hooks.notify_away(True)
+        desktop_portal.set_cursor_position(0, 420)
+        h.away = False
+        started = time.monotonic()
+        h.hooks.notify_away(False)
+        wait_for(lambda: h.releases(), timeout=0.5, what="immediate release on notify_away(False)")
+        elapsed = time.monotonic() - started
+        self.assertEqual(h.releases(), [(3, (0.0, 420.0))])
+        self.assertFalse(h.hooks.holding)
+        # Clock never advanced (LANDING_SECONDS never elapsed) and wake pipe broke select() early.
+        self.assertLess(elapsed, capture_portal.LANDING_SECONDS)
+
+    def test_notify_away_false_resolves_race_after_home_observed_without_waiting_landing_seconds(self):
+        clock = Clock()
+        h = self.make(clock=clock)
+        h.start()
+        h.cross()
+        h.hooks.notify_away(True)
+        # Input parked while away (e.g. centre_pointer_on_leave) must not trigger premature release.
+        desktop_portal.set_cursor_position(960, 540)
+        h.away = False
+        wait_for(lambda: h.hooks._home_since is not None, what="capture to observe home before landing")
+        self.assertEqual(h.releases(), [])
+        self.assertTrue(h.hooks.holding)
+        # Now landing completes and notifies capture; release must happen immediately at landed point.
+        desktop_portal.set_cursor_position(0, 320)
+        h.hooks.notify_away(False)
+        wait_for(lambda: h.releases(), timeout=0.5, what="release right after landing completes")
+        self.assertEqual(h.releases(), [(3, (0.0, 320.0))])
+        self.assertFalse(h.hooks.holding)
+
+    def test_notify_away_false_while_uncaptured_does_not_poison_next_capture(self):
+        clock = Clock()
+        h = self.make(clock=clock)
+        h.start()
+        h.hooks.notify_away(False)
+        h.cross()
+        h.away = False
+        wait_for(lambda: h.hooks._home_since is not None, what="capture to see input home")
+        self.assertEqual(h.releases(), [])
+        self.assertTrue(h.hooks.holding)
+
+    def test_notify_away_false_records_fast_inbound_crossing_trace(self):
+        clock = Clock()
+        h = self.make(clock=clock)
+        h.start()
+        with mock.patch.dict(os.environ, {"BEAMER_LINUX_CROSSING_TRACE": "1"}), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_START_NS", 0), \
+             mock.patch.object(capture_portal, "_TRACE_WINDOW_COUNT", 0), \
+             self.assertLogs(capture_portal.LOGGER, level="INFO") as logs:
+            h.cross()
+            h.hooks.notify_away(True)
+            desktop_portal.set_cursor_position(0, 250)
+            h.away = False
+            h.hooks.notify_away(False)
+            wait_for(lambda: h.releases(), timeout=0.5, what="traced immediate release")
+        inbound = [line for line in logs.output if "stage=home_observed_to_release" in line]
+        self.assertEqual(len(inbound), 1, logs.output)
+        elapsed_ms = float(inbound[0].split("elapsed_ms=")[1])
+        self.assertLess(elapsed_ms, capture_portal.LANDING_SECONDS * 1000)
+
+    def test_stop_closes_wake_pipe_cleanly(self):
+        h = self.make()
+        h.start()
+        self.assertIsNotNone(h.hooks._wake_read)
+        self.assertIsNotNone(h.hooks._wake_write)
+        h.hooks.stop()
+        self.assertIsNone(h.hooks._wake_read)
+        self.assertIsNone(h.hooks._wake_write)
+
     def test_a_paused_keyboard_releases_keys_held_by_that_device(self):
         h = self.make()
         h.start()

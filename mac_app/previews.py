@@ -478,7 +478,7 @@ class PreviewLoop:
             return
         self.running = True
         self.repaint()
-        if self.owns(self.hovered) and self.clock is not None:
+        if self.owns(self.hovered) and self.clock is not None and not effects_overlay.reduce_motion():
             self.clock.start()
 
     def sync_clock(self):
@@ -846,6 +846,8 @@ def library_still(owner):
                 fx, at, where, effects_overlay.palette(owner._preview_colour()), dark=theme.is_dark(),
                 pace=pace, effect_size=size, effect_size_fraction=fraction, notch_geometry=notch, halves=True)
         else:
+            if where == "switch":
+                options = dict(options, reduced=effects_overlay.reduce_motion())
             scene = render(fx, at, palette=effects_overlay.palette(owner._preview_colour()),
                            dark=theme.is_dark(), pace=pace, effect_size=size,
                            effect_size_fraction=fraction, **options)

@@ -719,15 +719,16 @@ class Remote:
             desktop_portal.note_position(x + dx, y + dy)
 
     def place(self, x: float, y: float) -> None:
-        desktop_portal.note_position(x, y)
-        point = desktop_portal.position()
         device = self._with(CAP_POINTER_ABSOLUTE)
-        if device is not None:
-            absolute = desktop_portal.absolute_position(*point)
-            if absolute is None:
-                return
-            self.ei.absolute(device, float(absolute[0]), float(absolute[1]))
-            self.ei.frame(device)
+        if device is None:
+            return
+        point = desktop_portal.clamp_to(desktop_portal._displays(), x, y)
+        absolute = desktop_portal.absolute_position(*point)
+        if absolute is None:
+            return
+        self.ei.absolute(device, float(absolute[0]), float(absolute[1]))
+        self.ei.frame(device)
+        desktop_portal.note_position(*point)
 
     def button(self, code: int, down: bool) -> None:
         if down:

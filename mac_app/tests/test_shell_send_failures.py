@@ -57,3 +57,28 @@ class FinderDispatchTests(unittest.TestCase):
                 logger = mock.Mock()
                 shell.register_service("/synthetic/Beamer.app", logger)
                 logger.warning.assert_called_once()
+
+    def test_a_slow_helper_does_not_hold_up_startup(self):
+        release = threading.Event()
+        called = threading.Event()
+
+        def slow_run(*_args, **_kwargs):
+            called.set()
+            release.wait(5)
+            return subprocess.CompletedProcess([], 0)
+
+        logger = mock.Mock()
+        with mock.patch.object(shell.Path, "is_file", return_value=True), \
+                mock.patch.object(shell.subprocess, "run", side_effect=slow_run) as run:
+            worker = shell.register_service_in_background("/synthetic/Beamer.app", logger)
+            try:
+                self.assertTrue(called.wait(2))
+                self.assertTrue(worker.is_alive())
+                self.assertTrue(worker.daemon)
+                self.assertIsNot(worker, threading.main_thread())
+            finally:
+                release.set()
+                worker.join(3)
+        self.assertFalse(worker.is_alive())
+        run.assert_called_once()
+        logger.warning.assert_not_called()

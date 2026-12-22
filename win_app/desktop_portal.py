@@ -299,15 +299,16 @@ def cursor_position() -> Tuple[int, int]:
 def set_cursor_position(x: int, y: int) -> None:
     """The position the pointer is at from now: placed there by the injector while nothing is
     captured, else where the capture lets it go when input comes home."""
-    note_position(x, y)
     with _lock:
         mover = None if _captured else _mover
-        point = _position
-    if mover is not None:
-        try:
-            mover(*point)
-        except Exception:
-            LOGGER.exception("Could not place the pointer")
+    if mover is None:
+        note_position(x, y)
+        return
+    point = clamp_to(_displays(), x, y)
+    try:
+        mover(*point)
+    except Exception:
+        LOGGER.exception("Could not place the pointer")
 
 
 def button_down(name: str) -> bool:

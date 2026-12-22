@@ -250,6 +250,8 @@ class _MacNative:
             ae.AEDisposeDesc(ctypes.byref(target))
 
     def request_access(self, app_id):
+        if app_id not in _MEDIA_APP_IDS and app_id not in _PRESENTATION_APP_IDS:
+            return None
         app = self._running(app_id)
         if app is None:
             return None
@@ -333,6 +335,10 @@ class _PowerPointAdapter:
         return result
 
 
+_MEDIA_APP_IDS = (_MusicAdapter.app_id, _SpotifyAdapter.app_id)
+_PRESENTATION_APP_IDS = (_KeynoteAdapter.app_id, _PowerPointAdapter.app_id)
+
+
 class DesktopContextAdapter:
     def __init__(self, *, native=None):
         self.native = native if native is not None else _MacNative()
@@ -344,9 +350,9 @@ class DesktopContextAdapter:
             return {}
         app_ids = []
         if include_media is True:
-            app_ids.extend((_MusicAdapter.app_id, _SpotifyAdapter.app_id))
+            app_ids.extend(_MEDIA_APP_IDS)
         if include_presentation is True:
-            app_ids.extend((_KeynoteAdapter.app_id, _PowerPointAdapter.app_id))
+            app_ids.extend(_PRESENTATION_APP_IDS)
         result = {}
         with ExitStack() as stack:
             if app_ids and isinstance(self.native, _MacNative):

@@ -21,7 +21,10 @@ from core.audio_approval import AudioApprovals
 from core.audio_product import (
     AudioProduct,
     CAPABILITY,
+    LOCAL_FULL,
+    LOCAL_SILENT,
     REFUSAL_CAPABILITY,
+    ROUTE_LOCAL,
     SWITCH_FIELDS,
     SWITCH_CAPABILITY,
     UnavailableBackend,
@@ -33,6 +36,7 @@ from core.audio_product import (
     normalise,
     output_mix,
     runtime_preferences,
+    shared_here_edited,
     standalone_device_target,
     standalone_send_targets,
     standalone_receive_sources,
@@ -395,9 +399,40 @@ class AudioService:
                           and self._state.get('permission') == 'ready')
             receive_ready = (self.product._paused and self.product._output_ready() and not self.raw['playback_muted']
                              and bool(self.raw['sources']))
+            switch_paused = (self.product._paused and feature_flags.AUDIO_SWITCH_ENABLED
+                             and 'hear_controlled' in self.raw)
+            switch_send_ready = (
+                switch_paused
+                and self._state.get('automatic_capture_available', self._state.get('capture_available')) is True
+                and (
+                    any(self.product.standalone_blocker('send', peer) == 'paused'
+                        for peer in self.product.standalone_send_peers)
+                    or bool(standalone_send_targets(self.raw) - self._excluded_peers)
+                )
+            )
+            switch_receive_ready = (
+                switch_paused
+                and self._state.get('playback_available') is True
+                and (
+                    any(self.product.standalone_blocker('receive', peer) == 'paused'
+                        for peer in self.product.standalone_receive_peers)
+                    or (not self.raw['playback_muted'] and any(
+                        route.get('play_on') == ROUTE_LOCAL and not route.get('muted')
+                        for peer, route in self.raw.get('peer_routes', {}).items()
+                        if peer not in self._excluded_peers))
+                )
+            )
+            automatic_ready = (
+                self.product._paused and self._automatic is not None
+                and self._automatic[0][0] in self.links
+                and any(self.product.automatic_blocker(direction, self.links[self._automatic[0][0]].peer) == 'paused'
+                        for direction in AUTOMATIC_DIRECTIONS[self._automatic[0][3]].values())
+            )
             refusal_reason = REFUSAL_CODE_BY_STATUS.get(held, '')
             return dict(available=available, status=status, paused=paused,
-                        resume=paused and available and self.raw['enabled'] and (send_ready or receive_ready),
+                        resume=paused and available and ((self.raw['enabled'] and (send_ready or receive_ready))
+                                                         or switch_send_ready or switch_receive_ready
+                                                         or automatic_ready),
                         destinations=destinations, sending=sending, receiving=receiving,
                         mic_sending=mic_sending, mic_receiving=mic_receiving,
                         follow_input=bool(self.raw.get('follow_input', False)),
@@ -467,7 +502,8 @@ class AudioService:
         # Native discovery can wait for another process; neither UI reads nor audio controls
         # may wait behind it. Only one bounded query runs, and closed services discard it.
         try:
-            enumerate_sources = getattr(self.adapter, 'enumerate_sources', None)
+            enumerate_sources = (getattr(self.adapter, 'poll_sources', None)
+                                 or getattr(self.adapter, 'enumerate_sources', None))
             sources = app_sources(enumerate_sources()) if enumerate_sources else []
         except Exception:
             sources = []
@@ -704,7 +740,7 @@ class AudioService:
             # only make it refuse its source's Resume.
             if rerouted and live and not only_receiving:
                 # A live stream whose output, destination or sources changed waits for Resume.
-                self.product._paused = True
+                self._pause('route_changed')
                 self.product._update_status()
             self._sync_stopped(kind=kind if mute_only else 'audio_stop')
         prompt = offered or withdrawn
@@ -899,18 +935,49 @@ class AudioService:
             self.product.configure(self.raw, self._peers())
         self._enqueue(('start',))
 
+    def _pause(self, reason):
+        if not self.product._paused:
+            LOGGER.warning('Audio paused: %s', reason)
+        self.product._paused = True
+
     def attach(self, key, session, peer_id_text, peer_host, peer_caps, post, *, local_host=''):
         peer_caps = frozenset(peer_caps)
-        if (not self.enabled or not self._codec_available or CAPABILITY not in peer_caps or not _peer_id(peer_id_text)
-                or not callable(post)):
+        if not self.enabled:
+            LOGGER.warning('Audio attach refused: audio disabled')
+            return False
+        if not self._codec_available:
+            LOGGER.warning('Audio attach refused: codec unavailable')
+            return False
+        if CAPABILITY not in peer_caps:
+            LOGGER.warning('Audio attach refused: peer lacks %s capability', CAPABILITY)
+            return False
+        if not _peer_id(peer_id_text):
+            LOGGER.warning('Audio attach refused: invalid peer id')
+            return False
+        if not callable(post):
+            LOGGER.warning('Audio attach refused: post callback is not callable')
             return False
         endpoint((peer_host, 1))
         # A caller cannot attach an unadmitted or differently bound LinkSession.
         bound = session._media_peer
-        if bound is None or protocol.id_text(bound[1]) != peer_id_text or session._media_revoked:
+        if bound is None:
+            LOGGER.warning('Audio attach refused: session has no bound peer')
+            return False
+        if protocol.id_text(bound[1]) != peer_id_text:
+            LOGGER.warning('Audio attach refused: session peer mismatch')
+            return False
+        if session._media_revoked:
+            LOGGER.warning('Audio attach refused: session media revoked')
             return False
         with self.lock:
-            if self.stop.is_set() or key in self.links or len(self.links) >= 32:
+            if self.stop.is_set():
+                LOGGER.warning('Audio attach refused: audio service stopped')
+                return False
+            if key in self.links:
+                LOGGER.warning('Audio attach refused: link key already attached')
+                return False
+            if len(self.links) >= 32:
+                LOGGER.warning('Audio attach refused: link limit reached')
                 return False
             held = self._peer_holds.get(peer_id_text, '') or next(
                 (link.held for link in self.links.values()
@@ -1181,7 +1248,8 @@ class AudioService:
     def _needs_programmes(self, prefs, switch):
         # A plain Follow visit keeps its existing capture until the user changes
         # local monitoring. Never mute the whole system to silence the shared apps.
-        monitor = ('mute_shared_here' in prefs and self.platform in ('macos', 'windows')
+        monitor = (shared_here_edited(prefs)
+                   and (self.platform in ('macos', 'windows') or feature_flags.audio_local_level_enabled())
                    and self._state.get('supports_per_app_remote_only'))
         return bool(has_programme_routes(prefs) or ((switch or monitor) and self._can_mix()))
 
@@ -1202,6 +1270,7 @@ class AudioService:
             if isinstance(capture, ProgrammeCapture):
                 try:
                     capture.refresh()
+                    capture.apply_local_levels()
                 except (PermissionError, UnsupportedTapFormatError) as error:
                     if worker is not None:
                         worker.error = str(error)
@@ -1217,6 +1286,23 @@ class AudioService:
                                 break
                     if key is not None:
                         self._failure(key, peer, stream.channel)
+
+    def _apply_local_levels(self):
+        """Follow the local level between discovery passes. Run on the control thread only."""
+        if not feature_flags.audio_local_level_enabled():
+            return
+        with self.lock:
+            captures = [getattr(stream.worker, 'capture', None)
+                        for (direction, _), stream in self.product.streams.items() if direction == 'send']
+        for capture in captures:
+            if isinstance(capture, ProgrammeCapture):
+                capture.apply_local_levels()
+
+    def _local_playback_problem(self):
+        problems = {capture.local_playback_problem()
+                    for (direction, _), stream in self.product.streams.items() if direction == 'send'
+                    and isinstance(capture := getattr(stream.worker, 'capture', None), ProgrammeCapture)}
+        return next((problem for problem in (LOCAL_FULL, LOCAL_SILENT) if problem in problems), '')
 
     def _reset_switch_output(self):
         for link in self.links.values():
@@ -1501,6 +1587,8 @@ class AudioService:
                 supports_per_app_routing=mixer and bool(self._state.get('supports_per_app_routing')),
                 supports_per_app_remote_only=mixer and bool(self._state.get('supports_per_app_remote_only')),
                 supports_other_apps_exclusion=mixer and bool(self._state.get('supports_other_apps_exclusion')),
+                supports_local_level=(feature_flags.audio_local_level_enabled()
+                                      and bool(self._state.get('supports_local_level'))),
             )
             local_send_blocker = ''
             for peer in self.product.standalone_send_peers:
@@ -1519,6 +1607,7 @@ class AudioService:
                 platform=self.platform,
                 capabilities=caps,
                 resolved_output=self.product.standalone_output(self._state),
+                local_playback_problem=self._local_playback_problem(),
                 **self._mixer_levels_locked(include_programmes=True),
                 peer_links=links_by_peer,
                 focused_peer=(self.product.focused_peer
@@ -2081,7 +2170,7 @@ class AudioService:
             for link in tuple(self.links.values()):
                 self._revoke(link)
             self._error = N_("Audio is busy. Resume audio to try again.")
-            self.product._paused = True
+            self._pause('control_queue_full')
             return False
 
     @staticmethod
@@ -2765,7 +2854,7 @@ class AudioService:
                         self._stop_stream(link, ident)
                     else:
                         self._stop_link(link)
-                        self.product._paused = True
+                        self._pause('accept_post_failed')
                     return
                 # A stream that starts settles the earlier refusal. While this computer receives
                 # from this peer it cannot send to it (unless full_duplex), so its held send no longer asks for Resume.
@@ -2827,7 +2916,7 @@ class AudioService:
                         if self.product.platform == 'windows' and terminal_reason == 'device_unavailable':
                             self._output_open_error = self._output_label[1] or output
                             local = OUTPUT_OPEN_FAILED
-                        self._hold_or_pause(link, direction, local)
+                        self._hold_or_pause(link, direction, local, pause_reason=terminal_reason)
                     else:
                         local = (BLOCKER_COPY['unsupported_sound_format']
                                  if self._is_unsupported_format_error(error)
@@ -2891,13 +2980,14 @@ class AudioService:
                 self._mic_holds[link.peer] = N_("Audio session ended. Resume audio to try again.")
             else:
                 self._stop_link(link)
-                self._hold_or_pause(link, direction, N_("Audio session ended. Resume audio to try again."))
+                self._hold_or_pause(link, direction, N_("Audio session ended. Resume audio to try again."),
+                                    pause_reason='renewal_control_failed')
 
-    def _hold_or_pause(self, link, direction, reason):
+    def _hold_or_pause(self, link, direction, reason, *, pause_reason=None):
         # A failed send waits for Resume without closing this computer to its allowed sources.
         self._hold(link, reason)
         if direction != 'send':
-            self.product._paused = True
+            self._pause(pause_reason or f'{direction}_failed')
 
     def _renew(self, link, now):
         from core import audio_wire
@@ -2931,7 +3021,8 @@ class AudioService:
                     self._mic_holds[link.peer] = N_("Audio session ended. Resume audio to try again.")
                 else:
                     self._stop_link(link)
-                    self._hold_or_pause(link, direction, N_("Audio session ended. Resume audio to try again."))
+                    self._hold_or_pause(link, direction, N_("Audio session ended. Resume audio to try again."),
+                                        pause_reason='renewal_failed')
                 break
 
     def _stop_link(self, link, notify=True, kind='audio_stop', reason=None):
@@ -3043,10 +3134,12 @@ class AudioService:
                     self._refresh_snapshot(active=active or viewed)
                 if snapshot_due or event[0] == 'control' and event[2].get('type') == 'audio_accept':
                     self._refresh_programmes()
+                else:
+                    self._apply_local_levels()
                 with self.lock:
                     if self._overflow.is_set():
                         self.product._stop_all()
-                        self.product._paused = True
+                        self._pause('control_queue_overflow')
                     if event[0] == 'switch_hub_failure':
                         failed_hub, failed_peer = event[1], event[2]
                         if failed_hub is not self.backend.switch_hub:
@@ -3143,7 +3236,7 @@ class AudioService:
                             self._stop_link(link, kind='audio_device_change')
                         # A failed capture holds only sending; playback failures pause everything.
                         if directions != {'send'}:
-                            self.product._paused = True
+                            self._pause('stream_failed:' + ','.join(sorted(directions)) if directions else 'stream_failed')
                         if self._is_unsupported_format_error(worker_error):
                             self._error = BLOCKER_COPY['unsupported_sound_format']
                         elif 'timed out' in worker_error or 'No native audio frame' in worker_error:
@@ -3186,10 +3279,10 @@ class AudioService:
                     self._publish_automatic_status()
                     self._start()
             except Exception:
-                LOGGER.debug('Audio control event failed', exc_info=True)
+                LOGGER.warning('Audio control event failed', exc_info=True)
                 with self.lock:
                     self.product._stop_all()
-                    self.product._paused = True
+                    self._pause('control_event_failed')
                     self._error = N_('Audio stopped. Check the selected apps and headphones, then resume audio.')
             self._drain_retired()
             if self.notice:
@@ -3300,7 +3393,7 @@ class AudioService:
                     if self._automatic is None and ((lost and not only_receiving)
                             or (self._state.get('permission') == 'ready'
                                 and state.get('permission') != 'ready')):
-                        self.product._paused = True
+                        self._pause('output_lost' if lost and not only_receiving else 'permission_lost')
                 if lost:
                     self._error = OUTPUT_LOST_PAUSED_STATUS if self.product._paused else OUTPUT_LOST_STATUS
                 elif self._error in (OUTPUT_LOST_STATUS, OUTPUT_LOST_PAUSED_STATUS,

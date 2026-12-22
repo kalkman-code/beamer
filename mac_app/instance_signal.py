@@ -6,7 +6,7 @@ import time
 import os
 from pathlib import Path
 
-from core import shell_send
+from core import quit_reason, shell_send
 from core.i18n import tr
 
 
@@ -24,9 +24,15 @@ def _handle_instance_request(request, _client_address, server):
             payload = shell_send.read_request(raw)
             if payload.get('op') == 'quit':
                 allowed = server.quit is not None and payload.get('pid', os.getpid()) == os.getpid()
+                peer_pid = quit_reason.unix_peer_pid(request) if allowed else None
+                if peer_pid is None and allowed:
+                    caller = payload.get('caller_pid')
+                    if isinstance(caller, int) and not isinstance(caller, bool) and caller > 0:
+                        peer_pid = caller
                 response = dict(ok=allowed, pid=os.getpid())
                 request.sendall(shell_send.encode_response(response))
                 if allowed:
+                    quit_reason.record("instance-pipe", source=quit_reason.peer_pid_source(peer_pid))
                     server.quit()
                 return
             if server.shell_request is None:

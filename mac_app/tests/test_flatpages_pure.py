@@ -186,7 +186,7 @@ class FlatPagesTests(unittest.TestCase):
                      capability_ledgers={}, page_sections={},
                      settings_store=Mock(current=Mock(return_value=saved)),
                      _page_text={key: (key, key) for key in ("computers", "readiness")},
-                     _mounted_pages={"computers", "readiness"}, page_disclosures={})
+                     _visited_pages={"computers", "readiness"}, page_disclosures={})
         owner._shown = lambda value: value
         # The page host is an NSStackView: only the page on show is arranged.
         owner.page_host.arrangedSubviews.return_value = [owner.pages["computers"]]

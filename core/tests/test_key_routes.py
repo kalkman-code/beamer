@@ -835,6 +835,145 @@ class OneWayKeyRoutes(unittest.TestCase):
                 self.assertIn("media_keys", offered)
                 self.assertIn("beam_v1", offered)
 
+    def test_persisted_media_target_binds_at_startup_and_reconnect_without_reselection(self):
+        import tempfile
+        from pathlib import Path
+        from core import key_routes, media_key_policy, setup_once
+        from core.tests.test_link import Side
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            caps = [*native_capabilities(), protocol.SETUP_ONCE_CAPABILITY, protocol.MEDIA_SETUP_CAPABILITY]
+            sender_id = protocol.id_text(B)
+            target_id = protocol.id_text(HERE)
+            saved_routes = {name: target_id for name in key_routes.MEDIA_KEYS}
+
+            # Target (Desk PC) has default local media policy and no legacy key_route_sources.
+            target_holder = [None]
+            constructor = functools.partial(
+                receiver.LinkResponder,
+                media_keys_allowed=lambda: False,
+                media_grants_allowed=lambda: False,
+                media_setup=lambda: target_holder[0],
+            )
+            with mock.patch.object(receiver, "LinkResponder", constructor):
+                target = Machine([entry(B, "MacBook", platform="macos")], caps=caps).start()
+            self.addCleanup(target.stop)
+
+            def make_target_setup(journal_name):
+                setup = setup_once.DesktopSetup(
+                    setup_once.journal(root / journal_name),
+                    target.book,
+                    target_id,
+                    lambda peer, cap=setup_once.CAPABILITY: (
+                        protocol.read_id(peer) in target.responder.links(),
+                        (lambda msg: target.responder.send(protocol.read_id(peer), msg))
+                        if cap in target.responder.group_caps_of(protocol.read_id(peer)) else None,
+                    ),
+                    str,
+                    lambda *_: True,
+                    lambda *_: False,
+                    lambda *_: False,
+                    lambda: setup.refresh_access(lambda: None, lambda: None),
+                    lambda: target.responder,
+                )
+                return setup
+
+            target_holder[0] = make_target_setup("win11-settings.json")
+            target.book.setup_once_received = lambda peer, key, msg: target_holder[0].receive(peer, key, msg)
+
+            side = Side(target)
+            side.identity = lambda: {"id": B, "name": "MacBook", "platform": "macos", "app": "1.6.4",
+                                     "caps": caps, "port": 24820}
+
+            # Step 1: User selects Desk PC while offline; choice and setup journal persist to disk.
+            offline_setup = setup_once.DesktopSetup(
+                setup_once.journal(root / "mac-settings.json"),
+                side.book,
+                sender_id,
+                lambda _peer, _cap=setup_once.CAPABILITY: (False, None),
+                str,
+                lambda *_: True,
+                lambda *_: False,
+                lambda *_: False,
+                lambda: None,
+                lambda: None,
+            )
+            offline_setup.media_targets(
+                key_routes.media_targets("send", "send", saved_routes, (target_id,)))
+            del offline_setup
+
+            # Step 2: Cold restart from disk; migrate() and poll() run BEFORE any link connects.
+            outgoing = []
+            router = receiver.LinkResponder(
+                side.book,
+                side.identity,
+                status_callback=lambda *_: None,
+                media_keys_send_allowed=lambda: media_key_policy.permits_send("send"),
+                media_keys_follow_pointer=lambda: media_key_policy.follows_pointer("send", "send"),
+                key_routes=lambda: saved_routes,
+                key_route_links=lambda: outgoing,
+            )
+
+            def sender_route(peer, cap=setup_once.CAPABILITY):
+                live = next((item for item in outgoing if item.peer_id == peer and item.live()), None)
+                if setup_once.outgoing_link(live, cap):
+                    return True, live.post
+                return bool(live is not None), None
+
+            restarted_setup = setup_once.DesktopSetup(
+                setup_once.journal(root / "mac-settings.json"),
+                side.book,
+                sender_id,
+                sender_route,
+                str,
+                lambda *_: True,
+                lambda *_: False,
+                lambda *_: False,
+                lambda: restarted_setup.refresh_access(lambda: None, lambda: None),
+                lambda: router,
+            )
+            side.book.setup_once_received = restarted_setup.receive
+            restarted_setup.migrate(None, "send", "send", saved_routes)
+            restarted_setup.poll()
+
+            # Step 3: Outbound link starts after startup migrate; no UI reselection occurs.
+            def on_grants(link_obj):
+                router.key_route_link_changed(link_obj)
+                if (link_obj.live() and link_obj.accepts_input and link_obj._paired_media_capable()
+                        and not media_key_policy.MEDIA_KEYS.issubset(link_obj.key_route_grants)):
+                    restarted_setup.ensure_media_grant(link_obj.peer_id)
+
+            link = side.link(key_route_changed=on_grants)
+            state_cb, _up_cb, msg_cb = link._callbacks
+            link._callbacks = (
+                state_cb,
+                lambda _link_obj, fields: restarted_setup.peer_connected(fields["id"]),
+                msg_cb,
+            )
+            outgoing.append(link)
+            self.addCleanup(link.stop)
+            link.start()
+
+            expected = []
+            for cycle in range(3):
+                self.assertTrue(wait_for(lambda: link.key_route_ready("media_play_pause")))
+                self.assertEqual(router.key_route_status()["media_play_pause"], "ready")
+                self.assertTrue(router.route_key("media_play_pause", True))
+                self.assertTrue(router.route_key("media_play_pause", False))
+                expected.extend([("key", "media_play_pause", True), ("key", "media_play_pause", False)])
+                self.assertTrue(wait_for(lambda: target.injected() == expected))
+                if cycle == 0:
+                    old_session = link._session
+                    link.drop("Synthetic peer reconnect")
+                    self.assertTrue(wait_for(lambda: link.live() and link._session is not old_session))
+                elif cycle == 1:
+                    # Simulate target restarting with a fresh setup journal while sender holds decision="allowed".
+                    target_holder[0] = make_target_setup("win11-fresh-settings.json")
+                    old_session = link._session
+                    link.drop("Synthetic target restart")
+                    self.assertTrue(wait_for(lambda: link.live() and link._session is not old_session))
+
 
 class KeyRouteValidation(unittest.TestCase):
     def module(self):

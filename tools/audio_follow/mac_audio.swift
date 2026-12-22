@@ -242,6 +242,17 @@ func selectedOutput(_ uid: String) -> AudioObjectID? {
     outputDevices().first { outputUID($0) == uid }
 }
 
+@MainActor
+func serveSourceLists(_ discover: () -> [[String: Any]]) async throws {
+    FileHandle.standardOutput.write(Data("ready\n".utf8))
+    for try await byte in FileHandle.standardInput.bytes {
+        guard byte == 83 else { throw AudioFailure(message: "Invalid source request") }
+        try autoreleasepool {
+            try writeDeviceJSON(discover())
+        }
+    }
+}
+
 func sourceProcesses() -> [[String: Any]] {
     var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -1188,7 +1199,175 @@ func translatePIDToProcessObject(_ pid: pid_t) throws -> AudioObjectID {
     return process
 }
 
+// Carries tapped stereo audio from the capture callback to the output callback. Both run on audio
+// threads, so neither waits: a side that loses the lock keeps working from the last published index.
+final class LocalPlaybackBuffer {
+    static let target = 1024   // About 21 ms: enough for a 512-frame callback on either side.
+    static let slack = 3072    // Beyond this the two clocks have drifted, so skip ahead.
+    private let capacity: Int
+    private let ring: UnsafeMutablePointer<Float>
+    private let lock = NSLock()
+    private var head = 0, tail = 0, wantedGain: Float = 0
+    private var written = 0, knownTail = 0                  // Capture thread only.
+    private var position = 0, knownHead = 0, primed = false  // Output thread only.
+    private var gain: Float = 0
+
+    init(capacity: Int = 48_000) {
+        self.capacity = capacity
+        ring = UnsafeMutablePointer<Float>.allocate(capacity: capacity * 2)
+        ring.initialize(repeating: 0, count: capacity * 2)
+    }
+
+    deinit { ring.deallocate() }
+
+    func setGain(_ value: Float) {
+        lock.lock()
+        wantedGain = value
+        lock.unlock()
+    }
+
+    func write(_ list: UnsafePointer<AudioBufferList>) {
+        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
+        guard let first = buffers.first, first.mData != nil else { return }
+        let planar = buffers.count >= 2
+        guard !planar || buffers[1].mData != nil else { return }
+        let count = Int(first.mDataByteSize) / 4 / (planar ? 1 : 2)
+        if lock.try() { knownTail = tail; lock.unlock() }
+        guard count > 0, capacity - (written - knownTail) >= count else { return }
+        for sample in 0..<count {
+            let slot = ((written + sample) % capacity) * 2
+            for channel in 0..<2 {
+                let floats = buffers[planar ? channel : 0].mData!.assumingMemoryBound(to: Float.self)
+                let value = floats[planar ? sample : sample * 2 + channel]
+                ring[slot + channel] = value.isFinite ? value : 0
+            }
+        }
+        written += count
+        if lock.try() { head = written; lock.unlock() }
+    }
+
+    func read(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, _ count: Int) {
+        var wanted = gain
+        if lock.try() { knownHead = head; wanted = wantedGain; lock.unlock() }
+        guard count > 0 else { return }
+        let reserve = max(Self.target, count * 2)
+        if knownHead - position > reserve + Self.slack { position = knownHead - reserve }
+        if !primed { primed = knownHead - position >= reserve }
+        let available = primed ? min(count, knownHead - position) : 0
+        let step = (wanted - gain) / Float(count)
+        for sample in 0..<count {
+            gain += step   // Ramp over one callback so a moving slider does not click.
+            let slot = ((position + sample) % capacity) * 2
+            left[sample] = sample < available ? ring[slot] * gain : 0
+            right[sample] = sample < available ? ring[slot + 1] * gain : 0
+        }
+        gain = wanted
+        position += available
+        if available < count { primed = false }
+        if lock.try() { tail = position; lock.unlock() }
+    }
+}
+
+// Plays the muted app's own sound here at a lower level. Core Audio's default output unit converts to
+// whatever format the device uses and follows the default device, so no output format is special.
+// A failure never stops the capture: the app stays silent here and Beamer is told why.
+final class LocalPlayer {
+    let buffer = LocalPlaybackBuffer()
+    private let sampleRate: Double
+    private let control = NSLock()
+    private let open: (LocalPlayer) throws -> Void
+    private var unit: AudioUnit?
+    private var level: UInt8 = 0
+    private var running = false, silent = false, stopped = false
+
+    init(sampleRate: Double, open: @escaping (LocalPlayer) throws -> Void = { try $0.start() }) {
+        self.sampleRate = sampleRate
+        self.open = open
+    }
+
+    func setLevel(_ value: UInt8) {
+        guard value <= 100 else { return }
+        control.lock()
+        guard !stopped else {
+            control.unlock()
+            return
+        }
+        level = value
+        control.unlock()
+        buffer.setGain(Float(value) / 100)
+        ensurePlaying()
+    }
+
+    func ensurePlaying() {
+        control.lock()
+        defer { control.unlock() }
+        guard !stopped, level > 0, !running else { return }
+        do {
+            try open(self)
+            running = true
+            if silent { report(["local_playback": "ok"]) }
+            silent = false
+        } catch {
+            if !silent { report(["local_playback": "silent", "reason": error.localizedDescription]) }
+            silent = true
+        }
+    }
+
+    func start() throws {
+        var search = AudioComponentDescription(componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_DefaultOutput, componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0, componentFlagsMask: 0)
+        guard let component = AudioComponentFindNext(nil, &search) else { throw AudioFailure(message: "No default output unit") }
+        var created: AudioUnit?
+        try checked(AudioComponentInstanceNew(component, &created), "Local output unit")
+        guard let output = created else { throw AudioFailure(message: "No local output unit") }
+        do {
+            var format = AudioStreamBasicDescription(mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
+                mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2,
+                mBitsPerChannel: 32, mReserved: 0)
+            try checked(AudioUnitSetProperty(output, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0,
+                                             &format, UInt32(MemoryLayout.size(ofValue: format))), "Local output format")
+            var callback = AURenderCallbackStruct(inputProc: { context, _, _, _, count, data in
+                guard let data else { return noErr }
+                let buffers = UnsafeMutableAudioBufferListPointer(data)
+                guard buffers.count >= 2, let left = buffers[0].mData, let right = buffers[1].mData else { return noErr }
+                Unmanaged<LocalPlaybackBuffer>.fromOpaque(context).takeUnretainedValue().read(
+                    left.assumingMemoryBound(to: Float.self), right.assumingMemoryBound(to: Float.self), Int(count))
+                return noErr
+            }, inputProcRefCon: Unmanaged.passUnretained(buffer).toOpaque())
+            try checked(AudioUnitSetProperty(output, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
+                                             &callback, UInt32(MemoryLayout.size(ofValue: callback))), "Local output callback")
+            try checked(AudioUnitInitialize(output), "Local output start")
+            try checked(AudioOutputUnitStart(output), "Local output start")
+        } catch {
+            AudioComponentInstanceDispose(output)
+            throw error
+        }
+        unit = output
+    }
+
+    func stop() {
+        control.lock()
+        defer { control.unlock() }
+        stopped = true
+        level = 0
+        running = false
+        if let unit {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+        }
+        unit = nil
+    }
+
+    deinit {
+        stop()
+    }
+}
+
 struct TapOptions {
+    var localLevel: UInt8?
     var expectedClock: String?
     var tapOnlyClock = false
     var muteLocal = true
@@ -1214,6 +1393,11 @@ struct TapOptions {
                     throw AudioFailure(message: "Unknown mute behaviour")
                 }
                 muteLocal = value == "muted"
+            case "--local-level":
+                guard let level = UInt8(value), level < 100 else {
+                    throw AudioFailure(message: "Unknown local level")
+                }
+                localLevel = level
             case "--exclude-pids":
                 let parts = value.split(separator: ",", omittingEmptySubsequences: false)
                 let parsed = parts.compactMap { Int32($0) }
@@ -1226,13 +1410,14 @@ struct TapOptions {
             }
         }
         if tapOnlyClock && expectedClock != nil { throw AudioFailure(message: "Conflicting tap clocks") }
+        if localLevel != nil && !muteLocal { throw AudioFailure(message: "A local level needs a muted tap") }
     }
 }
 
 @available(macOS 14.2, *)
 func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOwner: pid_t? = nil,
          expectedClock: String? = nil, tapOnlyClock: Bool = false, muteLocal: Bool = true,
-         extraExcludedPIDs: [pid_t] = []) throws {
+         extraExcludedPIDs: [pid_t] = [], localLevel: UInt8? = nil) throws {
     // A duplex physical subdevice also exposes its microphone to the aggregate IO callback.
     // Tap-only aggregate clocking attaches no physical subdevice, avoiding physical input streams;
     // output-clocked capture refuses duplex devices before creating a tap.
@@ -1348,9 +1533,12 @@ func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOw
     }
     defer { unwatch?() }
     let writer = Thread { state.writer() }
+    let player = localLevel.map { _ in LocalPlayer(sampleRate: deviceRate) }
+    defer { player?.stop() }
     var procID: AudioDeviceIOProcID?
     try checked(AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) { _, input, inputTime, _, _ in
         state.consume(input, inputTime)
+        player?.buffer.write(input)
     }, "IO proc creation")
     defer { if let procID { AudioDeviceDestroyIOProcID(device, procID) } }
     if seconds == nil && awaitSender {
@@ -1365,8 +1553,11 @@ func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOw
     if seconds == nil {
         signal(SIGPIPE, SIG_IGN)
         _ = fcntl(STDOUT_FILENO, F_SETFL, fcntl(STDOUT_FILENO, F_GETFL) | O_NONBLOCK)
+        if let player, let localLevel { player.setLevel(localLevel) }
         Thread {
-            _ = FileHandle.standardInput.readData(ofLength: 1)
+            while let level = FileHandle.standardInput.readData(ofLength: 1).first, let player {
+                player.setLevel(level)
+            }
             state.stop()
         }.start()
     }
@@ -1380,6 +1571,7 @@ func tap(pids: [pid_t], seconds: Double?, awaitSender: Bool = false, excludingOw
             autoreleasepool {
             Thread.sleep(forTimeInterval: 0.01)
             pollTick += 1
+            if pollTick % 200 == 0 { player?.ensurePlaying() }
             if pids.contains(where: { kill($0, 0) != 0 }) { state.stop("Selected source process exited") }
             if let owner = excludingOwner {
                 if owner != getppid() || kill(owner, 0) != 0 { state.stop("Beamer process exited"); return }
@@ -1718,8 +1910,9 @@ struct Main {
             case "outputs-watch":
                 try OutputDeviceWatch().run()
             case "sources":
-                let data = try JSONSerialization.data(withJSONObject: sourceProcesses(), options: [.sortedKeys])
-                FileHandle.standardOutput.write(data + Data([10]))
+                try writeDeviceJSON(sourceProcesses())
+            case "sources-watch":
+                try await serveSourceLists(sourceProcesses)
             case "output-reference":
                 guard args.count == 3, !args[2].isEmpty else { fail("Output UID required") }
                 let data = try JSONSerialization.data(withJSONObject: outputDeviceReference(uid: args[2]), options: [.sortedKeys])
@@ -1758,6 +1951,11 @@ struct Main {
                           global.processes == [42, 43], single.processes == [44],
                           global.muteBehavior == .unmuted, single.muteBehavior == .muted,
                           (try? TapOptions(["--exclude-pids", "42,x"], live: true, allApps: true)) == nil,
+                          try TapOptions(["--mute-behavior", "muted", "--local-level", "40"], live: true,
+                                         allApps: false).localLevel == 40,
+                          (try? TapOptions(["--mute-behavior", "unmuted", "--local-level", "40"], live: true,
+                                           allApps: false)) == nil,
+                          (try? TapOptions(["--local-level", "100"], live: true, allApps: false)) == nil,
                           (try? TapOptions(["--exclude-pids", "42"], live: true, allApps: false)) == nil
                     else { throw AudioFailure(message: "Mixer tap options failed") }
                     print("mixer tap options pass")
@@ -1790,7 +1988,8 @@ struct Main {
                       Set(pids).count == pids.count, pids.allSatisfy({ $0 > 0 }) else { fail("Invalid source PID set") }
                 if #available(macOS 14.2, *) {
                     try tap(pids: pids, seconds: nil, awaitSender: awaitSender, expectedClock: options.expectedClock,
-                            tapOnlyClock: options.tapOnlyClock, muteLocal: options.muteLocal)
+                            tapOnlyClock: options.tapOnlyClock, muteLocal: options.muteLocal,
+                            localLevel: options.localLevel)
                 } else {
                     throw AudioFailure(message: "Process audio capture requires macOS 14.2")
                 }

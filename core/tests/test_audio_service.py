@@ -10,7 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from core import i18n, protocol
+from core import audio_product, i18n, protocol
 from core.audio_engine import AudioMixer
 from core.tests.test_audio_security import pair, A, B
 
@@ -264,6 +264,18 @@ class AudioServiceTests(unittest.TestCase):
             time.sleep(.01)
         self.assertEqual(state['sources'], sources)
         self.assertEqual(calls, ['audio-sources'])
+
+    def test_settings_poll_uses_reusable_source_discovery_when_available(self):
+        adapter = Adapter()
+        rows = [dict(id='123', name='Active', available=True)]
+        adapter.poll_sources = mock.Mock(return_value=rows)
+        adapter.enumerate_sources = mock.Mock(side_effect=AssertionError('one-shot discovery'))
+        service = AudioService(adapter=adapter, feature_enabled=True)
+        self.addCleanup(service.close)
+        service._refresh_sources()
+        self.assertEqual(service.snapshot(discover=False)['sources'], rows)
+        adapter.poll_sources.assert_called_once_with()
+        adapter.enumerate_sources.assert_not_called()
 
     def test_close_discards_pending_source_discovery_and_never_restarts_it(self):
         started, release = threading.Event(), threading.Event()
@@ -1473,6 +1485,154 @@ class AudioServiceTests(unittest.TestCase):
             reinstalled_fix = service2.sound_capture_setup()
             self.assertTrue(reinstalled_fix.get('stale'))
             self.assertIn('minus button', reinstalled_fix['message'])
+    def test_control_event_failure_logs_warning_and_pauses(self):
+        service = self.make_service()
+        failed = threading.Event()
+        original = service._drain_retired
+
+        def boom():
+            if not failed.is_set():
+                failed.set()
+                raise RuntimeError('synthetic control loop error')
+            return original()
+
+        with mock.patch.object(service, '_drain_retired', side_effect=boom), \
+                self.assertLogs('core.audio_service', level='WARNING') as captured:
+            service._enqueue(('refresh',))
+            deadline = time.monotonic() + 2
+            while not service.product._paused and time.monotonic() < deadline:
+                time.sleep(.01)
+        self.assertTrue(service.product._paused)
+        self.assertTrue(any('Audio control event failed' in line for line in captured.output), captured.output)
+        self.assertTrue(any('Audio paused: control_event_failed' in line for line in captured.output), captured.output)
+
+    def test_attach_refusals_log_warning_without_leaking_peer_or_host(self):
+        peer_text = protocol.id_text(B)
+        other_id = bytes([3]) * 16
+        other_text = protocol.id_text(other_id)
+        peer_ip = '198.51.100.7'
+        session = SimpleNamespace(_media_peer=(A, B), _media_revoked=False)
+        caps = (audio_product.CAPABILITY,)
+
+        disabled = AudioService(adapter=Adapter(), feature_enabled=False)
+        self.addCleanup(disabled.close)
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            self.assertFalse(disabled.attach('k', session, peer_text, peer_ip, caps, lambda _m: True))
+        self.assertTrue(any('audio disabled' in line for line in captured.output))
+        self.assertFalse(any(peer_text in line or peer_ip in line for line in captured.output))
+
+        service = self.make_service()
+        cases = (
+            ('missing_cap', lambda: service.attach('k1', session, peer_text, peer_ip, (), lambda _m: True),
+             'peer lacks audio_follow_v1 capability'),
+            ('bad_peer', lambda: service.attach('k2', session, 'not-a-peer', peer_ip, caps, lambda _m: True),
+             'invalid peer id'),
+            ('bad_post', lambda: service.attach('k3', session, peer_text, peer_ip, caps, None),
+             'post callback is not callable'),
+            ('unbound', lambda: service.attach('k4', SimpleNamespace(_media_peer=None, _media_revoked=False),
+                                               peer_text, peer_ip, caps, lambda _m: True),
+             'session has no bound peer'),
+            ('mismatch', lambda: service.attach('k5', SimpleNamespace(_media_peer=(A, other_id), _media_revoked=False),
+                                                peer_text, peer_ip, caps, lambda _m: True),
+             'session peer mismatch'),
+            ('revoked', lambda: service.attach('k6', SimpleNamespace(_media_peer=(A, B), _media_revoked=True),
+                                               peer_text, peer_ip, caps, lambda _m: True),
+             'session media revoked'),
+        )
+        for name, call, expected in cases:
+            with self.subTest(case=name), self.assertLogs('core.audio_service', level='WARNING') as captured:
+                self.assertFalse(call())
+            self.assertTrue(any(expected in line for line in captured.output), captured.output)
+            self.assertFalse(any(peer_text in line or other_text in line or peer_ip in line
+                                 for line in captured.output))
+
+        self.assertTrue(service.attach('dup', session, peer_text, peer_ip, caps, lambda _m: True))
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            self.assertFalse(service.attach('dup', session, peer_text, peer_ip, caps, lambda _m: True))
+        self.assertTrue(any('link key already attached' in line for line in captured.output))
+
+        service.stop.set()
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            self.assertFalse(service.attach('stopped', session, peer_text, peer_ip, caps, lambda _m: True))
+        self.assertTrue(any('audio service stopped' in line for line in captured.output))
+
+    def test_pause_transitions_log_warning_once_and_product_snapshot_failure_logs(self):
+        service = self.make_service()
+        service.stop.set()
+        service.thread.join(1)
+        service.stop.clear()
+        while not service.events.full():
+            service.events.put_nowait(('tick',))
+        with self.assertLogs('core.audio_service', level='WARNING') as captured:
+            self.assertFalse(service._enqueue(('tick',)))
+            self.assertFalse(service._enqueue(('tick',)))
+        pause_lines = [line for line in captured.output if 'Audio paused: control_queue_full' in line]
+        self.assertEqual(len(pause_lines), 1)
+        while not service.events.empty():
+            service.events.get_nowait()
+        service.resume()
+        self.assertFalse(service.product._paused)
+
+        broken = AudioService(adapter=Adapter(), feature_enabled=True)
+        self.addCleanup(broken.close)
+        broken.stop.set()
+        broken.thread.join(1)
+        broken._state = {}
+        with self.assertLogs('core.audio_product', level='WARNING') as captured:
+            broken.product.configure(dict(enabled=True), [])
+        self.assertTrue(broken.product._paused)
+        self.assertTrue(any('Audio paused: snapshot_invalid' in line for line in captured.output))
+
+    def test_tray_snapshot_offers_resume_for_paused_per_computer_routes(self):
+        peer_text = protocol.id_text(B)
+        service = self.make_service()
+        service.stop.set()
+        service.thread.join(1)
+        service.stop.clear()
+        peers = [dict(id=peer_text, name='Studio PC', platform='windows', in_use=True)]
+
+        # Default Follow-only route with no active visit does not offer tray Resume when paused.
+        default_prefs = audio_product.desktop_preferences(None)
+        service.configure(default_prefs, peers)
+        service._pause('test_default')
+        self.assertFalse(service.tray_snapshot()['resume'])
+        service.resume()
+
+        # Per-computer send route offers tray Resume when paused, and clears after Resume.
+        send_prefs = audio_product.set_local_route(default_prefs, peer_text)
+        service.configure(send_prefs, peers)
+        self.assertFalse(service.tray_snapshot()['resume'])
+        service._pause('test_send')
+        self.assertTrue(service.tray_snapshot()['resume'])
+        from core.tray_audio import apply_audio_action, audio_menu
+        settings = dict(peers=peers, audio_follow=send_prefs)
+        status, rows = audio_menu(settings, service, [peer_text])
+        self.assertEqual(status, 'Audio is paused')
+        self.assertEqual(rows[0].action, 'resume')
+        self.assertEqual(rows[0].title, 'Resume audio')
+        self.assertTrue(apply_audio_action(settings, service, [peer_text], 'resume', None, lambda _r: True))
+        self.assertFalse(service.product._paused)
+        self.assertFalse(service.tray_snapshot()['resume'])
+
+        # Muted per-computer send route does not offer tray Resume.
+        muted_send = audio_product.set_local_mix(send_prefs, muted=True)
+        service.configure(muted_send, peers)
+        service._pause('test_muted_send')
+        self.assertFalse(service.tray_snapshot()['resume'])
+        service.resume()
+
+        # Per-computer receive route offers tray Resume when paused, even with hear_controlled off.
+        recv_prefs = audio_product.set_peer_route(dict(hear_controlled=False), peer_text,
+                                                  play_on=audio_product.ROUTE_LOCAL)
+        service.configure(recv_prefs, peers)
+        service._pause('test_receive')
+        self.assertTrue(service.tray_snapshot()['resume'])
+        recv_settings = dict(peers=peers, audio_follow=recv_prefs)
+        status, rows = audio_menu(recv_settings, service, [peer_text])
+        self.assertEqual(status, 'Audio is paused')
+        self.assertEqual(rows[0].action, 'resume')
+        service.resume()
+        self.assertFalse(service.tray_snapshot()['resume'])
 
 
 if __name__ == '__main__':

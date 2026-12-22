@@ -38,7 +38,7 @@ class StartupImportsTests(unittest.TestCase):
                         mock.patch.object(app.feature_flags, "BEAM_ENABLED", False), \
                         mock.patch.object(app, "TrayApp", return_value=tray), \
                         mock.patch.object(app, "LaunchIndicator"), \
-                        mock.patch.object(app.shell_send_mac, "register_service"), \
+                        mock.patch.object(app.shell_send_mac, "register_service_in_background"), \
                         mock.patch.object(app, "InstanceSignalServer", return_value=mock.Mock()), \
                         mock.patch.object(app.threading, "Thread", return_value=mock.Mock()), \
                         mock.patch.object(app, "stay_awake"):

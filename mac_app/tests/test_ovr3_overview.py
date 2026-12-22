@@ -26,7 +26,7 @@ class OverviewFaultTests(unittest.TestCase):
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
         self.addCleanup(control.tile_hover.stop)
-        for name in ('accessibility_granted', 'input_monitoring_granted'):
+        for name in ('accessibility_granted', 'post_event_granted', 'input_monitoring_granted'):
             self.enterContext(patch.object(app, name, return_value=True))
         self.enterContext(patch.object(control, 'granted_at_launch', True))
         self.enterContext(patch.object(type(control.controller), 'input_ready', new_callable=PropertyMock, return_value=True))

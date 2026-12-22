@@ -24,6 +24,7 @@ class OpeningPageTests(unittest.TestCase):
 
         patches = [
             mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=False),
+            mock.patch.object(kvm_bridge_app, "post_event_granted", return_value=True),
             mock.patch.object(kvm_bridge_app, "input_monitoring_granted", return_value=True),
             mock.patch.object(self.control, "window", Unshown()),
             mock.patch.object(AppKit, "NSApp", mock.Mock()),

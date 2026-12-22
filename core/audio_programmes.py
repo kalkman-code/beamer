@@ -8,17 +8,19 @@ import subprocess
 import threading
 import time
 
+from core import feature_flags
 from core.audio_apps import ALL_APPS, app_sources
 from core.audio_engine import MAX_PROGRAMME_INPUTS
 from core.audio_macos import UnsupportedTapFormatError
 from core.audio_product import (
-    OTHER_APPS, ROUTE_FOLLOW, ROUTE_LOCAL, effective_app_route, effective_other_apps_route,
-    has_programme_routes, shared_here_muted,
+    OTHER_APPS, ROUTE_FOLLOW, ROUTE_LOCAL, VOLUME_MAX, effective_app_route, effective_other_apps_route,
+    has_programme_routes, shared_here_edited, shared_here_muted, shared_here_volume,
 )
 from core.audio_runtime import SourceBusPump
 
 OPEN_BACKOFF_SECONDS = 1.0
 OPEN_BACKOFF_MAX_SECONDS = 30.0
+# shared_here_volume is absent on purpose. Moving it must not flush the outgoing mix or abandon an open.
 CAPTURE_FIELDS = ('capture_app', 'local_route', 'app_routes', 'other_apps', 'mute_shared_here')
 
 
@@ -34,6 +36,9 @@ class ProgrammeCapture:
         self.closed = False
         self._fatal_error = None
         self.inputs = {}
+        self._captures = {}
+        self.local_volume = VOLUME_MAX
+        self._local_problem = ''
         self.failed = set()
         self._open_failures = {}
         self.pump = SourceBusPump(on_input_error=self._failed)
@@ -66,7 +71,34 @@ class ProgrammeCapture:
         fixed = not self.automatic and dest == self.peer
         if route['muted'] or not (fixed or (self.following and dest == ROUTE_FOLLOW)):
             return None
-        return route['volume'] / 100., self.mute_here or route.get('local_muted', False)
+        return route['volume'] / 100., self._local_level(route) < VOLUME_MAX
+
+    def _local_level(self, route):
+        return 0 if self.mute_here or route.get('local_muted', False) else self.local_volume
+
+    def _level_here(self, name):
+        return self._local_level(effective_app_route(self.prefs, name)
+                                 if name in self.prefs.get('app_routes', {}) else self.other)
+
+    def apply_local_levels(self):
+        """Called only by the control thread: a native level change can wait on a helper."""
+        if not feature_flags.audio_local_level_enabled():
+            return
+        with self.lock:
+            levels = [(capture, self._level_here(name)) for name, capture in self._captures.items()]
+        problem = ''
+        for capture, level in levels:
+            set_level = getattr(capture, 'set_local_level', None)
+            if set_level is None:
+                continue
+            set_level(level)
+            problem = capture.local_playback_problem() or problem
+        with self.lock:
+            self._local_problem = problem
+
+    def local_playback_problem(self):
+        with self.lock:
+            return self._local_problem
 
     def configure(self, prefs, *, follow_during_control=False):
         # Called under the service lock. Silence withdrawn inputs synchronously,
@@ -75,15 +107,17 @@ class ProgrammeCapture:
             # Editing incoming levels or the outgoing fader must not flush the other
             # direction, retry failed captures, or retire a programme opening outside the lock.
             following = self.automatic or follow_during_control
+            self.local_volume = shared_here_volume(prefs)
             if (hasattr(self, 'prefs') and self.following == following
                     and all(self.prefs.get(key) == prefs.get(key) for key in CAPTURE_FIELDS)):
                 return
             self.following = following
             self.prefs = dict(prefs)  # Also invalidate opens begun on a different control visit.
-            self.mute_here = self.platform in ('macos', 'windows') and shared_here_muted(
+            self.mute_here = (self.platform in ('macos', 'windows')
+                              or feature_flags.audio_local_level_enabled()) and shared_here_muted(
                 prefs, self.platform, following=self.automatic)
             self.other = effective_other_apps_route(prefs)
-            if (self.automatic and 'mute_shared_here' in prefs and self.other['destination'] == ROUTE_LOCAL
+            if (self.automatic and shared_here_edited(prefs) and self.other['destination'] == ROUTE_LOCAL
                     and not has_programme_routes(prefs)):
                 # An approved legacy Follow visit without a fixed route would normally
                 # capture the selected apps directly. Preserve that choice in the mixer.
@@ -104,6 +138,7 @@ class ProgrammeCapture:
                     remove.append(name)
             for name in remove:
                 self.inputs.pop(name)
+                self._captures.pop(name, None)
         for name in remove:
             self.pump.remove_programme(name)
 
@@ -153,6 +188,7 @@ class ProgrammeCapture:
             self.failed.clear()
             for name in remove:
                 self.inputs.pop(name)
+                self._captures.pop(name, None)
         for name in remove:
             self.pump.remove_programme(name)
         for name, (ids, mute) in wanted.items():
@@ -167,7 +203,13 @@ class ProgrammeCapture:
                 if failure is not None and failure[0] == spec and now < failure[2]:
                     continue
             try:
-                capture = self.adapter.capture_program(ids, mute_local=mute)
+                options = dict(mute_local=mute)
+                if mute and feature_flags.audio_local_level_enabled():
+                    with self.lock:
+                        # Open at the chosen level, so an app never bursts at full volume first.
+                        # If the level has just reached 100%, the next pass reopens the app untouched.
+                        options['local_level'] = min(self._level_here(name), VOLUME_MAX - 1)
+                capture = self.adapter.capture_program(ids, **options)
             except (PermissionError, UnsupportedTapFormatError) as error:
                 self._fail_fatal(error)
                 raise
@@ -188,6 +230,7 @@ class ProgrammeCapture:
                     gain, _ = self._route(name)
                     self.pump.add_programme(name, capture, self.peer, gain=gain)
                     self.inputs[name] = (ids, mute)
+                    self._captures[name] = capture
                     self._open_failures.pop(name, None)
                     capture = None
             finally:
@@ -225,4 +268,5 @@ class ProgrammeCapture:
         self.cancel()
         with self.lock:
             self.inputs.clear()
+            self._captures.clear()
         self.pump.close()

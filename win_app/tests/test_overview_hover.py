@@ -24,7 +24,8 @@ class OverviewHover(test_map160.PageMap):
         words = page.connection_words
         point = words.mapTo(link, words.rect().center())
         self.check_hover(link, point, 'light-640-link')
-        horizontal, vertical = tokens.STATE_PADDING
+        horizontal, vertical = (10, 5)
+        self.assertEqual(tokens.LINK_PADDING, (horizontal, vertical))
         self.assertGreaterEqual(words.x(), horizontal)
         self.assertGreaterEqual(words.y(), vertical)
         self.assertGreaterEqual(link.height() - words.geometry().bottom() - 1, vertical)

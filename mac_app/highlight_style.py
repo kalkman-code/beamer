@@ -7,9 +7,10 @@ import tokens
 
 HORIZONTAL, VERTICAL = tokens.STATE_PADDING
 FOCUS_WIDTH = 2
-LINK_INSETS = (VERTICAL + 1, HORIZONTAL + 1, VERTICAL + 1, HORIZONTAL + 1)
-COMPACT_LINK_INSETS = (VERTICAL + 1, 2 * VERTICAL, VERTICAL + 1, 2 * VERTICAL)
-SEGMENT_HORIZONTAL = HORIZONTAL // 2
+LINK_HORIZONTAL, LINK_VERTICAL = tokens.LINK_PADDING
+LINK_INSETS = (LINK_VERTICAL, LINK_HORIZONTAL, LINK_VERTICAL, LINK_HORIZONTAL)
+COMPACT_LINK_INSETS = LINK_INSETS
+SEGMENT_HORIZONTAL = HORIZONTAL
 SEGMENT_VERTICAL = 2 * VERTICAL
 STATES = frozenset(("hover", "pressed", "focus", "selected"))
 
@@ -41,25 +42,16 @@ def content_frame(bounds):
 
 def paint_box(bounds, *, fills=(), state=None, hover=(), pressed=(), selected=(),
               border=None, border_alpha=1.0, dashed=False, radius=5, line_width=1):
-    """Paint a control frame and its inset interaction fill through one state path."""
+    """Paint a boxed control's full background, including the padding around its content."""
     if state not in STATES and state is not None:
         raise ValueError(f"Unknown highlight state: {state}")
     path = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
         AppKit.NSInsetRect(bounds, .5, .5), radius, radius)
-    active = {"hover": hover, "pressed": pressed, "focus": (), "selected": selected}.get(state)
-    if active is None and state is None:
-        active = fills
-        frame = path
-    elif active:
-        frame = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
-            content_frame(bounds), radius, radius)
-    else:
-        frame = None
-    target = path if frame is None else frame
+    active = {None: fills, "hover": hover, "pressed": pressed, "focus": (), "selected": selected}[state]
     for name, alpha in active or ():
         colour = theme.colour(name)
         (colour.colorWithAlphaComponent_(alpha) if alpha < 1 else colour).setFill()
-        target.fill()
+        path.fill()
     if border:
         colour = theme.colour(border)
         (colour.colorWithAlphaComponent_(border_alpha) if border_alpha < 1 else colour).setStroke()

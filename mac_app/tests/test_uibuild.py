@@ -188,6 +188,7 @@ class UIBuildTests(unittest.TestCase):
         switch = widgets.Switch("Synthetic switch", calls.append)
         host = kvm_bridge_app.SettingsWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             ((100000, 100000), (240, 60)), 0, AppKit.NSBackingStoreBuffered, False)
+        host.setReleasedWhenClosed_(False)
         host.keyboard_navigation = False
         self.addCleanup(host.close)
         host.contentView().addSubview_(switch.view)

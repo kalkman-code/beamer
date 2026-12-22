@@ -85,7 +85,7 @@ IDLE_SECONDS = 0.3
 # release never reaches a local app. If the release never arrives, let go anyway after this long:
 # a stray key-up is harmless, a pointer held at the edge is a lockout.
 HELD_SECONDS = 1.0
-# How long a let-go waits for the sender to say where the pointer lands.
+# Fallback ceiling when the sender has not yet signalled landing completion via notify_away(False).
 LANDING_SECONDS = 0.15
 # How long the portal has to answer a request no user sees (zones, barriers).
 REQUEST_SECONDS = 10.0
@@ -488,6 +488,10 @@ class Hooks:
         self._tokens = tokens or portal.TokenStore("input-capture")
         self._clock = clock
         self._push_lock = threading.Lock()
+        self._home_lock = threading.Lock()
+        self._wake_lock = threading.Lock()
+        self._wake_read: Optional[int] = None
+        self._wake_write: Optional[int] = None
         self._whole_edges = linux_desktop.desktop() == "kde"
         self._unmatched_displays_logged = set()
         self._thread: Optional[threading.Thread] = None
@@ -533,6 +537,7 @@ class Hooks:
         self._away = False
         self._last_wall: Optional[str] = None
         self._home_since: Optional[float] = None
+        self._home_ready = False
         self._early: List[tuple] = []
         self._early_at = 0.0
         self._walls: Dict[int, str] = {}
@@ -562,6 +567,50 @@ class Hooks:
         """Hold input for as long as `predicate` is true, once the desktop has captured it. Asked on
         the capture thread after every batch, so cheap and never blocking."""
         self._predicate = predicate
+
+    def notify_away(self, away: bool) -> None:
+        """The sender's word that a transition away or home (including landing placement) has
+        settled. Returning home wakes the capture thread so Release runs at once instead of
+        waiting out LANDING_SECONDS."""
+        wake = False
+        with self._home_lock:
+            if away:
+                self._home_ready = False
+            elif self._activation is not None:
+                self._home_ready = True
+                wake = True
+        if wake:
+            self._wake()
+
+    def _open_wake(self) -> None:
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        os.set_blocking(write_fd, False)
+        with self._wake_lock:
+            self._wake_read = read_fd
+            self._wake_write = write_fd
+
+    def _close_wake(self) -> None:
+        with self._wake_lock:
+            read_fd, write_fd = self._wake_read, self._wake_write
+            self._wake_read = None
+            self._wake_write = None
+            for fd in (read_fd, write_fd):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+    def _wake(self) -> None:
+        with self._wake_lock:
+            write_fd = self._wake_write
+            if write_fd is None:
+                return
+            try:
+                os.write(write_fd, b"x")
+            except (BlockingIOError, OSError):
+                pass
 
     def barriers_from(self, models: Callable[[], list]) -> None:
         self._models = models
@@ -665,6 +714,7 @@ class Hooks:
 
     def stop(self) -> None:
         self._stopping.set()
+        self._wake()
         thread = self._thread
         if thread is None:
             return
@@ -688,6 +738,7 @@ class Hooks:
     def _run(self) -> None:
         session = None
         try:
+            self._open_wake()
             session = self._session = _Session(self._connect, self._ei_factory, self._tokens, self._stopping.is_set)
             session.check()
             self._beat = self._clock()
@@ -752,15 +803,27 @@ class Hooks:
                 except Exception:
                     LOGGER.exception("The capture session did not close cleanly")
             self._session = None
+            self._close_wake()
             self._reset()
 
     def _wait(self, session) -> None:
         if session.portal.pending():
             return
+        fds = [session.portal.fileno(), session.ei.fileno()]
+        with self._wake_lock:
+            wake_read = self._wake_read
+        if wake_read is not None:
+            fds.append(wake_read)
         try:
-            select.select([session.portal.fileno(), session.ei.fileno()], [], [], TICK_SECONDS)
+            ready, _, _ = select.select(fds, [], [], TICK_SECONDS)
         except (OSError, ValueError) as exc:
             raise CaptureUnavailable(ENDED.format(detail=exc)) from exc
+        if wake_read is not None and wake_read in ready:
+            try:
+                while os.read(wake_read, 256):
+                    pass
+            except (BlockingIOError, OSError):
+                pass
 
     def _watch(self) -> None:
         """The safety net under a capture thread stuck while the desktop holds input for it:
@@ -780,7 +843,14 @@ class Hooks:
         elif member in ("Deactivated", "Disabled"):
             point = _finite_point(options.get("cursor_position"))
             was_away = self._away
-            self._activation = None
+            home_lock = getattr(self, "_home_lock", None)
+            if home_lock is not None:
+                with home_lock:
+                    self._activation = None
+                    self._home_ready = False
+            else:
+                self._activation = None
+                self._home_ready = False
             self._press = None
             self._away = False
             self._frame = []
@@ -817,7 +887,9 @@ class Hooks:
         # 0 is a push that met two barriers at once (a corner's two walls); the pointer says which.
         wall = self._walls.get(barrier) if barrier else self._wall_at(point)
         self._last_wall = wall
-        self._activation = activation
+        with self._home_lock:
+            self._activation = activation
+            self._home_ready = False
         self._trace_outbound_ns = time.monotonic_ns() if os.environ.get(TRACE_ENV) == "1" else None
         self._trace_first_motion = False
         self._frame = []
@@ -951,6 +1023,8 @@ class Hooks:
         self._press = None
         self._away = False
         self._home_since = None
+        with self._home_lock:
+            self._home_ready = False
         self._trace_home_ns = None
         self._frame = []
         desktop_portal.note_position(*point)
@@ -960,7 +1034,9 @@ class Hooks:
         except Exception as exc:
             raise CaptureUnavailable(ENDED.format(detail=f"letting go failed: {exc}")) from exc
         finally:
-            self._activation = None
+            with self._home_lock:
+                self._activation = None
+                self._home_ready = False
             self._names_down.clear()
             desktop_portal.set_captured(False)
             if release_started_ns is not None and home_started_ns is not None:
@@ -1041,8 +1117,7 @@ class Hooks:
         if self._home_since is None:
             self._home_since = now
             self._trace_home_ns = time.monotonic_ns() if os.environ.get(TRACE_ENV) == "1" else None
-            return
-        if now - self._home_since >= LANDING_SECONDS:
+        if getattr(self, "_home_ready", False) or now - self._home_since >= LANDING_SECONDS:
             self._let_go(desktop_portal.cursor_position())
 
     def _set_zones(self, zones: List[crossing.Rect]) -> None:

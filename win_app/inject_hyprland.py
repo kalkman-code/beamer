@@ -3,7 +3,8 @@
 Pairing and Beamer's receive-input policy remain the authority. Unlike the
 RemoteDesktop portal, these protocols have no separate system permission dialog.
 No uinput device, privileged helper, shell command or compositor configuration
-change is needed. Clipboard access remains a separate portal capability.
+change is needed. Hyprland's portal has no Clipboard interface, so each session
+starts clipboard_portal's Wayland fallback and stops it when the session ends.
 """
 
 import logging
@@ -13,7 +14,7 @@ import time
 
 import desktop_portal
 from core import keytable
-from inject_portal import WaylandLayout, wayland_steps
+from inject_portal import WaylandLayout, _notify_clipboard_state, _notify_clipboard_stop, wayland_steps
 from inject_x11 import KeyState, plan_key
 from wayland_virtual import Connection
 
@@ -175,6 +176,10 @@ class Remote:
             self.layout = WaylandLayout(self._keymap(KEYMAP))
             self.keyboard = self.native.keyboard(KEYMAP)
             self._recover_releases()
+            # Hyprland's portal has no Clipboard interface, and this backend opens no RemoteDesktop
+            # session to report that. Report it here, on this worker thread as inject_portal does,
+            # so clipboard_portal starts its Wayland fallback without holding up the caller.
+            _notify_clipboard_state(False)
             self.ready.set()
             desktop_portal.set_mover(self._mover)
             self._permission('ready')
@@ -209,6 +214,7 @@ class Remote:
             self._permission('unavailable', sentence, True)
         finally:
             self.ready.clear()
+            _notify_clipboard_stop()
             desktop_portal.clear_mover(self._mover)
             try:
                 self.release()
@@ -344,8 +350,8 @@ class Remote:
         left, top = min(r.x for r in displays), min(r.y for r in displays)
         right = max(r.x + r.width for r in displays)
         bottom = max(r.y + r.height for r in displays)
-        desktop_portal.note_position(x, y)
         self.native.absolute(x, y, (left, top, right - left, bottom - top))
+        desktop_portal.note_position(x, y)
 
     def move(self, dx, dy):
         x, y = desktop_portal.cursor_position()
@@ -423,6 +429,7 @@ def request_again(): remote().request_again()
 def stop():
     if _remote is not None:
         _remote.stop()
+    _notify_clipboard_stop()
 
 
 def inject_key(name, down, us=None): remote().submit(lambda session: session.key(name, down, us))

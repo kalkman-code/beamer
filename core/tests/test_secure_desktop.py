@@ -701,6 +701,42 @@ class SecureReceiverTests(unittest.TestCase):
             link.move(-10, 0)
             self.assert_released(link)
 
+    def test_peers_changed_closes_links_immediately_when_winlogon_leaves(self):
+        link, _ = self.link()
+        self.held(link)
+        self.is_secure = False
+        self.responder.peers_changed()
+        self.assert_released(link)
+
+    def test_windows_peer_grant_drives_uac_and_returns_across_edge(self):
+        self.responder.stop()
+        snapshot = {**payload(), "peers": [grant(B, platform="windows")]}
+        self.current = {"machine_id": protocol.id_text(HERE),
+                        "peers": [entry(B, "Windows Driver", platform="windows", in_use=True, side="left")],
+                        "pointer_speed": 0.5}
+        self.policy = secure_desktop.GrantPolicy(snapshot, lambda: self.current, app_version="1.6.4")
+        self.responder = secure_desktop.create_receiver(
+            self.policy, injector=self.injector, desktop=self.desktop,
+            available=lambda: self.is_secure, status_callback=lambda state, detail: None,
+        )
+        self.addCleanup(self.responder.stop)
+        self.responder.start(0)
+        self.assertTrue(wait_for(lambda: self.responder.listening_port is not None))
+        self.machine.port = self.responder.listening_port
+        link, welcome = self.link(platform="windows")
+        self.assertTrue(welcome["accepts"])
+        route = link.take(resistance_px=20)
+        self.assertEqual(link.answer(route), ("accept", {"route": route}))
+        self.desktop.cursor = (20, 540)
+        self.assertIsNotNone(link.acked(link.move(20, 0)))
+        self.assertIn(("move", 10, 0), self.injector.seen())
+        self.desktop.cursor = (0, 540)
+        link.move(-60, 0)
+        switched = link.expect(protocol.MSG_SWITCH)
+        self.assertIsNotNone(switched)
+        self.assertEqual(switched["next"], protocol.id_text(B))
+        self.assertEqual(switched["edge"], "right")
+
 
 if __name__ == "__main__":
     unittest.main()

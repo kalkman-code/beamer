@@ -23,7 +23,7 @@ class LocalActionControls(unittest.TestCase):
         self.addCleanup(self.geometry.stop)
         controller = SimpleNamespace(cfg=SimpleNamespace(virtual_desktops=virtual_desktops.normalise(None)),
                                      local_actions=mock.Mock(), book=SimpleNamespace(peers=lambda: []),
-                                     local_actions_backend=SimpleNamespace(state=lambda: {"permission": True},
+                                     local_actions_backend=SimpleNamespace(state=lambda **_options: {"permission": True},
                                          displays=lambda: {"screen": return_edge.Rect(0, 0, 100, 100)},
                                          machine_zones=lambda _: []))
         self.window = SimpleNamespace(controller=controller, _changed=mock.Mock())

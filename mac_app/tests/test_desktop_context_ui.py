@@ -2,7 +2,11 @@
 
 import copy
 import json
+import unittest
 from unittest import mock
+
+if not __package__:
+    import automation_guard  # noqa: F401
 
 from test_machines_panel import Base, FIRST, SECOND, SECOND_TOKEN, THIRD, THIRD_TOKEN, entry
 from settings_store import SettingsError, SettingsStore
@@ -10,6 +14,36 @@ from core.tests.phone_features import phone_features
 
 
 OFF = dict.fromkeys(("enabled", "window_titles", "media", "presentation", "notes"), False)
+
+
+class DesktopContextActionTests(unittest.TestCase):
+    def test_explicit_action_only_requests_the_enabled_category_once(self):
+        import kvm_bridge_app as app
+
+        grant = {**OFF, "media": True}
+        tray = mock.Mock(_context_access_pending=False)
+        tray.controller.book.peers.return_value = [{"token": SECOND_TOKEN, "desktop_context": grant}]
+        native = mock.Mock()
+        native.request_access.return_value = "granted"
+        tray.desktop_context.adapter = app.DesktopContextAdapter(native=native)
+        with mock.patch.object(app, "threading") as threads, mock.patch.object(app, "AppHelper") as callbacks:
+            self.assertFalse(app.TrayApp._allow_context_apps(tray, SECOND_TOKEN))
+            threads.Thread.assert_not_called()
+            grant["enabled"] = True
+            self.assertTrue(app.TrayApp._allow_context_apps(tray, SECOND_TOKEN))
+            self.assertFalse(app.TrayApp._allow_context_apps(tray, SECOND_TOKEN))
+            threads.Thread.return_value.start.assert_called_once_with()
+            native.request_access.assert_not_called()
+            threads.Thread.call_args.kwargs["target"]()
+            self.assertEqual(native.request_access.call_args_list,
+                             [mock.call("com.apple.Music"), mock.call("com.spotify.client")])
+            native.frontmost.assert_not_called()
+            callbacks.callAfter.assert_called_once()
+            finish, result = callbacks.callAfter.call_args.args
+            finish(result)
+        self.assertFalse(tray._context_access_pending)
+        tray.control_window.panel.context_access_result.assert_called_once_with(
+            SECOND_TOKEN, {"com.apple.Music": "granted", "com.spotify.client": "granted"})
 
 
 class DesktopContextSettingsTests(Base):
@@ -161,10 +195,10 @@ class DesktopContextPanelTests(Base):
                 self.assertLessEqual(rect.origin.y + rect.size.height, cards[0].bounds().size.height + 1)
         texts = self.texts(cards[0])
         self.assertIn("Waiting for iPhone to connect. Open Beamer Pocket on the phone to connect.", texts)
-        self.assertIn("Shares Beamer Pocket only, after approval on your iPhone.", texts)
+        self.assertNotIn("Shares Beamer Pocket only, after approval on your iPhone.", texts)
         with mock.patch.object(self.window, "inbound_ids", return_value={FIRST}):
             self.panel.refresh()
             self.window.window.contentView().layoutSubtreeIfNeeded()
             connected_texts = self.texts(list(self.panel.phone_list.arrangedSubviews())[0])
         self.assertNotIn("Waiting for iPhone to connect. Open Beamer Pocket on the phone to connect.", connected_texts)
-        self.assertIn("Shares Beamer Pocket only, after approval on your iPhone.", connected_texts)
+        self.assertNotIn("Shares Beamer Pocket only, after approval on your iPhone.", connected_texts)

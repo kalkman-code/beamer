@@ -1,13 +1,16 @@
 """The Node's local maintenance shell, isolated from Full-mode controllers."""
 
 import AppKit
+import weakref
 
 from core.i18n import tr
 
 
 class _Action(AppKit.NSObject):
     def fire_(self, sender):
-        self.callback()
+        callback = self.callback()
+        if callback is not None:
+            callback()
 
 
 class NodeWindow:
@@ -15,6 +18,7 @@ class NodeWindow:
         self.session = session
         self.restart = restart
         self._actions = []
+        self._callbacks = []
         self._confirmation = None
         self.window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             AppKit.NSMakeRect(0, 0, 720, 660),
@@ -50,9 +54,7 @@ class NodeWindow:
         switch_row.setSpacing_(12)
         self.leave_label = AppKit.NSTextField.labelWithString_(tr("Node mode"))
         self.leave_button = AppKit.NSSwitch.alloc().init()
-        leave_action = _Action.alloc().init()
-        leave_action.callback = self._begin_leave
-        self._actions.append(leave_action)
+        leave_action = self._action(self._begin_leave)
         self.leave_button.setTarget_(leave_action)
         self.leave_button.setAction_("fire:")
         self.leave_button.setIdentifier_('overview-control-node')
@@ -105,10 +107,16 @@ class NodeWindow:
             self._label(explanation)
         return self._label("")
 
-    def _button(self, title, callback, parent=None):
+    def _action(self, callback):
         action = _Action.alloc().init()
-        action.callback = callback
+        # Keep owner cycles visible to Python's collector, out of the native target.
+        self._callbacks.append(callback)
+        action.callback = weakref.ref(callback)
         self._actions.append(action)
+        return action
+
+    def _button(self, title, callback, parent=None):
+        action = self._action(callback)
         button = AppKit.NSButton.buttonWithTitle_target_action_(title, action, "fire:")
         button.setBezelStyle_(AppKit.NSBezelStyleRounded)
         button.setAccessibilityLabel_(title)

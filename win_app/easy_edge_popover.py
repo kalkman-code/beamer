@@ -209,7 +209,7 @@ class EasyEdgePopover(QFrame):
         signal = c["signal"]
         signal_dim = c.get("signal_dim", c["well"])
         # Said here as well as with setFont: the app stylesheet's QPushButton size would win.
-        scope_size = round(tokens.TYPE["small"] * self.zoom)
+        scope_size = theme.text_px(tokens.TYPE["small"] * self.zoom)
         on_signal = ground
         well = c["well"]
         self.setStyleSheet(

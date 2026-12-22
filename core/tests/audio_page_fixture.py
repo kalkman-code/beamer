@@ -50,6 +50,7 @@ class AudioFixture:
                 supports_per_app_routing=True,
                 supports_per_app_remote_only=platform in ('macos', 'linux'),
                 supports_other_apps_exclusion=platform in ('macos', 'linux'),
+                supports_local_level=True,
             ),
             local_level=0.0,
             master_level=0.0,

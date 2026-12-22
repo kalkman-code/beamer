@@ -101,6 +101,36 @@ class UiFontTests(unittest.TestCase):
         for bad in (None, True, "600"):
             self.assertEqual(ui_font.cleartype_weight(bad), 400)
 
+    def test_windows_script_fallback_chain_for_bundled_sans_keeps_latin_resolution(self):
+        expected = ("Segoe UI", "Microsoft YaHei UI", "Yu Gothic UI", "Malgun Gothic")
+        self.assertEqual(ui_font.WINDOWS_SANS_FALLBACKS, expected)
+        self.assertEqual(ui_font.sans_fallbacks("Hanken Grotesk", platform="win32"), expected)
+        self.assertEqual(ui_font.sans_fallbacks("hanken grotesk", platform="win32"), expected)
+        self.assertEqual(
+            ui_font.family_chain("Hanken Grotesk", platform="win32"),
+            ("Hanken Grotesk", *expected),
+        )
+        # Non-Windows platforms, non-bundled Windows choices and monospace stay single-family.
+        self.assertEqual(ui_font.sans_fallbacks("Hanken Grotesk", platform="darwin"), ())
+        self.assertEqual(ui_font.sans_fallbacks("Hanken Grotesk", platform="linux"), ())
+        self.assertEqual(ui_font.sans_fallbacks("Segoe UI", platform="win32"), ())
+        self.assertEqual(ui_font.sans_fallbacks("Verdana", platform="win32"), ())
+        self.assertEqual(ui_font.family_chain("Hanken Grotesk", platform="darwin"), ("Hanken Grotesk",))
+        self.assertEqual(ui_font.family_chain("Hanken Grotesk", platform="linux"), ("Hanken Grotesk",))
+        self.assertEqual(ui_font.family_chain("Segoe UI", platform="win32"), ("Segoe UI",))
+        self.assertEqual(ui_font.family_chain("B612 Mono", platform="win32", monospace=True), ("B612 Mono",))
+        # Primary Latin resolution is unchanged whether bundled fonts are present or absent.
+        self.assertEqual(
+            ui_font.resolve("default", platform="win32", available={"Hanken Grotesk", "B612 Mono", *expected}),
+            ("Hanken Grotesk", "B612 Mono"),
+        )
+        self.assertEqual(
+            ui_font.resolve("default", platform="win32", available=set()),
+            ("Segoe UI", "Consolas"),
+        )
+        for family in expected:
+            self.assertTrue(ui_font.is_sans_family(family))
+
     def test_ui_font_is_excluded_from_shared_settings(self):
         from core import settings_sync
 

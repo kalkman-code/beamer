@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication, QWidget
-from core import picture_in_picture as pip
+from core import feature_flags, picture_in_picture as pip
 from machines_win import PeerRow
 from peers_view import PeerState
 from screen_view_feature import ScreenViewFeature
@@ -21,6 +21,7 @@ class IOSScreenActionTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_only_capable_ios_source_shows_action_and_selected_peer_is_requested(self):
+        self.enterContext(patch.object(feature_flags, "PHONE_VIDEO_ENABLED", True))
         parent = QWidget()
         feature = ScreenViewFeature(parent)
         feature.timer.stop()

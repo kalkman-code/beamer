@@ -12,6 +12,7 @@ from core.tests.test_picture_in_picture import Capture, JPEG
 
 
 @patch.object(feature_flags, "PHONE_FEATURES", True)
+@patch.object(feature_flags, "PHONE_VIDEO_ENABLED", True)
 class IOSScreenReceiverTests(unittest.TestCase):
     def connect(self, *, platform='ios', caps=(pip.CAPABILITY,)):
         self.states = []
@@ -32,6 +33,14 @@ class IOSScreenReceiverTests(unittest.TestCase):
     def barrier(self):
         self.phone.send(protocol.ping_msg(173))
         self.assertIsNotNone(self.phone.expect(protocol.MSG_PING, where=lambda data: data.get('echo') == 173))
+
+    def test_release_phone_cannot_negotiate_or_start_screen_view(self):
+        with patch.object(feature_flags, "PHONE_VIDEO_ENABLED", False):
+            self.connect()
+            self.assertNotIn(pip.CAPABILITY, self.welcome['caps'])
+            self.assertFalse(self.service.available(self.peer))
+            self.assertFalse(self.machine.responder._screen_allowed(self.machine.responder._links[B]))
+            self.assertIsNone(self.service.request(self.peer))
 
     def test_ios_port_zero_source_negotiates_and_receives_request_before_live_frames(self):
         self.connect()

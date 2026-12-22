@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import desktop_portal
 import inject_hyprland
+import inject_portal
 from win_app.tests.test_inject_portal import FakeKeymap
 
 
@@ -49,6 +50,11 @@ class HyprlandInjectionTests(unittest.TestCase):
                                              carrier=lambda: self.carrier)
         self.patch = mock.patch.object(inject_hyprland, '_remote', self.remote)
         self.patch.start()
+        # Keep these tests off the real clipboard_portal fallback, which would probe a live compositor.
+        for name in ('on_clipboard_state', 'on_clipboard_stop'):
+            clipboard = mock.patch.object(inject_portal, name, lambda *args: None)
+            clipboard.start()
+            self.addCleanup(clipboard.stop)
         self.remote.start()
         self.assertTrue(self.remote.ready.wait(2))
 
@@ -425,6 +431,31 @@ class HyprlandInjectionTests(unittest.TestCase):
         self.assertIn(('motion', 5, -2), self.native.events)
         self.assertIn(('scroll', 3, 2, 'pixel', 4, 0), self.native.events)
 
+    def test_place_keeps_cached_position_when_native_absolute_raises(self):
+        from core.return_edge import Rect
+        self.addCleanup(setattr, desktop_portal, '_position', None)
+        self.addCleanup(desktop_portal.set_zones, [])
+        self.addCleanup(desktop_portal.set_captured, False)
+        desktop_portal.set_zones([Rect(0, 0, 1920, 1080)])
+        desktop_portal.set_captured(False)
+        desktop_portal.note_position(400, 300)
+
+        original = self.native.absolute
+        def failing_absolute(*_args):
+            raise OSError('synthetic absolute move failure')
+        self.native.absolute = failing_absolute
+        try:
+            with self.assertRaises(OSError):
+                self.remote.place(100, 200)
+        finally:
+            self.native.absolute = original
+        self.assertEqual(desktop_portal.position(), (400, 300))
+
+        desktop_portal.set_cursor_position(100, 200)
+        self.flush()
+        self.assertIn(('absolute', 100, 200, (0, 0, 1920, 1080)), self.native.events)
+        self.assertEqual(desktop_portal.position(), (100, 200))
+
     def test_beta16_receiver_dispatches_legacy_scroll_to_the_native_injector(self):
         from core import protocol, receiver
         from types import SimpleNamespace
@@ -470,6 +501,123 @@ class HyprlandInjectionTests(unittest.TestCase):
         control_presses = [event for event in self.native.events
                            if event[0] == 'key' and event[2:] == (29, True)]
         self.assertEqual(len(control_presses), 1)
+
+
+class HyprlandClipboardFallbackTests(unittest.TestCase):
+    """Hyprland's portal has no Clipboard interface and this backend opens no RemoteDesktop session,
+    so each Remote session itself tells clipboard_portal to start and stop its Wayland fallback."""
+
+    def setUp(self):
+        self.calls = []
+        self.lock = threading.Lock()
+        self.reported = threading.Event()
+        self.ended = threading.Event()
+        self.natives = []
+        self.remote = inject_hyprland.Remote(connect=self.connect, keymap=lambda text: Keymap(), carrier=None)
+        for patch in (mock.patch.object(inject_hyprland, '_remote', self.remote),
+                      mock.patch.object(inject_portal, 'on_clipboard_state', self.state),
+                      mock.patch.object(inject_portal, 'on_clipboard_stop', self.stopped)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.remote.stop)
+
+    def connect(self):
+        native = Native()
+        self.natives.append(native)
+        return native
+
+    def state(self, enabled):
+        with self.lock:
+            self.calls.append(('state', enabled, self.remote.ready.is_set(),
+                               threading.current_thread() is self.remote._thread))
+        self.reported.set()
+
+    def stopped(self):
+        with self.lock:
+            self.calls.append(('stop',))
+        self.ended.set()
+
+    def recorded(self):
+        with self.lock:
+            return list(self.calls)
+
+    def flush(self):
+        done = threading.Event()
+        self.remote.submit(lambda session: done.set())
+        self.assertTrue(done.wait(2))
+
+    def test_start_reports_the_state_on_the_worker_before_ready_and_stop_ends_the_fallback(self):
+        proceed = threading.Event()
+        def slow_connect():
+            self.assertTrue(proceed.wait(2))
+            return self.connect()
+        self.remote._connect = slow_connect
+        inject_hyprland.start()
+        # start() runs on the Qt UI thread, so it must not open the fallback itself.
+        self.assertEqual(self.recorded(), [])
+        proceed.set()
+        self.assertTrue(self.remote.ready.wait(2))
+        self.assertEqual(self.recorded(), [('state', False, False, True)])
+        inject_hyprland.stop()
+        self.assertFalse(self.remote._thread.is_alive())
+        self.assertEqual(self.recorded()[0], ('state', False, False, True))
+        self.assertEqual(set(self.recorded()[1:]), {('stop',)})
+
+    def test_repeated_start_leaves_the_live_fallback_alone(self):
+        inject_hyprland.start()
+        self.assertTrue(self.remote.ready.wait(2))
+        inject_hyprland.start()
+        inject_hyprland.start()
+        self.flush()
+        self.assertEqual(self.recorded(), [('state', False, False, True)])
+
+    def test_start_after_stop_starts_no_fallback(self):
+        inject_hyprland.start()
+        self.assertTrue(self.remote.ready.wait(2))
+        inject_hyprland.stop()
+        before = self.recorded()
+        inject_hyprland.start()
+        inject_hyprland.request_again()
+        self.assertFalse(self.remote._thread.is_alive())
+        self.assertEqual(self.recorded(), before)
+
+    def test_lazy_start_from_input_reports_the_state(self):
+        # A freshly paired session starts the injector from its first input, not from start().
+        inject_hyprland.inject_key('a', True)
+        self.assertTrue(self.reported.wait(2))
+        self.flush()
+        self.assertEqual(self.recorded(), [('state', False, False, True)])
+        inject_hyprland.inject_key('a', False)
+        self.flush()
+
+    def test_disconnect_ends_the_fallback_and_request_again_restarts_it(self):
+        inject_hyprland.start()
+        self.assertTrue(self.remote.ready.wait(2))
+        first = self.remote._thread
+        def disconnected(*args):
+            raise OSError('synthetic compositor disconnection')
+        with self.assertLogs(inject_hyprland.LOGGER, level='WARNING'):
+            self.natives[-1].drain = disconnected
+            first.join(2)
+        self.assertFalse(first.is_alive())
+        self.assertTrue(self.ended.is_set())
+        self.assertEqual(self.recorded(), [('state', False, False, True), ('stop',)])
+        self.reported.clear()
+        inject_hyprland.request_again()
+        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(self.reported.wait(2))
+        self.assertEqual(self.recorded(), [('state', False, False, True), ('stop',), ('state', False, False, True)])
+
+    def test_failed_connect_reports_no_clipboard_state(self):
+        def refused():
+            raise OSError('no virtual keyboard protocol')
+        self.remote._connect = refused
+        with self.assertLogs(inject_hyprland.LOGGER, level='WARNING'):
+            inject_hyprland.start()
+            self.remote._thread.join(2)
+        self.assertFalse(self.remote._thread.is_alive())
+        self.assertNotIn(('state', False, False, True), self.recorded())
+        self.assertEqual(self.recorded(), [('stop',)])
 
 
 if __name__ == '__main__':

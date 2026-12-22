@@ -909,6 +909,8 @@ def legacy_zones(settings):
                 or zone.get("kind") not in ("edge", "part", "corner", "notch")
                 or "off" in zone and type(zone["off"]) is not bool):
             continue
+        if "contact_span" in zone and return_edge.normalise_contact_span(zone.get("contact_span")) is None:
+            continue
         if zone["kind"] == "corner" and (zone.get("corner") not in CORNERS or zone.get("edge") not in EDGES):
             continue
         if zone["kind"] == "part" and not (isinstance(zone.get("parts"), list) and zone["parts"]
@@ -1035,6 +1037,8 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                 fit = lambda value: min(1.0, max(0.0, value))
                 zone["contact_span"] = [fit((start - screen[axis]) / screen[size]),
                                          fit((end - screen[axis]) / screen[size])]
+                if return_edge.normalise_contact_span(zone["contact_span"]) is None:
+                    return
                 zone["target_span"] = [fit((start - target[axis]) / target[size]),
                                         fit((end - target[axis]) / target[size])]
         zones.append(zone)

@@ -16,11 +16,14 @@ import time
 from core import feature_flags
 from core.audio_devices import OutputMonitor, OUTPUT_MONITOR_RETRY_SECONDS, default_endpoint
 from core.audio_apps import ALL_APPS
+from core.audio_product import LOCAL_SILENT
 from core.i18n import tr
 
 LOGGER = logging.getLogger(__name__)
 FRAME_BYTES = 1920
 WRITE_STALL_TIMEOUT_SECONDS = 1.0
+SOURCE_REUSE_SECONDS = 2.0
+SOURCE_REQUEST_TIMEOUT_SECONDS = 2.0
 UNSUPPORTED_TAP_FORMAT_PREFIXES = (
     'Tap format is not stereo float PCM',
     'Capture format is not 48 kHz stereo float PCM',
@@ -87,6 +90,12 @@ class NativeAudioWorker:
         command = list(command)
         self.capture_started = False
         self.capture_gated = len(command) > 1 and command[1] in ('tap-live', 'tap-all-live', 'synthetic-pcm', 'synthetic-silence')
+        # The helper reads the first level straight after the start byte, then one byte per change.
+        self._local_level = self._sent_local_level = None
+        if '--local-level' in command:
+            index = command.index('--local-level')
+            self._local_level = self._sent_local_level = int(command[index + 1])
+        self._local_problem = ''
         if self.capture_gated:
             command.append('await-sender')
         self.command = tuple(command)
@@ -131,6 +140,28 @@ class NativeAudioWorker:
             self.close()
             raise
 
+    def source_list(self):
+        with self._process_lock:
+            if self.closed or os.write(self.process.stdin.fileno(), b'S') != 1:
+                raise OSError('Source helper is unavailable')
+            deadline = time.monotonic() + SOURCE_REQUEST_TIMEOUT_SECONDS
+            data = bytearray()
+            while True:
+                self._drain_stderr()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
+                    raise TimeoutError('Native source list timed out')
+                chunk = os.read(self.process.stdout.fileno(), 65537 - len(data))
+                if not chunk:
+                    raise OSError('Incomplete native source list')
+                data.extend(chunk)
+                if len(data) > 65536:
+                    raise ValueError('Oversized native source list')
+                if b'\n' in chunk:
+                    if chunk.index(b'\n') != len(chunk) - 1:
+                        raise ValueError('Unexpected native source data')
+                    return bytes(data)
+
     def _consume_stderr_line(self, line):
         try:
             message = json.loads(line)
@@ -140,6 +171,11 @@ class NativeAudioWorker:
             return
         if isinstance(message.get('error'), str):
             self._last_stderr_error = message['error'][:512]
+        if message.get('local_playback') in ('silent', 'ok'):
+            problem = LOCAL_SILENT if message['local_playback'] == 'silent' else ''
+            if problem and problem != getattr(self, '_local_problem', ''):
+                LOGGER.warning('Mac local playback is silent: %s', str(message.get('reason', ''))[:512])
+            self._local_problem = problem
         counters = getattr(self, '_playback_counters', None)
         if counters is None:
             counters = {
@@ -270,6 +306,28 @@ class NativeAudioWorker:
                     if self.closed or os.write(self.process.stdin.fileno(), b'S') != 1:
                         raise EOFError('Native capture could not start')
                     self.capture_started = True
+
+    def set_local_level(self, level):
+        if getattr(self, '_local_level', None) is None:
+            return
+        with self._process_lock:
+            self._local_level = level
+            # The start byte must reach the helper first. Its command line holds the opening level.
+            if self.closed or not self.capture_started or level == self._sent_local_level:
+                return
+            try:
+                if os.write(self.process.stdin.fileno(), bytes([level])) == 1:
+                    self._sent_local_level = level
+            except OSError:
+                pass  # A full pipe keeps the level for the next pass. A lost helper ends read_frame.
+
+    def local_playback_problem(self):
+        if getattr(self, '_local_level', None) is None:
+            return ''
+        with self._process_lock:
+            if not self.closed:
+                self._drain_stderr()
+            return self._local_problem if self._local_level else ''
 
     def write_frame(self, pcm, deadline):
         with self._process_lock:
@@ -452,6 +510,10 @@ class MacAudioAdapter:
         self._output_monitor = None
         self._monitor_retry_at = 0.0
         self._outputs_changed = None
+        self._source_lock = threading.Lock()
+        self._source_worker = None
+        self._source_retry_at = 0.0
+        self._source_cache = float('-inf'), []
         self._lock = threading.RLock()
         self._closed = False
         self.last_error = ''
@@ -480,6 +542,17 @@ class MacAudioAdapter:
     def _invalidate_permission_cache(self, command):
         self._permission_generation[command] = self._permission_generation.get(command, 0) + 1
         self._permission_checks.pop(command, None)
+
+    def invalidate_permission_cache(self, key=None):
+        """Drop cached preflight results so the next check queries macOS afresh."""
+        commands = {
+            'system_audio': ('system-audio-preflight',),
+            'microphone': ('mic-preflight',),
+            None: ('system-audio-preflight', 'mic-preflight'),
+        }.get(key, ())
+        with self._lock:
+            for command in commands:
+                self._invalidate_permission_cache(command)
 
     def _preflight(self, command):
         now = time.monotonic()
@@ -560,14 +633,50 @@ class MacAudioAdapter:
         if self._output_monitor is not None:
             self._output_monitor.on_change = callback
 
-    def enumerate_sources(self):
-        if not self.supported:
-            return []
-        result = subprocess.run([self.helper, 'sources'], capture_output=True, timeout=2, check=True,
-                                close_fds=False)
-        if len(result.stdout) > 65_536:
+    def poll_sources(self):
+        return self._source_rows(wait=True)
+
+    def mixer_sources(self):
+        return self._source_rows(wait=False)
+
+    enumerate_sources = poll_sources
+
+    def _source_rows(self, *, wait):
+        if not self._source_lock.acquire(blocking=wait):
+            with self._lock:
+                cached_at, rows = self._source_cache
+            if time.monotonic() - cached_at < SOURCE_REUSE_SECONDS:
+                return [dict(row) for row in rows]
+            raise OSError('Source discovery is busy')
+        try:
+            if self._closed or not self.supported:
+                return []
+            if time.monotonic() < self._source_retry_at:
+                raise OSError('Source helper is recovering')
+            try:
+                if self._source_worker is None:
+                    self._source_worker = self._worker(['sources-watch'], startup_timeout=2)
+                rows = self._parse_sources(self._source_worker.source_list())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self._source_retry_at = time.monotonic() + OUTPUT_MONITOR_RETRY_SECONDS
+                self._close_source_worker()
+                raise
+            with self._lock:
+                self._source_cache = time.monotonic(), rows
+            return [dict(row) for row in rows]
+        finally:
+            self._source_lock.release()
+
+    def _close_source_worker(self):
+        if self._source_worker is not None:
+            self._source_worker.close()
+            self._source_worker = None
+
+    @staticmethod
+    def _parse_sources(data):
+        if len(data) > 65_536:
             raise ValueError('Oversized native source list')
-        values = json.loads(result.stdout)
+        values = json.loads(data)
         if not isinstance(values, list) or len(values) > 256:
             raise ValueError('Invalid native source list')
         return [dict(id=value['id'], name=value['name'], available=True,
@@ -617,7 +726,8 @@ class MacAudioAdapter:
                     supports_duplex_all_apps=tap_only,
                     supports_per_app_routing=feature_flags.audio_mixer_enabled() and available,
                     supports_per_app_remote_only=feature_flags.audio_mixer_enabled() and available,
-                    supports_other_apps_exclusion=feature_flags.audio_mixer_enabled() and available)
+                    supports_other_apps_exclusion=feature_flags.audio_mixer_enabled() and available,
+                    supports_local_level=feature_flags.audio_local_level_enabled() and available)
 
     def snapshot_standalone(self):
         """Resolve both sound endpoints without preflighting microphone access."""
@@ -679,7 +789,7 @@ class MacAudioAdapter:
             clock = ['--clock-mode', 'tap-only'] if tap_only_clock else ['--capture-clock', endpoint]
             return self._worker(['tap-live', ','.join(map(str, pids)), *clock])
 
-    def capture_program(self, pids, *, mute_local=True, endpoint=None, tap_only_clock=None):
+    def capture_program(self, pids, *, mute_local=True, endpoint=None, tap_only_clock=None, local_level=None):
         """Capture one programme's PID set via Core Audio process tap without BlackHole."""
         if not feature_flags.audio_mixer_enabled():
             raise OSError('Per-programme audio capture is disabled')
@@ -695,6 +805,9 @@ class MacAudioAdapter:
             elif endpoint:
                 args.extend(['--capture-clock', endpoint])
             args.extend(['--mute-behavior', 'muted' if mute_local else 'unmuted'])
+            if mute_local and local_level is not None:
+                # The tap silences the app itself. The helper plays the quieter copy.
+                args.extend(['--local-level', str(local_level)])
             return self._worker(args)
 
     def capture_other_apps(self, excluded_pids=(), *, mute_local=True, endpoint=None, tap_only_clock=None):
@@ -863,3 +976,17 @@ class MacAudioAdapter:
                 worker.close()
             if self._output_monitor is not None:
                 self._output_monitor.close()
+        worker = self._source_worker
+        if not self._source_lock.acquire(blocking=False):
+            process = getattr(worker, 'process', None)
+            if process is not None:
+                try:
+                    signal_owned_child(process, worker.process_identity, process.kill)
+                except OSError:
+                    pass
+            self._source_lock.acquire()
+        try:
+            self._close_source_worker()
+            self._source_cache = float('-inf'), []
+        finally:
+            self._source_lock.release()

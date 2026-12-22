@@ -497,6 +497,49 @@ class OverlayTests(unittest.TestCase):
         overlay.stop()
         self.assertEqual([tick for tick in seen if tick], [1, 2, 3])
 
+    def test_reduced_motion_runs_every_crossing_style_without_failing_and_suppresses_shake(self):
+        from unittest.mock import patch
+        from core import cursor_dissolve, effects
+        import effect_previews
+
+        pixels = bytes([255, 255, 255, 255]) * (32 * 32)
+        with patch.object(effect_overlay, "system_reduced_motion", return_value=True), \
+                patch.object(effect_previews, "system_reduced_motion", return_value=True):
+            overlay = effect_overlay.EffectOverlay()
+            overlay._cursor = cursor_dissolve.Lifetime(
+                lambda: cursor_dissolve.Snapshot(32, 32, pixels),
+                lambda _reason: None, lambda _reason: None)
+            self.addCleanup(overlay.stop)
+            self.addCleanup(overlay.deleteLater)
+            for style in effects.EFFECT_IDS:
+                overlay.configure(style, "colourful")
+                overlay.push("right", 0.5, False, QPointF(10, 10))
+                overlay.push("right", 1.0, True, QPointF(10, 10))
+                self.assertTrue(overlay._reduced, style)
+                self.assertFalse(overlay.failed, style)
+                overlay.stop()
+            for colour in ("custom:45:#58c8f0", "custom:45:#58c8f0,#6fe0b0,#e8d24a,#f08a4a,#f05e8a,#a673ec,#4a6cf0,#d0d0d0"):
+                overlay.configure("beam", colour)
+                overlay.push("right", 0.7, False, QPointF(10, 10))
+                overlay.push("right", 1.0, True, QPointF(10, 10))
+                self.assertTrue(overlay._reduced, colour)
+                self.assertFalse(overlay.failed, colour)
+                overlay.stop()
+            overlay.play_shake("particles", QPointF(50, 50))
+            self.assertIsNone(overlay._shake)
+            self.assertFalse(overlay._timer.isActive())
+
+            still = effect_previews.ShakeStill("particles")
+            self.addCleanup(still.deleteLater)
+            still.resize(160, 120)
+            still.playing_since = 0.0
+            seen_elapsed = []
+            real_frame = effect_previews.shake_effects.frame
+            with patch.object(effect_previews.shake_effects, "frame",
+                              side_effect=lambda style, elapsed, pt, **kw: (seen_elapsed.append(elapsed), real_frame(style, elapsed, pt, **kw))[1]):
+                still.grab()
+            self.assertEqual(seen_elapsed, [0.35])
+
 
 if __name__ == "__main__":
     unittest.main()

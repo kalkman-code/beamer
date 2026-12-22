@@ -2,9 +2,10 @@
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QGridLayout, QPushButton, QSizePolicy,
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QBoxLayout, QColorDialog, QComboBox, QDialog, QGridLayout, QPushButton,
+                               QSizePolicy, QSpinBox, QStyle, QStyleOptionFrame, QStyleOptionSpinBox,
                                QVBoxLayout, QWidget)
 
 from core import alpha as core_alpha
@@ -173,6 +174,201 @@ class StopSwatch(QPushButton):
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7, 7)
 
 
+class FittedSpinBox(QSpinBox):
+    """Spin box sized from active font metrics, suffix, and style chrome so text never clips."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._fitting = False
+
+    def widest_text(self) -> str:
+        prefix, suffix = self.prefix(), self.suffix()
+        low, high = self.minimum(), self.maximum()
+        line_edit = self.lineEdit()
+        metrics = QFontMetrics(line_edit.font() if line_edit is not None else self.font())
+        digits = max(len(str(abs(low))), len(str(abs(high))))
+        candidates = [self.textFromValue(low), self.textFromValue(high)]
+        if high - low <= 20:
+            candidates.extend(self.textFromValue(value) for value in range(low, high + 1))
+        else:
+            widest_digit = max("0123456789", key=metrics.horizontalAdvance)
+            sign = "-" if low < 0 else ""
+            candidates.append(f"{sign}{widest_digit * digits}")
+        return max((f"{prefix}{text}{suffix}" for text in candidates), key=metrics.horizontalAdvance)
+
+    def fit_to_metrics(self) -> QSize:
+        if self._fitting:
+            return self.size()
+        self._fitting = True
+        try:
+            self.ensurePolished()
+            line_edit = self.lineEdit()
+            if line_edit is not None:
+                line_edit.ensurePolished()
+            face = line_edit.font() if line_edit is not None else self.font()
+            metrics = QFontMetrics(face)
+            widest = self.widest_text()
+            text_width = max(metrics.horizontalAdvance(widest), metrics.boundingRect(widest).width())
+            text_height = metrics.height()
+
+            edit_margin_w = 0
+            edit_margin_h = 0
+            if line_edit is not None:
+                frame_option = QStyleOptionFrame()
+                line_edit.initStyleOption(frame_option)
+                frame_option.rect = QRect(0, 0, 200, 100)
+                edit_contents = line_edit.style().subElementRect(
+                    QStyle.SubElement.SE_LineEditContents, frame_option, line_edit)
+                edit_margin_w = max(0, 200 - edit_contents.width())
+                edit_margin_h = max(0, 100 - edit_contents.height())
+                margins = line_edit.textMargins()
+                edit_margin_w += margins.left() + margins.right()
+                edit_margin_h += margins.top() + margins.bottom()
+
+            base_hint = QSpinBox.sizeHint(self)
+            probe_h = max(base_hint.height(), text_height + edit_margin_h + 10)
+            height_option = QStyleOptionSpinBox()
+            self.initStyleOption(height_option)
+            height_option.rect = QRect(0, 0, 240, probe_h)
+            edit_field_h = self.style().subControlRect(
+                QStyle.ComplexControl.CC_SpinBox, height_option,
+                QStyle.SubControl.SC_SpinBoxEditField, self)
+            chrome_h = max(0, probe_h - edit_field_h.height())
+            target_h = max(base_hint.height(), text_height + edit_margin_h + chrome_h + 4, theme.grow_with_text(24))
+
+            # Measure button and frame width at target_h: Windows 11 scales side-by-side spin buttons with height.
+            width_option = QStyleOptionSpinBox()
+            self.initStyleOption(width_option)
+            width_option.rect = QRect(0, 0, 240, target_h)
+            edit_field_w = self.style().subControlRect(
+                QStyle.ComplexControl.CC_SpinBox, width_option,
+                QStyle.SubControl.SC_SpinBoxEditField, self)
+            chrome_w = max(0, 240 - edit_field_w.width())
+
+            # Extra horizontal slack covers QLineEdit's internal caret margin (2 px each side)
+            # plus fractional DPI rounding at 125%/150%/200%.
+            target_w = text_width + edit_margin_w + chrome_w + 8
+            size = QSize(target_w, target_h)
+            if self.minimumSize() != size or self.maximumSize() != size:
+                self.setFixedSize(size)
+            return size
+        finally:
+            self._fitting = False
+
+    def refresh_fonts(self) -> None:
+        self.fit_to_metrics()
+
+    def setRange(self, minimum: int, maximum: int) -> None:
+        super().setRange(minimum, maximum)
+        self.fit_to_metrics()
+
+    def setMinimum(self, minimum: int) -> None:
+        super().setMinimum(minimum)
+        self.fit_to_metrics()
+
+    def setMaximum(self, maximum: int) -> None:
+        super().setMaximum(maximum)
+        self.fit_to_metrics()
+
+    def setPrefix(self, prefix: str) -> None:
+        super().setPrefix(prefix)
+        self.fit_to_metrics()
+
+    def setSuffix(self, suffix: str) -> None:
+        super().setSuffix(suffix)
+        self.fit_to_metrics()
+
+    @theme.qt_override
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (
+            QEvent.Type.FontChange,
+            QEvent.Type.ApplicationFontChange,
+            QEvent.Type.StyleChange,
+            QEvent.Type.Polish,
+        ):
+            self.fit_to_metrics()
+
+    @theme.qt_override
+    def showEvent(self, event) -> None:
+        self.fit_to_metrics()
+        super().showEvent(event)
+
+
+class GradientShapeRow(QWidget):
+    """Holds the Stops and Angle controls on one row when they fit, stacking cleanly if narrower."""
+
+    def __init__(self, first: QWidget, second: QWidget, gap: int = 12, stack_gap: int = 6, parent=None):
+        super().__init__(parent)
+        self.setProperty("vernier", "plain")
+        self.first = first
+        self.second = second
+        self._gap = gap
+        self._stack_gap = stack_gap
+        self._stacked = False
+        self._box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self._box.setContentsMargins(0, 0, 0, 0)
+        self._box.setSpacing(gap)
+        self._box.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        for child in (first, second):
+            child.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            self._box.addWidget(child, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def needed_width(self) -> int:
+        return self.first.sizeHint().width() + self._gap + self.second.sizeHint().width()
+
+    def _fit_direction(self, width: int | None = None) -> None:
+        available = self.width() if width is None else width
+        stacked = available > 0 and available < self.needed_width()
+        if stacked != self._stacked:
+            self._stacked = stacked
+            self._box.setDirection(
+                QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+            self._box.setSpacing(self._stack_gap if stacked else self._gap)
+            self.updateGeometry()
+
+    def refresh_fonts(self) -> None:
+        self._fit_direction()
+        self.updateGeometry()
+
+    @theme.qt_override
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    @theme.qt_override
+    def heightForWidth(self, width: int) -> int:
+        first_h = self.first.sizeHint().height()
+        second_h = self.second.sizeHint().height()
+        if width > 0 and width < self.needed_width():
+            return first_h + self._stack_gap + second_h
+        return max(first_h, second_h)
+
+    @theme.qt_override
+    def sizeHint(self) -> QSize:
+        first_sz = self.first.sizeHint()
+        second_sz = self.second.sizeHint()
+        if self._stacked:
+            return QSize(max(first_sz.width(), second_sz.width()),
+                         first_sz.height() + self._stack_gap + second_sz.height())
+        return QSize(first_sz.width() + self._gap + second_sz.width(),
+                     max(first_sz.height(), second_sz.height()))
+
+    @theme.qt_override
+    def minimumSizeHint(self) -> QSize:
+        first_sz = self.first.sizeHint()
+        second_sz = self.second.sizeHint()
+        height = self.heightForWidth(self.width()) if self.width() > 0 else max(first_sz.height(), second_sz.height())
+        return QSize(max(first_sz.width(), second_sz.width()), height)
+
+    @theme.qt_override
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_direction(event.size().width())
+
+
 class AngleDial(QWidget):
     """Shows the gradient's direction; click or drag to point it. The spin box beside it is the
     keyboard and screen-reader control, so the dial takes no focus."""
@@ -180,12 +376,17 @@ class AngleDial(QWidget):
     def __init__(self, spin):
         super().__init__()
         self.spin = spin
-        self.setFixedSize(32, 32)
+        self.refresh_fonts()
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tr("Drag to set the gradient direction"))
         self.setAccessibleName(tr("Gradient direction"))
         spin.valueChanged.connect(lambda *_: self.update())
+
+    def refresh_fonts(self):
+        size = theme.grow_with_text(32)
+        if self.width() != size or self.height() != size:
+            self.setFixedSize(size, size)
 
     def _point(self, position):
         centre = QRectF(self.rect()).center()

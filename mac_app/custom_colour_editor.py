@@ -188,18 +188,26 @@ class _Edit(AppKit.NSObject):
     """Field delegate, colour panel target and the short commit timer."""
 
     def controlTextDidChange_(self, notification):
-        self.owner.edited(notification.object())
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            owner.edited(notification.object())
 
     def control_textView_doCommandBySelector_(self, _control, _view, selector):
         if selector in ("insertNewline:", b"insertNewline:"):
-            self.owner.apply()
+            owner = getattr(self, "owner", None)
+            if owner is not None:
+                owner.apply()
         return False
 
     def colourChanged_(self, panel):
-        self.owner.picked(panel.color())
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            owner.picked(panel.color())
 
     def commit_(self, _ignored):
-        self.owner.apply()
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            owner.apply()
 
 
 class _StopCount:
@@ -261,6 +269,7 @@ class CustomColourEditor:
         widgets.add(self.view, widgets.with_alpha(widgets.Label(tr("Custom colour"), theme.TYPE["body"], 600).view, "design-custom-colour"))
         self.mode = widgets.Segmented(
             [("solid", tr("Solid colour")), ("gradient", tr("Gradient"))], on_change=self._mode_changed)
+        self.mode.view.setAccessibilityLabel_(tr("Custom colour mode"))
         widgets.add(self.view, widgets.field_row(None, self.mode.view)[0])
 
         self.sample = _CustomColourBand.alloc().init()
@@ -477,6 +486,10 @@ class CustomColourEditor:
     def cancel(self):
         AppKit.NSObject.cancelPreviousPerformRequestsWithTarget_selector_object_(self.delegate, "commit:", None)
         self.pending = False
+
+    def dispose(self):
+        self.cancel()
+        self._detach_panel()
 
     pending = False
 

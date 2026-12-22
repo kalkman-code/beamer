@@ -91,33 +91,83 @@ class TheClipboardAndTheOwnerCallbacks(Case):
 
 
 class ALargeFrameToASlowReader(Case):
-    def test_a_slow_but_working_reader_keeps_the_link(self):
-        with mock.patch.object(receiver, "LINK_READ_TIMEOUT_SECONDS", 0.5):
-            b = Initiator(self.machine, B)
-            self.addCleanup(b.close)
-            b.handshake(reader=False)
-            b.send(protocol.focus_v6(1, receiver_id(self.machine)))
-            deadline = time.monotonic() + 3
-            while time.monotonic() < deadline:
-                if protocol.recv_msg(b.sock, b.session).get("type") == ACCEPT:
-                    break
-            self.machine.clipboard.image = pngs.png(64, 64, pngs.chunk(b"tEXt", b"noise\x00" + os.urandom(3_000_000)))
-            self.machine.clipboard.stamp += 1
-            b.send(protocol.focus_v6(2, B))
-            received, started = 0, time.monotonic()
-            b.sock.settimeout(0.05)
-            while received < 4_000_000 and time.monotonic() - started < 10:
-                try:
-                    chunk = b.sock.recv(65536)
-                except socket.timeout:
-                    chunk = None
-                if chunk == b"":
-                    break
-                received += len(chunk or b"")
+    DEADLINE = 0.5
+
+    def read_slowly(self, stall=0.0):
+        """One large frame read in slow steps, with `stall` seconds of no reading a megabyte in.
+        Returns whether all of it arrived on a link still up, and the longest this end went
+        between two reads."""
+        b = Initiator(self.machine, B)
+        self.addCleanup(b.close)
+        b.handshake(reader=False)
+        b.send(protocol.focus_v6(1, receiver_id(self.machine)))
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if protocol.recv_msg(b.sock, b.session).get("type") == ACCEPT:
+                break
+        self.machine.clipboard.image = pngs.png(64, 64, pngs.chunk(b"tEXt", b"noise\x00" + os.urandom(3_000_000)))
+        self.machine.clipboard.stamp += 1
+        b.send(protocol.focus_v6(2, B))
+        received, longest = 0, 0.0
+        started = last = time.monotonic()
+        b.sock.settimeout(0.05)
+        while received < 4_000_000 and time.monotonic() - started < 10:
+            try:
+                chunk = b.sock.recv(65536)
+            except socket.timeout:
+                chunk = None
+            except OSError:
+                break
+            now = time.monotonic()
+            longest, last = max(longest, now - last), now
+            if chunk == b"":
+                break
+            received += len(chunk or b"")
+            try:
                 b.send(protocol.ping_msg())
-                time.sleep(0.03)
-            self.assertGreaterEqual(received, 4_000_000)
-            self.assertIn(B, self.machine.responder.links())
+            except OSError:
+                break
+            if stall and received >= 1_000_000:
+                time.sleep(stall)
+                stall = 0.0
+            time.sleep(0.03)
+        longest = max(longest, time.monotonic() - last)
+        return received >= 4_000_000 and B in self.machine.responder.links(), longest
+
+    def keeps_the_link(self, stalls=()):
+        """The writer is right to drop a reader that stops for the deadline, and a loaded host can
+        stop this test's own reader that long. Such a run says nothing about a working reader, so
+        it is repeated; a link lost while this end kept reading fails at once."""
+        stalls, gaps = list(stalls), []
+        with mock.patch.object(receiver, "LINK_READ_TIMEOUT_SECONDS", self.DEADLINE):
+            for attempt in range(3):
+                if attempt:
+                    self.machine = Machine([entry(B, "Bee"), entry(C, "Sea")], self.zones).start()
+                    self.addCleanup(self.machine.stop)
+                kept, longest = self.read_slowly(stalls.pop(0) if stalls else 0.0)
+                if kept:
+                    return attempt + 1
+                self.assertGreaterEqual(longest, self.DEADLINE, "the link was lost to a reader that kept reading")
+                gaps.append(round(longest, 3))
+        self.fail(f"the host stopped this test's reader on every attempt, for {gaps} s")
+
+    def test_a_slow_but_working_reader_keeps_the_link(self):
+        self.keeps_the_link()
+
+    def test_a_reader_the_host_stopped_past_the_deadline_is_not_taken_as_a_lost_link(self):
+        self.assertGreaterEqual(self.keeps_the_link(stalls=[1.0]), 2)
+
+    def test_a_link_lost_while_the_reader_kept_reading_still_fails(self):
+        seal = protocol.LinkSession.seal
+
+        def broken(session, message):
+            if message.get("type") == protocol.MSG_CLIPBOARD:
+                raise protocol.ProtocolError("the writer cannot send this")
+            return seal(session, message)
+
+        with mock.patch.object(protocol.LinkSession, "seal", broken):
+            with self.assertRaisesRegex(AssertionError, "kept reading"):
+                self.keeps_the_link()
 
 
 class AFrameThatNeverFinishes(Case):

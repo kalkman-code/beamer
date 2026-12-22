@@ -41,13 +41,17 @@ class HomePill(widgets.ElidingButton):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setProperty("beamer_theme_window", True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setFixedSize(WIDTH, HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFont(theme.font(theme.TYPE["body"], 600))
+        self.refresh_fonts()
         self._send_home = send_home
         self._active = False
         self._closed = False
         self.clicked.connect(self._go_home)
+
+    def refresh_fonts(self):
+        # theme font hook: the pill is a fixed size, drawn around one line of Standard text.
+        self.setFixedSize(theme.widen_with_text(WIDTH), theme.grow_with_text(HEIGHT))
 
     def _go_home(self):
         if self._active and not self._closed:
@@ -70,8 +74,8 @@ class HomePill(widgets.ElidingButton):
         self.setToolTip(placement_hint() or text)
         if not self._wayland:
             area = screen.availableGeometry()
-            self.move(area.left() + (area.width() - WIDTH) // 2,
-                      max(area.top(), area.bottom() - HEIGHT - MARGIN + 1))
+            self.move(area.left() + (area.width() - self.width()) // 2,
+                      max(area.top(), area.bottom() - self.height() - MARGIN + 1))
         self.show()
 
     def refresh_theme(self):

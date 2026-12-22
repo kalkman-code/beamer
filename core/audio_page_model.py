@@ -6,6 +6,8 @@ from functools import partial
 from core import display_identity, feature_flags
 from core.audio_apps import ALL_APPS, capture_choices
 from core.audio_product import (
+    LOCAL_FULL,
+    LOCAL_SILENT,
     OTHER_APPS,
     ROUTE_FOLLOW,
     ROUTE_INHERIT,
@@ -20,6 +22,7 @@ from core.audio_product import (
     section_titles,
     set_peer_route,
     shared_here_muted,
+    shared_here_volume,
 )
 from core.audio_status_copy import BLOCKER_COPY, LIVE_COPY, route_problem
 from core.i18n import N_, approval_countdown, tr
@@ -44,6 +47,12 @@ RESET_OVERRIDE = N_('Reset')
 MUTE_LABEL = N_('Mute')
 UNMUTE_LABEL = N_('Unmute')
 VOLUME_LABEL = N_('Volume')
+VOLUME_HERE = N_('Volume here')
+SHARED_APPS_ONLY = N_('Shared apps only')
+LOCAL_PROBLEM = {
+    LOCAL_SILENT: N_('Shared apps are silent here because this output cannot play them at a lower volume. Set Volume here to 100% or choose another output.'),
+    LOCAL_FULL: N_('Shared apps are still playing here at their normal volume because Beamer could not change it.'),
+}
 METER_INTERVAL_MS = 80
 
 
@@ -118,12 +127,19 @@ class ComputerRowModel(_MixerLabels):
     scope: str = ''
     can_mute_here: bool = False
     muted_here: bool = False
+    can_set_level_here: bool = False
+    volume_here: int = 100
+    here_note: str = ''
     solo_label: str = ''
     silenced: bool = False
 
     @property
     def sending(self):
         return self.is_local
+
+    @property
+    def volume_here_accessibility(self):
+        return tr('{name}, {status}').format(name=self.name, status=tr(VOLUME_HERE))
 
 
 @dataclass(frozen=True)
@@ -606,10 +622,11 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
     names = desktop_labels(settings)
     sw = _switch_status_from_service(service, platform)
     caps = dict(sw.get('capabilities') or {})
-    if platform == 'linux':
+    if platform == 'linux' and not feature_flags.audio_local_level_enabled():
         caps['supports_per_app_remote_only'] = False
     if not feature_flags.audio_mixer_enabled():
-        for key in ('supports_per_app_routing', 'supports_per_app_remote_only', 'supports_other_apps_exclusion'):
+        for key in ('supports_per_app_routing', 'supports_per_app_remote_only', 'supports_other_apps_exclusion',
+                    'supports_local_level'):
             caps[key] = False
     if state is None:
         state = (service.snapshot(discover=discover) if service is not None else {}) or {}
@@ -761,6 +778,9 @@ def audio_switch_model(settings, service, platform, *, discover=False, state=Non
         scope=send_title,
         can_mute_here=can_mute_here,
         muted_here=can_mute_here and shared_here_muted(raw, platform, following=following),
+        can_set_level_here=can_mute_here and bool(caps.get('supports_local_level')),
+        volume_here=shared_here_volume(raw),
+        here_note=tr(LOCAL_PROBLEM[problem]) if (problem := sw.get('local_playback_problem')) in LOCAL_PROBLEM else '',
     )
 
     # Paired computer rows

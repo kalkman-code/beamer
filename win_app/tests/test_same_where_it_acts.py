@@ -223,7 +223,7 @@ class SameWhereItActsTests(unittest.TestCase):
     def test_S09_master_switch_uses_real_click_for_off_some_and_all(self):
         self.pair()
         self.window._select_page("computers")
-        self.app.processEvents()
+        settle(self.app)
         master = self.window.same_master_switch
         self.window._set_same_groups([])
         self.window._show_same()

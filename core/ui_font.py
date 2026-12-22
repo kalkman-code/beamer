@@ -20,6 +20,17 @@ BUNDLED_MONO = "B612 Mono"
 # or blurry synthetic weights for variable TrueType fonts at 100%/125% display scaling.
 CLEARTYPE_WEIGHTS = (400, 500, 600, 700)
 
+# Ordered Windows script fallback chain for faces whose glyphs only cover Latin (such as
+# bundled Hanken Grotesk): Cyrillic and Greek come from Segoe UI, Simplified Chinese from
+# Microsoft YaHei UI, Japanese from Yu Gothic UI, and Korean from Malgun Gothic, avoiding
+# Qt/DirectWrite's legacy Tahoma, MS UI Gothic and SimSun defaults.
+WINDOWS_SANS_FALLBACKS: tuple[str, ...] = (
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Yu Gothic UI",
+    "Malgun Gothic",
+)
+
 # Ordered family candidates per platform and preference choice.
 # On Windows and macOS the system entries name the OS UI typefaces; on Linux callers that
 # query QFontDatabase.systemFont() pass it via system_sans/system_mono and fall back here.
@@ -73,12 +84,16 @@ _CANDIDATES: dict[str, dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
 # does not list them as named families.
 _MAC_NATIVE_SYSTEM = frozenset(("SF Pro Text", "SF Mono"))
 
-_KNOWN_SANS = frozenset(
-    name.casefold()
-    for per_choice in _CANDIDATES.values()
-    for sans_list, _mono_list in per_choice.values()
-    for name in sans_list
-) | frozenset((".applesystemuifont", "system font", "sans-serif"))
+_KNOWN_SANS = (
+    frozenset(
+        name.casefold()
+        for per_choice in _CANDIDATES.values()
+        for sans_list, _mono_list in per_choice.values()
+        for name in sans_list
+    )
+    | frozenset(name.casefold() for name in WINDOWS_SANS_FALLBACKS)
+    | frozenset((".applesystemuifont", "system font", "sans-serif"))
+)
 
 _KNOWN_MONO = frozenset(
     name.casefold()
@@ -109,6 +124,32 @@ def platform_key(platform: str | None = None) -> str:
 def candidates(choice: str | None = DEFAULT, platform: str | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return ordered (sans_candidates, mono_candidates) for `choice` on `platform`."""
     return _CANDIDATES[platform_key(platform)][normalise(choice)]
+
+
+def sans_fallbacks(family: str | None = BUNDLED_SANS, *, platform: str | None = None) -> tuple[str, ...]:
+    """Return ordered script fallback families for `family` on `platform`.
+
+    Bundled Hanken Grotesk lacks Cyrillic, Greek and CJK glyphs. On Windows, pairing it
+    with Segoe UI, Microsoft YaHei UI, Yu Gothic UI and Malgun Gothic keeps non-Latin UI
+    text off legacy Tahoma, MS UI Gothic and SimSun without changing Latin resolution.
+    """
+    if platform_key(platform) != "windows":
+        return ()
+    if not isinstance(family, str) or family.strip().casefold() != BUNDLED_SANS.casefold():
+        return ()
+    return WINDOWS_SANS_FALLBACKS
+
+
+def family_chain(family: str, *, platform: str | None = None, monospace: bool = False) -> tuple[str, ...]:
+    """Return the ordered `(primary, *fallbacks)` family list for `family` on `platform`."""
+    if not isinstance(family, str):
+        return ()
+    cleaned = family.strip()
+    if not cleaned:
+        return ()
+    if monospace:
+        return (cleaned,)
+    return _dedupe([cleaned, *sans_fallbacks(cleaned, platform=platform)])
 
 
 def cleartype_weight(weight) -> int:

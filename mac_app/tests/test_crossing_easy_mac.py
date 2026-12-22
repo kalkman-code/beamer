@@ -50,6 +50,8 @@ class CrossingEasyMacTests(Page):
         self.assertTrue(window.atlas_canvas.easy_mode)
         self.assertTrue(page.arrange_button.view.isHidden())
         self.assertFalse(window.identify_screens_button.view.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(window.fit_map_button.view.isHiddenOrHasHiddenAncestor())
+        self.assertFalse(window.match_real_sizes_button.view.isHiddenOrHasHiddenAncestor())
         self.assertFalse(page.screen_editor.view.isHidden())
         self.assertFalse(page.screen_editor.hint.view.isHidden())
         self.assertTrue(page.screen_editor.resolution_row.isHidden())

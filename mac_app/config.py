@@ -196,9 +196,12 @@ def parse_config(raw: dict) -> Config:
             raise ConfigError(f"{key} must be on or off")
     if type(raw.get("local_control_enabled", True)) is not bool:
         raise ConfigError("local_control_enabled must be on or off")
+    # Copy the nested dictionary so parsing does not mutate the caller's settings.
+    raw = dict(raw)
+    if isinstance(raw.get("crossing"), dict):
+        raw["crossing"] = dict(raw["crossing"])
+    crossing_gate.migrate_exclusions(raw)
     raw_excluded = raw.get("crossing_excluded_apps")
-    if raw_excluded is None and isinstance(raw.get("crossing"), dict):
-        raw_excluded = raw["crossing"].get("crossing_excluded_apps", [])
     try:
         excluded_apps = crossing_gate.validate_exclusions([] if raw_excluded is None else raw_excluded)
     except ValueError as exc:

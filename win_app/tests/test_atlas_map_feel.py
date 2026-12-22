@@ -78,7 +78,7 @@ class AtlasMapFeelTests(unittest.TestCase):
         before = box()
         self.assertAlmostEqual((before[0]+before[2])/2, canvas.width()/2)
         self.assertAlmostEqual((before[1]+before[3])/2, canvas.height()/2)
-        self.assertAlmostEqual(canvas._scale, min((canvas.width()-24)/280, (canvas.height()-24)/100, 1.0))
+        self.assertAlmostEqual(canvas._scale, min((canvas.width()-24)/280, (canvas.height()-54)/100))
         before_scale = canvas._scale
         canvas.tiles["peer"].update(x=500, y=280)
         canvas._geometry()
@@ -108,11 +108,11 @@ class AtlasMapFeelTests(unittest.TestCase):
     def test_preview_exists_only_within_the_release_radius_and_leaves_tile_at_pointer(self):
         canvas = self.canvas
         canvas._drag = "peer"
-        canvas.tiles["peer"].update(x=256, y=70)
+        canvas.tiles["peer"].update(x=240 + round(16 / canvas._scale), y=70)
         dropped = dict(canvas.tiles["peer"])
         self.assertEqual(canvas.snap_preview(), {"x": 240, "y": 70, "w": 120, "h": 60})
         self.assertEqual(canvas.tiles["peer"], dropped)
-        canvas.tiles["peer"]["x"] = 259
+        canvas.tiles["peer"]["x"] = 240 + round(20 / canvas._scale)
         self.assertIsNone(canvas.snap_preview())
         canvas._drag_display = "screen"
         canvas.tiles["peer"]["x"] = 240
@@ -132,7 +132,7 @@ class AtlasMapFeelTests(unittest.TestCase):
 
         canvas = self.canvas
         canvas._drag = "peer"
-        canvas.tiles["peer"].update(x=256, y=70)
+        canvas.tiles["peer"].update(x=240 + round(16 / canvas._scale), y=70)
         target = canvas.snap_preview()
         event = mock.Mock()
         event.position.return_value = QPointF(400, 150)

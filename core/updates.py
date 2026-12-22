@@ -168,6 +168,10 @@ def fetch(url=LATEST_URL):
             request, None, None)
         if data is None or error is not None or response is None or response.statusCode() != 200:
             raise OSError(f"update check failed: {error or (response.statusCode() if response else 'no response')}")
+        final_url = response.URL() if hasattr(response, "URL") else None
+        final_text = str(final_url.absoluteString()) if final_url is not None else ""
+        if not _Redirects.allowed(final_text):
+            raise OSError("update check failed: redirect refused: outside the update hosts")
         return bytes(data)[:MAX_BYTES]
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
     deadline = time.monotonic() + 3 * TIMEOUT_SECONDS

@@ -1,0 +1,663 @@
+{
+  "entries": [
+    {
+      "designated_requirement": "designated => identifier \"uk.co.kalkman.beamer\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "uk.co.kalkman.beamer",
+      "kind": "bundle",
+      "path": ".",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"org.python.python\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "org.python.python",
+      "kind": "bundle",
+      "path": "Contents/Frameworks/Python.framework",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"org.python.python\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "org.python.python",
+      "kind": "bundle",
+      "path": "Contents/Frameworks/Python.framework/Versions/3.12",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"org.python.python\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "org.python.python",
+      "kind": "mach-o",
+      "path": "Contents/Frameworks/Python.framework/Versions/3.12/Python",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"libcrypto.3\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "libcrypto.3",
+      "kind": "mach-o",
+      "path": "Contents/Frameworks/libcrypto.3.dylib",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"libopus.0\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "libopus.0",
+      "kind": "mach-o",
+      "path": "Contents/Frameworks/libopus.0.dylib",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"libssl.3\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "libssl.3",
+      "kind": "mach-o",
+      "path": "Contents/Frameworks/libssl.3.dylib",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"uk.co.kalkman.beamer\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "uk.co.kalkman.beamer",
+      "kind": "mach-o",
+      "path": "Contents/MacOS/Beamer",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"uk.co.kalkman.beamer.finder\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "uk.co.kalkman.beamer.finder",
+      "kind": "bundle",
+      "path": "Contents/MacOS/BeamerFinder.app",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"uk.co.kalkman.beamer.finder\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "uk.co.kalkman.beamer.finder",
+      "kind": "mach-o",
+      "path": "Contents/MacOS/BeamerFinder.app/Contents/MacOS/BeamerFinder",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"uk.co.kalkman.beamer\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "uk.co.kalkman.beamer",
+      "kind": "mach-o",
+      "path": "Contents/MacOS/beamer-audio",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier python and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "python",
+      "kind": "mach-o",
+      "path": "Contents/MacOS/python",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"headless-mode-query\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "headless-mode-query",
+      "kind": "mach-o",
+      "path": "Contents/Resources/headless-source/headless-mode-query",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"libheadless-source\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "libheadless-source",
+      "kind": "mach-o",
+      "path": "Contents/Resources/headless-source/libheadless-source.dylib",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"headless-viewer\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "headless-viewer",
+      "kind": "mach-o",
+      "path": "Contents/Resources/headless-viewer.dylib",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_AppKit\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_AppKit",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/AppKit/_AppKit.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_inlines\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_inlines",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/AppKit/_inlines.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_CoreFoundation\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_CoreFoundation",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/CoreFoundation/_CoreFoundation.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_inlines\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_inlines",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/CoreFoundation/_inlines.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_manual\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_manual",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/CoreText/_manual.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_Foundation\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_Foundation",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Foundation/_Foundation.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_inlines\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_inlines",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Foundation/_inlines.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_HIServices\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_HIServices",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/HIServices/_HIServices.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_callbacks\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_callbacks",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/CoreGraphics/_callbacks.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_coregraphics\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_coregraphics",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/CoreGraphics/_coregraphics.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_doubleindirect\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_doubleindirect",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/CoreGraphics/_doubleindirect.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_inlines\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_inlines",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/CoreGraphics/_inlines.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_sortandmap\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_sortandmap",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/CoreGraphics/_sortandmap.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_CVPixelBuffer\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_CVPixelBuffer",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/CoreVideo/_CVPixelBuffer.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_imagekit\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_imagekit",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/ImageKit/_imagekit.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_PDFKit\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_PDFKit",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/PDFKit/_PDFKit.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_quartzcore\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_quartzcore",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/QuartzCore/_quartzcore.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_QuickLookUI\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_QuickLookUI",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/Quartz/QuickLookUI/_QuickLookUI.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_ScreenCaptureKit\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_ScreenCaptureKit",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/ScreenCaptureKit/_ScreenCaptureKit.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_UserNotifications\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_UserNotifications",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/UserNotifications/_UserNotifications.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_asyncio\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_asyncio",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_asyncio.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_bisect\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_bisect",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_bisect.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_blake2\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_blake2",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_blake2.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_bz2\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_bz2",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_bz2.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_cffi_backend\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_cffi_backend",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_cffi_backend.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_codecs_cn\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_codecs_cn",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_codecs_cn.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_codecs_hk\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_codecs_hk",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_codecs_hk.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_codecs_iso2022\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_codecs_iso2022",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_codecs_iso2022.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_codecs_jp\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_codecs_jp",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_codecs_jp.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_codecs_kr\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_codecs_kr",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_codecs_kr.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_codecs_tw\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_codecs_tw",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_codecs_tw.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_contextvars\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_contextvars",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_contextvars.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_csv\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_csv",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_csv.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_ctypes\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_ctypes",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_ctypes.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_datetime\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_datetime",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_datetime.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_decimal\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_decimal",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_decimal.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_elementtree\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_elementtree",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_elementtree.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_hashlib\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_hashlib",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_hashlib.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_heapq\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_heapq",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_heapq.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_json\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_json",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_json.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_lzma\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_lzma",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_lzma.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_md5\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_md5",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_md5.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_multibytecodec\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_multibytecodec",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_multibytecodec.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_multiprocessing\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_multiprocessing",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_multiprocessing.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_opcode\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_opcode",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_opcode.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_pickle\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_pickle",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_pickle.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_posixshmem\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_posixshmem",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_posixshmem.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_posixsubprocess\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_posixsubprocess",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_posixsubprocess.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_queue\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_queue",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_queue.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_random\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_random",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_random.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_scproxy\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_scproxy",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_scproxy.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_sha1\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_sha1",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_sha1.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_sha2\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_sha2",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_sha2.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_sha3\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_sha3",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_sha3.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_socket\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_socket",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_socket.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_sqlite3\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_sqlite3",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_sqlite3.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_ssl\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_ssl",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_ssl.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_statistics\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_statistics",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_statistics.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_struct\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_struct",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_struct.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_testcapi\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_testcapi",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_testcapi.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_testinternalcapi\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_testinternalcapi",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_testinternalcapi.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_uuid\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_uuid",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/_uuid.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier array and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "array",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/array.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier binascii and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "binascii",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/binascii.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier fcntl and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "fcntl",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/fcntl.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier grp and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "grp",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/grp.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier math and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "math",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/math.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier mmap and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "mmap",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/mmap.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_machsignals\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_machsignals",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/objc/_machsignals.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_objc\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_objc",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/objc/_objc.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier pyexpat and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "pyexpat",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/pyexpat.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier resource and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "resource",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/resource.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier select and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "select",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/select.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier termios and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "termios",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/termios.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier unicodedata and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "unicodedata",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/unicodedata.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier zlib and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "zlib",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/lib-dynload/zlib.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"_sodium.abi3\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "_sodium.abi3",
+      "kind": "mach-o",
+      "path": "Contents/Resources/lib/python3.12/nacl/_sodium.abi3.so",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"phone-video-source\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "phone-video-source",
+      "kind": "mach-o",
+      "path": "Contents/Resources/phone-video-source.dylib",
+      "team_identifier": "YNL35YT683"
+    },
+    {
+      "designated_requirement": "designated => identifier \"zlib.cpython-312-darwin\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YNL35YT683",
+      "identifier": "zlib.cpython-312-darwin",
+      "kind": "mach-o",
+      "path": "Contents/Resources/zlib.cpython-312-darwin.so",
+      "team_identifier": "YNL35YT683"
+    }
+  ],
+  "schema_version": 1
+}

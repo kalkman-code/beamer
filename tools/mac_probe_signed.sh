@@ -10,25 +10,32 @@
 # test is the real one. The copy is started only as `arch -x86_64 .../python`, never through Launch
 # Services, and is unregistered and removed afterwards, so Rosetta never marks the user's Beamer.
 #
-# Usage: tools/mac_probe_signed.sh <Beamer.app> [--source-root <dir>] [--arch arm64|x86_64|both] [--link-seconds N]
+# Usage: tools/mac_probe_signed.sh <Beamer.app> [--source-root <dir>] [--arch arm64|x86_64|both] [--link-seconds N] [--update-manifest] [--manifest <path>] [--changelog <path>]
 #   --source-root  the source tree the app was built from (default: this checkout); bundle_import_probe
 #                  compares the bundle's modules with it, so it must be the build SHA.
 #   --link-seconds defaults to 600, as build_dmg.sh; a shorter run does not qualify a release.
+#   --update-manifest intentionally updates mac_app/identity-manifest.json (requires a CHANGELOG re-prompt line).
 # Prints MAC SIGNED PROBES: PASS ... on success. Never signs, notarises, installs or opens the app.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
-APP="${1:?usage: mac_probe_signed.sh <Beamer.app> [--source-root <dir>] [--arch arm64|x86_64|both] [--link-seconds N]}"
+APP="${1:?usage: mac_probe_signed.sh <Beamer.app> [--source-root <dir>] [--arch arm64|x86_64|both] [--link-seconds N] [--update-manifest]}"
 shift
 SOURCE_ROOT="$REPO"
 ARCHES=(arm64 x86_64)
 LINK_SECONDS=600
+IDENTITY_MANIFEST="${BEAMER_IDENTITY_MANIFEST:-$REPO/mac_app/identity-manifest.json}"
+CHANGELOG_FILE="${BEAMER_CHANGELOG:-$REPO/CHANGELOG.md}"
+UPDATE_MANIFEST=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --source-root) SOURCE_ROOT="$(cd "${2:?}" && pwd)"; shift 2 ;;
         --arch) case "${2:?}" in arm64|x86_64) ARCHES=("$2") ;; both) ARCHES=(arm64 x86_64) ;; *) echo "bad --arch $2" >&2; exit 2 ;; esac; shift 2 ;;
         --link-seconds) LINK_SECONDS="${2:?}"; shift 2 ;;
+        --manifest) IDENTITY_MANIFEST="${2:?}"; shift 2 ;;
+        --changelog) CHANGELOG_FILE="${2:?}"; shift 2 ;;
+        --update-manifest) UPDATE_MANIFEST=1; shift ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -37,7 +44,8 @@ PROBE="$REPO/tools/runtime_probe.py"
 IMPORT_PROBE="$REPO/tools/bundle_import_probe.py"
 LINK_PROBE="$REPO/tools/mac_link_probe.py"
 REPORTS_TOOL="$REPO/mac_app/dmg/diagnostic_reports.py"
-for f in "$PROBE" "$IMPORT_PROBE" "$LINK_PROBE" "$REPORTS_TOOL"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done
+MANIFEST_TOOL="$REPO/tools/mac_identity_manifest.py"
+for f in "$PROBE" "$IMPORT_PROBE" "$LINK_PROBE" "$REPORTS_TOOL" "$MANIFEST_TOOL"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done
 
 codesign --verify --deep --strict --all-architectures "$APP"
 authority="$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
@@ -45,6 +53,10 @@ case "$authority" in
     "Developer ID Application:"*) echo "signed by: $authority" ;;
     *) echo "refusing: $APP is not Developer ID signed (Authority: ${authority:-none}); sign it with sign.sh first" >&2; exit 1 ;;
 esac
+if [ "$UPDATE_MANIFEST" -eq 0 ]; then
+    [ -f "$IDENTITY_MANIFEST" ] || { echo "missing identity manifest: $IDENTITY_MANIFEST" >&2; exit 1; }
+    python3 -B "$MANIFEST_TOOL" --check "$IDENTITY_MANIFEST" "$APP"
+fi
 if [ -f "$APP/Contents/MacOS/beamer-audio" ]; then
     app_id="$(codesign -dv "$APP" 2>&1 | sed -n 's/^Identifier=//p')"
     audio_id="$(codesign -dv "$APP/Contents/MacOS/beamer-audio" 2>&1 | sed -n 's/^Identifier=//p')"
@@ -54,6 +66,11 @@ if [ -f "$APP/Contents/MacOS/beamer-audio" ]; then
         echo "refusing: beamer-audio signing identity/requirement ($audio_id) differs from Beamer.app ($app_id); re-sign preserving identifier (--preserve-metadata=entitlements,identifier)" >&2
         exit 1
     fi
+fi
+if [ "$UPDATE_MANIFEST" -eq 1 ]; then
+    python3 -B "$MANIFEST_TOOL" --update-manifest "$IDENTITY_MANIFEST" --changelog "$CHANGELOG_FILE" "$APP"
+    [ -f "$IDENTITY_MANIFEST" ] || { echo "missing identity manifest: $IDENTITY_MANIFEST" >&2; exit 1; }
+    python3 -B "$MANIFEST_TOOL" --check "$IDENTITY_MANIFEST" "$APP"
 fi
 if [ -f "$APP/Contents/Resources/SOURCE_SHA" ] && git -C "$SOURCE_ROOT" rev-parse HEAD >/dev/null 2>&1; then
     app_sha="$(tr -d '[:space:]' < "$APP/Contents/Resources/SOURCE_SHA")"

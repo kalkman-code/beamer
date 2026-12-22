@@ -18,7 +18,7 @@ import platform_parts
 import shell_windows
 from core.i18n import N_, tr
 import action_gate
-from core import desk_zones, drawn, feature_flags, local_actions, shell_targets
+from core import desk_zones, drawn, feature_flags, local_actions, return_edge, shell_targets
 from core.row_descriptions import STATE_PILL_SIZE
 
 
@@ -816,6 +816,7 @@ class ZoneCanvas(QWidget):
         painter.setPen(QColor(theme.colour("ink_3")))
         painter.setFont(theme.font(theme.TYPE["small"]))
         if not compact:
+            painter.setFont(theme.fitted_font(theme.TYPE["small"], height=18))
             painter.drawText(QRectF(rect.left(), 8, rect.width(), 18), Qt.AlignmentFlag.AlignCenter, tr("Top"))
             painter.drawText(QRectF(rect.left(), rect.bottom() + 8, rect.width(), 18), Qt.AlignmentFlag.AlignCenter, tr("Bottom"))
             painter.drawText(rect.adjusted(12, 0, -12, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tr("Left"))
@@ -1171,12 +1172,18 @@ class PaintedZoneEditor(QWidget):
                          if not zone.get("off") and zone.get("display") in (None, display)]
         for zone in context.get("runtime_zones", []):
             side = zone.get("side")
-            if (zone.get("off") or side not in desk_zones.EDGES
+            if (zone.get("off") or return_edge.is_hold_zone(zone) or side not in desk_zones.EDGES
                     or zone.get("display") not in (None, display) or zone.get("kind") not in ("edge", "part")):
+                continue
+            if "contact_span" in zone and return_edge.normalise_contact_span(zone.get("contact_span")) is None:
                 continue
             spans = ([drawn.third_span(part) for part in zone.get("parts", [])]
                      if zone["kind"] == "part" and not zone.get("contact_span")
                      else [zone.get("contact_span", [0, 1])])
+            spans = [list(checked) for span in spans
+                     if (checked := return_edge.normalise_contact_span(span)) is not None]
+            if not spans:
+                continue
             path = [{"side": side, "span": span} for span in spans]
             self.canvas.runtime_paths.extend(path)
             if zone.get("peer"):

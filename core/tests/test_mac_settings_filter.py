@@ -24,6 +24,9 @@ class MacSettingsFilterTests(unittest.TestCase):
                                is_card=lambda _view: False),
                             'AppKit': SimpleNamespace(NSContainsRect=lambda *_: True), 'Quartz': quartz,
                             'NSTimer': Mock(), 'motion': Mock(),
+                            'closed_rows': SimpleNamespace(
+                                subviews=lambda view: view.subviews(), bring_back_steps=lambda _root: (),
+                                bring_back_around=Mock(), bring_back_all=Mock()),
                             'HIGHLIGHT_HOLD_SECONDS': 1.5, 'HIGHLIGHT_FADE_SECONDS': 0.35,
                             'band_inset': lambda _target: 0, 'tokens': tokens})
         search = cls()

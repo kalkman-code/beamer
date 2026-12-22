@@ -94,10 +94,14 @@ def run(directory):
         sys.frozen = "macosx_app"  # What py2app's __boot__ sets before it runs the app.
     expected_notch = _notched_screens()
 
+    from contextlib import ExitStack
     import AppKit
     from unittest import mock
 
     import kvm_bridge_app as app_module
+    import macos_compat
+    import setup_card
+    import shell_windows_mac
     from core import group_runtime, pairing, protocol
 
     AppKit.NSApplication.sharedApplication()
@@ -108,7 +112,12 @@ def run(directory):
 
     store = app_module.SettingsStore(directory / "settings.json")
     settings = dict(store.current())
-    settings.update(name="Synthetic Mac", port=_free_port(), check_updates=False)
+    settings.update(
+        name="Synthetic Mac",
+        port=_free_port(),
+        check_updates=False,
+        files_destination=str(directory / "Downloads" / "Beamer"),
+    )
     store.save_settings(settings)
     store.add_peer(pairing.peer_entry(bytes([19]) * 16, "Synthetic PC", "windows", 24800,
                                       protocol.id_text(bytes([7]) * 32), "192.0.2.20", 1))
@@ -116,37 +125,44 @@ def run(directory):
     app_module.install(cfg.language)
 
     seed = bytes([5]) * 32
-    with mock.patch.object(group_runtime, "protected_seed", lambda *_: seed):
+    with ExitStack() as stack:
+        stack.enter_context(mock.patch.object(group_runtime, "protected_seed", lambda *_: seed))
+        stack.enter_context(mock.patch.object(app_module, "accessibility_granted", return_value=True))
+        stack.enter_context(mock.patch.object(app_module, "post_event_granted", return_value=True))
+        stack.enter_context(mock.patch.object(app_module, "input_monitoring_granted", return_value=True))
+        stack.enter_context(mock.patch.object(setup_card, "screen_recording_granted", return_value=True))
+        stack.enter_context(mock.patch.object(macos_compat, "post_event_access", return_value=True))
+        stack.enter_context(mock.patch.object(shell_windows_mac, "windows", return_value=[]))
         journal = group_runtime.GroupRuntime(
             group_runtime.descriptor(app_module.bridge.links_from_store(store, app_module.VERSION)[1]()),
             store.path.with_name("group-state.json"), store.book(), lambda *_: True, lambda: None)
         journal.call("create_group", "Synthetic desk")
         controller = _controller(app_module, cfg, store, logger)
-        with mock.patch.object(pairing.PairingService, "start", lambda self: None):
-            app = app_module.TrayApp(controller, store, logger, hidden=True)
-    try:
-        view = app.groups.view()
-        opener = app.control_window.page
-        opening_pages = sorted(app.control_window.pages)
-        app.control_window._select_page("computers")
-        result = dict(
-            version=app_module.VERSION,
-            frozen=getattr(sys, "frozen", False),
-            grouped_settings=sys.modules["grouped_settings"].__file__,
-            expected_notch=expected_notch,
-            notch=controller.notch_range and list(controller.notch_range),
-            notch_depth=controller.notch_depth,
-            groups=[group.get("name") for group in view.get("groups", [])],
-            groups_enabled=app.groups.enabled,
-            beam_endpoint=getattr(controller, "beam_endpoint", None) is not None,
-            node_session=getattr(controller, "node_session", None) is not None,
-            opener=opener,
-            opening_pages=opening_pages,
-            pages=sorted(app.control_window.pages),
-        )
-    finally:
-        _teardown(app)
-        controller.stop()
+        stack.enter_context(mock.patch.object(pairing.PairingService, "start", lambda self: None))
+        app = app_module.TrayApp(controller, store, logger, hidden=True)
+        try:
+            view = app.groups.view()
+            opener = app.control_window.page
+            opening_pages = sorted(app.control_window.pages)
+            app.control_window._select_page("computers")
+            result = dict(
+                version=app_module.VERSION,
+                frozen=getattr(sys, "frozen", False),
+                grouped_settings=sys.modules["grouped_settings"].__file__,
+                expected_notch=expected_notch,
+                notch=controller.notch_range and list(controller.notch_range),
+                notch_depth=controller.notch_depth,
+                groups=[group.get("name") for group in view.get("groups", [])],
+                groups_enabled=app.groups.enabled,
+                beam_endpoint=getattr(controller, "beam_endpoint", None) is not None,
+                node_session=getattr(controller, "node_session", None) is not None,
+                opener=opener,
+                opening_pages=opening_pages,
+                pages=sorted(app.control_window.pages),
+            )
+        finally:
+            _teardown(app)
+            controller.stop()
     print("TRAYAPP-PROBE " + json.dumps(result), flush=True)
 
 

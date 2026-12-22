@@ -135,7 +135,7 @@ SETTINGS = {
     "phone_zone": "page-mobile", "mobile_shortcuts": "page-mobile",
     "mobile_ever_paired": "page-mobile",
     "tray_response_time": "page-app",
-    "ui_font": "page-app", "local_control_enabled": "page-app", "sidebar_by_task": "page-app",
+    "ui_font": "page-app", "ui_text_size": "page-app", "local_control_enabled": "page-app", "sidebar_by_task": "page-app",
     "disable_awdl_while_linked": "overview-network-pairing",
     "audio_follow": "connection-audio-follow",
     "display_peers": "crossing-vm-display",

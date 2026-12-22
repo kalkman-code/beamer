@@ -37,6 +37,16 @@ trap cleanup EXIT
 hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mount" "$dmg"
 ditto "$mount/Beamer.app" "$staged"
 codesign --verify --deep --strict "$staged"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$staged/Contents/Info.plist")" = uk.co.kalkman.beamer
+staged_sign="$(codesign -dvv "$staged" 2>&1)"
+staged_auth="$(printf '%s\n' "$staged_sign" | sed -n 's/^Authority=//p' | head -n 1)"
+staged_team="$(printf '%s\n' "$staged_sign" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+if printf '%s\n' "$staged_sign" | grep -Fxq 'Signature=adhoc' \
+    || ! [[ "$staged_auth" = 'Developer ID Application: '?* ]] \
+    || [ -z "$staged_team" ] || [ "$staged_team" = 'not set' ]; then
+    echo "Refusing to install a non-Developer-ID build to /Applications/Beamer.app under uk.co.kalkman.beamer (Authority: ${staged_auth:-none})" >&2
+    exit 1
+fi
 xcrun stapler validate "$staged"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$staged/Contents/Info.plist")" = "$version"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$staged/Contents/Info.plist")" = "$build"

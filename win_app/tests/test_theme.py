@@ -40,8 +40,6 @@ class SetDarkTests(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         flags = QStyle.StateFlag
-        horizontal, vertical = tokens.STATE_PADDING
-
         for dark in (False, True):
             theme.set_dark(dark)
             theme.apply_stylesheet(app)
@@ -61,6 +59,7 @@ class SetDarkTests(unittest.TestCase):
                 controls.append((link, ("settings_link", elide)))
 
             for control, variant in controls:
+                horizontal, vertical = tokens.LINK_PADDING if variant[0] == 'settings_link' else tokens.STATE_PADDING
                 control.setProperty("keyboard_ring", True)
                 control.resize(120, 34)
                 control.ensurePolished()

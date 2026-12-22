@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import AppKit
+import objc
 
 import kvm_bridge_app
 import ledger
@@ -153,6 +154,7 @@ EXPECTED = {
     "design/[untitled] Design applies to|cells: Show animations": "the All or Favourites filter of the tiles",
     "design/[untitled] Design applies to|popup: Preview at": "where the preview tiles play; not a setting",
     "design/[untitled] Design applies to|cells: Segmented": "switches between colour packs and custom colours",
+    "design/[untitled] Design applies to|cells: Colour source": "switches between colour packs and custom colours",
     "design/[untitled] Design applies to|cells: Colour pack": "switches between colour packs and custom colours",
     "design/[untitled] Design applies to|popup: Match design with": _ONE,
     "design/[untitled] Preview at|cells: Preview at": "where the preview tiles play; not a setting",
@@ -191,6 +193,7 @@ NEVER_SHOWN = {
     # a test host whose Python has no Accessibility grant keeps the card on that step.
     "readiness/Accessibility": "hidden while the setup card asks for Accessibility, as it does on "
                                "a test host without that grant",
+    "readiness/Control this Mac": "merged into Accessibility on macOS 15+ where post-event shares that pane",
     "readiness/Set up Beamer": "hidden while the setup card still has a step to show",
     # readiness_page.refresh_actions hides both when _audio_permissions_available() is False
     # (2a0e1947f); the synthetic window has no macOS audio permission adapter on controller.audio_service.
@@ -480,9 +483,10 @@ class CensusBase(unittest.TestCase):
 
     def rebuild(self):
         """Start again from a fresh synthetic window, as a restart from the earlier settings would."""
-        self.windows.close()
-        self.windows = contextlib.ExitStack()
-        self.build()
+        with objc.autorelease_pool():
+            self.windows.close()
+            self.windows = contextlib.ExitStack()
+            self.build()
 
     def rebase(self):
         """What every later check compares with: the settings as they are now."""
@@ -1154,40 +1158,47 @@ class ChangedRowCensusTests(CensusBase):
             if candidate.kind not in ("popup", "cells", "switch") or any(
                     word in candidate.label.lower() for word in DESTRUCTIVE):
                 continue
-            for option in self.options(candidate):
-                fresh = self.find_again(row, extras)
-                control = self.locate(fresh, candidate.key) if fresh is not None else None
-                if control is None:
-                    break
-                row = fresh
-                start = self.snapshot()
-                old = self.value(control)
-                before = self.shown_rows(row.page, extras)
-                events = len(self.events)
-                try:
-                    how = self.change(control, option)
-                except Exception as error:
-                    records.append(self.failure(row, control, f"choosing it raised {type(error).__name__}: {error}"))
-                    how = None
-                if how is None:
-                    continue
-                self.after_change()
-                if self.shown_rows(row.page, extras) - before:
-                    self.reveal(row, extras, covered, records, depth, f"{control.label} {how}")
-                if panel and depth < 1:
-                    # A choice this one shows that again sits in no row (Custom shows Gradient).
-                    self.show_page(row.page, extras)
-                    self.explore(self.find_again(row, extras) or row, extras, covered, records,
-                                 depth + 1, tried)
-                if len(self.events) > events:
-                    records.append(self.failure(row, control, f"{how}: " + "; ".join(self.events[events:])))
-                fresh, problem, left = self.put_back(row, extras, control.key, old, start)
-                if problem:
-                    records.append(self.failure(row, control, problem))
-                if fresh is None:
-                    # Started again: the row is found afresh for its next choice.
-                    self.show_page(row.page, extras)
-                    row = self.find_again(row, extras) or row
+            # An earlier candidate may have rebuilt and disposed the window; re-locate before reading options.
+            fresh = self.find_again(row, extras)
+            current = self.locate(fresh, candidate.key) if fresh is not None else None
+            if current is None:
+                continue
+            row = fresh
+            for option in self.options(current):
+                with objc.autorelease_pool():
+                    fresh = self.find_again(row, extras)
+                    control = self.locate(fresh, candidate.key) if fresh is not None else None
+                    if control is None:
+                        break
+                    row = fresh
+                    start = self.snapshot()
+                    old = self.value(control)
+                    before = self.shown_rows(row.page, extras)
+                    events = len(self.events)
+                    try:
+                        how = self.change(control, option)
+                    except Exception as error:
+                        records.append(self.failure(row, control, f"choosing it raised {type(error).__name__}: {error}"))
+                        how = None
+                    if how is None:
+                        continue
+                    self.after_change()
+                    if self.shown_rows(row.page, extras) - before:
+                        self.reveal(row, extras, covered, records, depth, f"{control.label} {how}")
+                    if panel and depth < 1:
+                        # A choice this one shows that again sits in no row (Custom shows Gradient).
+                        self.show_page(row.page, extras)
+                        self.explore(self.find_again(row, extras) or row, extras, covered, records,
+                                     depth + 1, tried)
+                    if len(self.events) > events:
+                        records.append(self.failure(row, control, f"{how}: " + "; ".join(self.events[events:])))
+                    fresh, problem, left = self.put_back(row, extras, control.key, old, start)
+                    if problem:
+                        records.append(self.failure(row, control, problem))
+                    if fresh is None:
+                        # Started again: the row is found afresh for its next choice.
+                        self.show_page(row.page, extras)
+                        row = self.find_again(row, extras) or row
 
     def failure(self, row, control, problem):
         record = dict(platform="mac", page=row.page, row=row.id, title=row.title, kind=row.kind,
@@ -1308,7 +1319,8 @@ class ChangedRowCensusTests(CensusBase):
             records.append(base)
             return
         for key in keys:
-            record = self.change_and_open(row, extras, key, revealed_by)
+            with objc.autorelease_pool():
+                record = self.change_and_open(row, extras, key, revealed_by)
             records.append(record)
             print("ROWCENSUS_CHANGED " + json.dumps(record), flush=True)
 
@@ -1362,7 +1374,8 @@ class ChangedRowCensusTests(CensusBase):
             hidden_seen.update(hidden)
             self.waiting = {}
             for row in self.number(rows):
-                self.changed_row(row, extras, covered, records)
+                with objc.autorelease_pool():
+                    self.changed_row(row, extras, covered, records)
             self.enable_waiting(page, extras, rows, covered, records)
         _by_page, failures, never_shown = self.finish(records, hidden_seen, "-changed")
         failures += [f"{record['row']} / {record['control']}: {record['result']} "

@@ -66,7 +66,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         return controller
 
     def test_mac_unpaired_first_move_holds_then_crosses_without_redirecting(self):
-        controller = self.mac()
+        controller = self.mac(own_screens_resistance=True)
         self.assertIsNone(controller._handle_local_mouse(1, dict(point=(105, 50), dx=10, dy=0)))
         self.assertEqual(self.positions[-1], (99, 50))
         self.assertIsNone(controller._handle_local_mouse(1, dict(point=(129, 50), dx=30, dy=0)))
@@ -74,7 +74,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         self.assertFalse(controller.redirecting)
 
     def test_mac_zero_resistance_passes_without_warp_and_nonzero_maps_unequal_screens(self):
-        controller = self.mac()
+        controller = self.mac(own_screens_resistance=True)
         controller.cfg.crossing["resistance_px"] = 0
         controller._current_displays = lambda: [(0, 0, 100, 100), (100, 0, 200, 200)]
         event = dict(point=(105, 25), dx=10, dy=0)
@@ -111,7 +111,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         self.assertEqual(self.positions, [])
         self.assertEqual(callbacks, [])
 
-        # Same=True with global resistance=0 also passes untouched; Same=True with 120 px holds uniformly.
+        controller.cfg.crossing["own_screens_resistance"] = True
         controller.cfg.crossing[crossing_resistance.KEY] = {"same": True, "distances": {}}
         controller.cfg.crossing["resistance_px"] = 0
         controller._local_screens_pointer = None
@@ -121,10 +121,16 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         self.assertEqual(callbacks, [])
         controller.cfg.crossing["resistance_px"] = 120
 
-        # Setting an explicit non-zero override on the own seam with same=False holds as configured.
         controller.cfg.crossing[crossing_resistance.KEY] = {
             "same": False, "distances": {crossing_resistance.pair("0", "", "1"): 80},
         }
+        controller.cfg.crossing["own_screens_resistance"] = False
+        controller._local_screens_pointer = None
+        event3 = dict(point=(1445, 450), dx=10, dy=0)
+        self.assertIs(controller._handle_local_mouse(1, event3), event3)
+        self.assertEqual(self.positions, [])
+        self.assertEqual(callbacks, [])
+        controller.cfg.crossing["own_screens_resistance"] = True
         controller._local_screens_pointer = None
         self.assertIsNone(controller._handle_local_mouse(1, dict(point=(1445, 450), dx=10, dy=0)))
         self.assertEqual(self.positions[-1], (1439, 450))
@@ -139,6 +145,91 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         controller.cfg.crossing["own_screens_drag_bypass"] = False
         controller._local_screens_pointer = None
         self.assertIsNone(controller._handle_local_mouse(2, dict(point=(1445, 450), dx=10, dy=0)))
+
+    SEAM = crossing_resistance.pair("0", "", "1")
+    MAPS = (("same on", {"same": True, "distances": {}}),
+            ("same off, seam set", {"same": False, "distances": {SEAM: 60}}),
+            ("same off, seam unset", {"same": False, "distances": {}}))
+
+    def test_mac_own_screens_switch_off_or_missing_means_no_resistance_at_all(self):
+        for stored in ("missing", False):
+            for name, overrides in self.MAPS:
+                with self.subTest(stored=stored, map=name):
+                    settings = {"resistance_px": 120, crossing_resistance.KEY: overrides}
+                    if stored != "missing":
+                        settings["own_screens_resistance"] = stored
+                    controller = self.mac(**settings)
+                    callbacks = []
+                    controller.on_local_screens = lambda *args: callbacks.append(args)
+                    for dx in (1, 10, 400):
+                        controller._local_screens_pointer = None
+                        event = dict(point=(99 + dx, 50), dx=dx, dy=0)
+                        self.assertIs(controller._handle_local_mouse(1, event), event)
+                    self.assertEqual(self.positions, [])
+                    self.assertEqual(callbacks, [])
+
+    def test_mac_own_screens_switch_on_uses_the_distance_the_user_set(self):
+        for name, overrides, distance in (("same on", {"same": True, "distances": {}}, 120),
+                                          ("same off, seam set", {"same": False, "distances": {self.SEAM: 60}}, 60),
+                                          ("same off, seam unset", {"same": False, "distances": {}}, 120)):
+            with self.subTest(map=name):
+                controller = self.mac(resistance_px=120, own_screens_resistance=True,
+                                      **{crossing_resistance.KEY: overrides})
+                callbacks = []
+                controller.on_local_screens = lambda *args: callbacks.append(args)
+                self.assertIsNone(controller._handle_local_mouse(
+                    1, dict(point=(98 + distance, 50), dx=distance - 1, dy=0)))
+                self.assertEqual(self.positions[-1], (99, 50))
+                self.assertEqual(callbacks[-1][0], return_edge.HOLD)
+                self.assertEqual(callbacks[-1][4], distance)
+                self.assertIsNone(controller._handle_local_mouse(1, dict(point=(101, 50), dx=2, dy=0)))
+                self.assertGreaterEqual(self.positions[-1][0], 100)
+                self.assertEqual(callbacks[-1][0], return_edge.CROSS)
+
+    def test_mac_own_screens_switch_applies_live_without_rebuilding_anything(self):
+        controller = self.mac(resistance_px=120)
+        tracker = controller.local_screens
+
+        def push():
+            controller._local_screens_pointer = None
+            controller.local_screens.reset()
+            event = dict(point=(109, 50), dx=10, dy=0)
+            return controller._handle_local_mouse(1, event) is None
+
+        self.assertFalse(push())
+        controller.cfg.crossing["own_screens_resistance"] = True
+        self.assertTrue(push())
+        controller.cfg.crossing["own_screens_resistance"] = False
+        self.assertFalse(push())
+        self.assertIs(controller.local_screens, tracker)
+
+    def test_mac_own_screens_switch_leaves_a_crossing_to_another_computer_unchanged(self):
+        def run(**settings):
+            controller = self.mac(resistance_px=40, **settings)
+            controller._current_desktop_bounds = lambda: (0, 0, 200, 100)
+            controller.notch_range = None
+            controller._crossing_ready = lambda peer: True
+            controller.crossing = CrossingEngine(resistance_px=40, ways=[
+                Ways("peer", frozenset({"edge"}), "right", frozenset(), "top_right",
+                     "1", "remote", "left", (0, 1), (0, 1))])
+            transfers = []
+            controller._zone_peer = lambda step: step.peer
+            controller.set_redirecting = lambda *args, **kwargs: transfers.append(kwargs) or True
+            controller._notify_crossing = lambda *args: None
+            controller._crossing_feedback = lambda *args, **kwargs: None
+            passed = []
+            for _ in range(8):
+                event = dict(point=(199, 50), dx=10, dy=0)
+                passed.append(controller._handle_local_mouse(1, event) is event)
+                if transfers:
+                    break
+            return passed, len(transfers), list(self.positions)
+
+        missing = run()
+        self.assertEqual(missing[1], 1, "the paired computer was never reached")
+        self.assertGreater(len(missing[0]), 1, "the paired computer's edge gave no resistance")
+        self.assertEqual(run(own_screens_resistance=False), missing)
+        self.assertEqual(run(own_screens_resistance=True), missing)
 
     def test_mac_configured_crossing_takes_precedence_over_local_mapping(self):
         controller = self.mac()
@@ -161,7 +252,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         self.assertAlmostEqual(transfers[0]["offset"], .2 + .6 * (25 / 99), places=4)
 
     def test_mac_local_warp_replaces_stale_crossing_motion_history(self):
-        controller = self.mac()
+        controller = self.mac(own_screens_resistance=True)
         controller.cfg.crossing["resistance_px"] = 5
         controller._current_displays = lambda: [(0, 0, 100, 100), (100, 0, 200, 200)]
         controller._current_desktop_bounds = lambda: (0, 0, 200, 200)
@@ -205,7 +296,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
                 self.assertIs(controller._handle_local_mouse(1, event), event)
                 self.assertEqual(self.positions, [])
 
-    def qt(self):
+    def qt(self, **settings):
         sender_type = load_methods("win_app/sender.py", "LinkSender",
                                    ["_press_local_screens", "_setting", "_crossing_distance", "_resistance"],
                                    dict(crossing_resistance=crossing_resistance, screen_options=screen_options,
@@ -213,8 +304,8 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         sender = sender_type()
         sender_type.crossing_held = property(lambda app: app.crossing_paused)
         self.positions = []
-        sender._config = SimpleNamespace(crossing_resistance_px=20,
-                                         own_screens_hold_full_screen=False)
+        sender._config = SimpleNamespace(**{"crossing_resistance_px": 20,
+                                            "own_screens_hold_full_screen": False, **settings})
         sender.crossing_paused = False
         sender._local_full_screen_active = False
         sender._local_screens = local_screens.LocalScreens(lambda: 10.0)
@@ -225,14 +316,14 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         return sender
 
     def test_qt_unpaired_motion_holds_and_lands_locally(self):
-        sender = self.qt()
+        sender = self.qt(own_screens_resistance=True)
         self.assertTrue(sender._press_local_screens(10, 0, (95, 50)))
         self.assertEqual(self.positions[-1], (99, 50))
         self.assertTrue(sender._press_local_screens(30, 0, (99, 50)))
         self.assertGreaterEqual(self.positions[-1][0], 104)
 
     def test_qt_zero_resistance_passes_without_warp_and_nonzero_maps_unequal_screens(self):
-        sender = self.qt()
+        sender = self.qt(own_screens_resistance=True)
         sender._config.crossing_resistance_px = 0
         sender._cached_monitors = lambda: [MONITORS[0], return_edge.Rect(100, 0, 100, 200)]
         self.assertFalse(sender._press_local_screens(10, 0, (95, 25)))
@@ -241,6 +332,64 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         sender._config.crossing_resistance_px = 5
         self.assertTrue(sender._press_local_screens(10, 0, (95, 25)))
         self.assertEqual(self.positions[-1], (105, 50))
+
+    def test_qt_own_screens_switch_off_or_missing_means_no_resistance_at_all(self):
+        for stored in ("missing", False):
+            for name, overrides in self.MAPS:
+                with self.subTest(stored=stored, map=name):
+                    settings = dict(crossing_resistance_px=120, crossing_resistance=overrides)
+                    if stored != "missing":
+                        settings["own_screens_resistance"] = stored
+                    sender = self.qt(**settings)
+                    sender._cached_display_map = lambda: {}
+                    pressure = []
+                    sender._own_screens_pressure_callback = lambda *args: pressure.append(args)
+                    for dx in (1, 10, 400):
+                        self.assertFalse(sender._press_local_screens(dx, 0, (99, 50)))
+                    self.assertEqual(self.positions, [])
+                    self.assertTrue(all(args[1] == 0.0 and args[2] is False for args in pressure))
+
+    def test_qt_own_screens_switch_on_uses_the_distance_the_user_set(self):
+        for name, overrides, distance in (("same on", {"same": True, "distances": {}}, 120),
+                                          ("same off, seam set", {"same": False, "distances": {self.SEAM: 60}}, 60),
+                                          ("same off, seam unset", {"same": False, "distances": {}}, 120)):
+            with self.subTest(map=name):
+                sender = self.qt(crossing_resistance_px=120, own_screens_resistance=True,
+                                 crossing_resistance=overrides)
+                sender._cached_display_map = lambda: {"0": MONITORS[0], "1": MONITORS[1]}
+                self.assertTrue(sender._press_local_screens(distance - 1, 0, (99, 50)))
+                self.assertEqual(self.positions[-1], (99, 50))
+                self.assertTrue(sender._press_local_screens(2, 0, (99, 50)))
+                self.assertGreaterEqual(self.positions[-1][0], 100)
+
+    def test_qt_own_screens_switch_applies_live_without_rebuilding_anything(self):
+        sender = self.qt(crossing_resistance_px=120)
+        tracker = sender._local_screens
+
+        def push():
+            sender._local_screens.reset()
+            return sender._press_local_screens(10, 0, (99, 50))
+
+        self.assertFalse(push())
+        sender._config.own_screens_resistance = True
+        self.assertTrue(push())
+        sender._config.own_screens_resistance = False
+        self.assertFalse(push())
+        self.assertIs(sender._local_screens, tracker)
+
+    def test_qt_own_screens_switch_leaves_a_crossing_to_another_computer_unchanged(self):
+        peer = "peer-id"
+        outward = crossing_resistance.pair("1", peer, "0")
+        for name, overrides, expected in (("same on", {"same": True, "distances": {outward: 72}}, 120),
+                                          ("same off", {"same": False, "distances": {outward: 72, self.SEAM: 60}}, 72)):
+            for stored in ("missing", False, True):
+                with self.subTest(map=name, stored=stored):
+                    settings = dict(crossing_resistance_px=120, crossing_resistance=overrides)
+                    if stored != "missing":
+                        settings["own_screens_resistance"] = stored
+                    sender = self.qt(**settings)
+                    self.assertEqual(sender._crossing_distance("1", peer, "0"), expected)
+                    self.assertEqual(sender._resistance(), 120)
 
     def test_qt_configured_crossing_reserves_the_seam_before_local_mapping(self):
         reserved = selected_nodes("win_app/capture_win.py", ("reserved_seam_position",), {})
@@ -340,7 +489,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
         self.assertFalse(sender._press_local_screens(200, 0, (99, 50)))
 
     def test_windows_hook_uses_tracked_point_even_when_cursor_already_moved(self):
-        sender = self.qt()
+        sender = self.qt(own_screens_resistance=True)
         cursor = [105, 50]
         sender._desktop_module = lambda: SimpleNamespace(
             set_cursor_position=lambda x, y: cursor.__setitem__(slice(None), [x, y]))

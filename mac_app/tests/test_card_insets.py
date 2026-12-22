@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from mac_app.tests import design_offscreen as fixture
 from mac_app.row_controls import _takes_mouse
+import highlight_style
 import tokens
 
 
@@ -107,11 +108,18 @@ def measure(control, page, width, dark, state):
             if card is document:
                 # A scroll viewport clips length by design; sides must stay inside the window.
                 edges = edges[::2]
+            padded_link = str(view.identifier() or '') == 'overview-connection-link'
+            text_leading = None
+            if padded_link:
+                words = control.overview_page.connection_link.words.view
+                text_leading = words.superview().convertRect_toView_(
+                    words.alignmentRectForFrame_(words.frame()), boundary).origin.x
             yield dict(page=page, width=width, dark=dark, state=state,
                        card=type(boundary).__name__, control=type(view).__name__, edges=edges,
                        text=str(view.accessibilityLabel() or ''),
                        card_size=[bounds.size.width, bounds.size.height],
-                       compact_overview=overview_card(card), overview_panel=card in overview_panels)
+                       compact_overview=overview_card(card), overview_panel=card in overview_panels,
+                       padded_link=padded_link, text_leading=text_leading)
 
 
 class CardInsetsTests(unittest.TestCase):
@@ -189,7 +197,12 @@ class CardInsetsTests(unittest.TestCase):
                                 if min(edges[::2]) < side or min(edges[1::2]) < 2:
                                     failures.append(row)
                             elif row['compact_overview']:
-                                if min(edges[::2]) < 8 or min(edges[1::2]) < 4:
+                                if row['padded_link']:
+                                    min_leading = tokens.CARD_PADDING - highlight_style.COMPACT_LINK_INSETS[1] - 0.5
+                                    if (edges[0] < min_leading or edges[2] < 8 or min(edges[1::2]) < 4
+                                            or row['text_leading'] < tokens.CARD_PADDING - 0.5):
+                                        failures.append(row)
+                                elif min(edges[::2]) < 8 or min(edges[1::2]) < 4:
                                     failures.append(row)
                             elif min(edges) < clearance:
                                 failures.append(row)

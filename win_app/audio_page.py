@@ -31,7 +31,9 @@ from core.audio_page_model import (
     PLAY_ON_LABEL,
     RESET_OVERRIDE,
     SHARE_MICROPHONE_TITLE,
+    SHARED_APPS_ONLY,
     THIS_COMPUTER,
+    VOLUME_HERE,
     activate_audio_approval,
     audio_page_model,
     audio_switch_model,
@@ -198,8 +200,22 @@ def _percentage():
     reading = widgets.label('100%', 'audio-volume')
     reading.setFont(theme.mono_font(tokens.TYPE['small']))
     reading.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    reading.setMinimumWidth(max(40, reading.fontMetrics().horizontalAdvance('100%') + 2))
+    theme.keep_width_floor(reading, lambda: max(40, reading.fontMetrics().horizontalAdvance('100%') + 2))
     return reading
+
+
+def _reflect_percentage(reading, value, *, quiet):
+    reading.setText(f'{value}%')
+    role = 'audio-volume-muted' if quiet else 'audio-volume'
+    if reading.property('vernier') != role:
+        reading.setProperty('vernier', role)
+        theme.repolish(reading)
+
+
+def _set_quiet(slider, quiet):
+    if bool(slider.property('quiet')) != quiet:
+        slider.setProperty('quiet', quiet)
+        theme.repolish(slider)
 
 
 def _mix_button(on_toggle):
@@ -286,9 +302,6 @@ class _MixStrip(QWidget):
         self.mute_button.setFixedWidth(min(button, self.width()))
         self._line.setAlignment(self.mute_button, Qt.AlignmentFlag.AlignRight if stack else Qt.AlignmentFlag.AlignVCenter)
 
-    def refresh_fonts(self):
-        self._reflow()
-
     @theme.qt_override
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -299,16 +312,10 @@ class _MixStrip(QWidget):
         quiet = quiet or model.muted
         self.meter.set_level(model.level, muted=quiet)
         self.meter.setAccessibleName(f"{tr('Audio level')} · {name}")
-        if bool(self.slider.property('quiet')) != quiet:
-            self.slider.setProperty('quiet', quiet)
-            theme.repolish(self.slider)
+        _set_quiet(self.slider, quiet)
         _reflect_slider(self.slider, model.volume, enabled, maximum=maximum)
         self.slider.setAccessibleName(volume_name)
-        self.volume_label.setText(f'{model.volume}%')
-        role = 'audio-volume-muted' if quiet else 'audio-volume'
-        if self.volume_label.property('vernier') != role:
-            self.volume_label.setProperty('vernier', role)
-            theme.repolish(self.volume_label)
+        _reflect_percentage(self.volume_label, model.volume, quiet=quiet)
         self.mute_button.setText(title)
         _reflect_checked(self.mute_button, model.muted)
         self.mute_button.setEnabled(enabled)
@@ -371,16 +378,13 @@ class _RouteRow(QFrame):
         margins = self.body.contentsMargins()
         room = self.width() - margins.left() - margins.right()
         menu_room = max(60, room - self.play_on_caption.sizeHint().width() - self._route.spacing())
-        self.play_on_combo.setMinimumWidth(min(menu_room, self._route_width))
-        self.play_on_combo.setMaximumWidth(min(menu_room, 300))
+        self.play_on_combo.setMinimumWidth(min(menu_room, theme.widen_with_text(self._route_width)))
+        self.play_on_combo.setMaximumWidth(min(menu_room, theme.widen_with_text(300)))
         badge = self.local_badge.sizeHint().width() if self.local_badge is not None else 0
         stacked = self.width() < 540 or room < self._route.sizeHint().width() + badge + 140
         self.header.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
         self.header.setSpacing(8 if stacked else 12)
         self._route.setAlignment(Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignVCenter)
-
-    def refresh_fonts(self):
-        self._reflow()
 
     @theme.qt_override
     def resizeEvent(self, event):
@@ -460,7 +464,7 @@ class _ComputerSwitchRow(_RouteRow):
     """A send row for this computer or a listening row for a paired computer."""
 
     def __init__(self, row_id, *, is_local, on_play_on, on_volume, on_mute, on_action,
-                 on_toggle_mixer=None, on_local_mute=None, on_solo=None):
+                 on_toggle_mixer=None, on_local_mute=None, on_local_volume=None, on_solo=None):
         super().__init__()
         self.row_id = row_id
         self.is_local = is_local
@@ -473,14 +477,14 @@ class _ComputerSwitchRow(_RouteRow):
         # PySide drops the optional clicked(bool) argument for a functools.partial.
         self._build_mix(lambda value: on_volume(row_id, value), lambda muted: on_mute(row_id, muted))
 
-        self.mixer_button = self.local_mute_button = self.solo_button = None
+        self.mixer_button = self.local_mute_button = self.solo_button = self.here_slider = None
         if is_local and on_toggle_mixer is not None:
             self._extras = QBoxLayout(QBoxLayout.Direction.LeftToRight)
             self._extras.setSpacing(8)
             quiet = QHBoxLayout()
             quiet.setSpacing(10)
             self.local_mute_button = _mix_button(on_local_mute)
-            self.shared_label = widgets.label(tr('Shared apps only'), 'grouped-fine', wrap=True)
+            self.shared_label = widgets.label(tr(SHARED_APPS_ONLY), 'grouped-fine', wrap=True)
             self.local_mute_button.setAccessibleDescription(self.shared_label.text())
             quiet.addWidget(self.local_mute_button)
             quiet.addWidget(self.shared_label, 1)
@@ -489,6 +493,8 @@ class _ComputerSwitchRow(_RouteRow):
             self.mixer_button.clicked.connect(lambda _checked=False: on_toggle_mixer())
             self._extras.addWidget(self.mixer_button, 0, Qt.AlignmentFlag.AlignRight)
             self.body.addLayout(self._extras)
+            if feature_flags.audio_local_level_enabled():
+                self._build_level_here(on_local_volume)
         elif on_solo is not None:
             self.solo_button = _mix_button(lambda checked: on_solo(row_id if checked else ''))
             self.body.addWidget(self.solo_button, 0, Qt.AlignmentFlag.AlignRight)
@@ -511,6 +517,24 @@ class _ComputerSwitchRow(_RouteRow):
             self.mixer_well.body.setContentsMargins(0, 4, 0, 4)
             self.mixer_well.hide()
             self.body.addWidget(self.mixer_well)
+
+    def _build_level_here(self, on_local_volume):
+        self.here_row = QWidget()
+        self.here_row.setProperty('vernier', 'plain')
+        line = QHBoxLayout(self.here_row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(10)
+        self.here_slider = _VolumeSlider(on_local_volume)
+        self.here_slider.setAccessibleDescription(tr(SHARED_APPS_ONLY))
+        title = widgets.label(tr(VOLUME_HERE), 'grouped-fine')
+        title.setBuddy(self.here_slider)
+        self.here_label = _percentage()
+        line.addWidget(title)
+        line.addWidget(self.here_slider, 1)
+        line.addWidget(self.here_label)
+        self.body.addWidget(self.here_row)
+        self.here_note = widgets.label('', 'audio-status-warn', wrap=True)
+        self.body.addWidget(self.here_note)
 
     def _reflow(self):
         super()._reflow()
@@ -560,6 +584,14 @@ class _ComputerSwitchRow(_RouteRow):
         if self.mixer_button is not None:
             _reflect_local_mute(self.local_mute_button, model.name, model.muted_here, model.can_mute_here, enabled)
             self.shared_label.setVisible(model.can_mute_here)
+            if self.here_slider is not None:
+                _set_quiet(self.here_slider, model.muted_here)
+                _reflect_slider(self.here_slider, model.volume_here, enabled and model.can_set_level_here)
+                self.here_slider.setAccessibleName(model.volume_here_accessibility)
+                _reflect_percentage(self.here_label, model.volume_here, quiet=model.muted_here)
+                self.here_row.setVisible(model.can_set_level_here)
+                self.here_note.setText(model.here_note)
+                self.here_note.setVisible(bool(model.here_note))
             arrow = '▾' if mixer_open else '▸'
             if overridden_count:
                 label = tr('App mixer ({count}) {arrow}').format(count=overridden_count, arrow=arrow)
@@ -625,9 +657,6 @@ class _DeviceRow(QFrame):
             self.line.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
             self.control.setFixedWidth(max(1, self.width() - 32) if stacked else 236)
 
-    def refresh_fonts(self):
-        self._reflow()
-
     @theme.qt_override
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -685,6 +714,7 @@ class AudioPage(QWidget):
                 on_volume=lambda _id, value: self.set_local_mix(volume=value),
                 on_mute=lambda _id, muted: self.set_local_mix(muted=muted),
                 on_local_mute=lambda muted: self.set_local_mix(mute_shared_here=muted),
+                on_local_volume=lambda value: self.set_local_mix(shared_here_volume=value),
                 on_action=self._row_action,
                 on_toggle_mixer=self.toggle_mixer if feature_flags.audio_mixer_enabled() else None,
             )
@@ -959,11 +989,14 @@ class AudioPage(QWidget):
     def set_local_route(self, target):
         return self._update_prefs(lambda prefs: set_local_route(prefs, target))
 
-    def set_local_mix(self, *, volume=None, muted=None, mute_shared_here=None):
+    def set_local_mix(self, *, volume=None, muted=None, mute_shared_here=None, shared_here_volume=None):
         if mute_shared_here is not None and not feature_flags.audio_mixer_enabled():
             return False
+        if shared_here_volume is not None and not feature_flags.audio_local_level_enabled():
+            return False
         return self._update_prefs(lambda prefs: set_local_mix(
-            prefs, volume=volume, muted=muted, mute_shared_here=mute_shared_here))
+            prefs, volume=volume, muted=muted, mute_shared_here=mute_shared_here,
+            shared_here_volume=shared_here_volume))
 
     def set_output_mix(self, *, volume=None, limit=None, muted=None, only=None):
         if not feature_flags.audio_mixer_enabled():

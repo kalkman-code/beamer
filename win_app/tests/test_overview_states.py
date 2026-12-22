@@ -226,7 +226,7 @@ class OverviewStates(test_map160.PageMap):
     # (3, 4, 5, 6) Interaction states
 
     def test_link_highlight_keeps_inner_padding_and_hugs_its_label(self):
-        horizontal, vertical = tokens.STATE_PADDING
+        horizontal, vertical = tokens.LINK_PADDING
         for size in self.SIZES:
             page = self.show_overview(size)
             for link in self.links(page):
@@ -497,7 +497,7 @@ class OverviewStates(test_map160.PageMap):
 
     def test_overflow_shows_a_scroll_cue_at_rest(self):
         page = self.show_overview((640, 540))
-        page.more.set_open(True)
+        self.click(page.connection_link)
         fixture.settle(self.app)
         scroll = self.scroll_area()
         bar = scroll.verticalScrollBar()

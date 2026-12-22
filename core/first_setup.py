@@ -114,6 +114,13 @@ class SetupRecord:
             return False
         return key in self.granted or key in self.stale_claimed
 
+    def clear_asked(self, key) -> None:
+        if key in self.asked or key in self.granted or key in self.stale_claimed:
+            self.asked = self.asked - {key}
+            self.granted = self.granted - {key}
+            self.stale_claimed = self.stale_claimed - {key}
+            self.save(self.skipped, self.reopened)
+
     def save(self, skipped, reopened) -> None:
         self.skipped, self.reopened = frozenset(skipped), bool(reopened)
         data = {"version": 1, "skipped": sorted(self.skipped), "reopened": self.reopened,

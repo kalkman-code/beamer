@@ -59,6 +59,67 @@ class SelectedSizeTests(unittest.TestCase):
 
 
 @unittest.skipIf(edge_glow is None, "PySide6 is not installed")
+class RepaintTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.glow = edge_glow.EdgeGlow()
+        self.addCleanup(self.glow.deleteLater)
+        self.addCleanup(self.glow.hide)
+        self.addCleanup(self.glow._timer.stop)
+        self.update = self.enterContext(mock.patch.object(self.glow, "update"))
+        self.raise_window = self.enterContext(mock.patch.object(edge_glow, "keep_on_top"))
+
+    def test_first_show_repaints_immediately_and_starts_the_timer(self):
+        self.glow.set_pressure("left", 0.3, False)
+
+        self.assertFalse(self.glow.isHidden())
+        self.assertTrue(self.glow._timer.isActive())
+        self.update.assert_called_once_with()
+        self.raise_window.assert_called_once_with(self.glow)
+
+    def test_steady_pressure_updates_wait_for_the_next_frame(self):
+        self.glow.set_pressure("left", 0.3, False)
+        self.update.reset_mock()
+        self.raise_window.reset_mock()
+
+        for pressure in (0.4, 0.5, 0.6):
+            self.glow.set_pressure("left", pressure, False)
+
+        self.update.assert_not_called()
+        self.raise_window.assert_not_called()
+        with mock.patch.object(edge_glow.time, "monotonic", return_value=self.glow._updated_at):
+            self.glow._tick()
+        self.assertEqual(self.glow._state.pressure, 0.6)
+        self.update.assert_called_once_with()
+        self.raise_window.assert_called_once_with(self.glow)
+
+    def test_each_geometry_change_repaints_immediately(self):
+        self.glow.set_pressure("left", 0.3, False)
+        owner = edge_glow.crossing.Rect(1200, 0, 800, 600)
+        for change, edge, part, monitor in (
+            ("edge", "right", None, None),
+            ("part", "right", "start", None),
+            ("owner", "right", "start", owner),
+        ):
+            with self.subTest(change=change):
+                self.update.reset_mock()
+                self.raise_window.reset_mock()
+                self.glow.set_pressure(edge, 0.4, False, part=part, owner=monitor)
+                self.update.assert_called_once_with()
+                self.raise_window.assert_called_once_with(self.glow)
+
+    def test_crossing_repaints_immediately_with_the_same_geometry(self):
+        self.glow.set_pressure("left", 0.3, False)
+        self.update.reset_mock()
+        self.raise_window.reset_mock()
+
+        self.glow.set_pressure("left", 1.0, True)
+
+        self.update.assert_called_once_with()
+        self.raise_window.assert_called_once_with(self.glow)
+
+
+@unittest.skipIf(edge_glow is None, "PySide6 is not installed")
 class GlowStateTests(unittest.TestCase):
     def test_a_breakthrough_flashes_then_fades_out(self):
         state = edge_glow.GlowState()

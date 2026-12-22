@@ -18,7 +18,7 @@ class KeyRouteControls(unittest.TestCase):
     def setUp(self):
         self.application = QApplication.instance() or QApplication([])
         cls = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication",
-            ["_key_routes_module", "_key_route_sources_module", "_refresh_key_routes", "_save_key_routes",
+            ["_key_routes_module", "_key_route_sources_module", "_refresh_key_routes", "_cached_peers", "_save_key_routes",
              "_key_route_target_changed", "_key_route_source_changed", "_media_receive_changed", "_refresh_key_route_status",
              "_hide_addresses"],
             {"QWidget": app_module.QWidget, "QComboBox": app_module.QComboBox,

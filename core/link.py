@@ -104,14 +104,21 @@ def retry_backoff_seconds(attempt, *, base=STOPPED_BACKOFF_BASE_SECONDS, maximum
     return min(ceiling, floor * (2 ** min(step, 16)))
 
 
+REPORT_KINDS = frozenset({
+    "connected", "removed", "off", "unreachable", "refused", "timeout", "stopped", "stalled",
+    "closed", "forgotten", "older", "newer", "not_beamer", "different", "unauthenticated",
+    "wrong_id", "unreadable", "blocked", "failed",
+})
+
+
 def connection_ended(exc, name):
     """Name the peer and give the sender a recovery step."""
-    number = getattr(exc, "errno", None)
-    if number in (51, 64, 65, errno.EHOSTUNREACH, errno.ENETUNREACH):
+    codes = {getattr(exc, "errno", None), getattr(exc, "winerror", None)} - {None}
+    if codes & {51, 64, 65, 10051, 10064, 10065, errno.EHOSTUNREACH, errno.ENETUNREACH}:
         return LinkEnded(tr("{name} is unreachable from this computer. Check that both can communicate on the local network.").format(name=name), "unreachable")
-    if number in (61, errno.ECONNREFUSED):
+    if codes & {61, 10061, errno.ECONNREFUSED}:
         return LinkEnded(tr("{name} is reachable but refused the connection. Check that Beamer is open there.").format(name=name), "refused")
-    if isinstance(exc, (socket.timeout, TimeoutError)):
+    if isinstance(exc, (socket.timeout, TimeoutError)) or bool(codes & {60, 10060, errno.ETIMEDOUT}):
         return LinkEnded(tr("{name} did not answer in time. Check its network connection.").format(name=name), "timeout")
     return LinkEnded(tr("Could not connect to {name}. Check its address in Computers.").format(name=name), "failed")
 

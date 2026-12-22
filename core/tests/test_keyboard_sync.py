@@ -189,6 +189,28 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(self.sender.is_remote_echo("ru"))
         self.assertFalse(self.sender.is_remote_echo("en"))
 
+    def test_toggle_language_uses_custom_select_callback(self):
+        calls = []
+
+        def custom_select(language):
+            calls.append(language)
+            self.language = language
+            return True
+
+        changed = self.sender.toggle_language(select=custom_select)
+        self.assertEqual(changed, {"type": "input_language", "data": {"language": "en"}})
+        self.assertEqual(calls, ["en"])
+        self.backend.select_language.assert_not_called()
+
+        rejected = self.sender.toggle_language(select=lambda language: (calls.append(language), False)[1])
+        self.assertIsNone(rejected)
+        self.assertEqual(calls, ["en", "ru"])
+        self.backend.select_language.assert_not_called()
+
+        self.language = None
+        self.assertIsNone(self.sender.toggle_language(select=lambda language: (calls.append(language), True)[1]))
+        self.assertEqual(calls, ["en", "ru"])
+
 
 class AsyncLayoutSwitcherTests(unittest.TestCase):
     def test_no_thread_started_until_first_valid_request(self):
@@ -324,6 +346,200 @@ class AsyncLayoutSwitcherTests(unittest.TestCase):
         switcher.close(2.0)
         self.assertFalse(switcher.is_alive)
         self.assertFalse(switcher.request("en"))
+
+
+class ReceiverTests(unittest.TestCase):
+    def _switcher(self, fn):
+        switcher = keyboard_sync.AsyncLayoutSwitcher(fn)
+        self.addCleanup(switcher.close)
+        return switcher
+
+    def test_only_the_current_owner_can_change_the_layout_and_key_tags_apply(self):
+        from core.tests.responder_harness import B, C, CAPS, Initiator, Machine, entry
+
+        lang_caps = [*CAPS, protocol.INPUT_LANGUAGE_CAPABILITY]
+        machine = Machine([entry(B, "Bee"), entry(C, "Sea")], caps=lang_caps).start()
+        self.addCleanup(machine.stop)
+        machine.responder.keyboard_sync = True
+        changed = []
+        switcher = self._switcher(lambda language: (changed.append(language), True)[1])
+        machine.responder._layout_switcher = switcher
+
+        owner = Initiator(machine, B)
+        self.addCleanup(owner.close)
+        self.assertIn(protocol.INPUT_LANGUAGE_CAPABILITY, owner.handshake(owner.hello(caps=lang_caps))["caps"])
+        other = Initiator(machine, C)
+        self.addCleanup(other.close)
+        self.assertIn(protocol.INPUT_LANGUAGE_CAPABILITY, other.handshake(other.hello(caps=lang_caps))["caps"])
+        self.assertEqual(owner.answer(owner.take())[0], protocol.MSG_ACCEPT)
+
+        event = protocol.input_language_msg("ru")
+        self.assertIsNotNone(other.acked(other.input(event)))
+        self.assertTrue(switcher.flush(2.0))
+        self.assertEqual(changed, [])
+
+        self.assertIsNotNone(owner.acked(owner.input(event)))
+        self.assertTrue(switcher.flush(2.0))
+        self.assertEqual(changed, ["ru"])
+
+        key_event = {"type": "keydown", "data": {"key": "ю", "input_language": "en"}}
+        self.assertIsNotNone(owner.acked(owner.input(key_event)))
+        self.assertTrue(switcher.flush(2.0))
+        self.assertEqual(changed, ["ru", "en"])
+        self.assertIn(("key", "ю", True), machine.injected())
+
+    def test_disabled_receiver_does_not_advertise_sync_and_sender_preserves_the_chord(self):
+        from core.tests.responder_harness import B, CAPS, Initiator, Machine, entry
+
+        lang_caps = [*CAPS, protocol.INPUT_LANGUAGE_CAPABILITY]
+        machine = Machine([entry(B, "Bee")], caps=lang_caps).start()
+        self.addCleanup(machine.stop)
+        changed = []
+        switcher = self._switcher(lambda language: (changed.append(language), True)[1])
+        machine.responder._layout_switcher = switcher
+
+        owner = Initiator(machine, B)
+        self.addCleanup(owner.close)
+        welcome = owner.handshake(owner.hello(caps=lang_caps))
+        self.assertNotIn(protocol.INPUT_LANGUAGE_CAPABILITY, welcome["caps"])
+
+        backend = mock.Mock()
+        sender = keyboard_sync.Outbound(backend)
+        messages = [key("alt"), key("shift"), key("shift", False), key("alt", False)]
+        sent = [part for message in messages for part in sender.messages(
+            B, message, enabled=True, caps=welcome["caps"]
+        )]
+        self.assertEqual(sent, messages)
+        backend.current_language.assert_not_called()
+
+        self.assertEqual(owner.answer(owner.take())[0], protocol.MSG_ACCEPT)
+        self.assertIsNotNone(owner.acked(owner.input(protocol.input_language_msg("ru"))))
+        self.assertTrue(switcher.flush(2.0))
+        self.assertEqual(changed, [])
+
+    def test_changing_opt_in_closes_the_old_visit_and_reconnects_with_current_capabilities(self):
+        from core.tests.responder_harness import B, CAPS, Initiator, Machine, entry
+
+        lang_caps = [*CAPS, protocol.INPUT_LANGUAGE_CAPABILITY]
+        machine = Machine([entry(B, "Bee")], caps=lang_caps).start()
+        self.addCleanup(machine.stop)
+        machine.responder.keyboard_sync = True
+
+        owner = Initiator(machine, B)
+        self.addCleanup(owner.close)
+        self.assertIn(protocol.INPUT_LANGUAGE_CAPABILITY, owner.handshake(owner.hello(caps=lang_caps))["caps"])
+        self.assertEqual(owner.answer(owner.take())[0], protocol.MSG_ACCEPT)
+
+        machine.responder.keyboard_sync = False
+        self.assertTrue(owner.closed.wait(2.0))
+        self.assertFalse(machine.responder.driven)
+
+        again = Initiator(machine, B)
+        self.addCleanup(again.close)
+        self.assertNotIn(protocol.INPUT_LANGUAGE_CAPABILITY, again.handshake(again.hello(caps=lang_caps))["caps"])
+
+        machine.responder.keyboard_sync = True
+        self.assertTrue(again.closed.wait(2.0))
+
+        third = Initiator(machine, B)
+        self.addCleanup(third.close)
+        self.assertIn(protocol.INPUT_LANGUAGE_CAPABILITY, third.handshake(third.hello(caps=lang_caps))["caps"])
+
+    def test_opt_in_change_during_handshake_cannot_register_stale_capabilities(self):
+        from core.tests.responder_harness import B, CAPS, Initiator, Machine, entry
+
+        lang_caps = [*CAPS, protocol.INPUT_LANGUAGE_CAPABILITY]
+        machine = Machine([entry(B, "Bee")], caps=lang_caps).start()
+        self.addCleanup(machine.stop)
+        ready, release = threading.Event(), threading.Event()
+        serve = machine.responder._serve
+
+        def delayed(link):
+            ready.set()
+            release.wait(3.0)
+            return serve(link)
+
+        owner = Initiator(machine, B)
+        self.addCleanup(owner.close)
+        with mock.patch.object(machine.responder, "_serve", side_effect=delayed):
+            try:
+                welcome = owner.handshake(owner.hello(caps=lang_caps))
+                self.assertNotIn(protocol.INPUT_LANGUAGE_CAPABILITY, welcome["caps"])
+                self.assertTrue(ready.wait(2.0))
+                machine.responder.keyboard_sync = True
+            finally:
+                release.set()
+            self.assertTrue(owner.closed.wait(2.0))
+        self.assertNotIn(B, machine.responder.links())
+
+    def test_unchanged_opt_in_polling_does_not_wait_on_receiver_lock(self):
+        from core.tests.responder_harness import Machine
+
+        machine = Machine([])
+        responder = machine.responder
+        responder.keyboard_sync = True
+        done = threading.Event()
+
+        def poll_unchanged():
+            responder.keyboard_sync = True
+            done.set()
+
+        with responder._lock:
+            poller = threading.Thread(target=poll_unchanged)
+            poller.start()
+            self.assertTrue(done.wait(1.0))
+            poller.join(2.0)
+        self.assertFalse(poller.is_alive())
+
+    def test_provider_backed_opt_in_change_renegotiates_desktop_links(self):
+        from core.tests.responder_harness import B, CAPS, Initiator, Machine, entry
+
+        lang_caps = [*CAPS, protocol.INPUT_LANGUAGE_CAPABILITY]
+        machine = Machine([entry(B, "Bee")], caps=lang_caps).start()
+        self.addCleanup(machine.stop)
+        enabled = [False]
+        machine.responder._keyboard_sync_provider = lambda: enabled[0]
+
+        first = Initiator(machine, B)
+        self.addCleanup(first.close)
+        self.assertNotIn(protocol.INPUT_LANGUAGE_CAPABILITY, first.handshake(first.hello(caps=lang_caps))["caps"])
+
+        # Unchanged provider value leaves the live link open.
+        machine.responder.keyboard_sync_changed()
+        self.assertFalse(first.closed.wait(0.05))
+
+        # Flipping the provider value closes the stale link so the peer reconnects with input_language.
+        enabled[0] = True
+        machine.responder.keyboard_sync_changed()
+        self.assertTrue(first.closed.wait(2.0))
+
+        second = Initiator(machine, B)
+        self.addCleanup(second.close)
+        self.assertIn(protocol.INPUT_LANGUAGE_CAPABILITY, second.handshake(second.hello(caps=lang_caps))["caps"])
+
+    def test_opt_in_change_releases_held_routed_keys_before_closing_stale_links(self):
+        from core.tests.responder_harness import B, Machine, entry
+
+        machine = Machine([entry(B, "Bee")])
+        responder = machine.responder
+        closed = threading.Event()
+        fake_link = mock.Mock(
+            peer_id=B,
+            name="Bee",
+            platform="windows",
+            keyboard_sync_enabled=False,
+            closed=closed,
+            held=set(),
+            key_route_held={"media_play_pause"},
+        )
+        fake_link.close.side_effect = closed.set
+        responder._links[B] = fake_link
+
+        responder.keyboard_sync = True
+
+        self.assertTrue(closed.is_set())
+        self.assertEqual(fake_link.key_route_held, set())
+        self.assertIn(("key", "media_play_pause", False), machine.injected())
 
 
 if __name__ == "__main__":

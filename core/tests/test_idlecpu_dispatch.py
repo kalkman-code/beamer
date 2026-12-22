@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from core import readiness
+from core import crossing_gate, readiness
 from core.tests.test_idle_work_budget import load_functions
 
 
@@ -16,6 +16,7 @@ class IdleCpuDispatchTests(unittest.TestCase):
         # _refresh(), which does the page work, so both run here along with the grant reader.
         methods = load_functions('mac_app/kvm_bridge_app.py', {'refresh', '_refresh', '_grant'}, dict(
             link_state=SimpleNamespace(describe=lambda _controller: 'connected'),
+            crossing_gate=crossing_gate,
             readiness=readiness, mobile_onboarding=mock.Mock(), accessibility_granted=lambda: True,
             post_event_granted=lambda: True, input_monitoring_granted=lambda: True), 'ControlWindow')
         refresh = methods['refresh']
@@ -25,6 +26,7 @@ class IdleCpuDispatchTests(unittest.TestCase):
                 window._refresh = lambda timed=False, window=window: methods['_refresh'](window, timed=timed)
                 window._grant = lambda name, window=window: methods['_grant'](window, name)
                 window.controller.redirecting = False
+                window.controller.excluded_crossing_app = None
                 window.controller.input_capture_state.return_value = (True, '')
                 window._refresh_inputs.return_value = 'unchanged'
                 # Pages build lazily; only the page on show exists, so Transfers polling stays off.
@@ -54,7 +56,7 @@ class IdleCpuDispatchTests(unittest.TestCase):
         window.grouped_disclosures = {'features': (disclosure,)}
         window.pages = {key: mock.Mock() for key in ('app', 'features')}
         window._page_text = {key: key for key in ('app', 'features')}
-        window._mounted_pages = {'app'}
+        window._visited_pages = {'app'}
         # The page host is an NSStackView: only the page on show is arranged.
         window.page_host.arrangedSubviews.return_value = [window.pages['app']]
         window.window.firstResponder.return_value = None

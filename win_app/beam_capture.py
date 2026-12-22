@@ -71,6 +71,7 @@ class BeamCaptureController:
         held_inputs: Callable[[], object] = lambda: (),
         on_result: Callable[[CaptureResult], None] | None = None,
         on_feedback: Callable[[CaptureResult], None] | None = None,
+        on_armed: Callable[[], None] | None = None,
         input_epoch: Callable[[], int | None] = lambda: None,
         enabled: bool = False,
         gate: BeamCaptureGate | None = None,
@@ -81,6 +82,7 @@ class BeamCaptureController:
         self._held_inputs = held_inputs
         self._on_result = on_result
         self._on_feedback = on_feedback
+        self._on_armed = on_armed
         self._input_epoch = input_epoch
         self.gate = gate or BeamCaptureGate(enabled=False)
         self.gate.enabled = False
@@ -178,7 +180,7 @@ class BeamCaptureController:
                 self._feedback(CaptureResult(event, context=context, reason=reason))
 
     def _feedback(self, result):
-        if self._on_feedback is None or self._worker is None or self._closed:
+        if (self._on_feedback is None and self._on_armed is None) or self._worker is None or self._closed:
             return
         try:
             self._results.put_nowait(result)
@@ -264,6 +266,13 @@ class BeamCaptureController:
             trace = self._results.get()
             if trace is None:
                 return
+            # Read the gate rather than the queued result: a full queue can drop the armed
+            # result, but the entries filling it still bring the worker through here.
+            if self._on_armed is not None and self.gate.is_active:
+                try:
+                    self._on_armed()
+                except Exception:
+                    LOGGER.exception("Beam armed callback failed")
             if isinstance(trace, CaptureResult):
                 result = trace
                 callback = self._on_feedback

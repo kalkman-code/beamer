@@ -376,6 +376,7 @@ class PairCodeEdit(QLineEdit, _PairCodeCells):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setProperty("vernier", "pair-code")
+        self.setFont(theme.mono_font(theme.PAIRING_ENTRY))
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.setTextMargins(0, 0, 0, 0)
         self._mouse_anchor = 0
@@ -1217,7 +1218,8 @@ class PeerRow(QWidget):
         self.power_group.setVisible(not asking and not self._phone and bool(self.power_switches))
         enabled = self._screen_view_info(self._entry.get('id'))[0]
         self.screen_view.setVisible(not asking and (not self._phone
-                                   or self._entry.get('platform') == 'ios' and bool(enabled)))
+                                   or feature_flags.PHONE_VIDEO_ENABLED
+                                   and self._entry.get('platform') == 'ios' and bool(enabled)))
         if not self._phone:
             self.direction_choice.setVisible(not asking)
             self.send_input.setVisible(not asking)
@@ -1324,13 +1326,15 @@ class PeerRow(QWidget):
         self.direction_group.setVisible(False)
         enabled, viewing, *caption = self._screen_view_info(entry.get('id'))
         self.screen_view.setVisible(not asking and (not self._phone
-                                   or entry.get('platform') == 'ios' and bool(enabled)))
+                                   or feature_flags.PHONE_VIDEO_ENABLED
+                                   and entry.get('platform') == 'ios' and bool(enabled)))
         self.screen_view.setEnabled(bool(enabled) and not dormant and not asking)
         self.screen_view.setText(tr('Stop screen view') if viewing else caption[0] if caption else tr('View screen'))
         self.screen_view.setAccessibleName(tr('View screen of {name}').format(name=label))
         self.context_screen_note.setText(tr('Shares Beamer Pocket only, after approval on your iPhone.')
                                         if entry.get('platform') == 'ios'
                                         else tr('Live screen viewing is unavailable on Android.'))
+        self.context_screen_note.setVisible(feature_flags.PHONE_VIDEO_ENABLED)
         if not self._phone:
             self.direction_choice.setVisible(not asking)
             self.send_input.setVisible(not asking)

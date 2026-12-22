@@ -45,3 +45,10 @@ def register_service(bundle_path, logger):
             logger.warning("Finder service registration failed (%s)", result.returncode)
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Finder service registration was unavailable")
+
+
+def register_service_in_background(bundle_path, logger):
+    worker = threading.Thread(target=register_service, args=(bundle_path, logger),
+                              name="Beamer-finder-service", daemon=True)
+    worker.start()
+    return worker

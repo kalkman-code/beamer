@@ -24,7 +24,7 @@ from core.file_transfer import valid_receive_peers
 import config as config_module
 from core import effects, crossing_designs, custom_colours, media_key_policy
 from core.settings_catalogue import CONTROL_DEFAULTS, merged_crossing_controls
-from core import crossing_state
+from core import crossing_gate as crossing_gate_module, crossing_state
 from core import clipboard as clipboard_core
 from core.desktop_context_wire import permissions as context_permissions
 from core import ignored
@@ -903,6 +903,7 @@ class SettingsStore:
         for name in ("name", "port", "shortcut", "migrated_token_sha256", "layout", "layout_set_at", "layout_by"):
             settings.setdefault(name, self._fresh()[name])
         settings.setdefault("crossing", {})
+        crossing_gate_module.migrate_exclusions(settings)
         dock_visibility.complete_settings(settings)
         settings.setdefault("tray_response_time", CONTROL_DEFAULTS["tray_response_time"])
         settings.setdefault("sidebar_by_task", CONTROL_DEFAULTS["sidebar_by_task"])

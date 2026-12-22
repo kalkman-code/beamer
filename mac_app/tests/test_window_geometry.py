@@ -7,8 +7,18 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+if not __package__:  # Also used as a standalone helper by render scripts.
+    import tcc_guard  # noqa: F401
+    import automation_guard  # noqa: F401
+else:
+    from . import tcc_guard
+
+import objc
+from window_teardown import release_window  # before the app: its queued calls go through the guard
+import closed_rows
 import kvm_bridge_app
 import settings_store
 from bridge_fakes import FakeClipboard, FakeQuartz, stop_controller
@@ -50,7 +60,11 @@ def offscreen_control_window(*, paired=False, computers=None, cleanup=None, prel
     store.profile_load_notes = set()
     store._profile_load_notes_seen = set()
     # The profile state a real read adds (SettingsStore._read), which the Crossing page needs.
-    settings = {**store._fresh(), "peers": []}
+    settings = {
+        **store._fresh(),
+        "peers": [],
+        "files_destination": str(Path(store._test_directory.name) / "Downloads" / "Beamer"),
+    }
     if paired or computers is not None:
         from core import pairing
 
@@ -81,54 +95,66 @@ def offscreen_control_window(*, paired=False, computers=None, cleanup=None, prel
     import shell_windows_mac
     synthetic_shells = [dict(platform='mac', app='com.apple.Terminal', pid=42, started='123',
                             window='opaque-window', session='synthetic-session', title='Work shell')]
-    with mock.patch.object(shell_windows_mac, 'windows', return_value=synthetic_shells), \
-        mock.patch.object(kvm_bridge_app, "accessibility_granted", return_value=grants[0]), mock.patch.object(
-        kvm_bridge_app, "input_monitoring_granted", return_value=grants[1]
-    ), mock.patch.object(
-        kvm_bridge_app.local_actions_ui, 'Editor', _SyntheticActionsEditor
-    ):
-        window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
-            controller, store, logger
-        )
-    build_crossing = window._page_builders['crossing']
+    post_event = grants[2] if len(grants) > 2 else grants[0]
+    screen_recording = grants[3] if len(grants) > 3 else True
+    permission_stack = tcc_guard.stub_mac_permissions(
+        cleanup=cleanup,
+        accessibility=grants[0],
+        post_event=post_event,
+        input_monitoring=grants[1],
+        screen_recording=screen_recording,
+    )
+    try:
+        with objc.autorelease_pool():
+            with mock.patch.object(shell_windows_mac, 'windows', return_value=synthetic_shells), \
+                mock.patch.object(kvm_bridge_app.local_actions_ui, 'Editor', _SyntheticActionsEditor):
+                window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
+                    controller, store, logger
+                )
+                if cleanup is not None:
+                    cleanup(release_window, window)
+                build_crossing = window._page_builders['crossing']
 
-    def build_synthetic_crossing(body):
-        steps = build_crossing(body)
-        while True:
-            with mock.patch.object(kvm_bridge_app.local_actions_ui, 'Editor', _SyntheticActionsEditor):
-                if next(steps, False) is False:
-                    return
-            yield
+                def build_synthetic_crossing(body):
+                    steps = build_crossing(body)
+                    while True:
+                        with mock.patch.object(kvm_bridge_app.local_actions_ui, 'Editor', _SyntheticActionsEditor):
+                            if next(steps, False) is False:
+                                return
+                        yield
 
-    window._page_builders['crossing'] = build_synthetic_crossing
-    if preload:
-        preload_pages(window)
-    # Layout previews have no backing path, so the debounced save must stay inert.
-    window._apply_settings = lambda: None
-    select_page = window._select_page
-    legacy_routes = {
-        "crossing": ("crossing", "crossing"),
-        "keyboard": ("features", "input-mode"),
-        "files": ("transfers", "receiving"),
-        "design": ("design", None),
-    }
+                window._page_builders['crossing'] = build_synthetic_crossing
+                if preload:
+                    preload_pages(window)
+            # Layout previews have no backing path, so the debounced save must stay inert.
+            window._apply_settings = lambda: None
+            select_page = window._select_page
+            legacy_routes = {
+                "crossing": ("crossing", "crossing"),
+                "keyboard": ("features", "input-mode"),
+                "files": ("transfers", "receiving"),
+                "design": ("design", None),
+            }
 
-    class RoutePages(dict):
-        def __missing__(self, key):
-            route = legacy_routes.get(key)
-            if route is None:
-                raise KeyError(key)
-            return self[route[0]]
+            class RoutePages(dict):
+                def __missing__(self, key):
+                    route = legacy_routes.get(key)
+                    if route is None:
+                        raise KeyError(key)
+                    return self[route[0]]
 
-    def select_current_route(key):
-        page, capability = legacy_routes.get(key, (key, None))
-        result = select_page(page)
-        if capability is not None and page in window.capability_ledgers:
-            window.capability_ledgers[page].select(capability)
-        return result
+            def select_current_route(key):
+                page, capability = legacy_routes.get(key, (key, None))
+                result = select_page(page)
+                if capability is not None and page in window.capability_ledgers:
+                    window.capability_ledgers[page].select(capability)
+                return result
 
-    window._select_page = select_current_route
-    window.pages = RoutePages(window.pages)
+            window._select_page = select_current_route
+            window.pages = RoutePages(window.pages)
+    finally:
+        if cleanup is None:
+            permission_stack.close()
     return window
 
 
@@ -136,14 +162,40 @@ def preload_pages(window):
     """Expose detached pages to tests that inspect several pages' controls directly."""
     for key in (*kvm_bridge_app.pages.KEYS, "parity"):
         window._ensure_page(key)
-        if key != "parity" and key not in window._mounted_pages:
+        if key != "parity" and key not in window._visited_pages:
             window._attach_page(key)
+            # Tests look inside details that nobody has opened.
+            closed_rows.bring_back_all(window.pages[key])
     window.panel.build_sheet()
     window._show_host_field()
     window.refresh()
 
 
 class WindowGeometryTests(unittest.TestCase):
+    def test_automation_guard_outlives_offscreen_windows_and_their_cleanups(self):
+        from contextlib import ExitStack
+        from Foundation import NSDate, NSRunLoop
+        from mac_app.tests import automation_guard, design_offscreen
+
+        for preload in (False, True):
+            with self.subTest(preload=preload):
+                self.assertTrue(automation_guard.installed())
+                callbacks = []
+                with ExitStack() as cleanup:
+                    # Queue this last, after the window, controller and store have gone.
+                    cleanup.callback(kvm_bridge_app.AppHelper.callAfter,
+                                     lambda: callbacks.append(automation_guard.installed()))
+                    control = offscreen_control_window(paired=True, preload=preload, cleanup=cleanup.callback)
+                    cleanup.callback(control.dispose)
+                    design_offscreen.settle(control.window)
+                    self.assertTrue(automation_guard.installed())
+                self.assertEqual(len(vars(control)), 0)
+                deadline = time.monotonic() + 2
+                while not callbacks and time.monotonic() < deadline:
+                    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(.01))
+                self.assertEqual(callbacks, [True])
+                automation_guard.assert_no_requests()
+
     def test_connection_fields_keep_their_insets_and_fit_at_large_text_sizes(self):
         from core import i18n
         AppKit = kvm_bridge_app.AppKit

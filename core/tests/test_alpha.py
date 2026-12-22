@@ -97,7 +97,7 @@ class AlphaListTests(unittest.TestCase):
         # (such as ui_zoom, ui_font, and Wave 1/2 settings wired by P15-P18) live in core
         # modules rather than only in app schema literals.
         core_owned = {
-            "ui_zoom", "ui_font", "local_control_enabled", "disable_awdl_while_linked",
+            "ui_zoom", "ui_font", "ui_text_size", "local_control_enabled", "disable_awdl_while_linked",
             "escape_home", "sync_keyboard_layout", "keyboard_sync",
             "crossing_excluded_apps", "cursor_centering", "shared_pointer_mode",
             "clipboard_file_paste", "clipboard_file_paste_max_mb",

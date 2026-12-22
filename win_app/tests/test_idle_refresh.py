@@ -45,7 +45,8 @@ class IdleRefreshTest(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(phone_features())
-        actions_on_for(self, "test_local_action_timer_tracks_runtime_demand")
+        actions_on_for(self, "test_local_action_timer_tracks_runtime_demand",
+                       "test_beam_arming_reaches_the_page_with_gesture_feedback_off")
         # British spelling, whatever region the machine running the suite is set to.
         us_region = patch("core.locale.is_us_region", return_value=False)
         us_region.start()
@@ -165,6 +166,14 @@ class IdleRefreshTest(unittest.TestCase):
         legacy.write_text("{}", encoding="utf-8")
         self.window._watch_settings_file()
         self.assertIn(str(legacy), self.window.settings_watcher.files())
+
+    def test_beam_arming_reaches_the_page_with_gesture_feedback_off(self):
+        page = self.window.beam_settings_page
+        self.window._config.beam_show_feedback = False
+        with patch.object(page, "capture_armed") as armed:
+            self.window._beam_capture._on_armed()
+            QCoreApplication.processEvents()
+        armed.assert_called_once_with()
 
     def test_hidden_window_does_not_poll_or_refresh_widgets(self):
         self.window.hide()

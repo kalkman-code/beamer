@@ -43,13 +43,10 @@ class OverviewFooter(test_map160.PageMap):
 
         save_frame('top')
         self.assertNotIn('phones', page.controls)
-        page.more.set_open(True)
+        last_control = page.controls['receive']
+        scroll.ensureWidgetVisible(last_control, 0, 8)
         fixture.settle(self.app)
-        policy = page.node_policy
-        self.assertTrue(policy.isVisibleTo(window))
-        scroll.ensureWidgetVisible(policy, 0, 8)
-        fixture.settle(self.app)
-        button = QRect(policy.mapTo(viewport, QPoint()), policy.size())
+        button = QRect(last_control.mapTo(viewport, QPoint()), last_control.size())
         self.assertTrue(viewport.rect().contains(button), (button, viewport.rect()))
         bar.setValue(bar.maximum())
         fixture.settle(self.app)
@@ -73,7 +70,6 @@ class OverviewFooter(test_map160.PageMap):
         self.assertTrue(scroll.widget().isAncestorOf(overview_footer.parentWidget()))
         self.assertFalse(footer.isVisibleTo(self.window))
         self.assertIs(footer.parentWidget().parentWidget(), self.window._zoom_content)
-        self.assertGreater(bar.maximum(), bar.minimum())
         self.assertEqual(bar.value(), bar.maximum())
         self.window._select_page('readiness')
         fixture.settle(self.app)
@@ -108,8 +104,7 @@ class OverviewFooter(test_map160.PageMap):
         fixture.settle(self.app)
         self.assertTrue(viewport.rect().contains(QRect(message.mapTo(viewport, QPoint()), message.size())))
 
-        # Keep the failed switch in view when additional connection details are visible.
-        page.more.set_open(True)
+        # Keep the failed switch in view at the smaller window size.
         self.window.resize(640, 540)
         fixture.settle(self.app)
         bar = scroll.verticalScrollBar()

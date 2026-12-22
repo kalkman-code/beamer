@@ -39,7 +39,8 @@ def load(path, name, namespace):
 
 
 def visibility_helper(runtime):
-    return load("mac_app/motion.py", "set_hidden_now", {"objc": runtime})
+    return load("mac_app/motion.py", "set_hidden_now",
+                {"objc": runtime, "closed_rows": SimpleNamespace(bring_back=lambda _view: None)})
 
 
 class ArrangedVisibilityTests(unittest.TestCase):

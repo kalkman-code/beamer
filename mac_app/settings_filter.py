@@ -12,6 +12,7 @@ from Foundation import NSTimer
 from core.i18n import tr, trn
 from core.settings_catalogue import SearchEntry, search_settings
 from core import feature_flags, shortcut_customiser, overview
+import closed_rows
 import motion
 import pages
 import theme
@@ -55,7 +56,7 @@ def walk(root):
         view = pending.pop()
         yield view
         if _view_kind(type(view)) == 'view':
-            pending.extend(reversed(view.subviews()))
+            pending.extend(reversed(closed_rows.subviews(view)))
 
 
 def _label_steps(root):
@@ -198,7 +199,7 @@ class SettingsFilter:
         document.widthAnchor().constraintEqualToAnchor_(self.results.contentView().widthAnchor()).setActive_(True)
         self.results.setHidden_(True)
         widgets.add(window.page_host, self.results)
-        self.resize(window.window.contentView().bounds().size.width)
+        self.resize(window.window.contentView().logical_size().width)
 
     def resize(self, width):
         compact = width < 480
@@ -216,7 +217,7 @@ class SettingsFilter:
 
     def page_changed(self, page):
         self.scope = page
-        width = self.window.window.contentView().bounds().size.width
+        width = self.window.window.contentView().logical_size().width
         if width:
             self.resize(width)
         title = tr(overview.GLOBAL_SEARCH if page == 'overview' else overview.PAGE_SEARCH)
@@ -264,6 +265,7 @@ class SettingsFilter:
                 yield
         if missing:
             self.window.refresh()
+        self.window.page_deck.finish_entering()
         for page in keys:
             entries, destinations = yield from self._page_entries(page, order.index(page))
             result.extend(entries)
@@ -272,8 +274,13 @@ class SettingsFilter:
 
     def _page_entries(self, page, root_number):
         control = self.window
+        # A setting is found, and then revealed, by where it stands among the views around it.
+        for _ in closed_rows.bring_back_steps(control.pages[page]):
+            yield
         if page in ('computers', 'mobile') and (control.panel._rows_key is None or control.panel._rows_deferred):
             control.panel.refresh(force_rows=True)
+        # The views themselves: a proxy's id() is free for another view as soon as the walk moves on,
+        # and up to fifty labels came and went between searches.
         result, targets, covered = [], {}, set()
 
         def add(key, title, summary, root, section=None, ledger=None, extra=()):
@@ -283,7 +290,7 @@ class SettingsFilter:
             targets[(page, key)] = (root, section, ledger)
             for node in (root,) if section is None else (root, section.content):
                 for view in walk(node):
-                    covered.add(id(view))
+                    covered.add(view)
                     yield
 
         ledger = control.capability_ledgers.get(page)
@@ -340,7 +347,7 @@ class SettingsFilter:
             for number, view in enumerate(walk(body)):
                 yield
                 kind = _view_kind(type(view))
-                if id(view) in covered or kind not in ('text', 'button', 'pop-up'):
+                if view in covered or kind not in ('text', 'button', 'pop-up'):
                     continue
                 if hidden_inside(view, body):
                     continue
@@ -447,11 +454,11 @@ class SettingsFilter:
         if not text.strip():
             self.matches = []
             self.results.setHidden_(True)
+            page_keys = {view: key for key, view in self.window.pages.items()}
             for view, hidden in self.hidden_views:
-                if not hidden and view in self.window.pages.values():
+                if not hidden and view in page_keys:
                     view.setAppearance_(None)
-                    view.setHidden_(False)
-                    self.window.page_host.addArrangedSubview_(view)
+                    self.window.page_deck.show(page_keys[view], view)
                     continue
                 view.setHidden_(hidden)
             self.hidden_views = []
@@ -483,10 +490,12 @@ class SettingsFilter:
             widgets.add(self.rows, button)
             self.buttons.append(button)
             yield
+        page_keys = {view: key for key, view in self.window.pages.items()}
         for view in self.window.page_host.arrangedSubviews():
-            if view in self.window.pages.values():
+            if view in page_keys:
                 view.setAppearance_(self.window.window.appearance())
-                self.window.page_host.removeArrangedSubview_(view)
+                self.window.page_deck.hide(page_keys[view])
+                continue
             view.setHidden_(view != self.results)
         self.results.setHidden_(False)
         self.window.window.contentView().layoutSubtreeIfNeeded()
@@ -839,6 +848,10 @@ class SettingsFilter:
                     cp.show_advanced_edges(False)
                 cp.show_extras(False)
         root = section.content if section is not None else target
+        # What is about to be opened and scrolled to has to be in the page first.
+        closed_rows.bring_back_around(root)
+        closed_rows.bring_back_around(target)
+        closed_rows.bring_back_all(root)
         for disclosure in self.window.grouped_disclosures.get(entry.page, ()):
             if (disclosure.view == root or disclosure.view.isDescendantOf_(root)
                     or root.isDescendantOf_(disclosure.view)) and not disclosure.is_open:

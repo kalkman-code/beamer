@@ -1536,19 +1536,16 @@ class BeamSettingsPage(QWidget):
         return True
 
     def set_feedback(self, message):
-        message = tr(message)
-        self.feedback_status.setText(message)
-        if message.endswith(tr("Beam armed. Draw, then release; Cancel stops capture.")):
-            self.cancel_capture.show()
-        else:
-            self.cancel_capture.hide()
+        self.feedback_status.setText(tr(message))
+        self._refresh_cancel_capture()
+
+    def capture_armed(self):
         self._refresh_cancel_capture()
 
     @theme.qt_override
     def showEvent(self, event):
         super().showEvent(event)
-        if self.capture_available and self._capture_owner is not None:
-            self._capture_timer.start()
+        self._refresh_cancel_capture()
 
     @theme.qt_override
     def hideEvent(self, event):
@@ -1557,7 +1554,13 @@ class BeamSettingsPage(QWidget):
 
     def _refresh_cancel_capture(self):
         capture = getattr(self._capture_owner, "_beam_capture", None)
-        self.cancel_capture.setVisible(bool(capture and capture.active))
+        active = bool(capture and capture.active)
+        self.cancel_capture.setVisible(active)
+        # Poll only while there is an armed capture to watch end, and only on screen.
+        if not (active and self.capture_available and self.isVisible()):
+            self._capture_timer.stop()
+        elif not self._capture_timer.isActive():
+            self._capture_timer.start()
 
     def _show_store_error(self, error):
         """A library or store refusal (conflict, deleted, locked file): not a problem with a step."""

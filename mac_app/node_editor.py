@@ -2,6 +2,7 @@
 
 import AppKit
 import json
+import weakref
 
 from core import node_mode, ways
 from core.i18n import N_, tr
@@ -14,6 +15,7 @@ class NodeEditor:
     def __init__(self, session, *, parent_only=False):
         self.draft = EditorDraft(session)
         self._actions = []
+        self._callbacks = []
         self.controls = {}
         self._consent_identity = None
         self.window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
@@ -112,7 +114,9 @@ class NodeEditor:
 
     def _action(self, control, callback):
         action = _Action.alloc().init()
-        action.callback = callback
+        # Keep owner cycles visible to Python's collector, out of the native target.
+        self._callbacks.append(callback)
+        action.callback = weakref.ref(callback)
         self._actions.append(action)
         control.setTarget_(action)
         control.setAction_('fire:')

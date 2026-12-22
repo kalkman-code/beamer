@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+from mac_app.tests.window_teardown import release_window  # before the app: its queued calls go through the guard
 from mac_app.tests.test_window_geometry import offscreen_control_window as _control_window, kvm_bridge_app
 import effects_overlay
 import theme
@@ -17,15 +18,23 @@ AppKit = kvm_bridge_app.AppKit
 
 
 def close_offscreen_control(control):
-    control.previews.stop()
     from core import design_policy
+    if not getattr(control, "__dict__", None):
+        release_window(control)
+        for lease in tuple(design_policy.SURFACES.reservations):
+            design_policy.SURFACES.release(lease)
+        return
+    previews = getattr(control, "previews", None)
+    if previews is not None:
+        previews.stop()
     for clock_name in ("appearance_watch", "tile_hover"):
         clock = getattr(control, clock_name, None)
         if clock is not None:
             clock.stop()
     # A test may already have detached the content view in its own cleanup; the leases below
     # are released whether or not the canvases are still in the tree.
-    pending = [view for view in (control.window.contentView(),) if view is not None]
+    window = getattr(control, "window", None)
+    pending = [view for view in (window.contentView() if window is not None else None,) if view is not None]
     canvases = []
     while pending:
         view = pending.pop()
@@ -39,7 +48,10 @@ def close_offscreen_control(control):
             design_policy.SURFACES.release(lease)
             view.surface_lease = None
         view.removeFromSuperview()
-    control.window.close()
+    release_window(control)
+    for view in canvases:
+        view.painter = None
+        view.surface_lease = None
     for lease in tuple(design_policy.SURFACES.reservations):
         design_policy.SURFACES.release(lease)
 
@@ -69,76 +81,77 @@ class _ContentAlignmentCell(AppKit.NSTextFieldCell):
 
 
 def offscreen_control_window(*, paired=False, cleanup=None):
-    control = _control_window(paired=paired, cleanup=cleanup)
-    if cleanup is not None:
-        cleanup(close_offscreen_control, control)
-    suspend_offscreen_previews(control)
-    if "UI_GEOMETRY_PAGES" in os.environ:
-        from settings_ledger import CapabilitySection
+    with objc.autorelease_pool():
+        control = _control_window(paired=paired, cleanup=cleanup)
+        if cleanup is not None:
+            cleanup(close_offscreen_control, control)
+        suspend_offscreen_previews(control)
+        if "UI_GEOMETRY_PAGES" in os.environ:
+            from settings_ledger import CapabilitySection
 
-        control._geometry_retained_sections = (
-            control.page_sections,
-            getattr(control, "design_sections", ()),
-            getattr(control, "grouped_design_panels", {}),
-        )
+            control._geometry_retained_sections = (
+                control.page_sections,
+                getattr(control, "design_sections", ()),
+                getattr(control, "grouped_design_panels", {}),
+            )
 
-        control.page_sections = {page: list(sections)
-                                 for page, sections in control.page_sections.items()}
-        control.design_sections = [section for section in getattr(control, "design_sections", ())
-                                   if isinstance(section, CapabilitySection)]
-        control.grouped_design_panels = {}
-        control._geometry_cell_adapters = []
-        control._geometry_original_alignment_rects = {}
-        adapted_views = set()
+            control.page_sections = {page: list(sections)
+                                     for page, sections in control.page_sections.items()}
+            control.design_sections = [section for section in getattr(control, "design_sections", ())
+                                       if isinstance(section, CapabilitySection)]
+            control.grouped_design_panels = {}
+            control._geometry_cell_adapters = []
+            control._geometry_original_alignment_rects = {}
+            adapted_views = set()
 
-        def adapt_text_cells(view):
-            # AppKit installs and lays out its own text cells inside native buttons.
-            if isinstance(view, AppKit.NSButton):
-                return
-            if (isinstance(view, AppKit.NSTextField) and not view.isEditable()
-                    and id(view) not in adapted_views):
-                adapted_views.add(id(view))
-                original = view.cell()
-                bounds = view.bounds()
-                alignment = view.alignmentRectForFrame_(bounds)
-                control._geometry_original_alignment_rects[id(view)] = (
-                    float(alignment.origin.x), float(alignment.origin.y),
-                    float(alignment.size.width), float(alignment.size.height))
-                adapter = _ContentAlignmentCell.alloc().initTextCell_(original.stringValue())
-                adapter.geometry_original_bounds = (
-                    float(bounds.origin.x), float(bounds.origin.y),
-                    float(bounds.size.width), float(bounds.size.height))
-                adapter.geometry_original_alignment = (
-                    float(alignment.origin.x), float(alignment.origin.y),
-                    float(alignment.size.width), float(alignment.size.height))
-                adapter.setFont_(original.font())
-                adapter.setTextColor_(original.textColor())
-                adapter.setAlignment_(original.alignment())
-                adapter.setLineBreakMode_(original.lineBreakMode())
-                adapter.setWraps_(original.wraps())
-                adapter.setUsesSingleLineMode_(original.usesSingleLineMode())
-                adapter.setControlSize_(original.controlSize())
-                adapter.setEnabled_(original.isEnabled())
-                adapter.setEditable_(original.isEditable())
-                adapter.setSelectable_(original.isSelectable())
-                adapter.setDrawsBackground_(original.drawsBackground())
-                adapter.setBackgroundColor_(original.backgroundColor())
-                adapter.setBezeled_(original.isBezeled())
-                adapter.setBordered_(original.isBordered())
-                view.setCell_(adapter)
-                control._geometry_cell_adapters.append((view, original, adapter))
-            for child in view.subviews():
-                adapt_text_cells(child)
+            def adapt_text_cells(view):
+                # AppKit installs and lays out its own text cells inside native buttons.
+                if isinstance(view, AppKit.NSButton):
+                    return
+                if (isinstance(view, AppKit.NSTextField) and not view.isEditable()
+                        and id(view) not in adapted_views):
+                    adapted_views.add(id(view))
+                    original = view.cell()
+                    bounds = view.bounds()
+                    alignment = view.alignmentRectForFrame_(bounds)
+                    control._geometry_original_alignment_rects[id(view)] = (
+                        float(alignment.origin.x), float(alignment.origin.y),
+                        float(alignment.size.width), float(alignment.size.height))
+                    adapter = _ContentAlignmentCell.alloc().initTextCell_(original.stringValue())
+                    adapter.geometry_original_bounds = (
+                        float(bounds.origin.x), float(bounds.origin.y),
+                        float(bounds.size.width), float(bounds.size.height))
+                    adapter.geometry_original_alignment = (
+                        float(alignment.origin.x), float(alignment.origin.y),
+                        float(alignment.size.width), float(alignment.size.height))
+                    adapter.setFont_(original.font())
+                    adapter.setTextColor_(original.textColor())
+                    adapter.setAlignment_(original.alignment())
+                    adapter.setLineBreakMode_(original.lineBreakMode())
+                    adapter.setWraps_(original.wraps())
+                    adapter.setUsesSingleLineMode_(original.usesSingleLineMode())
+                    adapter.setControlSize_(original.controlSize())
+                    adapter.setEnabled_(original.isEnabled())
+                    adapter.setEditable_(original.isEditable())
+                    adapter.setSelectable_(original.isSelectable())
+                    adapter.setDrawsBackground_(original.drawsBackground())
+                    adapter.setBackgroundColor_(original.backgroundColor())
+                    adapter.setBezeled_(original.isBezeled())
+                    adapter.setBordered_(original.isBordered())
+                    view.setCell_(adapter)
+                    control._geometry_cell_adapters.append((view, original, adapter))
+                for child in view.subviews():
+                    adapt_text_cells(child)
 
-        # Collection visits every page after fixture construction, so adapt each page after selection.
-        for page in control.pages:
-            control._select_page(page)
-            suspend_offscreen_previews(control)
-            settle(control.window)
-            adapt_text_cells(control.pages[page].documentView())
-    control._select_page("design")
-    suspend_offscreen_previews(control)
-    control.window.contentView().layoutSubtreeIfNeeded()
+            # Collection visits every page after fixture construction, so adapt each page after selection.
+            for page in control.pages:
+                control._select_page(page)
+                suspend_offscreen_previews(control)
+                settle(control.window)
+                adapt_text_cells(control.pages[page].documentView())
+        control._select_page("design")
+        suspend_offscreen_previews(control)
+        control.window.contentView().layoutSubtreeIfNeeded()
     return control
 
 

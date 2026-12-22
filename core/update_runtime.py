@@ -4,6 +4,7 @@ import logging
 import threading
 
 from core.i18n import N_, tr
+from core import quit_reason
 
 
 LOGGER = logging.getLogger(__name__)
@@ -112,6 +113,7 @@ class InstallJob:
         if self._cancelled.is_set():
             return
         if launched:
+            quit_reason.record("update", source=f"version={self.version}")
             self._quit()
         else:
             self._changed('failed')

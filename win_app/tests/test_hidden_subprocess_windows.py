@@ -24,7 +24,6 @@ NOT_ON_WINDOWS = {
     ("core/audio_linux.py", "playback_mic"): "Linux PipeWire pw-play and pw-dump",
     ("core/audio_macos.py", "child_identity"): "macOS /bin/ps",
     ("core/audio_macos.py", "__init__"): "macOS audio helper",
-    ("core/audio_macos.py", "enumerate_sources"): "macOS audio helper",
     ("core/audio_macos.py", "_preflight"): "macOS audio helper",
     ("core/audio_macos.py", "_run"): "macOS audio helper for built-in speaker mute",
     ("core/audio_native_sender.py", "run"): "passes file descriptors (pass_fds), which Windows refuses",

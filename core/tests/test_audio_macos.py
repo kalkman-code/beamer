@@ -34,6 +34,94 @@ class MacAudioAdapterTests(unittest.TestCase):
     def adapter(self):
         return MacAudioAdapter(helper='/synthetic/beamer-audio', supported=True)
 
+    @unittest.skipIf(os.name == 'nt', 'select on POSIX pipes')
+    def test_mixer_and_settings_request_fresh_lists_on_one_worker_until_close(self):
+        def pipe():
+            r, w = os.pipe()
+            return (self.enterContext(os.fdopen(r, 'rb', buffering=0)),
+                    self.enterContext(os.fdopen(w, 'wb', buffering=0)))
+
+        requests, stdin = pipe()
+        os.set_blocking(requests.fileno(), False)
+        stdout, replies = pipe()
+        stderr, _ = pipe()
+        process = Mock(stdin=stdin, stdout=stdout, stderr=stderr)
+        process.poll.return_value = 0
+        replies.write(b'ready\n')
+        adapter = self.adapter()
+        self.addCleanup(adapter.close)
+        with patch('core.audio_macos.subprocess.Popen', return_value=process) as start:
+            for n in range(240):
+                row = dict(id=str(2000000 + n), name='Changing', available=True,
+                           app_id='macos:example', audio=bool(n % 2), window=True)
+                replies.write(json.dumps([row, dict(row, id=str(os.getpid()))]).encode() + b'\n')
+                read = adapter.poll_sources if n % 2 else adapter.mixer_sources
+                self.assertEqual(read(), [row])
+            self.assertEqual(requests.read(240), b'S' * 240)
+            adapter.close()
+            adapter.close()
+            self.assertEqual(adapter.mixer_sources(), [])
+            self.assertTrue(stdin.closed and stdout.closed and stderr.closed)
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[0], [adapter.helper, 'sources-watch'])
+
+    def test_failed_source_poll_does_not_relaunch_per_retry_or_clear_the_mix(self):
+        adapter = self.adapter()
+        self.addCleanup(adapter.close)
+        worker, replacement = Mock(), Mock()
+        worker.source_list.return_value = b'not json\n'
+        replacement.source_list.return_value = b'[]\n'
+        with patch.object(adapter, '_worker', side_effect=[worker, replacement]) as start, \
+                patch('core.audio_macos.time.monotonic', return_value=100) as now:
+            with self.assertRaises(ValueError):
+                adapter.mixer_sources()
+            worker.close.assert_called_once()
+            for _ in range(50):
+                with self.assertRaises(OSError):
+                    adapter.mixer_sources()
+            start.assert_called_once()
+            now.return_value += 31
+            self.assertEqual(adapter.poll_sources(), [])
+            self.assertEqual(start.call_count, 2)
+        adapter.close()
+        replacement.close.assert_called_once()
+
+    def test_failed_source_watch_start_never_falls_back_to_a_launch_per_poll(self):
+        adapter = self.adapter()
+        self.addCleanup(adapter.close)
+        with patch.object(adapter, '_worker', side_effect=OSError('Unavailable')) as launch, \
+                patch('core.audio_macos.subprocess.run') as once:
+            for read in (adapter.poll_sources, adapter.mixer_sources, adapter.mixer_sources):
+                with self.assertRaises(OSError):
+                    read()
+            launch.assert_called_once()
+            once.assert_not_called()
+            adapter.close()
+            self.assertEqual(adapter.poll_sources(), [])
+            self.assertEqual(MacAudioAdapter(supported=False).poll_sources(), [])
+            launch.assert_called_once()
+
+    def test_source_watch_bounds_output_and_does_not_accept_partial_records(self):
+        worker = NativeAudioWorker.__new__(NativeAudioWorker)
+        worker.process = Mock()
+        worker._process_lock = threading.RLock()
+        worker.closed = False
+        worker._drain_stderr = Mock()
+        for chunks, error in (([b'[', b''], OSError), ([b' ' * 65536, b'\n'], ValueError),
+                              ([b'[]\n[]\n'], ValueError), ([b'[]', b'\n'], None)):
+            with self.subTest(error=error), patch('core.audio_macos.os.write', return_value=1), \
+                    patch('core.audio_macos.select.select', return_value=([1], [], [])), \
+                    patch('core.audio_macos.os.read', side_effect=chunks):
+                if error:
+                    with self.assertRaises(error):
+                        worker.source_list()
+                else:
+                    self.assertEqual(worker.source_list(), b'[]\n')
+        with patch('core.audio_macos.os.write', return_value=1), \
+                patch('core.audio_macos.select.select', return_value=([], [], [])):
+            with self.assertRaises(TimeoutError):
+                worker.source_list()
+
     def test_snapshot_never_starts_capture_or_claims_native_permission(self):
         adapter = self.adapter()
         with patch.object(adapter, 'enumerate_outputs', return_value=[]), patch.object(adapter, '_worker') as worker:
@@ -58,8 +146,8 @@ class MacAudioAdapterTests(unittest.TestCase):
 
     def test_audio_helper_runs_and_worker_request_posix_spawn(self):
         adapter = self.adapter()
-        with patch('core.audio_macos.subprocess.run', return_value=Mock(stdout=b'[]')) as run:
-            adapter.enumerate_sources()
+        with patch('core.audio_macos.subprocess.run', return_value=Mock(stdout=b'ready\n')) as run:
+            adapter.system_audio_permission()
         self.assertEqual([call.kwargs['close_fds'] for call in run.call_args_list], [False])
         with patch('core.audio_macos.subprocess.Popen') as popen:
             with patch('core.audio_macos.os.set_blocking'):
@@ -108,8 +196,9 @@ class MacAudioAdapterTests(unittest.TestCase):
         adapter = self.adapter()
         values = [dict(id='42', app_id='macos:com.example.App', name='App',
                        audio=False, window=True, capture=False, available=True)]
-        result = Mock(stdout=json.dumps(values).encode())
-        with patch('core.audio_macos.subprocess.run', return_value=result):
+        worker = Mock()
+        worker.source_list.return_value = json.dumps(values).encode() + b'\n'
+        with patch.object(adapter, '_worker', return_value=worker):
             self.assertEqual(adapter.enumerate_sources(), [dict(
                 id='42', app_id='macos:com.example.App', name='App',
                 audio=False, window=True, capture=False, available=True)])
@@ -129,14 +218,16 @@ class MacAudioAdapterTests(unittest.TestCase):
                   dict(id=str(os.getpid()), name='Beamer', available=True),
                   dict(id='-1', name='Invalid', available=True),
                   dict(id='43', name='Not producing audio', available=False)]
-        result = Mock(stdout=json.dumps(values).encode())
-        with patch('core.audio_macos.subprocess.run', return_value=result) as run:
+        worker = Mock()
+        worker.source_list.return_value = json.dumps(values).encode()
+        with patch.object(adapter, '_worker', return_value=worker) as start, \
+                patch('core.audio_macos.subprocess.run') as run:
             self.assertEqual(adapter.enumerate_sources(), [dict(id='42', name='Synthetic source', available=True)])
-            self.assertEqual(run.call_args.args[0], ['/synthetic/beamer-audio', 'sources'])
-        result.stdout = json.dumps(values * 100).encode()
-        with patch('core.audio_macos.subprocess.run', return_value=result):
+            start.assert_called_once_with(['sources-watch'], startup_timeout=2)
+            worker.source_list.return_value = json.dumps(values * 100).encode()
             with self.assertRaises(ValueError):
                 adapter.enumerate_sources()
+            run.assert_not_called()
 
     def test_output_enumeration_reports_physical_input_streams_without_capture(self):
         from core.audio_devices import output_list

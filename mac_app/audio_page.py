@@ -19,7 +19,9 @@ from core.audio_page_model import (
     PLAY_ON_LABEL,
     RESET_OVERRIDE,
     SHARE_MICROPHONE_TITLE,
+    SHARED_APPS_ONLY,
     THIS_COMPUTER,
+    VOLUME_HERE,
     VOLUME_LABEL,
     audio_switch_model,
     chooser_items,
@@ -522,7 +524,7 @@ class _ComputerSwitchRow(_SourceRow):
     """One computer row (This computer or a paired computer) in the Audio switch panel."""
 
     def __init__(self, row_id, *, is_local, on_play_on, on_volume, on_mute, on_action,
-                 on_toggle_mixer=None, on_local_mute=None, on_solo=None):
+                 on_toggle_mixer=None, on_local_mute=None, on_local_volume=None, on_solo=None):
         self.row_id = row_id
         self.is_local = is_local
         self._action_state = ('', '', '')
@@ -535,7 +537,7 @@ class _ComputerSwitchRow(_SourceRow):
         self._muted_here = self._solo = False
         super().__init__(is_local=is_local)
 
-        self.mixer_button = self.local_mute_button = self.solo_button = None
+        self.mixer_button = self.local_mute_button = self.solo_button = self.here_slider = None
         if not self._mixer_enabled:
             controls = widgets.stack(False, spacing=10)
             controls.addArrangedSubview_(widgets.hug(self.mute_button.view))
@@ -548,7 +550,7 @@ class _ComputerSwitchRow(_SourceRow):
             controls = _actions()
             self.local_mute_button = widgets.action_button(tr('Mute here'), self._clicked_local_mute,
                                                           single_line=True)
-            self.local_mute_note = widgets.Label(tr('Shared apps only'), tokens.TYPE['small'],
+            self.local_mute_note = widgets.Label(tr(SHARED_APPS_ONLY), tokens.TYPE['small'],
                                                  ink='ink_3', wrap=True)
             self.local_mute_button.view.setAccessibilityHelp_(self.local_mute_note.text)
             self.mixer_button = widgets.action_button(tr(APP_MIXER_TITLE), on_toggle_mixer,
@@ -558,6 +560,8 @@ class _ComputerSwitchRow(_SourceRow):
             controls.addArrangedSubview_(widgets.hug(widgets.box(), 1))
             controls.addArrangedSubview_(widgets.hug(self.mixer_button.view))
             widgets.add(self.body, controls)
+            if feature_flags.audio_local_level_enabled():
+                self._build_level_here(on_local_volume)
         else:
             self.solo_bar = widgets.stack(False, spacing=8)
             self.solo_button = widgets.action_button('', self._clicked_solo, single_line=True)
@@ -577,6 +581,19 @@ class _ComputerSwitchRow(_SourceRow):
             self.mixer_well = ChildWell()
             self.mixer_well.view.setHidden_(True)
             widgets.add(self.body, self.mixer_well.view)
+
+    def _build_level_here(self, on_local_volume):
+        self.here_row = widgets.stack(False, spacing=10)
+        title = widgets.Label(tr(VOLUME_HERE), tokens.TYPE['small'], ink='ink_3')
+        self.here_slider = _slider(tr(VOLUME_HERE), on_local_volume, self._targets)
+        self.here_slider.setAccessibilityHelp_(tr(SHARED_APPS_ONLY))
+        self.here_label = _percentage()
+        self.here_row.addArrangedSubview_(widgets.hug(title.view))
+        self.here_row.addArrangedSubview_(self.here_slider)
+        self.here_row.addArrangedSubview_(self.here_label.view)
+        widgets.add(self.body, self.here_row)
+        self.here_note = widgets.Label('', tokens.TYPE['small'], ink='amber', wrap=True)
+        widgets.add(self.body, self.here_note.view)
 
     def _on_play_on(self, dest):
         self._on_route(self.row_id, dest)
@@ -626,6 +643,13 @@ class _ComputerSwitchRow(_SourceRow):
                           enabled and model.can_mute_here, label=_source_label(model.name, local_title))
             self.local_mute_button.view.setHidden_(not model.can_mute_here)
             self.local_mute_note.view.setHidden_(not model.can_mute_here)
+            if self.here_slider is not None:
+                _sync_volume(self.here_slider, self.here_label, model.volume_here,
+                             enabled and model.can_set_level_here, quiet=model.muted_here)
+                self.here_slider.setAccessibilityLabel_(model.volume_here_accessibility)
+                self.here_row.setHidden_(not model.can_set_level_here)
+                self.here_note.set(model.here_note)
+                self.here_note.view.setHidden_(not model.here_note)
             arrow = '▾' if mixer_open else '▸'
             if overridden_count:
                 label = tr('App mixer ({count}) {arrow}').format(count=overridden_count, arrow=arrow)
@@ -695,6 +719,7 @@ class AudioPage:
                 on_action=self._row_action,
                 on_toggle_mixer=self.toggle_mixer if feature_flags.audio_mixer_enabled() else None,
                 on_local_mute=lambda muted: self.set_local_mix(mute_shared_here=muted),
+                on_local_volume=lambda value: self.set_local_mix(shared_here_volume=value),
             )
             self.switch_panel.add(self.local_row)
             self._peers_container = widgets.stack(spacing=0)
@@ -862,11 +887,14 @@ class AudioPage:
     def set_local_route(self, target):
         return self._update_prefs(lambda prefs: set_local_route(prefs, target))
 
-    def set_local_mix(self, *, volume=None, muted=None, mute_shared_here=None):
+    def set_local_mix(self, *, volume=None, muted=None, mute_shared_here=None, shared_here_volume=None):
         if mute_shared_here is not None and not feature_flags.audio_mixer_enabled():
             return False
+        if shared_here_volume is not None and not feature_flags.audio_local_level_enabled():
+            return False
         return self._update_prefs(lambda prefs: set_local_mix(
-            prefs, volume=volume, muted=muted, mute_shared_here=mute_shared_here))
+            prefs, volume=volume, muted=muted, mute_shared_here=mute_shared_here,
+            shared_here_volume=shared_here_volume))
 
     def set_output_mix(self, *, volume=None, limit=None, muted=None, only=None):
         if not feature_flags.audio_mixer_enabled():

@@ -616,6 +616,118 @@ class InjectGestureTests(unittest.TestCase):
         input_injector.inject_gesture("wiggle", swipe=lambda fingers, direction: self.fail("no swipe expected"))
         self.assertEqual(self.pressed, [])
 
+    def test_default_touchpad_swipe_does_not_block_caller(self):
+        import threading
+        import touchpad_injector
+
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        seen = []
+
+        def slow_swipe(fingers, direction):
+            seen.append((fingers, direction))
+            started.set()
+            release.wait(2.0)
+            finished.set()
+            return True
+
+        with mock.patch.object(touchpad_injector, "_unavailable", False), \
+                mock.patch.object(touchpad_injector, "swipe", side_effect=slow_swipe):
+            caller_done = threading.Event()
+            thread = threading.Thread(
+                target=lambda: (input_injector.inject_gesture("swipe_up"), caller_done.set()),
+                daemon=True,
+            )
+            thread.start()
+            try:
+                self.assertTrue(caller_done.wait(0.25))
+                self.assertTrue(started.wait(0.5))
+            finally:
+                release.set()
+                thread.join(2.0)
+        self.assertTrue(finished.wait(0.5))
+        self.assertEqual(seen, [(3, "up")])
+        self.assertEqual(self.pressed, [])
+
+    def test_default_touchpad_swipe_failure_falls_back_off_caller_thread(self):
+        import threading
+        import touchpad_injector
+
+        done = threading.Event()
+
+        def failing_swipe(fingers, direction):
+            return False
+
+        def record_key(key, down):
+            self.pressed.append((key, down))
+            if len(self.pressed) == 6:
+                done.set()
+
+        with mock.patch.object(input_injector, "inject_key", side_effect=record_key), \
+                mock.patch.object(touchpad_injector, "_unavailable", False), \
+                mock.patch.object(touchpad_injector, "swipe", side_effect=failing_swipe):
+            input_injector.inject_gesture("swipe_left")
+            self.assertTrue(done.wait(1.0))
+        self.assertEqual(
+            self.pressed,
+            [("cmd", True), ("ctrl", True), ("right", True), ("right", False), ("ctrl", False), ("cmd", False)],
+        )
+
+    def test_async_gesture_fallback_waits_for_state_lock(self):
+        import threading
+        import touchpad_injector
+
+        started = threading.Event()
+        entered = threading.Event()
+        done = threading.Event()
+
+        def failing_swipe(fingers, direction):
+            started.set()
+            return False
+
+        def record_key(key, down):
+            entered.set()
+            self.pressed.append((key, down))
+            if len(self.pressed) == 4:
+                done.set()
+
+        with mock.patch.object(input_injector, "inject_key", side_effect=record_key), \
+                mock.patch.object(touchpad_injector, "_unavailable", False), \
+                mock.patch.object(touchpad_injector, "swipe", side_effect=failing_swipe):
+            with input_injector._state_lock:
+                input_injector.inject_gesture("swipe_up")
+                self.assertTrue(started.wait(1.0))
+                self.assertFalse(entered.wait(0.05))
+            self.assertTrue(done.wait(1.0))
+        self.assertEqual(
+            self.pressed,
+            [("cmd", True), ("tab", True), ("tab", False), ("cmd", False)],
+        )
+
+    def test_async_gesture_fallback_is_skipped_after_release_all(self):
+        import threading
+        import touchpad_injector
+
+        started = threading.Event()
+        proceed = threading.Event()
+
+        def failing_swipe(fingers, direction):
+            started.set()
+            proceed.wait(2.0)
+            return False
+
+        with mock.patch.object(input_injector, "inject_key", side_effect=lambda key, down: self.pressed.append((key, down))), \
+                mock.patch.object(input_injector, "_send_input"), \
+                mock.patch.object(touchpad_injector, "_unavailable", False), \
+                mock.patch.object(touchpad_injector, "swipe", side_effect=failing_swipe):
+            input_injector.inject_gesture("swipe_up")
+            self.assertTrue(started.wait(1.0))
+            input_injector.release_all()
+            proceed.set()
+            touchpad_injector._swipe_queue.join()
+        self.assertEqual(self.pressed, [])
+
 
 class TouchpadContactFramesTests(unittest.TestCase):
     def test_fingers_move_together_by_the_axis_distance_and_stay_on_the_pad(self):

@@ -9,6 +9,7 @@ import objc
 import weakref
 import importlib
 import importlib.util
+import closed_rows
 import widgets
 import theme
 import tokens
@@ -540,11 +541,11 @@ class ChildWell:
             self._disabled_owners.clear()
             self._disabled_alpha.clear()
         else:
-            pending = list(self.view.subviews())
+            pending = closed_rows.subviews(self.view)
             recorders = set()
             while pending:
                 view = pending.pop()
-                pending.extend(view.subviews())
+                pending.extend(closed_rows.subviews(view))
                 self._disabled_alpha.setdefault(view, view.alphaValue())
                 if isinstance(view, AppKit.NSControl):
                     self._disabled_controls.setdefault(view, bool(view.isEnabled()))
@@ -637,6 +638,7 @@ class DisclosureRow(OptionRow):
             self.well = ChildWell(nested=nested)
             self.well.add(OptionRow(content=content, child=True))
         self.add_well(self.well)
+        closed_rows.keep_out(self.well.view)
         self.set_open(opened)
 
     def _activate(self):
@@ -742,8 +744,9 @@ class _Chevron(AppKit.NSView):
 
 
 class StatusPill:
-    def __init__(self, label):
+    def __init__(self, label, *, fixed_width=None):
         self.variant = None
+        self.fixed_width = fixed_width
         self.view = widgets.box(radius=5)
         widgets.centre_badge_text(label)
         detach(label.view)
@@ -763,7 +766,8 @@ class StatusPill:
         self.refresh()
 
     def refresh(self):
-        self.width.setConstant_(self.label.view.intrinsicContentSize().width + 12)
+        natural = self.label.view.intrinsicContentSize().width + 12
+        self.width.setConstant_(max(self.fixed_width, natural) if self.fixed_width is not None else natural)
         variant = "required" if self.label.text.casefold() == "required" else "status"
         if variant == self.variant:
             return

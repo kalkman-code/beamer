@@ -328,6 +328,8 @@ class GroupedCrossingPage(CrossingPage):
         self.main.layout().setSpacing(round(tokens.GROUPED['section_gap']))
         self.extras.layout().setSpacing(round(tokens.GROUPED['section_gap']))
         self.advanced_edges.layout().setSpacing(round(tokens.GROUPED['section_gap']))
+        # Keep spare viewport height below the deck so opening a disclosure only pushes later rows.
+        self.advanced_edges.layout().setAlignment(Qt.AlignmentFlag.AlignTop)
         outer.addWidget(self.main)
         outer.addWidget(self.extras)
         outer.addWidget(self.advanced_edges)
@@ -347,8 +349,9 @@ class GroupedCrossingPage(CrossingPage):
         self.mapping_tools = previous.mapping_tools
         self.mapping_tools_layout = previous.mapping_tools_layout
         map_panel = self._section('map', tr('Map'), '')
-        widgets.detach_widget(owner.identify_button)
-        map_panel.heading.addWidget(owner.identify_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        for button in (owner.identify_button, owner.fit_map_button, owner.match_real_sizes_button):
+            map_panel.heading.addWidget(widgets.detach_widget(button), 0, Qt.AlignmentFlag.AlignVCenter)
+            button.show()
         map_panel.add(OptionRow(content=owner.profile_note))
 
         # Quiet status banners shown only when Advanced edges / upgrade notice / shared custom zones apply.
@@ -429,7 +432,6 @@ class GroupedCrossingPage(CrossingPage):
         footer_layout.addWidget(self.overlap_fix)
         self.segment_bar = SegmentControlsBar(owner, footer_bar)
         footer_layout.addWidget(self.segment_bar)
-        owner.match_real_sizes_button.hide()
         self.resistance_selection = set()
         self.resistance_editing = False
         self.resistance_settings = crossing_resistance.normalise(None)
@@ -581,14 +583,13 @@ class GroupedCrossingPage(CrossingPage):
         self._convert_module(owner.crossing_wrap_module)
         edges.add(owner.crossing_wrap_module)
         edges.add(OptionRow(content=owner.crossing_wrap_summary))
+        self.own_screens_row = edges.add(_switch(owner.own_screens_switch))
+        attach_note(self.own_screens_row, owner.own_screens_note)
         drag = edges.add(_switch(owner.own_screens_drag_bypass_switch))
         attach_note(drag, owner.own_screens_drag_bypass_note)
         if not owner.own_screens_drag_bypass_switch.isEnabled():
             attach_note(drag, owner.own_screens_platform_note)
 
-        # The local strip still receives live pressure and settings updates. Keep its
-        # layout and visibility together in the retained module. The map now owns
-        # the distance setting, so don't mount the legacy switch a second time.
         self._convert_module(owner.own_screens_module)
 
         mode = self._section('mode', tr('How you cross'), '')

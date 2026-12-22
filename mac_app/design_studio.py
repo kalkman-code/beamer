@@ -177,20 +177,25 @@ class _Sheet(AppKit.NSView):
         return True
 
     def layout(self):
+        if self.owner is not None:
+            self.owner.arrange(self.bounds().size.width)
         objc.super(_Sheet, self).layout()
-        self.owner.arrange(self.bounds().size.width)
 
 
 class _RadioCell(widgets.Pressable):
     def acceptsFirstResponder(self):
+        if not self.enabled or not self.owner.keys:
+            return False
         selected = self.owner.value if self.owner.value in self.owner.keys else self.owner.keys[0]
-        return bool(self.enabled and self.choice == selected)
+        return self.choice == selected
 
     def keyDown_(self, event):
         if not self.enabled:
             return
         code = event.keyCode()
         if code in (123, 124, 125, 126):
+            if not self.owner.keys or self.choice not in self.owner.keys:
+                return
             delta = -1 if code in (123, 126) else 1
             vertical = code in (125, 126)
             if vertical and hasattr(self.owner, "vertical_choice"):
@@ -201,9 +206,12 @@ class _RadioCell(widgets.Pressable):
                 keys = self.owner.keys
                 step = delta * (self.owner.columns if vertical else 1)
                 value = keys[(keys.index(self.choice) + step) % len(keys)]
+            window = self.window()
+            if window is not None:
+                window.keyboard_navigation = True
             self.owner.choose(value)
-            if self.window() is not None:
-                self.window().makeFirstResponder_(self.owner.radio_cells[value])
+            if window is not None:
+                window.makeFirstResponder_(self.owner.radio_cells[value])
         else:
             objc.super(_RadioCell, self).keyDown_(event)
 
@@ -211,10 +219,15 @@ class _RadioCell(widgets.Pressable):
 class _ScopeCell(_RadioCell):
     def keyDown_(self, event):
         if self.enabled and event.keyCode() in (125, 126):
+            if not self.owner.keys or self.choice not in self.owner.keys:
+                return
             value = self.owner.vertical_choice(self.choice, 1 if event.keyCode() == 125 else -1)
+            window = self.window()
+            if window is not None:
+                window.keyboard_navigation = True
             self.owner.choose(value)
-            if self.window() is not None:
-                self.window().makeFirstResponder_(self.owner.radio_cells[value])
+            if window is not None:
+                window.makeFirstResponder_(self.owner.radio_cells[value])
         else:
             objc.super(_ScopeCell, self).keyDown_(event)
 
@@ -307,6 +320,7 @@ class StyleSheet:
             cell.setTranslatesAutoresizingMaskIntoConstraints_(True)
             cell.setAccessibilityLabel_(tr("Choose {name}").format(name=title))
             picture = preview_factory(lambda entries=entries: effect_gallery.representative(entries, self.value))
+            picture.setAccessibilityElement_(False)
             for constraint in list(picture.constraints()):
                 if constraint.firstAttribute() in (AppKit.NSLayoutAttributeWidth, AppKit.NSLayoutAttributeHeight):
                     constraint.setActive_(False)
@@ -615,6 +629,8 @@ class _VariantSlider(AppKit.NSSlider):
 
     def keyDown_(self, event):
         if self.isEnabled() and event.keyCode() in (123, 124, 125, 126):
+            if self.window() is not None:
+                self.window().keyboard_navigation = True
             delta = -1 if event.keyCode() in (123, 125) else 1
             self.setIntValue_(max(0, min(2, self.intValue() + delta)))
             self.owner._slider_changed()

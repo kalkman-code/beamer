@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import platform
 import plistlib
 import re
 import shlex
@@ -20,8 +21,15 @@ from core import updates
 TEAM_ID = "YNL35YT683"
 _TEAM_LINE = f"TeamIdentifier={TEAM_ID}"
 BUNDLE_ID = "uk.co.kalkman.beamer"
+_DEVELOPER_ID_REQUIREMENT = (
+    f'anchor apple generic and identifier "{BUNDLE_ID}" '
+    f'and certificate leaf[subject.OU] = "{TEAM_ID}" '
+    f'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+)
 MAX_DMG_BYTES = 150 * 1024 * 1024
+READY_TIMEOUT_SECONDS = 30
 _VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)\.[0-9]{1,4})?\Z")
+_MACOS_VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}\Z")
 _MARKER = ".beamer-update-owned"
 _MARKER_CONTENT = "Beamer updater\n"
 
@@ -37,6 +45,53 @@ def _run(command, runner):
     return result
 
 
+def _parse_macos_version(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not _MACOS_VERSION.fullmatch(text):
+        return None
+    parts = tuple(int(part) for part in text.split("."))
+    return parts + (0,) * (3 - len(parts))
+
+
+def _format_macos_version(version):
+    if version[2] == 0:
+        return f"{version[0]}.{version[1]}"
+    return f"{version[0]}.{version[1]}.{version[2]}"
+
+
+def _required_macos_version(metadata, arch):
+    by_arch = metadata.get("LSMinimumSystemVersionByArchitecture")
+    if by_arch is not None:
+        if not isinstance(by_arch, dict):
+            raise UpdateInstallError("The update bundle has an invalid minimum macOS version")
+        if arch in by_arch:
+            parsed = _parse_macos_version(by_arch[arch])
+            if parsed is None:
+                raise UpdateInstallError("The update bundle has an invalid minimum macOS version")
+            return parsed
+    minimum = metadata.get("LSMinimumSystemVersion")
+    if minimum is None:
+        return None
+    parsed = _parse_macos_version(minimum)
+    if parsed is None:
+        raise UpdateInstallError("The update bundle has an invalid minimum macOS version")
+    return parsed
+
+
+def _check_minimum_os(metadata, host_os=None, arch=None):
+    current_raw = platform.mac_ver()[0] if host_os is None else host_os
+    current = _parse_macos_version(current_raw)
+    if current is None:
+        return
+    required = _required_macos_version(metadata, platform.machine() if arch is None else arch)
+    if required is not None and current < required:
+        raise UpdateInstallError(
+            f"This update requires macOS {_format_macos_version(required)} or later"
+        )
+
+
 def _verify_bundle(bundle, runner, version=None):
     resolved = bundle.resolve(strict=True)
     if bundle.is_symlink() or resolved != bundle:
@@ -44,9 +99,15 @@ def _verify_bundle(bundle, runner, version=None):
     for path in bundle.rglob("*"):
         if path.is_symlink() and not path.resolve(strict=True).is_relative_to(resolved):
             raise UpdateInstallError("The update bundle contains an escaping symlink")
-    _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(bundle)], runner)
+    _run(["/usr/bin/codesign", "--verify", "--deep", "--strict",
+          f"-R={_DEVELOPER_ID_REQUIREMENT}", str(bundle)], runner)
     details = _run(["/usr/bin/codesign", "-dv", "--verbose=4", str(bundle)], runner)
-    if _TEAM_LINE not in ((details.stdout or "") + "\n" + (details.stderr or "")).splitlines():
+    detail_lines = ((details.stdout or "") + "\n" + (details.stderr or "")).splitlines()
+    if (
+        _TEAM_LINE not in detail_lines
+        or "Signature=adhoc" in detail_lines
+        or not any(line.startswith("Authority=Developer ID Application: ") for line in detail_lines)
+    ):
         raise UpdateInstallError("The app is not signed by the expected Developer ID team")
     with (bundle / "Contents" / "Info.plist").open("rb") as stream:
         metadata = plistlib.load(stream)
@@ -55,6 +116,8 @@ def _verify_bundle(bundle, runner, version=None):
             or metadata.get("CFBundleShortVersionString") != actual.split("-")[0]
             or version is not None and actual != version):
         raise UpdateInstallError("The app version or identity does not match the offered release")
+    if version is not None:
+        _check_minimum_os(metadata)
     return actual
 
 
@@ -102,9 +165,11 @@ def _replacement_script(target, staged, stage, workdir, pid, version, old_versio
         'test -f "$stage/.beamer-update-owned"',
         'test "$(cat "$stage/.beamer-update-owned")" = "Beamer updater"',
         "verify() {",
-        '  /usr/bin/codesign --verify --deep --strict "$1" || return 1',
+        f'  /usr/bin/codesign --verify --deep --strict -R={quote(_DEVELOPER_ID_REQUIREMENT)} "$1" || return 1',
         '  details=$(/usr/bin/codesign -dv --verbose=4 "$1" 2>&1) || return 1',
         f"  printf '%s\\n' \"$details\" | /usr/bin/grep -Fxq {quote(_TEAM_LINE)} || return 1",
+        '  printf \'%s\\n\' "$details" | /usr/bin/grep -Eq \'^Authority=Developer ID Application: .+\' || return 1',
+        '  if printf \'%s\\n\' "$details" | /usr/bin/grep -Fxq \'Signature=adhoc\'; then return 1; fi',
         '  test "$(cat "$1/Contents/Resources/VERSION")" = "$2" || return 1',
         f"  test \"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$1/Contents/Info.plist\")\" = {quote(BUNDLE_ID)} || return 1",
         "}",
@@ -154,7 +219,7 @@ class PreparedUpdate:
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True, close_fds=True)
             self._child = child
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + READY_TIMEOUT_SECONDS
             while time.monotonic() < deadline:
                 if (self._workdir / "ready").is_file():
                     if child.poll() is not None:
