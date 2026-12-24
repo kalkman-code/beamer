@@ -16,9 +16,8 @@ STARTERS = {"Popen", "run", "call", "check_call", "check_output", "getoutput", "
 
 # (file, function): why the call cannot open a window on Windows.
 NOT_ON_WINDOWS = {
-    ("core/audio_linux.py", "_window_apps"): "Linux xprop",
     ("core/audio_linux.py", "query"): "Linux xprop",
-    ("core/audio_linux.py", "_raw_options"): "Linux PipeWire pw-record",
+    ("core/audio_linux.py", "_recorder_help"): "Linux PipeWire pw-record",
     ("core/audio_linux.py", "_document"): "Linux pw-dump",
     ("core/audio_linux.py", "_start"): "Linux PipeWire",
     ("core/audio_linux.py", "playback_mic"): "Linux PipeWire pw-play and pw-dump",
@@ -29,8 +28,8 @@ NOT_ON_WINDOWS = {
     ("core/audio_native_sender.py", "run"): "passes file descriptors (pass_fds), which Windows refuses",
     ("core/server_actions.py", "_execute"): "POSIX server actions (cwd '/', start_new_session)",
     ("core/update_download.py", "__init__"): "macOS /usr/bin/curl",
-    ("win_app/effect_overlay.py", "system_reduced_motion"): "Linux desktop settings readers",
-    ("win_app/portal_capture_qt.py", "_linux_safe"): "Linux loginctl",
+    ("win_app/effect_overlay.py", "_linux_reduced_motion"): "Linux desktop settings readers",
+    ("win_app/portal_capture_qt.py", "_linux_local_session"): "Linux loginctl",
     ("win_app/beam_native_win.py", "open_app"):
         "starts the reviewed app the user asked Beamer to open, which must appear as it normally does",
     ("win_app/beam_native_win.py", "_launch_object"):

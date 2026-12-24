@@ -27,7 +27,7 @@ class ReceiveAwakeTests(unittest.TestCase):
             with self.subTest(previous=previous):
                 order.clear()
                 host = Mock(_receive_awake=old, _lock=threading.RLock(),
-                            _running_for=previous, _controller=Mock(own_port=24830))
+                            _running_for=previous, _session_away=False, _controller=Mock(own_port=24830))
                 host.server.stop.side_effect = lambda: order.append("stop")
                 host.server.start.side_effect = lambda port: order.append(("start", port))
                 namespace["sync"](host, Mock())

@@ -41,6 +41,7 @@ import collections
 import ctypes
 import ctypes.util
 import logging
+import queue
 import select
 import socket
 import struct
@@ -73,7 +74,9 @@ from capture_win import (  # noqa: F401  (re-exported for the bridge, which read
     mouse_event,
     wheel_notches,
 )
-from core import key_routes, keytable
+from core import key_names, key_routes, keytable
+from core.i18n import tr
+import lock_watch_linux
 import x11_seams
 
 LOGGER = logging.getLogger(__name__)
@@ -113,6 +116,12 @@ STALL_SECONDS = 2.0
 # How long a let-go grab's span is kept: every event from inside it has been read long before, and a
 # span kept for ever would match again once the 16-bit sequence number came round.
 SPAN_KEEP_SECONDS = 5.0
+HOLD_WAIT_SECONDS = 0.3
+HOLD_RETRY_SECONDS = 0.01
+HOLD_REFUSED_SECONDS = 2.0
+HOLD_KEEP_SECONDS = 0.25
+PLAYED_GRACE_SECONDS = 0.5
+LOCK_YIELD_SECONDS = 2.0
 
 # Wire names by evdev code, Mac-shaped as capture_win's: this keyboard's Ctrl is "cmd" and its Super
 # key "ctrl", the Semantic style the sender swaps back to physical names.
@@ -164,14 +173,14 @@ def input_title(entry: str) -> str:
     """The name an ignored-inputs entry is shown under."""
     kind, _, value = entry.partition(":")
     if kind == "button":
-        return BUTTON_TITLES.get(value, f"Button {value}")
+        return tr(BUTTON_TITLES[value]) if value in BUTTON_TITLES else tr("Button {number}").format(number=value)
     if kind == "key" and value.isdigit():
         code = int(value)
         if code in VK_TITLES:
-            return VK_TITLES[code]
+            return key_names.shown(VK_TITLES[code])
         if code in keytable.EVDEV_US:
             return keytable.EVDEV_US[code].upper()
-        return f"Key {code}"
+        return tr("Key {number}").format(number=code)
     return entry
 
 
@@ -321,6 +330,9 @@ class _Connection:
             self._cursor = pixmap.create_cursor(pixmap, (0, 0, 0), (0, 0, 0), 0, 0)
             gc.free()
             pixmap.free()
+            self._wake_out, self._wake_in = socket.socketpair()
+            self._wake_out.setblocking(False)
+            self._wake_in.setblocking(False)
             self.display.sync()
         except Exception:
             try:
@@ -333,7 +345,8 @@ class _Connection:
     def events(self, timeout: float) -> list:
         display = self.display
         if not display.pending_events():
-            select.select([display.fileno()], [], [], timeout)
+            if self._wake_out in select.select([display.fileno(), self._wake_out], [], [], timeout)[0]:
+                self._drain_wake()
         found = []
         while len(found) < MAX_BATCH and display.pending_events():
             event = display.next_event()
@@ -358,6 +371,19 @@ class _Connection:
                       and event.detail == grab_code):
                     found.append(("beam", grab_kind, event.detail, kind == self._X.KeyPress))
         return found
+
+    def _drain_wake(self) -> None:
+        try:
+            while self._wake_out.recv(64):
+                pass
+        except OSError:
+            pass
+
+    def wake(self) -> None:
+        try:
+            self._wake_in.send(b"x")
+        except OSError:
+            pass
 
     def _generic(self, event) -> list:
         kind = event.evtype
@@ -550,6 +576,8 @@ class _Connection:
             finally:
                 self.keymap.close()
         finally:
+            self._wake_out.close()
+            self._wake_in.close()
             self.display.close()
 
     def configure_seams(self, monitors, resistance_px: int, enabled: bool = True,
@@ -596,6 +624,13 @@ class _Connection:
                     LOGGER.exception("Could not remove X11 seam barriers after setup failed")
                 self._seam_controller = None
             return False
+
+class _HoldRequest:
+    def __init__(self, keyboard: bool, pointer: bool) -> None:
+        self.keyboard, self.pointer = keyboard, pointer
+        self.done = threading.Event()
+        self.held = self.abandoned = False
+
 
 class Hooks:
     """The listener, the grab and the thread that owns both, with capture_win.Hooks' callbacks:
@@ -652,6 +687,18 @@ class Hooks:
         # Called on the capture thread with the exception when capture stops on its own after it
         # started (the X server gone, the watchdog), so input can come home.
         self.on_failure: Optional[Callable[[BaseException], None]] = None
+        self.on_hold_lost: Optional[Callable[[], None]] = None
+        self.on_desktop_lock: Optional[Callable[[], None]] = None
+        self._lock_watch = None
+        self._hold_requests: "queue.SimpleQueue[_HoldRequest]" = queue.SimpleQueue()
+        self._hold_kept: Tuple[frozenset, float] = (frozenset(), 0.0)
+        self._hold_refused_at: Optional[float] = None
+        self._yield_until = 0.0
+        self._played_at: Optional[float] = None
+        self._replaying = False
+        self._grab_unseen: Dict[int, int] = {}
+        self._kept_keys: set = set()
+        self._kept_buttons: set = set()
         self._refused_said = False
         self._carry = [0.0, 0.0]
         self._scroll_carry: Dict[Tuple[int, int], float] = {}
@@ -760,6 +807,65 @@ class Hooks:
         return (connection is not None and getattr(connection, "_seam_controller", None) is not None
                 and not getattr(connection, "_seam_unavailable", True))
 
+    def hold_for_crossing(self, keyboard: bool = True, pointer: bool = True) -> bool:
+        thread = self._thread
+        if threading.current_thread() is thread:
+            return self._hold_now(keyboard, pointer)
+        if thread is None or not thread.is_alive() or self._stopping.is_set():
+            return False
+        request = _HoldRequest(keyboard, pointer)
+        self._hold_requests.put(request)
+        self._wake()
+        if not request.done.wait(HOLD_WAIT_SECONDS + 4 * TICK_SECONDS):
+            request.abandoned = True
+        return request.held and not request.abandoned
+
+    def yield_devices(self, seconds: float) -> None:
+        self._yield_until = time.monotonic() + seconds
+        self._wake()
+
+    def _wake(self) -> None:
+        wake = getattr(self._connection, "wake", None)
+        if callable(wake):
+            wake()
+
+    def _answer_holds(self) -> None:
+        while True:
+            try:
+                request = self._hold_requests.get_nowait()
+            except queue.Empty:
+                return
+            if not request.abandoned and self._hold_now(request.keyboard, request.pointer):
+                self._hold_kept = (frozenset(device.deviceid for device in self._selected(request.keyboard, request.pointer)),
+                                   time.monotonic() + HOLD_KEEP_SECONDS)
+                request.held = True
+            request.done.set()
+
+    def _selected(self, keyboard: bool, pointer: bool) -> List[Device]:
+        return [device for device in self._masters
+                if (device.use == XI_MASTER_KEYBOARD and keyboard) or (device.use == XI_MASTER_POINTER and pointer)]
+
+    def _holds(self, devices) -> bool:
+        return {device.deviceid for device in devices} <= {device.deviceid for device in self._grabbed}
+
+    def _hold_now(self, keyboard: bool, pointer: bool) -> bool:
+        devices = self._selected(keyboard, pointer)
+        now = time.monotonic()
+        if not devices or now < self._yield_until:
+            return False
+        recent = self._hold_refused_at is not None and now - self._hold_refused_at < HOLD_REFUSED_SECONDS
+        deadline = now if recent else now + HOLD_WAIT_SECONDS
+        while not self._holds(devices):
+            self._take([device for device in devices if device not in self._grabbed])
+            if self._holds(devices):
+                break
+            if time.monotonic() >= deadline or self._stopping.is_set() or time.monotonic() < self._yield_until:
+                self._hold_refused_at = time.monotonic()
+                return False
+            time.sleep(HOLD_RETRY_SECONDS)
+        self._hold_refused_at = None
+        return True
+
     @property
     def grabbed(self) -> bool:
         return bool(self._grabbed)
@@ -780,8 +886,23 @@ class Hooks:
             raise RuntimeError("The input hooks did not start within five seconds")
         if self._failure is not None:
             raise self._failure
+        self._stop_lock_watch()
+        if self.on_desktop_lock is not None:
+            self._lock_watch = lock_watch_linux.LockWatch(self._desktop_locking)
+            self._lock_watch.start()
+
+    def _stop_lock_watch(self) -> None:
+        watch, self._lock_watch = self._lock_watch, None
+        if watch is not None:
+            watch.stop()
+
+    def _desktop_locking(self) -> None:
+        self.yield_devices(LOCK_YIELD_SECONDS)
+        if self.on_desktop_lock is not None:
+            self.on_desktop_lock()
 
     def stop(self) -> None:
+        self._stop_lock_watch()
         self._stopping.set()
         thread = self._thread
         if thread is None:
@@ -824,6 +945,7 @@ class Hooks:
                 self._sync_key_routes()
                 self._sync_beam_pointer_grab()
                 self._beat = time.monotonic()
+                self._answer_holds()
                 self._tick()
         except Exception as exc:
             LOGGER.exception("Keyboard and mouse capture stopped")
@@ -852,6 +974,9 @@ class Hooks:
                 except Exception:
                     LOGGER.exception("The capture connection did not close cleanly")
             self._connection = None
+            self._grab_unseen.clear()
+            self._kept_keys.clear()
+            self._kept_buttons.clear()
             self._follow_caps = False
             self._sent_caps_lock = None
             self._stopping.set()
@@ -882,15 +1007,35 @@ class Hooks:
         except Exception:
             keyboard = pointer = False
             LOGGER.exception("Could not tell whether input is away; letting go")
+        away = keyboard or pointer
         keyboard = keyboard or bool(self._route_down)
         self._sync_seams(not pointer)
-        wanted = [device for device in self._masters
-                  if (device.use == XI_MASTER_KEYBOARD and keyboard)
-                  or (device.use == XI_MASTER_POINTER and pointer)]
+        wanted = self._selected(keyboard, pointer)
+        now = time.monotonic()
+        if now < self._yield_until:
+            wanted = []
+        elif away:
+            self._hold_kept = (frozenset(), 0.0)
+        elif now < self._hold_kept[1]:
+            wanted = [device for device in self._masters if device in wanted or device.deviceid in self._hold_kept[0]]
         if {device.deviceid for device in wanted} != {device.deviceid for device in self._grabbed}:
             self._let_go()
             if wanted:
                 self._take(wanted)
+                if away and not self._holds(wanted):
+                    self._hold_lost()
+
+    def _hold_lost(self) -> None:
+        if self.on_hold_lost is None:
+            return
+        if self._played_keys or self._played_buttons or (
+                self._played_at is not None and time.monotonic() - self._played_at < PLAYED_GRACE_SECONDS):
+            return
+        LOGGER.info("The keyboard and mouse cannot be held; input comes home")
+        try:
+            self.on_hold_lost()
+        except Exception:
+            LOGGER.exception("Could not bring input home")
 
     def _sync_seams(self, enabled: bool) -> None:
         configure = getattr(self._connection, "configure_seams", None)
@@ -942,7 +1087,9 @@ class Hooks:
         if serial is None:
             return False
         spans = self._spans.setdefault(device.deviceid, collections.deque(maxlen=8))
-        spans.append([serial, None, None])
+        spans.append([serial, None, None, False])
+        if not self._replaying:
+            self._grab_unseen[device.deviceid] = serial
         self._grabbed.append(device)
         return True
 
@@ -965,6 +1112,33 @@ class Hooks:
         for device in list(self._grabbed):
             self._let_go_of(device)
 
+    def _note_sequence(self, sequence: int) -> None:
+        for master, serial in list(self._grab_unseen.items()):
+            if _at_or_after(sequence, serial):
+                del self._grab_unseen[master]
+        for spans in self._spans.values():
+            if spans and spans[-1][1] is None and not spans[-1][3]:
+                spans[-1][3] = 0x4000 <= (sequence - spans[-1][0]) & 0xFFFF < 0x8000
+
+    def _pointer_held(self) -> bool:
+        return any(device.use == XI_MASTER_POINTER for device in self._grabbed)
+
+    def _pointer_wanted(self) -> bool:
+        return self._is_away(1)
+
+    def _went_here(self, master: int, device_use: int) -> bool:
+        if not self._is_away(0 if device_use == XI_MASTER_KEYBOARD else 1):
+            return False
+        return master in self._grab_unseen or not any(device.deviceid == master for device in self._grabbed)
+
+    def _is_away(self, category: int) -> bool:
+        predicates = self._device_predicates
+        predicate = predicates[category] if predicates is not None else self._predicate
+        try:
+            return predicate is not None and bool(predicate())
+        except Exception:
+            return False
+
     def _inside(self, master: int, sequence: int) -> bool:
         """Whether an event from `master` stamped `sequence` was made while this client held it."""
         spans = self._spans.get(master)
@@ -973,8 +1147,8 @@ class Hooks:
         now = time.monotonic()
         while spans and spans[0][2] is not None and now - spans[0][2] > SPAN_KEEP_SECONDS:
             spans.popleft()
-        for first, after, _closed in spans:
-            if _at_or_after(sequence, first) and (after is None or not _at_or_after(sequence, after)):
+        for first, after, _closed, seen in spans:
+            if (seen or _at_or_after(sequence, first)) and (after is None or not _at_or_after(sequence, after)):
                 return True
         return False
 
@@ -1002,6 +1176,7 @@ class Hooks:
     def _replay(self, device_use: int, play: Callable[[object], None]) -> None:
         """Play one event here that a grab kept from every app: the grab is let go around it, so
         XTest's copy reaches the focused window, then taken again, all of it or none."""
+        self._played_at = time.monotonic()
         held = next((device for device in self._grabbed if device.use == device_use), None)
         selected = set(self._route_codes) if device_use == XI_MASTER_KEYBOARD else set()
         if selected:
@@ -1013,7 +1188,12 @@ class Hooks:
         except Exception:
             LOGGER.exception("Could not play an input on this machine")
         finally:
-            if held is not None and not self._grab_one(held):
+            self._replaying = True
+            try:
+                refused = held is not None and not self._grab_one(held)
+            finally:
+                self._replaying = False
+            if refused:
                 self._let_go()
                 if self._route_down and self._route_cancel is not None:
                     self._route_cancel()
@@ -1044,7 +1224,10 @@ class Hooks:
                 self._key(detail, down, None, None, True)
         elif kind == "raw":
             _, evtype, detail, sourceid, flags, raw, master, sequence = event
+            self._note_sequence(sequence)
             if self.drop_injected and sourceid in self._xtest:
+                if evtype == XI_RAW_MOTION:
+                    self._last_pointer_position = None
                 return
             if evtype in (XI_RAW_KEY_PRESS, XI_RAW_KEY_RELEASE):
                 if self._is_beam_key(detail):
@@ -1060,19 +1243,37 @@ class Hooks:
                         and (evtype == XI_RAW_KEY_PRESS or detail not in self._played_keys)):
                     return
                 if not self._inside(master, sequence):  # inside a grab, its key event says it
+                    if self._kept(self._kept_keys, detail, evtype == XI_RAW_KEY_PRESS, master, XI_MASTER_KEYBOARD):
+                        return
                     self._key(detail, evtype == XI_RAW_KEY_PRESS, None, None, False)
             elif evtype in (XI_RAW_BUTTON_PRESS, XI_RAW_BUTTON_RELEASE):
                 if self._is_beam_button(detail):
                     return
-                self._button(detail, evtype == XI_RAW_BUTTON_PRESS, flags, self._inside(master, sequence))
+                inside = self._inside(master, sequence)
+                if self._kept(self._kept_buttons, detail, evtype == XI_RAW_BUTTON_PRESS, None if inside else master,
+                              XI_MASTER_POINTER):
+                    return
+                self._button(detail, evtype == XI_RAW_BUTTON_PRESS, flags, inside)
             elif evtype == XI_RAW_MOTION:
+                held = self._pointer_held()
+                if held and not self._inside(master, sequence):
+                    return
                 self._motion(sourceid, raw)
+                if not held and not self._refused_said and self._pointer_wanted():
+                    self._tick()
         elif kind == "key":
             _, down, detail, sourceid, flags, mods, group, master, sequence = event
+            self._note_sequence(sequence)
             if self.drop_injected and sourceid in self._xtest:
                 return
             if detail in self._route_raw_released:
                 self._route_raw_released.discard(detail)
+                if not down:
+                    return
+            if detail in self._kept_keys:
+                if down and flags & XI_KEY_REPEAT:
+                    return
+                self._kept_keys.discard(detail)
                 if not down:
                     return
             if down and detail in self._route_codes and not self._inside(master, sequence):
@@ -1095,6 +1296,18 @@ class Hooks:
             if self._route_down and self._route_cancel is not None:
                 self._route_cancel()
             self._route_config = None
+
+    def _kept(self, kept: set, detail: int, down: bool, master: Optional[int], device_use: int) -> bool:
+        if down:
+            kept.discard(detail)
+            if master is None or not self._went_here(master, device_use):
+                return False
+            kept.add(detail)
+            return True
+        if detail in kept:
+            kept.discard(detail)
+            return True
+        return False
 
     def _key(self, keycode: int, down: bool, mods: Optional[int], group: Optional[int], swallowed: bool,
              repeat: bool = False) -> None:

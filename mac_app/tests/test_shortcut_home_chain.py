@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from bridge import KVMController
 from core import protocol
+from core.tests import waiting
 from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, crossing_config, quiet_logger, settle, stop_controller
 from fake_link import OTHER_ID, PEER_ID, FakeLink
 
@@ -181,7 +182,7 @@ class DoubleTapChainTests(Chain):
             worker = threading.Thread(target=step_3, daemon=True)
             worker.start()
             self.double_tap()
-            worker.join(2)
+            worker.join(waiting.HANG_SECONDS)
             settle(c)
             self.assertEqual(c.redirecting, c.owner.away)
             lost += c.redirecting

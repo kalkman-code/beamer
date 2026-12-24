@@ -11,8 +11,10 @@ import unittest
 from unittest import mock
 
 from core import file_promise
+from core.tests import made_up_time, waiting
 
 
+@made_up_time.each_test
 @unittest.skipUnless(sys.platform == "darwin", "Finder promise publication uses macOS renamex_np")
 class FilePromiseTests(unittest.TestCase):
     def setUp(self):
@@ -59,14 +61,14 @@ class FilePromiseTests(unittest.TestCase):
             worker = threading.Thread(target=lambda: self._copy(errors, source, destination))
             worker.start()
             try:
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(waiting.happened(entered))
                 copied = list((self.root / "drop").rglob("source.bin"))
                 self.assertEqual([b"a" * (1024 * 1024)], [path.read_bytes() for path in copied])
                 self.assertNotEqual([destination], copied)
                 self.assertFalse(destination.exists())
             finally:
                 release.set()
-                worker.join(2)
+                waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual([], errors)
         self.assertEqual(payload, destination.read_bytes())
@@ -111,10 +113,10 @@ class FilePromiseTests(unittest.TestCase):
         with mock.patch.object(file_promise, "_rename_exclusive", side_effect=race):
             worker = threading.Thread(target=lambda: self._copy(errors, source, destination))
             worker.start()
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(waiting.happened(entered))
             destination.write_text("other writer")
             release.set()
-            worker.join(2)
+            waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual(1, len(errors))
         self.assertEqual("other writer", destination.read_text())

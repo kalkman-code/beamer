@@ -12,14 +12,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "mac_app"))
-from core import desk_power, feature_flags, protocol
+from core import peerlist, desk_power, feature_flags, protocol
 import settings_store
 
 
 def method(name, **namespace):
     tree = ast.parse((ROOT / "mac_app/machines_panel.py").read_text())
     node = next(item for item in ast.walk(tree) if isinstance(item, ast.FunctionDef) and item.name == name)
-    environment = {"tr": lambda text: text, "desk_power": desk_power, **namespace}
+    environment = {"tr": lambda text: text, "desk_power": desk_power, "peerlist": peerlist, **namespace}
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(ROOT / "mac_app/machines_panel.py"), "exec"), environment)
     return environment[name]
 
@@ -98,6 +98,10 @@ class PowerGrantTests(unittest.TestCase):
         switches[0].callback(False)
         panel._desk_power.assert_called_once_with(self.peer["token"], "allow_awake", False)
         self.assertEqual(switches[0].view.label, "Studio: Allow it to keep this screen awake")
+        switches.clear()
+        Switch.set_enabled = lambda self, on: setattr(self, "enabled", on)
+        method("_power_controls", widgets=widgets)(panel, {**peer, "group_id": "g"}, "Studio")
+        self.assertEqual({(False, False)}, {(switch.value, switch.enabled) for switch in switches})
 
 
 if __name__ == "__main__":

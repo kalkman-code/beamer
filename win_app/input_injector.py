@@ -41,14 +41,36 @@ _problem_logged = None
 _problem_notified = {}
 PROBLEM_REARM_SECONDS = 3600
 _problem_lock = threading.Lock()
+RELEASE_DESKTOP = "BeamerRelease-"
+desktop_gate = threading.Lock()
 
 
 def report_input_problem(blocker=None, *, operation="input", error=None) -> None:
-    global _problem_at, _problem_logged
+    global _problem_logged
     blocker = blocker if blocker is not None else foreground_blocker()
     with _problem_lock:
         log_problem = blocker.key != _problem_logged
         _problem_logged = blocker.key
+    if log_problem:
+        LOGGER.warning(
+            "%s refused (last_error=%s): process=%r pid=%s class=%r elevated=%s integrity=%s query_error=%s",
+            operation, error, blocker.process_name, blocker.pid, blocker.window_class,
+            blocker.elevated, blocker.integrity, blocker.query_error,
+        )
+    kind = blocker.blocking(receiver_elevated=is_elevated())
+    blocked = on_blocked
+    if kind is None or blocked is None:
+        notify_input_problem(blocker)
+        return
+    try:
+        blocked(blocker, kind)
+    except Exception:
+        LOGGER.exception("Could not report the blocked input")
+
+
+def notify_input_problem(blocker) -> None:
+    global _problem_at
+    with _problem_lock:
         now = time.monotonic()
         told = _problem_notified.get(blocker.key)
         notify = on_problem if (on_problem is not None and (told is None or now - told >= PROBLEM_REARM_SECONDS)
@@ -56,22 +78,8 @@ def report_input_problem(blocker=None, *, operation="input", error=None) -> None
         if notify is not None:
             _problem_at = now
             _problem_notified[blocker.key] = now
-    if log_problem:
-        LOGGER.warning(
-            "%s refused (last_error=%s): process=%r pid=%s class=%r elevated=%s integrity=%s query_error=%s",
-            operation, error, blocker.process_name, blocker.pid, blocker.window_class,
-            blocker.elevated, blocker.integrity, blocker.query_error,
-        )
-    elevated = is_elevated()
     if notify is not None:
-        notify(blocker.message(receiver_elevated=elevated))
-    kind = blocker.blocking(receiver_elevated=elevated)
-    blocked = on_blocked
-    if kind is not None and blocked is not None:
-        try:
-            blocked(blocker, kind)
-        except Exception:
-            LOGGER.exception("Could not report the blocked input")
+        notify(blocker.message(receiver_elevated=is_elevated()))
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -189,10 +197,11 @@ def _send_input(*inputs: INPUT) -> None:
         raise RuntimeError("Win32 SendInput is only available on Windows")
     count = len(inputs)
     array = (INPUT * count)(*inputs)
-    ctypes.set_last_error(0)
-    sent = user32.SendInput(count, array, ctypes.sizeof(INPUT))
-    if sent != count:
+    with desktop_gate:
+        ctypes.set_last_error(0)
+        sent = user32.SendInput(count, array, ctypes.sizeof(INPUT))
         error = ctypes.get_last_error() or None
+    if sent != count:
         blocker = foreground_blocker()
         report_input_problem(blocker, operation="SendInput", error=error)
         if blocker.window_class == GAMEINPUT_WINDOW_CLASS:
@@ -498,7 +507,12 @@ def plan_key_inputs(
         if not down:
             return [(0, ord(ch), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
         if place is not None:
-            vk = place[0]
+            vk, here = place
+            if (caps_lock is not None and here and here.isalpha() and ch.isalpha() and not mods_down & CHORD_KEYS
+                    and (bool(mods_down & SHIFT_KEYS) ^ caps_lock) != ch.isupper()):
+                typed = here.upper() if ch.isupper() else here.lower()
+                if len(typed) == 1:
+                    return [(0, ord(typed), KEYEVENTF_UNICODE)]
             char_vk_down[ch] = vk
             return [(vk, scan_lookup(vk), keyup_flag)]
         if result == -1:

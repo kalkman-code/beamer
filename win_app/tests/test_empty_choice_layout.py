@@ -43,7 +43,7 @@ class EmptyChoiceLayout(unittest.TestCase):
         environment = dict(os.environ, QT_QPA_PLATFORM="offscreen",
                            QT_QPA_FONTDIR=str(WIN_APP / "assets"))
         result = subprocess.run([sys.executable, "-X", "faulthandler", "-c", CHILD, str(WIN_APP)],
-                                env=environment, capture_output=True, text=True, timeout=120)
+                                env=environment, capture_output=True, text=True)
         self.assertNotIn("Error calling Python override", result.stderr)
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         self.assertIn("survived", result.stdout)

@@ -1,4 +1,6 @@
 setuptools>=68,<81
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
 pyobjc-framework-Quartz==12.2.2
 pyobjc-framework-ScreenCaptureKit==12.2.2
 pyobjc-framework-ApplicationServices==12.2.2

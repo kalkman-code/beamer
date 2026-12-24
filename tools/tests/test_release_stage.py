@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from core.tests import waiting
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,7 +61,7 @@ class ReleaseAssetAdmissionTests(unittest.TestCase):
 
     def run_stage(self):
         return subprocess.run(["bash", str(self.script), SHA, str(self.assets), SHA],
-                              env=self.env, capture_output=True, text=True, timeout=10)
+                              env=self.env, capture_output=True, text=True, timeout=waiting.HANG_SECONDS)
 
     def test_complete_relocated_release_reaches_source_staging(self):
         result = self.run_stage()
@@ -110,7 +111,7 @@ class ReleaseAssetAdmissionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 71, result.stdout + result.stderr)
         sums = next((self.base / "stage").glob("*/assets/SHA256SUMS")).read_text().splitlines()
         self.assertEqual([line.split("  ")[1] for line in sums],
-                         [self.names[i] for i in (0, 5, 1, 2, 3, 4, 6, 7)])
+                         [("./" if i == 1 else "") + self.names[i] for i in (0, 5, 1, 2, 3, 4, 6, 7)])
         for line in sums:
             digest, name = line.split("  ")
             self.assertEqual(digest, hashlib.sha256((self.assets / name).read_bytes()).hexdigest())
@@ -132,15 +133,23 @@ class ReleaseAssetAdmissionTests(unittest.TestCase):
         names = [n.replace(VERSION, stable) for n in self.names]
         for name in names:
             (self.assets / name).write_bytes(name.encode())
-        env = dict(self.env, TEST_VERSION=stable)
+        commands = self.base / "commands"
+        for tool, code in (("codesign", 0), ("xcrun", 0), ("osslsigncode", 1)):
+            stub = commands / tool
+            stub.write_text(f'#!/bin/bash\nprintf "%s\\n" "{tool} $*" >> "$TEST_CALLS"\nexit {code}\n')
+            stub.chmod(0o755)
+        calls = self.base / "calls"
+        env = dict(self.env, TEST_VERSION=stable, TEST_CALLS=str(calls))
         result = subprocess.run(["bash", str(self.script), SHA, str(self.assets), SHA],
-                                env=env, capture_output=True, text=True, timeout=10)
+                                env=env, capture_output=True, text=True, timeout=waiting.HANG_SECONDS)
+        self.assertEqual([line.split()[0] for line in calls.read_text().splitlines()],
+                         ["codesign", "xcrun", "osslsigncode"])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not signed by the Certum release certificate", result.stdout + result.stderr)
         self.assertNotIn("reached-source-staging", result.stdout)
         rehearsal = subprocess.run(["bash", str(self.script), SHA, str(self.assets), SHA],
                                    env=dict(env, STAGE_REHEARSAL="1", STAGE_OUT=str(self.base / "rehearsal")),
-                                   capture_output=True, text=True, timeout=10)
+                                   capture_output=True, text=True, timeout=waiting.HANG_SECONDS)
         self.assertEqual(rehearsal.returncode, 71, rehearsal.stdout + rehearsal.stderr)
         self.assertIn("REHEARSAL: Setup signature not checked", rehearsal.stdout)
 
@@ -165,7 +174,7 @@ class ReleaseAssetAdmissionTests(unittest.TestCase):
                    TEST_X_HASH=hashlib.sha256((self.assets / self.names[3]).read_bytes()).hexdigest(),
                    TEST_A_HASH=hashlib.sha256((self.assets / self.names[4]).read_bytes()).hexdigest())
         result = subprocess.run(["bash", "-e", "-c", fragment], env=env,
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=waiting.HANG_SECONDS)
         self.assertEqual(result.returncode, 71, result.stdout + result.stderr)
         self.assertIn("reached-flatpak-staging", result.stdout)
         self.assertNotIn("STAGED ", result.stdout)

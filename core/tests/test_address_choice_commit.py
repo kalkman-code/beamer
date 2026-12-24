@@ -73,9 +73,11 @@ class AddressCommitTests(unittest.TestCase):
         store = mock.Mock()
         methods = load_methods("mac_app/kvm_bridge_app.py", "ControlWindow", ("connect_",),
                                {"config_to_raw": lambda _: {"host": cfg.host}, "tr": lambda text: text,
-                                "SettingsError": ValueError})
+                                "SettingsError": ValueError,
+                                "peerlist": SimpleNamespace(first_desktop=lambda peers: peers[0])})
         window = methods()
         window.controller = SimpleNamespace(cfg=cfg, update_config=mock.Mock())
+        store.current.return_value = {"peers": [{}]}
         window.settings_store = store
         window._host_text = lambda: cfg.host
         window.port_field = SimpleNamespace(stringValue=lambda: "24820")

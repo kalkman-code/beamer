@@ -42,6 +42,7 @@ import widgets
 from core import feature_flags, keytable
 from core.i18n import tr
 from core.return_edge import Rect
+from core.tests import waiting
 from phone_features_fixture import phone_features
 import test_settings_layout_acceptance as layout_fixture
 
@@ -368,7 +369,7 @@ class RowCensusTests(unittest.TestCase):
         for _ in range(6):
             QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
             self.app.processEvents()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while any(getattr(view, "_motion_runs", {}).get("shown")
                   for view in self.window.findChildren(QWidget)) and time.monotonic() < deadline:
             QTest.qWait(10)
@@ -688,22 +689,14 @@ class RowCensusTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.before)
         self.assertEqual(failures, [], "\n".join(failures))
 
-    def wait_for_save(self, before, seconds=3.0, quiet=0.4):
-        """The settings file once it has changed from `before` and then stayed the same for
-        `quiet` seconds, or as it is when `seconds` run out."""
-        deadline = time.monotonic() + seconds
-        current = self.path.read_bytes()
-        while current == before and time.monotonic() < deadline:
-            QTest.qWait(50)
-            current = self.path.read_bytes()
-        if current == before:
-            return current
-        settled = time.monotonic()
-        while time.monotonic() - settled < quiet and time.monotonic() < deadline + quiet:
+    def wait_for_save(self, before, turns=60, quiet=8):
+        current, still = self.path.read_bytes(), 0
+        for _ in range(turns + quiet):
+            if current != before and still == quiet:
+                break
             QTest.qWait(50)
             latest = self.path.read_bytes()
-            if latest != current:
-                current, settled = latest, time.monotonic()
+            current, still = latest, still + 1 if latest == current else 0
         return current
 
     def change(self, widget, choice=None):

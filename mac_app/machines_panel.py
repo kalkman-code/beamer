@@ -29,8 +29,8 @@ import theme
 import widgets
 import mobile_onboarding
 from core import alpha as core_alpha
-from core import display_identity, disk_usage, feature_flags, pairing, peerlist, desk_power, ways as core_ways
-from core import protocol
+from core import display_identity, disk_usage, feature_flags, group_runtime, pairing, peerlist, desk_power, ways as core_ways
+from core import protocol, secure_driver
 
 
 class _MachineRowView(AppKit.NSView):
@@ -620,7 +620,7 @@ class MachinesPanel:
         for entry in peers:
             link = controller.links.get(entry["token"])
             ident = entry.get("id") or None
-            if entry.get("group_id") and not controller.book.group_input_allowed(ident):
+            if group_runtime.pending(controller.book, entry):
                 entry = dict(entry, _group_pending=True)
             rows.append(machines.row(
                 entry, names[entry["token"]],
@@ -1094,6 +1094,11 @@ class MachinesPanel:
             screen.view.setToolTip_(tr("The other computer approves screen access."))
             screen.view.setAccessibilityLabel_(tr('View screen of {name}').format(name=label))
             viewing_actions.addArrangedSubview_(screen.view)
+        if secure_driver.offered(entry):
+            secure = widgets.action_button(tr("Secure input"), lambda t=row.token: self._open_secure_input(t, label))
+            secure.view.setAccessibilityLabel_(tr("{name}: {control}").format(name=label, control=tr("Secure input")))
+            secure.view.focus_id = (row.token, "secure_input")
+            viewing_actions.addArrangedSubview_(secure.view)
         # State toggles are settings, so they read as rows; the strip below holds only actions.
         from grouped_settings import ChildWell, OptionRow
         toggle_well = ChildWell()
@@ -1323,7 +1328,9 @@ class MachinesPanel:
             translated = tr(title)
             switch = widgets.Switch(translated, on_change=lambda on, field=key, token=peer["token"]:
                                     self._desk_power(token, field, on))
-            switch.value = grant[key]
+            switch.value = grant[key] and peerlist.shares(peer)
+            if not peerlist.shares(peer):
+                switch.set_enabled(False)
             switch.view.focus_id = (peer["token"], "power_" + key)
             widgets.add(column, self._toggle_row(switch, translated, "",
                                                  tr("{name}: {control}").format(name=label, control=translated)))
@@ -1411,6 +1418,17 @@ class MachinesPanel:
             self.directions_open.add(token)
         self.refresh()
 
+    def _open_secure_input(self, token, label):
+        from secure_driver_panel import open_panel
+        entry = next((peer for peer in self.controller.book.peers() if peer.get("token") == token), None)
+        if entry is None or not secure_driver.offered(entry):
+            return
+        held = getattr(self, "secure_input_panel", None)
+        if held is not None:
+            held.close()
+        self.secure_input_panel = open_panel(self.controller.identity(), entry, label,
+                                             on_close=lambda: setattr(self, "secure_input_panel", None))
+
     def _confirm_computer_removal(self, token, label):
         alert = AppKit.NSAlert.alloc().init()
         alert.setAlertStyle_(AppKit.NSAlertStyleWarning)
@@ -1463,6 +1481,8 @@ class MachinesPanel:
             self.refresh()
             return
         if removed is not None:
+            if removed.get("platform") == "windows":
+                secure_driver.forget_later(self.controller.identity(), removed)
             self.logger.info("removed %s", peerlist.label_for([removed], token=token) or "a machine")
         self.owner.peers_changed()
         after = core_ways.way_back_state(self.settings_store.current())
@@ -1570,8 +1590,9 @@ class MachinesPanel:
         self.owner._reveal_pairing_sheet()
         self._cancel_code()
         service = self.service
-        if service is None:
-            message = tr("Pairing is unavailable on this Mac.")
+        if service is None or service.error:
+            message = (tr("Pairing is unavailable on this Mac.") if service is None
+                       else tr("Pairing is not available: {error}").format(error=service.error))
             self._say(message, "fault")
             self.nearby_status_label.set(message, ink="fault")
             self.nearby_status_label.view.setHidden_(False)
@@ -1871,7 +1892,7 @@ class MachinesPanel:
         service = self.service
         opened = self.network_help.view.isHidden()
         self.network_help.set(peerlist.network_pairing_help(
-            service.tcp_port if service is not None else pairing.PAIRING_PORT, self.controller.cfg.port))
+            service.tcp_port if service is not None else pairing.PAIRING_PORT, self.controller.own_port))
         self.network_help.view.setHidden_(not opened)
         self.network_help_button.view.setAccessibilityHelp_(tr("Network setup help is open") if opened else tr("Network setup help is closed"))
 

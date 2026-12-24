@@ -14,6 +14,7 @@ import time
 
 import desktop_portal
 from core import keytable
+from core.i18n import tr
 from inject_portal import WaylandLayout, _notify_clipboard_state, _notify_clipboard_stop, wayland_steps
 from inject_x11 import KeyState, plan_key
 from wayland_virtual import Connection
@@ -207,7 +208,7 @@ class Remote:
                 self._failed = True
                 self._generation += 1
                 self._clear_queue()
-            sentence = 'Beamer cannot receive Hyprland input: ' + str(exc)
+            sentence = tr('Beamer cannot receive Hyprland input: {error}').format(error=exc)
             LOGGER.warning('%s', sentence)
             if on_problem:
                 on_problem(sentence)

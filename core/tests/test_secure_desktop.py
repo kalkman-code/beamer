@@ -1,6 +1,7 @@
 """The privileged listener's authority boundary, with real v6 loopback frames."""
 
 import copy
+import errno
 import os
 import socket
 import struct
@@ -13,6 +14,7 @@ from core.tests.responder_harness import (
     B, C, HERE, TOKENS, FakeDesktop, FakeInjector, Initiator, entry,
     silent_close, token, wait_for,
 )
+from core.tests import made_up_time, waiting
 
 
 def grant(peer=B, platform="macos", side=None):
@@ -32,6 +34,7 @@ def source():
     return {"machine_id": protocol.id_text(HERE), "peers": [entry(B, "Peer", in_use=True)]}
 
 
+@made_up_time.each_test
 class GrantPolicyTests(unittest.TestCase):
     def setUp(self):
         self.original = payload()
@@ -188,6 +191,43 @@ class GrantPolicyTests(unittest.TestCase):
         self.assertEqual(policy.zones(), [])
 
 
+class SecureSourceTests(unittest.TestCase):
+    def test_local_peer_is_closed_before_the_handshake(self):
+        policy = secure_desktop.GrantPolicy(payload(), source, app_version="1.6.5")
+        injector = FakeInjector()
+        responder = secure_desktop.create_receiver(
+            policy, injector=injector, desktop=FakeDesktop(), available=lambda: True,
+            status_callback=lambda *_: None)
+        responder.start(0)
+        self.addCleanup(responder.stop)
+        self.assertTrue(wait_for(lambda: responder.listening_port is not None))
+        link = Initiator(SimpleNamespace(port=responder.listening_port))
+        self.addCleanup(link.close)
+        self.assertTrue(silent_close(link.sock))
+        self.assertEqual(responder.links(), set())
+        self.assertEqual(injector.seen(), [])
+
+    def test_only_an_unassigned_unicast_source_passes(self):
+        with mock.patch.object(socket, "socket") as opened:
+            for host in ("127.0.0.1", "127.33.44.55", "::1", "::ffff:127.0.0.1", "0.0.0.0",
+                         "224.0.0.2", "255.255.255.255", "invalid", "", None, 1234):
+                with self.subTest(host=host):
+                    self.assertFalse(secure_desktop._remote_source(host))
+            opened.assert_not_called()
+            probe = opened.return_value.__enter__.return_value
+            self.assertFalse(secure_desktop._remote_source("192.0.2.7"))
+            probe.bind.assert_called_once_with(("192.0.2.7", 0))
+            for code, expected in ((errno.EADDRNOTAVAIL, True), (10049, True),
+                                   (errno.EACCES, False), (errno.EMFILE, False),
+                                   (errno.EADDRINUSE, False)):
+                with self.subTest(code=code):
+                    probe.bind.side_effect = OSError(code, "synthetic")
+                    self.assertIs(secure_desktop._remote_source("192.0.2.7"), expected)
+            opened.side_effect = OSError(errno.EADDRNOTAVAIL, "synthetic")
+            self.assertFalse(secure_desktop._remote_source("192.0.2.7"))
+
+
+@made_up_time.each_test
 class SecureReceiverTests(unittest.TestCase):
     def test_clipboard_back_accepts_the_base_receivers_arguments_and_sends_nothing(self):
         # The base receiver calls it with (link, visit, stamp, epoch) since 2c3830824; the old
@@ -196,6 +236,7 @@ class SecureReceiverTests(unittest.TestCase):
         self.assertIsNone(secure_desktop._SecureReceiver._clipboard_back(None, object(), 1, object()))
 
     def setUp(self):
+        self.enterContext(mock.patch.object(secure_desktop, "_remote_source", return_value=True))
         self.current = source()
         self.policy = secure_desktop.GrantPolicy(payload(), lambda: self.current, app_version="1.6.0")
         self.injector = FakeInjector()
@@ -228,7 +269,7 @@ class SecureReceiverTests(unittest.TestCase):
         self.assertIn(("key", "shift", True), self.injector.seen())
 
     def assert_released(self, link):
-        self.assertTrue(link.closed.wait(2))
+        self.assertTrue(waiting.happened(link.closed))
         self.assertTrue(wait_for(lambda: self.responder.owner is None))
         self.assertTrue(wait_for(lambda: ("key", "shift", False) in self.injector.seen()))
 
@@ -390,7 +431,7 @@ class SecureReceiverTests(unittest.TestCase):
                 self.assertIsNotNone(link.acked(link.input(message)))
             self.assertEqual(self.injector.seen(), [])
             link.input(chord[-1])
-            self.assertTrue(link.closed.wait(2))
+            self.assertTrue(waiting.happened(link.closed))
             self.assertTrue(wait_for(lambda: self.responder.owner is None))
         self.assertEqual(self.injector.seen(), [
             ("key", "ctrl", True), ("key", "ctrl", False), ("release_all",),
@@ -459,7 +500,7 @@ class SecureReceiverTests(unittest.TestCase):
                 link, _ = self.link()
                 self.own(link)
                 link.send(message)
-                self.assertTrue(link.closed.wait(2))
+                self.assertTrue(waiting.happened(link.closed))
                 self.assertTrue(wait_for(lambda: self.responder.owner is None))
         self.assertEqual(self.current, before)
         self.assertFalse(any(call[0] != "release_all" for call in self.injector.seen()))
@@ -674,6 +715,7 @@ class SecureReceiverTests(unittest.TestCase):
         self.assertEqual(switched["edge"], "left")
 
     def test_periodic_peers_changed_preserves_edge_push_pressure(self):
+        self.enterContext(mock.patch.object(return_edge.ReturnEdge, "_decay", return_value=0.0))
         self.current["peers"][0]["side"] = "left"
         link, _ = self.link()
         route = link.take(resistance_px=100)

@@ -140,7 +140,9 @@ class BoundedPath(list):
     def append(self, segment):
         if len(self) >= MAX_PATH:
             raise RenderLimit("drawing path budget exceeded")
-        finite(segment[1:])
+        for value in segment[1:]:
+            if value.__class__ is not float or not -10_000_000 <= value <= 10_000_000:
+                finite((value,))
         super().append(segment)
 
 
@@ -168,6 +170,7 @@ def validate_pens(pens):
     previous_path = None
     # Ops of one wall share their Masks; each is checked once, held so its id stays its own.
     masks = {}
+    paints = {}
     if len(pens) > 8:
         raise RenderLimit("drawing layer budget exceeded")
     for pen in pens:
@@ -221,8 +224,9 @@ def validate_pens(pens):
                 finite_bulk(numbers)
                 previous_path = op[1]
             paint = op[2]
-            if op[0] == 'image':
+            if op[0] == 'image' or id(paint) in paints:
                 continue
+            paints[id(paint)] = paint
             if hasattr(paint, "stops"):
                 if len(paint.geometry) != {"linear": 4, "radial": 6, "conic": 3}.get(paint.kind):
                     raise RenderLimit("invalid gradient")

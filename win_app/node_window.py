@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from core.i18n import tr
+from core import program_restart
+from core.i18n import N_, tr
 import theme
 
 
@@ -216,9 +217,9 @@ class NodeWindow(QMainWindow):
         self.following.setText(tr('Settings follow {name}.').format(name=view['parent_name'])
                                if view.get('parent_name') else tr("Settings follow the paired computer."))
         self.status.setText(tr("Management was revoked locally. Full Beamer is available at the next start.") if role == "full" else str(view.get("status") or (
-            tr("Remote authority is stopped. Recover locally or leave with safe defaults.") if recovery
+            tr("Node settings need local recovery. Remote control is stopped.") if recovery
             else tr("Paused locally") if view.get("paused") else tr("Parent offline · using the last acknowledged revision"))))
-        self.permissions.setText("\n".join(map(str, view.get("permissions") or (tr("No local permissions reported."),))))
+        self.permissions.setText("\n".join((tr(str(name)) for name in view.get("permissions") or (N_("No local permissions reported."),))))
         self.displays.setText("\n".join(map(str, view.get("displays") or (tr("No displays reported. Routes stay paused."),))))
         self.parent_link.setText(tr("Parent: {parent}\nMembership: {generation} · Revision: {revision}").format(
             parent=parent or tr("Unavailable"), generation=view.get("generation", "—"), revision=view.get("revision", "—")))
@@ -263,7 +264,17 @@ def run(session, hidden=False, signal_factory=None):
     timer.start(1000)
     if not hidden or not QSystemTrayIcon.isSystemTrayAvailable() or session.view().get("role") == "recovery":
         window.show()
-    listener = signal_factory(lambda *_: window.show(), window._quit) if signal_factory else None
+    program = program_restart.RestartWhenFree(
+        busy=lambda: runtime.backend is not None and bool(
+            runtime.backend.server is not None and runtime.backend.server.driven
+            or runtime.backend.sender is not None and runtime.backend.sender.redirecting),
+        restart=restart, later=QTimer.singleShot)
+
+    def opened(*_):
+        program.opened()
+        window.show()
+
+    listener = signal_factory(opened, window._quit) if signal_factory else None
     try:
         return app.exec()
     finally:

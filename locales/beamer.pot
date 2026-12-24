@@ -111,11 +111,11 @@ msgstr ""
 msgid "Play on"
 msgstr ""
 
-#: core/audio_page_model.py core/input_sources.py core/key_routes.py core/node_editor_model.py core/node_runtime.py core/overview.py core/profiles.py mac_app/beam_ui.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/beam_page.py win_app/crossing_page_qt.py win_app/diagram.py win_app/feature_previews.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/page_homes.py win_app/pages_win.py win_app/virtual_desktop_controls.py
+#: core/audio_page_model.py core/audio_service.py core/input_sources.py core/key_routes.py core/node_editor_model.py core/node_runtime.py core/overview.py core/profiles.py mac_app/beam_ui.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/settings_ledger.py win_app/beam_page.py win_app/crossing_page_qt.py win_app/diagram.py win_app/feature_previews.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/page_homes.py win_app/pages_win.py win_app/virtual_desktop_controls.py
 msgid "This computer"
 msgstr ""
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/audio_status_copy.py
 msgid "Follow keyboard and mouse"
 msgstr ""
 
@@ -160,7 +160,7 @@ msgid "Shared apps are still playing here at their normal volume because Beamer 
 msgstr ""
 
 #: core/audio_page_model.py
-msgid "Audio routing is off."
+msgid "Sound is off on the receiving computer."
 msgstr ""
 
 #: core/audio_page_model.py
@@ -203,7 +203,7 @@ msgstr ""
 msgid "Saved computer (unavailable)"
 msgstr ""
 
-#: core/audio_page_model.py mac_app/bridge.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/wake.py win_app/pages_win.py
+#: core/audio_page_model.py mac_app/bridge.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/wake.py win_app/pages_win.py win_app/secure_approval_win.py
 msgid "the other computer"
 msgstr ""
 
@@ -241,7 +241,7 @@ msgstr ""
 msgid "{name} wants to share sound with this computer. Allow or decline in Beamer."
 msgstr ""
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/group_pairing.py
 msgid "Request expired. Ask again"
 msgstr ""
 
@@ -337,7 +337,7 @@ msgstr ""
 
 #: core/audio_page_model.py
 #, python-brace-format
-msgid "{name} wants to share sound with this computer."
+msgid "{name} wants to hear this computer’s sound. Allow or decline in Beamer."
 msgstr ""
 
 #: core/audio_page_model.py
@@ -358,6 +358,10 @@ msgstr ""
 
 #: core/audio_page_model.py core/tray_audio.py
 msgid "Resume audio"
+msgstr ""
+
+#: core/audio_page_model.py core/first_setup.py mac_app/kvm_bridge_app.py mac_app/notices.py win_app/audio_page.py win_app/audio_toast_win.py
+msgid "Allow"
 msgstr ""
 
 #: core/audio_page_model.py
@@ -385,11 +389,11 @@ msgstr ""
 msgid "{name} has turned off incoming sound"
 msgstr ""
 
-#: core/audio_page_model.py mac_app/crossing_page.py mac_app/diagram.py mac_app/edge_tools.py mac_app/feature_previews.py mac_app/grouped_crossing_pages.py mac_app/grouped_design_pages.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/mobile_page.py mac_app/readiness_page.py mac_app/settings_ledger.py
+#: core/audio_page_model.py core/audio_service.py mac_app/crossing_page.py mac_app/diagram.py mac_app/edge_tools.py mac_app/feature_previews.py mac_app/grouped_crossing_pages.py mac_app/grouped_design_pages.py mac_app/grouped_remaining_pages.py mac_app/kvm_bridge_app.py mac_app/local_actions_ui.py mac_app/mobile_page.py mac_app/readiness_page.py mac_app/settings_ledger.py
 msgid "This Mac"
 msgstr ""
 
-#: core/audio_page_model.py win_app/effect_previews.py win_app/feature_ledger.py win_app/grouped_crossing_pages.py win_app/grouped_remaining_pages.py win_app/kvm_bridge_win.py win_app/readiness_page.py
+#: core/audio_page_model.py core/audio_service.py win_app/effect_previews.py win_app/feature_ledger.py win_app/grouped_crossing_pages.py win_app/grouped_remaining_pages.py win_app/kvm_bridge_win.py win_app/readiness_page.py
 msgid "This PC"
 msgstr ""
 
@@ -438,6 +442,16 @@ msgstr ""
 
 #: core/audio_page_model.py win_app/kvm_bridge_win.py
 msgid "Ask again"
+msgstr ""
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "{name} wants to hear this computer’s sound."
+msgstr ""
+
+#: core/audio_page_model.py
+#, python-brace-format
+msgid "{name} wants to share sound with this computer."
 msgstr ""
 
 #: core/audio_page_model.py
@@ -501,16 +515,8 @@ msgid "Only {name}"
 msgstr ""
 
 #: core/audio_page_model.py
-msgid "Audio approval is needed."
-msgstr ""
-
-#: core/audio_page_model.py
 #, python-brace-format
 msgid "Share your microphone with {name} when you take control?"
-msgstr ""
-
-#: core/audio_page_model.py core/first_setup.py mac_app/kvm_bridge_app.py mac_app/notices.py win_app/audio_page.py win_app/audio_toast_win.py
-msgid "Allow"
 msgstr ""
 
 #: core/audio_page_model.py mac_app/app_beam_page.py mac_app/file_receive_prompt.py mac_app/kvm_bridge_app.py mac_app/notices.py win_app/app_beam_page.py win_app/audio_page.py win_app/audio_toast_win.py win_app/files_view.py
@@ -535,7 +541,7 @@ msgstr ""
 msgid "Sound from {name} is muted on {target}. Unmute to review access."
 msgstr ""
 
-#: core/audio_page_model.py
+#: core/audio_page_model.py core/audio_status_copy.py
 #, python-brace-format
 msgid "Sound from {name} is muted on {target}."
 msgstr ""
@@ -547,7 +553,20 @@ msgstr ""
 
 #: core/audio_page_model.py
 #, python-brace-format
+msgid "Ready to play on {name}"
+msgstr ""
+
+#: core/audio_page_model.py
+#, python-brace-format
 msgid "Following keyboard and mouse · Playing on {name}"
+msgstr ""
+
+#: core/audio_page_model.py
+msgid "Volume is at 0%"
+msgstr ""
+
+#: core/audio_page_model.py
+msgid "Audio approval is needed."
 msgstr ""
 
 #: core/audio_page_model.py
@@ -555,7 +574,11 @@ msgid "Following keyboard and mouse · Playing here"
 msgstr ""
 
 #: core/audio_page_model.py
-msgid "Volume is at 0%"
+msgid "Saved app routes prevent sharing all sound."
+msgstr ""
+
+#: core/audio_page_model.py
+msgid "Review audio"
 msgstr ""
 
 #: core/audio_page_model.py
@@ -564,11 +587,7 @@ msgid "Follows keyboard and mouse · Playing on {name}"
 msgstr ""
 
 #: core/audio_page_model.py
-msgid "Review audio"
-msgstr ""
-
-#: core/audio_page_model.py
-msgid "Saved app routes prevent sharing all sound."
+msgid "Reset app routes and share"
 msgstr ""
 
 #: core/audio_page_model.py
@@ -577,16 +596,8 @@ msgid "{target} has not allowed sound from {name}."
 msgstr ""
 
 #: core/audio_page_model.py
-msgid "Reset app routes and share"
-msgstr ""
-
-#: core/audio_page_model.py
 #, python-brace-format
 msgid "Waiting for approval on {target} to play sound from {name}."
-msgstr ""
-
-#: core/audio_page_model.py
-msgid "Muted here"
 msgstr ""
 
 #: core/audio_page_model.py
@@ -595,6 +606,10 @@ msgid "{name} is not listening. On {name}, set Play on for {source} to This comp
 msgstr ""
 
 #: core/audio_page_model.py
+msgid "Muted here"
+msgstr ""
+
+#: core/audio_page_model.py core/audio_status_copy.py
 #, python-brace-format
 msgid "{name} is not sending sound. On {name}, set Play on to {target} and unmute it."
 msgstr ""
@@ -602,11 +617,6 @@ msgstr ""
 #: core/audio_page_model.py
 #, python-brace-format
 msgid "Ask to hear {name}"
-msgstr ""
-
-#: core/audio_page_model.py
-#, python-brace-format
-msgid "Ready to play on {name}"
 msgstr ""
 
 #: core/audio_product.py
@@ -915,11 +925,11 @@ msgid "Sending selected app audio is unavailable on this computer in this build.
 msgstr ""
 
 #: core/audio_product.py
-msgid "Choose a paired computer in Destination computer, then allow app audio."
+msgid "Choose a paired computer under Play on in Audio."
 msgstr ""
 
 #: core/audio_product.py
-msgid "Allow this computer to send audio, then choose an app and select Allow app audio."
+msgid "In Audio, choose where this computer’s sound plays under Play on."
 msgstr ""
 
 #: core/audio_product.py
@@ -927,11 +937,11 @@ msgid "Audio is stopped. Waiting for an allowed source or destination."
 msgstr ""
 
 #: core/audio_product.py
-msgid "System audio permission was not granted. Allow audio recording, then select Allow app audio again."
+msgid "System audio permission was not granted. Allow audio recording, then try again in Audio."
 msgstr ""
 
 #: core/audio_product.py
-msgid "Choose an app and select Allow app audio. App authorisation must be renewed after Beamer restarts."
+msgid "Choose an app under App to share in Audio. You must allow it again after Beamer restarts."
 msgstr ""
 
 #: core/audio_product.py
@@ -947,7 +957,7 @@ msgid "Receiving stopped. To listen again, select Resume audio on the sending co
 msgstr ""
 
 #: core/audio_service.py
-msgid "The destination computer did not accept audio. On its Audio page, check Audio routing, Allow audio from, its output device, and mute or pause settings. Then select Resume audio here."
+msgid "The destination computer did not accept audio. Check its Audio page, then select Resume audio here."
 msgstr ""
 
 #: core/audio_service.py
@@ -977,7 +987,7 @@ msgid "Audio sharing is unavailable in Flatpak. Access to the selected PipeWire 
 msgstr ""
 
 #: core/audio_service.py
-msgid "The destination computer has Audio routing turned off. Turn it on there, then select Resume audio here."
+msgid "Sound is off on the destination computer. Check its Audio page, then select Resume audio here."
 msgstr ""
 
 #: core/audio_service.py
@@ -1025,23 +1035,19 @@ msgid "Starting…"
 msgstr ""
 
 #: core/audio_service.py
-msgid "Beamer cannot record sound with this version of the app. Update Beamer on this computer."
-msgstr ""
-
-#: core/audio_service.py
 msgid "Audio is busy. Resume audio to try again."
 msgstr ""
 
 #: core/audio_service.py
-msgid "Audio from this computer was refused because Audio routing is off here. Switch it on to receive audio."
+msgid "Audio from this computer was refused because sound is off here. Check the Audio page."
 msgstr ""
 
 #: core/audio_service.py
-msgid "Audio from this computer was refused because it is off in Allow audio from. Switch it on to receive audio."
+msgid "Audio from this computer was refused because it is not allowed here. Ask to share sound again from that computer."
 msgstr ""
 
 #: core/audio_service.py
-msgid "Audio from this computer was refused because incoming audio is muted here. Turn off Mute incoming audio to receive it."
+msgid "Audio from this computer was refused because incoming audio is muted here. Unmute it in Audio."
 msgstr ""
 
 #: core/audio_service.py
@@ -1065,7 +1071,12 @@ msgid "The selected audio output could not be opened. Choose another available o
 msgstr ""
 
 #: core/audio_service.py
-msgid "Audio from this computer was refused because this computer is sending audio and cannot send and receive at once. Set Destination computer to Off to receive audio."
+#, python-brace-format
+msgid "Audio from this computer was refused because this computer is sending audio and cannot send and receive at once. Set Play on to {here} to receive audio."
+msgstr ""
+
+#: core/audio_service.py
+msgid "Beamer cannot record sound with this version of the app. Update Beamer on this computer."
 msgstr ""
 
 #: core/audio_service.py
@@ -1081,6 +1092,10 @@ msgid "Audio session limit reached. Reconnect this computer, then resume audio."
 msgstr ""
 
 #: core/audio_service.py
+msgid "The selected app stopped playing audio or did not start in time. Play audio in the selected app, then select Resume audio."
+msgstr ""
+
+#: core/audio_service.py
 msgid "Audio sharing could not start. Restart Beamer and try again."
 msgstr ""
 
@@ -1089,7 +1104,11 @@ msgid "Audio stopped. Check the selected apps and headphones, then resume audio.
 msgstr ""
 
 #: core/audio_service.py
-msgid "The selected app is not playing audio yet. Play audio in the selected app, then select Allow app audio again."
+msgid "The selected app closed. Open the app, choose it in App to share and allow its audio again."
+msgstr ""
+
+#: core/audio_service.py
+msgid "The selected app is not playing audio yet. Play audio in the selected app, then select Try again."
 msgstr ""
 
 #: core/audio_service.py
@@ -1101,11 +1120,15 @@ msgid "Audio session ended. Resume audio to try again."
 msgstr ""
 
 #: core/audio_service.py
-msgid "The current sound output exposes a microphone input, so Beamer refused capture. Choose speakers or output-only headphones, then select Allow app audio again."
+msgid "The Windows capture session ended. Select Resume audio to continue sharing."
 msgstr ""
 
 #: core/audio_service.py
-msgid "System audio permission was not granted. Audio sharing is stopped. Select Allow app audio to try again."
+msgid "The current sound output exposes a microphone input, so Beamer refused capture. Choose speakers or output-only headphones, then select Try again."
+msgstr ""
+
+#: core/audio_service.py
+msgid "System audio permission was not granted. Audio sharing is stopped. Select Try again."
 msgstr ""
 
 #: core/audio_service.py
@@ -1113,15 +1136,15 @@ msgid "The other computer stopped microphone audio."
 msgstr ""
 
 #: core/audio_service.py
-msgid "The selected app stopped playing audio or did not start in time. Play audio in the selected app, then select Resume audio."
+msgid "The audio connection cannot reach the other computer. Check the network and Beamer's Local Network access in System Settings, then select Resume audio."
+msgstr ""
+
+#: core/audio_service.py
+msgid "Audio stopped because capture, playback or the audio connection failed. Check the selected app and output, then resume audio."
 msgstr ""
 
 #: core/audio_service.py
 msgid "The other computer stopped sending audio. Select Resume audio to send audio to it."
-msgstr ""
-
-#: core/audio_service.py
-msgid "The selected app closed. Open the app, choose it in App to share and allow its audio again."
 msgstr ""
 
 #: core/audio_service.py
@@ -1133,19 +1156,17 @@ msgid "The other computer stopped audio. Check its Audio page before resuming au
 msgstr ""
 
 #: core/audio_service.py
-msgid "The Windows capture session ended. Select Allow selected app audio or Resume audio to continue sharing."
-msgstr ""
-
-#: core/audio_service.py
 msgid "The selected audio output could not be opened. Choose another available output, then select Resume audio here."
 msgstr ""
 
-#: core/audio_service.py
-msgid "The audio connection cannot reach the other computer. Check the network and Beamer's Local Network access in System Settings, then select Resume audio."
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "{name} isn’t sending its sound. On {name}, set Play on to Follow keyboard and mouse."
 msgstr ""
 
-#: core/audio_service.py
-msgid "Audio stopped because capture, playback or the audio connection failed. Check the selected app and output, then resume audio."
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "This computer’s sound isn’t playing on {name}. Set Play on to Follow keyboard and mouse to send it."
 msgstr ""
 
 #: core/audio_status_copy.py
@@ -1202,6 +1223,14 @@ msgstr ""
 
 #: core/audio_status_copy.py
 msgid "Audio playback is blocked. Allow Beamer to play sound in system settings."
+msgstr ""
+
+#: core/audio_status_copy.py
+msgid "Sending sound needs Windows 11."
+msgstr ""
+
+#: core/audio_status_copy.py
+msgid "Sound needs macOS 14.2 or later."
 msgstr ""
 
 #: core/audio_status_copy.py
@@ -1274,6 +1303,11 @@ msgstr ""
 #: core/audio_status_copy.py
 #, python-brace-format
 msgid "Audio is blocked on {name}. {fix}"
+msgstr ""
+
+#: core/audio_status_copy.py
+#, python-brace-format
+msgid "{name} can’t send sound. Sending sound needs Windows 11."
 msgstr ""
 
 #: core/audio_status_copy.py
@@ -1703,9 +1737,17 @@ msgstr ""
 msgid "Unknown run result"
 msgstr ""
 
+#: core/clipboard.py core/crossing_gate.py
+msgid "Use up to 128 excluded apps."
+msgstr ""
+
 #: core/clipboard.py
 #, python-brace-format
 msgid "Beamer couldn’t read your clipboard for {peer}. Copy the item again."
+msgstr ""
+
+#: core/clipboard.py core/crossing_gate.py
+msgid "Enter an app name, executable name or bundle ID."
 msgstr ""
 
 #: core/clipboard.py
@@ -2345,6 +2387,10 @@ msgstr ""
 msgid "Mono"
 msgstr ""
 
+#: core/crossing_designs.py
+msgid "This crossing design has reached its revision limit"
+msgstr ""
+
 #: core/crossing_gate.py
 #, python-brace-format
 msgid "Crossing to {name} is paused. Choose Resume crossing in Beamer."
@@ -2417,7 +2463,11 @@ msgstr ""
 
 #: core/crossing_gate.py
 #, python-brace-format
-msgid "Crossing to {name} needs both devices. Choose Keyboard and mouse under Input to send."
+msgid "Crossing to {name} needs both devices. In Keys & mouse, set Send from this computer to Keyboard and mouse."
+msgstr ""
+
+#: core/crossing_gate.py mac_app/kvm_bridge_app.py win_app/desktop_win.py win_app/desktop_x11.py
+msgid "An app"
 msgstr ""
 
 #: core/crossing_gate.py mac_app/kvm_bridge_app.py
@@ -2433,6 +2483,27 @@ msgstr ""
 msgid "Crossing paused while {name} is in front."
 msgstr ""
 
+#: core/crossing_resistance.py mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
+msgid "Click a crossing. Shift-click to select more."
+msgstr ""
+
+#: core/crossing_resistance.py
+msgid "Selected crossings"
+msgstr ""
+
+#: core/crossing_resistance.py
+msgid "Selected crossing"
+msgstr ""
+
+#: core/crossing_resistance.py
+#, python-brace-format
+msgid "Local resistance is off. Open {page} to change it."
+msgstr ""
+
+#: core/crossing_resistance.py mac_app/grouped_crossing_pages.py mac_app/settings_filter.py win_app/grouped_crossing_pages.py win_app/page_homes.py
+msgid "Advanced edges"
+msgstr ""
+
 #: core/design_library_flow.py
 msgid "Designs use built-in animations. Applying one changes style, colours, timing, size and arrival animation, and turns off shuffle. Animation switches, reduced motion, frame rate and permissions stay here. Design sharing still applies. Older computers may keep unsupported choices."
 msgstr ""
@@ -2442,11 +2513,163 @@ msgid "Choose None in Match design with before applying or undoing a design. You
 msgstr ""
 
 #: core/design_library_flow.py
+msgid "glow style"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "glow colour"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "effect length"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "effect size"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "effect pace"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "effect size fraction"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "shortcut arrival style"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "shortcut colour"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "surprise style"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "surprise colour"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "surprise size"
+msgstr ""
+
+#: core/design_library_flow.py
+msgid "surprise length"
+msgstr ""
+
+#: core/design_library_flow.py
 msgid "Design could not be saved. Your previous choices are retained."
 msgstr ""
 
 #: core/design_library_flow.py
 msgid "Undo could not be saved. Try again."
+msgstr ""
+
+#: core/design_presets.py
+msgid "Unsupported design format or version"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Unsupported design choice"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design must be at most 16.384 KB of UTF-8 JSON"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Shortcut colour is not offered"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design style is not offered"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design exceeds 16.384 KB"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Choose a licence before exporting"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Existing sharing terms must be retained"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design must be a regular file of at most 16.384 KB"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Choose an existing export folder"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Missing or unknown design field"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Invalid design JSON"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design file changed while opening"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Cannot read design file"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Export must replace a regular file, not a link"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design library is full"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design library cannot use symbolic links"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Cannot read library design"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Invalid design text length"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design text contains control characters"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Invalid colour"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design library changed while opening"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design library contains too many files"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design number is outside its bounds"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Cannot lock design library directory"
+msgstr ""
+
+#: core/design_presets.py
+msgid "Design library cannot use reparse points"
 msgstr ""
 
 #: core/desk_power.py
@@ -2478,7 +2701,7 @@ msgstr ""
 msgid "Select an edge on the map to choose where the pointer crosses. Turn on Advanced edges to split an edge, block a section or move a divider."
 msgstr ""
 
-#: core/edge_segments.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines.py win_app/diagram.py win_app/grouped_crossing_pages.py
+#: core/edge_segments.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines.py win_app/crossing_ledger.py win_app/diagram.py win_app/grouped_crossing_pages.py
 msgid "Blocked"
 msgstr ""
 
@@ -2965,12 +3188,60 @@ msgid "Exceeds the copy-paste limit. Accept to save instead."
 msgstr ""
 
 #: core/file_transfer.py
+msgid "Folder nesting is too deep"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Too many files or an empty manifest"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "File manifest is too large"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Symbolic links, special files and reparse points cannot be transferred"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Cannot protect the destination folder"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Cannot create private folder permissions"
+msgstr ""
+
+#: core/file_transfer.py win_app/files_view.py
 msgid "Declined"
 msgstr ""
 
 #: core/file_transfer.py
 #, python-brace-format
 msgid "Beamer couldn’t copy the files to {peer}. Check that both computers can access the folders."
+msgstr ""
+
+#: core/file_transfer.py
+msgid "File name is not portable between computers"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "File names collide on another platform"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Only regular files and folders can be sent"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Cannot protect received folder permissions"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Cannot mark received file as downloaded"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Cannot verify received file's download marker"
 msgstr ""
 
 #: core/file_transfer.py
@@ -3079,10 +3350,14 @@ msgid "The files changed while sending to {peer}. Send them again when editing h
 msgstr ""
 
 #: core/file_transfer.py
-msgid "Preparing files"
+msgid "Four file transfers are already active"
 msgstr ""
 
 #: core/file_transfer.py
+msgid "Preparing files"
+msgstr ""
+
+#: core/file_transfer.py mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Cancelled"
 msgstr ""
 
@@ -3091,11 +3366,35 @@ msgid "This device cannot receive files"
 msgstr ""
 
 #: core/file_transfer.py
+msgid "Choose at least one file or folder"
+msgstr ""
+
+#: core/file_transfer.py
 msgid "Receiving files is switched off"
 msgstr ""
 
 #: core/file_transfer.py
 msgid "No destination folder"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Invalid file offer or size limit exceeded"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "There is not enough free space"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "File transfer cancelled"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Files exceed the configured size limit"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Too many file transfers"
 msgstr ""
 
 #: core/file_transfer.py core/phone_zone.py mac_app/kvm_bridge_app.py win_app/files_view.py win_app/phone_zone_qt.py
@@ -3115,6 +3414,10 @@ msgid "Cancelled by the other computer"
 msgstr ""
 
 #: core/file_transfer.py
+msgid "A source file changed after the offer"
+msgstr ""
+
+#: core/file_transfer.py
 msgid "The offer expired"
 msgstr ""
 
@@ -3128,11 +3431,35 @@ msgid "Files"
 msgstr ""
 
 #: core/file_transfer.py
-msgid "Four file transfers are already active"
+msgid "Too many files"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "A source folder changed while preparing"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Files exceed the configured size or entry limit"
 msgstr ""
 
 #: core/file_transfer.py
 msgid "Too many offers are waiting from this computer"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "A source file changed during transfer"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Received file has the wrong size"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Received file hash does not match"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "The destination folder changed during transfer"
 msgstr ""
 
 #: core/file_transfer.py
@@ -3141,11 +3468,23 @@ msgid "Exceeds the {limit} copy-paste limit by {excess}. Accept to save instead.
 msgstr ""
 
 #: core/file_transfer.py
+msgid "A source file changed while preparing"
+msgstr ""
+
+#: core/file_transfer.py
 msgid "This transfer has ended"
 msgstr ""
 
 #: core/file_transfer.py
 msgid "Transfer refused"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "Transfer is incomplete"
+msgstr ""
+
+#: core/file_transfer.py
+msgid "A source folder changed after the offer"
 msgstr ""
 
 #: core/first_setup.py
@@ -3213,7 +3552,7 @@ msgstr ""
 msgid "Run Beamer as administrator"
 msgstr ""
 
-#: core/first_setup.py
+#: core/first_setup.py mac_app/machines_panel.py mac_app/secure_driver_panel.py win_app/machines_win.py win_app/secure_driver_ui.py
 msgid "Secure input"
 msgstr ""
 
@@ -3557,6 +3896,49 @@ msgstr ""
 msgid "Linked portals"
 msgstr ""
 
+#: core/group_pairing.py
+msgid "Restore expired. Pair again or choose Restore group links."
+msgstr ""
+
+#: core/group_pairing.py
+msgid "Waiting for group approval on the new device."
+msgstr ""
+
+#: core/group_pairing.py
+msgid "Allow this desktop to introduce devices and remove group members. Each new pair still needs approval here."
+msgstr ""
+
+#: core/group_pairing.py
+msgid "Enrolment is pending. Retry this request repeats this attempt. Cancelling stops local retries; a peer may already have saved. Use Remove member to revoke access."
+msgstr ""
+
+#: core/group_pairing.py
+#, python-brace-format
+msgid "Restore is pending on {count} computers. Input remains blocked until signed consent and revocation reconciliation complete. Missing permission records stay off."
+msgstr ""
+
+#: core/group_pairing.py
+msgid "Add the existing pair to this group. Keep its current permissions and pairing token. Both devices must approve. Group removal will revoke this pair."
+msgstr ""
+
+#: core/group_pairing.py
+#, python-brace-format
+msgid "{name} can control {target}."
+msgstr ""
+
+#: core/group_pairing.py
+#, python-brace-format
+msgid "{ready} of {total} desktop introductions saved. Offline or unavailable desktops wait for a compatible connection. Each new pair needs approval on both devices. Retry expired requests explicitly; clipboard and files stay off."
+msgstr ""
+
+#: core/group_pairing.py
+msgid "Clipboard, files and crossings start off."
+msgstr ""
+
+#: core/group_pairing.py
+msgid "No input direction is enabled."
+msgstr ""
+
 #: core/group_runtime.py
 msgid "Groups unavailable: protected identity storage or group journal could not be opened. Quit and reopen Beamer. If this continues, contact Beamer support. Keep your existing settings."
 msgstr ""
@@ -3570,15 +3952,15 @@ msgid "Groups unavailable: the saved group data could not be opened. Quit Beamer
 msgstr ""
 
 #: core/group_store.py
-msgid "Beamer group signing identity"
-msgstr ""
-
-#: core/group_store.py
 msgid "Beamer group identity"
 msgstr ""
 
+#: core/group_store.py
+msgid "Beamer group signing identity"
+msgstr ""
+
 #. the separator between all but the last two names in a list, "Mac, PC and Laptop".
-#: core/i18n.py core/receiver.py core/settings_sync.py core/ways.py
+#: core/i18n.py core/node_editor_model.py core/receiver.py core/settings_sync.py core/ways.py mac_app/diagram.py win_app/diagram.py
 msgctxt "list"
 msgid ", "
 msgstr ""
@@ -3667,6 +4049,346 @@ msgstr ""
 
 #: core/input_sources.py
 msgid "Unavailable source"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Control"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Option"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Shift"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Command"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Option"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Option"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Command"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Command"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Control"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Control"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Shift"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Shift"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Ctrl"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Ctrl"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Alt"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Alt"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Windows"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Windows"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left Super"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right Super"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Caps Lock"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Num Lock"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Scroll Lock"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Han/Yeong"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Hanja"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Escape"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Esc"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Page Up"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Page Down"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Home"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "End"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Insert"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Delete"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Backspace"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Tab"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Enter"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Space"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Left"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Right"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Up"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Down"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Print Screen"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Pause"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Menu"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Num Enter"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Browser Back"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Browser Forward"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Browser Refresh"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Browser Stop"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Browser Search"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Browser Favourites"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Browser Home"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Mute"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Volume Down"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Volume Up"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Next Track"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Previous Track"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Stop"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Play/Pause"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Mail"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Media Select"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Launch App 1"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Launch App 2"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Search"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Calculator"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Brightness Up"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Brightness Down"
+msgstr ""
+
+#: core/key_names.py
+msgctxt "key"
+msgid "Microphone Mute"
 msgstr ""
 
 #: core/key_routes.py
@@ -3995,12 +4717,12 @@ msgstr ""
 
 #: core/link.py
 #, python-brace-format
-msgid "{name} has this pairing under another computer. Use Re-pair on Computers."
+msgid "{name} has this pairing under another computer. Choose Pair again in Computers."
 msgstr ""
 
 #: core/link.py
 #, python-brace-format
-msgid "{name} no longer has this pairing. Use Re-pair on Computers."
+msgid "{name} no longer has this pairing. Choose Pair again in Computers."
 msgstr ""
 
 #: core/local_control.py mac_app/kvm_bridge_app.py
@@ -4123,6 +4845,103 @@ msgstr ""
 msgid "Favourite effects"
 msgstr ""
 
+#: core/node_editor_model.py
+msgid "Input"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Screen capture"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Part"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Pending"
+msgstr ""
+
+#: core/node_editor_model.py mac_app/easy_edge_popover.py mac_app/settings_ledger.py win_app/easy_edge_popover.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
+msgid "Active"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Always"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Half"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Quarter"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Follow"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Match"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Locator"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Random"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Last"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Ticked"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Double tap"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Choose a paired computer. Management starts only after that computer accepts locally."
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "This computer has offered to manage this Beamer. Review every setting before accepting."
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "The complete settings are not available yet. Reconnect this computer."
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "The offer changed. Choose this computer again to review its complete settings."
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "This setting is not managed by Node mode"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "The selection changed. Review it and give consent again."
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Choose a paired computer first"
+msgstr ""
+
+#: core/node_editor_model.py
+#, python-brace-format
+msgid "Acknowledged revision {revision} · desired revision {desired} · {state}"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "Unavailable display"
+msgstr ""
+
 #: core/node_editor_model.py core/node_overview.py core/node_runtime.py core/pinned_portal.py mac_app/app_beam_page.py mac_app/feature_previews.py mac_app/kvm_bridge_app.py win_app/app_beam_page.py win_app/beam_page.py win_app/feature_previews.py win_app/kvm_bridge_win.py
 msgid "Paired computer"
 msgstr ""
@@ -4130,6 +4949,123 @@ msgstr ""
 #: core/node_editor_model.py
 #, python-brace-format
 msgid "{display} · {side} → {peer} · {methods}"
+msgstr ""
+
+#: core/node_editor_model.py
+#, python-brace-format
+msgid "Choose a valid value for {setting}"
+msgstr ""
+
+#: core/node_editor_model.py
+msgid "This local action is unavailable"
+msgstr ""
+
+#: core/node_mode.py
+msgid "The policy contains invalid or duplicate names"
+msgstr ""
+
+#: core/node_mode.py core/node_runtime.py
+msgid "Both computers must support Node mode"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A managed preference is invalid or unsupported"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A required permission must be granted locally"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A required physical display is unavailable"
+msgstr ""
+
+#: core/node_mode.py
+msgid "Leave the existing membership before choosing a parent"
+msgstr ""
+
+#: core/node_mode.py
+msgid "This computer cannot accept the proposed parent"
+msgstr ""
+
+#: core/node_mode.py
+msgid "Node mode is paused locally or awaits acknowledgement"
+msgstr ""
+
+#: core/node_mode.py
+msgid "There is no Node membership to pause"
+msgstr ""
+
+#: core/node_mode.py
+msgid "Choose Keep current or Restore before leaving"
+msgstr ""
+
+#: core/node_mode.py
+msgid "This computer is already Full"
+msgstr ""
+
+#: core/node_mode.py
+msgid "This computer cannot manage the proposed node"
+msgstr ""
+
+#: core/node_mode.py
+msgid "This child membership generation is revoked"
+msgstr ""
+
+#: core/node_mode.py
+msgid "This parent already manages the maximum number of nodes"
+msgstr ""
+
+#: core/node_mode.py
+msgid "Choose a connected, enrolled node locally before proposing policy"
+msgstr ""
+
+#: core/node_mode.py
+msgid "This computer does not manage that node"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A target is incomplete"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A target identity or physical side is invalid"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A partial edge must name its parts"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A target is duplicated"
+msgstr ""
+
+#: core/node_mode.py
+msgid "Node mode is paused locally"
+msgstr ""
+
+#: core/node_mode.py
+msgid "Parent offline; keeping the last acknowledged revision"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A target needs an existing local pairing, route permission and display"
+msgstr ""
+
+#: core/node_mode.py
+msgid "The target no longer has local route permission"
+msgstr ""
+
+#: core/node_mode.py
+msgid "The complete target layout cannot be compiled"
+msgstr ""
+
+#: core/node_mode.py
+msgid "Enrolment is not acknowledged"
+msgstr ""
+
+#: core/node_mode.py
+msgid "A requested target is unavailable on the physical layout"
 msgstr ""
 
 #: core/node_overview.py
@@ -4160,6 +5096,65 @@ msgstr ""
 #: core/node_overview.py
 #, python-brace-format
 msgid "Let {name} control this computer"
+msgstr ""
+
+#: core/node_receiver_runtime.py
+msgid "Node membership needs local recovery"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "input"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "clipboard"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "Choose a connected Full computer without managed children"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "Enrolment requires explicit local consent"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "There is no Node policy to activate"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "The authenticated parent offer is no longer connected"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "The parent offer changed. Review it before accepting"
+msgstr ""
+
+#: core/node_runtime.py
+msgid "Your settings could not be read. Beamer kept a copy. Start again, then pair your computers again."
+msgstr ""
+
+#: core/node_runtime.py mac_app/node_window.py win_app/node_window.py
+msgid "Node settings need local recovery. Remote control is stopped."
+msgstr ""
+
+#: core/node_runtime.py
+msgid "Node mode has ended. Full Beamer is available on the next local start."
+msgstr ""
+
+#: core/node_runtime.py
+#, python-brace-format
+msgid "Paused locally · using revision {revision}"
+msgstr ""
+
+#: core/node_runtime.py
+#, python-brace-format
+msgid "Parent connected · using revision {revision}"
+msgstr ""
+
+#: core/node_runtime.py
+#, python-brace-format
+msgid "Parent offline · using revision {revision}"
 msgstr ""
 
 #: core/overview.py
@@ -4308,7 +5303,7 @@ msgstr ""
 msgid "Fixed style"
 msgstr ""
 
-#: core/overview.py core/phone_zone.py core/settings_sync.py mac_app/awdl_mac.py mac_app/effect_library.py mac_app/kvm_bridge_app.py mac_app/settings_ledger.py mac_app/shortcut_customiser.py win_app/design_library.py win_app/effect_library.py win_app/feature_ledger.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/shortcut_customiser.py win_app/zone_painter.py
+#: core/overview.py core/phone_zone.py core/settings_sync.py mac_app/awdl_mac.py mac_app/diagram.py mac_app/effect_library.py mac_app/kvm_bridge_app.py mac_app/settings_ledger.py mac_app/shortcut_customiser.py win_app/design_library.py win_app/diagram.py win_app/effect_library.py win_app/feature_ledger.py win_app/kvm_bridge_win.py win_app/mobile_page.py win_app/shortcut_customiser.py win_app/zone_painter.py
 msgid "Off"
 msgstr ""
 
@@ -4506,11 +5501,11 @@ msgstr ""
 msgid "Connecting to the selected computer…"
 msgstr ""
 
-#: core/peerlist.py
+#: core/peerlist.py core/secure_approval_text.py
 msgid "Compare the digits on both computers. Choose Numbers match on each only if all digits match. Do not enter these digits in a code field."
 msgstr ""
 
-#: core/peerlist.py
+#: core/peerlist.py core/secure_approval_text.py
 msgid "Waiting for confirmation on the other computer."
 msgstr ""
 
@@ -4614,7 +5609,7 @@ msgstr ""
 msgid "Open Beamer on the other computer and check its address under More."
 msgstr ""
 
-#: core/peerlist.py mac_app/machines_panel.py
+#: core/peerlist.py mac_app/machines_panel.py win_app/kvm_bridge_win.py
 msgid "That computer"
 msgstr ""
 
@@ -5057,6 +6052,33 @@ msgstr ""
 msgid "Open Beamer Pocket on {name}, then drop the files again."
 msgstr ""
 
+#: core/physical_displays.py
+msgid "Matching sizes would change the arrangement. Resize screens by hand."
+msgstr ""
+
+#: core/physical_displays.py
+msgid "Screen sizes matched."
+msgstr ""
+
+#: core/physical_displays.py
+msgid "Screen sizes already match."
+msgstr ""
+
+#: core/physical_displays.py
+#, python-brace-format
+msgid "{screens}: size worked out from the resolution."
+msgstr ""
+
+#: core/physical_displays.py
+#, python-brace-format
+msgid "No screen size from {screens}. Resize by hand."
+msgstr ""
+
+#: core/physical_displays.py win_app/diagram.py
+msgctxt "list"
+msgid "; "
+msgstr ""
+
 #: core/picture_in_picture.py
 msgid "The screen stream ended or the connection was lost."
 msgstr ""
@@ -5110,6 +6132,10 @@ msgstr ""
 #: core/pinned_portal.py
 #, python-brace-format
 msgid "Files received from {name}"
+msgstr ""
+
+#: core/pointer_style.py
+msgid "Laser pointer is unavailable on this display session"
 msgstr ""
 
 #: core/profiles.py
@@ -5216,6 +6242,20 @@ msgstr ""
 msgid "Retrying input capture… {detail}"
 msgstr ""
 
+#: core/receive_awake.py
+msgid "Receiving control"
+msgstr ""
+
+#: core/receiver.py
+#, python-brace-format
+msgid "Another app is using port {port}. Close that app. Beamer will try again."
+msgstr ""
+
+#: core/receiver.py
+#, python-brace-format
+msgid "Another app is using port {port}. In Computers, under Connection, choose More and change Local listening port."
+msgstr ""
+
 #: core/receiver.py
 msgid "Listening stopped"
 msgstr ""
@@ -5260,11 +6300,6 @@ msgstr ""
 #: core/receiver.py
 #, python-brace-format
 msgid "Listener failed: {error}"
-msgstr ""
-
-#: core/receiver.py
-#, python-brace-format
-msgid "Another app is using port {port}. Change the port on Advanced."
 msgstr ""
 
 #: core/reverse_desktop.py
@@ -5606,6 +6641,85 @@ msgstr ""
 msgid "That size is too large for this screen. Use up to {width} × {height} px, or click Auto."
 msgstr ""
 
+#: core/secure_approval_text.py
+msgid "Nothing was approved. Start again on both computers."
+msgstr ""
+
+#: core/secure_approval_text.py win_app/secure_settings_ui.py
+msgid "Secure input permission updated."
+msgstr ""
+
+#: core/secure_approval_text.py core/secure_driver.py
+msgid "The key store on this computer is locked or unavailable. Unlock it, then approve again."
+msgstr ""
+
+#: core/secure_approval_text.py
+#, python-brace-format
+msgid "{name} did not answer. Update Beamer on both computers, then approve again."
+msgstr ""
+
+#: core/secure_approval_text.py
+#, python-brace-format
+msgid "On {name}, open Beamer and choose Computers, More, then Secure input for this PC. Both computers need this version of Beamer."
+msgstr ""
+
+#: core/secure_approval_text.py
+#, python-brace-format
+msgid "On {name}, open Beamer and choose Readiness, then Approve secure input for this computer. Both computers need this version of Beamer."
+msgstr ""
+
+#: core/secure_driver.py win_app/kvm_bridge_win.py
+msgid "Checking"
+msgstr ""
+
+#: core/secure_driver.py
+#, python-brace-format
+msgid "Permission removed on this computer. Remove it in Readiness on {name} too."
+msgstr ""
+
+#: core/secure_driver.py win_app/secure_settings_ui.py
+msgid "Approve secure input"
+msgstr ""
+
+#: core/secure_driver.py mac_app/beam_ui.py mac_app/design_library.py mac_app/kvm_bridge_app.py mac_app/support_export.py win_app/design_library.py win_app/node_editor.py win_app/secure_approval_win.py win_app/support_export.py
+msgid "Close"
+msgstr ""
+
+#: core/secure_driver.py
+#, python-brace-format
+msgid "This computer can control permission prompts and the lock screen on {name}."
+msgstr ""
+
+#: core/secure_driver.py win_app/secure_settings_ui.py
+msgid "Renew permission"
+msgstr ""
+
+#: core/secure_driver.py win_app/secure_settings_ui.py
+msgid "Remove permission"
+msgstr ""
+
+#: core/secure_driver.py
+#, python-brace-format
+msgid "This computer is not approved for secure input on {name}."
+msgstr ""
+
+#: core/secure_driver.py mac_app/machines_panel.py win_app/machines_win.py win_app/secure_approval_win.py
+msgid "Numbers match"
+msgstr ""
+
+#: core/secure_driver.py mac_app/machines_panel.py win_app/machines_win.py win_app/secure_approval_win.py
+msgid "Numbers differ"
+msgstr ""
+
+#: core/secure_driver.py mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/readiness_page.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py win_app/secure_approval_win.py
+msgid "Cancel"
+msgstr ""
+
+#: core/secure_link.py
+#, python-brace-format
+msgid "{name} is locked or asking for permission, or Beamer is closed there. To control it while it is locked, update both computers and approve secure input again."
+msgstr ""
+
 #: core/settings_catalogue.py
 msgid "Group sidebar pages by task"
 msgstr ""
@@ -5679,6 +6793,10 @@ msgid "No paired computer is connected."
 msgstr ""
 
 #: core/settings_sync.py
+msgid "Stop following"
+msgstr ""
+
+#: core/settings_sync.py
 msgid "Same on all computers"
 msgstr ""
 
@@ -5743,7 +6861,7 @@ msgid "Share crossing resistance and drag protection in Crossing"
 msgstr ""
 
 #: core/settings_sync.py
-msgid "Share switching shortcuts in Crossing"
+msgid "Share the switching shortcut in Crossing"
 msgstr ""
 
 #: core/settings_sync.py
@@ -5758,7 +6876,7 @@ msgstr ""
 msgid "Share crossing ways and profiles in Crossing"
 msgstr ""
 
-#: core/settings_sync.py core/ways.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines_panel.py win_app/kvm_bridge_win.py win_app/pages_win.py win_app/screen_view_capture.py win_app/virtual_desktop_controls.py
+#: core/settings_sync.py core/ways.py mac_app/diagram.py mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/machines_panel.py win_app/kvm_bridge_win.py win_app/pages_win.py win_app/screen_view_capture.py win_app/virtual_desktop_controls.py
 msgid "another computer"
 msgstr ""
 
@@ -6292,7 +7410,7 @@ msgid "macOS: notch crossings require a notched screen. Trackpad ticks require a
 msgstr ""
 
 #: core/support_matrix.py
-msgid "Windows: UAC prompts, the sign-in screen and the lock screen can be driven only when you select ‘Secure desktop’ in Setup and an administrator approves the controlling computer. Trackpad gestures arrive from a Mac. Audio needs the native helper, Opus and explicit capture and receiving permissions."
+msgid "Windows: UAC prompts, the sign-in screen and the lock screen can be driven only when you select ‘Secure desktop’ in Readiness and an administrator approves the controlling computer. Trackpad gestures arrive from a Mac. Audio needs the native helper, Opus and explicit capture and receiving permissions."
 msgstr ""
 
 #: core/support_matrix.py
@@ -7047,10 +8165,6 @@ msgstr ""
 msgid "Complete action, branches, text values and local bindings"
 msgstr ""
 
-#: mac_app/beam_consent_ui.py mac_app/beam_ui.py mac_app/design_library.py mac_app/draw_overlay.py mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py mac_app/machines_panel.py mac_app/mobile_page.py mac_app/node_shell_mac.py mac_app/node_window.py mac_app/phone_zone_mac.py mac_app/readiness_page.py mac_app/screen_view_capture.py mac_app/screen_view_source.py win_app/beam_page.py win_app/draw_overlay.py win_app/files_view.py win_app/flatpak_startup_qt.py win_app/grouped_crossing_pages.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/mobile_page.py win_app/node_window.py win_app/overview_page.py win_app/phone_zone_qt.py
-msgid "Cancel"
-msgstr ""
-
 #: mac_app/beam_consent_ui.py win_app/beam_consent_ui.py
 #, python-brace-format
 msgid "Run “{action}” on this computer once? Review the exact steps and values below."
@@ -7352,10 +8466,6 @@ msgstr ""
 
 #: mac_app/beam_ui.py win_app/beam_page.py
 msgid "The last 200 runs or seven days. Action contents and local paths are excluded."
-msgstr ""
-
-#: mac_app/beam_ui.py mac_app/design_library.py mac_app/kvm_bridge_app.py mac_app/support_export.py win_app/design_library.py win_app/node_editor.py win_app/support_export.py
-msgid "Close"
 msgstr ""
 
 #: mac_app/beam_ui.py
@@ -7921,8 +9031,12 @@ msgstr ""
 msgid "{name} refused the input"
 msgstr ""
 
-#: mac_app/bridge.py
+#: mac_app/bridge.py mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Settings saved; reconnecting"
+msgstr ""
+
+#: mac_app/bridge.py
+msgid "Cannot switch: an app is keeping the keyboard to itself"
 msgstr ""
 
 #: mac_app/bridge.py win_app/kvm_bridge_win.py
@@ -7955,7 +9069,15 @@ msgstr ""
 msgid "Crossing is still paused on the other computer."
 msgstr ""
 
-#: mac_app/bridge.py mac_app/kvm_bridge_app.py win_app/files_view.py win_app/kvm_bridge_win.py win_app/node_window.py win_app/setup_once_ui.py
+#: mac_app/bridge.py win_app/kvm_bridge_win.py
+msgid "Clipboard settings saved."
+msgstr ""
+
+#: mac_app/bridge.py
+msgid "Input capture did not start within two seconds."
+msgstr ""
+
+#: mac_app/bridge.py mac_app/kvm_bridge_app.py win_app/files_view.py win_app/kvm_bridge_win.py win_app/node_window.py win_app/secure_approval_win.py win_app/setup_once_ui.py
 msgid "Beamer"
 msgstr ""
 
@@ -7964,12 +9086,30 @@ msgid "a paired computer"
 msgstr ""
 
 #: mac_app/bridge.py
+msgid "The outbound queue filled"
+msgstr ""
+
+#: mac_app/bridge.py
 msgid "Input returned to this Mac"
+msgstr ""
+
+#: mac_app/bridge.py
+#, python-brace-format
+msgid "Unlocking {name}…"
+msgstr ""
+
+#: mac_app/bridge.py
+#, python-brace-format
+msgid "Cannot switch: {name} is keeping the keyboard to itself"
 msgstr ""
 
 #: mac_app/bridge.py win_app/kvm_bridge_win.py
 #, python-brace-format
 msgid "Could not open a terminal for {target}"
+msgstr ""
+
+#: mac_app/bridge.py
+msgid "outbound event queue filled"
 msgstr ""
 
 #: mac_app/bridge.py
@@ -7979,6 +9119,10 @@ msgstr ""
 #: mac_app/bridge.py win_app/sender.py
 #, python-brace-format
 msgid "Skipped {name}: not connected."
+msgstr ""
+
+#: mac_app/bridge.py
+msgid "An app is keeping the keyboard to itself. Input returned to this Mac"
 msgstr ""
 
 #: mac_app/bridge.py
@@ -8004,6 +9148,11 @@ msgstr ""
 #: mac_app/bridge.py
 #, python-brace-format
 msgid "{name} could not be reached"
+msgstr ""
+
+#: mac_app/bridge.py
+#, python-brace-format
+msgid "{name} is keeping the keyboard to itself. Input returned to this Mac"
 msgstr ""
 
 #: mac_app/clipboard_mac.py
@@ -8080,7 +9229,7 @@ msgid "Match reported screen sizes"
 msgstr ""
 
 #: mac_app/crossing_page.py win_app/kvm_bridge_win.py
-msgid "Reset the sizes of the screens on this map to the sizes reported by each computer."
+msgid "Sets each screen to its real size. This replaces sizes you typed in."
 msgstr ""
 
 #: mac_app/crossing_page.py win_app/crossing_page_qt.py
@@ -8597,10 +9746,6 @@ msgstr ""
 msgid "No computers paired."
 msgstr ""
 
-#: mac_app/diagram.py win_app/diagram.py
-msgid "This screen is locked. Unlock it with its padlock on the Map."
-msgstr ""
-
 #. {third} is one of the three sections along an edge.
 #: mac_app/diagram.py
 #, python-brace-format
@@ -8627,8 +9772,20 @@ msgstr ""
 msgid "Current pressure {pressure} of {value} pointer units at the {edge} edge."
 msgstr ""
 
-#: mac_app/diagram.py
+#: mac_app/diagram.py win_app/diagram.py
+msgid "This screen is locked. Unlock it with its padlock on the Map."
+msgstr ""
+
+#: mac_app/diagram.py win_app/diagram.py
+msgid "This screen is locked. Right-click it to unlock it."
+msgstr ""
+
+#: mac_app/diagram.py win_app/diagram.py
 msgid "Set elsewhere"
+msgstr ""
+
+#: mac_app/diagram.py win_app/diagram.py
+msgid "wrap kept, Edge off"
 msgstr ""
 
 #: mac_app/diagram.py
@@ -8708,6 +9865,11 @@ msgstr ""
 msgid "Recentre {name}"
 msgstr ""
 
+#: mac_app/diagram.py win_app/diagram.py
+#, python-brace-format
+msgid "wraps to {name}"
+msgstr ""
+
 #: mac_app/diagram.py
 #, python-brace-format
 msgid "Divider moved to {percent}%."
@@ -8741,6 +9903,13 @@ msgstr ""
 #, python-brace-format
 msgid "Split {edge}."
 msgstr ""
+
+#: mac_app/diagram.py win_app/diagram.py
+#, python-brace-format
+msgid "{count} side"
+msgid_plural "{count} sides"
+msgstr[0] ""
+msgstr[1] ""
 
 #: mac_app/display_peer_ui.py
 msgid "Confirm the current viewer for this session."
@@ -8871,7 +10040,7 @@ msgid "No screens assigned to a VM."
 msgstr ""
 
 #: mac_app/display_peer_ui.py
-msgid "Send both keyboard and mouse. Clear Stays here exceptions before confirming the VM viewer."
+msgid "Send both keyboard and mouse. Clear Keep keys and mouse buttons on this computer before confirming the VM viewer."
 msgstr ""
 
 #: mac_app/display_peer_ui.py
@@ -9047,10 +10216,6 @@ msgstr ""
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
 msgid "Touching"
-msgstr ""
-
-#: mac_app/easy_edge_popover.py mac_app/settings_ledger.py win_app/easy_edge_popover.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
-msgid "Active"
 msgstr ""
 
 #: mac_app/easy_edge_popover.py win_app/easy_edge_popover.py
@@ -9452,10 +10617,6 @@ msgstr ""
 msgid "Screens overlap on the map."
 msgstr ""
 
-#: mac_app/grouped_crossing_pages.py mac_app/settings_filter.py win_app/grouped_crossing_pages.py win_app/page_homes.py
-msgid "Advanced edges"
-msgstr ""
-
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Custom edges"
 msgstr ""
@@ -9510,10 +10671,6 @@ msgstr ""
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
 msgid "Same for every crossing"
-msgstr ""
-
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Click a crossing. Shift-click to select more."
 msgstr ""
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
@@ -9730,14 +10887,6 @@ msgstr ""
 
 #: mac_app/grouped_crossing_pages.py mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Applies when this physical pointer pushes through this screen's ways; visiting pointers are not protected by this switch."
-msgstr ""
-
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Selected crossings"
-msgstr ""
-
-#: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
-msgid "Selected crossing"
 msgstr ""
 
 #: mac_app/grouped_crossing_pages.py win_app/grouped_crossing_pages.py
@@ -9991,7 +11140,7 @@ msgstr ""
 msgid "Send this key to"
 msgstr ""
 
-#: mac_app/grouped_input_pages.py win_app/page_homes.py
+#: mac_app/grouped_input_pages.py
 msgid "Switching shortcuts in Crossing"
 msgstr ""
 
@@ -10109,6 +11258,32 @@ msgstr ""
 msgid "Home — {name}"
 msgstr ""
 
+#: mac_app/ignored_titles.py win_app/capture_win.py
+msgid "Right button"
+msgstr ""
+
+#: mac_app/ignored_titles.py win_app/beam_page.py win_app/capture_win.py
+msgid "Middle button"
+msgstr ""
+
+#: mac_app/ignored_titles.py win_app/beam_page.py win_app/capture_win.py
+msgid "Back button"
+msgstr ""
+
+#: mac_app/ignored_titles.py win_app/beam_page.py win_app/capture_win.py
+msgid "Forward button"
+msgstr ""
+
+#: mac_app/ignored_titles.py win_app/capture_win.py win_app/capture_x11.py
+#, python-brace-format
+msgid "Key {number}"
+msgstr ""
+
+#: mac_app/ignored_titles.py win_app/capture_win.py win_app/capture_x11.py
+#, python-brace-format
+msgid "Button {number}"
+msgstr ""
+
 #: mac_app/inline_choice.py mac_app/widgets.py
 msgid "No choices available"
 msgstr ""
@@ -10191,7 +11366,7 @@ msgstr ""
 msgid "Shortcut: {style} {key}"
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#: mac_app/kvm_bridge_app.py mac_app/widgets.py win_app/kvm_bridge_win.py
 msgid "Response time: —"
 msgstr ""
 
@@ -10348,6 +11523,14 @@ msgid "All crossings without a custom design"
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
+msgid "Design effects work on this Mac. Animation and reduced-motion settings still apply. Custom-colour artwork cannot appear across this Mac's screens."
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py
+msgid "This Mac cannot show design effects. You can still save and import designs."
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "that computer"
 msgstr ""
 
@@ -10419,6 +11602,10 @@ msgstr ""
 msgid "Clipboard transfer progress"
 msgstr ""
 
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Clipboard sharing is off"
+msgstr ""
+
 #: mac_app/kvm_bridge_app.py
 msgid "Delay"
 msgstr ""
@@ -10460,7 +11647,7 @@ msgid "Share crossing routes across computers"
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
-msgid "Use Crossing ways to set each computer’s ways. Turning on shared desk profiles keeps each computer’s own ways."
+msgid "Set each computer’s ways in Crossing. Turning on shared desk profiles keeps each computer’s own ways."
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
@@ -10779,20 +11966,16 @@ msgstr ""
 msgid "Refused: that position is already occupied."
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Matching sizes would change the arrangement. Resize screens by hand."
-msgstr ""
-
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Some screens have no reliable size. Resize those by hand."
-msgstr ""
-
 #: mac_app/kvm_bridge_app.py mac_app/link_state.py mac_app/settings_ledger.py win_app/feature_ledger.py win_app/kvm_bridge_win.py
 msgid "Not paired"
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
 msgid "Which sides"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+msgid "No pairing needed. Your full-screen settings apply even with resistance off."
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
@@ -10836,6 +12019,10 @@ msgid "None (use this computer’s design)"
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
+msgid "None: this Mac keeps its own Design."
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py
 msgid "Input sending details"
 msgstr ""
 
@@ -10871,6 +12058,10 @@ msgstr ""
 msgid "Files cannot be sent while this screen is locked."
 msgstr ""
 
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Clipboard ready · receiving only"
+msgstr ""
+
 #: mac_app/kvm_bridge_app.py
 msgid "Enter a whole number from 1 to 65,536 MB."
 msgstr ""
@@ -10893,6 +12084,10 @@ msgstr ""
 
 #: mac_app/kvm_bridge_app.py
 msgid "Paired and encrypted. Choose where to send."
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/files_view.py
+msgid "Preparing offer"
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
@@ -10937,7 +12132,7 @@ msgid "Click a computer on the map to set its ways. The ledger says how it reach
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
-msgid "This Mac keeps its own crossing ways. To share desk profiles, turn on Ways under Settings sharing on Computers. Use Arrange screens to place computers and Crossing ways to set how they connect."
+msgid "This Mac keeps its own crossing ways. To share desk profiles, turn on Ways under Settings sharing on Computers. Use the Map in Crossing to place computers and set how they connect."
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
@@ -11040,6 +12235,10 @@ msgstr ""
 msgid "Local control is unavailable in this build."
 msgstr ""
 
+#: mac_app/kvm_bridge_app.py mac_app/link_state.py
+msgid "Pair a computer on Computers. Beamer connects automatically."
+msgstr ""
+
 #: mac_app/kvm_bridge_app.py
 msgid "Saved. Changes apply as you make them."
 msgstr ""
@@ -11093,7 +12292,7 @@ msgstr ""
 msgid "Open Audio to see what needs attention."
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py win_app/widgets.py
+#: mac_app/kvm_bridge_app.py mac_app/widgets.py win_app/kvm_bridge_win.py win_app/widgets.py
 #, python-brace-format
 msgid "Response time: {value} ms"
 msgstr ""
@@ -11182,10 +12381,6 @@ msgstr ""
 msgid "Screen sizes could not be saved. Try again."
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py win_app/diagram.py win_app/kvm_bridge_win.py
-msgid "Change display size in Settings."
-msgstr ""
-
 #: mac_app/kvm_bridge_app.py mac_app/machines.py win_app/peers_view.py
 msgid "No address"
 msgstr ""
@@ -11196,10 +12391,6 @@ msgstr ""
 
 #: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "Top and bottom"
-msgstr ""
-
-#: mac_app/kvm_bridge_app.py
-msgid "The Crossing resistance and full-screen settings also apply between this Mac’s screens without pairing."
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py win_app/support_page.py
@@ -11356,6 +12547,26 @@ msgstr ""
 msgid "The clipboard setting could not be saved. Try again."
 msgstr ""
 
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Sending clipboard"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Receiving clipboard"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Clipboard blocked"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Clipboard could not be shared"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Clipboard ready · sending only"
+msgstr ""
+
 #: mac_app/kvm_bridge_app.py
 msgid "Connect a paired device with file transfer support first."
 msgstr ""
@@ -11487,7 +12698,7 @@ msgstr ""
 msgid "Colour packs"
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py
+#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
 msgid "This design follows another computer. Choose None in Match design with to edit."
 msgstr ""
 
@@ -11631,10 +12842,6 @@ msgstr ""
 msgid "The selected zone changed. Select it again before saving."
 msgstr ""
 
-#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
-msgid "Screen sizes matched."
-msgstr ""
-
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "Wi-Fi pauses are delaying input to {name}. AirDrop and AirPlay Receiver can share this Mac's Wi-Fi radio. Set AirDrop to Contacts Only or No One and turn off AirPlay Receiver in System Settings > General > AirDrop & Continuity, or use Ethernet. A router on 5 GHz channel 44 or 149 can reduce them."
@@ -11646,7 +12853,7 @@ msgstr ""
 
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
-msgid "Screens: {names}. The Crossing resistance and full-screen settings also apply between these screens without pairing."
+msgid "Screens: {names}. No pairing needed. Your full-screen settings apply even with resistance off."
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
@@ -11725,6 +12932,11 @@ msgstr ""
 msgid "For the notch only"
 msgstr ""
 
+#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#, python-brace-format
+msgid "Matching {name}, paused while Same on all computers is on."
+msgstr ""
+
 #: mac_app/kvm_bridge_app.py
 msgid "Makes everything in this window larger or smaller. The window grows to fit, up to the size of your screen."
 msgstr ""
@@ -11783,6 +12995,14 @@ msgstr ""
 msgid "Files cannot be sent while crossing is paused."
 msgstr ""
 
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Clipboard sent"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/clipboard_view.py
+msgid "Clipboard received"
+msgstr ""
+
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
 msgid "Files copied. Paste them in your file manager."
 msgstr ""
@@ -11807,6 +13027,30 @@ msgstr ""
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "{direction}: {name}"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/files_view.py
+msgid "Waiting for acceptance"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/files_view.py
+msgid "Could not copy"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/files_view.py
+msgid "Preparing"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py
+msgid "Transferring"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/files_view.py
+msgid "Complete"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py
+msgid "Rejected"
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py win_app/files_view.py
@@ -11894,11 +13138,6 @@ msgid "Nothing on the way in, then a double tick as the pointer goes through. ma
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py
-#, python-brace-format
-msgid "Screens: {names}. The Crossing resistance and full-screen settings also apply when you connect another screen without pairing."
-msgstr ""
-
-#: mac_app/kvm_bridge_app.py
 msgid "Choose this window's appearance"
 msgstr ""
 
@@ -11936,6 +13175,11 @@ msgstr ""
 #: mac_app/kvm_bridge_app.py
 #, python-brace-format
 msgid "For {place} edge, {part} only"
+msgstr ""
+
+#: mac_app/kvm_bridge_app.py win_app/kvm_bridge_win.py
+#, python-brace-format
+msgid "Keeping the last design received from {name} until it reconnects."
 msgstr ""
 
 #: mac_app/kvm_bridge_app.py mac_app/phone_zone_mac.py win_app/kvm_bridge_win.py
@@ -12344,14 +13588,22 @@ msgstr ""
 msgid "{edge}, held by {name}"
 msgstr ""
 
-#: mac_app/ledger.py
+#: mac_app/ledger.py win_app/crossing_ledger.py win_app/diagram.py
 #, python-brace-format
 msgid "{third} third: click to leave it out"
 msgstr ""
 
-#: mac_app/ledger.py
+#: mac_app/ledger.py win_app/crossing_ledger.py win_app/diagram.py
 #, python-brace-format
 msgid "{third} third: click to turn it on"
+msgstr ""
+
+#: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
+msgid "Not listening"
+msgstr ""
+
+#: mac_app/link_state.py mac_app/machines.py
+msgid "No receiver"
 msgstr ""
 
 #: mac_app/link_state.py
@@ -12384,10 +13636,6 @@ msgstr ""
 
 #: mac_app/link_state.py
 msgid "Setup"
-msgstr ""
-
-#: mac_app/link_state.py
-msgid "Pair a computer on Computers. Beamer connects automatically."
 msgstr ""
 
 #. a machine's address and port, as in "192.0.2.20 port 24820".
@@ -12426,14 +13674,6 @@ msgstr ""
 
 #: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
 msgid "Unreachable"
-msgstr ""
-
-#: mac_app/link_state.py mac_app/machines.py win_app/peers_view.py
-msgid "Not listening"
-msgstr ""
-
-#: mac_app/link_state.py mac_app/machines.py
-msgid "No receiver"
 msgstr ""
 
 #: mac_app/link_state.py mac_app/machines.py win_app/kvm_bridge_win.py win_app/machines_win.py win_app/peers_view.py
@@ -13217,10 +14457,6 @@ msgid "Nearby pairing digits"
 msgstr ""
 
 #: mac_app/machines_panel.py win_app/machines_win.py
-msgid "Numbers match"
-msgstr ""
-
-#: mac_app/machines_panel.py win_app/machines_win.py
 msgid "Network setup help"
 msgstr ""
 
@@ -13270,10 +14506,6 @@ msgstr ""
 
 #: mac_app/machines_panel.py
 msgid "Requesting app access…"
-msgstr ""
-
-#: mac_app/machines_panel.py
-msgid "Pairing is unavailable on this Mac."
 msgstr ""
 
 #: mac_app/machines_panel.py win_app/machines_win.py
@@ -13370,8 +14602,8 @@ msgstr ""
 msgid "Keep"
 msgstr ""
 
-#: mac_app/machines_panel.py win_app/machines_win.py
-msgid "Numbers differ"
+#: mac_app/machines_panel.py
+msgid "Pairing is unavailable on this Mac."
 msgstr ""
 
 #: mac_app/machines_panel.py win_app/machines_win.py
@@ -13453,7 +14685,7 @@ msgstr ""
 msgid "Off: {name} cannot connect or drive this Mac. Turn it back on here to reconnect."
 msgstr ""
 
-#: mac_app/machines_panel.py win_app/machines_win.py
+#: mac_app/machines_panel.py win_app/machines_win.py win_app/secure_settings_ui.py
 #, python-brace-format
 msgid "{name}: {control}"
 msgstr ""
@@ -13589,6 +14821,11 @@ msgstr ""
 #: mac_app/machines_panel.py win_app/machines_win.py
 #, python-brace-format
 msgid "Keep {name}"
+msgstr ""
+
+#: mac_app/machines_panel.py win_app/kvm_bridge_win.py
+#, python-brace-format
+msgid "Pairing is not available: {error}"
 msgstr ""
 
 #. {error} is the system error message.
@@ -14195,14 +15432,6 @@ msgid "Node input could not start. Remote control is stopped."
 msgstr ""
 
 #: mac_app/node_window.py win_app/node_window.py
-msgid "Remote authority is stopped. Recover locally or leave with safe defaults."
-msgstr ""
-
-#: mac_app/node_window.py win_app/node_window.py
-msgid "No local permissions reported."
-msgstr ""
-
-#: mac_app/node_window.py win_app/node_window.py
 msgid "No displays reported. Routes stay paused."
 msgstr ""
 
@@ -14212,6 +15441,10 @@ msgstr ""
 
 #: mac_app/node_window.py win_app/node_window.py
 msgid "Parent offline · using the last acknowledged revision"
+msgstr ""
+
+#: mac_app/node_window.py win_app/node_window.py
+msgid "No local permissions reported."
 msgstr ""
 
 #: mac_app/overview_page.py
@@ -14344,7 +15577,7 @@ msgid "Crossing styles may follow another computer. Notch style and window appea
 msgstr ""
 
 #: mac_app/pages.py
-msgid "Modifier keys and Stays here apply to this Mac's input. Pointer speed and scrolling apply when another computer controls this screen."
+msgid "Modifier keys and the keys and buttons kept here apply to this Mac's input. Pointer speed and scrolling apply when another computer controls this screen."
 msgstr ""
 
 #: mac_app/pages.py
@@ -14375,11 +15608,11 @@ msgstr ""
 msgid "On. Pause it to lean on an edge without switching."
 msgstr ""
 
-#: mac_app/pages.py
+#: mac_app/pages.py win_app/pages_win.py
 msgid "the edge"
 msgstr ""
 
-#: mac_app/pages.py
+#: mac_app/pages.py win_app/pages_win.py
 msgid "a corner"
 msgstr ""
 
@@ -14660,11 +15893,11 @@ msgstr ""
 msgid "macOS has an old entry for Beamer. Reset it and ask again?"
 msgstr ""
 
-#: mac_app/readiness_page.py
+#: mac_app/readiness_page.py mac_app/setup_card.py
 msgid "Relaunch Beamer to finish"
 msgstr ""
 
-#: mac_app/readiness_page.py
+#: mac_app/readiness_page.py mac_app/setup_card.py
 msgid "Relaunch"
 msgstr ""
 
@@ -14852,6 +16085,11 @@ msgstr ""
 
 #: mac_app/screen_view_window.py
 msgid "Screen view; click to expand or restore"
+msgstr ""
+
+#: mac_app/secure_driver_panel.py win_app/machines_win.py win_app/secure_driver_ui.py
+#, python-brace-format
+msgid "Pairing digits {digits}"
 msgstr ""
 
 #: mac_app/settings_filter.py win_app/settings_filter.py
@@ -15219,6 +16457,53 @@ msgstr ""
 msgid "{count} shortcuts"
 msgstr ""
 
+#: mac_app/settings_store.py win_app/app_config.py
+msgid "Power permission is unavailable or invalid"
+msgstr ""
+
+#: mac_app/settings_store.py
+msgid "File transfer limit must be between 1 and 65536 MB"
+msgstr ""
+
+#: mac_app/settings_store.py
+msgid "Choose an absolute destination folder for received files"
+msgstr ""
+
+#: mac_app/settings_store.py
+msgid "Clipboard file paste limit must be between 1 and 65536 MB"
+msgstr ""
+
+#: mac_app/settings_store.py
+msgid "Port must be between 1 and 65535"
+msgstr ""
+
+#: mac_app/settings_store.py
+msgid "Double-tap threshold must be between 50 and 2000 ms"
+msgstr ""
+
+#: mac_app/settings_store.py
+msgid "Reconnect interval must be greater than zero"
+msgstr ""
+
+#: mac_app/settings_store.py
+msgid "that machine is no longer paired with this Mac"
+msgstr ""
+
+#: mac_app/settings_store.py
+#, python-brace-format
+msgid "{file} is not a schema {version} settings file"
+msgstr ""
+
+#: mac_app/settings_store.py
+#, python-brace-format
+msgid "{file} could not be read: {error}"
+msgstr ""
+
+#: mac_app/settings_store.py
+#, python-brace-format
+msgid "{file} is not a schema {version} settings file, and is left as it is"
+msgstr ""
+
 #: mac_app/setup_card.py
 msgid "Device Control and Data Access"
 msgstr ""
@@ -15532,6 +16817,10 @@ msgstr ""
 msgid "Add a key or button that stays on this Mac"
 msgstr ""
 
+#: mac_app/widgets.py win_app/widgets.py
+msgid "Response time: no fresh measurement"
+msgstr ""
+
 #. {key} is the key combination recorded by the person.
 #: mac_app/widgets.py
 #, python-brace-format
@@ -15629,6 +16918,83 @@ msgstr ""
 msgid "Selected app window"
 msgstr ""
 
+#: win_app/app_config.py
+msgid "The paired computer needs a valid ID."
+msgstr ""
+
+#: win_app/app_config.py
+msgid "That paired computer already has an ID."
+msgstr ""
+
+#: win_app/app_config.py
+msgid "Two computers cannot use the same ID."
+msgstr ""
+
+#: win_app/app_config.py
+msgid "Portable settings must stay beside the app"
+msgstr ""
+
+#: win_app/app_config.py
+msgid "Portable settings are locked"
+msgstr ""
+
+#: win_app/app_config.py
+msgid "That computer is no longer paired with this computer. Pair them again."
+msgstr ""
+
+#: win_app/app_config.py
+msgid "That computer is not paired with this computer. Pair them first."
+msgstr ""
+
+#: win_app/app_config.py
+#, python-brace-format
+msgid "{path} is not a version {version} Beamer settings file, and is left as it is"
+msgstr ""
+
+#: win_app/app_config.py
+msgid "Portable settings could not be saved"
+msgstr ""
+
+#: win_app/app_config.py
+msgid "Portable settings could not be read"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "could not read the signed-in account name"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "could not read the signed-in account"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "could not identify the signed-in account"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "Portable Beamer cannot change start at sign-in"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "Windows returned invalid sign-in task XML"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "could not identify the sign-in task owner"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "Start at sign-in needs Beamer to run as the signed-in account"
+msgstr ""
+
+#: win_app/autostart_win.py
+msgid "Windows Task Scheduler did not respond"
+msgstr ""
+
+#: win_app/autostart_x11.py
+msgid "Shares one keyboard and mouse between your computers"
+msgstr ""
+
 #: win_app/beam_consent_ui.py
 msgid "Beam permission on this computer"
 msgstr ""
@@ -15639,18 +17005,6 @@ msgstr ""
 
 #: win_app/beam_page.py
 msgid "Delete action"
-msgstr ""
-
-#: win_app/beam_page.py
-msgid "Middle button"
-msgstr ""
-
-#: win_app/beam_page.py
-msgid "Back button"
-msgstr ""
-
-#: win_app/beam_page.py
-msgid "Forward button"
 msgstr ""
 
 #: win_app/beam_page.py
@@ -16136,6 +17490,24 @@ msgstr ""
 msgid "The action could not be deleted: {reason}"
 msgstr ""
 
+#: win_app/capture_portal.py
+msgid "This desktop cannot give Beamer keyboard and mouse access, so this computer cannot control another computer. It can receive input if the desktop allows remote control."
+msgstr ""
+
+#: win_app/capture_portal.py
+#, python-brace-format
+msgid "The desktop stopped letting Beamer capture the keyboard and mouse: {detail}"
+msgstr ""
+
+#: win_app/capture_portal.py win_app/inject_portal.py
+msgid "its input connection closed"
+msgstr ""
+
+#: win_app/capture_portal.py
+#, python-brace-format
+msgid "letting go failed: {error}"
+msgstr ""
+
 #: win_app/clipboard_portal.py win_app/clipboard_win.py win_app/clipboard_x11.py
 msgid "Clipboard changed while reading"
 msgstr ""
@@ -16208,15 +17580,6 @@ msgstr ""
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
-msgid "{third} third: click to {action}"
-msgstr ""
-
-#: win_app/crossing_ledger.py
-msgid "leave it out"
-msgstr ""
-
-#: win_app/crossing_ledger.py
-#, python-brace-format
 msgid "Press {key} to send input to {name}; press again to bring it home."
 msgstr ""
 
@@ -16262,16 +17625,6 @@ msgstr ""
 
 #: win_app/crossing_ledger.py
 #, python-brace-format
-msgid "Place {name} beside this {platform} first"
-msgstr ""
-
-#: win_app/crossing_ledger.py
-#, python-brace-format
-msgid "{corner} corner: click to turn it {state}"
-msgstr ""
-
-#: win_app/crossing_ledger.py
-#, python-brace-format
 msgid "{side} edge wraps round to {name} once Edge is on; click to turn Edge on"
 msgstr ""
 
@@ -16293,6 +17646,16 @@ msgstr ""
 #: win_app/crossing_ledger.py
 #, python-brace-format
 msgid "{side} edge, wraps round, off"
+msgstr ""
+
+#: win_app/crossing_ledger.py
+#, python-brace-format
+msgid "Place {name} beside this {platform} first"
+msgstr ""
+
+#: win_app/crossing_ledger.py
+#, python-brace-format
+msgid "{corner} corner: click to turn it {state}"
 msgstr ""
 
 #: win_app/crossing_ledger.py
@@ -16373,6 +17736,10 @@ msgid "Export design"
 msgstr ""
 
 #: win_app/diagram.py
+msgid "Change screen size on the map in Crossing, under Advanced edges."
+msgstr ""
+
+#: win_app/diagram.py
 msgid "Arrangement"
 msgstr ""
 
@@ -16382,10 +17749,6 @@ msgstr ""
 
 #: win_app/diagram.py
 msgid "at a corner of This computer"
-msgstr ""
-
-#: win_app/diagram.py
-msgid "Crosses."
 msgstr ""
 
 #: win_app/diagram.py
@@ -16405,8 +17768,8 @@ msgid "{name}, {position}{detail}. {result}"
 msgstr ""
 
 #: win_app/diagram.py
-msgctxt "list"
-msgid "; "
+#, python-brace-format
+msgid "Set on {computer}"
 msgstr ""
 
 #: win_app/diagram.py
@@ -16425,6 +17788,10 @@ msgstr ""
 #: win_app/diagram.py
 #, python-brace-format
 msgid ", {part} third"
+msgstr ""
+
+#: win_app/diagram.py
+msgid "Crosses."
 msgstr ""
 
 #: win_app/diagram.py
@@ -16454,15 +17821,15 @@ msgid "Click to change what this edge or corner does."
 msgstr ""
 
 #: win_app/display_peer_controls.py
-msgid "Choose Keyboard and mouse in Input to send before hosting a VM screen."
+msgid "In Keys & mouse, set Send from this computer to Keyboard and mouse before hosting a VM screen."
 msgstr ""
 
 #: win_app/display_peer_controls.py
-msgid "Remove inputs from Stays here before hosting a VM screen."
+msgid "Clear Keep keys and mouse buttons on this computer before hosting a VM screen."
 msgstr ""
 
 #: win_app/display_peer_controls.py
-msgid "Input settings are unavailable. Restore Keyboard and mouse with no inputs in Stays here."
+msgid "Input settings are unavailable. Choose Keyboard and mouse and clear Keep keys and mouse buttons on this computer."
 msgstr ""
 
 #: win_app/display_peer_controls.py
@@ -16696,7 +18063,7 @@ msgid "paired computer"
 msgstr ""
 
 #: win_app/files_view.py
-msgid "Preparing offer"
+msgid "Copying"
 msgstr ""
 
 #: win_app/files_view.py
@@ -16948,6 +18315,25 @@ msgstr ""
 msgid "Beamer — Identify screens"
 msgstr ""
 
+#: win_app/inject_hyprland.py
+#, python-brace-format
+msgid "Beamer cannot receive Hyprland input: {error}"
+msgstr ""
+
+#: win_app/inject_portal.py
+msgid "This desktop cannot give Beamer remote keyboard and mouse control. This computer cannot receive input or share its clipboard."
+msgstr ""
+
+#: win_app/inject_portal.py
+#, python-brace-format
+msgid "The desktop stopped letting Beamer control this computer: {detail}"
+msgstr ""
+
+#: win_app/inject_portal.py
+#, python-brace-format
+msgid "Beamer cannot control this computer: {detail}"
+msgstr ""
+
 #: win_app/input_blocker.py
 msgid "the foreground window"
 msgstr ""
@@ -17051,6 +18437,10 @@ msgstr ""
 
 #: win_app/kvm_bridge_win.py
 msgid "This screen & following"
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "With the tray hidden, closing Settings quits Beamer."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -17316,6 +18706,10 @@ msgid "Waiting for Windows permission…"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
+msgid "your computers"
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
 msgid "SSH command copied"
 msgstr ""
 
@@ -17352,6 +18746,14 @@ msgid "Choose shared crossing settings…"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
+msgid "On KDE Plasma, the tray uses the system tray. KWin virtual desktop shortcuts are separate from Beamer's shortcut; check their bindings in System Settings → Shortcuts."
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "On GNOME, the tray needs the AppIndicator extension."
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
 msgid "Uses Desk"
 msgstr ""
 
@@ -17377,10 +18779,6 @@ msgstr ""
 
 #: win_app/kvm_bridge_win.py
 msgid "Between this PC's own screens"
-msgstr ""
-
-#: win_app/kvm_bridge_win.py
-msgid "The Crossing resistance and full-screen settings also apply between connected screens without pairing."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -17494,7 +18892,7 @@ msgid "Stays on this PC"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
-msgid "On Wayland the shortcut only brings input back: the desktop lets input go to another computer only when the pointer pushes through an edge, and keys on the Stays on this PC list cannot stay here while input is away."
+msgid "On Wayland the shortcut only brings input back: the desktop lets input go to another computer only when the pointer pushes through an edge, and keys listed under Keep keys and mouse buttons on this computer cannot stay here while input is away."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -17507,6 +18905,14 @@ msgstr ""
 
 #: win_app/kvm_bridge_win.py
 msgid "None: this PC keeps its own Design."
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "Design effects work on this computer. Animation and reduced-motion settings still apply."
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "This computer cannot show design effects. You can still save and import designs."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -17594,10 +19000,6 @@ msgid "Not known yet"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
-msgid "Checking"
-msgstr ""
-
-#: win_app/kvm_bridge_win.py
 msgid "Review"
 msgstr ""
 
@@ -17630,7 +19032,7 @@ msgid "Unlock Beamer"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
-msgid "Not paired yet: press Pair a computer on Readiness"
+msgid "Not paired yet: choose Pair a computer in Computers"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -17807,6 +19209,10 @@ msgstr ""
 
 #: win_app/kvm_bridge_win.py
 msgid "Don't show again"
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
+msgid "This desktop has no tray. Closing Settings quits Beamer."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -18014,10 +19420,6 @@ msgid "Shake"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
-msgid "This design follows another computer; choose Own design to edit."
-msgstr ""
-
-#: win_app/kvm_bridge_win.py
 msgid "Notch is a preview only on this PC."
 msgstr ""
 
@@ -18111,6 +19513,10 @@ msgid "{reason} (PID {pid})"
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
+msgid "Settings could not be read. The file may be from a newer Beamer; it is left as it is. Install the newer Beamer, or move settings.json aside to start fresh."
+msgstr ""
+
+#: win_app/kvm_bridge_win.py
 msgid "Settings need attention. Open Readiness to review this PC's settings."
 msgstr ""
 
@@ -18136,14 +19542,6 @@ msgstr ""
 
 #: win_app/kvm_bridge_win.py
 msgid "Set resistance between this PC's own screens in Crossing. It works without pairing another computer."
-msgstr ""
-
-#: win_app/kvm_bridge_win.py
-msgid "With the tray hidden, closing Settings quits Beamer."
-msgstr ""
-
-#: win_app/kvm_bridge_win.py
-msgid "This desktop has no tray. Closing Settings quits Beamer."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -18241,7 +19639,7 @@ msgid "Wayland can send keyboard and mouse together only. Choose Keyboard and mo
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
-msgid "On each source computer, choose Keyboard only or Mouse only under Input to send, then Send input to this computer. Moving this computer's own mouse keeps the keyboard source in place."
+msgid "On each source computer, set Send from this computer to Keyboard only or Mouse only, then send input to this computer. Moving this computer's own mouse keeps the keyboard source in place."
 msgstr ""
 
 #: win_app/kvm_bridge_win.py
@@ -18502,11 +19900,6 @@ msgstr ""
 
 #: win_app/kvm_bridge_win.py
 #, python-brace-format
-msgid "Pairing is not available: {error}"
-msgstr ""
-
-#: win_app/kvm_bridge_win.py
-#, python-brace-format
 msgid "Gesture recognised: {shape}."
 msgstr ""
 
@@ -18625,6 +20018,10 @@ msgstr ""
 
 #: win_app/linux_stand_ins.py
 msgid "Beamer cannot check the firewall on Linux. Check your system firewall settings."
+msgstr ""
+
+#: win_app/machines_win.py
+msgid "It stays paired on that computer until you remove this one there too."
 msgstr ""
 
 #: win_app/machines_win.py
@@ -18830,11 +20227,6 @@ msgstr ""
 
 #: win_app/machines_win.py
 #, python-brace-format
-msgid "Pairing digits {digits}"
-msgstr ""
-
-#: win_app/machines_win.py
-#, python-brace-format
 msgid "Pairing code {digits}"
 msgstr ""
 
@@ -18950,6 +20342,10 @@ msgid "Saved crossing routes"
 msgstr ""
 
 #: win_app/page_homes.py
+msgid "Switch with a shortcut in Crossing"
+msgstr ""
+
+#: win_app/page_homes.py
 msgid "Artwork, colour and timing"
 msgstr ""
 
@@ -19014,7 +20410,7 @@ msgid "Crossing styles may follow another computer. Window appearance and frame 
 msgstr ""
 
 #: win_app/pages_win.py
-msgid "Modifier keys and Stays here belong to this computer's input. Pointer speed and scrolling belong to this screen when another computer drives it. Every computer keeps its own."
+msgid "Modifier keys and the keys and buttons kept here belong to this computer's input. Pointer speed and scrolling belong to this screen when another computer drives it. Every computer keeps its own."
 msgstr ""
 
 #: win_app/pages_win.py
@@ -19468,6 +20864,23 @@ msgstr ""
 msgid "Visible content on {display_name} will be shared with {viewer_name}."
 msgstr ""
 
+#: win_app/secure_approval_win.py
+msgid "Approve only if you started this yourself."
+msgstr ""
+
+#: win_app/secure_approval_win.py win_app/secure_settings_ui.py
+#, python-brace-format
+msgid "Approve secure input for {name}?"
+msgstr ""
+
+#: win_app/secure_settings.py
+msgid "Secure input needs an update. Run Beamer Setup again and choose Secure desktop."
+msgstr ""
+
+#: win_app/secure_settings.py
+msgid "Secure desktop must be approved again after this update. You need a keyboard or mouse plugged into this PC."
+msgstr ""
+
 #: win_app/secure_settings.py
 msgid "Secure input approval is not available in this build."
 msgstr ""
@@ -19523,28 +20936,11 @@ msgid "To approve this computer, first allow it to control this PC."
 msgstr ""
 
 #: win_app/secure_settings_ui.py
-msgid "Approve secure input"
-msgstr ""
-
-#: win_app/secure_settings_ui.py
-msgid "Remove permission"
-msgstr ""
-
-#: win_app/secure_settings_ui.py
-msgid "Secure input permission updated."
-msgstr ""
-
-#: win_app/secure_settings_ui.py
 msgid "Secure input is off. No computer is approved."
 msgstr ""
 
 #: win_app/secure_settings_ui.py
 msgid "Approve secure input…"
-msgstr ""
-
-#: win_app/secure_settings_ui.py
-#, python-brace-format
-msgid "Approve secure input for {name}?"
 msgstr ""
 
 #: win_app/secure_settings_ui.py
@@ -19557,11 +20953,7 @@ msgid "Secure input permission was not updated. The administrator request may ha
 msgstr ""
 
 #: win_app/secure_settings_ui.py
-msgid "Secure input is stopped. Remove or approve a computer to update its permissions."
-msgstr ""
-
-#: win_app/secure_settings_ui.py
-msgid "Secure input is running."
+msgid "Secure input is off. Update both computers and approve again."
 msgstr ""
 
 #: win_app/secure_settings_ui.py
@@ -19572,6 +20964,14 @@ msgstr ""
 #: win_app/secure_settings_ui.py
 #, python-brace-format
 msgid "Approve secure input for {name}"
+msgstr ""
+
+#: win_app/secure_settings_ui.py
+msgid "Secure input is stopped. Remove or approve a computer to update its permissions."
+msgstr ""
+
+#: win_app/secure_settings_ui.py
+msgid "Secure input is running."
 msgstr ""
 
 #: win_app/sender.py
@@ -19604,6 +21004,15 @@ msgstr ""
 
 #: win_app/sender.py
 #, python-brace-format
+msgid "{name} returned the input"
+msgstr ""
+
+#: win_app/sender.py win_app/zone_painter.py
+msgid "Cannot cross"
+msgstr ""
+
+#: win_app/sender.py
+#, python-brace-format
 msgid "Cannot switch — {name} could not be reached while this computer is being driven"
 msgstr ""
 
@@ -19615,11 +21024,6 @@ msgstr ""
 #: win_app/sender.py
 #, python-brace-format
 msgid "{other} took over {name}"
-msgstr ""
-
-#: win_app/sender.py
-#, python-brace-format
-msgid "{name} returned the input"
 msgstr ""
 
 #: win_app/settings_filter.py
@@ -19848,10 +21252,6 @@ msgid "Press Space or Enter, then a key combination. Escape cancels; Tab moves t
 msgstr ""
 
 #: win_app/widgets.py
-msgid "Response time: no fresh measurement"
-msgstr ""
-
-#: win_app/widgets.py
 msgid "Open in your browser"
 msgstr ""
 
@@ -19899,10 +21299,6 @@ msgstr ""
 #: win_app/widgets.py
 #, python-brace-format
 msgid "{name}, selected"
-msgstr ""
-
-#: win_app/zone_painter.py
-msgid "Cannot cross"
 msgstr ""
 
 #: win_app/zone_painter.py

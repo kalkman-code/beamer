@@ -215,6 +215,36 @@ class CapsCaseOwnershipTests(unittest.TestCase):
         )
         self.assertEqual(plan, [(0x41, 30, 0)])
 
+    def test_a_letter_typed_by_place_keeps_the_senders_case_under_this_pcs_caps_lock(self):
+        for sent, us, vk, here in (("ф", "a", 0x41, "a"), ("a", "a", 0x41, "ф"), ("ж", ";", 0xBA, "ö")):
+            for upper in (False, True):
+                for shift in (False, True):
+                    for caps in (False, True):
+                        with self.subTest(sent=sent, here=here, upper=upper, shift=shift, caps=caps):
+                            character = sent.upper() if upper else sent
+                            chars = {}
+                            plan = injector.plan_key_inputs(
+                                character, True, {"shift"} if shift else set(), chars,
+                                lambda ch: -1, lambda key: 30, us=us,
+                                place_lookup=lambda key: (vk, here), caps_lock=caps,
+                            )
+                            if (shift ^ caps) == upper:
+                                self.assertEqual(plan, [(vk, 30, 0)])
+                                self.assertEqual(chars, {character: vk})
+                            else:
+                                typed = here.upper() if upper else here
+                                self.assertEqual(plan, [(0, ord(typed), injector.KEYEVENTF_UNICODE)])
+                                self.assertEqual(chars, {})
+
+    def test_a_letter_placed_by_a_legacy_peer_or_chord_stays_a_real_key(self):
+        for mods, caps in ((set(), None), ({"ctrl"}, True)):
+            with self.subTest(mods=mods, caps=caps):
+                plan = injector.plan_key_inputs(
+                    "ф", True, set(mods), {}, lambda ch: -1, lambda key: 30, us="a",
+                    place_lookup=lambda key: (0x41, "a"), caps_lock=caps,
+                )
+                self.assertEqual(plan, [(0x41, 30, 0)])
+
     def test_split_input_mode_gates_caps_case_tracking(self):
         from core import protocol
         from links_rig import B, Rig, make_config

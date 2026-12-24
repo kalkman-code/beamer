@@ -8,11 +8,13 @@ from unittest import mock
 
 from core import protocol, receiver
 from core.return_edge import CornerPush, PartEdge, ReturnEdge, SpanEdge
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, D, HERE, TOKENS, Initiator, Machine, entry, wait_for
 
 ACCEPT, REFUSE = protocol.MSG_ACCEPT, protocol.MSG_REFUSE
 
 
+@made_up_time.each_test
 class IdleTakeover(unittest.TestCase):
     def setUp(self):
         self.machine = Machine([entry(B, "Bee"), entry(C, "Sea")])
@@ -127,6 +129,7 @@ def ids(*peers):
     return [protocol.id_text(peer) for peer in peers]
 
 
+@made_up_time.each_test
 class Case(unittest.TestCase):
     zones = ()
     sides = {}
@@ -511,6 +514,48 @@ class Ending(Case):
             time.sleep(0.6)
             self.own(b, edge="left", offset=0.5)
 
+    def test_a_blocked_machine_refuses_every_take_until_the_block_ends(self):
+        responder, asked, blocked = self.machine.responder, [], [True]
+        responder._input_blocked = lambda: blocked[0]
+        responder._blocked_take_callback = asked.append
+        b = self.link(B)
+        self.refused(b, "sent_home")
+        self.refused(b, "sent_home", edge="left", offset=0.5)
+        self.assertEqual(asked, [B, B])
+        self.assertIsNone(responder.owner)
+        blocked[0] = False
+        self.assertEqual(responder.input_unblocked(), [B])
+        self.assertEqual(responder.input_unblocked(), [])
+        self.own(b, edge="left", offset=0.5)
+
+    def test_a_blocked_send_home_is_forgotten_when_the_block_ends(self):
+        b = self.link(B)
+        responder = self.machine.responder
+        self.own(b)
+        self.assertTrue(responder.send_home_blocked())
+        b.expect(protocol.MSG_SWITCH)
+        b.let_go()
+        self.assertTrue(wait_for(lambda: responder.owner is None))
+        self.refused(b, "sent_home", edge="left", offset=0.5)
+        self.assertEqual(responder.input_unblocked(), [B])
+        self.own(b, edge="left", offset=0.5)
+
+    def test_the_end_of_a_block_keeps_an_ordinary_send_home(self):
+        b = self.link(B)
+        responder = self.machine.responder
+        self.own(b)
+        responder.send_home()
+        b.expect(protocol.MSG_SWITCH)
+        b.let_go()
+        self.assertTrue(wait_for(lambda: responder.owner is None))
+        self.assertEqual(responder.input_unblocked(), [])
+        self.refused(b, "sent_home", edge="left", offset=0.5)
+
+    def test_an_unreadable_foreground_never_refuses(self):
+        self.machine.responder._input_blocked = mock.Mock(side_effect=OSError("unreadable"))
+        with self.assertLogs(receiver.LOGGER, level="ERROR"):
+            self.own(self.link(B))
+
     def test_an_explicit_shortcut_take_after_send_home_is_accepted_immediately(self):
         with mock.patch.object(receiver, "SENT_HOME_SECONDS", 5.0):
             b = self.link(B)
@@ -729,6 +774,7 @@ class LeftOutDriverWayHome(Case):
                                for peer, model in self.machine.responder._armed])
 
 
+@made_up_time.each_test
 class ZoneModels(unittest.TestCase):
     peers = [entry(B, "Bee", side="left"), entry(C, "Sea", side="top"), entry(D, "Dee", side="")]
 
@@ -801,6 +847,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@made_up_time.each_test
 class DrivenNeverWaits(unittest.TestCase):
     def test_driven_is_answered_while_the_responders_lock_is_held_by_another_thread(self):
         import threading

@@ -6,6 +6,7 @@ from unittest import mock
 
 from PySide6.QtWidgets import QApplication
 from core.return_edge import Rect
+from core.tests import waiting
 import desktop_portal
 
 
@@ -15,6 +16,22 @@ class DesktopPortalCache(unittest.TestCase):
         rectangles = [Rect(0, 0, 10, 10), Rect(0, 10, 10, 10)]
 
         self.assertEqual(desktop_portal._match_rectangles(screens, rectangles), rectangles)
+
+    def test_portal_screens_are_announced_only_when_they_change(self):
+        heard = []
+        self.addCleanup(desktop_portal.set_regions, [])
+        self.addCleanup(desktop_portal.set_zones, [])
+        self.addCleanup(setattr, desktop_portal, "on_geometry", None)
+        one, two = Rect(0, 0, 1280, 800), Rect(1280, 0, 1024, 768)
+        desktop_portal.set_zones([one])
+        desktop_portal.set_regions([one])
+        desktop_portal.on_geometry = lambda: heard.append(desktop_portal.monitors())
+        desktop_portal.set_zones([one])
+        desktop_portal.set_regions([one])
+        self.assertEqual(heard, [])
+        desktop_portal.set_zones([one, two])
+        desktop_portal.set_zones([one, two])
+        self.assertEqual(heard, [[one, two]])
 
     def test_worker_readers_never_enumerate_qt_screens(self):
         app = QApplication.instance() or QApplication([])
@@ -26,7 +43,7 @@ class DesktopPortalCache(unittest.TestCase):
         with mock.patch("PySide6.QtGui.QGuiApplication.screens", side_effect=AssertionError("worker Qt read")) as screens:
             thread = threading.Thread(target=lambda: results.append((desktop_portal.display_map(), desktop_portal.monitors())))
             thread.start()
-            thread.join(2)
+            thread.join(waiting.HANG_SECONDS)
         screens.assert_not_called()
         self.assertEqual(results[0][0], expected)
 

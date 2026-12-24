@@ -6,6 +6,7 @@ import threading
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
+from core.tests import waiting
 
 
 class InertApi:
@@ -115,12 +116,63 @@ class HelperPolicyTests(unittest.TestCase):
     def test_close_releases_owned_handles_once_and_closes_channel(self):
         helper = self.helper()
         handles = [helper.job, helper.process, helper.token]
-        helper.close()
-        helper.close()
+        with self.processes(0):
+            helper.close()
+            helper.close()
+            helper.finishing.join(waiting.HANG_SECONDS)
         for handle in handles:
             handle.Close.assert_called_once()
         helper.channel.close.assert_called_once()
         self.assertTrue(helper.closed.is_set())
+
+    def processes(self, *counts):
+        remaining = list(counts)
+        return patch.object(ipc.win32job, "QueryInformationJobObject", side_effect=lambda *_args: {
+            "ActiveProcesses": remaining.pop(0) if len(remaining) > 1 else remaining[0]})
+
+    def test_close_lets_the_helper_leave_before_its_job_is_ended(self):
+        helper = self.helper()
+        order = []
+        helper.channel.close.side_effect = lambda: order.append("pipe")
+        helper.job.Close.side_effect = lambda: order.append("job")
+        with self.processes(2, 1, 0) as query, \
+                patch.object(ipc.time, "sleep", side_effect=lambda _seconds: order.append("wait")):
+            helper.close()
+            helper.finishing.join(waiting.HANG_SECONDS)
+        self.assertEqual(order, ["pipe", "wait", "wait", "job"])
+        self.assertEqual(query.call_count, 3)
+        self.assertFalse(helper.finishing.daemon)
+
+    def test_a_stuck_helper_is_still_ended(self):
+        helper = self.helper()
+        job = helper.job
+        with self.processes(1), patch.object(ipc, "HELPER_EXIT_SECONDS", 0.1):
+            helper.close()
+            helper.finishing.join(waiting.HANG_SECONDS)
+        job.Close.assert_called_once()
+
+    def test_a_watcher_that_closes_first_preserves_the_shutdown_grace_period(self):
+        helper = self.helper()
+        helper.ready.set()
+        job = helper.job
+        watcher = threading.Thread(target=helper._watch, daemon=True)
+        with self.processes(0), patch.object(ipc.win32api, "DuplicateHandle", return_value=Mock()), \
+                patch.object(ipc.win32event, "WaitForMultipleObjects", return_value=ipc.win32event.WAIT_OBJECT_0):
+            watcher.start()
+            waiting.ended(watcher)
+            self.assertFalse(watcher.is_alive())
+            helper.close()
+            helper.finishing.join(waiting.HANG_SECONDS)
+        job.Close.assert_called_once()
+        self.assertFalse(helper.finishing.daemon)
+
+    def test_an_unreadable_job_is_still_ended(self):
+        helper = self.helper()
+        job = helper.job
+        with patch.object(ipc.win32job, "QueryInformationJobObject", side_effect=OSError("gone")):
+            helper.close()
+            helper.finishing.join(waiting.HANG_SECONDS)
+        job.Close.assert_called_once()
 
     def test_source_context_cannot_yield_when_closed_and_always_reverts(self):
         helper = self.helper()
@@ -160,6 +212,17 @@ class HelperPolicyTests(unittest.TestCase):
         helper._write()
         self.assertTrue(helper.closed.is_set())
         self.assertEqual(helper.error, "pipe gone")
+
+    def test_unavailable_writer_thread_never_leaves_a_ready_but_silent_helper(self):
+        helper = self.helper()
+        with patch.object(ipc, "pipe_pid", return_value=123), \
+                patch.object(ipc, "token_identity", return_value=("same", 1, 0x2000)), \
+                patch.object(ipc.win32job, "IsProcessInJob", return_value=True), \
+                patch.object(ipc.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            helper._connect()
+        self.assertFalse(helper.ready.is_set())
+        self.assertTrue(helper.closed.is_set())
+        self.assertEqual(helper.error, "can't start new thread")
 
     def test_process_exit_or_close_signal_releases_duplicated_handle(self):
         for signalled, error in ((1, "Drop helper exited"), (2, None)):

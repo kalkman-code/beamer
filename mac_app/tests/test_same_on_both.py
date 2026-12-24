@@ -8,6 +8,7 @@ import json
 import logging
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -149,6 +150,26 @@ class SameOnBothTests(unittest.TestCase):
         self.sent.clear()
         self.window.length_select.value = "short"
         self.window._apply_settings()
+
+    def test_a_corrected_clock_is_settled_when_a_peer_sends_its_settings(self):
+        self.pair_sources(PEER)
+        now, ahead = int(time.time()), int(time.time()) + 400 * 86400
+        own = self.window.own_id()
+        settings = self.store.current()
+        settings.update(name_set_at=ahead, name_by=own)
+        self.store.save_settings(settings)
+        raw = settings_store.config_to_raw(self.window.controller.cfg)
+        raw.update(same_on_both=True, same_groups=list(settings_sync.ALL_GROUPS), same_set_at=ahead,
+                   same_by=own, same_stamps={"resistance_px": [ahead, own]})
+        self.window.controller.apply_settings(self.store.save(raw))
+        self.sent.clear()
+        message = pc_message(True, now - 50, by=PEER)
+        message["stamps"] = {}
+        self.window.apply_same(message, PEER)
+        cfg = self.window.controller.cfg
+        for stamp in (self.store.current()["name_set_at"], cfg.same_set_at, cfg.same_stamps["resistance_px"][0]):
+            self.assertLessEqual(abs(stamp - now), 60)
+        self.assertTrue(any(abs(data["set_at"] - now) <= 60 for data in self.sent))
 
     def test_off_by_default_with_each_page_its_own(self):
         self.assertFalse(self.window.same_checks["everything"].value)

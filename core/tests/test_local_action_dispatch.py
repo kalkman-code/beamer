@@ -4,9 +4,11 @@ import unittest
 from unittest.mock import Mock
 
 from core import protocol, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import B, Machine, entry
 
 
+@made_up_time.each_test
 class LocalActionDispatch(unittest.TestCase):
     def setUp(self):
         self.machine = Machine([entry(B, "Peer")])

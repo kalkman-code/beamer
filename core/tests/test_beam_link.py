@@ -10,6 +10,7 @@ from core import beam_wire as wire, protocol
 from core import feature_flags
 from core.beam_link import BeamEndpoint
 from core.beam_store import BeamStore
+from core.tests import made_up_time
 from core.tests.test_link import Side
 from core.tests.responder_harness import HERE, B, C, Machine, Initiator, entry, wait_for
 
@@ -24,6 +25,7 @@ def request(kind='beam_menu_get', **data):
     return wire.message(kind, dict(owner_id=OWNER, request_id=str(uuid.uuid4()), **data))
 
 
+@made_up_time.each_test
 @patch.object(feature_flags, "PHONE_FEATURES", True)
 class BeamLinkTests(unittest.TestCase):
     def test_oversized_namespace_is_classified_without_decoding_body(self):

@@ -1,107 +1,62 @@
 """Receiver backpressure and input ordering over authenticated encrypted loopback sockets."""
 
 import itertools
-import json
 import socket
 import threading
-import time
 import unittest
 from unittest import mock
 
 from core import protocol, receiver, screen_ink
 from core.tests.responder_harness import B, Initiator, Machine, entry, wait_for
+from core.tests import waiting
+from tools import pointer_delay_sim as simulated
 
 
-class _ControlledWait:
-    """Wait for `target` seconds with a short yield tail and measure host overshoot.
+BEND = ((2, 0), (1, 2), (-2, 1), (-1, -2), (2, -1))
 
-    Raw `time.sleep(0.004)`/`0.006` calls on macOS can stretch to 24-36 ms under
-    host load and falsely trip the `< 100` pending-sample cap. Using a short
-    yield tail avoids timer coalescing for 4-6 ms targets, and tracking any
-    residual preemption past `target` keeps host jitter from inflating pending
-    counts while a genuinely slow `target` (such as 120 ms) still fails.
-    """
 
-    def __init__(self, target, sleep=time.sleep):
-        self.target = float(target)
-        self._sleep = sleep
-        self._cond = threading.Condition()
-        self._active = False
-        self._deadline = 0.0
-        self._overshoot = 0.0
-        self.waits_ms = []
+def flood(messages, *, hz, injector_delay, drag=False):
+    with simulated.Simulation(cost=injector_delay, paths=False) as sim:
+        sim.schedule_ack = lambda: None
+        first_seq = 1
+        if drag:
+            sim.arrive({"type": "mousedown", "data": {"button": "left", "seq": 1}})
+            sim.serve()
+            first_seq = 2
+        sent, completed, peak = {}, [], 0
+        dispatch = sim.responder._dispatch
 
-    def clock(self):
-        with self._cond:
-            now = time.monotonic()
-            live = max(0.0, now - self._deadline) if self._active else 0.0
-            return now - (self._overshoot + live)
+        def measured(inbound, message):
+            dispatch(inbound, message)
+            completed.append((message["data"]["seq"], sim.now))
 
-    def wait_for_overshoot(self):
-        with self._cond:
-            while self._active:
-                if time.monotonic() <= self._deadline:
-                    return
-                self._cond.wait(timeout=0.005)
+        def deliver(seq, message):
+            nonlocal peak
+            sent[seq] = sim.now
+            message["data"]["seq"] = seq
+            sim.arrive(message)
+            highest = completed[-1][0] if completed else first_seq - 1
+            peak = max(peak, seq - highest)
 
-    def wait(self):
-        began = time.monotonic()
-        deadline = began + self.target
-        with self._cond:
-            self._active = True
-            self._deadline = deadline
-        try:
-            if self.target > 0:
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    if remaining > 0.008:
-                        self._sleep(remaining - 0.006)
-                    elif remaining > 0.0005:
-                        self._sleep(0)
-        finally:
-            ended = time.monotonic()
-            actual = ended - began
-            overshoot = max(0.0, actual - self.target)
-            with self._cond:
-                self._active = False
-                self._overshoot += overshoot
-                self.waits_ms.append(actual * 1000.0)
-                self._cond.notify_all()
-
-    def stats(self):
-        with self._cond:
-            waits = sorted(self.waits_ms)
-            overshoot_ms = round(self._overshoot * 1000.0, 2)
-        if not waits:
-            return {
-                "injector_wait_p95_ms": 0.0,
-                "injector_wait_max_ms": 0.0,
-                "injector_overshoot_ms": overshoot_ms,
-            }
-        p95 = waits[int((len(waits) - 1) * 0.95)]
+        sim.responder._dispatch = measured
+        start = sim.now + 1.0
+        for index, message in enumerate(messages):
+            sim.at(start + index / hz, lambda seq=first_seq + index, message=message: deliver(seq, message))
+        sim.settle()
+        last_seq = first_seq + len(messages) - 1
+        if completed[-1][0] != last_seq or sim.inbound.inbox:
+            raise AssertionError(("the receiver did not finish", completed[-1], last_seq))
+        if drag:
+            sim.arrive({"type": "mouseup", "data": {"button": "left", "seq": last_seq + 1}})
+            sim.serve()
+        delays = sorted(done - sent[seq] for seq, done in completed if seq in sent)
         return {
-            "injector_wait_p95_ms": round(p95, 2),
-            "injector_wait_max_ms": round(waits[-1], 2),
-            "injector_overshoot_ms": overshoot_ms,
+            "calls": list(sim.calls),
+            "peak_pending": peak,
+            "latency_p95_ms": round(delays[int((len(delays) - 1) * .95)] * 1000, 2),
+            "final_latency_ms": round(next(done for seq, done in completed if seq == last_seq) * 1000
+                                      - sent[last_seq] * 1000, 2),
         }
-
-
-def _pace_send(waiter, next_send, max_catchup):
-    """Wait until `next_send` on the overshoot-adjusted clock without catch-up bursts."""
-    while True:
-        waiter.wait_for_overshoot()
-        now = waiter.clock()
-        remaining = next_send - now
-        if remaining <= 0:
-            if now - next_send > max_catchup:
-                return now, now
-            return now, next_send
-        if remaining > 0.008:
-            time.sleep(remaining - 0.006)
-        elif remaining > 0.0005:
-            time.sleep(0)
 
 
 class ReceiverBacklogTests(unittest.TestCase):
@@ -116,166 +71,48 @@ class ReceiverBacklogTests(unittest.TestCase):
         return machine, link
 
     def test_1000_hz_motion_stays_current_with_a_slow_injector(self):
-        self.load(drag=False)
+        self.assert_current(self.motion(drag=False))
 
     def test_1000_hz_drag_stays_current_and_releases_the_button(self):
-        self.load(drag=True)
+        self.assert_current(self.motion(drag=True))
 
     def test_1000_hz_bending_hand_drag_stays_current(self):
         # GH15c: a real hand bends on almost every 1000 Hz sample; 1.5.10 replayed each bend natively
         # and fell seconds behind.
-        self.load(drag=True, path=((2, 0), (1, 2), (-2, 1), (-1, -2), (2, -1)))
+        self.assert_current(self.motion(drag=True, path=BEND))
 
     def test_120_ms_injector_stall_trips_the_backlog_limit(self):
-        metrics, _moves = self._measure_load(
-            drag=True,
-            path=((2, 0), (1, 2), (-2, 1), (-1, -2), (2, -1)),
-            injector_delay=0.120,
-        )
-        self.assertGreaterEqual(metrics["peak_pending_input_samples"], 100, metrics)
+        result = self.motion(drag=True, path=BEND, injector_delay=0.120)
+        self.assertGreaterEqual(result["peak_pending"], 100, result)
         with self.assertRaises(AssertionError):
-            self._assert_load_limits(metrics, metrics["native_calls"])
-
-    def test_controlled_wait_absorbs_host_oversleep_without_hiding_slow_targets(self):
-        def oversleep(duration):
-            time.sleep(duration + 0.025)
-
-        jittered = _ControlledWait(0.004, sleep=oversleep)
-        before = jittered.clock()
-        jittered.wait()
-        elapsed_adjusted = jittered.clock() - before
-        stats = jittered.stats()
-        self.assertGreaterEqual(stats["injector_wait_max_ms"], 24.0, stats)
-        self.assertGreaterEqual(stats["injector_overshoot_ms"], 20.0, stats)
-        self.assertLess(elapsed_adjusted, 0.010)
-
-        genuine = _ControlledWait(0.040)
-        before = genuine.clock()
-        genuine.wait()
-        elapsed_genuine = genuine.clock() - before
-        self.assertGreaterEqual(elapsed_genuine, 0.035)
-        self.assertLess(genuine.stats()["injector_overshoot_ms"], 10.0)
+            self.assert_current(result)
 
     def test_high_rate_scroll_stays_current_with_a_slow_injector(self):
-        machine, link = self.owner()
-        first_seq = link.seq + 1
-        last_seq = link.seq + 240
-        original = machine.injector.inject_scroll
-        completed, sent = [], {}
-        dispatch = machine.responder._dispatch
-        peak_pending = 0
-        waiter = _ControlledWait(0.006)
-
-        def slow(dy, dx=0.0, mode="line"):
-            waiter.wait()
-            original(dy, dx, mode)
-
-        def measured(inbound, message):
-            dispatch(inbound, message)
-            read = protocol.read_input(message)
-            if read is not None and read["type"] == protocol.MSG_SCROLL:
-                completed.append((read["seq"], waiter.clock()))
-
-        machine.injector.inject_scroll = slow
-        machine.responder._dispatch = measured
-        period = 1.0 / 240
-        next_send = waiter.clock()
-        for index in range(240):
-            now, next_send = _pace_send(waiter, next_send, max_catchup=2 * period)
-            sent[index + first_seq] = now
-            link.input(protocol.scroll_msg(-3.5, 1.25, "pixel"))
-            highest = completed[-1][0] if completed else first_seq - 1
-            peak_pending = max(peak_pending, index + first_seq - highest)
-            next_send += period
-        self.assertIsNotNone(link.acked(last_seq, timeout=8))
-        self.assertTrue(wait_for(lambda: completed and completed[-1][0] == last_seq))
-        delays = sorted(done - sent[seq] for seq, done in completed)
-        scrolls = [call for call in machine.injected() if call[0] == "scroll"]
-        metrics = {
-            "scroll_hz": 240,
-            "events": 240,
-            "injector_delay_ms": 6,
-            "native_calls": len(scrolls),
-            "peak_pending_scroll_samples": peak_pending,
-            "latency_p95_ms": round(delays[int((len(delays) - 1) * 0.95)] * 1000, 2),
-            "final_latency_ms": round((completed[-1][1] - sent[last_seq]) * 1000, 2),
-            **waiter.stats(),
-        }
+        result = flood([protocol.scroll_msg(-3.5, 1.25, "pixel") for _ in range(240)], hz=240, injector_delay=0.006)
+        scrolls = [call for call in result["calls"] if call[0] == "scroll"]
         self.assertAlmostEqual(sum(call[1] for call in scrolls), -3.5 * 240)
         self.assertAlmostEqual(sum(call[2] for call in scrolls), 1.25 * 240)
         self.assertTrue(all(call[3] == "pixel" for call in scrolls))
-        self.assertLess(metrics["final_latency_ms"], 100, metrics)
-        self.assertLess(metrics["latency_p95_ms"], 100, metrics)
-        self.assertLess(len(scrolls), 200, metrics)
+        self.assertLess(result["final_latency_ms"], 100, result)
+        self.assertLess(result["latency_p95_ms"], 100, result)
+        self.assertLess(len(scrolls), 200, result)
 
-    def _measure_load(self, drag, path=((1, 0),), injector_delay=0.004):
-        machine, link = self.owner()
-        if drag:
-            pressed = link.input({"type": "mousedown", "data": {"button": "left"}})
-            self.assertIsNotNone(link.acked(pressed))
-        first_seq = link.seq + 1
-        last_seq = link.seq + 400
-        original = machine.injector.inject_mouse_move
-        completed, sent = [], {}
-        dispatch = machine.responder._dispatch
-        peak_pending = 0
-        waiter = _ControlledWait(injector_delay)
-
-        def slow(dx, dy):
-            waiter.wait()
-            original(dx, dy)
-
-        def measured(inbound, message):
-            dispatch(inbound, message)
-            read = protocol.read_input(message)
-            if read is not None and read["type"] == protocol.MSG_MOUSEMOVE:
-                completed.append((read["seq"], waiter.clock()))
-
-        machine.injector.inject_mouse_move = slow
-        machine.responder._dispatch = measured
-        period = 1.0 / 1000
-        started = waiter.clock()
-        next_send = started
-        for index in range(400):
-            now, next_send = _pace_send(waiter, next_send, max_catchup=0.004)
-            sent[index + first_seq] = now
-            link.move(*path[index % len(path)])
-            highest = completed[-1][0] if completed else first_seq - 1
-            peak_pending = max(peak_pending, index + first_seq - highest)
-            next_send += period
-        sending_seconds = waiter.clock() - started
-        self.assertIsNotNone(link.acked(last_seq, timeout=8))
-        self.assertTrue(wait_for(lambda: completed and completed[-1][0] == last_seq))
-        delays = sorted(done - sent[seq] for seq, done in completed)
-        moves = [call for call in machine.injected() if call[0] == "move"]
-        metrics = {
-            "motion_hz": 1000, "events": 400, "injector_delay_ms": round(injector_delay * 1000, 2), "drag": drag,
-            "sending_ms": round(sending_seconds * 1000, 2),
-            "native_calls": len(moves), "peak_pending_input_samples": peak_pending,
-            "latency_p95_ms": round(delays[int((len(delays) - 1) * .95)] * 1000, 2),
-            "latency_max_ms": round(max(delays) * 1000, 2),
-            "final_latency_ms": round((completed[-1][1] - sent[last_seq]) * 1000, 2),
-            **waiter.stats(),
-        }
-        print("receiver backlog load " + json.dumps(metrics, sort_keys=True), flush=True)
+    def motion(self, drag, path=((1, 0),), injector_delay=0.004):
+        result = flood([protocol.mousemove_msg(*path[index % len(path)]) for index in range(400)],
+                       hz=1000, injector_delay=injector_delay, drag=drag)
+        moves = result["moves"] = [call for call in result["calls"] if call[0] == "mouse_move"]
         self.assertEqual(sum(call[1] for call in moves), sum(path[index % len(path)][0] for index in range(400)))
         self.assertEqual(sum(call[2] for call in moves), sum(path[index % len(path)][1] for index in range(400)))
         if drag:
-            released = link.input({"type": "mouseup", "data": {"button": "left"}})
-            self.assertIsNotNone(link.acked(released))
-            self.assertEqual(machine.injected()[0], ("button", "left", True))
-            self.assertEqual(machine.injected()[-1], ("button", "left", False))
-        return metrics, moves
+            self.assertEqual(result["calls"][0], ("mouse_button", "left", True))
+            self.assertEqual(result["calls"][-1], ("mouse_button", "left", False))
+        return result
 
-    def _assert_load_limits(self, metrics, native_calls):
-        self.assertLess(metrics["final_latency_ms"], 200, metrics)
-        self.assertLess(metrics["latency_p95_ms"], 100, metrics)
-        self.assertLess(metrics["peak_pending_input_samples"], 100, metrics)
-        self.assertLess(native_calls, 200, metrics)
-
-    def load(self, drag, path=((1, 0),), injector_delay=0.004):
-        metrics, moves = self._measure_load(drag=drag, path=path, injector_delay=injector_delay)
-        self._assert_load_limits(metrics, len(moves))
+    def assert_current(self, result):
+        self.assertLess(result["final_latency_ms"], 200, result)
+        self.assertLess(result["latency_p95_ms"], 100, result)
+        self.assertLess(result["peak_pending"], 100, result)
+        self.assertLess(len(result["moves"]), 200, result)
 
     def test_pending_moves_merge_without_crossing_input_or_focus_barriers(self):
         machine, link = self.owner()
@@ -291,7 +128,7 @@ class ReceiverBacklogTests(unittest.TestCase):
         machine.injector.inject_mouse_move = blocked
         self.addCleanup(release.set)
         link.move(1, 0)
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         link.move(2, 0)
         link.move(4, 0)
         link.input({"type": "mousedown", "data": {"button": "left"}})
@@ -344,7 +181,7 @@ class ReceiverBacklogTests(unittest.TestCase):
         machine.responder._on_focus = delayed
         self.addCleanup(release.set)
         route = link.take()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         text = "x" * (protocol.SMALL_MESSAGE_BYTES + 1)
         message = protocol.clipboard_msg(text)
         self.assertGreater(len(protocol.dumps_message(message)), protocol.SMALL_MESSAGE_BYTES)
@@ -367,7 +204,7 @@ class ReceiverBacklogTests(unittest.TestCase):
         machine.injector.inject_mouse_move = blocked
         self.addCleanup(release.set)
         link.move(1, 0)
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         link.move(2, 0)
         link.move(3, 0)
         link.key("keydown", "a")
@@ -411,9 +248,9 @@ class ReceiverBacklogTests(unittest.TestCase):
                                  machine.responder._links[B].sock.getpeername() == replacement.sock.getsockname()))
         inbound = machine.responder._links[B]
         replacement.take()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         inbound.close()
-        self.assertTrue(reader_done.wait(1))
+        self.assertTrue(waiting.happened(reader_done))
         release.set()
         self.assertTrue(wait_for(lambda: not machine.responder.links()))
         self.assertFalse(machine.responder.driven)
@@ -552,12 +389,12 @@ class InboxTests(unittest.TestCase):
 
                 reader = threading.Thread(target=receive)
                 reader.start()
-                self.assertTrue(entered.wait(1))
+                self.assertTrue(waiting.happened(entered))
                 reader.join(.03)
                 self.assertTrue(reader.is_alive())
                 self.assertEqual(len(self.link.inbox), 1)
                 self.link.close()
-                reader.join(1)
+                waiting.ended(reader)
                 self.assertFalse(reader.is_alive())
                 self.assertEqual(result, [False])
 

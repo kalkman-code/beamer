@@ -7,6 +7,7 @@ from unittest import mock
 from core.beam_consent import JournalledRunner, ReceiverConfirmation
 from core.beam_execution import BeamExecutionJournal, ExecutionStoreError
 from core.beam_runner import RecordingAdapter, RunAbort
+from core.tests import made_up_time
 from core.tests.test_beam_execution import OWNER, PEER, RUN, metadata
 
 
@@ -14,6 +15,7 @@ def action(*steps):
     return {'version': 1, 'name': 'Consent test', 'steps': list(steps)}
 
 
+@made_up_time.each_test
 class ConsentTests(unittest.TestCase):
     def setUp(self):
         self.cancel = threading.Event()
@@ -120,6 +122,7 @@ class ConsentTests(unittest.TestCase):
         self.assertEqual(confirmation.wait({}, self.cancel, lambda: True), 'permission_denied')
 
 
+@made_up_time.each_test
 class JournalledRunnerTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

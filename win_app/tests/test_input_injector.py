@@ -13,6 +13,7 @@ from input_injector import (
     plan_key_inputs,
     plan_scroll_units,
 )
+from core.tests import waiting
 
 
 # Fake VkKeyScanW: maps a character to a 16-bit (shift_state << 8) | vk value,
@@ -628,7 +629,7 @@ class InjectGestureTests(unittest.TestCase):
         def slow_swipe(fingers, direction):
             seen.append((fingers, direction))
             started.set()
-            release.wait(2.0)
+            release.wait()
             finished.set()
             return True
 
@@ -641,12 +642,12 @@ class InjectGestureTests(unittest.TestCase):
             )
             thread.start()
             try:
-                self.assertTrue(caller_done.wait(0.25))
-                self.assertTrue(started.wait(0.5))
+                self.assertTrue(waiting.happened(caller_done))
+                self.assertTrue(waiting.happened(started))
             finally:
                 release.set()
-                thread.join(2.0)
-        self.assertTrue(finished.wait(0.5))
+                waiting.ended(thread)
+        self.assertTrue(waiting.happened(finished))
         self.assertEqual(seen, [(3, "up")])
         self.assertEqual(self.pressed, [])
 
@@ -668,7 +669,7 @@ class InjectGestureTests(unittest.TestCase):
                 mock.patch.object(touchpad_injector, "_unavailable", False), \
                 mock.patch.object(touchpad_injector, "swipe", side_effect=failing_swipe):
             input_injector.inject_gesture("swipe_left")
-            self.assertTrue(done.wait(1.0))
+            self.assertTrue(waiting.happened(done))
         self.assertEqual(
             self.pressed,
             [("cmd", True), ("ctrl", True), ("right", True), ("right", False), ("ctrl", False), ("cmd", False)],
@@ -681,6 +682,17 @@ class InjectGestureTests(unittest.TestCase):
         started = threading.Event()
         entered = threading.Event()
         done = threading.Event()
+        contending = threading.Event()
+        state_lock, caller = input_injector._state_lock, threading.current_thread()
+
+        class SeenLock:
+            def __enter__(self):
+                if threading.current_thread() is not caller:
+                    contending.set()
+                return state_lock.__enter__()
+
+            def __exit__(self, *exc):
+                return state_lock.__exit__(*exc)
 
         def failing_swipe(fingers, direction):
             started.set()
@@ -694,12 +706,14 @@ class InjectGestureTests(unittest.TestCase):
 
         with mock.patch.object(input_injector, "inject_key", side_effect=record_key), \
                 mock.patch.object(touchpad_injector, "_unavailable", False), \
-                mock.patch.object(touchpad_injector, "swipe", side_effect=failing_swipe):
+                mock.patch.object(touchpad_injector, "swipe", side_effect=failing_swipe), \
+                mock.patch.object(input_injector, "_state_lock", SeenLock()):
             with input_injector._state_lock:
                 input_injector.inject_gesture("swipe_up")
-                self.assertTrue(started.wait(1.0))
-                self.assertFalse(entered.wait(0.05))
-            self.assertTrue(done.wait(1.0))
+                self.assertTrue(waiting.happened(started))
+                waiting.until(lambda: contending.is_set() or entered.is_set())
+                self.assertFalse(entered.is_set())
+            self.assertTrue(waiting.happened(done))
         self.assertEqual(
             self.pressed,
             [("cmd", True), ("tab", True), ("tab", False), ("cmd", False)],
@@ -714,7 +728,7 @@ class InjectGestureTests(unittest.TestCase):
 
         def failing_swipe(fingers, direction):
             started.set()
-            proceed.wait(2.0)
+            proceed.wait()
             return False
 
         with mock.patch.object(input_injector, "inject_key", side_effect=lambda key, down: self.pressed.append((key, down))), \
@@ -722,7 +736,7 @@ class InjectGestureTests(unittest.TestCase):
                 mock.patch.object(touchpad_injector, "_unavailable", False), \
                 mock.patch.object(touchpad_injector, "swipe", side_effect=failing_swipe):
             input_injector.inject_gesture("swipe_up")
-            self.assertTrue(started.wait(1.0))
+            self.assertTrue(waiting.happened(started))
             input_injector.release_all()
             proceed.set()
             touchpad_injector._swipe_queue.join()

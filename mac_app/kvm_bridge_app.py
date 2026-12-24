@@ -57,7 +57,9 @@ import beam_ui
 from frame_clock import FrameClock, set_divisor
 import dock_visibility
 from core import alpha as core_alpha
+from core import map_viewport
 from core import crash_log
+from core import log_repeat
 from core import quit_reason
 from core.tray_response import TrayResponseCounter
 from tray_menu import TrayMenu
@@ -109,7 +111,7 @@ import feature_details
 from core import updates, update_runtime
 import update_install as update_install_module
 from core import protocol
-from core.file_transfer import byte_count, clipboard_status_suffix, send_status_text
+from core.file_transfer import byte_count, clipboard_status_suffix, send_status_text, transfer_name
 from file_receive_prompt import make_prompt as make_file_receive_prompt
 from core import pairing
 from core import peerlist
@@ -139,12 +141,18 @@ import widgets
 from custom_colour_editor import CustomColourEditor
 from effect_library import EffectLibrary, PaletteChoice
 from windows_input import WindowsInput
+from core.session_front import SessionFront
 from core.receiver import ServerState
 
 
 LOG_DIRECTORY = Path.home() / "Library" / "Logs" / "Beamer"
 LOG_PATH = LOG_DIRECTORY / "Beamer.log"
 CAPTURE_RETRY_INTERVAL_SECONDS = 5.0
+GRANT_CHECK_SECONDS = 30.0
+REMOTE_GRANT_CHECK_SECONDS = 2.0
+PERMISSION_VIEWED_SECONDS = 2.0
+PERMISSION_UNSEEN_SECONDS = 30.0
+PERMISSION_PAGES = frozenset({"readiness", "audio"})
 # The repo-root VERSION file is the one place the version is set; py2app copies it into Resources.
 try:
     VERSION = (Path(os.environ.get("RESOURCEPATH") or Path(__file__).resolve().parent.parent) / "VERSION").read_text().strip()
@@ -258,8 +266,8 @@ def configure_logging():
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s")
     file_handler = logging.handlers.RotatingFileHandler(
         LOG_PATH,
-        maxBytes=1024 * 1024,
-        backupCount=3,
+        maxBytes=2_000_000,
+        backupCount=4,
         encoding="utf-8",
     )
     file_handler.setFormatter(formatter)
@@ -537,7 +545,7 @@ def full_screen_app(*, observation=False):
     pid = app.processIdentifier()
     if pid == os.getpid():
         return None
-    name = app.localizedName() or "An app"
+    name = app.localizedName() or tr("An app")
     if _ax_full_screen(pid):
         return name
     error, displays, count = Quartz.CGGetActiveDisplayList(16, None, None)
@@ -1799,6 +1807,9 @@ class ControlWindow(AppKit.NSObject):
         # macOS passes keys only to a process started after Input Monitoring is granted, so a grant
         # made during this run needs a relaunch before the keyboard crosses, however ready the tap looks.
         self._capture_grants = (accessibility_granted(), input_monitoring_granted())
+        self._grants_read_at = time.monotonic()
+        self._remote_grant = self._capture_grants[0]
+        self._remote_grant_read_at = float("-inf")
         self.granted_at_launch = all(self._capture_grants)
         self._permission_confirm_key = None
         self._fresh_probe_results = {}
@@ -1814,6 +1825,7 @@ class ControlWindow(AppKit.NSObject):
         self.update_url = None
         self._update_check_state = None
         self._update_install_state = None
+        self._previous_update_failed = False
         self._hide_addresses = controller.cfg.hide_addresses
         # The list of paired machines and the pairing sheet; TrayApp gives it the pairing service.
         self.panel = machines_panel.MachinesPanel(controller, settings_store, logger, self, lazy=True)
@@ -2464,6 +2476,8 @@ class ControlWindow(AppKit.NSObject):
         if not pinned:
             # Scrolling with the deck, the map has its full height back.
             wanted = crossing_page.MAP_HEIGHT
+        if hasattr(page, "grouped_panels"):
+            wanted = map_viewport.map_height(available)
         if map_shown and page.map_height.constant() != wanted:
             page.map_height.setConstant_(wanted)
         if map_shown:
@@ -2587,7 +2601,7 @@ class ControlWindow(AppKit.NSObject):
             self.logger.warning("Could not save interface font: %s", exc)
             if hasattr(self, "ui_font_select"):
                 self.ui_font_select.value = getattr(self, "_ui_font", ui_font.DEFAULT)
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             return
         self.controller.update_config(cfg)
         self._ui_font = mode
@@ -2678,7 +2692,15 @@ class ControlWindow(AppKit.NSObject):
 
     def settingsScreenLocked_(self, _notification):
         self._settings_screen_locked = True
+        self.controller.session_left()
         self._sync_window_activity()
+
+    def accessibilityChanged_(self, _notification):
+        AppHelper.callLater(1, self._recheck_capture_grants)
+
+    @objc.python_method
+    def _recheck_capture_grants(self):
+        self.retry_capture(accessibility_granted(), input_monitoring_granted())
 
     def settingsScreenUnlocked_(self, _notification):
         self._settings_screen_locked = False
@@ -3513,7 +3535,7 @@ class ControlWindow(AppKit.NSObject):
         result = core_ways.compile_layout(settings, tiles, capable=capable,
             platform=profiles.view_platform(self.settings_store.current(), own) if self._editing_other() else "mac")
         states = result.get("tiles", {})
-        names = {peer: self._peer_label(settings["peers"], peer) or peerlist.UNNAMED
+        names = {peer: self._peer_label(settings["peers"], peer) or tr(peerlist.UNNAMED)
                  for peer in entries}
         names[self.own_id()] = tr("This Mac")
         if self._editing_other():
@@ -4079,7 +4101,7 @@ class ControlWindow(AppKit.NSObject):
                 path, None if erase else job, zone_id=replace_id or "paint-" + uuid.uuid4().hex,
                 notch_span=notch_span, display_width_px=width)
         except (TypeError, ValueError) as exc:
-            self._say(str(exc), "amber")
+            self._say(tr(str(exc)), "amber")
             return
         self._profile_event(crossing_state.set_zone_document, document)
 
@@ -4205,6 +4227,7 @@ class ControlWindow(AppKit.NSObject):
             self._show_machines()
             self._say(tr("Refused: that position is already occupied."), "fault")
             return
+        self.crossing_page.show_match_note("")
         self._load_ways()
         self._reflect()
         if moved in outcome["settings"]["layout"]:
@@ -4226,13 +4249,13 @@ class ControlWindow(AppKit.NSObject):
             self.logger.exception("could not match physical screen sizes")
             self._say(tr("Screen sizes could not be saved. Try again."), "fault")
             return
-        if not out["accepted"]:
-            self._say(tr("Matching sizes would change the arrangement. Resize screens by hand."), "fault")
-            return
-        self._load_ways()
-        self._show_arrangement()
-        self._say(tr("Some screens have no reliable size. Resize those by hand.") if out["reason"] == "unknown_sizes"
-                  else tr("Screen sizes matched.") + ' ' + tr("Change display size in Settings."), "ink_2")
+        from core.physical_displays import match_message
+        message = match_message(out, self.atlas_canvas.screen_caption)
+        if out["accepted"]:
+            self._load_ways()
+            self._show_arrangement()
+        self.crossing_page.show_match_note(message)
+        self._say(message, "ink_2" if out["accepted"] else "fault")
 
     @objc.python_method
     def _begin_atlas_rename(self, peer):
@@ -4544,7 +4567,7 @@ class ControlWindow(AppKit.NSObject):
             self.controller.update_config(cfg)
         except (SettingsError, config_module.ConfigError, OSError) as exc:
             self.crossing_modifier_choice.value = self.controller.cfg.crossing_modifier
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
 
     @objc.python_method
     def _save_crossing_exclusions(self, values):
@@ -4559,7 +4582,7 @@ class ControlWindow(AppKit.NSObject):
             self.crossing_exclusions.setToolTip_("\n".join(validated))
             self.crossing_exclusions_feedback.set("")
         except (SettingsError, config_module.ConfigError, OSError, ValueError) as exc:
-            self.crossing_exclusions_feedback.set(str(exc), ink="fault")
+            self.crossing_exclusions_feedback.set(tr(str(exc)), ink="fault")
             saved = tuple(self.controller.cfg.crossing_excluded_apps)
             self.crossing_exclusions.setStringValue_(", ".join(saved))
 
@@ -4722,17 +4745,13 @@ class ControlWindow(AppKit.NSObject):
     def _refresh_own_screens_note(self):
         names = [screen.localizedName() for screen in (AppKit.NSScreen.screens() or ())
                  if screen.localizedName()]
-        if len(names) > 1:
+        if names:
             self.own_screens_note.set(tr(
-                "Screens: {names}. The Crossing resistance and full-screen settings also apply between these screens without pairing."
+                "Screens: {names}. No pairing needed. Your full-screen settings apply even with resistance off."
             ).format(names=" · ".join(names)))
-        elif names:
-            self.own_screens_note.set(tr(
-                "Screens: {names}. The Crossing resistance and full-screen settings also apply when you connect another screen without pairing."
-            ).format(names=names[0]))
         else:
             self.own_screens_note.set(tr(
-                "The Crossing resistance and full-screen settings also apply between this Mac’s screens without pairing."
+                "No pairing needed. Your full-screen settings apply even with resistance off."
             ))
         reason = getattr(self, "_local_wrap_reason", "") if feature_flags.BEAM_ENABLED else ""
         if reason:
@@ -6007,6 +6026,15 @@ class ControlWindow(AppKit.NSObject):
             self._receive_desk(data, peer_id)
             return
         settings = copy.deepcopy(self.settings_store.current())
+        if settings_sync.settle_clock(settings, data, self.own_id()):
+            try:
+                saved = self.settings_store.save_settings(settings)
+            except (SettingsError, TypeError, ValueError):
+                self.logger.exception("could not save the corrected settings times")
+                return
+            self.controller.apply_settings(self.settings_store._config(saved))
+            self._send_same()
+            settings = copy.deepcopy(self.settings_store.current())
         cfg = self.controller.cfg
         taken = settings_sync.arrived(data, cfg.same_set_at, KEY_NAME_TO_CODE, by_here=cfg.same_by,
                                       current_groups=cfg.same_groups)
@@ -6362,12 +6390,19 @@ class ControlWindow(AppKit.NSObject):
         self._update = found
         self.update_url = found[1] if found else None
         self._update_check_state = None
-        self._update_install_state = None
+        self._update_install_state = "failed" if found and not manual and self._previous_update_failed else None
+        self._previous_update_failed = False
         if found:
             self.update_action.set_title(tr("Update Beamer {version}" if getattr(sys, "frozen", False)
                                             else "Open Beamer {version} downloads").format(version=found[0]))
         self._refresh_app_update()
         self._refresh_update_notice()
+
+    @objc.python_method
+    def show_previous_update_failure(self, found):
+        self.show_update(found, manual=True)
+        self._show_update_install("failed")
+        self._previous_update_failed = True
 
     def checkForUpdates_(self, _sender):
         if self.update_checker is not None:
@@ -6451,6 +6486,7 @@ class ControlWindow(AppKit.NSObject):
     @objc.python_method
     def _show_update_install(self, state):
         self._update_install_state = state
+        self._previous_update_failed = False
         self._refresh_app_update()
         self.update_action.set_enabled(state == "failed")
 
@@ -6691,7 +6727,7 @@ class ControlWindow(AppKit.NSObject):
         items = [{"id": own, "name": tr("This Mac"), "entry": None}]
         for entry in peerlist.desktops(settings.get("peers", [])):
             items.append({"id": entry["id"],
-                          "name": self._peer_label(settings["peers"], entry["id"]) or peerlist.UNNAMED,
+                          "name": self._peer_label(settings["peers"], entry["id"]) or tr(peerlist.UNNAMED),
                           "entry": entry})
         return settings, items
 
@@ -7158,9 +7194,9 @@ class ControlWindow(AppKit.NSObject):
             return True
 
         ready = self.effects_ready and getattr(self, "design_overlay_ready", lambda: False)()
-        capability = ("Design effects work on this Mac. Animation and reduced-motion settings still apply. "
-                      "Custom-colour artwork cannot appear across this Mac's screens."
-                      if ready else "This Mac cannot show design effects. You can still save and import designs.")
+        capability = (tr("Design effects work on this Mac. Animation and reduced-motion settings still apply. "
+                         "Custom-colour artwork cannot appear across this Mac's screens.")
+                      if ready else tr("This Mac cannot show design effects. You can still save and import designs."))
         try:
             if not hasattr(self, "_design_library_flow"):
                 self._design_library_flow = Flow(self.settings_store.path.with_name("designs"),
@@ -7180,7 +7216,7 @@ class ControlWindow(AppKit.NSObject):
                 self.window.prepare_key_loop()
                 self.window.makeFirstResponder_(self._design_library_sheet.choice)
         except (OSError, ValueError) as error:
-            self._say(str(error), "fault")
+            self._say(tr(str(error)), "fault")
 
     @objc.python_method
     def _design_peer_caps(self):
@@ -7210,7 +7246,7 @@ class ControlWindow(AppKit.NSObject):
         for entry, why_not in rows:
             title = labels.get(entry.get("token", "")) or tr("Computer")
             if why_not == settings_sync.NEEDS_DESIGN_SYNC:
-                title += f" — {why_not}"
+                title += f" — {tr(why_not)}"
             choices.append((entry["id"], title))
         menu_key = (tuple(choices), tuple(sorted(unsupported.items())))
         if menu_key != getattr(self, "_follow_menu_key", None):
@@ -7221,7 +7257,7 @@ class ControlWindow(AppKit.NSObject):
                                                     label=tr("Match design with"), width=760)
             for value, cell in self.follow_select.items:
                 cell.setEnabled_(value not in unsupported)
-                cell.setToolTip_(unsupported[value] if value in unsupported else cell.title())
+                cell.setToolTip_(tr(unsupported[value]) if value in unsupported else cell.title())
             widgets.add(self.follow_host, self.follow_select.view)
             self._follow_menu_key = menu_key
         if self.follow_select.value != self.controller.cfg.design_follow_peer:
@@ -7231,13 +7267,13 @@ class ControlWindow(AppKit.NSObject):
         name = labels.get(entry.get("token", "")) or tr("that computer")
         if peer:
             if settings_sync.group_on(self.controller.cfg, "design"):
-                note = f"Matching {name}, paused while Same on all computers is on."
+                note = tr("Matching {name}, paused while Same on all computers is on.").format(name=name)
             elif peer not in caps:
-                note = f"Keeping the last design received from {name} until it reconnects."
+                note = tr("Keeping the last design received from {name} until it reconnects.").format(name=name)
             else:
                 note = ""
         else:
-            note = settings_sync.follow_note(rows) or "None: this Mac keeps its own Design."
+            note = settings_sync.follow_note(rows) or tr("None: this Mac keeps its own Design.")
         self.follow_note.set(note)
         self.follow_note.view.setHidden_(not note)
         self._lock_followed_design(settings_sync.follow_lock(peer, settings_sync.group_on(self.controller.cfg, "design"), peers), name)
@@ -7583,7 +7619,7 @@ class ControlWindow(AppKit.NSObject):
         try:
             cfg = self.settings_store.save(raw)
         except (SettingsError, OSError, TypeError, ValueError) as exc:
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             self._refresh_key_routes()
             return
         self.controller.apply_settings(cfg)
@@ -8076,7 +8112,7 @@ class ControlWindow(AppKit.NSObject):
                 self.clipboard_feedback.set("")
         except (SettingsError, OSError, ValueError) as exc:
             if hasattr(self, "clipboard_feedback"):
-                self.clipboard_feedback.set(str(exc), ink="fault")
+                self.clipboard_feedback.set(tr(str(exc)), ink="fault")
         self._clipboard_prefs = None
         self._refresh_clipboard()
         return saved
@@ -8101,15 +8137,15 @@ class ControlWindow(AppKit.NSObject):
                 self.clipboard_exclusions.setToolTip_("\n".join(current[2]))
         status = self.controller.clipboard_status()
         state = status.get("state", "idle")
-        text = {"sending": "Sending clipboard", "receiving": "Receiving clipboard", "blocked": "Clipboard blocked",
-                "complete": "Clipboard sent" if status.get("direction") == "send" else "Clipboard received",
-                "error": "Clipboard could not be shared"}.get(state, "Clipboard ready")
+        text = {"sending": N_("Sending clipboard"), "receiving": N_("Receiving clipboard"), "blocked": N_("Clipboard blocked"),
+                "complete": N_("Clipboard sent") if status.get("direction") == "send" else N_("Clipboard received"),
+                "error": N_("Clipboard could not be shared")}.get(state, N_("Clipboard ready"))
         if state == "idle" and not any(current[:2]):
-            text = "Clipboard sharing is off"
+            text = N_("Clipboard sharing is off")
         elif state == "idle" and not current[0]:
-            text = "Clipboard ready · receiving only"
+            text = N_("Clipboard ready · receiving only")
         elif state == "idle" and not current[1]:
-            text = "Clipboard ready · sending only"
+            text = N_("Clipboard ready · sending only")
         text = tr(text)
         total, done = max(0, status.get("total", 0)), max(0, status.get("done", 0))
         if state in ("sending", "receiving") and total:
@@ -8154,7 +8190,7 @@ class ControlWindow(AppKit.NSObject):
                 self.receive_feedback.set("")
         except (SettingsError, OSError, ValueError) as exc:
             if hasattr(self, "receive_feedback"):
-                self.receive_feedback.set(str(exc), ink="fault")
+                self.receive_feedback.set(tr(str(exc)), ink="fault")
             self._files_prefs = None
         if hasattr(self, "files_receive"):
             self._refresh_files()
@@ -8244,7 +8280,7 @@ class ControlWindow(AppKit.NSObject):
         try:
             self._offer_file_paths(paths, peer)
         except (OSError, ValueError) as exc:
-            self.files_feedback.set(str(exc), ink="fault")
+            self.files_feedback.set(tr(str(exc)), ink="fault")
 
     @objc.python_method
     def _shell_peers(self):
@@ -8452,13 +8488,14 @@ class ControlWindow(AppKit.NSObject):
         for item in items:
             title, detail, bar = self._files_row_views[item["id"]]
             direction = tr("Receiving") if item["direction"] == "receive" else tr("Sending")
-            title.set(tr("{direction}: {name}").format(direction=direction, name=item.get("name") or tr("Preparing files…")))
-            state = {"offered": "Waiting for acceptance", "awaiting_accept": "Waiting for acceptance",
-                     "error": "Could not copy",
+            title.set(tr("{direction}: {name}").format(direction=direction, name=transfer_name(item) or tr("Preparing files…")))
+            state = {"offered": N_("Waiting for acceptance"), "awaiting_accept": N_("Waiting for acceptance"),
+                     "error": N_("Could not copy"), "preparing": N_("Preparing"), "transferring": N_("Transferring"),
+                     "complete": N_("Complete"), "rejected": N_("Rejected"), "cancelled": N_("Cancelled"),
                      "paused": N_("Transfer paused. Reconnect the computers, then choose Resume if needed.")}.get(
                          item["state"], str(item["state"]).replace("_", " ").capitalize())
             if item["direction"] == "receive" and item["state"] == "awaiting_accept":
-                state = "Preparing offer"
+                state = N_("Preparing offer")
             total, done = item.get("total", 0), item.get("done", 0)
             progress = f"{self._file_size(done)} / {self._file_size(total)}"
             speed = item.get("speed", 0)
@@ -8486,7 +8523,7 @@ class ControlWindow(AppKit.NSObject):
             if item["state"] == "error" and not send_status:
                 status += "\n" + tr("Check the connection and destination folder, then send the files again.")
             if item.get("error") and not send_status:
-                status += f"\n{item['error']}"
+                status += "\n" + tr(item["error"])
             if item["state"] == "complete" and item.get("path"):
                 status += "\n" + tr("Saved to: {path}").format(path=item["path"])
             detail.set(status, ink="fault" if item["state"] == "error" else "ink_2")
@@ -8565,7 +8602,7 @@ class ControlWindow(AppKit.NSObject):
             cfg = self.settings_store.save(config_to_raw(replace(self.controller.cfg, hide_idle_pointer=bool(on))))
         except SettingsError as exc:
             self.logger.warning("pointer hiding not saved: %s", exc)
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             self.pointer_box.value = self.controller.cfg.hide_idle_pointer
             return
         self.controller.update_config(cfg)
@@ -8635,7 +8672,7 @@ class ControlWindow(AppKit.NSObject):
         widgets.hug(self.ways_switch.view)
         widgets.hug(self.ways_switch.words.view)
         widgets.hug(self.ways_switch.view.subviews()[0], AppKit.NSLayoutPriorityDefaultHigh)
-        self.ways_off_note = widgets.note(tr("Use Crossing ways to set each computer’s ways. Turning on shared desk profiles keeps each computer’s own ways."))
+        self.ways_off_note = widgets.note(tr("Set each computer’s ways in Crossing. Turning on shared desk profiles keeps each computer’s own ways."))
         # The Ways group's own Same choice, beside the desk profiles it shares; the master on
         # Settings sharing counts it with the other groups.
         module.add(self.ways_switch.view, full_width=False)
@@ -8819,7 +8856,7 @@ class ControlWindow(AppKit.NSObject):
         try:
             outcome = self.controller.crossing_event(event, *args, **keywords)
         except (SettingsError, OSError, KeyError, TypeError, ValueError) as exc:
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             if overview is not None:
                 overview.set_profile_error(tr("The setting could not be saved. Try again."))
             self._show_profiles()
@@ -8968,7 +9005,7 @@ class ControlWindow(AppKit.NSObject):
             sharing.view.setHidden_(not peerlist.desktops(settings.get("peers", [])))
         self.crossing_intro.set(
             tr("Click a computer on the map to set its ways. The ledger says how it reaches each other computer.") if on else
-            tr("This Mac keeps its own crossing ways. To share desk profiles, turn on Ways under Settings sharing on Computers. Use Arrange screens to place computers and Crossing ways to set how they connect."))
+            tr("This Mac keeps its own crossing ways. To share desk profiles, turn on Ways under Settings sharing on Computers. Use the Map in Crossing to place computers and set how they connect."))
         self._show_crossing_mode()
         self._show_local_wrap()
         self.ways_off_note.view.setHidden_(on)
@@ -9099,7 +9136,7 @@ class ControlWindow(AppKit.NSObject):
             self.settings_store.set_jump_key(peer, value, self.controller.cfg.trigger_key)
             self.controller.cfg = self.settings_store.load()
         except SettingsError as exc:
-            self._say(str(exc), "amber")
+            self._say(tr(str(exc)), "amber")
         self._show_machines()
     def clearJumpKey_(self, _sender):
         self._save_jump_key("")
@@ -9151,7 +9188,7 @@ class ControlWindow(AppKit.NSObject):
             overlay = self.draw_overlay = draw_overlay.DrawOverlay(self.logger)
         if overlay.active:
             return
-        name = self._peer_label(self.settings_store.current()["peers"], peer) or peerlist.UNNAMED
+        name = self._peer_label(self.settings_store.current()["peers"], peer) or tr(peerlist.UNNAMED)
         controller = self.controller
 
         def done(drawing):
@@ -9599,7 +9636,7 @@ class ControlWindow(AppKit.NSObject):
         try:
             self.controller.crossing_event(crossing_state.draw, peer, drawing, **self._crossing_args())
         except (SettingsError, OSError, KeyError, TypeError, ValueError) as exc:
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
         self._load_ways()
         self._reflect()
 
@@ -9795,7 +9832,7 @@ class ControlWindow(AppKit.NSObject):
             core_ways.check_trigger_key(self.settings_store.current(), key)
         except ValueError as exc:
             self.key_recorder.set_value(self.controller.cfg.trigger_key)
-            self._show_trigger_conflict(str(exc))
+            self._show_trigger_conflict(tr(str(exc)))
             return
         self._show_trigger_conflict("")
         self._changed()
@@ -9926,7 +9963,7 @@ class ControlWindow(AppKit.NSObject):
         self.follow_banner.setEdgeInsets_(AppKit.NSEdgeInsetsMake(10, 12, 10, 12))
         self.follow_banner_label = widgets.Label("", theme.TYPE["body"], 600, wrap=True)
         widgets.add(self.follow_banner, self.follow_banner_label.view)
-        self.stop_follow_button = widgets.Button(settings_sync.STOP_FOLLOWING, self, "stopFollowing:", scale="small")
+        self.stop_follow_button = widgets.Button(tr(settings_sync.STOP_FOLLOWING), self, "stopFollowing:", scale="small")
         widgets.add(self.follow_banner, self.stop_follow_button.view, full_width=False)
         self.follow_banner.setHidden_(True)
         return self.follow_banner
@@ -10484,7 +10521,7 @@ class ControlWindow(AppKit.NSObject):
         except (SettingsError, config_module.ConfigError, OSError) as exc:
             self.logger.warning("Could not save AWDL setting: %s", exc)
             self.awdl_switch.value = bool(getattr(self.controller.cfg, "disable_awdl_while_linked", False))
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             return
         self.controller.update_config(cfg)
         awdl = getattr(self.controller, "awdl_controller", None)
@@ -10579,7 +10616,7 @@ class ControlWindow(AppKit.NSObject):
         except (SettingsError, config_module.ConfigError, OSError) as exc:
             self.logger.warning("Could not save local control setting: %s", exc)
             self.local_control_switch.value = bool(getattr(self.controller.cfg, "local_control_enabled", True))
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             return
         self.controller.update_config(cfg)
         self._refresh_local_control_status()
@@ -10835,6 +10872,9 @@ class ControlWindow(AppKit.NSObject):
     def connect_(self, _sender):
         """The Connection page's own commit: a new address, port or token has to reconnect, so it
         waits for the button rather than applying as it is typed."""
+        if peerlist.first_desktop(self.settings_store.current()["peers"]) is None:
+            self._say(tr("Pair a computer on Computers. Beamer connects automatically."), "fault")
+            return
         raw = config_to_raw(self.controller.cfg)
         try:
             raw["host"] = self._host_text().strip()
@@ -10851,7 +10891,7 @@ class ControlWindow(AppKit.NSObject):
                 raw["mac_address"] = ""
             cfg = self.settings_store.save(raw, pin_address=True)
         except (SettingsError, TypeError, ValueError) as exc:
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             return
         self._say(tr("Saved. Connecting…"), "signal")
         self.controller.update_config(cfg)
@@ -10973,7 +11013,7 @@ class ControlWindow(AppKit.NSObject):
                 raw["same_by"] = self.own_id()
             cfg = self.settings_store.save(raw)
         except (SettingsError, TypeError, ValueError) as exc:
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             return
         self.controller.apply_settings(cfg)
         setup = getattr(self.controller, "paired_setup", None)
@@ -11025,7 +11065,7 @@ class ControlWindow(AppKit.NSObject):
             else:
                 self.controller.crossing_event(crossing_state.edit_ways, peer, **changes, **self._crossing_args())
         except (SettingsError, OSError, KeyError, TypeError, ValueError) as exc:
-            self._say(str(exc), "fault")
+            self._say(tr(str(exc)), "fault")
             self._load_ways()
             self._reflect()
             return False
@@ -11142,7 +11182,7 @@ class ControlWindow(AppKit.NSObject):
         checked, cached = self._fresh_probe_results.get(key, (0.0, None))
         if not self.window.isVisible():
             return cached
-        if now - checked >= 2.0 and key not in self._fresh_probe_inflight:
+        if now - checked >= self._permission_reuse_seconds() and key not in self._fresh_probe_inflight:
             self._fresh_probe_inflight.add(key)
             audio_helper = self._audio_helper_path()
             owner = objc.WeakRef(self)
@@ -11334,23 +11374,38 @@ class ControlWindow(AppKit.NSObject):
                     and callable(getattr(adapter, "system_audio_permission", None)))
 
     @objc.python_method
+    def recheck_permissions(self):
+        self._fresh_probe_results = {key: (float("-inf"), result)
+                                     for key, (_checked, result) in self._fresh_probe_results.items()}
+        recheck = getattr(getattr(self.controller, "audio_service", None), "recheck_permissions", None)
+        if callable(recheck):
+            recheck()
+        self._refresh_key = None
+        self.refresh()
+
+    @objc.python_method
+    def _permission_reuse_seconds(self):
+        return PERMISSION_VIEWED_SECONDS if self.page in PERMISSION_PAGES else PERMISSION_UNSEEN_SECONDS
+
+    @objc.python_method
     def _audio_permission_state(self, name):
         memo = self._refresh_grants
         cache_key = f"audio_state:{name}"
         if memo is not None and cache_key in memo:
             return memo[cache_key]
         state = "unavailable"
+        options = {} if self.page in PERMISSION_PAGES else {"background": True}
         if self._audio_permissions_available():
             service = getattr(self.controller, "audio_service", None)
             adapter = getattr(service, "adapter", None) if service is not None else None
             if name == "system_audio":
                 check = getattr(adapter, "system_audio_permission", None)
                 if callable(check):
-                    state = check()
+                    state = check(**options)
             elif name == "microphone":
                 check = getattr(adapter, "mic_permission_status", None)
                 if callable(check):
-                    state = check()
+                    state = check(**options)
         if memo is not None:
             memo[cache_key] = state
         return state
@@ -11491,7 +11546,7 @@ class ControlWindow(AppKit.NSObject):
         entries = controller.book.peers()
         hide = controller.cfg.hide_addresses
         labels = peerlist.labels(entries, hide=hide)
-        names_by_id = {entry.get("id"): labels.get(entry.get("token", ""), "another computer")
+        names_by_id = {entry.get("id"): labels.get(entry.get("token", ""), tr("another computer"))
                        for entry in entries if entry.get("id")}
         names = [(tr("This Mac") if hide else identity["name"]) if ident == own_id
                  else names_by_id.get(ident, tr("another computer"))
@@ -11516,15 +11571,21 @@ class ControlWindow(AppKit.NSObject):
         """Start input capture once both grants are in. The one part of refresh that must run
         while the window is closed; the rest redraws what nobody can see."""
         controller = self.controller
+        controller.check_capture()
         if access is None:
-            if controller.input_ready:
+            if controller.input_ready and time.monotonic() - self._grants_read_at < GRANT_CHECK_SECONDS:
                 return
             access, listening = accessibility_granted(), input_monitoring_granted()
+        self._grants_read_at = time.monotonic()
         grants = (access, listening)
         if grants != self._capture_grants:
-            self._capture_grants = grants
+            before, self._capture_grants = self._capture_grants, grants
+            if not listening:
+                self.granted_at_launch = False
             controller.capture_permissions_changed()
             self.last_capture_attempt = None
+            if before[0] != access:
+                self._accessibility_changed(access)
         if controller.input_ready or not all(grants):
             return
         now = time.monotonic()
@@ -11533,6 +11594,25 @@ class ControlWindow(AppKit.NSObject):
             return
         self.last_capture_attempt = now
         controller.start_input_capture()
+
+    @objc.python_method
+    def _accessibility_changed(self, granted):
+        self._remote_grant = granted
+        self._remote_grant_read_at = time.monotonic()
+        self.controller.accessibility_changed(granted)
+        if not granted and self.windows_input is not None:
+            self.windows_input.server.input_permission_changed()
+
+    @objc.python_method
+    def receives_input(self):
+        now = time.monotonic()
+        if now - self._remote_grant_read_at >= REMOTE_GRANT_CHECK_SECONDS:
+            self._remote_grant_read_at = now
+            self._remote_grant = accessibility_granted()
+            if self._remote_grant != self._capture_grants[0]:
+                self._grants_read_at = float("-inf")
+                AppHelper.callAfter(self.retry_capture)
+        return self._remote_grant
 
     @objc.python_method
     def _refresh_inputs(self, state, rows, response, access, post_event, listening, capture, capturing):
@@ -11565,7 +11645,11 @@ class ControlWindow(AppKit.NSObject):
                 self._peer_too_old(), self.panel.shortcut_destination(),
                 frozenset(controller.crossing_capable()), tuple(sorted(controller.crossing_display_map().items())),
                 # First-launch setup's Screen Recording step follows a grant made in System Settings.
-                self._grant("screen_recording"), audio_states, perm_states)
+                self._grant("screen_recording"), audio_states, perm_states, self._listen_fault())
+
+    @objc.python_method
+    def _listen_fault(self):
+        return getattr(self.windows_input, "listen_fault", "")
 
     @objc.python_method
     def _grant(self, name):
@@ -11674,7 +11758,8 @@ class ControlWindow(AppKit.NSObject):
         refused = any(row.state.key == "token" for row in rows)
         dormant = any(peerlist.dormant_reason(entry) for entry in controller.book.peers())
         self.sidebar.set_dots(pages.dots(access, listening, "token" if refused else state.key, dormant,
-                                        needs_relaunch=capture.needs_relaunch, post_event=post_event))
+                                        needs_relaunch=capture.needs_relaunch, post_event=post_event,
+                                        listening_failed=bool(self._listen_fault())))
         if "readiness" in self.pages:
             self._refresh_readiness(state, access, post_event, listening, capture)
         if "computers" in self.pages:
@@ -11698,6 +11783,7 @@ class ControlWindow(AppKit.NSObject):
                 self._permission(self.microphone_status, self.microphone_button,
                                  self._grant("microphone"), required=False)
         self.relaunch_button.view.setHidden_(not capture.needs_relaunch)
+        state = link_state.listening(state, self._listen_fault())
         capture_ink = {"neutral": "ink_2", "ready": "ink_2", "warning": "amber"}[capture.tone]
         self.capture_status.set(capture.text, ink=capture_ink)
         self.link_led.set(state.led, state.blink)
@@ -11942,6 +12028,8 @@ class TrayApp(rumps.App):
         self.notch_island = NotchIsland(controller, logger)
         self.notch_beam = NotchBeam(controller, logger)
         self.effects_overlay = effects_overlay.EffectsOverlay(controller, logger)
+        if controller.cfg.crossing.get("glow", True):
+            AppHelper.callAfter(self.effects_overlay.prepare)
         self.local_displays = local_displays.LocalDisplayWatcher(
             self._local_crossing,
             lambda: self.effects_overlay.wanted_local(self.controller.cfg.crossing),
@@ -12010,11 +12098,14 @@ class TrayApp(rumps.App):
             self.local_action_observers.append(observer)
         self.settings_session_centre = AppKit.NSDistributedNotificationCenter.defaultCenter()
         for name, selector in (("com.apple.screenIsLocked", "settingsScreenLocked:"),
-                               ("com.apple.screenIsUnlocked", "settingsScreenUnlocked:")):
+                               ("com.apple.screenIsUnlocked", "settingsScreenUnlocked:"),
+                               ("com.apple.accessibility.api", "accessibilityChanged:")):
             self.settings_session_centre.addObserver_selector_name_object_suspensionBehavior_(
                 self.control_window, selector, name, None,
                 AppKit.NSNotificationSuspensionBehaviorDeliverImmediately)
         self.controller.on_arrangement = self._arrangement
+        self.session_front = SessionFront(changed=lambda _front: AppHelper.callAfter(self._follow_session))
+        self._session_in_front = True
         self.controller.on_mac_learned = lambda peer, mac: AppHelper.callAfter(self.control_window._persist_hardware, peer, mac)
         # The other direction, listening from the moment Beamer opens: the PC
         # may want to send its own keyboard here before this Mac has ever
@@ -12026,8 +12117,8 @@ class TrayApp(rumps.App):
             pressure_callback=self._driven_pressure,
             arrival_peer_callback=lambda peer, edge, x, y, current: self._driven_arrival(edge, x, y, protocol.id_text(peer), current),
             response_time_callback=self.tray_response_counter.request,
-            # The status tick samples macOS grants. Never poll System Settings on every mouse move.
-            accessibility_granted=lambda: self.control_window._capture_grants[0],
+            accessibility_granted=self.control_window.receives_input,
+            session_front=self.session_front,
         )
         self.control_window.windows_input = self.windows_input
         identity = dict(controller.identity())
@@ -12075,7 +12166,7 @@ class TrayApp(rumps.App):
         # store's own lock and never wait on the main thread.
         identity = controller.identity()
         self.pairing = pairing.PairingService(
-            identity["name"], bytes(identity["id"]), identity["platform"], lambda: controller.own_port,
+            lambda: controller.identity()["name"], bytes(identity["id"]), identity["platform"], lambda: controller.own_port,
             controller.book.peers, settings_store.add_peer, on_paired=self._hosted_pairing, logger=logger,
             group_recovery=self.groups,
         )
@@ -12101,6 +12192,9 @@ class TrayApp(rumps.App):
         self.screen_observer = AppKit.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
             AppKit.NSApplicationDidChangeScreenParametersNotification, None, None,
             lambda _note: self._displays_changed())
+        self.front_observer = AppKit.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
+            AppKit.NSApplicationDidBecomeActiveNotification, None, None,
+            lambda _note: self._came_to_front())
         self._displays_changed()
         self.update_notice = None
         self.update_url = None
@@ -12120,6 +12214,12 @@ class TrayApp(rumps.App):
         # and once a second is the cache the tap thread reads from.
         self.full_screen_timer = AppTimer(self._background_tick, FULL_SCREEN_CHECK_INTERVAL_SECONDS)
         self.startup_timer.start()
+        if getattr(sys, "frozen", False):
+            failed_update = update_install_module.take_failure(VERSION)
+            if failed_update is not None:
+                AppHelper.callAfter(self._show_previous_update_failure, failed_update)
+        self.grant_timer = AppTimer(self._quiet_checks, GRANT_CHECK_SECONDS)
+        self.grant_timer.start()
         self.update_checker.start()
         self.controller.on_status_change = self.request_status_refresh
         self.settings_store.on_change = self.request_status_refresh
@@ -12130,6 +12230,11 @@ class TrayApp(rumps.App):
         if not manual and not self.controller.cfg.check_updates:
             found = None
         self.control_window.show_update(found, manual=manual)
+
+    def _show_previous_update_failure(self, found):
+        self.control_window.show_previous_update_failure(found)
+        self.notices.post(tr("Beamer"), update_runtime.status_text("failed"),
+                          open_settings=lambda: self.control_window.show("app"))
 
     def _start_research_services(self):
         from core.desk_power import CAPABILITY, Runtime
@@ -12698,6 +12803,10 @@ class TrayApp(rumps.App):
             self.controller.notch_range = None
             self.logger.exception("could not measure the notch; the notch method is off")
 
+    def _came_to_front(self):
+        if not getattr(self, "_quitting", False):
+            self.control_window.recheck_permissions()
+
     def _displays_changed(self):
         if getattr(self, "_quitting", False):
             return
@@ -12719,6 +12828,10 @@ class TrayApp(rumps.App):
             self.local_action_clock.start()
         else:
             self.local_action_clock.stop()
+
+    def _quiet_checks(self, _timer):
+        self.control_window.retry_capture()
+        self._follow_session()
 
     def _background_tick(self, timer):
         if getattr(self, "response_diagnostics", False):
@@ -12855,13 +12968,34 @@ class TrayApp(rumps.App):
         self._sync_local_action_clock()
 
     def _workspace_session_event(self, notification_name, suspended):
+        if notification_name in (AppKit.NSWorkspaceWillSleepNotification,
+                                 AppKit.NSWorkspaceSessionDidResignActiveNotification):
+            self.controller.session_left()
         if notification_name == AppKit.NSWorkspaceWillSleepNotification:
             self.controller.on_sleep()
         elif notification_name == AppKit.NSWorkspaceDidWakeNotification:
             self.controller.on_wake()
+        elif notification_name == AppKit.NSWorkspaceSessionDidResignActiveNotification:
+            self.session_front.note(False)
+        elif notification_name == AppKit.NSWorkspaceSessionDidBecomeActiveNotification:
+            self.session_front.note(True)
         self._local_action_session(suspended)
         if not suspended:
             AppHelper.callAfter(self._retry_deferred_audio_approval)
+
+    def _follow_session(self):
+        front = self.session_front()
+        if self._quitting or front == self._session_in_front:
+            return
+        self._session_in_front = front
+        steps = [lambda: self.controller.session_changed(front),
+                 lambda: self.windows_input.session_changed(front, self.controller.cfg),
+                 self.pairing.start if front else self.pairing.stop]
+        for step in steps:
+            try:
+                step()
+            except Exception:
+                self.logger.exception("Could not finish following a change of sign-in session")
 
     def _local_action_session(self, suspended):
         self.control_window._settings_session_suspended = suspended
@@ -13422,7 +13556,22 @@ class TrayApp(rumps.App):
             return True
         return self.windows_input.server.send(protocol.read_id(peer), message)
 
+    def _relink_groups(self):
+        if not self.groups.take_relink():
+            return
+        with self.controller._links_lock:
+            links = tuple(self.controller.links.values())
+        for link in links:
+            link.drop(tr("Settings saved; reconnecting"))
+        server = self.controller.responder
+        if server is not None:
+            with server._lock:
+                inbound = tuple(server._links.values())
+            for link in inbound:
+                link.close()
+
     def _groups_changed(self):
+        self._relink_groups()
         self.control_window.peers_changed()
         self.windows_input.server.peers_changed()
         for entry in self.controller.book.peers():
@@ -13516,6 +13665,8 @@ class TrayApp(rumps.App):
                 _safe("display_watch.stop", self.display_watch.stop)
             if getattr(self, "screen_observer", None) is not None:
                 _safe("screen_observer", lambda: AppKit.NSNotificationCenter.defaultCenter().removeObserver_(self.screen_observer))
+            if getattr(self, "front_observer", None) is not None:
+                _safe("front_observer", lambda: AppKit.NSNotificationCenter.defaultCenter().removeObserver_(self.front_observer))
             centre = AppKit.NSWorkspace.sharedWorkspace().notificationCenter()
             for observer in getattr(self, "local_action_observers", ()):
                 _safe("local_action_observer", lambda obs=observer: centre.removeObserver_(obs))
@@ -13525,6 +13676,8 @@ class TrayApp(rumps.App):
                 _safe("desktop_context.stop", self.desktop_context.stop)
             if getattr(self, "status_timer", None) is not None:
                 _safe("status_timer.stop", self.status_timer.stop)
+            if getattr(self, "grant_timer", None) is not None:
+                _safe("grant_timer.stop", self.grant_timer.stop)
             if getattr(self, "update_checker", None) is not None:
                 _safe("update_checker.stop", self.update_checker.stop)
             if getattr(self, "pairing", None) is not None:
@@ -13532,6 +13685,7 @@ class TrayApp(rumps.App):
             if getattr(self, "windows_input", None) is not None:
                 _safe("windows_input.stop", self.windows_input.stop)
             _safe("controller.stop", self.controller.stop)
+            log_repeat.flush_all()
         finally:
             # Keep the update helper's cleanup, then use the same exit path.
             deferred = False
@@ -13722,6 +13876,14 @@ def main(argv=None):
         instance_lock.close()
         return
     try:
+        settings_store.usable()
+    except ValueError as exc:
+        logger.warning("settings cannot be used by this version: %s", exc)
+        node_runtime.recover(settings_store.path, platform='mac', run=run_node_window,
+                             read=settings_store.usable, hidden=args.hidden)
+        instance_lock.close()
+        return
+    try:
         cfg = settings_store.load()
     except SettingsError as exc:
         if Path(settings_store.path).exists():
@@ -13778,7 +13940,10 @@ def main(argv=None):
         indicator.close()
         instance_server.close()
         instance_thread.join(timeout=1)
-        controller.stop()
+        try:
+            controller.stop()
+        finally:
+            log_repeat.flush_all()
         instance_lock.close()
 
 
@@ -13786,10 +13951,13 @@ def startup_controller(cfg, settings_store, logger):
     """The controller main() hands TrayApp, with node management and Beam attached; also what
     tests/trayapp_startup_probe.py builds, so the startup gate imports what a launch imports."""
     from core.audio_approval import approval_store
+    from core.audio_mutes import speaker_mute_store
     book, identity = bridge.links_from_store(settings_store, VERSION)
     controller = WakingController(cfg, logger=logger, book=book, identity=identity, hardware=hardware_mac.hardware_address_towards,
                                   wifi_check=hardware_mac.wifi_with_awdl_at,
-                                  audio_approvals_store=approval_store(settings_store.path))
+                                  audio_approvals_store=approval_store(settings_store.path),
+                                  speaker_mute_store=speaker_mute_store(settings_store.path),
+                                  awdl_marker=Path(settings_store.path).with_name("awdl-lowered"))
     if book is not None:
         from node_management import attach as attach_node_management
         attach_node_management(controller, settings_store)

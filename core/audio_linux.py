@@ -28,12 +28,14 @@ import uuid
 from core import feature_flags
 from core.audio_apps import ALL_APPS
 from core.audio_devices import OUTPUT_MONITOR_RETRY_SECONDS
+from core.audio_mutes import SpeakerMutes
 from core.audio_product import LOCAL_FULL
 from core.i18n import tr
 
 LOGGER = logging.getLogger(__name__)
 FRAME_BYTES = 1920
 MAX_SOURCES = 4
+MAX_PROGRAMME_STREAMS = 16
 _X11_WM_CLASS = 'WM_CLASS'
 VIRTUAL_MIC_ID = 'pipewire:virtual-mic:beamer'
 VIRTUAL_MIC_NAME = 'Beamer Virtual Microphone'
@@ -41,13 +43,22 @@ PIPEWIRE_TOOLS = ('pw-dump', 'pw-record', 'pw-play')
 LOCAL_ROUTE_TOOLS = ('pw-loopback', 'pw-cli', 'pw-metadata')
 LOCAL_ROUTE_PREFIX = 'beamer.audio.local.'
 LOCAL_ROUTE_RETRY_SECONDS = 30.
+PLAYBACK_STALL_SECONDS = 1.
+PLAYBACK_CATCH_UP_BYTES = 2 * FRAME_BYTES
+PLAYBACK_BEHIND_BYTES = 4 * FRAME_BYTES
+PLAYBACK_BEHIND_SECONDS = .25
+WINDOW_LIST_SECONDS = 5.
+WINDOW_RETRY_SECONDS = 30.
 # WirePlumber saves stream volumes by description and can put an old level back over a new one.
 # Version 0.5 honours these. Version 0.4 does not, so the route also checks the level it got.
 LOCAL_ROUTE_PROPS = {'node.description': 'Beamer', 'state.restore-props': False, 'state.restore-target': False}
 # The loopback must never outlive Beamer: its sink would keep an app quiet with nothing to restore it.
 # The shell ends it when this process closes the pipe, including by crashing.
-OWNED_CHILD = ('exec 3<&0; "$@" </dev/null & child=$!; trap \'kill "$child" 2>/dev/null\' TERM; '
-               'read -r _ <&3; kill "$child" 2>/dev/null; wait "$child"')
+OWNED_CHILD = ('exec 3<&0; self=$$; child=; watcher=; '
+               'trap \'kill $child $watcher 2>/dev/null; [ -n "$child" ] && wait "$child" 2>/dev/null; exit 0\' TERM; '
+               '"$@" </dev/null 3<&- & child=$!; '
+               '(read -r _ <&3; kill -TERM "$self" 2>/dev/null) </dev/null & watcher=$!; '
+               'wait "$child"; status=$?; kill "$watcher" 2>/dev/null; exit "$status"')
 
 
 def is_flatpak():
@@ -76,62 +87,85 @@ def flatpak_pipewire_available():
 
 
 class _LinuxLocalSpeakerMute:
-    """Mute the default Linux output sink while streaming and always restore prior state."""
 
-    def __init__(self, *, runner=None, which=None):
+    def __init__(self, document, *, mutes=None, runner=None, which=None):
+        self._document = document
+        self._mutes = mutes or SpeakerMutes()
         self._runner = runner or subprocess.run
         self._which = which or shutil.which
-        self._tool = None
-        self._muted_by_us = False
+        self._held = None
         self._lock = threading.Lock()
 
-    def _run(self, command):
-        return self._runner(command, capture_output=True, text=True, timeout=1.0, check=False)
+    def _run(self, *command):
+        return self._runner(list(command), capture_output=True, text=True, timeout=1.0, check=False)
+
+    def _state(self, tool, target):
+        if tool == 'wpctl':
+            result = self._run('wpctl', 'get-volume', target)
+            level = re.search(r'Volume:\s*([0-9.]+)', result.stdout or '')
+            muted = '[MUTED]' in (result.stdout or '').upper()
+        else:
+            result = self._run('pactl', 'get-sink-mute', target)
+            volume = self._run('pactl', 'get-sink-volume', target)
+            level = re.search(r'([0-9]+)%', volume.stdout or '')
+            muted = 'yes' in (result.stdout or '').lower()
+        if result.returncode or level is None:
+            return None
+        return muted, float(level[1]) / (1 if tool == 'wpctl' else 100)
+
+    def _set(self, tool, target, muted):
+        command = ('wpctl', 'set-mute') if tool == 'wpctl' else ('pactl', 'set-sink-mute')
+        return self._run(*command, target, '1' if muted else '0').returncode == 0
+
+    def _tools(self, number, name):
+        return [(tool, target) for tool, target in (('wpctl', str(number)), ('pactl', name)) if self._which(tool)]
 
     def acquire(self):
         with self._lock:
-            if self._muted_by_us:
+            if self._held is not None:
                 return True
-            if self._which('wpctl'):
-                state = self._run(['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@'])
-                if state.returncode == 0:
-                    already_muted = '[MUTED]' in (state.stdout or '').upper()
-                    if already_muted:
+            try:
+                self._mutes.undo(self.undo, now=True)
+                number, props = _default_sink(self._document())
+                name = props['node.name']
+                for tool, target in self._tools(number, name):
+                    state = self._state(tool, target)
+                    if state is None:
+                        continue
+                    if state[0]:
                         return False
-                    muted = self._run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '1'])
-                    if muted.returncode == 0:
-                        self._tool = 'wpctl'
-                        self._muted_by_us = True
+                    if self._set(tool, target, True):
+                        self._held = name, state[1], _identity(props)
+                        self._mutes.hold(name, state[1])
                         return True
-            if self._which('pactl'):
-                state = self._run(['pactl', 'get-sink-mute', '@DEFAULT_SINK@'])
-                if state.returncode == 0:
-                    already_muted = 'yes' in (state.stdout or '').lower()
-                    if already_muted:
-                        return False
-                    muted = self._run(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', '1'])
-                    if muted.returncode == 0:
-                        self._tool = 'pactl'
-                        self._muted_by_us = True
-                        return True
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
             return False
+
+    def undo(self, name, level, identity=None):
+        try:
+            for number, props in _nodes(self._document()).items():
+                if props.get('media.class') != 'Audio/Sink' or props.get('node.name') != name or not _identity(props):
+                    continue
+                for tool, target in self._tools(number, name):
+                    state = self._state(tool, target)
+                    if state is None:
+                        continue
+                    if not state[0] or _identity(props) != identity and abs(state[1] - level) >= .005:
+                        return True
+                    return self._set(tool, target, False)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return False
 
     def restore(self):
         with self._lock:
-            if not self._muted_by_us:
+            if self._held is None:
                 return False
-            self._muted_by_us = False
-            tool, self._tool = self._tool, None
-            try:
-                if tool == 'wpctl':
-                    self._run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'])
-                    return True
-                if tool == 'pactl':
-                    self._run(['pactl', 'set-sink-mute', '@DEFAULT_SINK@', '0'])
-                    return True
-            except (OSError, subprocess.SubprocessError):
-                pass
-            return False
+            (name, level, identity), self._held = self._held, None
+            undone = self.undo(name, level, identity)
+            self._mutes.release(name, undone)
+            return undone
 
 
 class _LinuxLocalRoute:
@@ -152,6 +186,7 @@ class _LinuxLocalRoute:
         self._level, self._applied = level, None
         self._closed = False
         self._retry_at = 0.
+        self._level_failed = None, 0.
         self._open()
 
     def _run(self, command):
@@ -207,9 +242,13 @@ class _LinuxLocalRoute:
                     self._release()
                     self._open()
             elif level != self._applied or self._overridden():
+                failed, retry_at = self._level_failed
+                if level == failed and time.monotonic() < retry_at:
+                    return
                 try:
                     self._set_level(level)
                 except (OSError, subprocess.SubprocessError):
+                    self._level_failed = level, time.monotonic() + LOCAL_ROUTE_RETRY_SECONDS
                     LOGGER.warning('Linux local audio level did not change', exc_info=True)
 
     def _overridden(self):
@@ -319,43 +358,88 @@ def _app_identity(props):
     return 'linux:' + str(app_id or binary or props['node.name'])
 
 
-def _window_apps():
-    # Wayland deliberately has no global window-list API. Audio sessions remain available.
-    if not os.environ.get('DISPLAY') or not shutil.which('xprop'):
-        return []
-    def query(*args):
+def _process_binary(pid):
+    return Path('/proc', pid, 'exe').resolve(strict=True).name
+
+
+class _WindowApps:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._windows = ()
+        self._list_due = float('-inf')
+        self._known = {}
+
+    def query(self, *args):
         return subprocess.run(['xprop', *args], capture_output=True, timeout=.5,
                               check=True, text=True).stdout[:65536]
-    result = []
-    deadline = time.monotonic() + 2
-    try:
-        windows = re.findall(r'0x[0-9a-fA-F]+', query('-root', '_NET_CLIENT_LIST'))[:256]
-        for window in windows:
-            if time.monotonic() >= deadline:
-                break
-            props = query('-id', window, '_NET_WM_PID', _X11_WM_CLASS)
-            pid = re.search(r'_NET_WM_PID\(CARDINAL\) = (\d+)', props)
-            classes = re.findall(r'"([^"]+)"', props)
-            if not pid or not classes:
-                continue
-            binary = Path('/proc', pid[1], 'exe').resolve(strict=True).name
-            if binary.casefold().startswith('beamer'):
-                continue
-            desktop = next((_desktop_apps()[key.casefold()] for key in [*classes, binary]
-                            if key.casefold() in _desktop_apps()), (binary, classes[-1]))
-            identity, name = desktop
-            result.append(dict(id='window:' + pid[1], app_id='linux:' + identity,
-                               name=name, audio=False, window=True, capture=False, available=True))
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return result
+
+    def _describe(self, window):
+        props = self.query('-id', window, '_NET_WM_PID', _X11_WM_CLASS)
+        pid = re.search(r'_NET_WM_PID\(CARDINAL\) = (\d+)', props)
+        classes = re.findall(r'"([^"]+)"', props)
+        if not pid or not classes:
+            return None
+        binary = _process_binary(pid[1])
+        if binary.casefold().startswith('beamer'):
+            return None
+        desktop = next((_desktop_apps()[key.casefold()] for key in [*classes, binary]
+                        if key.casefold() in _desktop_apps()), (binary, classes[-1]))
+        identity, name = desktop
+        return pid[1], binary, dict(id='window:' + pid[1], app_id='linux:' + identity,
+                                    name=name, audio=False, window=True, capture=False, available=True)
+
+    @staticmethod
+    def _current(found):
+        try:
+            return _process_binary(found[0]) == found[1]
+        except OSError:
+            return False
+
+    def rows(self):
+        if not os.environ.get('DISPLAY') or not shutil.which('xprop'):
+            return []
+        with self._lock:
+            now = time.monotonic()
+            if now >= self._list_due:
+                self._list_due = now + WINDOW_LIST_SECONDS
+                try:
+                    self._windows = tuple(dict.fromkeys(re.findall(
+                        r'0x[0-9a-fA-F]+', self.query('-root', '_NET_CLIENT_LIST'))))[:256]
+                    self._known = {window: self._known[window] for window in self._windows if window in self._known}
+                except (OSError, subprocess.SubprocessError):
+                    self._windows = ()
+            result, closed = [], set()
+            for window in self._windows:
+                found, retry_at = self._known.get(window, (None, float('-inf')))
+                lost = found is not None and not self._current(found)
+                if lost:
+                    found, retry_at = None, float('-inf')
+                    self._known.pop(window)
+                if found is None and now >= retry_at and time.monotonic() < now + 2:
+                    try:
+                        found = self._describe(window)
+                    except (OSError, subprocess.SubprocessError) as error:
+                        if lost or isinstance(error, subprocess.CalledProcessError):
+                            closed.add(window)
+                            continue
+                        found = None
+                    self._known[window] = found, now + WINDOW_RETRY_SECONDS
+                if found is not None:
+                    result.append(dict(found[2]))
+            if closed:
+                self._windows = tuple(window for window in self._windows if window not in closed)
+            return result
 
 
 @lru_cache(maxsize=1)
+def _recorder_help():
+    return subprocess.run(['pw-record', '--help'], capture_output=True, text=True, timeout=2).stdout
+
+
 def _raw_options():
     """PipeWire 1.0 (Ubuntu 24.04) always streams raw PCM and refuses --raw. Later releases require it."""
     try:
-        text = subprocess.run(['pw-record', '--help'], capture_output=True, text=True, timeout=2).stdout
+        text = _recorder_help()
     except (OSError, subprocess.SubprocessError):
         return ('--raw',)
     return ('--raw',) if '--raw' in text else ()
@@ -372,6 +456,17 @@ def _stop_process(process):
                 process.wait(timeout=.15)
             except subprocess.TimeoutExpired:
                 pass
+
+
+def _queued_bytes(pipe):
+    try:
+        import fcntl
+        import termios
+        count = array('i', [0])
+        fcntl.ioctl(pipe.fileno(), termios.FIONREAD, count)
+        return count[0]
+    except (ImportError, OSError):
+        return 0
 
 
 def _nodes(document):
@@ -571,6 +666,16 @@ def verify_virtual_mic_graph(document, worker_name):
     return True
 
 
+def _merge_metadata(previous, update):
+    if not update:
+        return [entry for entry in previous if isinstance(entry, dict) and entry.get('subject') == 0]
+    entries = {}
+    for entry in (*previous, *update):
+        if isinstance(entry, dict):
+            entries[entry.get('subject'), entry.get('key')] = entry
+    return list(entries.values())
+
+
 class GraphMonitor:
     """Drain every published graph delta before PCM IO; never reuse a partial update.
 
@@ -592,6 +697,13 @@ class GraphMonitor:
         self._revoked = False
         self._closed = False
 
+    def _forget(self, number):
+        self._objects.pop(number, None)
+        for item in self._objects.values():
+            if isinstance(item.get('metadata'), list):
+                item['metadata'] = [entry for entry in item['metadata']
+                                    if not isinstance(entry, dict) or entry.get('subject') != number]
+
     def _apply(self, update):
         if not isinstance(update, list):
             raise ValueError('Invalid PipeWire graph delta')
@@ -600,7 +712,7 @@ class GraphMonitor:
                 raise ValueError('Invalid PipeWire graph object')
             number = item['id']
             if ('info' in item and item['info'] is None) or ('props' in item and item['props'] is None):
-                self._objects.pop(number, None)
+                self._forget(number)
                 continue
             previous = self._objects.get(number, {})
             kind = item.get('type', previous.get('type', ''))
@@ -612,6 +724,8 @@ class GraphMonitor:
                 info = dict(previous.get('info') or {})
                 info.update(item['info'])
                 merged['info'] = info
+            if isinstance(item.get('metadata'), list) and isinstance(previous.get('metadata'), list):
+                merged['metadata'] = _merge_metadata(previous['metadata'], item['metadata'])
             self._objects[number] = merged
         if (len(self._objects) > 4096 or
                 sum(len(json.dumps(item)) for item in self._objects.values()) > 4 * 1024 * 1024):
@@ -688,6 +802,9 @@ class PipeWorker:
         self._close_lock = threading.Lock()
         self._lost_once = threading.Event()
         self._partial = bytearray()
+        self._stalled_at = None
+        self._backlog = 0
+        self._least_queued, self._least_until = 0, 0.
         self._watcher = threading.Thread(target=self._watch, name='beamer-pipewire-watch', daemon=True)
         self._watcher.start()
 
@@ -750,30 +867,77 @@ class PipeWorker:
     def write_frame(self, pcm, deadline):
         if self.capture or not isinstance(pcm, bytes) or len(pcm) != FRAME_BYTES:
             raise ValueError('Playback requires one 10 ms stereo s16 frame')
-        now = time.monotonic_ns()
-        if type(deadline) is not int or not now < deadline <= now + 2_000_000_000:
-            raise TimeoutError('PipeWire playback deadline expired or is unbounded')
+        if type(deadline) is not int or not 0 < deadline <= time.monotonic_ns() + 2_000_000_000:
+            raise TimeoutError('PipeWire playback deadline is unbounded')
         self._check()
-        view = memoryview(pcm)
+        if deadline <= time.monotonic_ns():
+            return False
         try:
-            while view:
-                remaining = (deadline - time.monotonic_ns()) / 1e9
-                if remaining <= 0:
-                    self._lost()
-                    raise TimeoutError('PipeWire playback timed out')
-                if not select.select([], [self.pipe], [], min(remaining, .05))[1]:
-                    self._check()
-                    continue
-                count = os.write(self.pipe.fileno(), view)
-                if count <= 0:
-                    raise OSError('PipeWire playback ended')
-                view = view[count:]
+            if self._backlog or self._behind():
+                if not self._caught_up():
+                    return False
+            if not self._write(bytes(self._partial) + pcm, len(self._partial), deadline):
+                return False
+            self._stalled_at = None
             self._check()
+            return True
         except TimeoutError:
             raise
         except (OSError, ValueError):
             self._lost()
             raise RuntimeError('PipeWire playback stopped') from None
+
+    def _write(self, data, tail, deadline):
+        view = memoryview(data)
+        while view:
+            remaining = (deadline - time.monotonic_ns()) / 1e9
+            if remaining <= 0:
+                written = len(data) - len(view)
+                self._partial[:] = data[written:tail] if written < tail else view if written > tail else b''
+                self._note_stall()
+                self._backlog = _queued_bytes(self.pipe)
+                return False
+            if not select.select([], [self.pipe], [], min(remaining, .05))[1]:
+                self._check()
+                continue
+            try:
+                count = os.write(self.pipe.fileno(), view)
+            except BlockingIOError:
+                time.sleep(.001)
+                continue
+            if count <= 0:
+                raise OSError('PipeWire playback ended')
+            view = view[count:]
+        self._partial.clear()
+        return True
+
+    def _note_stall(self):
+        now = time.monotonic()
+        if self._stalled_at is None:
+            self._stalled_at = now
+        elif now - self._stalled_at >= PLAYBACK_STALL_SECONDS:
+            self._lost()
+            raise TimeoutError('PipeWire playback timed out')
+
+    def _behind(self):
+        now, queued = time.monotonic(), _queued_bytes(self.pipe)
+        self._least_queued = min(self._least_queued, queued)
+        if now < self._least_until:
+            return False
+        behind = self._least_queued > PLAYBACK_BEHIND_BYTES
+        self._least_queued, self._least_until = queued, now + PLAYBACK_BEHIND_SECONDS
+        if behind:
+            self._backlog = queued
+        return behind
+
+    def _caught_up(self):
+        queued = _queued_bytes(self.pipe)
+        if queued < self._backlog:
+            self._stalled_at = time.monotonic()
+        else:
+            self._note_stall()
+        self._backlog = queued if queued > PLAYBACK_CATCH_UP_BYTES else 0
+        return not self._backlog
 
     def close(self):
         with self._close_lock:
@@ -833,16 +997,21 @@ class MixedCapture:
 
 class PipeWireAdapter:
     def __init__(self, *, on_device_lost=None, graph_provider=None, local_mute_factory=None, defer_setup=False,
-                 local_route_factory=None):
+                 local_route_factory=None, mutes=None):
         if not defer_setup and not flatpak_pipewire_available():
             raise RuntimeError('Flatpak audio requires PipeWire socket access (xdg-run/pipewire-0)')
         self.on_device_lost = on_device_lost
         self._graph_provider = graph_provider
-        self._local_mute_factory = local_mute_factory or _LinuxLocalSpeakerMute
+        self._mutes = mutes or SpeakerMutes()
+        self._local_mute_factory = local_mute_factory or (
+            lambda: _LinuxLocalSpeakerMute(self._document, mutes=self._mutes))
         self._local_route_factory = local_route_factory
         self._sources = ()
+        self._window_apps = _WindowApps()
         self._graph_monitor = None
         self._monitor_retry_at = 0.0
+        self._monitor_failures = 0
+        self._monitor_started_at = 0.0
         self._lock = threading.RLock()
         self._closed = False
 
@@ -855,7 +1024,10 @@ class PipeWireAdapter:
             if self._closed:
                 raise OSError('PipeWire adapter is closed')
             if self._graph_monitor is None and time.monotonic() >= self._monitor_retry_at:
-                self._monitor_retry_at = time.monotonic() + OUTPUT_MONITOR_RETRY_SECONDS
+                self._monitor_started_at = time.monotonic()
+                self._monitor_retry_at = self._monitor_started_at + min(
+                    OUTPUT_MONITOR_RETRY_SECONDS, 2. ** self._monitor_failures)
+                self._monitor_failures = min(self._monitor_failures + 1, 5)
                 process = subprocess.Popen(['pw-dump', '--monitor', '--no-colors'],
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 try:
@@ -875,6 +1047,9 @@ class PipeWireAdapter:
                 self._graph_monitor.close()
                 self._graph_monitor = None
                 raise
+            if time.monotonic() - self._monitor_started_at >= OUTPUT_MONITOR_RETRY_SECONDS:
+                self._monitor_failures = 0
+                self._monitor_retry_at = 0.
             with self._graph_monitor._lock:
                 return list(self._graph_monitor._objects.values())
 
@@ -888,7 +1063,7 @@ class PipeWireAdapter:
                 and not str(props['node.name']).startswith(LOCAL_ROUTE_PREFIX)
                 and (not capture or _capture_node(props))]
 
-    def enumerate_sources(self):
+    def mixer_sources(self):
         sources = []
         for props in _nodes(self._document()).values():
             if not _capture_node(props) or not _identity(props):
@@ -899,9 +1074,13 @@ class PipeWireAdapter:
             if identity:
                 source.update(app_id=identity, audio=True)
             sources.append(source)
+        return sources
+
+    def enumerate_sources(self):
+        sources = self.mixer_sources()
         # A supplied graph defines the source scope; do not mix in host windows.
         if not self._graph_provider:
-            sources.extend(_window_apps())
+            sources.extend(self._window_apps.rows())
         return sources
 
     def enumerate_outputs(self):
@@ -943,6 +1122,9 @@ class PipeWireAdapter:
         return 'ready' if flatpak_pipewire_available() and (self._graph_provider or (
             sys.platform == 'linux' and all(shutil.which(tool) for tool in PIPEWIRE_TOOLS))) else 'unavailable'
 
+    def installed(self):
+        return self.request_permission() == 'ready'
+
     def _setup_problem(self):
         if not flatpak_pipewire_available():
             return 'socket'
@@ -976,6 +1158,10 @@ class PipeWireAdapter:
             if automatic_role is not None and not _nodes(document):
                 raise ValueError('PipeWire did not expose audio graph nodes')
             outputs = self._enumerate(False, document)
+            self._mutes.devices_changed(
+                (props['node.name'] for props in _nodes(document).values()
+                 if props.get('media.class') == 'Audio/Sink' and _identity(props)),
+                _LinuxLocalSpeakerMute(self._document).undo)
             capture = bool(self._sources)
             try:
                 if self._sources == (ALL_APPS,):
@@ -1050,6 +1236,7 @@ class PipeWireAdapter:
     def retry_automatic_discovery(self):
         with self._lock:
             self._monitor_retry_at = 0.
+            self._monitor_failures = 0
 
     @staticmethod
     def _automatic_default(document, *, mic=False, monitor=False):
@@ -1162,9 +1349,9 @@ class PipeWireAdapter:
         """Capture one programme's PipeWire stream nodes independently."""
         if not feature_flags.audio_mixer_enabled():
             raise OSError('Per-programme audio capture is disabled')
-        clean = tuple(dict.fromkeys(nodes))
-        if not 1 <= len(clean) <= MAX_SOURCES:
-            raise ValueError('Choose between one and four PipeWire playback nodes')
+        clean = tuple(dict.fromkeys(nodes))[:MAX_PROGRAMME_STREAMS]
+        if not clean:
+            raise ValueError('Choose at least one PipeWire playback node')
         workers = []
         # Move the app first, so the capture only ever links to a stream that has settled.
         route = ((self._local_route_factory or _LinuxLocalRoute)(self._document, clean, local_level)
@@ -1211,6 +1398,7 @@ class PipeWireAdapter:
         properties = json.dumps({
             'node.name': name,
             'node.description': VIRTUAL_MIC_NAME,
+            'node.always-process': True,
             'media.class': 'Audio/Source/Virtual',
             'audio.position': 'FL,FR',
             'node.dont-fallback': True,

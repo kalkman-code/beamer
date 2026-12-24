@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import touchpad_injector as touchpad
+from core.tests import waiting
 
 
 class TouchpadTests(unittest.TestCase):
@@ -108,7 +109,7 @@ class TouchpadTests(unittest.TestCase):
             max_active = max(max_active, active)
             order.append((fingers, direction))
             if len(order) == 1:
-                gate.wait(2.0)
+                gate.wait(waiting.HANG_SECONDS)
             active -= 1
             if len(order) == 2:
                 done.set()
@@ -119,7 +120,7 @@ class TouchpadTests(unittest.TestCase):
             self.assertTrue(touchpad.swipe_async(3, "up"))
             self.assertTrue(touchpad.swipe_async(4, "left"))
             gate.set()
-            self.assertTrue(done.wait(2.0))
+            self.assertTrue(waiting.happened(done))
         self.assertEqual(order, [(3, "up"), (4, "left")])
         self.assertEqual(max_active, 1)
 

@@ -26,6 +26,7 @@ from core.clipboard import (
     uri_list_from_local_files,
 )
 from core.file_transfer import FileTransfers
+from core.tests import made_up_time
 
 
 class FakeClock:
@@ -88,6 +89,7 @@ class FakeClipboardAdapter:
         self.representations = {}
 
 
+@made_up_time.each_test
 class ClipboardFilePasteTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="clip-paste-test-", dir=Path(__file__).parent))
@@ -368,6 +370,7 @@ class ClipboardFilePasteTests(unittest.TestCase):
         self.assertEqual(self.b_adapter.writes, [])
 
 
+@made_up_time.each_test
 class NativeClipboardFileEncodingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="clip-native-")

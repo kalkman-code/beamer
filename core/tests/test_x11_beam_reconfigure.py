@@ -39,6 +39,7 @@ class X11BeamReconfigureTests(unittest.TestCase):
         hooks._let_go = lambda: None
         hooks._release_played = lambda: None
         hooks._release_beam_pointer_grab = lambda: None
+        hooks._grab_unseen, hooks._kept_keys, hooks._kept_buttons = {}, set(), set()
         return hooks
 
     def test_live_reconfiguration_runs_between_batches_on_capture_thread(self):

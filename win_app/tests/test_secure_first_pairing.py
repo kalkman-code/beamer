@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from secure_settings import Status
 from tests.q17_fixture import FIRST, SECOND, Scene, fixture
+from core.tests import waiting
 
 
 class FirstPairingOffer(Scene):
@@ -42,7 +43,7 @@ class FirstPairingOffer(Scene):
         timer.timeout.connect(answer)
         timer.start(10)
         self.panel._change(FIRST)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while time.monotonic() < deadline and self.panel.busy:
             self.app.processEvents()
             time.sleep(.005)

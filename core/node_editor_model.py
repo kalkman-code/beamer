@@ -3,7 +3,7 @@
 import copy
 
 from . import effects, media_key_policy, node_mode, settings_sync
-from .i18n import N_, tr
+from .i18n import N_, tr, trc
 
 
 LABELS = {
@@ -49,8 +49,17 @@ CHOICES = {
 }
 
 
+NAMES = {
+    'input': N_('Input'), 'screen_capture': N_('Screen capture'), 'part': N_('Part'),
+    'pending': N_('Pending'), 'active': N_('Active'),
+    'always': N_('Always'), 'half': N_('Half'), 'quarter': N_('Quarter'), 'follow': N_('Follow'),
+    'match': N_('Match'), 'locator': N_('Locator'), 'random': N_('Random'),
+    'last': N_('Last'), 'ticked': N_('Ticked'), 'double_tap': N_('Double tap'),
+}
+
+
 def words(value):
-    return str(value).replace('_', ' ').replace('-', ' ').capitalize()
+    return NAMES.get(value) or str(value).replace('_', ' ').replace('-', ' ').capitalize()
 
 
 def display_choices(values):
@@ -85,7 +94,7 @@ class EditorDraft:
         offer = self.offer()
         self.policy = copy.deepcopy((child or offer or {}).get('policy') or self.view.get('local_policy'))
         if self.policy is None:
-            raise node_mode.PolicyRejected('The complete settings are not available yet. Reconnect this computer.')
+            raise node_mode.PolicyRejected(N_('The complete settings are not available yet. Reconnect this computer.'))
         self.policy = node_mode.normalise_policy(self.policy)
         if child is None and offer is None:
             self.policy['permissions'] = []
@@ -109,14 +118,14 @@ class EditorDraft:
     def status(self):
         child, offer = self.child(), self.offer()
         if child:
-            return 'Acknowledged revision {revision} · desired revision {desired} · {state}'.format(
+            return tr('Acknowledged revision {revision} · desired revision {desired} · {state}').format(
                 revision=child.get('revision', 0), desired=child.get('desired_revision', child.get('revision', 0)),
-                state=words(child.get('status', 'pending')))
+                state=tr(words(child.get('status', 'pending'))))
         if offer:
             if self.policy and node_mode.policy_digest(self.policy) != node_mode.policy_digest(offer['policy']):
-                return 'The offer changed. Choose this computer again to review its complete settings.'
-            return 'This computer has offered to manage this Beamer. Review every setting before accepting.'
-        return 'Choose a paired computer. Management starts only after that computer accepts locally.'
+                return N_('The offer changed. Choose this computer again to review its complete settings.')
+            return N_('This computer has offered to manage this Beamer. Review every setting before accepting.')
+        return N_('Choose a paired computer. Management starts only after that computer accepts locally.')
 
     def displays(self):
         values = self.view.get('displays', ()) if self.offer() else self.peer().get('displays', ())
@@ -125,7 +134,7 @@ class EditorDraft:
     def required_displays(self):
         choices = self.displays()
         present = {identity for identity, _ in choices}
-        return choices + [(identity, 'Unavailable display') for identity in self.policy['displays'] if identity not in present]
+        return choices + [(identity, tr('Unavailable display')) for identity in self.policy['displays'] if identity not in present]
 
     def peer_choices(self):
         return [(peer['id'], peer.get('name') or tr('Paired computer'))
@@ -141,16 +150,16 @@ class EditorDraft:
     def route_choices(self):
         peers = dict(self.peer_choices())
         return [(index, tr('{display} · {side} → {peer} · {methods}').format(
-            display=target['display'], side=words(target['side']),
+            display=target['display'], side=tr(words(target['side'])),
             peer=peers.get(target['peer'], tr('Unavailable computer')),
-            methods=', '.join(words(name) for name in target['methods'])))
+            methods=trc('list', ', ').join(tr(words(name)) for name in target['methods'])))
             for index, target in enumerate(self.policy['targets'])]
 
     def set_value(self, key, value):
         if key not in self.policy['values']:
-            raise node_mode.PolicyRejected('This setting is not managed by Node mode')
+            raise node_mode.PolicyRejected(N_('This setting is not managed by Node mode'))
         if not settings_sync._valid(key, value, node_mode.DEFAULT_TRIGGER_KEYS):
-            raise node_mode.PolicyRejected('Choose a valid value for ' + LABELS.get(key, words(key)))
+            raise node_mode.PolicyRejected(tr('Choose a valid value for {setting}').format(setting=tr(LABELS.get(key, words(key)))))
         self.policy['values'][key] = copy.deepcopy(value)
 
     def add_target(self, peer, display, side, methods, parts=(), corner='top_left'):
@@ -162,15 +171,15 @@ class EditorDraft:
     def perform(self, action, *, consent, identity):
         self.refresh()
         if consent is not True or identity != self.selection_identity():
-            raise node_mode.PolicyRejected('The selection changed. Review it and give consent again.')
+            raise node_mode.PolicyRejected(N_('The selection changed. Review it and give consent again.'))
         if not self.peer_id:
-            raise node_mode.PolicyRejected('Choose a paired computer first')
+            raise node_mode.PolicyRejected(N_('Choose a paired computer first'))
         policy = node_mode.normalise_policy(self.policy)
         if action == 'manage':
             self.session.request_parent(self.peer_id, policy, local_consent=True)
         elif action == 'accept':
             if self.offer() is None or node_mode.policy_digest(policy) != node_mode.policy_digest(self.offer()['policy']):
-                raise node_mode.PolicyRejected('The offer changed. Choose this computer again to review its complete settings.')
+                raise node_mode.PolicyRejected(N_('The offer changed. Choose this computer again to review its complete settings.'))
             offer = self.offer()
             expected = dict(generation=offer.get('generation'), revision=offer.get('revision'),
                             digest=node_mode.policy_digest(offer['policy']))
@@ -180,5 +189,5 @@ class EditorDraft:
         elif action == 'release':
             self.session.release_child(self.peer_id)
         else:
-            raise node_mode.PolicyRejected('This local action is unavailable')
+            raise node_mode.PolicyRejected(N_('This local action is unavailable'))
         self.refresh()

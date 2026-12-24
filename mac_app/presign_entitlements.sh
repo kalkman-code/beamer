@@ -29,8 +29,16 @@ if grep -q '^Authority=' <<<"$(codesign -dvv "$APP" 2>&1 || true)"; then
     exit 1
 fi
 
-LIST="$(mktemp "${TMPDIR:-/tmp}/beamer-presign.XXXXXX")"
-trap 'rm -f "$LIST"' EXIT
+RUN_FOLDER="$SCRIPT_DIR/../tools/run_folder.sh"
+RUN_DIR="$(/bin/bash "$RUN_FOLDER" presign)"
+finish() {
+    local status=$?
+    trap - EXIT
+    /bin/bash "$RUN_FOLDER" --finish "$RUN_DIR" "$status"
+    exit "$status"
+}
+trap finish EXIT
+LIST="$RUN_DIR/file-types"
 find "$APP/Contents" -type f -print0 | xargs -0 file -E -r -0 -0 -- > "$LIST"
 n=0
 while IFS= read -r -d '' binary && IFS= read -r -d '' kind; do

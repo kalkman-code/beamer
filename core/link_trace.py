@@ -17,6 +17,8 @@ import time
 import uuid
 import weakref
 
+from core import log_repeat
+
 LOGGER = logging.getLogger("Beamer")
 EVENT_LIMIT = 4096
 DUMP_EVENTS = 512
@@ -24,6 +26,8 @@ DUMP_BYTES = 96 * 1024
 CLOCK_SECONDS = 30.0
 RETAIN_SECONDS = 120.0
 FAULT_SECONDS = 5.0
+DUMP_SUMMARY_SECONDS = 300.0
+SUMMARY_REPORT_SECONDS = 60.0
 _FAULT_REASONS = frozenset(("no_answer", "link_lost", "tap_unresponsive"))
 _KINDS = frozenset(("ping", "ack", "focus", "accept", "refuse", "switch", "accepts",
                     "keydown", "keyup", "mousemove", "mousedown", "mouseup", "scroll",
@@ -53,9 +57,113 @@ def connection_id(session):
 def _prune(now):
     while _closed and now - _closed[0][0] > RETAIN_SECONDS:
         _closed.popleft()
-    for mapping in (_faults, _seen, _last_dump):
+    for mapping in (_faults, _seen):
         while mapping and (now - next(iter(mapping.values()))[0] > RETAIN_SECONDS or len(mapping) > 64):
             mapping.popitem(last=False)
+    held = []
+    while _last_dump and (now - next(iter(_last_dump.values()))["last_at"] > DUMP_SUMMARY_SECONDS
+                          or len(_last_dump) > 64):
+        _peer_key, stall = _last_dump.popitem(last=False)
+        held += _take_summary(stall, now)
+    return held
+
+
+def _new_stall(now, fault, reason):
+    return {"full_at": now, "last_at": now, "reported_at": now, "fault": fault, "written": {reason},
+            "count": 0, "reasons": {}, "worst_events": 0, "worst_overwritten": 0,
+            "worst_queue_bytes": None, "worst_duration_ns": 0}
+
+
+def _record_repeat(stall, reason, traces, now):
+    stall["count"] += 1
+    stall["reasons"][reason] = stall["reasons"].get(reason, 0) + 1
+    for trace in traces:
+        since = trace.clock() - int((now - stall["last_at"]) * 1e9)
+        with trace.lock:
+            events = len(trace.events)
+            overwritten = max(0, trace.total - events)
+            queue = trace._queue
+            duration = 0
+            for event in reversed(trace.events):
+                if event[0] <= since:
+                    break
+                duration = max(duration, event[9] or 0)
+        stall["worst_events"] = max(stall["worst_events"], events)
+        stall["worst_overwritten"] = max(stall["worst_overwritten"], overwritten)
+        stall["worst_duration_ns"] = max(stall["worst_duration_ns"], duration)
+        if queue is not None:
+            stall["worst_queue_bytes"] = max(stall["worst_queue_bytes"] or 0, queue)
+    stall["last_at"] = now
+
+
+def _take_summary(stall, now):
+    if not stall["count"]:
+        return []
+    summary = {name: stall[name] for name in ("fault", "count", "worst_events", "worst_overwritten",
+                                              "worst_queue_bytes", "worst_duration_ns")}
+    summary["reasons"] = dict(sorted(stall["reasons"].items()))
+    summary["window_s"] = round(max(0.0, now - stall["reported_at"]), 1)
+    summary["last_age_s"] = round(max(0.0, now - stall["last_at"]), 1)
+    stall["written"].update(stall["reasons"])
+    stall.update(reported_at=now, count=0, reasons={}, worst_events=0, worst_overwritten=0,
+                 worst_queue_bytes=None, worst_duration_ns=0)
+    return [summary]
+
+
+def _write_summaries(summaries):
+    for summary in summaries:
+        LOGGER.info("link stall summary %s", json.dumps(summary, sort_keys=True, separators=(",", ":")))
+
+
+def flush_summaries():
+    now = time.monotonic()
+    with _lock:
+        held = [summary for stall in _last_dump.values() for summary in _take_summary(stall, now)]
+    _write_summaries(held)
+
+
+log_repeat.register(flush_summaries)
+
+
+def _peer_traces(peer):
+    active = sorted((trace for trace in _active if trace.peer == peer),
+                    key=lambda trace: trace.started, reverse=True)
+    traces = []
+    for direction in ("outbound", "inbound"):
+        current = next((trace for trace in active if trace.direction == direction), None)
+        if current is not None:
+            traces.append(current)
+    history = [trace for _at, trace in reversed(_closed) if trace.peer == peer]
+    traces += [trace for trace in active + history if trace not in traces][:4 - len(traces)]
+    return traces
+
+
+def _admit(peer, reason, fault, now, summaries):
+    if fault is not None and (peer, fault) in _seen:
+        return None
+    stall = _last_dump.get(peer)
+    if stall is not None and now - stall["full_at"] < DUMP_SUMMARY_SECONDS:
+        if fault is not None:
+            _seen[peer, fault] = (now,)
+        _record_repeat(stall, reason, _peer_traces(peer), now)
+        _last_dump.move_to_end(peer)
+        new_reason = reason not in stall["written"] and now - stall["full_at"] >= FAULT_SECONDS
+        if new_reason or now - stall["reported_at"] >= SUMMARY_REPORT_SECONDS:
+            summaries += _take_summary(stall, now)
+        return None
+    if fault is None:
+        previous = _faults.get(peer)
+        if previous is not None and now - previous[0] < FAULT_SECONDS:
+            return None
+        fault = uuid.uuid4().hex[:16]
+        _faults[peer] = (now, fault, reason)
+        _faults.move_to_end(peer)
+    if stall is not None:
+        summaries += _take_summary(stall, now)
+    _seen[peer, fault] = (now,)
+    _last_dump[peer] = _new_stall(now, fault, reason)
+    _last_dump.move_to_end(peer)
+    return fault, _peer_traces(peer)
 
 
 def dump_peer(peer, reason, fault=None):
@@ -65,34 +173,13 @@ def dump_peer(peer, reason, fault=None):
         return
     now = time.monotonic()
     with _lock:
-        _prune(now)
-        previous_dump = _last_dump.get(peer)
-        if previous_dump is not None and now - previous_dump[0] < FAULT_SECONDS:
-            return
-        if fault is None:
-            previous = _faults.get(peer)
-            if previous is not None and now - previous[0] < FAULT_SECONDS:
-                return
-            fault = uuid.uuid4().hex[:16]
-            _faults[peer] = (now, fault, reason)
-            _faults.move_to_end(peer)
-        key = peer, fault
-        if key in _seen:
-            return
-        _seen[key] = (now,)
-        _last_dump[peer] = (now,)
-        _last_dump.move_to_end(peer)
-        _prune(now)
-        active = sorted((trace for trace in _active if trace.peer == peer),
-                        key=lambda trace: trace.started, reverse=True)
-        # Reconnect churn must not evict a stable, older reverse connection from its own dump.
-        traces = []
-        for direction in ("outbound", "inbound"):
-            current = next((trace for trace in active if trace.direction == direction), None)
-            if current is not None:
-                traces.append(current)
-        history = [trace for _at, trace in reversed(_closed) if trace.peer == peer]
-        traces += [trace for trace in active + history if trace not in traces][:4 - len(traces)]
+        summaries = _prune(now)
+        admitted = _admit(peer, reason, fault, now, summaries)
+        summaries += _prune(now)
+    _write_summaries(summaries)
+    if admitted is None:
+        return
+    fault, traces = admitted
     if not traces:
         LOGGER.info("link stall %s", json.dumps({"fault": fault, "connection": None,
                     "direction": None, "reason": reason, "at_ns": time.monotonic_ns(),
@@ -165,8 +252,9 @@ class LinkTrace:
     def bind(self, peer, connection):
         self.peer, self.connection = _peer(peer), connection
         with _lock:
-            _prune(time.monotonic())
+            held = _prune(time.monotonic())
             _active.add(self)
+        _write_summaries(held)
 
     def close(self):
         with _lock:
@@ -175,7 +263,8 @@ class LinkTrace:
             self._closed = True
             _active.discard(self)
             _closed.append((time.monotonic(), self))
-            _prune(time.monotonic())
+            held = _prune(time.monotonic())
+        _write_summaries(held)
 
     def enable_socket(self, sock):
         option = getattr(socket, "SO_TIMESTAMPNS", None)
@@ -275,11 +364,12 @@ class LinkTrace:
             if reply is not None:
                 data["link_clock"] = [*reply, now]
         with _lock:
-            _prune(time.monotonic())
+            held = _prune(time.monotonic())
             fault = _faults.get(self.peer)
             if (fault is not None and ("probe" in data or "echo" in data)
                     and time.monotonic() - fault[0] <= RETAIN_SECONDS):
                 data["link_fault"] = [fault[1], fault[2]]
+        _write_summaries(held)
         return dict(message, data=data) if data != message.get("data") else message
 
     def received(self, message, *, counter=None):

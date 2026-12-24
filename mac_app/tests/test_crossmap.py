@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import AppKit
+import shell_windows_mac
 
 from core import crossing_state, desk_zones, identify_screens, protocol, shell_targets
 from mac_app.tests.legacy_zone_fixture import setUpModule  # noqa: F401
@@ -291,10 +292,11 @@ class Crossmap(Page):
     def test_saved_shell_target_is_rendered_selected_and_restored_without_launching_a_process(self):
         target = dict(platform="mac", app="Terminal", pid=123, started="synthetic-start",
                       window="synthetic-window", session="synthetic-session", title="Synthetic shell")
-        windows = self.enterContext(mock.patch("shell_windows_mac.windows", return_value=[target]))
+        self.shell_windows = [target]
         launch = self.enterContext(mock.patch("subprocess.Popen", side_effect=AssertionError("process launch forbidden")))
         activate = self.enterContext(mock.patch("shell_windows_mac.activate", side_effect=AssertionError("window activation forbidden")))
         control = self.build_map(1)
+        windows = shell_windows_mac.windows
         editor = control.local_actions_editor
         key = shell_targets.option(target)
         self.assertIn(key, dict(editor.action.choices))

@@ -10,7 +10,7 @@ from core.capture_types import DeadKey, TextInput
 from sender import LinkSender
 
 from core import node_mode, protocol, receiver
-from core.link import OutboundLink
+from core.secure_link import ServiceKeyLink
 from core.node_input import GuardedDesktop, GuardedInjector, Runtime
 
 
@@ -54,9 +54,15 @@ class Backend:
                 lambda: self.runtime.input_ready() and self.sender.pointer_redirecting)
         elif hasattr(self.hooks, 'grab_while'):
             self.hooks.grab_while(lambda: self.runtime.input_ready() and self.sender.redirecting)
+        if hasattr(self.hooks, 'hold_for_crossing'):
+            self.sender.hold_input = self.hooks.hold_for_crossing
+            self.hooks.on_hold_lost = self.sender.hold_lost
+            self.hooks.on_desktop_lock = lambda: self.sender.set_redirecting(False)
         if hasattr(self.hooks, 'barriers_from'):
             self.hooks.barriers_from(self.sender.zone_models)
             self.hooks.on_home = self.release
+            self.hooks.on_desktop_lock = lambda: self.sender.set_redirecting(False)
+            self.sender.session_away = self.hooks.session_away
             if hasattr(self.hooks, 'notify_away'):
                 self.sender.capture_away_notify = self.hooks.notify_away
             self.sender.input_held = lambda: self.hooks.holding
@@ -64,7 +70,7 @@ class Backend:
                 self.sender.models_toward(peer), accepted, refused)
         record = node_mode.load_record(settings)
         parent = next(peer for peer in settings['peers'] if peer['id'] == record['parent_id'])
-        self.parent_link = OutboundLink(parent['token'], self.runtime.transport_book, self.identity)
+        self.parent_link = ServiceKeyLink(parent['token'], self.runtime.transport_book, self.identity)
         self.server.start(settings.get('port', protocol.DEFAULT_PORT))
         self.parent_link.start()
         self.sender.start(self._config(settings))

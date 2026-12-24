@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 from core import protocol
+from core.tests import made_up_time
 from core.tests.test_audio_security import pair, A, B
 from core.tests.test_audio_service import Adapter, Player, SyntheticCodec, SyntheticMixer
 
@@ -21,7 +22,7 @@ from core.audio_service import Attachment, AudioService, OUTPUT_LISTENER_HOLD
 
 MAC, RIG = protocol.id_text(A), protocol.id_text(B)
 REFUSAL_PHRASES = {
-    'routing_off': 'Audio routing turned off',
+    'routing_off': 'Sound is off on the destination computer',
     'source_denied': 'does not allow audio from this computer',
     'muted': 'muted on the destination computer',
     'paused': 'paused on the destination computer',
@@ -45,6 +46,7 @@ class TwoOutputs(GrantingAdapter):
         return player
 
 
+@made_up_time.each_test
 class MutualRouteTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch('core.audio_service.library_path', return_value='synthetic-test-codec'))
@@ -554,7 +556,7 @@ class MutualRouteTests(unittest.TestCase):
         pump2()
         other.configure(dict(other.raw, capture_consent=False), [])
         snapshot = other.snapshot()
-        self.assertIn('Allow this computer to send audio', snapshot['status'])
+        self.assertIn('choose where this computer’s sound plays', snapshot['status'])
         self.assertFalse(snapshot['paused'], 'Resume would not help')
 
     def test_a_muted_receiver_names_mute_as_the_reason(self):

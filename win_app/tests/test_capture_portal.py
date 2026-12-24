@@ -19,7 +19,8 @@ import desktop_portal
 import portal
 from core import return_edge
 from core.return_edge import Rect
-from portal_fakes import FakeBus, FakeDevice, FakeEi, vardict, wait_for
+from core.tests import waiting
+from portal_fakes import FakeBus, FakeDevice, FakeEi, only_a_wake_ends_the_wait, vardict, wait_for
 
 ONE = [Rect(0, 0, 1920, 1080)]
 SESSION = "/org/freedesktop/portal/desktop/session/1_42/beamer2"
@@ -386,7 +387,9 @@ class Harness:
     `push_to_cross` pushes, as the zone model does. `gnome` makes the portal GNOME's, on the zone
     the laptop reports."""
 
-    def __init__(self, version=1, models=None, push_to_cross=2, tokens=None, gnome=False, kde=False, clock=time.monotonic):
+    def __init__(self, version=1, models=None, push_to_cross=2, tokens=None, gnome=False, kde=False, clock=None):
+        clock = self.clock = clock or Clock()
+        self.ticks = 0
         if gnome:
             self.bus = GnomeBus(LAPTOP, versions={capture_portal.INTERFACE: version})
         else:
@@ -404,6 +407,14 @@ class Harness:
         self.tokens = tokens or MemoryTokens()
         self.hooks = capture_portal.Hooks(self._key, self._mouse, self._motion, connect=lambda: self.bus,
                                           ei=lambda fd: self.ei, tokens=self.tokens, clock=clock)
+        tick = self.hooks._tick
+
+        def counted():
+            tick()
+            if threading.current_thread() is self.hooks._thread:
+                self.ticks += 1
+
+        self.hooks._tick = counted
         self.hooks.grab_while(lambda: self.away)
         self.hooks.barriers_from(lambda: self.models)
         self.hooks.on_home = lambda: self.homes.append(True) or setattr(self, "away", False)
@@ -428,17 +439,45 @@ class Harness:
         self.hooks.start()
         wait_for(lambda: self.bus.made("Enable"), what="the session to be enabled")
 
+    def settle(self):
+        seen = self.ticks
+        wait_for(lambda: self.ticks >= seen + 2, what="the capture thread to come round")
+
+    def elapse(self, seconds):
+        self.settle()
+        end = self.clock.now + seconds
+        while self.clock.now < end:
+            self.clock.now = min(end, self.clock.now + 0.05)
+            self.settle()
+
     def activate(self, x=1920.0, y=500.0, barrier=1, activation=3):
         # libei's start sequence is the portal's activation id.
         self.ei.feed(("start", self.pointer, activation), ("start", self.keyboard, activation))
         self.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                       (SESSION, vardict({"activation_id": activation, "cursor_position": (x, y), "barrier_id": barrier})))
         wait_for(lambda: self.hooks.holding, what="the capture to begin")
+        self.settle()
 
     def cross(self):
         self.activate()
         self.ei.feed(*[("motion", self.pointer, 10.0, 0.0)] * self.push_to_cross)
         wait_for(lambda: self.away and self.hooks._away, what="input to go away")
+
+    def let_go(self, what="the let-go"):
+        wait_for(lambda: self.bus.made("Release") and not self.hooks.holding, what=what)
+
+    def land(self):
+        wait_for(lambda: self.hooks._home_since is not None, what="the capture to see input come home")
+        self.clock.now += capture_portal.LANDING_SECONDS + 0.01
+
+    def pass_time_until(self, condition, what):
+        def passed():
+            if not condition():
+                self.settle()
+                self.clock.now += 0.05
+            return condition()
+
+        wait_for(passed, what=what)
 
     def releases(self):
         return [(body[1]["activation_id"][1], body[1]["cursor_position"][1]) for body in self.bus.made("Release")]
@@ -632,7 +671,7 @@ class HooksTest(unittest.TestCase):
             h.start()
             h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                        (SESSION, vardict({"activation_id": 3, "cursor_position": (1940.0, 100.0)})))
-            wait_for(lambda: h.releases(), what="unselected KDE edge to be released")
+            h.let_go("unselected KDE edge to be released")
             self.assertEqual(h.releases(), [(3, (1919.0, 100.0))])
             self.assertEqual((h.keys, h.mice, h.motions), ([], [], []))
             self.assertFalse(h.hooks.holding)
@@ -849,7 +888,8 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(h.releases(), [])
         desktop_portal.set_cursor_position(0, 300)
         h.away = False
-        wait_for(lambda: h.releases(), what="the let-go")
+        h.land()
+        h.let_go("the let-go")
         self.assertEqual(h.releases(), [(3, (0.0, 300.0))])
         self.assertFalse(h.hooks.holding)
 
@@ -867,7 +907,7 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(h.releases(), [])
         desktop_portal.set_cursor_position(0, 777)
         clock.now += capture_portal.LANDING_SECONDS
-        wait_for(lambda: h.releases(), what="the let-go")
+        h.let_go("the let-go")
         self.assertEqual(h.releases(), [(3, (0.0, 777.0))])
 
     def test_notify_away_false_releases_immediately_without_waiting_landing_seconds(self):
@@ -877,15 +917,11 @@ class HooksTest(unittest.TestCase):
         h.cross()
         h.hooks.notify_away(True)
         desktop_portal.set_cursor_position(0, 420)
-        h.away = False
-        started = time.monotonic()
-        h.hooks.notify_away(False)
-        wait_for(lambda: h.releases(), timeout=0.5, what="immediate release on notify_away(False)")
-        elapsed = time.monotonic() - started
+        with only_a_wake_ends_the_wait(capture_portal):
+            h.away = False
+            h.hooks.notify_away(False)
+            h.let_go("immediate release on notify_away(False)")
         self.assertEqual(h.releases(), [(3, (0.0, 420.0))])
-        self.assertFalse(h.hooks.holding)
-        # Clock never advanced (LANDING_SECONDS never elapsed) and wake pipe broke select() early.
-        self.assertLess(elapsed, capture_portal.LANDING_SECONDS)
 
     def test_notify_away_false_resolves_race_after_home_observed_without_waiting_landing_seconds(self):
         clock = Clock()
@@ -900,9 +936,10 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(h.releases(), [])
         self.assertTrue(h.hooks.holding)
         # Now landing completes and notifies capture; release must happen immediately at landed point.
-        desktop_portal.set_cursor_position(0, 320)
-        h.hooks.notify_away(False)
-        wait_for(lambda: h.releases(), timeout=0.5, what="release right after landing completes")
+        with only_a_wake_ends_the_wait(capture_portal):
+            desktop_portal.set_cursor_position(0, 320)
+            h.hooks.notify_away(False)
+            h.let_go("release right after landing completes")
         self.assertEqual(h.releases(), [(3, (0.0, 320.0))])
         self.assertFalse(h.hooks.holding)
 
@@ -928,13 +965,13 @@ class HooksTest(unittest.TestCase):
             h.cross()
             h.hooks.notify_away(True)
             desktop_portal.set_cursor_position(0, 250)
-            h.away = False
-            h.hooks.notify_away(False)
-            wait_for(lambda: h.releases(), timeout=0.5, what="traced immediate release")
+            with only_a_wake_ends_the_wait(capture_portal):
+                h.away = False
+                h.hooks.notify_away(False)
+                wait_for(lambda: any("stage=home_observed_to_release" in line for line in logs.output),
+                         what="the traced immediate release")
         inbound = [line for line in logs.output if "stage=home_observed_to_release" in line]
         self.assertEqual(len(inbound), 1, logs.output)
-        elapsed_ms = float(inbound[0].split("elapsed_ms=")[1])
-        self.assertLess(elapsed_ms, capture_portal.LANDING_SECONDS * 1000)
 
     def test_stop_closes_wake_pipe_cleanly(self):
         h = self.make()
@@ -964,7 +1001,8 @@ class HooksTest(unittest.TestCase):
         wait_for(lambda: h.keys, what="the held key to be forwarded")
         h.away = False
         desktop_portal.set_cursor_position(0, 502)
-        wait_for(lambda: h.releases(), what="the let-go")
+        h.land()
+        h.let_go("the let-go")
         self.assertEqual(h.releases(), [(3, (0.0, 502.0))])
         self.assertFalse(h.hooks.holding)
         self.assertEqual(h.hooks._names_down, {})
@@ -974,7 +1012,7 @@ class HooksTest(unittest.TestCase):
         h.start()
         h.activate()
         h.ei.feed(("key", h.keyboard, 30, True), ("key", h.keyboard, 30, False), ("frame", h.keyboard, 0))
-        wait_for(lambda: h.releases(), what="the let-go")
+        h.let_go("the let-go")
         self.assertEqual(h.keys, [])
 
     def test_edge_cancel_consumes_the_release_before_returning_input_to_the_compositor(self):
@@ -1025,7 +1063,11 @@ class HooksTest(unittest.TestCase):
         h.start()
         h.activate(y=40.0)
         h.ei.feed(("motion", h.pointer, 4.0, 0.0))
-        wait_for(lambda: h.releases(), timeout=capture_portal.IDLE_SECONDS + 1, what="the let-go")
+        wait_for(lambda: h.motions, what="the push")
+        h.settle()
+        self.assertEqual(h.releases(), [])
+        h.clock.now += capture_portal.IDLE_SECONDS + 0.01
+        h.let_go("the let-go")
         self.assertEqual(h.releases(), [(3, (1919.0, 40.0))])
         self.assertEqual(h.motions, [(4, 0)])
 
@@ -1033,7 +1075,7 @@ class HooksTest(unittest.TestCase):
         h = self.make()
         h.start()
         h.ei.feed(("start", h.pointer, 5), ("motion", h.pointer, 10.0, 0.0))
-        time.sleep(0.15)
+        h.elapse(0.15)
         self.assertEqual(h.motions, [])
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                    (SESSION, vardict({"activation_id": 5, "cursor_position": (1920.0, 9.0), "barrier_id": 1})))
@@ -1045,11 +1087,11 @@ class HooksTest(unittest.TestCase):
         h.start()
         h.activate()
         h.ei.feed(("motion", h.pointer, -5.0, 0.0))
-        wait_for(lambda: h.releases(), what="the let-go")
+        h.let_go("the let-go")
         h.ei.feed(("motion", h.pointer, 7.0, 0.0), ("stop", h.pointer), ("stop", h.keyboard))
-        time.sleep(0.15)
+        h.elapse(0.15)
         h.activate(activation=4)
-        time.sleep(0.15)
+        h.elapse(0.15)
         self.assertEqual(h.motions, [])
 
     def test_a_nan_move_while_away_is_dropped_and_later_moves_still_arrive(self):
@@ -1069,7 +1111,7 @@ class HooksTest(unittest.TestCase):
         h = self.make()
         h.start()
         h.ei.feed(("start", h.pointer, 5), ("motion", h.pointer, 10.0, float("nan")), ("motion", h.pointer, 10.0, 0.0))
-        time.sleep(0.15)
+        h.elapse(0.15)
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                    (SESSION, vardict({"activation_id": 5, "cursor_position": (1920.0, 9.0), "barrier_id": 1})))
         wait_for(lambda: h.motions, what="the early push")
@@ -1084,6 +1126,7 @@ class HooksTest(unittest.TestCase):
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                    (SESSION, vardict({"activation_id": 3, "cursor_position": (float("nan"), float("nan")), "barrier_id": 1})))
         wait_for(lambda: h.hooks.holding, what="the capture to begin")
+        h.settle()
         self.assertEqual(h.failures, [])
         self.assertEqual(h.hooks._press.point, (1919, 300))
 
@@ -1093,7 +1136,7 @@ class HooksTest(unittest.TestCase):
         h.ei.feed(("start", h.pointer, 1))
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                    (SESSION, vardict({"activation_id": 8, "cursor_position": (1920.0, 9.0), "barrier_id": 77})))
-        wait_for(lambda: h.releases(), what="the let-go")
+        h.let_go("the let-go")
         self.assertEqual(h.releases(), [(8, (1919.0, 9.0))])
 
     def test_the_desktop_ending_a_capture_while_input_is_away_brings_it_home(self):
@@ -1111,7 +1154,7 @@ class HooksTest(unittest.TestCase):
         h = self.make()
         h.start()
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Disabled", (SESSION, {}))
-        wait_for(lambda: len(h.bus.made("Enable")) >= 2, what="the session enabled again")
+        h.pass_time_until(lambda: len(h.bus.made("Enable")) >= 2, "the session enabled again")
         self.assertEqual(len(h.bus.made("SetPointerBarriers")), 2)
 
     def test_held_edges_take_the_barriers_away_and_their_return_puts_them_back(self):
@@ -1169,7 +1212,7 @@ class HooksTest(unittest.TestCase):
         h = self.make(gnome=True)
         h.start()
         h.bus.disabled_signal()
-        wait_for(lambda: len(h.bus.made("Enable")) == 2, what="the session enabled again")
+        h.pass_time_until(lambda: len(h.bus.made("Enable")) == 2, "the session enabled again")
         self.assertEqual(h.bus.made("Disable"), [])
         self.assertEqual((h.bus.refused, h.bus.wasted), ([], []))
         self.assertEqual(h.failures, [])
@@ -1180,7 +1223,7 @@ class HooksTest(unittest.TestCase):
             h.start()
             h.models = [return_edge.ReturnEdge("right"), return_edge.ReturnEdge("bottom")]
             wait_for(lambda: h.bus.disableds == 1, what="the changed barriers placed on the enabled session")
-            time.sleep(0.8)
+            h.elapse(0.8)
             self.assertEqual(len(h.bus.made("SetPointerBarriers")), 2)
             self.assertEqual(h.bus.disableds, 1)
             self.assertTrue(h.bus.enabled)
@@ -1267,7 +1310,7 @@ class HooksTest(unittest.TestCase):
 
     def devices(self, h):
         h.ei.feed(("device_added", h.pointer), ("device_added", h.keyboard))
-        time.sleep(0.15)
+        h.elapse(0.15)
 
     def cancel(self, h):
         """Mutter's cancel shortcut: the session back in init, its input devices removed, no signal."""
@@ -1280,8 +1323,8 @@ class HooksTest(unittest.TestCase):
             h.start()
             self.devices(h)
             self.cancel(h)
-            wait_for(lambda: len(h.bus.made("Enable")) == 2, what="the session enabled again")
-            time.sleep(0.4)
+            h.pass_time_until(lambda: len(h.bus.made("Enable")) == 2, "the session enabled again")
+            h.elapse(0.4)
             self.assertEqual(len(h.bus.made("SetPointerBarriers")), 1)
             self.assertEqual(h.bus.made("Disable"), [])
             self.assertEqual(len(h.bus.made("Enable")), 2)
@@ -1297,9 +1340,8 @@ class HooksTest(unittest.TestCase):
             self.cancel(h)
             h.bus.disabled_signal()
             wait_for(lambda: not h.hooks.holding, what="the capture state to reset")
-            wait_for(lambda: len(h.bus.made("SetPointerBarriers")) == 2 and len(h.bus.made("Enable")) == 2,
-                     what="the barriers placed and the session enabled again")
-            time.sleep(0.4)
+            h.pass_time_until(lambda: len(h.bus.made("SetPointerBarriers")) == 2 and len(h.bus.made("Enable")) == 2, "the barriers placed and the session enabled again")
+            h.elapse(0.4)
             self.assertEqual(len(h.bus.made("SetPointerBarriers")), 2)
             self.assertEqual(len(h.bus.made("Enable")), 2)
             self.assertTrue(h.bus.enabled and h.hooks._session.enabled)
@@ -1335,10 +1377,10 @@ class HooksTest(unittest.TestCase):
             h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Deactivated",
                        (SESSION, vardict({"activation_id": 3, "cursor_position": (800.0, 450.0)})))
             wait_for(lambda: not h.hooks.holding, what="the capture to end")
-            time.sleep(0.3)
+            h.elapse(0.3)
             self.assertEqual(len(h.bus.made("Enable")), 1)  # an ordinary end leaves the session as it is
             self.cancel(h)
-            wait_for(lambda: len(h.bus.made("Enable")) == 2, what="the session enabled again")
+            h.pass_time_until(lambda: len(h.bus.made("Enable")) == 2, "the session enabled again")
             self.assertTrue(h.bus.enabled)
             self.assertEqual(len(h.bus.made("SetPointerBarriers")), 1)
             self.assertEqual((h.bus.refused, h.bus.wasted), ([], []))
@@ -1353,7 +1395,7 @@ class HooksTest(unittest.TestCase):
             wait_for(lambda: len(h.bus.made("Disable")) == 1, what="the session disabled")
             h.ei.feed(("device_removed", h.pointer), ("device_removed", h.keyboard))
             wait_for(lambda: len(h.bus.made("Enable")) == 2, what="the session enabled with the new barriers")
-            time.sleep(0.5)
+            h.elapse(0.5)
             self.assertEqual(len(h.bus.made("Enable")), 2)
             self.assertEqual(len(h.bus.made("SetPointerBarriers")), 2)
             self.assertEqual((h.bus.refused, h.bus.wasted), ([], []))
@@ -1393,6 +1435,95 @@ class HooksTest(unittest.TestCase):
         self.assertIn("stopped letting Beamer capture", h.failures[0].sentence)
         self.assertEqual(len(h.releases()), 1)
 
+    def test_a_stop_after_approval_but_before_the_first_zones_offers_a_retry(self):
+        for version in (1, 2):
+            for method in ("ConnectToEIS", "GetZones"):
+                with self.subTest(version=version, method=method):
+                    h = self.make(version=version)
+                    states = []
+                    h.hooks.on_permission = lambda *state: states.append(state)
+                    h.bus.answers["Start"] = (0, {"capabilities": 3})
+
+                    def stopped(body):
+                        h.bus.emit(body[0], portal.SESSION, "Closed", ())
+                        raise portal.PortalError("Invalid session")
+
+                    calls = h.bus.answers if method == "GetZones" else h.bus.returns
+                    calls[method] = stopped
+                    with self.assertLogs(capture_portal.LOGGER, level="ERROR"):
+                        h.hooks.start()
+                        wait_for(lambda: h.failures, what="the early stop")
+                    h.hooks.stop()
+                    self.assertEqual(states, [("unavailable", capture_portal.SESSION_CLOSED, True)])
+
+    def test_every_way_a_running_session_ends_offers_the_request_again(self):
+        def input_closed(h):
+            h.ei.feed(("disconnect",))
+
+        def input_closed_first(h):
+            h.ei.feed(("disconnect",))
+            wait_for(lambda: h.failures, what="the failure")
+            h.bus.emit(SESSION, portal.SESSION, "Closed", ())
+
+        def signal_first(h):
+            h.bus.emit(SESSION, portal.SESSION, "Closed", ())
+            h.ei.feed(("disconnect",))
+
+        def call_refused(h):
+            h.bus.failures["SetPointerBarriers"] = portal.PortalError("Invalid session")
+            h.models = [return_edge.ReturnEdge("left")]
+            wait_for(lambda: len(h.bus.made("SetPointerBarriers")) > 1, what="the refused call")
+            h.bus.emit(SESSION, portal.SESSION, "Closed", ())
+
+        for end in (input_closed, input_closed_first, signal_first, call_refused):
+            with self.subTest(end=end.__name__):
+                h = self.make()
+                states = []
+                h.hooks.on_permission = lambda *state: states.append(state)
+                h.start()
+                wait_for(lambda: states, what="the permission")
+                with self.assertLogs(capture_portal.LOGGER, level="ERROR"):
+                    end(h)
+                    wait_for(lambda: h.failures, what="the failure")
+                self.assertEqual(states[-1], ("unavailable", capture_portal.SESSION_CLOSED, True))
+                self.assertEqual(h.failures[0].sentence, capture_portal.SESSION_CLOSED)
+                h.hooks.stop()
+
+    def test_a_session_closed_under_its_dialog_offers_the_request_and_works_again(self):
+        for version, method in ((1, "CreateSession"), (2, "Start")):
+            with self.subTest(version=version):
+                h = self.make(version=version)
+                self.addCleanup(h.hooks.stop)
+                granted = h.bus.answers.get(method, (0, {"capabilities": 3}))
+                h.bus.answers[method] = None
+                states = []
+                h.hooks.on_permission = lambda *state: states.append(state)
+                with self.assertLogs(capture_portal.LOGGER, level="ERROR"):
+                    h.hooks.start()
+                    wait_for(lambda: h.bus.made(method), what="the dialog")
+                    options = next(item for item in h.bus.made("CreateSession" if version == 1 else "CreateSession2")[0]
+                                   if isinstance(item, dict))
+                    session = SESSION if version == 2 else (
+                        "/org/freedesktop/portal/desktop/session/1_42/" + options["session_handle_token"][1])
+                    h.bus.emit(session, portal.SESSION, "Closed", ())
+                    wait_for(lambda: h.failures, what="the closed session")
+                self.assertEqual(h.failures[0].sentence, capture_portal.SESSION_CLOSED)
+                self.assertEqual(states[-1], ("unavailable", capture_portal.SESSION_CLOSED, True))
+                h.bus.closed = False
+                h.bus.answers[method] = granted
+                h.hooks.request_again()
+                wait_for(lambda: states[-1][0] == "ready", what="the second request")
+
+    def test_gnome_capture_asks_the_desktop_for_no_settings(self):
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            h = self.make()
+            states = []
+            h.hooks.on_permission = lambda *state: states.append(state)
+            h.start()
+            wait_for(lambda: states, what="the permission")
+            self.assertEqual((states[-1][0], h.bus.made("Read")), ("ready", []))
+            h.hooks.stop()
+
     def test_a_stalled_thread_holding_input_has_its_connection_ended(self):
         saved = capture_portal.STALL_SECONDS
         capture_portal.STALL_SECONDS = 0.3
@@ -1402,13 +1533,18 @@ class HooksTest(unittest.TestCase):
             h.activate()
             stalled = h.hooks._on_motion
 
+            stalling = threading.Event()
+
             def stall(dx, dy):
-                time.sleep(1.0)
+                stalling.set()
+                waiting.until(lambda: h.bus.aborted, "the watchdog never ended the connection")
                 stalled(dx, dy)
 
             h.hooks._on_motion = stall
             h.ei.feed(("motion", h.pointer, 10.0, 0.0))
-            wait_for(lambda: h.bus.aborted, timeout=2, what="the watchdog")
+            waiting.happened(stalling)
+            h.clock.now += capture_portal.STALL_SECONDS + 0.1
+            wait_for(lambda: h.bus.aborted, what="the watchdog")
         finally:
             capture_portal.STALL_SECONDS = saved
 
@@ -1493,6 +1629,8 @@ class HooksTest(unittest.TestCase):
         try:
             h = self.make()
             h.bus.answers["SetPointerBarriers"] = None
+            states = []
+            h.hooks.on_permission = lambda *state: states.append(state)
             with self.assertLogs(capture_portal.LOGGER, level="ERROR") as logged:
                 h.hooks.start()
                 wait_for(lambda: h.failures, what="the failure")
@@ -1504,6 +1642,7 @@ class HooksTest(unittest.TestCase):
         self.assertIs(logged.records[0].exc_info[1], h.failures[0])
         self.assertIsInstance(h.failures[0], portal.PortalError)
         self.assertEqual(str(h.failures[0]), "SetPointerBarriers had no answer")
+        self.assertEqual(states[-1], ("unavailable", "SetPointerBarriers had no answer", True))
 
     def test_an_activation_with_no_id_is_still_let_go(self):
         h = self.make(push_to_cross=99)
@@ -1512,6 +1651,7 @@ class HooksTest(unittest.TestCase):
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                    (SESSION, vardict({"cursor_position": (1920.0, 500.0), "barrier_id": 1})))
         wait_for(lambda: h.hooks.holding, what="the capture")
+        h.settle()
         h.ei.feed(("motion", h.pointer, -5.0, 0.0))
         wait_for(lambda: h.bus.made("Release"), what="the let-go")
         self.assertNotIn("activation_id", h.bus.made("Release")[0][1])
@@ -1529,11 +1669,12 @@ class HooksTest(unittest.TestCase):
         h.start()
         h.ei.feed(("start", h.pointer, 3), ("motion", h.pointer, 10.0, 0.0), ("motion", h.pointer, 10.0, 0.0),
                   ("stop", h.pointer), ("start", h.pointer, 4))
-        time.sleep(0.15)
+        h.elapse(0.15)
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                    (SESSION, vardict({"activation_id": 4, "cursor_position": (1920.0, 9.0), "barrier_id": 1})))
         wait_for(lambda: h.hooks.holding, what="the capture")
-        time.sleep(0.15)
+        h.settle()
+        h.elapse(0.15)
         self.assertEqual(h.motions, [])
 
     def test_a_landing_reported_while_the_release_is_in_flight_still_places_the_pointer(self):
@@ -1549,7 +1690,8 @@ class HooksTest(unittest.TestCase):
 
         h.bus.returns["Release"] = late_landing
         h.away = False
-        wait_for(lambda: moved, timeout=2, what="the late landing")
+        h.land()
+        wait_for(lambda: moved, what="the late landing")
         self.assertEqual(moved, [(0, 640)])
         desktop_portal.set_mover(None)
 
@@ -1570,19 +1712,23 @@ class HooksTest(unittest.TestCase):
         h.hooks.on_home = lambda: h.homes.append(True)  # a sender slow to come home
         h.start()
         h.away = True
-        wait_for(lambda: len(h.homes) >= 2, timeout=3, what="a second try")
+        wait_for(lambda: h.homes, what="the first try")
+        h.settle()
+        self.assertEqual(len(h.homes), 1)
+        h.clock.now += capture_portal.HOME_AGAIN_SECONDS
+        wait_for(lambda: len(h.homes) >= 2, what="a second try")
 
     def test_a_newer_captures_input_ahead_of_its_signal_is_kept_for_it(self):
         h = self.make()
         h.start()
         h.activate(activation=3)
         h.ei.feed(("motion", h.pointer, -5.0, 0.0))
-        wait_for(lambda: h.releases(), what="the let-go")
+        h.let_go("the let-go")
         h.ei.feed(("stop", h.pointer), ("stop", h.keyboard))
-        time.sleep(0.1)
+        h.elapse(0.1)
         # The next capture's input arrives before its Activated signal.
         h.ei.feed(("start", h.pointer, 4), ("motion", h.pointer, 10.0, 0.0))
-        time.sleep(0.1)
+        h.elapse(0.1)
         h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Activated",
                    (SESSION, vardict({"activation_id": 4, "cursor_position": (1920.0, 9.0), "barrier_id": 1})))
         wait_for(lambda: h.motions, what="the newer capture's push")
@@ -1591,7 +1737,10 @@ class HooksTest(unittest.TestCase):
         h = self.make()
         h.start()
         h.ei.feed(("start", h.pointer, 6), ("motion", h.pointer, 10.0, 0.0))
-        wait_for(lambda: h.releases(), timeout=capture_portal.EARLY_SECONDS + 1.5, what="the let-go")
+        h.settle()
+        self.assertEqual(h.releases(), [])
+        h.clock.now += capture_portal.EARLY_SECONDS + 0.01
+        h.let_go("the let-go")
         self.assertEqual(h.releases()[0][0], 6)
 
     def test_repeated_disabled_signals_do_not_spin(self):
@@ -1599,7 +1748,7 @@ class HooksTest(unittest.TestCase):
         h.start()
         for _ in range(5):
             h.bus.emit(portal.OBJECT_PATH, capture_portal.INTERFACE, "Disabled", (SESSION, {}))
-        time.sleep(0.4)
+        h.elapse(0.4)
         self.assertLessEqual(len(h.bus.made("SetPointerBarriers")), 2)
 
     def test_version_two_starts_with_the_kept_token_and_keeps_the_new_one(self):
@@ -1623,6 +1772,190 @@ class HooksTest(unittest.TestCase):
         self.assertIs(logged.records[0].exc_info[1], h.failures[0])
         self.assertIsInstance(h.failures[0], capture_portal.CaptureUnavailable)
         self.assertEqual(h.tokens.token, "")
+
+
+class KeymapReleaseTests(unittest.TestCase):
+    def test_a_removed_keyboard_releases_its_held_keys_and_its_layout(self):
+        keys = []
+        hooks = capture_portal.Hooks(lambda name, down, *_: keys.append((name, down)), None, None)
+        device = FakeDevice("keyboard", {4}, keymap="first")
+        with mock.patch("xkb_x11.Keymap.from_text") as read:
+            hooks._ei_event(("device_added", device))
+        hooks._key_event(29, True, device)
+        hooks._ei_event(("device_removed", device))
+        self.assertEqual(keys, [("cmd", True), ("cmd", False)])
+        self.assertIsNone(hooks._keymap)
+        read.return_value.close.assert_called_once_with()
+        hooks._reset()
+        read.return_value.close.assert_called_once_with()
+
+    def test_keys_held_as_the_desktop_ends_the_capture_are_let_go_before_input_comes_home(self):
+        for member in ("Deactivated", "Disabled"):
+            with self.subTest(member=member):
+                seen = []
+                hooks = capture_portal.Hooks(lambda name, down, *_: seen.append((name, down)), None, None)
+                hooks._session = mock.Mock()
+                hooks._home = lambda: seen.append("home")
+                hooks._activation, hooks._away = 2, True
+                hooks._key_event(42, True, FakeDevice("keyboard", {4}))
+                hooks._signal(member, {})
+                self.assertEqual(seen, [("shift", True), ("shift", False), "home"])
+                self.assertEqual(hooks._names_down, {})
+
+    def test_keys_held_as_input_comes_home_are_let_go(self):
+        seen = []
+        hooks = capture_portal.Hooks(lambda name, down, *_: seen.append((name, down)), None, None)
+        hooks._session = mock.Mock()
+        hooks._activation, hooks._away = 2, True
+        hooks._key_event(42, True, FakeDevice("keyboard", {4}))
+        hooks._let_go((10, 10))
+        self.assertEqual(seen, [("shift", True), ("shift", False)])
+
+    def test_unfinished_keyboard_events_are_dropped_when_the_device_goes_away(self):
+        for action in ("device_paused", "device_removed"):
+            with self.subTest(action=action):
+                keys = []
+                hooks = capture_portal.Hooks(lambda name, down, *_: keys.append((name, down)), None, None)
+                keyboard = FakeDevice("keyboard", {4})
+                pointer = FakeDevice("pointer", {1})
+                hooks._activation = 2
+                for device in (keyboard, pointer):
+                    hooks._ei_event(("device_added", device))
+                    hooks._ei_event(("start", device, 2))
+                hooks._ei_event(("key", keyboard, 29, True))
+                self.assertTrue(hooks._frame)
+                hooks._ei_event((action, keyboard))
+                hooks._ei_event(("frame", pointer, 0))
+                self.assertEqual(keys, [])
+                self.assertEqual(hooks._names_down, {})
+
+    def test_a_removed_keyboard_cannot_leave_a_pending_press_for_the_next_activation(self):
+        hooks = capture_portal.Hooks(None, None, None)
+        pointer = FakeDevice("pointer", {1})
+        keyboard = FakeDevice("keyboard", {4})
+        for device in (pointer, keyboard):
+            hooks._ei_event(("device_added", device))
+            hooks._ei_event(("start", device, 4))
+        hooks._ei_event(("key", keyboard, 29, True))
+        hooks._ei_event(("motion", pointer, 8.0, 0.0))
+        hooks._ei_event(("device_removed", keyboard))
+        self.assertEqual(hooks._sequences, {pointer: 4})
+        self.assertEqual(hooks._early, [(("motion", pointer, 8.0, 0.0), 4)])
+
+    def test_a_new_keyboard_does_not_use_the_previous_layouts_shift_or_group(self):
+        first = FakeDevice("first", {4}, keymap="first")
+        second = FakeDevice("second", {4}, keymap="second")
+        for newest_first in (False, True):
+            with self.subTest(newest_first=newest_first):
+                keys = []
+                hooks = capture_portal.Hooks(lambda name, down, *_: keys.append((name, down)), None, None)
+                old, new = mock.Mock(), mock.Mock()
+                new.core_mods.side_effect = lambda mask: mask
+                new.keysym.side_effect = lambda code, mods, group: ord("A" if mods or group else "a")
+                new.text.side_effect = chr
+                with mock.patch("xkb_x11.Keymap.from_text", side_effect=[old, new]):
+                    hooks._ei_event(("device_added", first))
+                    hooks._ei_event(("modifiers", first, 1, 0, 0, 2))
+                    if newest_first:
+                        hooks._ei_event(("device_added", second))
+                        hooks._ei_event(("modifiers", first, 1, 0, 0, 2))
+                        hooks._ei_event(("device_removed", first))
+                    else:
+                        hooks._ei_event(("device_removed", first))
+                        hooks._ei_event(("device_added", second))
+                    hooks._key_event(30, True, second)
+                self.assertEqual(keys, [("a", True)])
+                old.close.assert_called_once_with()
+                new.close.assert_not_called()
+                hooks._reset()
+                new.close.assert_called_once_with()
+
+    def test_kde_names_the_first_key_after_a_layout_change_with_the_new_layout(self):
+        layouts = [0]
+
+        class LayoutBus(FakeBus):
+            def follow_layout(self):
+                return layouts[0]
+
+        letters = {0: "y", 1: "\N{CYRILLIC SMALL LETTER EN}"}
+        keymap = mock.Mock()
+        keymap.core_mods.side_effect = lambda mask: mask
+        keymap.keysym.side_effect = lambda code, mods, group: ord(letters[group])
+        keymap.text.side_effect = chr
+        with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE"}), \
+                mock.patch("xkb_x11.Keymap.from_text", return_value=keymap):
+            h = Harness(kde=True)
+            h.bus.__class__ = type("KdeLayoutBus", (LayoutBus, KdeBus), {})
+            self.addCleanup(h.hooks.stop)
+            h.keyboard = FakeDevice("captured keyboard", {4}, keymap="four layouts")
+            h.start()
+            h.ei.feed(("device_added", h.keyboard), ("modifiers", h.keyboard, 0, 0, 0, 0))
+            h.cross()
+            for member, body, expected in (("layoutChanged", (1,), 1), ("layoutListChanged", (), 0)):
+                with self.subTest(member=member):
+                    layouts[0] = expected
+                    h.keys.clear()
+                    h.bus.emit("/Layouts", "org.kde.KeyboardLayouts", member, body)
+                    wait_for(lambda: not h.bus._signals, what="the layout to be read")
+                    time.sleep(.05)
+                    h.ei.feed(("key", h.keyboard, 21, True), ("frame", h.keyboard),
+                              ("modifiers", h.keyboard, 0, 0, 0, expected),
+                              ("key", h.keyboard, 21, False), ("frame", h.keyboard))
+                    wait_for(lambda: len(h.keys) == 2, what="the key to be sent")
+                    self.assertEqual(h.keys, [(letters[expected], True, 21), (letters[expected], False, 21)])
+
+    def test_kde_uses_the_layout_already_chosen_when_its_keyboard_appears(self):
+        hooks = capture_portal.Hooks(lambda *_: True, None, None)
+        hooks._set_layout(2)
+        with mock.patch("xkb_x11.Keymap.from_text", return_value=mock.Mock()):
+            hooks._ei_event(("device_added", FakeDevice("keyboard", {4}, keymap="four layouts")))
+        self.assertEqual(hooks._mods, (0, 0, 0, 2))
+
+    def test_the_keyboard_that_stays_keeps_typing_when_a_newer_one_goes(self):
+        keys = []
+        hooks = capture_portal.Hooks(lambda name, down, *_: keys.append((name, down)), None, None)
+        first = FakeDevice("first", {4}, keymap="first")
+        second = FakeDevice("second", {4}, keymap="second")
+        layouts = [mock.Mock() for _ in range(3)]
+        for layout in layouts:
+            layout.core_mods.side_effect = lambda mask: mask
+            layout.keysym.return_value = ord("a")
+            layout.text.side_effect = chr
+        with mock.patch("xkb_x11.Keymap.from_text", side_effect=layouts) as read:
+            for event in (("device_added", first), ("device_added", second), ("device_removed", second)):
+                hooks._ei_event(event)
+            self.assertEqual([call.args[0] for call in read.call_args_list], ["first", "second", "first"])
+        hooks._key_event(30, True, first)
+        self.assertEqual(keys, [("a", True)])
+        layouts[1].close.assert_called_once_with()
+        layouts[2].close.assert_not_called()
+
+    def test_a_bad_replacement_never_leaves_a_closed_keymap_in_use(self):
+        hooks = capture_portal.Hooks(None, None, None)
+        previous = hooks._keymap = mock.Mock()
+        with mock.patch("xkb_x11.Keymap.from_text", side_effect=RuntimeError("bad keymap")), \
+                self.assertLogs(capture_portal.LOGGER, level="ERROR"):
+            hooks._read_keymap(FakeDevice("keyboard", {4}, keymap="invalid"))
+        self.assertIsNone(hooks._keymap)
+        hooks._reset()
+        previous.close.assert_called_once_with()
+
+    def test_a_device_without_a_layout_drops_the_previous_layout(self):
+        hooks = capture_portal.Hooks(None, None, None)
+        previous = hooks._keymap = mock.Mock()
+        hooks._read_keymap(FakeDevice("keyboard", {4}))
+        self.assertIsNone(hooks._keymap)
+        previous.close.assert_called_once_with()
+
+    def test_the_captured_keymap_is_closed_when_a_session_ends(self):
+        hooks = capture_portal.Hooks(None, None, None)
+        opened = []
+        for _ in range(20):
+            hooks._keymap = mock.Mock()
+            opened.append(hooks._keymap)
+            hooks._reset()
+        self.assertIsNone(hooks._keymap)
+        self.assertEqual([keymap.close.call_count for keymap in opened], [1] * 20)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from core.protocol import INPUT_BLOCKED_CAPABILITY as CAPABILITY
 MESSAGE = "input_blocked"
 # Who holds the foreground: a system-level window, or an app running as administrator.
 KINDS = ("system", "admin")
+CLEAR = "clear"
 APP_LIMIT = 64
 
 
@@ -27,6 +28,14 @@ def message(kind: str, app: str = "", *, admin_setting: bool = False) -> dict:
     if kind == "admin" and admin_setting:
         data["admin_setting"] = True
     return {"type": MESSAGE, "data": data}
+
+
+def clear_message() -> dict:
+    return {"type": MESSAGE, "data": {"kind": CLEAR}}
+
+
+def is_clear(payload) -> bool:
+    return isinstance(payload, dict) and payload.get("type") == MESSAGE and payload.get("data") == {"kind": CLEAR}
 
 
 def read(payload) -> Optional[dict]:

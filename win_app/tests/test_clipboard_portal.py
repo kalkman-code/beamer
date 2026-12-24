@@ -5,7 +5,6 @@ acknowledgement, so a clipboard arriving before the session is up is dropped at 
 import os
 import sys
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -15,17 +14,18 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 import clipboard_portal
 import inject_portal
 
-# Well under core.link.ACK_STALL_SECONDS (1.5), which core.link needs PyNaCl to import.
-QUICK_SECONDS = 0.2
-STUB_WAIT_SECONDS = 0.6
+class CountedEvent(threading.Event):
+    waits = 0
+
+    def wait(self, timeout=None):
+        self.waits += 1
+        return super().wait(timeout)
 
 
 class StubRemote:
-    """Stands in for inject_portal.Remote. `ask`, like the real one, starts the session and waits
-    for it (here STUB_WAIT_SECONDS) unless it is ready, then runs the work on a stub session."""
 
     def __init__(self, ready):
-        self.ready = threading.Event()
+        self.ready = CountedEvent()
         if ready:
             self.ready.set()
         self.asked = 0
@@ -35,7 +35,6 @@ class StubRemote:
     def ask(self, work, default=None, **_kwargs):
         self.asked += 1
         if not self.ready.is_set():
-            time.sleep(STUB_WAIT_SECONDS)
             return default
         return work(self.session)
 
@@ -48,28 +47,21 @@ class SetContentsTest(unittest.TestCase):
     def tearDown(self):
         inject_portal._remote = self.saved
 
-    def timed(self):
-        started = time.monotonic()
-        result = clipboard_portal.set_contents("hello", None)
-        return result, time.monotonic() - started
-
     def test_a_session_not_started_is_not_waited_on_and_not_started(self):
         stub = StubRemote(ready=False)
         inject_portal._remote = None
         with mock.patch.object(inject_portal, "remote", return_value=stub):
-            result, elapsed = self.timed()
+            result = clipboard_portal.set_contents("hello", None)
         self.assertFalse(result)
-        self.assertLess(elapsed, QUICK_SECONDS)
-        self.assertEqual(stub.asked, 0)
+        self.assertEqual((stub.asked, stub.ready.waits), (0, 0))
 
     def test_a_session_started_but_not_ready_is_not_waited_on(self):
         stub = StubRemote(ready=False)
         inject_portal._remote = stub
         with mock.patch.object(inject_portal, "remote", return_value=stub):
-            result, elapsed = self.timed()
+            result = clipboard_portal.set_contents("hello", None)
         self.assertFalse(result)
-        self.assertLess(elapsed, QUICK_SECONDS)
-        self.assertEqual(stub.asked, 0)
+        self.assertEqual((stub.asked, stub.ready.waits), (0, 0))
 
     def test_a_ready_session_still_takes_the_clipboard(self):
         stub = StubRemote(ready=True)

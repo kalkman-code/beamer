@@ -144,10 +144,10 @@ def padlock_words(machine, screen, locked):
 class Padlock(QToolButton):
     """One screen tile's padlock: a closed lock when locked, an open one when not."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, size=PADLOCK_SIZE):
         super().__init__(parent)
         self.locked = False
-        self.setFixedSize(PADLOCK_SIZE, PADLOCK_SIZE)
+        self.setFixedSize(size, size)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAutoRaise(True)
@@ -158,9 +158,21 @@ class Padlock(QToolButton):
             self.update()
 
     @theme.qt_override
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.isAutoRepeat():
+            self.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    @theme.qt_override
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.hasFocus():
+            painter.setPen(QPen(QColor(theme.colour("signal")), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 5, 5)
         if self.underMouse() or self.hasFocus():
             painter.setPen(Qt.PenStyle.NoPen)
             hover = QColor(theme.colour("ink"))
@@ -172,7 +184,9 @@ class Padlock(QToolButton):
             tone.setAlphaF(.4)
         painter.setPen(QPen(tone, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.translate((self.width() - 14) / 2, (self.height() - 16) / 2)
+        scale = self.width() / PADLOCK_SIZE
+        painter.translate((self.width() - 14 * scale) / 2, (self.height() - 16 * scale) / 2)
+        painter.scale(scale, scale)
         shackle = QPainterPath()
         if self.locked:
             shackle.moveTo(3.5, 7)

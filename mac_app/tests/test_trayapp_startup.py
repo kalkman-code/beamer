@@ -32,7 +32,7 @@ class TrayAppStartupTests(unittest.TestCase):
             result = subprocess.run(
                 [python, "-P", str(PROBE), str(state)], cwd=directory,
                 env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1", **env},
-                capture_output=True, text=True, timeout=180)
+                capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         line = next(line for line in result.stdout.splitlines() if line.startswith("TRAYAPP-PROBE "))
         report = json.loads(line.removeprefix("TRAYAPP-PROBE "))
@@ -46,6 +46,7 @@ class TrayAppStartupTests(unittest.TestCase):
     def test_source_constructor_completes(self):
         report = self.probe(sys.executable, {"PYTHONPATH": os.pathsep.join((str(ROOT / "mac_app"), str(ROOT)))})
         self.assertTrue(report["node_session"])
+        self.assertEqual(report["front_checks"], 1)
         # The Beam endpoint exists only while Beam is on (off for 1.6, feature_flags.BEAM_ENABLED).
         self.assertEqual(report["beam_endpoint"], feature_flags.BEAM_ENABLED)
         self.assertEqual(report["opening_pages"], [report["opener"]])

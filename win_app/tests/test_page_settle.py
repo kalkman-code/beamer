@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QScrollArea
 import app_config
 import kvm_bridge_win as kvm
 import theme
+from core.map_viewport import map_height
 from win_app.tests.test_settings_layout_acceptance import SyntheticWindow
 
 LEDGER_PAGES = ("features", "design", "transfers", "computers", "readiness", "app")
@@ -207,8 +208,10 @@ class PageSettleTests(unittest.TestCase):
                 self.settle()
         self.assertEqual(eligible, [(before[1], before[1] + 2)])
         self.assertEqual(fit._available_size(), (before[0], before[1] + 2))
-        self.assertEqual(fit._ledger_fit[2:], before[2:])
-        self.assertEqual(ledger.natural_height(), before[-1])
+        grown = map_height(before[1] + 2) - map_height(before[1])
+        self.assertGreater(grown, 0)
+        self.assertEqual(fit._ledger_fit[2:], (*before[2:4], before[4] + grown))
+        self.assertEqual(ledger.natural_height(), before[4] + grown)
         cached = window.grab().toImage()
         scrollbar = window.crossing_scroll.verticalScrollBar()
         cached_range = (scrollbar.minimum(), scrollbar.maximum())

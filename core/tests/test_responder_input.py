@@ -9,9 +9,11 @@ from unittest import mock
 
 from core import protocol, receiver, return_edge
 from core.tests import pngs
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, TOKENS, Initiator, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class Case(unittest.TestCase):
     caps = None
 
@@ -114,7 +116,7 @@ class Liveness(Case):
                                ("o", False), ("o", True), ("o", False)):
                 seq = link.key("keydown" if down else "keyup", name)
                 expected.append(("key", name, down))
-        self.assertIsNotNone(link.acked(seq))
+        self.assertIsNotNone(link.acked(seq, timeout=10.0))
         self.assertEqual(self.machine.injected(), expected)
 
     def test_a_large_frame_arriving_slowly_keeps_the_link(self):

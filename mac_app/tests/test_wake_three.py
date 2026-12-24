@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from core import protocol
+from core.tests import waiting
 from bridge_fakes import settle
 from test_mac_three import BEE, SEA, Three
 from wake import WakingController
@@ -70,13 +71,8 @@ class WakingThree(Three):
                                                       (protocol.id_text(SEA), "00:00:5e:00:53:0c")]))
 
 
-def _wait(predicate, timeout=2.0):
-    done = threading.Event()
-    for _ in range(int(timeout / 0.01)):
-        if predicate():
-            return True
-        done.wait(0.01)
-    return predicate()
+def _wait(predicate):
+    return waiting.until(predicate)
 
 
 if __name__ == "__main__":

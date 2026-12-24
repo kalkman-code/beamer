@@ -11,6 +11,7 @@ from PySide6.QtCore import QThread
 import app_config
 import kvm_bridge_win as kvm
 from core import crossing_state, desk_zones, feature_flags, profiles
+from core.tests import waiting
 import test_pages_win as fixture
 
 
@@ -108,7 +109,7 @@ class ZoneRuntimeUpdatesTests(unittest.TestCase):
                 mock.patch.object(app_config, "write_settings", wraps=app_config.write_settings) as write:
             thread = threading.Thread(target=receive)
             thread.start()
-            thread.join(timeout=5)
+            waiting.ended(thread)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])
             self.assert_actions("remote-wrap")

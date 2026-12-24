@@ -21,6 +21,7 @@ from core.link import OutboundLink
 from core.return_edge import Rect
 from core.tests import responder_harness as harness
 from core.tests.responder_harness import B, HERE, TOKENS, Machine, entry, wait_for
+from core.tests import waiting
 
 MONITORS = [Rect(0, 0, 1920, 1080)]
 PREAMBLE = protocol.LINK_PREAMBLE_SIZE
@@ -56,7 +57,7 @@ def replay(port, data):
     """Send `data` as a fresh connection and return every byte the responder sent back before it
     closed."""
     data = bytes(data)
-    with socket.create_connection(("127.0.0.1", port), timeout=3.0) as attacker:
+    with socket.create_connection(("127.0.0.1", port), timeout=waiting.HANG_SECONDS) as attacker:
         reply = bytearray()
         # The responder's preamble is read before the frames go: on Windows a socket closed with
         # bytes still unread resets the connection, and the reset throws away whatever this end

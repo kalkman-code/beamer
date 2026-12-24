@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from core.audio_macos import MacAudioAdapter
 from core.audio_windows import WindowsAudioAdapter
+from core.tests import waiting
 
 
 class DeviceMonitorTests(unittest.TestCase):
@@ -206,14 +207,14 @@ class DeviceMonitorTests(unittest.TestCase):
                     self.publish([phones])
                     adapter.set_outputs_changed(changed.set)
                     self.assertEqual(adapter.snapshot()['outputs'][0]['id'], 'phones')
-                    self.assertTrue(changed.wait(1))
+                    self.assertTrue(waiting.happened(changed))
                     changed.clear()
                     self.publish([])
-                    self.assertTrue(changed.wait(1), 'device removal wakes the service')
+                    self.assertTrue(waiting.happened(changed), 'device removal wakes the service')
                     self.assertEqual(adapter.snapshot()['outputs'], [])
                     changed.clear()
                     self.publish([phones])
-                    self.assertTrue(changed.wait(1), 'device addition wakes the service')
+                    self.assertTrue(waiting.happened(changed), 'device addition wakes the service')
                     self.assertEqual(adapter.snapshot()['outputs'][0]['id'], 'phones')
                     with patch('time.monotonic') as clock:
                         for tick in range(121):
@@ -255,10 +256,10 @@ class DeviceMonitorTests(unittest.TestCase):
                     state = adapter.snapshot_automatic('controller')
                     self.assertEqual(state['default_mic'], 'mic')
                     self.assertEqual(state['default_output'], 'phones')
-                    self.assertTrue(changed.wait(1))
+                    self.assertTrue(waiting.happened(changed))
                     changed.clear()
                     self.publish(dict(outputs=[phones], inputs=[dict(mic, name=rejected), alternate]))
-                    self.assertTrue(changed.wait(1))
+                    self.assertTrue(waiting.happened(changed))
                     self.assertEqual(adapter.snapshot_automatic('controller')['default_mic'], '')
                     self.assertEqual(adapter.snapshot_automatic('controller')['default_output'], 'phones')
                     if platform == 'macos':
@@ -267,7 +268,7 @@ class DeviceMonitorTests(unittest.TestCase):
                                          virtual=True, default=False, input_streams=1)
                         playback_only = dict(blackhole, id='playback-only', input_streams=0)
                         self.publish(dict(outputs=[phones, blackhole, playback_only], inputs=[mic]))
-                        self.assertTrue(changed.wait(1))
+                        self.assertTrue(waiting.happened(changed))
                         state = adapter.snapshot_automatic('controlled')
                         self.assertEqual(state['virtual_mic_output'], 'blackhole')
                         self.assertEqual(state['sound_capture_endpoint'], 'phones')
@@ -294,7 +295,7 @@ class DeviceMonitorTests(unittest.TestCase):
                 changed.clear()
                 self.publish(dict(outputs=outputs, inputs=inputs))
                 adapter.enumerate_outputs()
-                self.assertTrue(changed.wait(1))
+                self.assertTrue(waiting.happened(changed))
                 state = adapter.snapshot_automatic('controlled')
                 self.assertEqual(state['virtual_mic_output'], expected)
                 self.assertEqual(state['virtual_mic_input_name'], 'Cable in call app' if expected else '')
@@ -332,7 +333,7 @@ class DeviceMonitorTests(unittest.TestCase):
                 changed.clear()
                 self.publish(dict(outputs=outputs, inputs=inputs))
                 adapter.enumerate_outputs()
-                self.assertTrue(changed.wait(1))
+                self.assertTrue(waiting.happened(changed))
                 state = adapter.snapshot_automatic('controlled')
                 self.assertEqual(state['virtual_mic_output'], expected)
                 self.assertEqual(state['virtual_mic_input'], recording['id'] if expected else '')
@@ -367,7 +368,7 @@ class DeviceMonitorTests(unittest.TestCase):
                 changed.clear()
                 self.publish(dict(outputs=outputs, inputs=[cable_out, usb_mic]))
                 adapter.enumerate_outputs()
-                self.assertTrue(changed.wait(1))
+                self.assertTrue(waiting.happened(changed))
                 self.assertEqual(adapter.snapshot()['default_output'], 'arctis')
                 controller = adapter.snapshot_automatic('controller')
                 self.assertEqual(controller['default_output'], 'arctis')
@@ -378,13 +379,13 @@ class DeviceMonitorTests(unittest.TestCase):
             changed.clear()
             self.publish(dict(outputs=[dict(rog, default=True), arctis, dict(cable_in, default=False), cable_16ch],
                               inputs=[cable_out, usb_mic]))
-            self.assertTrue(changed.wait(1))
+            self.assertTrue(waiting.happened(changed))
             self.assertEqual(adapter.snapshot()['default_output'], 'rog')
             self.assertEqual(adapter.snapshot_automatic('controller')['default_output'], 'rog')
             # With no physical outputs left, never fall back to the virtual cable.
             changed.clear()
             self.publish(dict(outputs=[cable_in, cable_16ch], inputs=[cable_out, usb_mic]))
-            self.assertTrue(changed.wait(1))
+            self.assertTrue(waiting.happened(changed))
             self.assertEqual(adapter.snapshot()['default_output'], '')
             self.assertEqual(adapter.snapshot_automatic('controller')['default_output'], '')
 
@@ -438,13 +439,13 @@ class DeviceMonitorTests(unittest.TestCase):
                     monitor = OutputMonitor(['synthetic-audio'], on_change=changed.set)
                     self.addCleanup(monitor.close)
                     self.assertEqual(monitor.snapshot()[0]['id'], 'phones')
-                    self.assertTrue(changed.wait(1))
+                    self.assertTrue(waiting.happened(changed))
                     changed.clear()
                     if ending is None:
                         process.wait()
                     else:
                         os.write(self.write_fd, ending)
-                    self.assertTrue(changed.wait(1))
+                    self.assertTrue(waiting.happened(changed))
                     self.assertEqual(monitor.snapshot(), [])
                     self.assertTrue(monitor.error)
                     self.assertEqual(launch.call_count, 1)
@@ -497,12 +498,26 @@ class DeviceMonitorTests(unittest.TestCase):
         with patch('core.audio_linux.subprocess.Popen', side_effect=[OSError('temporarily missing'), process]) as launch, \
                 patch('time.monotonic', return_value=1000) as clock:
             self.assertEqual(adapter.snapshot()['outputs'], ())
-            clock.return_value = 1029
+            clock.return_value = 1000.5
             self.assertEqual(adapter.snapshot()['outputs'], ())
             self.assertEqual(launch.call_count, 1)
-            clock.return_value = 1030
+            clock.return_value = 1001
             self.assertEqual(adapter.snapshot()['outputs'][0]['id'], 'pipewire:102:headphones')
             self.assertEqual(launch.call_count, 2)
+
+    def test_pipewire_that_stays_away_is_tried_less_and_less_often(self):
+        from core.audio_linux import PipeWireAdapter
+        adapter = PipeWireAdapter()
+        self.addCleanup(adapter.close)
+        tries = []
+        with patch('core.audio_linux.subprocess.Popen', side_effect=OSError('temporarily missing')) as launch, \
+                patch('time.monotonic', return_value=1000) as clock:
+            for second in range(0, 125):
+                clock.return_value = 1000 + second
+                before = launch.call_count
+                adapter.snapshot()
+                tries += [second] * (launch.call_count - before)
+        self.assertEqual(tries, [0, 1, 3, 7, 15, 31, 61, 91, 121])
 
 
 if __name__ == '__main__':

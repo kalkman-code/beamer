@@ -34,7 +34,7 @@ The build disables rofiles-fuse, so no host FUSE setup is needed; Flatpak's buil
 flatpak run uk.co.kalkman.beamer
 ```
 
-The manifest grants Wayland, fallback X11, network, shared IPC and graphics rendering. RemoteDesktop, InputCapture and Clipboard use `org.freedesktop.portal.Desktop`, which [Flatpak already permits on its filtered D-Bus](https://docs.flatpak.org/en/latest/sandbox-permissions.html#d-bus-access). Qt's tray additionally needs `org.kde.StatusNotifierWatcher`, as its [upstream implementation](https://github.com/qt/qtbase/blob/6.10/src/gui/platform/unix/dbusmenu/qdbusmenuconnection.cpp) shows. The inherited KDE config-file and unrelated bus grants are removed. It grants no host filesystem, input devices, unrestricted device access or unrestricted session bus.
+The manifest grants Wayland, fallback X11, network, shared IPC and graphics rendering. RemoteDesktop, InputCapture and Clipboard use `org.freedesktop.portal.Desktop`, which [Flatpak already permits on its filtered D-Bus](https://docs.flatpak.org/en/latest/sandbox-permissions.html#d-bus-access). Qt's tray additionally needs `org.kde.StatusNotifierWatcher`, as its [upstream implementation](https://github.com/qt/qtbase/blob/6.10/src/gui/platform/unix/dbusmenu/qdbusmenuconnection.cpp) shows. The manifest also grants `org.freedesktop.login1` on the system bus, which tells Beamer when this computer locks, sleeps or changes user. The inherited KDE config-file and unrelated bus grants are removed. It grants no host filesystem, input devices, unrestricted device access or unrestricted session bus.
 
 The Flatpak asks your desktop for permission to start at sign-in. Your desktop must support this request.
 

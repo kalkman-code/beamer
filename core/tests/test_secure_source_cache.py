@@ -2,8 +2,10 @@
 every input message (GitHub #65: typing at the sign-in screen lagged), and still fails closed."""
 
 import unittest
+from unittest import mock
 
 from core import protocol, secure_desktop
+from core.tests import made_up_time
 from core.tests.responder_harness import B, FakeDesktop, FakeInjector, Initiator, wait_for
 from core.tests.test_secure_desktop import payload, source
 
@@ -16,6 +18,7 @@ class Clock:
         return self.now
 
 
+@made_up_time.each_test
 class CachedSourceTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -85,8 +88,10 @@ class CachedSourceTests(unittest.TestCase):
         self.assertEqual(policy.peers(), [])
 
 
+@made_up_time.each_test
 class SecureInputReadsTests(unittest.TestCase):
     def test_a_pointer_stream_reads_the_source_once_not_per_message(self):
+        self.enterContext(mock.patch.object(secure_desktop, "_remote_source", return_value=True))
         reads = []
 
         def read():

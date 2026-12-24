@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from core.audio_macos import NativeAudioWorker
 from core.audio_runtime import PlaybackHub
-from core.audio_service import AudioService
+from core.audio_service import AudioService, DROP_TRACE_INTERVAL
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / 'tools' / 'audio_follow'
@@ -153,7 +153,7 @@ class MacPlaybackPipeTelemetryTests(unittest.TestCase):
         self.assertEqual(trace['native_resync_reasons'], {'trimmed': 1, 'gap': 1})
 
         # Advancing resyncs alone (with zero other drops) must emit a new audio_drop_trace line.
-        service._drop_trace_at = time.monotonic() - 1
+        service._drop_trace_at = time.monotonic() - DROP_TRACE_INTERVAL - 1
         counters.update(resyncs=3, resync_reasons={'trimmed': 1, 'gap': 2})
         hub._refresh_native_counters()
         with self.assertLogs('core.audio_service', level='WARNING') as captured:

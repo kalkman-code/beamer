@@ -59,6 +59,18 @@ class PowerGrantTests(unittest.TestCase):
         row.refresh(peer or self.peer, "Studio", state, "")
         return row
 
+    def test_a_pair_made_by_a_group_has_no_power_switches_to_turn_on(self):
+        granted = dict(self.peer, desk_power={"allow_lock": True})
+        for extra, usable in (({"group_id": "g"}, False), ({"group_id": "g", "group_existing": True}, True), ({}, True)):
+            with self.subTest(extra=extra):
+                row = self.row(dict(granted, **extra))
+                for switch in row.power_switches.values():
+                    self.assertEqual(usable, switch.isEnabled())
+                self.assertEqual(usable, row.power_switches["allow_lock"].isChecked())
+        row.refresh(granted, "Studio", types.SimpleNamespace(
+            tone="signal", word="Connected", detail="", led="signal", blink=False), "")
+        self.assertTrue(row.power_switches["allow_lock"].isEnabled())
+
     def test_real_qt_switch_callback_persists_grant(self):
         row = self.row()
         switch = row.power_switches["allow_lock"]

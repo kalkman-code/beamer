@@ -9,11 +9,7 @@ import test_crossing_page_machines as fixture
 from core import screen_sizes, ways
 
 
-class ResolutionEditorTests(unittest.TestCase):
-    release_windows = fixture.Page.release_windows
-    setUp = fixture.Page.setUp
-    build = fixture.Page.build
-
+class ResolutionEditorTests(fixture.Page):
     def test_detected_values_can_be_replaced_and_restored(self):
         window = self.build([(fixture.BEE, fixture.token(100), "Bee", {"side": "right"})])
         settings = self.store.current()

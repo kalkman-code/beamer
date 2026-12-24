@@ -46,6 +46,7 @@ class FakeCG:
         self.calls = []
         self.gradients = []
         self.restored_states = []
+        self.filled_states = []
         self.state = dict(self.BASE_STATE)
         self._stack = []
         self._clip_box = clip_box
@@ -103,6 +104,37 @@ class FakeCG:
     def CGContextClosePath(self, ctx):
         self._log("CGContextClosePath")
 
+    def CGContextAddLines(self, ctx, points, count):
+        assert count == len(points)
+        self.CGContextMoveToPoint(ctx, *points[0])
+        for point in points[1:]:
+            self.CGContextAddLineToPoint(ctx, *point)
+
+    def CGPathCreateMutable(self):
+        return []
+
+    def CGPathMoveToPoint(self, path, transform, x, y):
+        path.append((self.CGContextMoveToPoint, (x, y)))
+
+    def CGPathAddLineToPoint(self, path, transform, x, y):
+        path.append((self.CGContextAddLineToPoint, (x, y)))
+
+    def CGPathAddLines(self, path, transform, points, count):
+        path.append((self.CGContextAddLines, (points, count)))
+
+    def CGPathAddQuadCurveToPoint(self, path, transform, *values):
+        path.append((self.CGContextAddQuadCurveToPoint, values))
+
+    def CGPathAddCurveToPoint(self, path, transform, *values):
+        path.append((self.CGContextAddCurveToPoint, values))
+
+    def CGPathCloseSubpath(self, path):
+        path.append((self.CGContextClosePath, ()))
+
+    def CGContextAddPath(self, ctx, path):
+        for draw, values in path:
+            draw(ctx, *values)
+
     # -- stroke setup --
 
     def CGContextSetLineWidth(self, ctx, width):
@@ -127,6 +159,7 @@ class FakeCG:
 
     def CGContextFillPath(self, ctx):
         self._log("CGContextFillPath")
+        self.filled_states.append(dict(self.state))
 
     def CGContextEOFillPath(self, ctx):
         self._log("CGContextEOFillPath")
@@ -417,7 +450,7 @@ class PaintKindTest(unittest.TestCase):
 
 
 class StateRestoreTest(unittest.TestCase):
-    def test_each_op_is_bracketed_and_state_returns_to_base_afterwards(self):
+    def test_each_op_draws_in_its_own_state_and_the_pen_returns_to_base_afterwards(self):
         pen = effects.Pen()
         pen.moveTo(0.0, 0.0)
         pen.lineTo(10.0, 0.0)
@@ -440,16 +473,64 @@ class StateRestoreTest(unittest.TestCase):
         cg = FakeCG()
         effects_overlay.replay(cg, CTX, [pen])
 
-        self.assertEqual(cg.calls.count(("CGContextSaveGState", ())), 2)
-        self.assertEqual(cg.calls.count(("CGContextRestoreGState", ())), 2)
+        self.assertEqual(cg.calls.count(("CGContextSaveGState", ())), 1)
+        self.assertEqual(cg.calls.count(("CGContextRestoreGState", ())), 1)
+        self.assertEqual(cg.filled_states, [{"alpha": 0.3, "blend": cg.kCGBlendModePlusLighter}, cg.BASE_STATE])
         self.assertIn(("CGContextSetAlpha", (0.3,)), cg.calls)
         self.assertIn(("CGContextSetAlpha", (1.0,)), cg.calls)
         self.assertIn(("CGContextSetBlendMode", (cg.kCGBlendModePlusLighter,)), cg.calls)
         self.assertIn(("CGContextSetBlendMode", (cg.kCGBlendModeNormal,)), cg.calls)
-        # Every RestoreGState left the fake back at the untouched base state.
         for restored in cg.restored_states:
             self.assertEqual(restored, cg.BASE_STATE)
         self.assertEqual(cg.state, cg.BASE_STATE)
+
+
+    def test_a_clipping_op_leaves_the_state_the_next_op_expects(self):
+        pen = effects.Pen()
+        pen.rect(0.0, 0.0, 10.0, 10.0)
+        pen.globalAlpha = 0.4
+        pen.fill()
+        gradient = pen.createLinearGradient(0.0, 0.0, 10.0, 0.0)
+        gradient.addColorStop(0.0, "#ff0000")
+        gradient.addColorStop(1.0, "#0000ff")
+        pen.globalAlpha, pen.globalCompositeOperation, pen.fillStyle = 0.7, "lighter", gradient
+        pen.fill()
+        pen.globalAlpha, pen.globalCompositeOperation, pen.fillStyle = 0.4, "source-over", "#00ff00"
+        pen.fill()
+        cg = FakeCG()
+        effects_overlay.replay(cg, CTX, [pen])
+        expected = {"alpha": 0.4, "blend": cg.kCGBlendModeNormal}
+        self.assertEqual(cg.filled_states, [expected, expected])
+
+
+class LongPathTest(unittest.TestCase):
+    def test_runs_of_points_and_shared_outlines_draw_the_same_pixels(self):
+        import Quartz as cg
+        def render(limit):
+            pen = effects.Pen()
+            pen.moveTo(5.0, 5.0)
+            for index in range(40):
+                pen.lineTo(5.0 + index * 2.0, 30.0 + 20.0 * (index % 3))
+            pen.quadraticCurveTo(90.0, 90.0, 40.0, 95.0)
+            pen.lineTo(20.0, 80.0)
+            pen.closePath()
+            pen.moveTo(60.0, 10.0)
+            pen.lineTo(80.0, 12.0)
+            pen.bezierCurveTo(90.0, 20.0, 70.0, 30.0, 60.0, 20.0)
+            for width, colour in ((5.0, "rgba(0,0,0,0.5)"), (2.0, "#58c8f0")):
+                pen.lineWidth, pen.strokeStyle = width, colour
+                pen.stroke()
+            pen.globalAlpha, pen.fillStyle = 0.5, "#ff8040"
+            pen.fill()
+            data = bytearray(100 * 100 * 4)
+            ctx = cg.CGBitmapContextCreate(data, 100, 100, 8, 400, cg.CGColorSpaceCreateWithName(cg.kCGColorSpaceSRGB),
+                                           cg.kCGImageAlphaPremultipliedLast)
+            with mock.patch.object(effects_overlay, "LONG_PATH", limit):
+                effects_overlay.replay(cg, ctx, [pen])
+            return bytes(data)
+        gathered = render(8)
+        self.assertTrue(any(gathered))
+        self.assertEqual(gathered, render(10_000))
 
 
 class GradientStopsTest(unittest.TestCase):
@@ -749,6 +830,7 @@ class OverlayFeedTest(unittest.TestCase):
         self.overlay.arrival("edge", 10.0, 400.0, "left")
         panel = mock.Mock()
         self.overlay.panels = {(0, 0): (panel, mock.Mock())}
+        self.overlay._make_panel = lambda: (mock.Mock(), mock.Mock())
         self.overlay.player.arrival["started"] -= 5.0
         effects_overlay.EffectsOverlay._draw(self.overlay)
         panel.orderOut_.assert_called_once()
@@ -858,17 +940,16 @@ class OverlayFeedTest(unittest.TestCase):
             self.assertIsNone(self.overlay._shake)
 
 
-class PanelExtentTest(unittest.TestCase):
-    """The panel is resized only when the effect outgrows it: a window resize replaces its
-    backing in the window server, and one every frame dropped frames."""
-
+class PanelFixture:
     def setUp(self):
         self.overlay = object.__new__(effects_overlay.EffectsOverlay)
         self.overlay.box = (0.0, 0.0, 1512.0, 982.0)
         self.overlay.panels = {}
+        self.overlay._work = {}
         self.panel, self.view = mock.Mock(), mock.Mock()
         self.panel.isVisible.return_value = True
-        self.overlay._panel = lambda index: self.overlay.panels.setdefault(index, (self.panel, self.view))
+        self.overlay.disabled = False
+        self.overlay._make_panel = lambda: (self.panel, self.view)
         self.frame = frame = SimpleNamespace(origin=SimpleNamespace(x=0, y=0),
                                              size=SimpleNamespace(width=1512, height=982))
         screen = SimpleNamespace(frame=lambda: self.frame, backingScaleFactor=lambda: 2)
@@ -881,6 +962,9 @@ class PanelExtentTest(unittest.TestCase):
 
     def show(self, x0, y0, x1, y1):
         self.overlay._show([SimpleNamespace(bounds=(x0, y0, x1, y1), clip=None)])
+
+
+class PanelExtentTest(PanelFixture, unittest.TestCase):
 
     def test_a_shrinking_or_moving_effect_inside_its_panel_keeps_the_panel(self):
         self.show(700, 0, 800, 60)
@@ -923,6 +1007,83 @@ class PanelExtentTest(unittest.TestCase):
         self.overlay._hide()
         self.show(740, 0, 760, 20)
         self.assertEqual(self.panel.setFrame_display_.call_args[0][0][2], 20 + 2 * (2 + 48))
+
+
+class ShownOnceTest(PanelFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.made = []
+        def make():
+            made = (mock.Mock(), mock.Mock())
+            made[0].isVisible.return_value = True
+            self.made.append(made)
+            return made
+        self.overlay._make_panel = make
+        self.overlay.cursor, self.overlay.player = mock.Mock(), SimpleNamespace(cursor_snapshot=None)
+
+    def shown(self):
+        return [panel for panel, _view in self.overlay.panels.values()]
+
+    def test_the_next_effect_uses_panels_made_after_the_last_one_ended(self):
+        self.show(600, 0, 900, 120)
+        first = self.shown()
+        self.overlay._hide()
+        first[0].orderOut_.assert_called_once()
+        first[0].close.assert_called_once()
+        made = len(self.made)
+        self.assertEqual(len(self.overlay._spares), self.overlay.SPARES)
+        self.show(600, 0, 900, 120)
+        self.assertEqual(len(self.made), made)
+        self.assertNotIn(self.shown()[0], first)
+
+    def test_a_panel_the_effect_leaves_mid_play_is_not_shown_again(self):
+        self.show(600, 0, 900, 120)
+        first = self.shown()[0]
+        self.overlay._show([])
+        first.close.assert_called_once()
+        self.show(600, 0, 900, 120)
+        self.assertIsNot(self.shown()[0], first)
+
+    def test_hiding_with_nothing_shown_makes_nothing(self):
+        self.overlay._hide()
+        self.assertEqual(self.made, [])
+
+    def test_a_pen_already_on_screen_is_not_drawn_again(self):
+        pen = SimpleNamespace(bounds=(600, 0, 900, 120), clip=None)
+        self.overlay._show([pen])
+        view = self.overlay.panels[(0, 0)][1]
+        self.overlay._show([pen])
+        self.assertEqual(view.setNeedsDisplay_.call_count, 1)
+        self.assertEqual(self.overlay._remaining_paints, set())
+        self.overlay._show([SimpleNamespace(bounds=(600, 0, 900, 120), clip=None)])
+        self.assertEqual(view.setNeedsDisplay_.call_count, 2)
+
+
+class MixedRefreshTest(unittest.TestCase):
+    def test_a_slower_display_is_drawn_at_its_own_rate(self):
+        overlay = object.__new__(effects_overlay.EffectsOverlay)
+        overlay._clock_refresh = 120
+        overlay._rates = ((0, 0, 100, 100, 60), (100, 0, 100, 100, 120))
+        slow, fast = (0, 0, 100, 100), (100, 0, 100, 100)
+        self.assertFalse(overlay._due(slow, 1 / 120))
+        self.assertTrue(overlay._due(slow, 2 / 120 - 0.001))
+        self.assertTrue(overlay._due(fast, 0.0))
+        self.assertTrue(overlay._due(None, 0.0))
+        overlay._clock_refresh = 60
+        self.assertTrue(overlay._due(slow, 0.0))
+        self.assertTrue(overlay._due(fast, 0.0))
+        overlay._clock_refresh = 0
+        self.assertTrue(overlay._due(slow, 0.0))
+
+    def test_the_player_returns_the_same_pen_until_its_display_is_due(self):
+        player, fx = effects.Player(), effects.effect("rupture")
+        player.arrive(0.0, "edge", (20.0, 50.0), "left", (0.0, 0.0, 800.0, 600.0))
+        def frame(now, due):
+            return player.frames(now, fx, (800.0, 600.0, "mac"), ["#58c8f0"], False, True, due=due)[0]
+        first = frame(0.1, lambda display, elapsed: elapsed >= 0.015)
+        self.assertIs(frame(0.108, lambda display, elapsed: elapsed >= 0.015), first)
+        self.assertIsNot(frame(0.117, lambda display, elapsed: elapsed >= 0.015), first)
+        self.assertIsNot(frame(0.118, None), frame(0.119, None))
 
 
 class MaskedReplayTest(unittest.TestCase):

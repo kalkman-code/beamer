@@ -304,7 +304,7 @@ class CrossingPage:
         window.match_real_sizes_button = widgets.action_button(
             tr("Match reported screen sizes"), window._match_real_sizes, scale="small", single_line=True)
         window.match_real_sizes_button.view.setToolTip_(
-            tr("Reset the sizes of the screens on this map to the sizes reported by each computer."))
+            tr("Sets each screen to its real size. This replaces sizes you typed in."))
         status.addArrangedSubview_(window.match_real_sizes_button.view)
         tools.addArrangedSubview_(status)
         tools.status_fill = status.widthAnchor().constraintEqualToAnchor_constant_(tools.widthAnchor(), -16)
@@ -343,6 +343,14 @@ class CrossingPage:
         self.caption.setHidden_(False)
         host.setCustomSpacing_afterView_(8, frame)
         return host
+
+    def show_match_note(self, message):
+        note = getattr(self, 'match_sizes_note', None)
+        if note is None:
+            return
+        note.view.setHidden_(not message)
+        note.set(message)
+        self.match_sizes_row.refresh_visibility()
 
     def toggle_arrangement(self):
         if hasattr(self, 'grouped_panels'):

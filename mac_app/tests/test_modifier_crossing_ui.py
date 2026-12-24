@@ -17,7 +17,7 @@ class ModifierCrossingControls(unittest.TestCase):
                       if isinstance(node, ast.FunctionDef) and node.name == "_set_crossing_modifier")
         method.decorator_list = []
         namespace = dict(replace=replace, config_to_raw=config_to_raw, SettingsError=SettingsError,
-                         config_module=config)
+                         config_module=config, tr=str)
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
         self.save_choice = namespace["_set_crossing_modifier"]
         self.control = SimpleNamespace(controller=mock.Mock(cfg=config.Config("", 24820, "")),

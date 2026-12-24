@@ -1,4 +1,3 @@
-"""Secure desktop returns repair translation state without inventing wire events."""
 
 import ctypes
 import unittest
@@ -114,19 +113,19 @@ class ModifierRecoveryTests(unittest.TestCase):
 
         self.assertEqual(self.hooks._state.ctrl_down, set())
         self.assertFalse(self.hooks._state.altgr_down)
-        self.assertEqual(self.events, before)
+        self.assertEqual(self.events, before + [("alt_r", False, 0xA5, None), ("cmd", False, 0xA2, None)])
 
     def test_return_repairs_lost_shift_release_before_translating_text(self):
         for vk, scan in ((0xA0, 0x2A), (0xA1, 0x36)):
             with self.subTest(vk=vk):
                 self.events.clear()
                 self.key(vk, scan)
-                before = list(self.events)
+                name, _down, _vk, us = self.events[0]
                 self.tick(False)
                 self.tick(True)
                 self.assertFalse(self.hooks._state.shift_down)
                 self.assertEqual(self.hooks._state.shift_keys_down, set())
-                self.assertEqual(self.events, before)
+                self.assertEqual(self.events, [(name, True, vk, us), (name, False, vk, us)])
                 self.events.clear()
                 with patch.object(capture_win, "_to_unicode", side_effect=lambda _vk, _scan, state:
                                   "A" if state.get(0x10) else "a"):
@@ -146,7 +145,7 @@ class ModifierRecoveryTests(unittest.TestCase):
         self.tick(True)
         self.assertEqual(self.hooks._state.shift_keys_down, {0xA1})
         self.assertTrue(self.hooks._state.shift_down)
-        self.assertEqual(self.events, before)
+        self.assertEqual(self.events, before + [("shift", False, 0xA0, None)])
         self.key(0xA1, 0x36, False)
         self.assertFalse(self.hooks._state.shift_down)
         self.assertEqual(self.hooks._state.shift_keys_down, set())
@@ -176,7 +175,8 @@ class ModifierRecoveryTests(unittest.TestCase):
         self.key(0xA3, 0x1D, False)
 
         self.assertEqual(self.events, [
-            ("cmd", True, 0xA2, None), ("cmd_r", True, 0xA3, None), ("cmd_r", False, 0xA3, None),
+            ("cmd", True, 0xA2, None), ("cmd_r", True, 0xA3, None),
+            ("cmd", False, 0xA2, None), ("cmd_r", False, 0xA3, None),
         ])
         self.assertEqual(self.hooks._state.ctrl_down, set())
 
@@ -270,7 +270,8 @@ class ModifierRecoveryTests(unittest.TestCase):
         self.assertIsNone(self.hooks._failure)
         self.assertEqual(self.hooks._state.ctrl_down, set())
         self.assertFalse(self.hooks._state.altgr_down)
-        self.assertEqual(self.events, [("cmd", True, 0xA2, None), ("alt_r", True, 0xA5, None)])
+        self.assertEqual(self.events, [("cmd", True, 0xA2, None), ("alt_r", True, 0xA5, None),
+                                       ("alt_r", False, 0xA5, None), ("cmd", False, 0xA2, None)])
         self.assertEqual(lifetime, [("unhook", 30, True), ("destroy", 10)])
         self.assertEqual(self.hooks._callbacks, [])
 

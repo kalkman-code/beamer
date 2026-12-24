@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from core import feature_flags, pairing, protocol
+from core.tests import waiting
 from kvm_bridge_app import ControlWindow
 import shell_send_mac
 
@@ -89,7 +90,7 @@ class BeamToTests(unittest.TestCase):
 
         worker = threading.Thread(target=request)
         worker.start()
-        worker.join(1)
+        worker.join(waiting.HANG_SECONDS)
         self.assertEqual(results, ["timeout"])
         callbacks.pop()()
         action.assert_not_called()
@@ -105,9 +106,9 @@ class BeamToTests(unittest.TestCase):
         worker = threading.Thread(target=lambda: results.append(shell_send_mac.on_main_thread(
             lambda: threading.current_thread() is threading.main_thread(), schedule)))
         worker.start()
-        self.assertTrue(scheduled.wait(1))
+        self.assertTrue(waiting.happened(scheduled))
         callbacks.pop()()
-        worker.join(1)
+        worker.join(waiting.HANG_SECONDS)
         self.assertEqual(results, [True])
 
     def test_registration_only_runs_packaged_helper_with_no_gui_launch(self):

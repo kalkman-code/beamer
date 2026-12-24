@@ -360,6 +360,11 @@ The initiator:
      again), it says "*name* no longer has this pairing: remove *name* here
      and pair the two again", and dials that entry every 30 seconds rather than every 2 until a
      link is made or the entry changes.
+   - A close after the responder's preamble does not count towards those 60 seconds: the preamble
+     shows that it still has the pairing. A responder that cannot make a link just then, such as a
+     Windows PC at its sign-in screen, sends its preamble and closes.
+   - When every beacon heard from the saved address and port carries another name, 60 seconds of
+     such closes mean that another computer has the address. The entry is not marked as removed.
    - Nothing within the handshake's 5 seconds (the initiator has no separate deadline for the
      preamble): says the peer is probably running a Beamer from before version 4.
 4. Reads the other 56 bytes and checks them: the prefix must differ from its own, and the key id
@@ -369,9 +374,13 @@ The initiator:
 5. Makes the two keys, sends `hello`, and reads the `welcome`, whose length field is also held
    to 21 to 4096. The key id matched, so the peer holds this token: a failed tag here means
    something on the path altered the link ("*name* could not be authenticated"), and a closed
-   connection says what a close in step 3 says, by `linked`.
+   connection says what a close in step 3 says, by `linked`. That close came after the peer's
+   preamble, which only a machine that has the key id sends, so it is another result for step 3's
+   60 seconds. A machine that cannot take input now, such as a Windows PC on its lock screen or a
+   permission prompt, answers a known key id with its preamble and closes.
 6. Requires a valid `welcome`. One with `error: "invalid_hello"` means this app sent something
-   the peer could not read; it says so and closes. One with `error: "wrong_id"` means the peer
+   the peer could not read; it says so and closes. An entry already `linked` takes it as a closed
+   connection instead, because a peer with `in_use` false sends the same answer. One with `error: "wrong_id"` means the peer
    holds this pair's token under another machine's id: it closes, stops dialling that entry until
    its settings change or the app starts again, and says "*name* has this pairing under another
    machine: remove it on both and pair again." Any other `error` is a `welcome` that is not
@@ -502,6 +511,7 @@ Capabilities say what a machine does with a message it receives:
 | `caps_case` | (`caps_extra`) it types a letter in the case it arrives in whatever its own Caps Lock, and the letters it sends follow the Caps Lock presses it sends (section 7) |
 | `input_language` | (`caps_extra`) it sends and receives opt-in OS keyboard input-source language codes (`input_language` messages and optional `input_language` fields on `focus`/`keydown`/`keyup`) |
 | `clipboard_file_paste` | (`caps_extra`) it supports staged cross-computer file copy-paste (`files_v1` + native clipboard file population) |
+| `sound_needs_windows_11` | (`caps_extra`) its Windows is older than Windows 11 and cannot send sound; it still plays sound |
 | `shared_pointer_v1` | (`caps_extra`) it supports opt-in desk-wide collaborative shared-pointer mode (`shared_focus`, `focus.data.shared_pointer`, and `origin` loop-prevention IDs; section 4) |
 
 The `caps` prefix retains the established legacy offer. Old readers ignore `caps_extra`.
@@ -582,8 +592,12 @@ Either way:
   acceleration curve. To a peer with the `motion_path` capability, moves merged while the link is
   behind carry `samples`, at most 64 `[dx, dy]` pairs summing to `dx` and `dy`; past 64 the path
   collapses to the latest position, one pair. A receiver replays at most four samples near a wall
-  or along a bent drag and moves a longer path in at most two steps, the second from the first wall
-  it reaches.
+  or along a bent drag, and every sample while local actions or a display peer's zone is on, as long
+  as the replay fits in 40 ms. It moves a longer path in as few steps as it can, starting a new one
+  where the path reaches a wall, turns away from one or enters a display of another density. While
+  acknowledgements come more than 40 ms later than the link's best, a sender leaves at least 33 ms
+  between moves with nothing queued behind them; to a receiver before 1.6.5 it then sends the total
+  without the path. A peer without `motion_path` gets waiting moves as a total.
 - **`scroll`**: `dy` and `dx` are numbers from -65535 to 65535; `mode` is `"pixel"` for a
   trackpad's continuous delta in points, or `"line"` for whole wheel notches. Both are in the Mac's
   convention, as version 5 sends them: `dy` and `dx` are Core Graphics' scroll axes 1 and 2 as a
@@ -684,7 +698,10 @@ responder's own id. The responder decides under one lock, in this order:
 4. This machine's own input is on another machine: `refuse {why: "busy"}`. A machine never
    drives and is driven at once.
 5. This machine sent this initiator home, or ended its ownership by force, less than 5 seconds
-   ago: `refuse {why: "sent_home"}`.
+   ago: `refuse {why: "sent_home"}`. A Windows responder gives the same answer, with or without an
+   `edge`, while a window that Windows will not let it control has the foreground.
+   Any responder whose sign-in session is not the one in front on its computer gives it too, then
+   closes its links and its port until its session is in front again.
 6. Another peer is the owner and has sent input within the last 3 seconds, or this is a
    `stay`: `refuse {why: "owned"}`.
 7. A `stay` from an initiator that is not the owner: `refuse {why: "malformed"}`.
@@ -750,6 +767,10 @@ the move it was asked for goes ahead. A desktop whose own input is on another ma
 be taken (`busy`), counting from the moment it sends a taking `focus` until that take is refused,
 times out or is let go. Two desktops that try to take each other at the same moment are both refused
 and both stay at home, and the next try works.
+
+**`input_blocked`**, a Windows responder to an initiator with `input_blocked_v1`. `{kind: "system"
+or "admin", app, admin_setting}` says why input came back. `{kind: "clear"}` says the blocking
+window has gone: the initiator stops holding back a crossing refused as `sent_home`.
 
 **Collaborative exception (`shared_pointer_v1`).** When both desktops negotiate `shared_pointer_v1`
 in `caps_extra` and enable shared-pointer mode, a taking `focus` with `shared_pointer: true` and
@@ -2656,3 +2677,11 @@ from a manual viewer approval and requires negotiated setup on the viewing link.
 Automatic sound and microphone routing
 continue to use the separate `audio_approval_v1` exchange on first control.
 Setup messages cannot grant audio permission or select a device.
+
+A computer that offers `audio_play_on_v1` accepts a `purpose` on `audio_approval_request`:
+`hear` when the sender asks to hear the recipient, `other` for anything else. It also accepts
+the blocker `play_on_here` in `audio_follows_status` and `audio_follows_highlight`: the
+controlled computer's **Play on** keeps its sound there. Neither is sent to a computer without
+the capability, which gets `muted` instead. An acceptance sent by Beamer itself, a request with
+the purpose `other`, or one from the opposite direction never lets sound leave the recipient.
+A request without a purpose counts only when that visit's sound offer is accepted.

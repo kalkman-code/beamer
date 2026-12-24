@@ -84,6 +84,7 @@ BEACON_VERSION = 1
 # to it: a version that does not match ends the attempt with ERROR_VERSION.
 PAIRING_VERSION = 2
 BEACON_INTERVAL_SECONDS = 2.0
+REOPEN_SECONDS = 2.0
 # Three missed beacons: long enough to ride out Wi-Fi hiccups, short enough that a PC that
 # went to sleep leaves the list before anyone tries it.
 BEACON_STALE_SECONDS = 7.0
@@ -1390,6 +1391,7 @@ class Announcer:
         self.bind_port = sock.getsockname()[1]
         self._sock = sock
         next_beacon = 0.0
+        unreached = False
         answered = {}
         refused = {}
         try:
@@ -1412,8 +1414,9 @@ class Announcer:
                             delivered += 1
                         except OSError:
                             continue
-                    if not delivered:
+                    if not delivered and not unreached:
                         self.logger.warning("beacon reached no interface")
+                    unreached = not delivered
                 try:
                     data, address = sock.recvfrom(MAX_DATAGRAM_BYTES + 1)
                 except socket.timeout:
@@ -1970,7 +1973,7 @@ class PairingService(Discovery):
                  clock=time.monotonic, wall=time.time, group_recovery=None,
                  pairing_version=PAIRING_V3, tcp_bind=''):
         super().__init__(logger=logger, bind_port=bind_port, clock=clock)
-        self.name = (name or machine_name())[:MAX_NAME_CHARS]
+        self._own_name = name if callable(name) else lambda: name
         self.identity = identity
         self.platform = platform
         self.port_getter = port_getter
@@ -1989,6 +1992,8 @@ class PairingService(Discovery):
         self._listener_lock = threading.Lock()
         self._slots = _Slots(TCP_MAX_CONNECTIONS)
         self._own_addresses = frozenset()
+        self._own_interfaces = None
+        self._unreached = False
         # Why the TCP listener is not up while a code is, or None.
         self.tcp_error = None
         self._nearby = None
@@ -1996,6 +2001,11 @@ class PairingService(Discovery):
         self.active_discovery = False
         self.group_recovery = group_recovery
         self._recovery_next = 0.0
+        self._reported = None
+
+    @property
+    def name(self) -> str:
+        return (self._own_name() or machine_name())[:MAX_NAME_CHARS]
 
     def start(self) -> None:
         if feature_flags.phone_peer_allowed({"platform": self.platform}):
@@ -2131,6 +2141,7 @@ class PairingService(Discovery):
             if self._nearby is not None:
                 self._nearby.cancel()
             self.host.port = self.port_getter()
+            self.host.name = self.name
             code = self.host.begin()
             self._open_listener()
         return code
@@ -2339,6 +2350,8 @@ class PairingService(Discovery):
     def _beacon(self) -> bytes:
         with self._host_lock:
             from .easy_pair import PAIR_MODES
+            if not self.host.active:
+                self.host.name = self.name
             beacon = self.host.beacon(self.port_getter())
             beacon["pair_port"] = self.bind_port
             beacon["pair_modes"] = PAIR_MODES.copy()
@@ -2347,7 +2360,14 @@ class PairingService(Discovery):
                 beacon["id"] = _b64(self.identity)
             return encode(beacon)
 
+    def _refresh_own_addresses(self) -> None:
+        interfaces = _interfaces()
+        if interfaces != self._own_interfaces:
+            self._own_interfaces = interfaces
+            self._own_addresses = frozenset(_local_ipv4_addresses() + [pairing_address(), "127.0.0.1"]) - {None}
+
     def _announce(self, sock) -> None:
+        self._refresh_own_addresses()
         beacon = self._beacon()
         # A named address is honoured exactly, which keeps the tests off the real network.
         if self.announce_to[0] == "255.255.255.255":
@@ -2363,8 +2383,9 @@ class PairingService(Discovery):
                 delivered += 1
             except OSError:
                 continue
-        if not delivered:
+        if not delivered and not self._unreached:
             self.logger.warning("beacon reached no interface")
+        self._unreached = not delivered
 
     def _tick_group_recovery(self, sock):
         if self.group_recovery is None or self.clock() < self._recovery_next:
@@ -2413,16 +2434,27 @@ class PairingService(Discovery):
         return max(0.01, min(deadlines) - now)
 
     def _run(self) -> None:
+        while not self._stop.is_set():
+            self._listen()
+            if self._stop.wait(REOPEN_SECONDS):
+                break
+
+    def _fail(self, text, exc) -> None:
+        self.error = str(exc)
+        if self.error != self._reported:
+            self._reported = self.error
+            self.logger.error("%s: %s", text, exc)
+
+    def _listen(self) -> None:
         try:
             sock = _udp_socket(self.bind_port)
         except OSError as exc:
-            self.error = str(exc)
-            self.logger.error("pairing could not bind UDP %s: %s", self.bind_port, exc)
+            self._fail(f"pairing could not bind UDP {self.bind_port}", exc)
             return
         self.error = None
         self.bind_port = sock.getsockname()[1]
         self._sock = sock
-        self._own_addresses = frozenset(_local_ipv4_addresses() + [pairing_address(), "127.0.0.1"]) - {None}
+        self._refresh_own_addresses()
         next_beacon = 0.0
         answered = {}
         refused = {}
@@ -2457,8 +2489,7 @@ class PairingService(Discovery):
                         continue
                     if self._stop.is_set():
                         break
-                    self.error = str(exc)
-                    self.logger.error("pairing stopped: %s", exc)
+                    self._fail("pairing stopped, opening it again", exc)
                     break
                 arrived = time.monotonic()
                 message = decode(data)

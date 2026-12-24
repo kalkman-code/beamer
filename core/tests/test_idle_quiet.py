@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from core import idle_quiet, link as link_module, protocol, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import B, wait_for
 from core.tests.test_link import Side, machine_with_peer
 
@@ -88,6 +89,7 @@ class QuietDeadlineTests(unittest.TestCase):
         self.assertTrue(all(idle_quiet.supported(p) for p in ("macos", "windows", "linux")))
 
 
+@made_up_time.each_test
 class QuietLinkTests(unittest.TestCase):
     def connect(self):
         machine = machine_with_peer()

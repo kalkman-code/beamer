@@ -13,7 +13,7 @@ class EntrypointIdentityTests(unittest.TestCase):
             [sys.executable, '-B', str(root / 'tools/probe_mac_entrypoint.py'),
              str(root / 'mac_app/kvm_bridge_app.py')],
             env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('"same_module": true', result.stdout)

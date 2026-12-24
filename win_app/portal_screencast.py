@@ -88,9 +88,9 @@ class ScreenCastCapture:
                 if restored:
                     options["restore_token"] = ("s", restored)
             portal.request(SCREENCAST, "SelectSources", "oa{sv}", lambda token: (
-                session, dict(options, handle_token=("s", token))))
+                session, dict(options, handle_token=("s", token))), session=session)
             started = portal.request(SCREENCAST, "Start", "osa{sv}", lambda token: (
-                session, "", {"handle_token": ("s", token)}))
+                session, "", {"handle_token": ("s", token)}), session=session)
             if generation != self._generation or not self._enabled:
                 self._close()
                 return False

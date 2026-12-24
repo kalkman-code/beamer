@@ -3,6 +3,7 @@ import time
 import unittest
 
 from core.idle_pointer import IdlePointer
+from core.tests import made_up_time, waiting
 
 
 class Pointer:
@@ -34,6 +35,7 @@ def wait_for(predicate, seconds=1.0):
     return predicate()
 
 
+@made_up_time.each_test
 class IdlePointerTests(unittest.TestCase):
     def setUp(self):
         self.pointer = Pointer()
@@ -45,10 +47,10 @@ class IdlePointerTests(unittest.TestCase):
     def test_hidden_until_the_pointer_moves(self):
         self.idle.driver_left()
         self.assertEqual(self.pointer.calls, ["hide"])
-        self.assertTrue(self.pointer.sampled.wait(1))
+        self.assertTrue(waiting.happened(self.pointer.sampled))
         self.assertEqual(self.pointer.calls, ["hide"])
         self.pointer.at = (101, 100)
-        self.assertTrue(self.pointer.shown.wait(1))
+        self.assertTrue(waiting.happened(self.pointer.shown))
         self.assertTrue(wait_for(lambda: not self.idle.hidden))
         self.assertEqual(self.pointer.calls, ["hide", "show"])
 
@@ -78,7 +80,7 @@ class IdlePointerTests(unittest.TestCase):
         self.idle.cancel()
         self.pointer.sampled.clear()
         self.idle.driver_left()
-        self.assertTrue(self.pointer.sampled.wait(1))
+        self.assertTrue(waiting.happened(self.pointer.sampled))
         self.pointer.at = (0, 0)
         self.assertTrue(wait_for(lambda: self.pointer.calls == ["hide", "show", "hide", "show"]))
 
@@ -91,7 +93,7 @@ class IdlePointerTests(unittest.TestCase):
         with self.assertLogs("core.idle_pointer", level="ERROR") as logged:
             idle.driver_left()
             try:
-                self.assertTrue(self.pointer.shown.wait(1))
+                self.assertTrue(waiting.happened(self.pointer.shown))
                 self.assertFalse(wait_for(lambda: idle.hidden, 0.05))
             finally:
                 idle.cancel()

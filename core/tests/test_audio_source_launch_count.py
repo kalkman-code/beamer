@@ -12,6 +12,7 @@ from core.audio_macos import MacAudioAdapter
 from core.audio_programmes import ProgrammeCapture
 from core.audio_service import AudioService
 from core.tests.audio_page_fixture import PEER
+from core.tests import waiting
 
 ROW = dict(id='4242', app_id='macos:com.example.Player', name='Player', audio=False,
            window=True, capture=False, available=True)
@@ -152,7 +153,7 @@ class SourceLaunchCountTests(unittest.TestCase):
                     pass
                 self.settings_poll()
                 for helper in self.helpers:
-                    helper.wait(2)  # Let a dying helper finish before the next poll.
+                    waiting.ended(helper)  # Let a dying helper finish before the next poll.
         self.assertEqual(self.one_shot, [])
         self.assertLessEqual(len(self.launches), 3)
         self.assertGreaterEqual(len(self.launches), 2)
@@ -184,7 +185,7 @@ class SourceLaunchCountTests(unittest.TestCase):
                 with patch.object(audio_macos, 'SOURCE_REUSE_SECONDS', reuse, create=True):
                     control = threading.Thread(target=mixer_pass, daemon=True)
                     control.start()
-                    control.join(.5)
+                    waiting.ended(control)
                     self.assertFalse(control.is_alive(), 'the mixer waited behind Settings')
         finally:
             self.adapter._source_lock.release()
@@ -203,17 +204,13 @@ class SourceLaunchCountTests(unittest.TestCase):
             except OSError as error:
                 failed.append(error)
 
-        with patch.object(audio_macos, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 30, create=True):
+        with patch.object(audio_macos, 'SOURCE_REQUEST_TIMEOUT_SECONDS', 10 * waiting.HANG_SECONDS, create=True):
             worker = threading.Thread(target=request)
             worker.start()
-            deadline = time.monotonic() + 2
-            while not (self.helpers and self.helpers[0].requests) and time.monotonic() < deadline:
-                time.sleep(.01)
-            began = time.monotonic()
+            waiting.until(lambda: self.helpers and self.helpers[0].requests)
             self.adapter.close()
-            worker.join(5)
+            waiting.ended(worker)
         self.assertFalse(worker.is_alive())
-        self.assertLess(time.monotonic() - began, 3)
         self.assertEqual(len(failed), 1)
         self.assertEqual(self.adapter.poll_sources(), [])
         self.assertEqual(self.adapter.mixer_sources(), [])

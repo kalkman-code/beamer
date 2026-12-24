@@ -864,6 +864,13 @@ class AudioPage(QWidget):
         self.output.setFocus()
         widgets.reveal(self.output_row)
 
+    def focus_choice(self, field):
+        if field == 'output':
+            self.focus_output()
+        else:
+            self._choices[field].setFocus()
+            widgets.reveal(self._choices[field])
+
     def show_audio_prompt(self, owner, *, inline, visibility=None):
         try:
             settings = self._settings()
@@ -1053,7 +1060,8 @@ class AudioPage(QWidget):
             return self._update_prefs(lambda prefs: desktop_preferences(dict(prefs, app_routes={}, other_apps={})))
         peer_id = (desktop_preferences(self._settings().get('audio_follow'))['local_route']
                    if row_id == 'local' else row_id)
-        self.automatic.perform_switch_action(peer_id, action, reason, owner)
+        self.automatic.perform_switch_action(
+            peer_id, action, reason, owner, **({'sending': True} if row_id == 'local' else {}))
 
     def _rebuild_peer_rows(self, peer_models):
         order = tuple(row.id for row in peer_models)
@@ -1146,7 +1154,7 @@ class AudioPage(QWidget):
         for peer_model in model.peer_rows:
             row = self._peer_rows.get(peer_model.id)
             if row is not None:
-                row.update_model(peer_model, enabled=enabled, only=model.mix.only)
+                row.update_model(peer_model, enabled=enabled and peer_model.available, only=model.mix.only)
         self._peers_container.setVisible(bool(model.peer_rows))
         if not model.has_peers:
             self._empty_peers.set_status(

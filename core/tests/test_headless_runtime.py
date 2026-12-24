@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 
 from core import headless_media, headless_routes, owner, protocol
+from core.tests import made_up_time
 from core.tests.test_audio_security import A, B, pair
 from core.tests.test_headless_media_security import MODE
 
@@ -42,6 +43,7 @@ class Surface:
         self.first_frame_ready = False
 
 
+@made_up_time.each_test
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.assertIsNotNone(runtime, 'headless native-adapter runtime is missing')

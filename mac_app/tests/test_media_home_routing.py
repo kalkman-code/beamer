@@ -207,7 +207,7 @@ class MediaHomeRoutingTests(unittest.TestCase):
                         self.hold(duo)
                     if action != "pause":
                         self.press_home(duo)
-                    switch = duo.pc_switch()
+                    switch = duo.pc_switch(timeout=1.0 if action == "pause" else 2.0)
                     if action == "pause":
                         self.assertIsNone(switch)
                         self.assertTrue(duo.mac.receiving)

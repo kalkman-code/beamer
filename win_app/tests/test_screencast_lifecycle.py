@@ -13,7 +13,7 @@ class ScreenCastLifecycleTests(unittest.TestCase):
         portal.token.return_value = "synthetic-session"
         portal.signals.return_value = []
         portal.call.return_value = (fd,)
-        def request(interface, member, signature, arguments):
+        def request(interface, member, signature, arguments, session=None):
             arguments("synthetic-request")
             return ({"session_handle": "/synthetic/session"} if member == "CreateSession" else
                     {"streams": streams if streams is not None else [(4, {"position": (0, 0), "size": (1920, 1080), "source_type": 1})]}

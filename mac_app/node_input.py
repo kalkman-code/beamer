@@ -13,7 +13,7 @@ import macos_compat
 from settings_store import raw_from_settings
 
 from core import node_mode, protocol, receiver
-from core.link import OutboundLink
+from core.secure_link import ServiceKeyLink
 from core.node_input import GuardedDesktop, GuardedInjector, Runtime
 
 
@@ -55,7 +55,7 @@ class Backend:
         self.controller.send_peer_home = self.server.send_home
         record = node_mode.load_record(settings)
         parent = next(peer for peer in settings['peers'] if peer['id'] == record['parent_id'])
-        self.parent_link = OutboundLink(parent['token'], self.runtime.transport_book, self.identity)
+        self.parent_link = ServiceKeyLink(parent['token'], self.runtime.transport_book, self.identity)
         self.server.start(settings.get('port', protocol.DEFAULT_PORT))
         self.parent_link.start()
         self.controller.start()

@@ -19,6 +19,7 @@ from app_beam_capture import _encode
 from app_beam_feature import AppBeamFeature, create_feature
 from app_beam_page import AppBeamPage
 import theme
+from core.tests import waiting
 
 
 def synthetic_jpeg():
@@ -92,7 +93,7 @@ class AppBeamPageTests(unittest.TestCase):
         self.runtime.local_approval.return_value = True
         QTest.mouseClick(self.page.refresh_button, Qt.MouseButton.LeftButton)
         import time
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while self.feature._listing and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(.01)

@@ -10,6 +10,7 @@ from core.tests.phone_features import phone_features
 from mac_app.tests import test_complayout as previous
 from mac_app.tests import design_offscreen as fixture
 from mac_app.tests.render_output import output_dir
+from diagram import AtlasCanvas
 from grouped_settings import OptionRow
 
 AppKit, widgets = previous.AppKit, previous.widgets
@@ -33,7 +34,7 @@ def controls(view):
 def occupied(view):
     if not visible(view):
         return []
-    if (isinstance(view, (widgets.Pressable, AppKit.NSControl, AppKit.NSTextView, AppKit.NSImageView))
+    if (isinstance(view, (widgets.Pressable, AppKit.NSControl, AppKit.NSTextView, AppKit.NSImageView, AtlasCanvas))
             or any('drawRect_' in base.__dict__ for base in type(view).__mro__ if base.__module__ not in ('AppKit', 'Foundation'))
             or not view.subviews() and 0 < view.bounds().size.height <= 2 and view.layer() is not None
             and view.layer().backgroundColor() is not None

@@ -8,6 +8,7 @@ from core import feature_flags
 from core.pairing import PairingService
 from core.tests.responder_harness import Machine, entry, ident, wait_for
 from core.tests.spec_phone import Phone, PhoneLink, b64
+from core.tests import made_up_time, waiting
 
 
 PHONE, MAC, PC = ident(130), ident(160), ident(190)
@@ -16,6 +17,7 @@ LOGGER.handlers = [logging.NullHandler()]
 LOGGER.propagate = False
 
 
+@made_up_time.each_test
 @mock.patch.object(feature_flags, "PHONE_FEATURES", True)
 class PhoneContractTests(unittest.TestCase):
     def desktop(self, own, name, platform, peers=(), zones=()):
@@ -105,7 +107,7 @@ class PhoneContractTests(unittest.TestCase):
                 pc.responder.peers_changed()
                 self.assertTrue(wait_for(lambda: pc.responder.owner is None))
                 self.assertTrue(wait_for(lambda: ("key", "b", False) in pc.injected()))
-                self.assertTrue(pc_link.closed.wait(2))
+                self.assertTrue(waiting.happened(pc_link.closed))
                 with self.assertRaises((EOFError, ConnectionError)):
                     PhoneLink(phone, phone.peers[b64(PC)])
                 mac_link.close()
@@ -149,7 +151,7 @@ class PhoneContractTests(unittest.TestCase):
         self.assertEqual(link.expect("refuse"), {"route": 2, "why": "not_allowed"})
         saved["in_use"] = False
         mac.responder.peers_changed()
-        self.assertTrue(link.closed.wait(2))
+        self.assertTrue(waiting.happened(link.closed))
         with self.assertRaisesRegex(ValueError, "invalid_hello"):
             PhoneLink(phone, phone.peers[b64(MAC)])
 

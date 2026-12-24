@@ -13,6 +13,7 @@ import kvm_bridge_app as app
 from core import local_actions
 from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 from core.tests.test_local_actions import Backend, config
+from core.tests import waiting
 
 
 class RecordingClock:
@@ -63,7 +64,7 @@ class LocalActionClockTests(unittest.TestCase):
         self.assertEqual(self.tray.local_action_clock.max_rate, 30)
         worker = threading.Thread(target=lambda: self.runtime.motion(1, 0))
         worker.start()
-        worker.join(timeout=1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertFalse(self.tray.local_action_clock.running)
         self.assertEqual(len(self.callbacks), 1)

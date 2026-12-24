@@ -14,6 +14,7 @@ from unittest.mock import patch
 from core import group_crypto, group_runtime, protocol, receiver
 from core.group_runtime import GroupRuntime, payload_allowed
 from core.group_store import GroupStore
+from core.tests import made_up_time
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +60,7 @@ class Service:
         return entry["id"] in self.withdrawn
 
 
+@made_up_time.each_test
 class GroupRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(dir=ROOT / "docs", prefix="group-runtime-test-")
@@ -292,9 +294,8 @@ class GroupRuntimeTests(unittest.TestCase):
 
     def test_unavailable_journal_blocks_group_forget_but_keeps_ordinary_forget_usable(self):
         self.settings["peers"] = [self.entry()]
-        def unavailable(*_):
-            raise OSError("Synthetic unavailable key store")
-        runtime = self.runtime(unavailable)
+        self.path.write_text("synthetic invalid journal")
+        runtime = self.runtime()
         with self.assertRaises(ValueError):
             runtime.forget_pair(self.entry()["token"])
         self.settings["peers"][0].pop("group_id")

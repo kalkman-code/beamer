@@ -3,20 +3,22 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_SOURCE="$SCRIPT_DIR/dist/Beamer.app"
+RUN_FOLDER="$SCRIPT_DIR/../tools/run_folder.sh"
 DEST_APP="/Applications/Beamer.app"
+RUN_DIR="$(/bin/bash "$RUN_FOLDER" local-install "$SCRIPT_DIR/dist")"
+APP_SOURCE="$RUN_DIR/output/dist/Beamer.app"
 
-cleanup() {
+finish() {
     status=$?
     trap - EXIT
-    rm -rf "${SCRIPT_DIR:?}/build" "${SCRIPT_DIR:?}/dist"
+    /bin/bash "$RUN_FOLDER" --finish "$RUN_DIR" "$status"
     exit "$status"
 }
-trap cleanup EXIT
+trap finish EXIT
 trap 'status=$?; echo "Installation failed."; read -r -p "Press Return to close"; exit $status' ERR
 
-"$SCRIPT_DIR/build_dmg.sh"
-if [ ! -d "$APP_SOURCE" ] && [ -d "$SCRIPT_DIR/dist/Beamer Dev.app" ]; then
+"$SCRIPT_DIR/build_dmg.sh" --output "$RUN_DIR/output"
+if [ ! -d "$APP_SOURCE" ] && [ -d "$RUN_DIR/output/dist/Beamer Dev.app" ]; then
     echo "Refusing to install a non-Developer-ID dev build (Beamer Dev / uk.co.kalkman.beamer.dev) to $DEST_APP." >&2
     exit 1
 fi

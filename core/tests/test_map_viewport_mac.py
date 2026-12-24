@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from core import ways
+from core import map_viewport, ways
 from core.map_viewport import MapViewport
 from core.tests.app_methods import load_methods
 
@@ -29,7 +29,7 @@ Canvas = load_methods(
         "_show_recentre",
         "recentre_selected",
     ],
-    {"math": math, "core_ways": ways},
+    {"math": math, "core_ways": ways, "map_viewport": map_viewport},
 )
 
 

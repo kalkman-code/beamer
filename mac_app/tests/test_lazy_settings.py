@@ -9,6 +9,7 @@ from unittest import mock
 from core import mobile_access, pairing, phone_zone
 from core.settings_catalogue import search_settings
 from core.tests.phone_features import phone_features
+from core.tests import waiting
 
 from Foundation import NSDate, NSRunLoop
 
@@ -49,7 +50,7 @@ class LazySettingsTests(unittest.TestCase):
     def test_sidebar_interrupts_background_build_and_retains_each_page(self):
         control = self.make_control(paired=True)
         control._start_page_warming()
-        deadline = monotonic() + 15
+        deadline = monotonic() + waiting.HANG_SECONDS
 
         def until(condition):
             while not condition() and monotonic() < deadline:

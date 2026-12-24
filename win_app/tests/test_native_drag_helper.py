@@ -15,6 +15,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QApplication
 from tests.native_drag_fixture import drag_module, helper_module
+from core.tests import waiting
 
 drag = drag_module()
 windows_handles = unittest.skipUnless(
@@ -33,6 +34,55 @@ class HelperEventsTests(unittest.TestCase):
         self.helper.closed = threading.Event()
         self.helper.events = queue.Queue()
         self.adapter.drop_helper = self.helper
+
+    def test_a_helper_thread_failure_does_not_abort_startup_and_can_recover(self):
+        host = QObject()
+        host.files, host._send_file_to, host._files_peer_caps = mock.Mock(), mock.Mock(), {}
+        start = mock.Mock(side_effect=[RuntimeError("can't start new thread"), self.helper])
+        with mock.patch.dict(sys.modules, {"drop_helper_ipc": SimpleNamespace(DropHelper=start)}), \
+                mock.patch.object(drag, "pywintypes", SimpleNamespace(error=OSError), create=True), \
+                mock.patch.object(drag.time, "monotonic", return_value=1000) as now:
+            with self.assertLogs("Beamer", level="ERROR"):
+                adapter = drag.NativeFileDrag(host)
+            self.addCleanup(host.deleteLater)
+            self.addCleanup(adapter.close)
+            self.assertIsNone(adapter.drop_helper)
+            adapter._poll_helper()
+            start.assert_called_once()
+            now.return_value += 1
+            adapter._poll_helper()
+            self.assertIs(adapter.drop_helper, self.helper)
+            self.assertIs(adapter.service.source_context, self.helper.source_context)
+
+    def test_a_failed_drag_thread_releases_the_drag_and_the_event_filter(self):
+        self.adapter.native_running = threading.Event()
+        self.adapter._shielded = False
+        self.addCleanup(self.adapter._shield, False)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), \
+                self.assertRaises(RuntimeError):
+            self.adapter.start("drag", [], threading.Event(), mock.Mock(), mock.Mock(), mock.Mock())
+        self.assertFalse(self.adapter.native_running.is_set())
+        self.assertIsNone(self.adapter._run)
+        self.assertFalse(self.adapter._shielded)
+
+    def test_ole_start_failure_ends_the_drag_without_starting_it(self):
+        self.adapter.native_running = threading.Event()
+        self.adapter._shielded = False
+        self.addCleanup(self.adapter._shield, False)
+        started, ended = mock.Mock(), mock.Mock()
+        with mock.patch.object(threading, "Thread") as thread:
+            self.adapter.start("drag", [], threading.Event(), started, ended, mock.Mock())
+        ole = mock.Mock()
+        ole.OleInitialize.side_effect = OSError("OLE unavailable")
+        with mock.patch.object(drag, "pythoncom", ole, create=True), \
+                mock.patch.object(drag.ctypes, "OleDLL", create=True) as library, \
+                self.assertLogs("Beamer", level="ERROR"):
+            thread.call_args.kwargs["target"]()
+        library.assert_not_called()
+        started.assert_not_called()
+        ended.assert_called_once_with(False)
+        self.assertFalse(self.adapter.native_running.is_set())
+        self.assertIsNone(self.adapter._run)
 
     def test_stale_events_cannot_replace_current_probe_paths(self):
         self.helper.events.put(dict(kind='paths', generation=3, paths=[r'C:\stale.txt']))
@@ -58,6 +108,42 @@ class HelperEventsTests(unittest.TestCase):
         self.assertEqual([], self.adapter.paths)
         self.assertIsNone(self.adapter.drop_helper)
 
+    def poll_for(self, clock, seconds, started, lives=False):
+        def start():
+            helper = mock.Mock(closed=threading.Event(), events=queue.Queue(), error='synthetic exit')
+            if not lives:
+                helper.closed.set()
+            started.append(clock[0])
+            return helper
+        isolated_ipc = (nullcontext() if sys.platform == "win32" else
+                        mock.patch.dict(sys.modules, {"drop_helper_ipc": SimpleNamespace(DropHelper=None)}))
+        with isolated_ipc, mock.patch("drop_helper_ipc.DropHelper", side_effect=start), \
+                mock.patch.object(drag.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(drag.LOGGER, "exception"):
+            for _ in range(round(seconds / .15)):
+                clock[0] += .15
+                self.adapter._poll_helper()
+
+    def test_a_helper_that_keeps_dying_is_started_less_and_less_often(self):
+        self.adapter.drop_helper = None
+        clock, started = [1000.0], []
+        self.poll_for(clock, 60, started)
+        self.assertGreaterEqual(len(started), 3)
+        self.assertLessEqual(len(started), 6)
+        self.poll_for(clock, 600, started)
+        self.assertLessEqual(len(started), 17)
+
+    def test_a_helper_that_ran_well_is_restarted_at_once(self):
+        self.adapter.drop_helper = None
+        clock, started = [1000.0], []
+        self.poll_for(clock, 30, started)
+        started.clear()
+        self.poll_for(clock, 120, started, lives=True)
+        self.assertEqual(len(started), 1)
+        self.adapter.drop_helper.closed.set()
+        self.poll_for(clock, .3, started, lives=True)
+        self.assertEqual(len(started), 2)
+
     def test_a_stopped_helper_is_restarted_on_a_later_poll(self):
         replacement = mock.Mock()
         replacement.closed = threading.Event()
@@ -73,6 +159,21 @@ class HelperEventsTests(unittest.TestCase):
         with isolated_ipc, mock.patch("drop_helper_ipc.DropHelper", return_value=replacement):
             self.adapter._poll_helper()
         self.assertIs(self.adapter.drop_helper, replacement)
+
+    def test_late_polls_after_quit_cannot_restart_the_helper(self):
+        self.adapter.keep_lock = threading.Lock()
+        self.adapter.timer = mock.Mock()
+        self.adapter.service = mock.Mock()
+        self.adapter.phone_zone = self.adapter._probe = self.adapter.active_cancel = None
+        self.adapter.targets = []
+        self.adapter._shielded = self.adapter.keeping = False
+        self.helper.close.side_effect = self.helper.closed.set
+        self.adapter.close()
+        started = []
+        self.poll_for([1000.0], 1, started, lives=True)
+        self.assertEqual(started, [])
+        self.helper.close.assert_called_once()
+        self.assertEqual(self.adapter.paths, [])
 
     def test_oversize_notice_reaches_the_user_alert(self):
         self.adapter.app = mock.Mock()
@@ -214,7 +315,7 @@ class IdleWakeupTests(unittest.TestCase):
             thread.join(.02)
         helper.channel.send.assert_called_once_with(dict(kind='state'))
         helper._wake()
-        thread.join(2)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
 
     @windows_handles
@@ -227,7 +328,7 @@ class IdleWakeupTests(unittest.TestCase):
         thread = run_thread(helper._watch)
         self.assertTrue(self.blocked(thread))
         win32event.SetEvent(helper.process)
-        thread.join(2)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual('Drop helper exited', helper.error)
         helper.close.assert_called_once()
@@ -242,7 +343,7 @@ class IdleWakeupTests(unittest.TestCase):
         thread = run_thread(helper._watch)
         self.assertTrue(self.blocked(thread))
         helper._wake()
-        thread.join(2)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertIsNone(helper.error)
 
@@ -255,7 +356,7 @@ class IdleWakeupTests(unittest.TestCase):
         helper.process = win32event.CreateEvent(None, True, False, None)
         helper.close = mock.Mock()
         thread = run_thread(helper._watch)
-        thread.join(3)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual('Drop helper did not connect within ten seconds', helper.error)
 
@@ -276,7 +377,7 @@ class IdleWakeupTests(unittest.TestCase):
             thread.join(.02)
         surfaces.channel.send.assert_called_once_with(dict(kind='notice'))
         surfaces.fail()
-        thread.join(2)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertTrue(surfaces.failed.is_set())
         surfaces.changed.emit.assert_called_once()

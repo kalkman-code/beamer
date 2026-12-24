@@ -117,7 +117,7 @@ jobs:
             ca-certificates git python3 python3-devel gcc-c++ cmake pkgconf-pkg-config \
             qt6-qtbase-devel libX11-devel libXrandr-devel gstreamer1-devel \
             gstreamer1-plugins-base-devel libei libxkbcommon-x11 xcb-util-cursor \
-            opus rpm-build rpmdevtools pipewire-utils
+            opus rpm-build rpmdevtools systemd-rpm-macros pipewire-utils
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v4
       - name: Create build environment

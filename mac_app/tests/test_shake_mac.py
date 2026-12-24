@@ -17,6 +17,7 @@ from fake_link import FakeLink
 from core import profiles, receiver
 from core.tests.test_profiles import B, raw
 from core.tests.test_shake import qualifying_trace
+from core.tests import waiting
 
 
 class ShakeMacTests(unittest.TestCase):
@@ -54,7 +55,7 @@ class ShakeMacTests(unittest.TestCase):
         # The notice is written off the event tap, on its own thread.
         for thread in threading.enumerate():
             if thread.name == "Beamer-shake-notice":
-                thread.join(2)
+                thread.join(waiting.HANG_SECONDS)
         return results
 
     def start_redirecting_with_trigger(self):

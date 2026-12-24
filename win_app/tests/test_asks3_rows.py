@@ -29,6 +29,7 @@ import motion
 import theme
 import widgets
 from core.return_edge import Rect
+from core.tests import waiting
 from phone_features_fixture import phone_features
 import test_settings_layout_acceptance as layout_fixture
 
@@ -114,23 +115,23 @@ class Asks3Rows(unittest.TestCase):
         for _ in range(6):
             QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
             self.app.processEvents()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while any(getattr(view, '_motion_runs', {}).get('shown')
                   for view in self.window.findChildren(QWidget)) and time.monotonic() < deadline:
             QTest.qWait(10)
         self.assertFalse(any(getattr(view, '_motion_runs', {}).get('shown')
                              for view in self.window.findChildren(QWidget)),
-                         'Disclosure motion did not finish within two seconds')
+                         'Disclosure motion did not finish')
 
     def finish_retention_fold(self, ledger):
         self.settle()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while (ledger.register.state() == ledger.register.State.AnimatingState
                and time.monotonic() < deadline):
             QTest.qWait(10)
         self.settle()
         self.assertNotEqual(ledger.register.state(), ledger.register.State.AnimatingState,
-                            "retention fold did not finish within two seconds")
+                            "retention fold did not finish")
 
     @staticmethod
     def values(root):

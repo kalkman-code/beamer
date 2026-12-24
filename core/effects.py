@@ -95,21 +95,27 @@ LIGHT_CEILING = 0.6
 
 
 def legible(palette, dark, fx=None):
+    lifted = _legible(tuple(palette), bool(dark), getattr(fx, "id", None) in LIGHT_AS_GIVEN)
+    return _palette_result(palette, lifted)
+
+
+@functools.lru_cache(maxsize=64)
+def _legible(palette, dark, as_given):
     """`palette` as `fx` draws it. On a dark wallpaper every colour darker than DARK_FLOOR is
     lifted to it, keeping its hue and saturation: the Ink packs lead with near-black inks and Ember
     ends on a deep red, and effects that drew those, additively on dark most of all, all but
     vanished. On a light one the effects that draw a pack's colours as given have every colour
     lighter than LIGHT_CEILING brought down to it, as Mono, Pearl and Contrast all but vanished."""
-    if not dark and tuple(palette) in NEW_LIGHT_PACKS:
-        return _palette_result(palette, NEW_LIGHT_PACKS[tuple(palette)])
-    if dark and tuple(palette) in NEW_DARK_PACKS:
-        return _palette_result(palette, NEW_DARK_PACKS[tuple(palette)])
+    if not dark and palette in NEW_LIGHT_PACKS:
+        return tuple(NEW_LIGHT_PACKS[palette])
+    if dark and palette in NEW_DARK_PACKS:
+        return tuple(NEW_DARK_PACKS[palette])
     if dark:
         low, high = DARK_FLOOR, 1.0
-    elif getattr(fx, "id", None) in LIGHT_AS_GIVEN:
+    elif as_given:
         low, high = 0.0, LIGHT_CEILING
     else:
-        return _palette_result(palette, palette)
+        return palette
     out = []
     for colour in palette:
         r, g, b, _a = parse_colour(colour)
@@ -117,7 +123,7 @@ def legible(palette, dark, fx=None):
         if not low <= lightness <= high:
             r, g, b = colorsys.hls_to_rgb(h, clamp(lightness, low, high), sat)
         out.append("#%02x%02x%02x" % tuple(int(round(v * 255)) for v in (r, g, b)))
-    return _palette_result(palette, out)
+    return tuple(out)
 
 
 def _palette_result(source, colours):
@@ -226,6 +232,7 @@ class Pen:
         self.bounds = None
         self._stack = []
         self._path = design_policy.BoundedPath()
+        self._kept = (None, 0, None, None)
         self._start = None
         self._current = None
         self.fillStyle = "#000"
@@ -270,17 +277,19 @@ class Pen:
         self._current = None
 
     def moveTo(self, x, y):
-        p = _apply(self._matrix, x, y)
-        self._path.append(("M",) + p)
-        self._start = self._current = p
+        a, b, c, d, e, f = self._matrix
+        px, py = a * x + c * y + e, b * x + d * y + f
+        self._path.append(("M", px, py))
+        self._start = self._current = (px, py)
 
     def lineTo(self, x, y):
         if self._current is None:
             self.moveTo(x, y)
             return
-        p = _apply(self._matrix, x, y)
-        self._path.append(("L",) + p)
-        self._current = p
+        a, b, c, d, e, f = self._matrix
+        px, py = a * x + c * y + e, b * x + d * y + f
+        self._path.append(("L", px, py))
+        self._current = (px, py)
 
     def polyline(self, points):
         """moveTo the first of `points` and lineTo the rest, as that loop of calls would record, with
@@ -307,11 +316,11 @@ class Pen:
     def bezierCurveTo(self, c1x, c1y, c2x, c2y, x, y):
         if self._current is None:
             self.moveTo(c1x, c1y)
-        c1 = _apply(self._matrix, c1x, c1y)
-        c2 = _apply(self._matrix, c2x, c2y)
-        p = _apply(self._matrix, x, y)
-        self._path.append(("C",) + c1 + c2 + p)
-        self._current = p
+        a, b, c, d, e, f = self._matrix
+        px, py = a * x + c * y + e, b * x + d * y + f
+        self._path.append(("C", a * c1x + c * c1y + e, b * c1x + d * c1y + f,
+                           a * c2x + c * c2y + e, b * c2x + d * c2y + f, px, py))
+        self._current = (px, py)
 
     def closePath(self):
         if self._current is not None:
@@ -347,13 +356,14 @@ class Pen:
         step = sweep / pieces
         k = 4.0 / 3.0 * math.tan(step / 4.0)
         angle = a0
+        c0, s0 = math.cos(angle), math.sin(angle)
         for _ in range(pieces):
             end = angle + step
-            c0, s0, c1, s1 = math.cos(angle), math.sin(angle), math.cos(end), math.sin(end)
+            c1, s1 = math.cos(end), math.sin(end)
             self.bezierCurveTo(x + r * (c0 - k * s0), y + r * (s0 + k * c0),
                                x + r * (c1 + k * s1), y + r * (s1 - k * c1),
                                x + r * c1, y + r * s1)
-            angle = end
+            angle, c0, s0 = end, c1, s1
 
     def createLinearGradient(self, x0, y0, x1, y1):
         return Gradient("linear", _apply(self._matrix, x0, y0) + _apply(self._matrix, x1, y1))
@@ -366,15 +376,35 @@ class Pen:
         m = self._matrix
         return Gradient("conic", (angle + math.atan2(m[1], m[0]),) + _apply(m, x, y))
 
+    def _snapshot(self):
+        path, length, copy, _extent = self._kept
+        if path is not self._path or length != len(path):
+            copy = list(self._path)
+            self._kept = (self._path, len(copy), copy, None)
+        return copy
+
+    def _extent_of(self, path):
+        held = self._kept
+        if held[2] is path and held[3] is not None:
+            return held[3]
+        xs, ys = [], []
+        for segment in path:
+            xs.extend(segment[1::2])
+            ys.extend(segment[2::2])
+        extent = (min(xs), min(ys), max(xs), max(ys)) if xs else ()
+        if held[2] is path:
+            self._kept = held[:3] + (extent,)
+        return extent
+
     def fill(self, rule="nonzero"):
         if self._path:
-            self._record(("fill", list(self._path), self._paint(self.fillStyle), clamp(self.globalAlpha),
+            self._record(("fill", self._snapshot(), self._paint(self.fillStyle), clamp(self.globalAlpha),
                           self.globalCompositeOperation, rule), 0.0)
 
     def stroke(self):
         if self._path and self.lineWidth > 0:
             width = self.lineWidth * _scale_of(self._matrix)
-            self._record(("stroke", list(self._path), self._paint(self.strokeStyle), clamp(self.globalAlpha),
+            self._record(("stroke", self._snapshot(), self._paint(self.strokeStyle), clamp(self.globalAlpha),
                           self.globalCompositeOperation, width, self.lineCap, self.lineJoin), width)
 
     def portal_image(self, frame, x, y, width, height):
@@ -390,7 +420,7 @@ class Pen:
         origin = ((left+right-image_width)/2, (top+bottom-image_height)/2)
         right = (origin[0]+image_width, origin[1])
         bottom = (origin[0], origin[1]+image_height)
-        self._record(('image', list(self._path), frame, clamp(self.globalAlpha),
+        self._record(('image', self._snapshot(), frame, clamp(self.globalAlpha),
                       'source-over', origin+right+bottom), 0.0)
 
     def fillRect(self, x, y, w, h):
@@ -410,7 +440,7 @@ class Pen:
         self.beginPath()
         self.rect(x, y, w, h)
         if self._path:
-            self._record(("masked", list(self._path), self._paint(self.fillStyle), clamp(self.globalAlpha),
+            self._record(("masked", self._snapshot(), self._paint(self.fillStyle), clamp(self.globalAlpha),
                           self.globalCompositeOperation, "nonzero", tuple(masks)), 0.0)
         self._path, self._start, self._current = saved
 
@@ -427,14 +457,11 @@ class Pen:
         paint = op[2]
         if op[0] != 'image' and not isinstance(paint, Gradient) and paint[3] <= 0.0:
             return
-        xs, ys = [], []
-        for segment in op[1]:
-            xs.extend(segment[1::2])
-            ys.extend(segment[2::2])
-        if not xs:
+        extent = self._extent_of(op[1])
+        if not extent:
             return
         pad = width / 2.0 + (width * 5.0 if op[0] == "stroke" and op[7] == "miter" else 0.0) + 2.0
-        box = (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+        box = (extent[0] - pad, extent[1] - pad, extent[2] + pad, extent[3] + pad)
         if self.bounds is None:
             self.bounds = box
         else:
@@ -990,8 +1017,9 @@ def draw(effect_obj, kind, s, origin=(0.0, 0.0), scale=1.0):
             value = getattr(s, field, None)
             if value is not None:
                 # Class-attribute fields count too: a region may be a plain class, not a namespace.
-                values = {name: getattr(value, name) for name in dir(value)
-                          if not name.startswith("_") and not callable(getattr(value, name))}
+                values = (dict(vars(value)) if type(value) is SimpleNamespace else
+                          {name: getattr(value, name) for name in dir(value)
+                           if not name.startswith("_") and not callable(getattr(value, name))})
                 for dimension in dimensions:
                     if dimension in values:
                         values[dimension] /= k
@@ -1730,7 +1758,7 @@ class Player:
         self.arrival = {"method": "switch", "at": at, "edge": edge, "started": now + SWITCH_SETTLE_S, "switch": True,
                         "fx": fx, "display": display}
 
-    def frames(self, now, fx, screen, palette, reduced, dark, notch=None, portal_view=None):
+    def frames(self, now, fx, screen, palette, reduced, dark, notch=None, portal_view=None, due=None):
         """Pens for this frame. `screen` is (w, h, os name); `notch` the Mac's dict(x, y, w, h, r)."""
         pens = []
         w, h, os_name = screen
@@ -1739,6 +1767,8 @@ class Player:
             since = None if d["crossed_at"] is None else (now - d["crossed_at"]) / self.pace
             if since is not None and since > fx.depart_seconds + 0.05:
                 self.depart = None
+            elif _keeps(d, now, due):
+                pens.append(d["pen"])
             elif since is not None or d["pressure"] > 0.0:
                 if since is None:
                     # Pressure rises a step per pointer event and drains between them, so read
@@ -1771,6 +1801,7 @@ class Player:
                               and max(abs(a-b) for a,b in zip(portal_view[1]['screen'], frame)) <= 2
                               and max(abs(a-b) for a,b in zip(portal_view[1]['point'], d['at'])) <= 24 else None))
                 pen = _clipped(draw(fx, "depart", s, (ox, oy)), frame)
+                d["pen"], d["drawn_at"] = pen, now
                 if pen is not None:
                     pens.append(pen)
         a = self.arrival
@@ -1782,6 +1813,8 @@ class Player:
             arrival_fx = a.get("fx") or fx
             if since > arrival_fx.arrive_seconds + 0.05:
                 self.arrival = None
+            elif _keeps(a, now, due):
+                pens.append(a["pen"])
             elif since >= 0.0:
                 frame, local_notch = _frame(a.get("display"), w, h, notch)
                 ox, oy, fw, fh = frame
@@ -1794,6 +1827,7 @@ class Player:
                           pace=self.pace, cursor_snapshot=self.cursor_snapshot,
                           portal_frame=arrival_view[0] if arrival_view is not None else None)
                 pen = _clipped(draw(arrival_fx, "arrive", s, (ox, oy)), frame)
+                a["pen"], a["drawn_at"] = pen, now
                 if pen is not None:
                     pens.append(pen)
         return pens
@@ -1801,6 +1835,11 @@ class Player:
     @property
     def busy(self):
         return self.depart is not None or self.arrival is not None
+
+
+def _keeps(event, now, due):
+    return (due is not None and event.get("pen") is not None
+            and not due(event.get("display"), now - event["drawn_at"]))
 
 
 def _frame(display, w, h, notch):

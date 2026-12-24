@@ -52,6 +52,31 @@ class DesktopGateTests(unittest.TestCase):
             self.assertFalse(secure.normal_desktop_available(clock=lambda: clock[0]))
             self.assertEqual(service.call_count, 2)
 
+    def test_nobody_signed_in_or_an_unknown_answer_is_not_a_signed_in_session(self):
+        clock, people = [0.0], {1: "", 2: "synthetic"}
+        self.enterContext(patch.object(secure, "_signed_in", [float("-inf"), None, False]))
+        console = self.enterContext(patch.object(secure, "active_console_session", return_value=1))
+        user = Mock(side_effect=people.__getitem__)
+
+        def asked():
+            return secure.someone_signed_in(clock=lambda: clock[0], user=user)
+
+        self.assertFalse(asked())
+        people[1] = "synthetic"
+        self.assertFalse(asked())
+        clock[0] += secure.SIGNED_IN_SECONDS
+        self.assertTrue(asked())
+        self.assertTrue(asked())
+        self.assertEqual(user.call_count, 2)
+        for session in (0, 0xFFFFFFFF):
+            console.return_value = session
+            self.assertFalse(asked())
+        console.return_value = 2
+        self.assertTrue(asked())
+        user.side_effect = OSError("synthetic")
+        clock[0] += secure.SIGNED_IN_SECONDS
+        self.assertFalse(asked())
+
     def test_requires_own_active_console_and_winlogon(self):
         for current, console, name, expected in (
             (1, 1, "Winlogon", True), (1, 1, "Default", False),
@@ -94,6 +119,7 @@ class DesktopGateTests(unittest.TestCase):
 
     def test_approved_peer_list_reads_only_non_empty_text(self):
         self.assertEqual(secure.approved_peer_ids(read=lambda: ["abc", " ", "", 5, " def "]), frozenset(("abc", "def")))
+        self.assertEqual(secure.approved_peer_ids(read=lambda: ["abc def"]), frozenset(("abc", "def")))
 
     def test_released_modifier_does_not_affect_next_key(self):
         injector = secure.SecureInjector(bind=lambda: True, send=lambda inputs: None)

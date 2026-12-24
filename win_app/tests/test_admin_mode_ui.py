@@ -127,6 +127,24 @@ class ElevatedDiagnosticTests(unittest.TestCase):
         window._foreground_timer.stop.assert_called_once()
         window._foreground_watch.check.assert_called_once()
 
+    def test_the_watch_goes_on_after_the_send_home_until_the_block_ends(self):
+        blocker = ForegroundBlocker(hwnd=42, elevated=True, integrity=0x4000)
+        window = SimpleNamespace(_driven=False, _closing=False, sender=SimpleNamespace(redirecting=False),
+                                 _foreground_timer=Mock(), _foreground_watch=Mock(), blocked_input=Mock(),
+                                 server=Mock(), _block_release=Mock(release=Mock(return_value=False)))
+        window._foreground_watch.check.return_value = blocker, "system"
+        kvm.WindowsApplication._on_crossing_blocked(window, b"peer")
+        window.blocked_input.refused.assert_called_once_with(b"peer", blocker, "system")
+        kvm.WindowsApplication._check_foreground_during_control(window)
+        window._foreground_timer.stop.assert_not_called()
+        window.server.input_unblocked.assert_not_called()
+        window._foreground_watch.check.return_value = None
+        window.server.input_unblocked.return_value = [b"peer"]
+        kvm.WindowsApplication._check_foreground_during_control(window)
+        window.blocked_input.cleared.assert_called_once_with([b"peer"])
+        kvm.WindowsApplication._check_foreground_during_control(window)
+        window._foreground_timer.stop.assert_called_once()
+
     def test_elevated_receiver_does_not_blame_equal_integrity_target(self):
         blocker = ForegroundBlocker(process_name="admin.exe", elevated=True, integrity=0x3000)
         notices = []

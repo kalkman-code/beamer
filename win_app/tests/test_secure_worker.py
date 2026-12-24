@@ -1,6 +1,5 @@
 """Administrator enrolment and encrypted trust storage use synthetic keys only."""
 
-import copy
 import json
 import sys
 import tempfile
@@ -23,27 +22,6 @@ class EnrolmentTests(unittest.TestCase):
         self.source = {"machine_id": protocol.id_text(HERE), "name": "Test PC", "peers": [entry(B, "Peer")]}
         self.peer = protocol.id_text(B)
 
-    def test_only_explicitly_selected_paired_desktops_are_granted(self):
-        result = worker.make_grant(self.source, Path("C:/test/settings.json"), [self.peer])
-        self.assertEqual([p["id"] for p in result["peers"]], [self.peer])
-        self.assertEqual(set(result["peers"][0]), {"id", "token", "platform", "allow_drive", "in_use"})
-        self.assertEqual(result["machine_id"], protocol.id_text(HERE))
-
-    def test_empty_unknown_disabled_and_mobile_selection_rejected(self):
-        for ids, changes in (([], {}), (["unknown"], {}), ([self.peer], {"allow_drive": False}),
-                             ([self.peer], {"in_use": 1}), ([self.peer], {"platform": "ios"}),
-                             ([self.peer], {"token": "unpaired"})):
-            with self.subTest(ids=ids, changes=changes):
-                source = copy.deepcopy(self.source)
-                source["peers"][0].update(changes)
-                with self.assertRaises(ValueError):
-                    worker.make_grant(source, Path("C:/test/settings.json"), ids)
-
-    def test_enrolment_does_not_modify_original_pairing(self):
-        before = copy.deepcopy(self.source)
-        worker.make_grant(self.source, Path("C:/test/settings.json"), [self.peer])
-        self.assertEqual(self.source, before)
-
     def test_machine_dpapi_round_trip_and_tampering(self):
         clear = b"synthetic pairing material"
         encrypted = worker.protect(clear)
@@ -57,33 +35,46 @@ class EnrolmentTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             worker.require_installed_binary()
 
-    def test_individual_changes_persist_with_native_dpapi_and_preserve_other_pins(self):
-        from core.tests.responder_harness import C
+    def test_service_keys_persist_with_native_dpapi_and_the_last_removal_deletes_them(self):
+        import secure_service_keys as keys
         import secure_store_acl
+        from core.secure_grants import Grant, Pair
+        from core.tests.responder_harness import C
         other = entry(C, "Second Mac")
         with tempfile.TemporaryDirectory(prefix="q17-native-dpapi-") as directory:
             folder = Path(directory)
             source = folder / "settings.json"
             self.source["peers"].append(other)
             source.write_text(json.dumps(self.source))
+            pairing_before = source.read_bytes()
             with patch.object(worker, "require_installed_binary"), \
                     patch.object(worker, "state_directory", return_value=folder), \
                     patch.object(worker.shell32, "IsUserAnAdmin", return_value=True), \
+                    patch.object(secure_store_acl, "protect_file"), \
                     patch.object(secure_store_acl, "require_protected_acl"):
-                self.assertEqual(worker.change_grants(source, [self.peer], approve=True), [self.peer])
-                encrypted = (folder / "grants.dat").read_bytes()
-                self.assertNotIn(self.source["peers"][0]["token"].encode(), encrypted)
-                original_pin = worker.read_grant()["peers"][0]
-                self.source["peers"][0]["token"] = protocol.id_text(bytes(range(70, 102)))
-                source.write_text(json.dumps(self.source))
-                pairing_before = source.read_bytes()
-                worker.change_grants(source, [other["id"]], approve=True)
-                self.assertEqual(worker.read_grant()["peers"][0], original_pin)
-                self.assertEqual([p["id"] for p in worker.load_policy().peers()], [other["id"]])
-                self.assertEqual(worker.change_grants(None, [self.peer], approve=False), [other["id"]])
-                self.assertEqual(worker.change_grants(None, [other["id"]], approve=False), [])
+                for ident in (self.peer, other["id"]):
+                    grant = Grant.issue(Pair.at_pc(self.source, ident))
+                    keys.ProtectedApproval(source, ident).commit(grant)
+                    encrypted = (folder / "grants.dat").read_bytes()
+                    self.assertNotIn(grant.key, encrypted)
+                    self.assertNotIn(grant.token.encode(), encrypted)
+                self.assertEqual(keys.revoke(self.peer), [other["id"]])
+                self.assertEqual(keys.retire_legacy(), {"kept": [other["id"]], "retired": []})
+                self.assertEqual(keys.revoke(other["id"]), [])
                 self.assertFalse((folder / "grants.dat").exists())
                 self.assertEqual(source.read_bytes(), pairing_before)
+
+    def test_a_store_sealed_elsewhere_is_removed_and_nobody_is_kept(self):
+        import secure_service_keys as keys
+        import secure_store_acl
+        with tempfile.TemporaryDirectory(prefix="q17-native-dpapi-") as directory:
+            (Path(directory) / "grants.dat").write_bytes(b"sealed on another computer")
+            with patch.object(worker, "require_installed_binary"), \
+                    patch.object(worker, "state_directory", return_value=Path(directory)), \
+                    patch.object(worker.shell32, "IsUserAnAdmin", return_value=True), \
+                    patch.object(secure_store_acl, "require_protected_acl"):
+                self.assertEqual(keys.retire_legacy(), {"kept": [], "retired": []})
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
 
 if __name__ == "__main__":

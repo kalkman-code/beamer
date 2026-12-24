@@ -33,7 +33,13 @@ class ApprovalLaunch(unittest.TestCase):
         with patch.dict(sys.modules, modules), patch.object(secure.sys, "platform", "win32"), \
                 patch.object(secure.feature_flags, "SECURE_DESKTOP_SERVICE_ENABLED", True), \
                 patch.object(secure, "manager_path", return_value=Path("C:/Program Files/Beamer Secure Desktop/Manage-SecureDesktop.ps1")), \
-                patch.object(Path, "is_file", return_value=True):
+                patch.object(secure, "status", side_effect=lambda: state), \
+                patch.object(Path, "is_file", return_value=False):
+            state = secure.Status(installed=True, outdated=True)
+            with self.assertRaises(OSError):
+                secure.change("Approve", protocol.id_text(B), Path("synthetic settings.json"))
+            shell.ShellExecuteEx.assert_not_called()
+            state = secure.Status(installed=True)
             secure.change("Approve", protocol.id_text(B), Path("synthetic settings.json"))
         launch = shell.ShellExecuteEx.call_args.kwargs
         self.assertEqual(launch["lpVerb"], "runas")
@@ -42,5 +48,8 @@ class ApprovalLaunch(unittest.TestCase):
         self.assertIn("-SettingsPath", launch["lpParameters"])
         self.assertNotIn("-Command", launch["lpParameters"])
         self.assertEqual(launch["nShow"], 0)
+        self.assertEqual(Path(launch["lpDirectory"]), Path("C:/Windows/System32"))
+        arguments = launch["lpParameters"]
+        self.assertIn(f'"{Path("synthetic settings.json").absolute()}"', arguments)
         api.CloseHandle.assert_called_once_with(123)
         com.CoUninitialize.assert_called_once()

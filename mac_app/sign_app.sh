@@ -132,15 +132,15 @@ if [ -n "$RESULT_FILE" ] || [ -n "$PINNED_RESULT" ]; then
 fi
 IFS=' ' read -r -a architectures <<< "$ARCHITECTURES"
 
-TMPDIR="${TMPDIR:-/tmp}"
-case "$TMPDIR" in /*) ;; *) TMPDIR="$PWD/$TMPDIR" ;; esac
-TMPDIR="${TMPDIR%/}"
-[ -n "$TMPDIR" ] || TMPDIR=/tmp
-STAGING="$(mktemp -d "${TMPDIR:-/tmp}/beamer-sign.XXXXXX")"
-cleanup() {
-    rm -rf -- "${STAGING:?}"
+RUN_FOLDER="$SCRIPT_DIR/../tools/run_folder.sh"
+STAGING="$(/bin/bash "$RUN_FOLDER" sign)"
+finish() {
+    local status=$?
+    trap - EXIT
+    /bin/bash "$RUN_FOLDER" --finish "$STAGING" "$status"
+    exit "$status"
 }
-trap cleanup EXIT
+trap finish EXIT
 
 if [ -n "$SIGNING_KEYCHAIN" ] && [ -n "${BEAMER_SIGN_PREFLIGHT:-}" ]; then
     python3 -B "$BEAMER_SIGN_PREFLIGHT" keychains -- "$SIGNING_KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"

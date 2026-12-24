@@ -8,12 +8,14 @@ from pathlib import Path
 from core import desktop_shortcuts_wire as wire
 from core import feature_flags
 from core import protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, HERE, Initiator, Machine, entry, wait_for
 
 PEER = protocol.id_text(bytes(range(1, 17)))
 CHORD = {"key": "b", "modifiers": ["primary"]}
 
 
+@made_up_time.each_test
 class ShortcutWireTests(unittest.TestCase):
     def test_shared_phone_vectors(self):
         path = Path(__file__).resolve().parents[2] / "tools" / "desktop_shortcuts_vectors.json"
@@ -108,6 +110,7 @@ class ShortcutWireTests(unittest.TestCase):
                 self.assertLessEqual(len(offered), protocol.MAX_CAPS)
 
 
+@made_up_time.each_test
 @patch.object(feature_flags, "PHONE_FEATURES", True)
 class ShortcutLinkTests(unittest.TestCase):
     ITEM = wire.new_shortcut("Build", "terminal", CHORD)

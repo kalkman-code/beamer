@@ -16,6 +16,7 @@ import time
 from core import feature_flags
 from core.audio_devices import OutputMonitor, OUTPUT_MONITOR_RETRY_SECONDS, default_endpoint
 from core.audio_apps import ALL_APPS
+from core.audio_mutes import SpeakerMutes
 from core.audio_product import LOCAL_SILENT
 from core.i18n import tr
 
@@ -24,6 +25,10 @@ FRAME_BYTES = 1920
 WRITE_STALL_TIMEOUT_SECONDS = 1.0
 SOURCE_REUSE_SECONDS = 2.0
 SOURCE_REQUEST_TIMEOUT_SECONDS = 2.0
+CAPTURE_END_REASON_SECONDS = .5
+PERMISSION_REUSE_SECONDS = 2.0
+PERMISSION_BACKGROUND_REUSE_SECONDS = 30.0
+PREFLIGHTS = ('system-audio-preflight', 'mic-preflight')
 UNSUPPORTED_TAP_FORMAT_PREFIXES = (
     'Tap format is not stereo float PCM',
     'Capture format is not 48 kHz stereo float PCM',
@@ -296,7 +301,15 @@ class NativeAudioWorker:
         self._pending.clear()
         captured_ns = struct.unpack_from('<Q', record)[0]
         if not captured_ns:
-            raise EOFError('Native capture stopped')
+            reason_due = time.monotonic() + CAPTURE_END_REASON_SECONDS
+            while (not self._last_stderr_error and not self.closed and self.process.poll() is None
+                   and time.monotonic() < reason_due):
+                self._drain_stderr()
+                time.sleep(.01)
+            message = self._error_message(tr("Audio source disconnected"))
+            if is_unsupported_tap_format_error(message):
+                raise UnsupportedTapFormatError(message)
+            raise EOFError(message)
         return captured_ns, record[8:]
 
     def start_capture(self):
@@ -306,6 +319,13 @@ class NativeAudioWorker:
                     if self.closed or os.write(self.process.stdin.fileno(), b'S') != 1:
                         raise EOFError('Native capture could not start')
                     self.capture_started = True
+                    level = getattr(self, '_local_level', None)
+                    if level is not None and level != getattr(self, '_sent_local_level', None):
+                        try:
+                            if os.write(self.process.stdin.fileno(), bytes([level])) == 1:
+                                self._sent_local_level = level
+                        except OSError:
+                            pass
 
     def set_local_level(self, level):
         if getattr(self, '_local_level', None) is None:
@@ -441,27 +461,61 @@ class NativeAudioWorker:
 
 
 class _MacSpeakerMute:
-    def __init__(self, helper):
+    def __init__(self, helper, *, mutes=None, outputs=None):
         self.helper = helper
         self.device = ''
+        self._mutes = mutes or SpeakerMutes()
+        self._outputs = outputs or (lambda: [])
 
     def _run(self, *args):
-        if not self.helper:
-            return ''
+        result = subprocess.run([self.helper, *args], capture_output=True, text=True, timeout=1.0)
+        if result.returncode != 0:
+            raise OSError('Mac speaker mute helper failed')
+        return result.stdout.strip()
+
+    def undo(self, device, _level):
+        if not any(row['id'] == device for row in self._outputs()):
+            return False
         try:
-            result = subprocess.run([self.helper, *args], capture_output=True, text=True, timeout=1.0)
-            return result.stdout.strip() if result.returncode == 0 else ''
+            self._run('restore-speaker-mute', device)
         except (OSError, subprocess.SubprocessError):
-            return ''
+            return False
+        return True
 
     def acquire(self):
-        self.device = self.device or self._run('mute-built-in-speakers')
-        return bool(self.device)
+        if self.device or not self.helper:
+            return bool(self.device)
+        still_muted = set()
+
+        def undo(device, level):
+            undone = self.undo(device, level)
+            if not undone:
+                still_muted.add(device)
+            return undone
+
+        self._mutes.undo(undo, now=True)
+        expected = next((row['id'] for row in self._outputs() if row.get('default')), '')
+        if expected in still_muted:
+            return False
+        if expected:
+            self._mutes.hold(expected, 0.)
+        try:
+            device = self._run('mute-built-in-speakers')
+        except (OSError, subprocess.SubprocessError) as error:
+            if expected:
+                self._mutes.release(expected, not isinstance(error, subprocess.TimeoutExpired))
+            return False
+        if expected and device != expected:
+            self._mutes.release(expected, True)
+        if device and device != expected:
+            self._mutes.hold(device, 0.)
+        self.device = device
+        return bool(device)
 
     def restore(self):
         if self.device:
             device, self.device = self.device, ''
-            self._run('restore-speaker-mute', device)
+            self._mutes.release(device, self.undo(device, 0.))
 
 
 def _read_app_build():
@@ -484,7 +538,7 @@ def _read_app_build():
 class MacAudioAdapter:
     supports_activity_refresh = True
 
-    def __init__(self, helper=None, *, supported=None, mac_version=None, app_build=None):
+    def __init__(self, helper=None, *, supported=None, mac_version=None, app_build=None, mutes=None):
         self.helper = str(helper or Path(sys.executable).parent / 'beamer-audio')
         if mac_version is None:
             try:
@@ -501,6 +555,7 @@ class MacAudioAdapter:
             _read_app_build() if app_build is None
             else (''.join(str(app_build).split()) or 'dev')
         )
+        self._mutes = mutes or SpeakerMutes()
         self.sources = ()
         self._all_captures = set()
         self._tap_only_captures = set()
@@ -520,6 +575,8 @@ class MacAudioAdapter:
         self.permission = 'not_determined' if self.supported else 'unavailable'
         self.mic_permission = 'not_determined' if self.supported else 'unavailable'
         self._permission_checks = {}
+        self._permission_rechecks = frozenset()
+        self._permission_check_failed = set()
         self._permission_generation = {}
         self._logged_system_audio_state = None
 
@@ -533,6 +590,14 @@ class MacAudioAdapter:
             self.last_error = ''
             self.permission = 'not_determined' if self.supported else 'unavailable'
         self.sources = sources
+
+    def installed(self):
+        return self.supported
+
+    @property
+    def sound_limit(self):
+        too_old = (0, 0) < self.mac_version < (14, 2)
+        return 'macos_14_2_required' if too_old and not self.supported else ''
 
     def _worker(self, arguments, **options):
         if not self.supported:
@@ -548,20 +613,27 @@ class MacAudioAdapter:
         commands = {
             'system_audio': ('system-audio-preflight',),
             'microphone': ('mic-preflight',),
-            None: ('system-audio-preflight', 'mic-preflight'),
+            None: PREFLIGHTS,
         }.get(key, ())
         with self._lock:
             for command in commands:
                 self._invalidate_permission_cache(command)
 
-    def _preflight(self, command):
+    def recheck_permissions(self):
+        self._permission_rechecks = frozenset(PREFLIGHTS)
+
+    def _preflight(self, command, *, background=False):
         now = time.monotonic()
         with self._lock:
-            checked, state = self._permission_checks.get(command, (float('-inf'), 'unavailable'))
+            checked, state, hold = self._permission_checks.get(
+                command, (float('-inf'), None, PERMISSION_REUSE_SECONDS))
             if not self.supported or self._closed:
                 return 'unavailable'
-            if now - checked < 2.0:
+            relaxed = background and command not in self._permission_rechecks
+            if now - checked < (hold if relaxed else PERMISSION_REUSE_SECONDS):
                 return state
+            self._permission_rechecks -= {command}
+            previous = state
             generation = self._permission_generation.get(command, 0)
         try:
             result = subprocess.run([self.helper, command], capture_output=True, timeout=1,
@@ -569,12 +641,23 @@ class MacAudioAdapter:
             state = result.stdout.decode('ascii').strip()
         except (OSError, ValueError, subprocess.SubprocessError):
             state = 'unavailable'
+            failed = True
+        else:
+            failed = False
         if state not in ('ready', 'denied', 'not_determined', 'unavailable', 'mic_entitlement'):
             state = 'unavailable'
         should_log = False
         with self._lock:
             if not self._closed and self._permission_generation.get(command, 0) == generation:
-                self._permission_checks[command] = now, state
+                if failed and previous == 'ready' and command not in self._permission_check_failed:
+                    self._permission_check_failed.add(command)
+                    self._permission_checks[command] = now, previous, PERMISSION_REUSE_SECONDS
+                    return previous
+                if not failed:
+                    self._permission_check_failed.discard(command)
+                hold = (min(hold * 2, PERMISSION_BACKGROUND_REUSE_SECONDS) if state == previous
+                        else PERMISSION_REUSE_SECONDS)
+                self._permission_checks[command] = now, state, hold
                 if command == 'system-audio-preflight' and self._logged_system_audio_state != state:
                     self._logged_system_audio_state = state
                     should_log = True
@@ -585,11 +668,18 @@ class MacAudioAdapter:
             )
         return state
 
-    def system_audio_permission(self):
-        return self._preflight('system-audio-preflight')
+    def system_audio_permission(self, *, background=False):
+        return self._preflight('system-audio-preflight', background=background)
 
-    def mic_permission_status(self):
-        return self._preflight('mic-preflight')
+    def _require_system_audio(self):
+        permission = 'denied' if self._closed else self.system_audio_permission()
+        if permission in ('denied', 'not_determined'):
+            raise PermissionError('System audio permission is not granted')
+        if permission != 'ready':
+            raise OSError('System audio permission could not be checked')
+
+    def mic_permission_status(self, *, background=False):
+        return self._preflight('mic-preflight', background=background)
 
     def request_automatic_permission(self, direction, _endpoint):
         if direction == 'mic_send':
@@ -626,7 +716,10 @@ class MacAudioAdapter:
                 self._monitor_retry_at = now + OUTPUT_MONITOR_RETRY_SECONDS
                 self._output_monitor = OutputMonitor([self.helper, 'outputs-watch'],
                     on_change=self._outputs_changed, close_fds=False)
-            return self._output_monitor.snapshot()
+            outputs = self._output_monitor.snapshot()
+            self._mutes.devices_changed((row['id'] for row in outputs),
+                                        _MacSpeakerMute(self.helper, outputs=lambda: outputs).undo)
+            return outputs
 
     def set_outputs_changed(self, callback):
         self._outputs_changed = callback
@@ -706,7 +799,7 @@ class MacAudioAdapter:
         tap_only = feature_flags.AUDIO_SWITCH_ENABLED and available and self._tap_only_clock_supported()
         blockers = {}
         if available and probe_mic:
-            permission = self._preflight('mic-preflight')
+            permission = self._preflight('mic-preflight', background=True)
             if permission == 'mic_entitlement':
                 blockers['mic_send'] = permission
                 permission = 'unavailable'
@@ -752,7 +845,7 @@ class MacAudioAdapter:
             state.update(virtual_mic_output=target.get('id', ''),
                          virtual_mic_input_name=target.get('name', ''),
                          sound_capture_endpoint=clock,
-                         automatic_permission=(self.system_audio_permission()
+                         automatic_permission=(self.system_audio_permission(background=True)
                                                if clock or state['tap_only_clock_available'] else 'unavailable'))
         return state
 
@@ -760,8 +853,7 @@ class MacAudioAdapter:
         if tap_only_clock and not feature_flags.AUDIO_SWITCH_ENABLED:
             raise OSError('Standalone audio capture is disabled')
         with self._lock:
-            if self._closed or self.system_audio_permission() != 'ready':
-                raise PermissionError('System audio permission is not granted')
+            self._require_system_audio()
             if tap_only_clock:
                 if not self._tap_only_clock_supported():
                     raise OSError('Tap-only capture requires macOS 14.4')
@@ -778,12 +870,11 @@ class MacAudioAdapter:
             return worker
 
     def control_speaker_mute(self):
-        return _MacSpeakerMute(self.helper)
+        return _MacSpeakerMute(self.helper, mutes=self._mutes, outputs=self.enumerate_outputs)
 
     def capture_approved_app(self, pids, endpoint, *, tap_only_clock=False):
         with self._lock:
-            if self._closed or self.system_audio_permission() != 'ready':
-                raise PermissionError('System audio permission is not granted')
+            self._require_system_audio()
             if tap_only_clock and (not feature_flags.AUDIO_SWITCH_ENABLED or not self._tap_only_clock_supported()):
                 raise OSError('Tap-only capture is unavailable')
             clock = ['--clock-mode', 'tap-only'] if tap_only_clock else ['--capture-clock', endpoint]
@@ -794,8 +885,7 @@ class MacAudioAdapter:
         if not feature_flags.audio_mixer_enabled():
             raise OSError('Per-programme audio capture is disabled')
         with self._lock:
-            if self._closed or self.system_audio_permission() != 'ready':
-                raise PermissionError('System audio permission is not granted')
+            self._require_system_audio()
             if not pids or len(pids) > 32 or any(type(pid) is not int or pid <= 0 for pid in pids):
                 raise ValueError('Choose between one and 32 source process IDs')
             use_tap_only = self._tap_only_clock_supported() if tap_only_clock is None else bool(tap_only_clock)
@@ -815,8 +905,7 @@ class MacAudioAdapter:
         if not feature_flags.audio_mixer_enabled():
             raise OSError('Per-programme audio capture is disabled')
         with self._lock:
-            if self._closed or self.system_audio_permission() != 'ready':
-                raise PermissionError('System audio permission is not granted')
+            self._require_system_audio()
             use_tap_only = self._tap_only_clock_supported() if tap_only_clock is None else bool(tap_only_clock)
             if not use_tap_only and self._has_live_workers(self._players):
                 raise OSError('Stop Beamer playback before capturing all apps')

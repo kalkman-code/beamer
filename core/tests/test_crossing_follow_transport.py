@@ -4,9 +4,11 @@ import unittest
 from unittest import mock
 
 from core import crossing_follow, protocol, return_edge, settings_sync
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, Initiator, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class CrossingFollowTransportTests(unittest.TestCase):
     def test_synced_rig_left_edge_returns_after_notch_and_normal_entry(self):
         leader, follower = protocol.id_text(B), protocol.id_text(HERE)

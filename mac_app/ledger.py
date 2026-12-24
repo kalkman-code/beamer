@@ -465,7 +465,7 @@ class Row(AppKit.NSView):
         tiles, own = ways.derive_layout(settings, gap=0), settings.get("machine_id")
         contact = ways._rect_contact(tiles[own], tiles[self.peer]) if own in tiles and self.peer in tiles else None
         self.side = contact[0] if contact and contact[0] != "corner" else ""
-        name = self.control._peer_label(settings["peers"], self.peer) or peerlist.UNNAMED
+        name = self.control._peer_label(settings["peers"], self.peer) or tr(peerlist.UNNAMED)
         linked = self.control._live(self.peer)
         out = entry.get("left_out") is True or entry.get("in_use", True) is False
         inert = out or self.ledger.read_only
@@ -537,7 +537,7 @@ class Row(AppKit.NSView):
 
     @objc.python_method
     def _holder(self, state):
-        return self.control._peer_label(self.settings["peers"], state.get("by")) or peerlist.UNNAMED
+        return self.control._peer_label(self.settings["peers"], state.get("by")) or tr(peerlist.UNNAMED)
 
     @objc.python_method
     def _refresh_chips(self, name, out):

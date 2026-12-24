@@ -20,11 +20,11 @@ def windows_display(display):
     matches = []
 
     def collect(monitor, _dc, _rect, _data):
-        info, device = desktop.MONITORINFOEX(), desktop.DISPLAY_DEVICE()
-        info.cbSize, device.cb = c.sizeof(info), c.sizeof(device)
-        if (desktop.user32.GetMonitorInfoW(monitor, c.byref(info))
-                and desktop.user32.EnumDisplayDevicesW(info.szDevice, 0, c.byref(device), 1)
-                and device.DeviceID):
+        info = desktop.MONITORINFOEX()
+        info.cbSize = c.sizeof(info)
+        device = (desktop.monitor_device(info.szDevice)
+                  if desktop.user32.GetMonitorInfoW(monitor, c.byref(info)) else None)
+        if device is not None and device.DeviceID:
             key = 'win:' + hashlib.sha256(device.DeviceID.encode('utf-8')).hexdigest()
             if display is None or key == display:
                 rect = info.rcMonitor

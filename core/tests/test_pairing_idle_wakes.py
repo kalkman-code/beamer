@@ -10,8 +10,10 @@ from unittest import mock
 
 from core import pairing
 from core.pairing import PairingService
+from core.tests import made_up_time
 
 
+@made_up_time.each_test
 class PairingIdleWakeTests(unittest.TestCase):
     def make_service(self):
         return PairingService(

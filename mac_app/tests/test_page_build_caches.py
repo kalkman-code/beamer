@@ -19,6 +19,7 @@ AppKit.NSApplication.sharedApplication()
 
 import theme
 import widgets
+from core.tests import waiting
 
 
 class FaceCacheTests(unittest.TestCase):
@@ -80,6 +81,13 @@ def _dispose_control(control):
     gc.collect()
 
 
+def _reclaimed(ref):
+    drain(.01)
+    with objc.autorelease_pool():
+        gc.collect()
+    return ref() is None
+
+
 class LaunchPrewarmTests(unittest.TestCase):
     def control(self, stack):
         from mac_app.tests.test_window_geometry import offscreen_control_window
@@ -94,9 +102,7 @@ class LaunchPrewarmTests(unittest.TestCase):
         with ExitStack() as stack:
             control = self.control(stack)
             control.prewarm_page(kvm_bridge_app.WARM_FIRST[0], delay=0)
-            deadline = NSDate.dateWithTimeIntervalSinceNow_(30)
-            while "crossing" not in control.pages and NSDate.date().compare_(deadline) < 0:
-                drain(.01)
+            waiting.until(lambda: drain(.01) or "crossing" in control.pages, "crossing was never built")
             self.assertIn("crossing", control.pages)
             self.assertIsNone(control._prewarm_timer)
             self.assertNotIn("crossing", control._visited_pages)
@@ -110,14 +116,12 @@ class LaunchPrewarmTests(unittest.TestCase):
         with ExitStack() as stack:
             control = self.control(stack)
             control.prewarm_page("crossing", delay=0)
-            while not control._page_steps.get("crossing"):
-                drain(.002)
+            control._prewarm_timer.fire()
             started = control._page_steps["crossing"]
             control._start_page_warming()
-            drain(.05)
+            control._prewarm_timer.fire()
             self.assertIsNone(control._prewarm_timer)
-            if "crossing" not in control.pages:
-                self.assertIs(control._page_steps.get("crossing"), started)
+            self.assertIs(control._page_steps.get("crossing"), started)
 
     def test_unknown_or_built_pages_are_not_scheduled(self):
         with ExitStack() as stack:
@@ -211,7 +215,7 @@ class ControlWindowReclamationTests(unittest.TestCase):
 
             def fake_probe(_key, audio_helper=None):
                 started.set()
-                release.wait(5)
+                waiting.happened(release)
                 try:
                     return True
                 finally:
@@ -223,7 +227,7 @@ class ControlWindowReclamationTests(unittest.TestCase):
                     control._permission_probe_fn = None
                     with mock.patch.object(control.window, "isVisible", return_value=True):
                         control._fresh_probe_state("input_monitoring", "denied")
-                    self.assertTrue(started.wait(5))
+                    self.assertTrue(waiting.happened(started))
                     control_ref = objc.WeakRef(control)
                     control.dispose()
                     del control
@@ -232,12 +236,8 @@ class ControlWindowReclamationTests(unittest.TestCase):
                 with objc.autorelease_pool():
                     gc.collect()
                 release.set()
-                self.assertTrue(done.wait(5))
-                drain(.05)
-        gc.collect()
-        with objc.autorelease_pool():
-            gc.collect()
-        self.assertIsNone(control_ref())
+                self.assertTrue(waiting.happened(done))
+        waiting.until(lambda: _reclaimed(control_ref), "ControlWindow was retained by its probe")
 
         with ExitStack() as stack:
             started = threading.Event()
@@ -247,13 +247,13 @@ class ControlWindowReclamationTests(unittest.TestCase):
 
             def fake_request(_direction, _endpoint):
                 started.set()
-                release.wait(5)
+                waiting.happened(release)
                 done.set()
 
             with objc.autorelease_pool():
                 control = offscreen_control_window(paired=True, cleanup=stack.callback, preload=False)
                 control._start_audio_permission_request("system_audio", "out", fake_request)
-                self.assertTrue(started.wait(5))
+                self.assertTrue(waiting.happened(started))
                 control_ref = objc.WeakRef(control)
                 control.dispose()
                 del control
@@ -262,12 +262,8 @@ class ControlWindowReclamationTests(unittest.TestCase):
             with objc.autorelease_pool():
                 gc.collect()
             release.set()
-            self.assertTrue(done.wait(5))
-            drain(.05)
-        gc.collect()
-        with objc.autorelease_pool():
-            gc.collect()
-        self.assertIsNone(control_ref())
+            self.assertTrue(waiting.happened(done))
+        waiting.until(lambda: _reclaimed(control_ref), "ControlWindow was retained by its audio request")
 
         with ExitStack() as stack:
             with objc.autorelease_pool():

@@ -13,6 +13,7 @@ from core.file_transfer import FileTransfers
 from core.link import OutboundLink
 from core.tests.responder_harness import B, CAPS, HERE, TOKENS, Machine, entry, wait_for
 from core.tests.test_link import Side
+from core.tests import waiting
 
 
 class EncryptedFileLoopbackTests(unittest.TestCase):
@@ -52,7 +53,7 @@ class EncryptedFileLoopbackTests(unittest.TestCase):
         self.addCleanup(self.link.stop)
         self.link.start()
         self.assertTrue(wait_for(lambda: self.reconnections >= 1))
-        self.assertTrue(self.incoming_ready.wait(3), "responder file capability was not registered")
+        self.assertTrue(waiting.happened(self.incoming_ready), "responder file capability was not registered")
 
     def incoming_changed(self, peer, up):
         if up:

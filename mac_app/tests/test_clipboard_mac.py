@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 import clipboard_mac
 from core import protocol
+from core.tests import waiting
 
 
 def tiny_png(width=2, height=2):
@@ -348,7 +349,7 @@ class OneAtATimeTests(unittest.TestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(5)
+            thread.join(waiting.HANG_SECONDS)
         self.assertEqual(self.board.most, 1)
 
 

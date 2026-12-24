@@ -165,6 +165,15 @@ class PortablePackagingTests(unittest.TestCase):
                 self.assertFalse(runtime_files - packaged,
                                  f'{spec.name} omits {sorted(map(str, runtime_files - packaged))}')
 
+    def test_neither_desktop_build_packs_the_test_sitecustomize(self):
+        for name in ('build.spec', 'build_portable.spec'):
+            with self.subTest(spec=name):
+                tree = ast.parse((ROOT / 'win_app' / name).read_text(encoding='utf-8'))
+                analysis = next(node for node in ast.walk(tree)
+                                if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'Analysis')
+                excludes = next(keyword.value for keyword in analysis.keywords if keyword.arg == 'excludes')
+                self.assertIn('sitecustomize', ast.literal_eval(excludes))
+
     def test_runtime_only_hook_is_not_an_installed_module_probe(self):
         from tools.import_probe import module_names
         self.assertNotIn('portable_storage', module_names('win'))

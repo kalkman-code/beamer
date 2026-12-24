@@ -3,10 +3,12 @@
 import unittest
 
 from core import protocol, receiver, ways
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, HERE, TOKENS, Machine, entry, wait_for
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class ScreenNumberTests(unittest.TestCase):
     def test_numbers_follow_map_order_even_with_split_display_offsets(self):
         from core.identify_screens import display_numbers
@@ -25,6 +27,7 @@ class ScreenNumberTests(unittest.TestCase):
         self.assertEqual(display_numbers(None), {"0": 1})
 
 
+@made_up_time.each_test
 class IdentifyProtocolTests(unittest.TestCase):
     def test_message_round_trips_without_changing_wire_version(self):
         labels = {"1": 1, "0": 2}
@@ -47,6 +50,7 @@ class IdentifyProtocolTests(unittest.TestCase):
             self.assertIsNone(protocol.read_identify_screens(message))
 
 
+@made_up_time.each_test
 class IdentifyLinkTests(unittest.TestCase):
     def test_older_outbound_peer_is_a_successful_no_op(self):
         link = Side().link()

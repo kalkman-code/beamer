@@ -244,6 +244,10 @@ class SignExistingTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1]
         shutil.copy2(source / "build_dmg.sh", self.mac / "build_dmg.sh")
         shutil.copy2(source / "plist_check.py", self.mac / "plist_check.py")
+        (self.root / "tools").mkdir()
+        shutil.copy2(source.parent / "tools/run_folder.sh", self.root / "tools/run_folder.sh")
+        self.runs = self.root / "run folders"
+        self.runs.mkdir()
         signer = self.mac / "sign_app.sh"
         signer.write_text((source / "sign_app.sh").read_text().replace("/usr/libexec/PlistBuddy", "PlistBuddy"))
         signer.chmod(0o755)
@@ -469,7 +473,7 @@ class SignExistingTests(unittest.TestCase):
                    BEAMER_SIGN_KEYCHAIN=str(self.root / "managed.keychain-db") if keychain else "",
                    BEAMER_SIGN_KEYCHAIN_IDENTITY=self.identity if keychain else "",
                    PLIST_CHECK_SCRIPT=str(self.mac / "plist_check.py"),
-                   TMPDIR=str(self.root))
+                   TMPDIR=str(self.root), BEAMER_RUN_ROOT=str(self.runs))
         env.update(extra_env)
         return env
 
@@ -750,7 +754,7 @@ class SignExistingTests(unittest.TestCase):
         probe = source[source.index('\nPROBE_APP="$STAGING_DIR/Beamer Rosetta Probe.app"'):
                        source.index("\nPROBE_FAILED=0")]
         # Exercise both signing calls without compiling or running either app bundle.
-        script = "set -euo pipefail\n" + (first + ("" if app_only else probe)).replace(
+        script = "set -euo pipefail\nretire_probe_app() { :; }\n" + (first + ("" if app_only else probe)).replace(
             "/usr/libexec/PlistBuddy", "PlistBuddy")
         env = self.sign_env(SCRIPT_DIR=str(self.mac), STAGING_DIR=str(self.root),
                             RELEASE=str(int(release_dmg)), APP_ONLY=str(int(app_only)),
@@ -764,7 +768,8 @@ class SignExistingTests(unittest.TestCase):
                                 'for output; do :; done\ntouch "$output"\n')
             dmgbuild.chmod(0o755)
             env.update(DMG=str(self.root / "Beamer.dmg"), VERSION="1.6.0-test", BEAMER_BUILD="42",
-                       RELEASE_DIR=str(self.root / "release"))
+                       RELEASE_DIR=str(self.root / "release"), MAC_ZIP=str(self.root / "Beamer-mac.zip"))
+            (self.root / "Beamer-mac.zip").write_text("fixture")
         return subprocess.run(["/bin/bash", "-c", script], cwd=self.root, env=env,
                               capture_output=True, text=True)
 
@@ -1009,18 +1014,25 @@ class SignExistingTests(unittest.TestCase):
         self.assertIn("BEAMER_SIGN_EXISTING must be 0 or 1", result.stderr)
         self.assertFalse(self.trace.exists())
 
-    def test_signing_entry_has_only_guarded_staging_cleanup(self):
-        source = (Path(__file__).resolve().parents[1] / "sign_app.sh").read_text()
-        commands = [line.strip() for line in source.splitlines()
-                    if line.strip() and not line.lstrip().startswith("#")]
-        self.assertFalse(any(line == "cd" or line.startswith("cd ") for line in commands))
-        removals = [line for line in commands if line == "rm -rf -- \"${STAGING:?}\""]
-        self.assertEqual(len(removals), 1)
-        self.assertIn('STAGING="$(mktemp -d "${TMPDIR:-/tmp}/beamer-sign.XXXXXX")"', commands)
-        self.assertIn("trap cleanup EXIT", commands)
-        cleanup = commands.index("cleanup() {")
-        self.assertEqual(commands[cleanup + 1], removals[0])
-        self.assertFalse(any(re.search(r"(?<![\w-])rm\s", line) and line not in removals for line in commands))
+    def test_mac_build_and_signing_scripts_delete_nothing(self):
+        mac = Path(__file__).resolve().parents[1]
+        tools = mac.parent / "tools"
+        scripts = [*mac.glob("*.sh"), mac / "Install-Beamer-Mac.command", tools / "run_folder.sh",
+                   tools / "replace_mac_app.sh", tools / "rc_install_mac.sh", tools / "rc_rollback_mac.sh",
+                   tools / "mac_probe_signed.sh", tools / "sign_windows_from_mac.sh"]
+        for script in scripts:
+            for line in script.read_text().splitlines():
+                if not line.lstrip().startswith("#"):
+                    self.assertIsNone(re.search(r"(?<![\w-])(?:rm|rmdir|unlink)\s|\s-delete\b", line),
+                                      f"{script.name}: {line}")
+
+    def test_each_signing_run_keeps_its_own_finished_folder(self):
+        for expected in (1, 2):
+            result = self.run_sign(str(self.app))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            folders = sorted(self.runs.glob("*-beamer-sign-*"))
+            self.assertEqual(len(folders), expected)
+        self.assertEqual({(folder / "job-status.md").read_text() for folder in folders}, {"DONE\n"})
 
 
 class BundleAuditTests(unittest.TestCase):
@@ -1087,11 +1099,13 @@ class BundledBytecodeTests(unittest.TestCase):
         installer = package / "_distutils/command/install.py"
         installer.parent.mkdir()
         installer.write_text("# set base categor(y|ies)\nvalue = 1\n")
+        (app.parent / "removed").mkdir()
         script = (Path(__file__).resolve().parents[1] / "build_dmg.sh").read_text()
-        start = script.index('find "$APP" -name __pycache__')
+        start = script.index('REMOVED_COUNT=0\nset_aside() {')
         stop = script.index('.venv/bin/python3', start)
         subprocess.run(["/bin/bash", "-eu", "-c", script[start:stop]], check=True,
-                       env=dict(os.environ, APP=str(app)))
+                       env=dict(os.environ, APP=str(app), REMOVED_DIR=str(app.parent / "removed")))
+        self.assertEqual(len(list((app.parent / "removed").glob("*-tests"))), 2)
         self.assertFalse((package / "tests").exists())
         self.assertFalse((package / "_distutils/tests").exists())
         self.assertEqual(installer.read_text(), "# set base categories\nvalue = 1\n")

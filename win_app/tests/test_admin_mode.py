@@ -2,8 +2,11 @@ import subprocess
 import sys
 import unittest
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import admin_mode
 import autostart_win
@@ -53,7 +56,8 @@ class TaskStartTests(unittest.TestCase):
         import re
         setup = Path(__file__).parents[1].joinpath("Beamer-Setup.iss").read_text(encoding="utf-8")
         launches = re.findall(r'Parameters: "(--task-start[^"]*)"', setup)
-        self.assertEqual(len(launches), 4)
+        launches += re.findall(r"Beamer\.exe'\), '(--task-start[^']*)'", setup)
+        self.assertEqual(launches, ["--task-start", "--task-start", "--task-start --hidden"])
         from core import node_receiver_runtime, node_storage
         self.enterContext(patch.object(node_receiver_runtime, "startup_role", return_value={"role": "full"}))
         self.enterContext(patch.object(node_storage, "startup_role", return_value="full"))
@@ -69,7 +73,7 @@ class TaskStartTests(unittest.TestCase):
                 release.assert_called_once_with()
                 self.assertEqual(self.child.hidden, "--hidden" in command)
                 self.assertTrue(self.child.relaunched)
-        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(len(self.calls), 5)
         self.helper.assert_not_called()
 
     def test_explicit_off_and_wrong_task_never_run(self):

@@ -92,6 +92,8 @@ class WindowsUpdateInstallTests(unittest.TestCase):
         self.assertIn(self.digest, command)
         self.assertEqual(self.popen.call_args.kwargs['stdin'], subprocess.DEVNULL)
         self.assertNotEqual(self.popen.call_args.kwargs['creationflags'], 0)
+        self.assertEqual(self.popen.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+        self.assertEqual(Path(self.popen.call_args.kwargs['cwd']), self.updates)
         self.assertFalse(prepared.cleanup())
         with self.assertRaisesRegex(OSError, 'already launched'):
             prepared.launch()
@@ -311,12 +313,41 @@ class WindowsUpdateInstallTests(unittest.TestCase):
         prepared = self.prepare()
         self.popen.side_effect = None
         self.popen.return_value = self.process
-        with mock.patch.object(update_install.time, 'monotonic', side_effect=[0, 6]), \
+        with mock.patch.object(update_install.time, 'monotonic', side_effect=[0, 31]), \
                 mock.patch.object(update_install.time, 'sleep'):
             with self.assertRaisesRegex(OSError, 'ready'):
                 prepared.launch()
         self.assertTrue(self.process.terminated)
         self.assertFalse(prepared.helper.parent.exists())
+
+    def test_helper_on_a_slow_computer_may_take_longer_than_five_seconds(self):
+        prepared = self.prepare()
+        self.popen.side_effect = None
+        self.popen.return_value = self.process
+        clock = [0.]
+
+        def wait(_seconds):
+            clock[0] += 5
+            if clock[0] >= 25:
+                self.start_helper(['-File', str(prepared.helper)])
+
+        with mock.patch.object(update_install.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(update_install.time, 'sleep', side_effect=wait):
+            self.assertIs(prepared.launch(), True)
+
+    def test_receipt_held_for_a_moment_by_a_virus_scanner_is_read_again(self):
+        prepared = self.prepare()
+        read, held = Path.read_text, []
+
+        def scanned(path, *arguments, **options):
+            if path.name == 'ready.json' and not held:
+                held.append(path)
+                raise PermissionError(13, 'Permission denied', str(path))
+            return read(path, *arguments, **options)
+
+        with mock.patch.object(Path, 'read_text', scanned):
+            self.assertIs(prepared.launch(), True)
+        self.assertEqual(len(held), 1)
 
     def test_changed_ready_receipt_is_not_accepted(self):
         prepared = self.prepare()
@@ -341,6 +372,39 @@ class WindowsUpdateInstallTests(unittest.TestCase):
         self.assertNotIn("Set-Content -LiteralPath (Join-Path $Stage 'ready.json')", script)
         self.assertNotIn("Set-Content -LiteralPath (Join-Path $Stage 'result.json')", script)
         prepared.cleanup()
+
+    def test_every_quote_mark_powershell_knows_is_kept_as_text(self):
+        for mark in "'\u2018\u2019\u201a\u201b":
+            with self.subTest(mark=ascii(mark)):
+                self.assertEqual(update_install._quote(f"C:\\O{mark}Brien"), f"'C:\\O{mark}{mark}Brien'")
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows PowerShell')
+    def test_rollback_passes_over_a_file_explorer_holds_that_did_not_change(self):
+        prepared = self.prepare()
+        script = prepared.helper.read_text(encoding='utf-8-sig').replace('\r\n', '\n')
+        prepared.cleanup()
+        digest = script[script.index('function Read-Digest'):]
+        digest = digest[:digest.index('\n}') + 2]
+        start = script.index("            foreach ($item in Get-ChildItem -LiteralPath $restore -Force) {")
+        loop = script[start:script.index('            $restored =', start)]
+        directory, restore = self.root / 'app', self.root / 'restore'
+        for folder, version in ((directory, 'new'), (restore, 'old')):
+            folder.mkdir()
+            (folder / 'BeamerShell-0.dll').write_text('same')
+            (folder / 'LICENSE').write_text(version)
+        command = '\n'.join((
+            "$ErrorActionPreference = 'Stop'", digest,
+            f"$directory = {update_install._quote(directory)}", f"$restore = {update_install._quote(restore)}",
+            "$held = [IO.File]::Open((Join-Path $directory 'BeamerShell-0.dll'), 'Open', 'Read', 'Read')",
+            "try {", loop, "} finally { $held.Dispose() }"))
+        path = self.root / 'rollback.ps1'
+        path.write_text(command, encoding='utf-8-sig')
+        result = subprocess.run([
+            os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(path)],
+            capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((directory / 'LICENSE').read_text(), 'old')
 
     def test_launch_ignores_partial_temporary_receipt_until_atomic_publication(self):
         prepared = self.prepare()
@@ -382,19 +446,18 @@ class WindowsUpdateInstallTests(unittest.TestCase):
         self.assertNotIn('CreateFromDirectory', script)
         self.assertNotIn('settings.json', script)
         self.assertIn('ExtractToDirectory', script)
-        self.assertNotIn('Start-Process -FilePath $RunningExe', script)
+        self.assertEqual(script.count('Start-Process -FilePath $RunningExe'), 1)
+        self.assertLess(script.index('} elseif ($closed) {'), script.index('Start-Process -FilePath $RunningExe'))
         rollback = script[script.index('if ($installationStarted -and $backupValid)'):]
         self.assertLess(rollback.index('-ieq (Split-Path -Parent $Stage)) { continue }'), rollback.index('-Recurse -Force'))
         prepared.cleanup()
 
     def test_installer_relaunch_requires_signed_updater_and_matching_destination(self):
         text = (Path(__file__).parents[1] / 'Beamer-Setup.iss').read_text(encoding='utf-8')
-        run = text[text.index('[Run]'):text.index('[UninstallRun]')]
-        self.assertIn('#ifdef SignInstaller', run)
-        self.assertIn('Check: IsUpdateRelaunch', run)
-        self.assertRegex(run, r'Parameters: "--task-start --hidden";.*Check: IsUpdateRelaunch')
-        self.assertIn('Check: IsUpdateRelaunch', run.split('#endif')[0])
-        self.assertIn('runasoriginaluser', run)
+        relaunch = text[text.index('procedure RelaunchBeamer;'):text.index('procedure CurStepChanged(')]
+        self.assertEqual(relaunch.count('#ifdef SignInstaller'), 2)
+        self.assertIn('if not (IsUpdateRelaunch or IsSilentUpgrade) then Exit;', relaunch)
+        self.assertRegex(relaunch, r"ExecAsOriginalUser\(.*'--task-start --hidden'")
         self.assertIn('{param:RELAUNCH|0}', text)
         self.assertIn('{param:UPDATEEXE|}', text)
         self.assertIn('Update destination differs from the running Beamer installation', text)

@@ -12,6 +12,7 @@ from unittest import mock
 
 from core import protocol
 from core import link_trace
+from core.tests import made_up_time
 
 
 class Clock:
@@ -22,6 +23,7 @@ class Clock:
         return self.now
 
 
+@made_up_time.each_test
 class TraceTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -160,6 +162,7 @@ class TraceTests(unittest.TestCase):
         self.assertGreater(len(self.trace.events), 0)
 
 
+@made_up_time.each_test
 class FaultTests(unittest.TestCase):
     def setUp(self):
         for name, value in (("_active", weakref.WeakSet()), ("_closed", deque(maxlen=16)),
@@ -271,6 +274,7 @@ class FaultTests(unittest.TestCase):
         self.assertLessEqual(len(connections), 4)
 
 
+@made_up_time.each_test
 class WindowsQueueTests(unittest.TestCase):
     def test_estats_reads_enabled_output_queue_with_correct_abi_and_endpoint(self):
         import ctypes
@@ -304,6 +308,7 @@ class WindowsQueueTests(unittest.TestCase):
             self.assertFalse(api.SetPerTcpConnectionEStats.called)
 
 
+@made_up_time.each_test
 class LoopbackTraceTests(unittest.TestCase):
     def test_reconnect_publishes_its_new_recorder_before_callbacks_can_enqueue(self):
         from types import SimpleNamespace
@@ -406,6 +411,7 @@ class LoopbackTraceTests(unittest.TestCase):
             Path(destination).write_text(json.dumps(samples, indent=2) + "\n", encoding="utf-8")
 
 
+@made_up_time.each_test
 class AdapterTraceTests(unittest.TestCase):
     def test_tap_watchdog_dumps_after_releasing_input_with_its_actual_reason(self):
         import threading
@@ -427,6 +433,8 @@ class AdapterTraceTests(unittest.TestCase):
         item._hid_unseen_since = 95.0
         item.logger = mock.Mock()
         item.event_tap = None
+        item._check_away_allowed = lambda: None
+        item._tap_enabled = lambda _tap: None
         item.quartz = SimpleNamespace(CGEventSourceSecondsSinceLastEventType=lambda *_args: 0.0,
                                      kCGEventSourceStateHIDSystemState=0, kCGAnyInputEventType=0)
         def release():

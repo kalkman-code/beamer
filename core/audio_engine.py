@@ -114,7 +114,7 @@ class _Source:
         'received': 0, 'played': 0, 'plc': 0, 'silence': 0,
         'lost': 0, 'late': 0, 'shed': 0, 'peak_queue': 0,
         'delay_ms': MIN_DELAY * 1000, 'jitter_ms': 0.0,
-        'resets': 0, 'drift_corrections': 0, 'buffer_holds': 0, 'missing': 0,
+        'resets': 0, 'drift_corrections': 0, 'buffer_holds': 0, 'missing': 0, 'stalled': 0,
     })
     finished_at: int | None = None
     started: bool = False
@@ -347,6 +347,8 @@ class AudioMixer:
                     else:
                         source.decoder.decode(b'')
                         source.stats['missing'] += 1
+                        if not source.frames:
+                            source.stats['stalled'] += 1
                     source.next_seq += 1
                 for seq in [seq for seq in source.frames if seq < source.next_seq]:
                     source.frames.pop(seq)
@@ -546,6 +548,8 @@ class AudioMixer:
                 # Later frames already queued: this one is lost, which says nothing
                 # about spare buffer, so the shrink window keeps running.
                 source.stats['missing'] += 1
+                if not source.frames:
+                    source.stats['stalled'] += 1
             source.last_impairment = now
             source.loss_streak += 1
             if source.loss_streak <= MAX_PLC:
@@ -775,6 +779,7 @@ class SourceBusMixer:
         self.queue_limit = int(queue_limit)
         self._inputs: dict[str, _ProgrammeInput] = {}
         self._bus_levels: dict[str, float] = {}
+        self.dropped = 0
 
     def add_input(self, input_id: str, destination: str, *, gain: float = 1.0, muted: bool = False):
         if not isinstance(input_id, str) or not input_id:
@@ -844,6 +849,7 @@ class SourceBusMixer:
         if helper_id is None:
             if len(entry.queue) >= self.queue_limit:
                 entry.dropped += 1
+                self.dropped += 1
             entry.queue.append(frame)
             return
         if not isinstance(helper_id, str) or not helper_id:
@@ -856,6 +862,7 @@ class SourceBusMixer:
             entry.helper_queues[helper_id] = queue
         if len(queue) >= self.queue_limit:
             entry.dropped += 1
+            self.dropped += 1
         queue.append(frame)
 
     def _pop_programme_frame(self, entry: _ProgrammeInput) -> bytes | None:

@@ -4,9 +4,11 @@ them, and the capabilities a linked peer announced."""
 import unittest
 
 from core import protocol, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import B, Initiator, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class AccessorTests(unittest.TestCase):
     def test_the_book_gives_the_zones_it_holds(self):
         machine = Machine([entry(B, "Peer")], zones=[{"peer": protocol.id_text(B), "kind": "edge"}])

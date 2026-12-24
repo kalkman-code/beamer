@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
+from core.tests import waiting
 
 try:
     from PySide6.QtGui import QGuiApplication
@@ -38,7 +39,7 @@ class X11SelectionTests(unittest.TestCase):
         ], stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(owner.stdout.readline().strip(), "ready")
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while clipboard_x11.change_stamp() == before and time.monotonic() < deadline:
                 app.processEvents()
                 time.sleep(0.001)
@@ -54,7 +55,7 @@ class X11SelectionTests(unittest.TestCase):
         finally:
             if owner.poll() is None:
                 owner.terminate()
-            owner.wait(timeout=3)
+            owner.wait(waiting.HANG_SECONDS)
             owner.stdout.close()
             app.clipboard().clear()
 

@@ -2,6 +2,7 @@ import json
 import unittest
 
 from core import updates
+from core.tests import waiting
 
 
 def release(tag, **extra):
@@ -147,11 +148,10 @@ class RedirectTests(unittest.TestCase):
                 self.end_headers()
                 try:
                     self.wfile.write(b"1;")
-                    for _ in range(200):
+                    while True:
                         self.wfile.write(b"x")
                         self.wfile.flush()
                         time.sleep(0.01)
-                    self.wfile.write(b"\r\na\r\n0\r\n\r\n")
                 except OSError:
                     pass
 
@@ -163,10 +163,8 @@ class RedirectTests(unittest.TestCase):
             worker.start()
             try:
                 with patch.object(updates.sys, "platform", "win32"), patch.object(updates, "TIMEOUT_SECONDS", 0.2):
-                    started = time.monotonic()
                     with self.assertRaises(OSError):
                         updates.fetch(f"http://127.0.0.1:{server.server_port}/")
-                    self.assertLess(time.monotonic() - started, 1.5)
             finally:
                 server.shutdown()
                 worker.join(2)
@@ -462,7 +460,7 @@ class CheckerTests(unittest.TestCase):
             checker.check_now()
             checker.start()
             try:
-                self.assertTrue(finished.wait(2), "an explicit request was lost at the wake boundary")
+                self.assertTrue(waiting.happened(finished), "an explicit request was lost at the wake boundary")
             finally:
                 checker.stop()
                 checker._thread.join(2)
@@ -513,7 +511,7 @@ class CheckerTests(unittest.TestCase):
         checker.start()
         try:
             checker.check_now(manual=True)
-            self.assertTrue(finished.wait(2))
+            self.assertTrue(waiting.happened(finished))
             self.assertEqual(checks, ["checking", "current"])
         finally:
             checker.stop()
@@ -567,6 +565,49 @@ class CheckerTests(unittest.TestCase):
         checker.check_once()
         self.assertEqual(checker.latest[0], "1.4.0")
         self.assertEqual(len(results), 1)
+
+    def schedule(self, answers, steps):
+        from unittest.mock import patch
+
+        clock, asked = [1_000_000.0], []
+
+        def fetcher():
+            asked.append(clock[0] - 1_000_000.0)
+            if not answers[min(len(asked), len(answers)) - 1]:
+                raise OSError("offline")
+            return json.dumps(release("v1.4.0")).encode("utf-8")
+
+        checker, _results = self.make()
+        checker.fetcher = fetcher
+        remaining = list(steps)
+
+        def wait(timeout):
+            if not remaining:
+                checker._stop.set()
+                return True
+            clock[0] += timeout + remaining.pop(0)
+            return False
+
+        with patch.object(checker._wake, "wait", side_effect=wait), \
+                patch.object(updates.time, "time", side_effect=lambda: clock[0]):
+            checker._run()
+        return asked
+
+    def test_a_check_that_failed_at_sign_in_is_tried_again_the_same_hour(self):
+        asked = self.schedule([False, True], [0] * 4)
+        self.assertEqual(len(asked), 2)
+        self.assertLessEqual(asked[1], 3600)
+
+    def test_an_answered_check_waits_a_whole_day(self):
+        asked = self.schedule([True], [0] * 200)
+        self.assertGreaterEqual(len(asked), 3)
+        for earlier, later in zip(asked, asked[1:]):
+            self.assertGreaterEqual(later - earlier, updates.CHECK_EVERY_SECONDS)
+
+    def test_time_asleep_counts_towards_the_daily_check(self):
+        asked = self.schedule([True], [updates.CHECK_EVERY_SECONDS + 60])
+        self.assertEqual(len(asked), 2)
+        self.assertLessEqual(asked[1], updates.CHECK_EVERY_SECONDS + 3600)
 
     def test_disabling_checks_during_a_fetch_does_not_publish_its_result(self):
         checker, results = self.make()

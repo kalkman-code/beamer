@@ -9,6 +9,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from core import feature_flags, picture_in_picture as pip, pinned_portal, protocol, setup_once
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, HERE, Machine, entry, wait_for
 from core.tests.test_link import Side
 
@@ -18,6 +19,7 @@ def setUpModule():
         raise AssertionError('PAIRED_SETUP_ENABLED must default to True')
 
 
+@made_up_time.each_test
 class SetupTests(TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -152,7 +154,7 @@ class SetupTests(TestCase):
         self.assertFalse(setup.follow_approval(service, self.b))
         service.respond_to_audio_approval.assert_not_called()
         self.assertTrue(setup.follow_approval(service, self.a))
-        service.respond_to_audio_approval.assert_called_once_with(self.a, "first", allow=True)
+        service.respond_to_audio_approval.assert_called_once_with(self.a, "first", allow=True, automatic=True)
         state.state, state.request = "waiting", "second"
         setup.follow_approval(service, self.a)
         notice.assert_not_called()
@@ -163,6 +165,20 @@ class SetupTests(TestCase):
         show.assert_not_called()
         responder.screen_consent_available.assert_not_called()
         self.assertFalse(setup.needs_poll())
+
+    def test_a_sound_request_that_needs_a_persons_yes_is_never_answered_for_them(self):
+        book = SimpleNamespace(peers=lambda: self.known[self.b])
+        setup = setup_once.DesktopSetup(setup_once.journal(self.root / "sound"), book, self.b,
+            Mock(), str, Mock(), Mock(), Mock(), Mock(), lambda: None)
+        service = Mock()
+        state = service.approvals.snapshot.return_value
+        state.state, state.revoked, state.save_pending, state.request = "incoming", False, False, "r1"
+        service.needs_sound_answer.return_value = True
+        self.assertFalse(setup.follow_approval(service, self.a))
+        service.respond_to_audio_approval.assert_not_called()
+        service.needs_sound_answer.return_value = False
+        self.assertTrue(setup.follow_approval(service, self.a))
+        service.respond_to_audio_approval.assert_called_once_with(self.a, "r1", allow=True, automatic=True)
 
     def test_follow_approval_clears_save_error_on_retry_success_and_approval(self):
         book = SimpleNamespace(peers=lambda: self.known[self.b])
@@ -720,6 +736,7 @@ class SetupTests(TestCase):
         self.assertFalse(fresh_target.media_allowed(self.a, self.key))
 
 
+@made_up_time.each_test
 class SetupTransportTests(TestCase):
     def connect(self, client_caps, server_caps):
         machine = Machine([entry(B, "Client", allow_drive=False)], caps=server_caps).start()

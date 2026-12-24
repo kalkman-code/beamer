@@ -198,6 +198,7 @@ class EndpointFailoverTests(unittest.TestCase):
         self.assertFalse(self.side.peer().get("dormant", False))
 
     def test_secure_endpoint_is_never_cached_or_retargeted(self):
+        self.link.uses_secure_service = True
         self.side.peer()["platform"] = "windows"
         self.learn("192.0.2.1", port=24822, platform="windows")
         self.learn("192.0.2.2", platform="windows")
@@ -224,6 +225,7 @@ class EndpointFailoverTests(unittest.TestCase):
         self.assertEqual(self.attempts, [("192.0.2.2", 24820)])
 
     def test_cached_windows_addresses_never_launch_secure_fallbacks(self):
+        self.link.uses_secure_service = True
         self.side.peer()["platform"] = "windows"
         self.learn("192.0.2.1", platform="windows")
         self.learn("192.0.2.2", platform="windows")

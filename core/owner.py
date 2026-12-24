@@ -369,6 +369,8 @@ class Owner:
             return actions
         if self._crossing_local or self.on is None or not self.sends("mouse"):
             self._crossing_local = not self._crossing_local
+            if not self._crossing_local and self.on in self._links and self.sends("mouse"):
+                return self._stay()
             return []
         if not supported:
             self.crossing_hold_reason = "unsupported"
@@ -685,7 +687,8 @@ class Owner:
             left = self.on
             actions = self._let_go_of(left, peer)
             self._arrive(peer, wait.reach)
-            self._chain = (*self._chain, peer)
+            back = self._chain.index(peer) if peer in self._chain else len(self._chain)
+            self._chain = (*self._chain[:back], peer)
             actions += self._clipboard_to(peer)
             if self.shared_pointer_mode and peer in self._shared_peers:
                 actions += self._shared_broadcast(peer)
@@ -1066,6 +1069,13 @@ class Owner:
         if not edge and peer in self._sent_home:
             return False
         return self._left_out.get(peer, 0) > self._clock()
+
+    def unblocked(self, peer):
+        if peer not in self._sent_home:
+            return []
+        self._sent_home.discard(peer)
+        self._left_out.pop(peer, None)
+        return self._refresh_reach()
 
     def _hold_back(self, peer, why):
         """`peer` is not asked again for as long as it would refuse: each push at its edge would

@@ -43,7 +43,7 @@ $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:BEAMER_SC_SCRIPT, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Script syntax errors' }
 $invokeSc = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-Sc'}, $true)
-$native = '"$env:SystemRoot\System32\sc.exe"'
+$native = "([Environment]::SystemDirectory + '\sc.exe')"
 if (-not $invokeSc -or -not $invokeSc.Extent.Text.Contains($native)) { throw 'Production Invoke-Sc changed shape' }
 . ([scriptblock]::Create($invokeSc.Extent.Text.Replace($native, "'" + $env:BEAMER_SC_RECORDER + "'")))
 $install = $ast.Find({param($n) $n -is [Management.Automation.Language.SwitchStatementAst]}, $true).Clauses |

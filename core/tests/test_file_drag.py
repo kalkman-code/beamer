@@ -14,6 +14,7 @@ from core import file_transfer, protocol
 from core.file_drag import CAPABILITIES, FileDrag
 from core.file_transfer import FileTransfers
 from core.tests.responder_harness import wait_for
+from core.tests import made_up_time, waiting
 
 
 PEER = b"p" * 16
@@ -80,6 +81,7 @@ class FakeNative:
                                 started=started, ended=ended, wait_file=wait_file))
 
 
+@made_up_time.each_test
 class FileDragTests(unittest.TestCase):
     def setUp(self):
         self.files = FakeFiles()
@@ -197,7 +199,7 @@ class FileDragTests(unittest.TestCase):
         self.native.starts[-1]["ended"](True)
         self.assertTrue(wait_for(lambda: self.files.drop_accepts == [(PEER, ident)]))
         self.files.rows[ident].update(state="complete", path="/received")
-        worker.join(1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual([(PEER, ident)], self.files.drop_accepts)
 
@@ -627,10 +629,10 @@ class FileDragTests(unittest.TestCase):
 
         worker = threading.Thread(target=wait)
         worker.start()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         self.assertFalse(done.is_set())
         self.files.rows[ident].update(state="complete", path="/received/Files")
-        self.assertTrue(done.wait(1))
+        self.assertTrue(waiting.happened(done))
         worker.join(1)
         self.assertEqual(Path("/received/Files/folder/item.txt"), result[0])
 
@@ -657,6 +659,7 @@ class FileDragTests(unittest.TestCase):
             self.drag.wait_file(ident, "item.txt", self.drag._session)
 
 
+@made_up_time.each_test
 class FileDragSourceConsentTests(unittest.TestCase):
     def setUp(self):
         self.destination = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
@@ -686,7 +689,7 @@ class FileDragSourceConsentTests(unittest.TestCase):
             finally:
                 done.set()
         self.files._put(run)
-        self.assertTrue(done.wait(3))
+        self.assertTrue(waiting.happened(done))
 
     def begin(self, home=False, peer=PEER):
         self.assertTrue(self.drag.begin(peer, [str(self.path)], home=home))
@@ -770,6 +773,7 @@ class FileDragSourceConsentTests(unittest.TestCase):
         self.assertEqual(self.payload, b"".join(base64.b64decode(data["bytes"]) for _peer, data in self.chunks()))
 
 
+@made_up_time.each_test
 class FileTransferDragManifestTests(unittest.TestCase):
     def setUp(self):
         self.destination = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
@@ -958,7 +962,7 @@ class FileTransferDragManifestTests(unittest.TestCase):
 
         worker = threading.Thread(target=promise)
         worker.start()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         self.assertFalse(done.is_set())
         self.service._receive_data(transfer, "chunk", {
             "offset": 0, "bytes": base64.b64encode(payload).decode("ascii"),
@@ -966,7 +970,7 @@ class FileTransferDragManifestTests(unittest.TestCase):
         self.assertEqual(len(payload), transfer["done"])
         self.assertFalse(done.is_set())
         self.service._receive_data(transfer, "finish", {"manifest": transfer["digest"]})
-        self.assertTrue(done.wait(1))
+        self.assertTrue(waiting.happened(done))
         worker.join(1)
         self.assertEqual("complete", transfer["state"])
         self.assertEqual(payload, result[0].read_bytes())
@@ -993,7 +997,7 @@ class FileTransferDragManifestTests(unittest.TestCase):
             drag.peer_down(PEER)
             cancelled = threading.Event()
             self.service._put(cancelled.set)
-            self.assertTrue(cancelled.wait(2))
+            self.assertTrue(waiting.happened(cancelled))
         row = self.service.snapshot()[0]
         self.assertEqual(("cancelled", "Cancelled", ""), (row["state"], row["error"], row["path"]))
         self.assertFalse(stage.exists())

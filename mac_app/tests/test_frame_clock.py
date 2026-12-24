@@ -11,6 +11,7 @@ import Quartz
 from unittest import mock
 
 from frame_clock import PREVIEW_MAX_RATE, FrameClock, set_divisor
+from core.tests import waiting
 
 
 class FrameClockTests(unittest.TestCase):
@@ -193,7 +194,7 @@ class FrameClockTests(unittest.TestCase):
         clock.start()
         self.assertTrue(clock.is_alive())
         run_loop = AppKit.NSRunLoop.mainRunLoop()
-        deadline = datetime.now() + timedelta(seconds=2)
+        deadline = datetime.now() + timedelta(seconds=waiting.HANG_SECONDS)
         while datetime.now() < deadline and len(calls) < 3:
             run_loop.runUntilDate_(AppKit.NSDate.dateWithTimeIntervalSinceNow_(0.01))
         screens = [int(screen.deviceDescription()["NSScreenNumber"])
@@ -216,7 +217,7 @@ class FrameClockTests(unittest.TestCase):
             screen.screens.return_value = []
             clock.start()
         run_loop = AppKit.NSRunLoop.mainRunLoop()
-        deadline = datetime.now() + timedelta(seconds=2)
+        deadline = datetime.now() + timedelta(seconds=waiting.HANG_SECONDS)
         while datetime.now() < deadline and len(calls) < 3:
             run_loop.runUntilDate_(AppKit.NSDate.dateWithTimeIntervalSinceNow_(0.01))
         self.assertGreaterEqual(len(calls), 3)

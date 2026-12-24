@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from core.audio_engine import AudioMixer, OutputLead
 from core.audio_runtime import PlaybackHub, SendStream, _output_lead
-from core.tests import test_audio_security
+from core.tests import test_audio_security, waiting
 from core import audio_runtime
 
 
@@ -503,14 +503,14 @@ class RuntimeTests(unittest.TestCase):
         thread = threading.Thread(target=collect, name='synthetic-audio-observer')
         thread.start()
         try:
-            self.assertTrue(copied.wait(1))
+            self.assertTrue(waiting.happened(copied))
             with patch.object(hub.stop, 'wait', side_effect=(False, True)), \
                     patch('core.audio_runtime.time.monotonic', return_value=1.04), \
                     patch('core.audio_runtime.time.monotonic_ns', return_value=1_040_000_000):
                 hub._run()
         finally:
             resume.set()
-            thread.join(1)
+            waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual(observed[0]['latency_count'], 1)
@@ -531,7 +531,7 @@ class RuntimeTests(unittest.TestCase):
         with patch('core.audio_runtime.sys.platform', platform), \
                 patch('core.audio_runtime.ctypes.CDLL', **library) as load:
             worker.start()
-            worker.thread.join(2)
+            waiting.ended(worker.thread)
         self.assertFalse(worker.thread.is_alive())
         self.assertEqual(len(observed), 1)
         self.assertEqual(observed[0][0], worker.thread.ident)
@@ -908,7 +908,7 @@ class RuntimeTests(unittest.TestCase):
             first = BlockingCapture()
             second = BlockingCapture()
             pump.add_programme('music', first, 'peer-a', gain=1.0)
-            self.assertTrue(first.reading.wait(1.0))
+            self.assertTrue(waiting.happened(first.reading))
             with pump.lock:
                 first_reader = pump._workers['music'][2]
             pump.add_programme('music', second, 'peer-a', gain=0.5)

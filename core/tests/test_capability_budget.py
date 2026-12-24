@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from core import beam_wire, portal_wire, protocol
+from core.tests import made_up_time
 
 
 def desktop_caps(platform):
@@ -29,6 +30,7 @@ def desktop_caps(platform):
                      OWN_PLATFORM='windows', platform_parts=SimpleNamespace(WAYLAND=False)))
 
 
+@made_up_time.each_test
 class CapabilityBudgetTests(unittest.TestCase):
     def test_mixed_version_links_only_use_the_capabilities_the_legacy_peer_saw(self):
         from core.tests.responder_harness import B, HERE, Machine, entry, wait_for

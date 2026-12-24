@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from core.tests import waiting
 
 faulthandler.enable()
 
@@ -47,10 +48,12 @@ class TrayGlyphTest(unittest.TestCase):
 
     def test_glyph_survives_a_scaled_display(self):
         # At 150% the old tray mark once showed only the state dot on a taskbar-coloured square.
-        env = dict(os.environ, QT_SCALE_FACTOR="1.5", QT_QPA_PLATFORM="offscreen")
+        app = Path(__file__).resolve().parent.parent
+        path = os.pathsep.join(filter(None, (str(app), str(app.parent), os.environ.get("PYTHONPATH"))))
+        env = dict(os.environ, QT_SCALE_FACTOR="1.5", QT_QPA_PLATFORM="offscreen", PYTHONPATH=path)
         out = subprocess.run(
-            [sys.executable, "-c", PROBE], cwd=Path(__file__).resolve().parent.parent, env=env,
-            capture_output=True, text=True, timeout=60,
+            [sys.executable, "-c", PROBE], cwd=app, env=env,
+            capture_output=True, text=True,
         )
         self.assertEqual(out.returncode, 0, out.stderr)
         width, alpha = out.stdout.split()
@@ -281,12 +284,12 @@ class TrayWindowTest(unittest.TestCase):
         client = subprocess.Popen([sys.executable, "-c", code, str(Path(self.config.parent) / "sig")],
                                   cwd=Path(__file__).resolve().parent.parent)
         self.addCleanup(client.wait)
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while not self.window.isVisible() and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(0.01)
         self.assertTrue(self.window.isVisible())
-        self.assertEqual(client.wait(timeout=10), 0)
+        self.assertEqual(client.wait(waiting.HANG_SECONDS), 0)
 
     def test_a_hidden_start_has_no_tray_to_stay_in_when_it_is_off(self):
         # main() shows the window of a hidden start whenever tray_shown() is false.

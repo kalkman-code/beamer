@@ -14,16 +14,20 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+import bridge
 import settings_store
+import windows_input
 from bridge import KVMController
 from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeQuartz, quiet_logger, stop_controller
 from core import protocol, receiver, return_edge, ways
+from core.tests import made_up_time
 from core.tests import responder_harness as harness
 from windows_input import WindowsInput
 
 PEER = harness.B
 PEER_TEXT = protocol.id_text(PEER)
 NOTCH = (656.0, 856.0)
+made_up_time.also.update((bridge, windows_input, settings_store))
 
 
 def zones(methods, parts=("middle",), corner="top_right"):
@@ -142,6 +146,7 @@ class SyncRearmsTheZonesTests(unittest.TestCase):
         self.assertEqual(wire.server.peers_changed.call_count, 1)
 
 
+@made_up_time.each_test
 class ChangesReachTheArmedZonesTests(unittest.TestCase):
     """A real responder with a peer driving this Mac: the zones armed for it follow the settings."""
 

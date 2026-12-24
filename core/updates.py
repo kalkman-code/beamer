@@ -29,6 +29,7 @@ RELEASES_PAGE = "https://github.com/kalkman-code/beamer/releases/latest"
 BETA_MANIFEST_URL = "https://beamerapp.co.uk/beta/1.6/manifest.json"
 TRUSTED_URLS = ("https://github.com/kalkman-code/beamer/", "https://beamerapp.co.uk/")
 CHECK_EVERY_SECONDS = 24 * 60 * 60
+RETRY_SECONDS = 15 * 60
 TIMEOUT_SECONDS = 10.0
 MAX_BYTES = 256 * 1024
 
@@ -326,11 +327,15 @@ class Checker:
             return None
 
     def _run(self):
+        checked = time.time()
         self.check_once()
         while not self._stop.is_set():
-            self._wake.wait(CHECK_EVERY_SECONDS)
+            woken = self._wake.wait(RETRY_SECONDS)
             self._wake.clear()
             manual = self._manual.is_set()
             if manual:
                 self._manual.clear()
-            self.check_once(manual=manual)
+            now = time.time()
+            if woken or manual or self._failed or not 0 <= now - checked < CHECK_EVERY_SECONDS:
+                checked = now
+                self.check_once(manual=manual)

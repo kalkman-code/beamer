@@ -32,10 +32,11 @@ import time
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import desktop_portal
+import linux_desktop
 import portal
 from capture_x11 import KEYCODE_OFFSET, LOCK_MASK, NUM_LOCK_MASK
 from core import peerlist
-from core.i18n import tr
+from core.i18n import N_, tr
 from core.return_edge import Rect
 from inject_x11 import (
     MAP,
@@ -64,6 +65,8 @@ RETRY_SECONDS = 5.0
 DEVICE_SECONDS = 2.0
 # How long input after a lock key Beamer played waits for the desktop to report the new locks.
 LOCK_SECONDS = 0.15
+RELEASE_SECONDS = 0.25
+REOPEN_SECONDS = 1.0
 # Caps Lock and Num Lock, as evdev numbers them.
 LOCK_KEYS = (58, 69)
 # Input waiting for the session beyond this is dropped, not queued without end.
@@ -82,11 +85,11 @@ BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112, "back": 0x113, "forwa
 DISCRETE_PER_CLICK = 120
 PIXELS_PER_CLICK = 40.0
 
-NO_PORTAL = ('This desktop cannot give Beamer remote keyboard and mouse control. This computer cannot receive input or share its clipboard.')
+NO_PORTAL = N_('This desktop cannot give Beamer remote keyboard and mouse control. This computer cannot receive input or share its clipboard.')
 REFUSED = peerlist.REMOTE_REFUSED
-ENDED = 'The desktop stopped letting Beamer control this computer: {detail}'
+ENDED = N_('The desktop stopped letting Beamer control this computer: {detail}')
 CLOSED = peerlist.REMOTE_CLOSED
-MISSING = 'Beamer cannot control this computer: {detail}'
+MISSING = N_('Beamer cannot control this computer: {detail}')
 
 # Called with one of the sentences above when the session cannot start or ends; set by the app.
 on_problem: Optional[Callable[[str], None]] = None
@@ -250,6 +253,9 @@ class Remote:
         self._retry_at = 0.0
         self._said_full = False
         self._generation = 0
+        self._reopening = False
+        self._previous = None
+        self._previous_until = 0.0
         self.stamp = 0  # never reset, so a new session cannot repeat a stamp a caller holds
         self._reset()
 
@@ -263,10 +269,14 @@ class Remote:
         self._devices: List[object] = []   # resumed, in the order they came
         self._added: List[object] = []
         self._keyboard_device = None
+        self._left_down = None
+        self._replacing_until: Optional[float] = None
+        self._replaced = False
+        self._released_at = float("-inf")
         self._sequence = 0
         self._eis_at: Optional[float] = None
         self._held: List[Callable] = []    # input waiting for the devices to resume
-        self.layout: Optional[WaylandLayout] = None
+        self._drop_layout()
         self.group = 0
         self.locks = 0
         self._locks_due: Optional[float] = None  # set while the desktop's word on a lock key is awaited
@@ -282,6 +292,12 @@ class Remote:
         self.changes = 0
         self.clipboard_write_stamp: Optional[int] = None
         self.offer: Dict[str, bytes] = {}
+
+    def _drop_layout(self) -> None:
+        layout, self.layout = getattr(self, "layout", None), None
+        close = getattr(getattr(layout, "keymap", None), "close", None)
+        if close is not None:
+            close()
 
     # -- from any thread ---------------------------------------------------------
 
@@ -402,7 +418,14 @@ class Remote:
     # -- the thread --------------------------------------------------------------
 
     def _run(self) -> None:
-        ended = False
+        offer = {}
+        while True:
+            again, offer = self._run_session(offer)
+            if not again:
+                return
+
+    def _run_session(self, offer: Dict[str, bytes]) -> Tuple[bool, Dict[str, bytes]]:
+        ended = again = False
         try:
             preflight = getattr(self._ei_factory, "preflight", None)
             try:
@@ -411,22 +434,45 @@ class Remote:
                 bus = self._connect()
             except Exception as exc:
                 # Missing libei or jeepney, or no session bus: no retry would find them.
-                raise _Problem(MISSING.format(detail=exc), terminal=True) from exc
-            self.portal = portal.Portal(bus, self._stopping.is_set)
-            self._open()
-            while not self._stopping.is_set():
-                self._wait()
-                for path, interface, member, body in self.portal.signals():
-                    self._signal(path, interface, member, body)
-                for event in self.ei.events():
-                    self._ei_event(event)
-                self._run_commands()
+                raise _Problem(tr(MISSING).format(detail=exc), terminal=True) from exc
+            self.portal = portal.Portal(bus, self._interrupted)
+            try:
+                self._open()
+                if offer and self.clipboard_enabled:
+                    try:
+                        self.set_selection(offer)
+                    except portal.PortalError:
+                        LOGGER.exception("Could not offer the clipboard again")
+                offer = {}
+                while not self._stopping.is_set():
+                    self._wait()
+                    for path, interface, member, body in self.portal.signals():
+                        self._signal(path, interface, member, body)
+                    for event in self.ei.events():
+                        self._ei_event(event)
+                    if self._replaced:
+                        for event in self.ei.events():
+                            self._ei_event(event)
+                        raise _KeysLeftDown()
+                    self._run_commands()
+            except (portal.Refused, _KeysLeftDown):
+                raise
+            except Exception as exc:
+                self.ready.clear()
+                if (self.handle and not getattr(exc, "terminal", False)
+                        and self.portal.closes(self.handle, verify=True)):
+                    raise _Problem(tr(CLOSED), terminal=True) from exc
+                raise
+        except _KeysLeftDown:
+            again = self._reopening = not self._stopping.is_set()
+            offer = dict(self.offer) if self.ours else {}
+            LOGGER.info("The desktop replaced a keyboard with keys down; opening remote control again to let them go")
         except _Problem as problem:
             ended = not problem.terminal
             self._terminal = problem.terminal
             self._report(problem.sentence)
             _report_permission("refused" if problem.sentence == tr(REFUSED) else "unavailable", problem.sentence,
-                               problem.sentence == tr(CLOSED))
+                               not problem.terminal or problem.sentence == tr(CLOSED))
         except portal.Refused:
             self._tokens.write("")
             self._terminal = True
@@ -436,17 +482,19 @@ class Remote:
             if not self._stopping.is_set():
                 LOGGER.exception("Remote control stopped")
                 ended = True
-                sentence = ENDED.format(detail=exc)
+                sentence = tr(ENDED).format(detail=exc)
                 self._report(sentence)
-                _report_permission("unavailable", sentence)
+                _report_permission("unavailable", sentence, True)
         finally:
+            self._reopening = again
             if ended:
                 if self._tokens.read():
                     self._retry_at = time.monotonic() + RETRY_SECONDS
                 else:
                     # Opened again it would ask again, prompted by the peer's input: it waits for a restart.
                     self._terminal = True
-            self._end()
+            self._end(again)
+        return again, offer
 
     def _report(self, sentence: str) -> None:
         if sentence == self.problem:
@@ -463,7 +511,7 @@ class Remote:
         portal_ = self.portal
         version = portal_.version(INTERFACE)
         if version == 1:
-            raise _Problem(NO_PORTAL, terminal=True)
+            raise _Problem(tr(NO_PORTAL), terminal=True)
         created = portal_.request(INTERFACE, "CreateSession", "a{sv}", lambda token: (
             {"handle_token": ("s", token), "session_handle_token": ("s", portal_.token())},), timeout=REQUEST_SECONDS)
         self.handle = created["session_handle"]
@@ -483,10 +531,12 @@ class Remote:
             LOGGER.info("The desktop offers no clipboard with remote control")
         try:
             started = portal_.request(INTERFACE, "Start", "osa{sv}", lambda handle_token: (
-                self.handle, "", {"handle_token": ("s", handle_token)}))
+                self.handle, "", {"handle_token": ("s", handle_token)}), session=self.handle)
         except portal.Refused:
             self._tokens.write("")
             raise _Problem(tr(REFUSED), terminal=True) from None
+        except portal.SessionClosed as exc:
+            raise _Problem(tr(CLOSED), terminal=True) from exc
         if started.get("devices", 0) & (DEVICE_KEYBOARD | DEVICE_POINTER) != DEVICE_KEYBOARD | DEVICE_POINTER:
             self._tokens.write("")
             raise _Problem(tr(REFUSED), terminal=True)
@@ -498,13 +548,39 @@ class Remote:
         except Exception:
             os.close(fd)
             raise
+        self._leave_previous()
         self._generation += 1
         self._eis_at = time.monotonic()
         self.problem = None
         _notify_clipboard_state(self.clipboard_enabled)
         self.ready.set()
+        self._reopening = False
         _report_permission("ready")
         desktop_portal.set_mover(self._mover)
+
+    def _interrupted(self) -> bool:
+        if self._previous is not None and time.monotonic() >= self._previous_until:
+            self._leave_previous()
+        return self._stopping.is_set()
+
+    def _leave_previous(self) -> None:
+        previous, self._previous = self._previous, None
+        if previous is None:
+            return
+        client, ei, handle = previous
+        try:
+            client.call(portal.SESSION, "Close", path=handle)
+            stopped = any(path == handle and interface == portal.SESSION and member == "Closed"
+                          for path, interface, member, _body in client.signals())
+        except portal.PortalError:
+            stopped = True
+        finally:
+            try:
+                ei.close()
+            finally:
+                client.close()
+        if stopped and not self._stopping.is_set():
+            raise _Problem(tr(CLOSED), terminal=True)
 
     def _wait(self) -> None:
         if self.portal.pending() or (not self._commands.empty() and self._input_ready()):
@@ -512,7 +588,7 @@ class Remote:
         try:
             ready, _, _ = select.select([self.portal.fileno(), self.ei.fileno(), self._wake_read], [], [], TICK_SECONDS)
         except (OSError, ValueError) as exc:
-            raise _Problem(ENDED.format(detail=exc)) from exc
+            raise _Problem(tr(ENDED).format(detail=exc)) from exc
         if self._wake_read in ready:
             try:
                 while os.read(self._wake_read, 256):
@@ -532,6 +608,10 @@ class Remote:
                 self.locks = self._lock_prediction
                 self._lock_prediction = None
             self._locks_due = None
+        if self._replacing_until is not None:
+            if time.monotonic() < self._replacing_until:
+                return False
+            self._replacing_until = None
         if self._with(CAP_KEYBOARD) is not None and (self._with(CAP_POINTER_ABSOLUTE) or self._with(CAP_POINTER)):
             return True
         return self._eis_at is not None and time.monotonic() - self._eis_at >= DEVICE_SECONDS
@@ -562,7 +642,8 @@ class Remote:
                 self._held = held[index + 1:] + self._held
                 return
 
-    def _end(self) -> None:
+    def _end(self, again: bool = False) -> None:
+        held = self._held if again else []
         desktop_portal.clear_mover(self._mover)
         self.ready.clear()
         _notify_clipboard_stop()
@@ -571,6 +652,16 @@ class Remote:
                 self.release_held()
         except Exception:
             LOGGER.exception("Could not let go of what was held for the peer")
+        if again:
+            self._previous = self.portal, self.ei, self.handle
+            self._previous_until = time.monotonic() + REOPEN_SECONDS
+            self._reset()
+            self._held = held
+            return
+        try:
+            self._leave_previous()
+        except _Problem:
+            pass
         try:
             if self.ei is not None:
                 self.ei.close()
@@ -624,6 +715,8 @@ class Remote:
         kind = event[0]
         if kind == "device_added":
             self._add(event[1])
+            if self._replacing_until is not None and event[1].has(CAP_KEYBOARD):
+                self._replaced = True
         elif kind == "device_removed":
             device = event[1]
             for listed in (self._devices, self._added):
@@ -632,6 +725,10 @@ class Remote:
             # Buttons it held went with it: the desktop lets go of a removed device's input.
             self.buttons = {code: held for code, held in self.buttons.items() if held is not device}
             self._refresh_keyboard()
+            if device is self._left_down:
+                self._left_down = None
+                if linux_desktop.desktop() == "gnome" and self._tokens.read():
+                    self._replacing_until = time.monotonic() + DEVICE_SECONDS
         elif kind == "device_resumed":
             device = event[1]
             if device not in self._devices:
@@ -653,7 +750,7 @@ class Remote:
                 self._locks_due = None  # the word on the lock key's release, not its press
                 self._lock_prediction = None
         elif kind == "disconnect":
-            raise _Problem(ENDED.format(detail="its input connection closed"))
+            raise _Problem(tr(ENDED).format(detail=tr("its input connection closed")))
 
     def _add(self, device) -> None:
         self._added.append(device)
@@ -666,8 +763,11 @@ class Remote:
         device = self._with(CAP_KEYBOARD)
         if device is self._keyboard_device:
             return
+        if self._keyboard_device is not None and (
+                self.pressed or time.monotonic() - self._released_at < RELEASE_SECONDS):
+            self._left_down = self._keyboard_device
         self._keyboard_device = device
-        self.layout = None
+        self._drop_layout()
         self.group = 0
         self.locks = 0
         self._locks_due = None
@@ -700,6 +800,7 @@ class Remote:
                 self.pressed.add(code)
             elif code in self.pressed:
                 self.pressed.discard(code)
+                self._released_at = time.monotonic()
             else:
                 continue
             self.ei.key(device, code, down)
@@ -864,6 +965,10 @@ class _Answer:
         return value if ok else default
 
 
+class _KeysLeftDown(Exception):
+    pass
+
+
 class _Problem(Exception):
     def __init__(self, sentence: str, terminal: bool = False) -> None:
         super().__init__(sentence)
@@ -893,7 +998,8 @@ def can_receive_input() -> bool:
     if session is not None and session.problem is not None:
         # Preserve next-input recovery with a saved token; start() keeps refusals terminal.
         session.start()
-    return session is not None and session.ready.is_set() and session.problem is None
+    return (session is not None and session.problem is None
+            and (session.ready.is_set() or session._reopening))
 
 
 def request_again() -> None:

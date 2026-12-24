@@ -157,6 +157,46 @@ def monitors() -> List[Rect]:
     return found
 
 
+@functools.lru_cache(maxsize=1)
+def _secure_input_reader():
+    reader = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon").IsSecureEventInputEnabled
+    reader.argtypes = []
+    reader.restype = ctypes.c_bool
+    return reader
+
+
+def secure_input_enabled() -> bool:
+    try:
+        return bool(_secure_input_reader()())
+    except (AttributeError, OSError):
+        return False
+
+
+def _session(quartz) -> dict:
+    try:
+        return quartz.CGSessionCopyCurrentDictionary() or {}
+    except Exception:
+        return {}
+
+
+def secure_input_app(quartz):
+    pid = _session(quartz).get("kCGSSessionSecureInputPID")
+    if not pid:
+        return None
+    try:
+        import AppKit
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(int(pid))
+        return str(app.localizedName() or "") or None if app is not None else None
+    except Exception:
+        return None
+
+
+def session_away(quartz) -> bool:
+    session = _session(quartz)
+    return bool(session.get("CGSSessionScreenIsLocked", False)
+                or not session.get("kCGSSessionOnConsoleKey", True))
+
+
 def display_map() -> dict:
     return {str(index): rect for index, rect in enumerate(monitors())}
 

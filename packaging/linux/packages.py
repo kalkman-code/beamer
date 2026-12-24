@@ -42,6 +42,33 @@ RUNTIME_DEPENDENCIES = {
 }
 
 
+DEBIAN_SCRIPTS = {
+    "postinst": """#!/bin/sh
+set -e
+if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ]; then
+    if [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        if [ -n "$2" ]; then
+            deb-systemd-invoke try-restart beamerd.service >/dev/null || true
+        fi
+    fi
+fi
+""",
+    "prerm": """#!/bin/sh
+set -e
+if [ -z "$DPKG_ROOT" ] && [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop beamerd.service >/dev/null || true
+fi
+""",
+    "postrm": """#!/bin/sh
+set -e
+if [ -z "$DPKG_ROOT" ] && [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi
+""",
+}
+
+
 def target_metadata(distro: str, arch: str) -> dict[str, str]:
     if distro not in SUPPORTED_TARGETS or arch not in SUPPORTED_TARGETS[distro]:
         raise ValueError(f"Unsupported Linux package target: {distro}/{arch}")
@@ -286,6 +313,9 @@ def stage_package(frozen_dir: Path, output_dir: Path, version: str, distro: str,
     control_dir.mkdir()
     (control_dir / "control").write_text(_debian_control(version, distro, arch), encoding="utf-8")
     (control_dir / "control").chmod(0o644)
+    for name, script in DEBIAN_SCRIPTS.items():
+        (control_dir / name).write_text(script, encoding="utf-8")
+        (control_dir / name).chmod(0o755)
     (stage / "usr" / "share" / "beamer" / "package-metadata.txt").write_text(
         f"id={APP_ID}\nversion={version}\ndistro={distro}\narch={arch}\n", encoding="utf-8")
     return stage
@@ -305,6 +335,8 @@ License: GPL-3.0-only
 URL: https://kalkmancode.co.uk/beamer
 BuildArch: {rpm_arch}
 {requires}
+%{{?systemd_requires}}
+BuildRequires: systemd-rpm-macros
 Recommends: wl-clipboard
 Source0: payload.tar
 
@@ -318,6 +350,18 @@ Share one keyboard and mouse between paired computers.
 %install
 mkdir -p %{{buildroot}}
 tar -xf %{{SOURCE0}} -C %{{buildroot}}
+
+%post
+%systemd_post beamerd.service
+if [ $1 -gt 1 ] && [ -x /usr/lib/systemd/systemd-update-helper ]; then
+    /usr/lib/systemd/systemd-update-helper mark-restart-system-units beamerd.service || :
+fi
+
+%preun
+%systemd_preun beamerd.service
+
+%postun
+%systemd_postun_with_restart beamerd.service
 
 %files
 /usr/bin/beamer

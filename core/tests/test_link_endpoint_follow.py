@@ -7,8 +7,10 @@ import unittest
 from core import pairing, peerlist
 from core.tests.responder_harness import B, C, HERE, TOKENS, Machine, entry, wait_for
 from core.tests.test_link import FakeClock, Side
+from core.tests import made_up_time, waiting
 
 
+@made_up_time.each_test
 class EndpointFollowTests(unittest.TestCase):
     def test_repaired_pin_reconnects_after_outage_without_following_wifi(self):
         machine = self.machine()
@@ -113,7 +115,7 @@ class EndpointFollowTests(unittest.TestCase):
         clock.now += 11
         link.follow([{"name": "Far", "address": "127.0.0.1", "port": wrong.port}])
         self.assertTrue(wait_for(lambda: ("127.0.0.1", wrong.port) in attempted))
-        self.assertTrue(rejected.wait(3), "the unauthenticated alternate never finished its handshake")
+        self.assertTrue(waiting.happened(rejected), "the unauthenticated alternate never finished its handshake")
         self.assertFalse(link.live())
         self.assertEqual(side.peer(), saved)
         self.assertEqual(side.settings.saves, 0)

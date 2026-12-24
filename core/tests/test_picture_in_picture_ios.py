@@ -7,10 +7,12 @@ from unittest.mock import patch
 
 from core import picture_in_picture as pip, protocol
 from core import feature_flags
+from core.tests import made_up_time
 from core.tests.responder_harness import B, Initiator, Machine, entry, wait_for
 from core.tests.test_picture_in_picture import Capture, JPEG
 
 
+@made_up_time.each_test
 @patch.object(feature_flags, "PHONE_FEATURES", True)
 @patch.object(feature_flags, "PHONE_VIDEO_ENABLED", True)
 class IOSScreenReceiverTests(unittest.TestCase):

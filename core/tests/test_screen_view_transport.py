@@ -14,6 +14,7 @@ from core import protocol, screen_view_contract as contract
 from core import feature_flags
 from core.screen_view_service import ScreenViewService, request_message, cancel_message
 from core.tests.responder_harness import Machine, Initiator, entry, B, HERE, wait_for
+from core.tests import made_up_time, waiting
 
 
 class Source:
@@ -36,6 +37,7 @@ class Source:
         self.stopped.append(reason)
 
 
+@made_up_time.each_test
 @patch.object(feature_flags, "PHONE_FEATURES", True)
 class ScreenViewTransportTests(unittest.TestCase):
     def test_outbound_phone_envelopes_owner_routing_and_queued_offer_revocation(self):
@@ -94,7 +96,7 @@ class ScreenViewTransportTests(unittest.TestCase):
         self.assertFalse(link.post(queued))
         link._stall.clear()
         with link._cond: link._cond.notify_all()
-        self.assertTrue(finished.wait(3), errors)
+        self.assertTrue(waiting.happened(finished), errors)
         self.assertEqual(errors, [])
         self.assertFalse(any(m.get('type') == 'video_offer' for m in messages))
         self.assertEqual(contract.from_wire(messages[-1], wrapped=True)['status'], 'stopped')

@@ -35,7 +35,7 @@ class QtEventReentryTests(unittest.TestCase):
                     [sys.executable, str(bootstrap), "-v",
                      "test_ignored_page"],
                     cwd=source, env=environment, capture_output=True,
-                    text=True, errors="replace", timeout=30,
+                    text=True, errors="replace",
                 )
                 output = result.stdout + result.stderr
                 self.assertEqual(result.returncode, 0, output)

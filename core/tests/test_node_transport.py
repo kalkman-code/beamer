@@ -6,10 +6,12 @@ from types import SimpleNamespace
 import unittest
 
 from core import link, node_receiver_runtime as node_mode, protocol, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import FakeClipboard, FakeDesktop, FakeInjector, free_port, wait_for
 from core.tests.test_node_receiver_runtime import PARENT, CHILD, OTHER
 
 
+@made_up_time.each_test
 class NodeTransportTests(unittest.TestCase):
     def test_authenticated_parent_policy_and_pause_revoke_real_input_ownership(self):
         temporary = tempfile.TemporaryDirectory()

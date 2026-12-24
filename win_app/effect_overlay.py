@@ -274,39 +274,52 @@ def union_bounds(pens, pad: float = 0.0):
     return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
 
 
+REDUCED_MOTION_SECONDS = 5.0
+_linux_motion = (False, float("-inf"))
+
+
+def _linux_reduced_motion() -> bool:
+    gnome = ("gsettings", "get", "org.gnome.desktop.interface", "enable-animations")
+    kde = (
+        ("kreadconfig6", "--file", "kdeglobals", "--group", "KDE", "--key", "AnimationDurationFactor"),
+        ("kreadconfig5", "--file", "kdeglobals", "--group", "KDE", "--key", "AnimationDurationFactor"),
+    )
+    desktop = ":".join((os.environ.get("XDG_CURRENT_DESKTOP", ""),
+                        os.environ.get("XDG_SESSION_DESKTOP", ""),
+                        os.environ.get("DESKTOP_SESSION", ""))).lower()
+    if "kde" in desktop or "plasma" in desktop:
+        commands = (*kde, gnome)
+    elif "gnome" in desktop or "unity" in desktop:
+        commands = (gnome, *kde)
+    else:
+        commands = (gnome, *kde)
+    for command in commands:
+        if shutil.which(command[0]) is None:
+            continue
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=0.3, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            value = result.stdout.strip().lower()
+            if value in ("false", "0"):
+                return True
+            if value in ("true", "1"):
+                if "kde" in desktop or "plasma" in desktop or "gnome" in desktop or "unity" in desktop:
+                    return False
+                continue
+    return False
+
+
 def system_reduced_motion() -> bool:
     """Windows' "Show animations in Windows" switched off."""
+    global _linux_motion
     if sys.platform.startswith("linux"):
-        gnome = ("gsettings", "get", "org.gnome.desktop.interface", "enable-animations")
-        kde = (
-            ("kreadconfig6", "--file", "kdeglobals", "--group", "KDE", "--key", "AnimationDurationFactor"),
-            ("kreadconfig5", "--file", "kdeglobals", "--group", "KDE", "--key", "AnimationDurationFactor"),
-        )
-        desktop = ":".join((os.environ.get("XDG_CURRENT_DESKTOP", ""),
-                            os.environ.get("XDG_SESSION_DESKTOP", ""),
-                            os.environ.get("DESKTOP_SESSION", ""))).lower()
-        if "kde" in desktop or "plasma" in desktop:
-            commands = (*kde, gnome)
-        elif "gnome" in desktop or "unity" in desktop:
-            commands = (gnome, *kde)
-        else:
-            commands = (gnome, *kde)
-        for command in commands:
-            if shutil.which(command[0]) is None:
-                continue
-            try:
-                result = subprocess.run(command, capture_output=True, text=True, timeout=0.3, check=False)
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if result.returncode == 0:
-                value = result.stdout.strip().lower()
-                if value in ("false", "0"):
-                    return True
-                if value in ("true", "1"):
-                    if "kde" in desktop or "plasma" in desktop or "gnome" in desktop or "unity" in desktop:
-                        return False
-                    continue
-        return False
+        reduced, due = _linux_motion
+        if time.monotonic() >= due:
+            reduced = _linux_reduced_motion()
+            _linux_motion = (reduced, time.monotonic() + REDUCED_MOTION_SECONDS)
+        return reduced
     if sys.platform != "win32":
         return False
     SPI_GETCLIENTAREAANIMATION = 0x1042

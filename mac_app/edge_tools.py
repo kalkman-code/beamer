@@ -14,6 +14,16 @@ PADLOCK_SIZE = 20
 PADLOCK_INSET = 14
 
 
+class LockButton(widgets._WrappingButton):
+    ring_inset = 0.0
+
+    def canBecomeKeyView(self):
+        return self.window() is not None and self.isEnabled() and not self.isHiddenOrHasHiddenAncestor()
+
+    def intrinsicContentSize(self):
+        return self.frame().size
+
+
 def padlock_words(machine, screen, locked):
     """The padlock's accessible name and tooltip for one screen tile."""
     if locked:
@@ -24,17 +34,21 @@ def padlock_words(machine, screen, locked):
             tr("Lock {screen} on {machine} so its zones and position cannot change.").format(
                 screen=screen, machine=machine))
 
-def place_tile_padlocks(canvas, rows, is_locked):
-    """Mount and update the same native lock button on each screen in either map."""
+def place_tile_padlocks(canvas, rows, is_locked, boxes=None):
     seen = set()
+    window = canvas.window()
+    focused = window.firstResponder() if window is not None else None
     for computer, display, machine, screen, rect in rows:
         key = (computer, display)
         seen.add(key)
         button = canvas.padlocks.get(key)
         if button is None:
+            if hasattr(window, "key_loop_pending"):
+                window.key_loop_pending = True
             target = widgets.callback_target(lambda key=key: canvas.padlock_pressed(*key))
-            button = AppKit.NSButton.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, PADLOCK_SIZE, PADLOCK_SIZE))
+            button = LockButton.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, PADLOCK_SIZE, PADLOCK_SIZE))
             button.setBordered_(False)
+            button.setFocusRingType_(AppKit.NSFocusRingTypeNone)
             button.setImagePosition_(AppKit.NSImageOnly)
             button.setTitle_("")
             button.setTarget_(target)
@@ -50,18 +64,28 @@ def place_tile_padlocks(canvas, rows, is_locked):
                 image.setTemplate_(True)
             button.setImage_(image)
             button.setTitle_("" if image is not None else tr("Locked") if locked else tr("Lock"))
-            macos_compat.configure_symbol(AppKit, button, 13)
+            macos_compat.configure_symbol(AppKit, button, 13 if boxes is None else 19)
             canvas.padlock_states[key] = locked
         button.setContentTintColor_(theme.colour("ink" if locked else "ink_3"))
         button.setAccessibilityLabel_(name)
         button.setToolTip_(tip)
         button.setEnabled_(not canvas.read_only)
+        if boxes is not None:
+            box = boxes.get(key)
+            if box is None and focused is not None and focused == button:
+                window.makeFirstResponder_(canvas)
+            button.setHidden_(box is None)
+            if box is not None:
+                button.setFrame_(AppKit.NSMakeRect(*box))
+            continue
         x, y, width, height = rect
         button.setHidden_(min(width, height) < PADLOCK_SIZE)
         base_inset = 6 if min(width, height) < 90 else PADLOCK_INSET
         inset = min(base_inset, max(0, (min(width, height) - PADLOCK_SIZE) / 2))
         button.setFrame_(AppKit.NSMakeRect(x + width - inset - PADLOCK_SIZE, y + inset, PADLOCK_SIZE, PADLOCK_SIZE))
     for key in set(canvas.padlocks) - seen:
+        if focused is not None and focused == canvas.padlocks[key]:
+            window.makeFirstResponder_(canvas)
         canvas.padlocks.pop(key).removeFromSuperview()
         canvas.padlock_targets.pop(key, None)
         canvas.padlock_states.pop(key, None)

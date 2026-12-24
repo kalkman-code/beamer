@@ -3,6 +3,7 @@
 import json
 
 from core import protocol, ways
+from core.i18n import tr
 
 KEY = "crossing_resistance"
 LIMIT = 256
@@ -47,6 +48,21 @@ def own_screen_distance(value, source, target, default, *, enabled):
     if not enabled:
         return 0
     return distance(value, source, "", target, default)
+
+
+def editable(key, settings):
+    return own_screens_enabled(settings) or any(peer for _display, peer in json.loads(key))
+
+
+def map_selection(selection, segments, settings):
+    visible = {key for key, _start, _end in segments}
+    available = {key for key in visible if editable(key, settings)}
+    selected = selection & available
+    if selected:
+        return selected, tr("Selected crossings") if len(selected) > 1 else tr("Selected crossing")
+    if visible and (not available or selection & visible):
+        return selected, tr("Local resistance is off. Open {page} to change it.").format(page=tr("Advanced edges"))
+    return selected, tr("Click a crossing. Shift-click to select more.")
 
 
 def seams(layout, own, excluded=()):

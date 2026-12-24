@@ -1,4 +1,7 @@
 """How shared apps play on the computer that sends them: one setting, three platforms."""
+import os
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
@@ -10,6 +13,7 @@ from core.audio_page_model import LOCAL_PROBLEM, audio_switch_model
 from core.audio_product import LOCAL_FULL, LOCAL_SILENT
 from core.audio_programmes import ProgrammeCapture
 from core.audio_service import AudioService
+from core.tests import waiting
 from core.tests.audio_page_fixture import PEER, AudioFixture
 
 MUSIC, CHAT = ((101,), True), ((202,), True)
@@ -191,6 +195,27 @@ class WindowsLevelTests(unittest.TestCase):
             self.assertEqual(local.level, 0)  # Not delivered, so the next pass tries again.
 
 
+class MacStartCaptureLevelTests(unittest.TestCase):
+    def test_level_changed_before_start_capture_is_sent_after_start_byte(self):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        worker = audio_macos.NativeAudioWorker.__new__(audio_macos.NativeAudioWorker)
+        worker._process_lock = threading.RLock()
+        worker.capture_gated = True
+        worker.capture_started = False
+        worker.closed = False
+        worker._local_level = 30
+        worker._sent_local_level = 30
+        worker.process = mock.Mock(stdin=mock.Mock(fileno=lambda: write_fd))
+
+        worker.set_local_level(70)
+        self.assertEqual(worker._sent_local_level, 30)
+        worker.start_capture()
+        self.assertEqual(worker._sent_local_level, 70)
+        self.assertEqual(os.read(read_fd, 2), b'S' + bytes([70]))
+
+
 @unittest.skipUnless(sys.platform == 'darwin', 'the helper is owned through macOS process identity')
 class MacLevelTests(unittest.TestCase):
     HELPER = '''
@@ -324,10 +349,56 @@ class LinuxRouteTests(unittest.TestCase):
         route.set_level(10)  # Retries are spaced out, not made on every pass.
         self.assertEqual(len(self.commands), started)
 
+    def test_a_refused_level_is_not_retried_on_every_pass(self):
+        route = self.route()
+        self.fail = 'pw-cli'
+        self.commands.clear()
+        clock = [100.]
+        with mock.patch.object(audio_linux.time, 'monotonic') as now, \
+                self.assertLogs(audio_linux.LOGGER):
+            now.side_effect = lambda: clock[0]
+            for _ in range(1200):
+                clock[0] += .05
+                route.set_level(10)
+            self.assertLessEqual(len(self.commands), 2)
+            self.fail = ''
+            route.set_level(20)
+        self.assertIn('0.20, 0.20', self.commands[-1][-1])
+
     def test_app_moved_back_by_the_user_is_reported(self):
         route = self.route()
         self.graph[2] = link(1, 2)
         self.assertEqual(route.problem(), LOCAL_FULL)
+
+    def test_owned_child_exits_when_loopback_process_dies(self):
+        shell = '/bin/sh' if os.path.exists('/bin/sh') else shutil.which('sh')
+        if not shell:
+            self.skipTest('POSIX sh is unavailable')
+        process = subprocess.Popen(
+            [shell, '-c', audio_linux.OWNED_CHILD, 'beamer-local-audio', shell, '-c', 'exit 7'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            self.assertEqual(waiting.ended(process), 7)
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=2)
+        sleeping = subprocess.Popen(
+            [shell, '-c', audio_linux.OWNED_CHILD, 'beamer-local-audio', 'sleep', str(10 * waiting.HANG_SECONDS)],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            sleeping.stdin.close()
+            self.assertEqual(waiting.ended(sleeping), 0)
+        finally:
+            if sleeping.poll() is None:
+                sleeping.kill()
+                sleeping.wait(timeout=2)
 
     def test_route_is_invisible_to_the_rest_of_audio_but_not_to_the_echo_guard(self):
         name = audio_linux.LOCAL_ROUTE_PREFIX + 'x'
@@ -382,9 +453,9 @@ class LinuxRouteTests(unittest.TestCase):
             self.assertEqual(audio_linux.GraphMonitor(process, None)._update_seconds, .05)
 
     def test_raw_pcm_option_matches_the_installed_pipewire(self):
-        self.addCleanup(audio_linux._raw_options.cache_clear)
+        self.addCleanup(audio_linux._recorder_help.cache_clear)
         for text, expected in (('  --target  Set node target', ()), ('  -a, --raw  RAW mode', ('--raw',))):
-            audio_linux._raw_options.cache_clear()
+            audio_linux._recorder_help.cache_clear()
             with mock.patch.object(audio_linux.subprocess, 'run', return_value=mock.Mock(stdout=text)):
                 self.assertEqual(audio_linux._raw_options(), expected)
 

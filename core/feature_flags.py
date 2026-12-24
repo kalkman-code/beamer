@@ -37,8 +37,7 @@ UI_TEXT_SIZE_ENABLED = True
 # The 1.5.21 secure desktop service: per-computer administrator approval and its input
 # receiver at sign-in, the lock screen and UAC.
 SECURE_DESKTOP_SERVICE_ENABLED = True
-# Keep locally approved typing at sign-in after a restart disabled until native qualification passes.
-SECURE_SIGN_IN_TYPING_ENABLED = False
+SECURE_SIGN_IN_TYPING_ENABLED = True
 
 
 # The local actions that stay while BEAM_ENABLED is off: leaving full screen is part of crossing home.
@@ -76,7 +75,7 @@ def headless_capabilities(caps):
             if (VM_DISPLAY_ENABLED or cap not in ("display_peer_v1", "headless_display_v1"))
             and (HEADLESS_ENABLED or cap != "headless_display_v1")
             and (BEAM_ENABLED or cap != "desktop_actions_v1")
-            and (AUDIO_SWITCH_ENABLED or cap != "audio_switch_v1")
+            and (AUDIO_SWITCH_ENABLED or cap not in ("audio_switch_v1", "audio_play_on_v1"))
             and (PAIRED_SETUP_ENABLED or cap != "setup_once_v1")
             and ((PHONE_FEATURES and ANDROID_REVERSE_ENABLED) or cap != "android_reverse_v1")
             and (PHONE_FEATURES or cap not in ("phone_layout_v1", "phone_layout_macros_v1",

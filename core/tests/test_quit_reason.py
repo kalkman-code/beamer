@@ -17,6 +17,7 @@ from unittest.mock import Mock
 
 from core import quit_reason
 from core.update_runtime import InstallJob
+from core.tests import waiting
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -183,7 +184,7 @@ class MacInstanceSignalQuitReasonTests(unittest.TestCase):
                 self.assertIsNone(quit_reason.peek())
                 # Matching PID succeeds and records kernel peer PID.
                 self.assertTrue(instance_signal.request_running_quit(sock_path, pid=os.getpid()))
-                self.assertTrue(done.wait(2.0))
+                self.assertTrue(waiting.happened(done))
                 self.assertEqual(seen, [("instance-pipe", f"pid={os.getpid()}")])
             finally:
                 server.close()
@@ -286,6 +287,7 @@ class WindowsQuitReasonMappingTests(unittest.TestCase):
                 "keyPressEvent",
             ))],
             namespace={
+                "Optional": Optional,
                 "quit_reason": quit_reason,
                 "sys": SimpleNamespace(executable="Beamer.exe", argv=["Beamer.exe"], frozen=False),
                 "QProcess": _FakeProcess,
@@ -476,6 +478,7 @@ class MacQuitReasonMappingTests(unittest.TestCase):
             namespace={
                 "AppKit": appkit,
                 "quit_reason": quit_reason,
+                "log_repeat": SimpleNamespace(flush_all=lambda: events.append("log_repeat.flush_all")),
                 "_finish_quit": lambda _safe: finish_calls.append(True),
             },
         )
@@ -490,6 +493,7 @@ class MacQuitReasonMappingTests(unittest.TestCase):
         self.assertEqual(events[0], ("log", "quit requested: reason=tray"))
         self.assertLess(events.index(("log", "quit requested: reason=tray")), events.index("update_job.cancel"))
         self.assertEqual(finish_calls, [True])
+        self.assertLess(events.index("controller.stop"), events.index("log_repeat.flush_all"))
 
         # Direct applicationShouldTerminate path skips recursive _finish_quit and returns NSTerminateNow.
         events2 = []

@@ -9,6 +9,7 @@ from unittest import mock
 from links_rig import B, C, CAPS, Rig
 from core import clipboard, owner, protocol
 from core.tests.responder_harness import entry
+from core.tests import waiting
 
 
 class RichSender(unittest.TestCase):
@@ -67,7 +68,7 @@ class RichSender(unittest.TestCase):
         while not self.sender._outbound.empty():
             self.sender._deliver(self.sender._outbound.get_nowait())
         try:
-            self.assertTrue(self.final_ack_ready.wait(2), 'remote application never reached final ACK')
+            self.assertTrue(waiting.happened(self.final_ack_ready), 'remote application never reached final ACK')
             self.assertTrue(self.remote_applied.is_set())
             self.assertFalse(any(message['type'] == protocol.MSG_KEYDOWN
                                  for peer, message in self.rig.links.sent if peer == B))
@@ -92,7 +93,7 @@ class RichSender(unittest.TestCase):
         while not self.sender._outbound.empty():
             self.sender._deliver(self.sender._outbound.get_nowait())
         try:
-            self.assertTrue(self.final_ack_ready.wait(2))
+            self.assertTrue(waiting.happened(self.final_ack_ready))
             self.assertFalse(any(message['type'] == protocol.MSG_KEYDOWN
                                  for peer, message in self.rig.links.sent if peer == C))
         finally:
@@ -262,7 +263,7 @@ class RichSender(unittest.TestCase):
                     self.sender._lock.release()
             worker = threading.Thread(target=probe_lock)
             worker.start()
-            worker.join(1)
+            worker.join(waiting.HANG_SECONDS)
             self.assertEqual(acquired, [True], 'sender lock held while native writer waits for GUI')
             self.assertEqual(expected_stamp, self.rig.clipboard.stamp)
             self.assertTrue(allowed())

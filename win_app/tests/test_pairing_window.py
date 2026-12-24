@@ -798,9 +798,7 @@ class PairingSheetWindowTest(_WindowTest):
         folder = Path(tempfile.mkdtemp())
         self.path = folder / "settings.json"
         self.window = self.new_window()
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            spare = probe.getsockname()[1]
+        spare = harness.free_port()
         # Its own TCP port, so a real Beamer or another suite on this machine never meets it.
         self.service = self.window.pairing = pairing.PairingService(
             "Test PC", b"\x09" * 16, "windows", lambda: 24820, self.window.book.peers, self.window._store_peer,

@@ -30,10 +30,13 @@ BUS_NAME = "org.freedesktop.portal.Desktop"
 OBJECT_PATH = "/org/freedesktop/portal/desktop"
 REQUEST = "org.freedesktop.portal.Request"
 SESSION = "org.freedesktop.portal.Session"
+KDE_KEYBOARD = "org.kde.keyboard"
+KDE_LAYOUTS = "org.kde.KeyboardLayouts"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 NOTIFICATION = "org.freedesktop.portal.Notification"
 CALL_SECONDS = 10.0
 TICK_SECONDS = 0.1
+CLOSED_SECONDS = 0.5
 # A request still unanswered after this long is said in the log once, and still waited for: the
 # user may be taking their time over the dialog, or the desktop may have lost it.
 SLOW_ANSWER_SECONDS = 60.0
@@ -45,6 +48,10 @@ class Refused(Exception):
 
 class PortalError(Exception):
     """The portal failed or is missing; the text says which."""
+
+
+class SessionClosed(PortalError):
+    """The desktop closed the session a request was waiting on."""
 
 
 def plain(value):
@@ -113,6 +120,9 @@ class Portal:
         self._count += 1
         return f"beamer{self._count}"
 
+    def session_path(self, token: str) -> str:
+        return f"{OBJECT_PATH}/session/{self._sender}/{token}"
+
     def call(self, interface: str, method: str, signature: str = "", body: tuple = (), path: str = OBJECT_PATH):
         return self.bus.call(path, interface, method, signature, body)
 
@@ -124,29 +134,40 @@ class Portal:
             return 0
 
     def request(self, interface: str, method: str, signature: str, make_body: Callable[[str], tuple],
-                timeout: Optional[float] = None) -> dict:
-        """Call a method answered by a Response, wait for it and return its results. `make_body`
-        gets the handle_token to put in the options. No timeout by default: a dialog waits for the
-        user for as long as it takes, though a stop ends the wait."""
+                timeout: Optional[float] = None, session: Optional[str] = None) -> dict:
         token = self.token()
         path = f"/org/freedesktop/portal/desktop/request/{self._sender}/{token}"
-        self.call(interface, method, signature, make_body(token))
+        arguments = make_body(token)
+        if session is None and signature.startswith("o"):
+            session = arguments[0]
+        if self._stopping():
+            raise PortalError(f"{method} was abandoned: Beamer is stopping")
+        self.call(interface, method, signature, arguments)
         started = time.monotonic()
         deadline = None if timeout is None else started + timeout
         warned = False
+        closed_at = None
         while True:
+            if session is not None and closed_at is None and any(
+                    at == session and iface == SESSION and member == "Closed"
+                    for _kind, at, iface, member, _body in self._waiting):
+                closed_at = time.monotonic()
             for item in list(self._waiting):
                 _kind, at, iface, member, body = item
                 if at == path and iface == REQUEST and member == "Response":
                     self._waiting.remove(item)
                     code, results = body[0], plain(body[1]) if len(body) > 1 else {}
-                    if code == 0:
-                        return results
                     if code == 1:
                         raise Refused(f"{method} was refused")
+                    if closed_at is not None:
+                        raise SessionClosed(f"{method} ended: the desktop closed the session")
+                    if code == 0:
+                        return results
                     raise PortalError(f"{method} ended without an answer ({code})")
             if self._stopping():
                 raise PortalError(f"{method} was abandoned: Beamer is stopping")
+            if closed_at is not None and time.monotonic() - closed_at >= CLOSED_SECONDS:
+                raise SessionClosed(f"{method} ended: the desktop closed the session")
             if not warned and time.monotonic() - started >= SLOW_ANSWER_SECONDS:
                 warned = True
                 LOGGER.warning("Still waiting for the desktop's answer to %s.%s after %d s",
@@ -158,6 +179,10 @@ class Portal:
                     raise PortalError(f"{method} had no answer")
             self._waiting.extend(self.bus.receive(wait))
 
+    def layout(self) -> Optional[int]:
+        follow = getattr(self.bus, "follow_layout", None)
+        return follow() if follow is not None else None
+
     def signals(self, timeout: float = 0.0) -> list:
         """Every signal received since the last call, after waiting up to `timeout` for one, as
         (path, interface, member, body) with the body's variants made plain."""
@@ -166,6 +191,27 @@ class Portal:
         found = [(at, iface, member, plain(body)) for _kind, at, iface, member, body in self._waiting]
         self._waiting.clear()
         return found
+
+    def closes(self, session: str, *, verify=False) -> bool:
+        deadline = time.monotonic() + CLOSED_SECONDS
+        try:
+            while not self._stopping() and (left := deadline - time.monotonic()) > 0:
+                for path, interface, member, _body in self.signals(min(left, TICK_SECONDS)):
+                    if interface == SESSION and member == "Closed" and path == session:
+                        return True
+            if verify and not self._stopping():
+                try:
+                    version = self.call(PROPERTIES, "Get", "ss", (SESSION, "version"), path=session)
+                except PortalError:
+                    return True
+                if not version or type(unvariant(version[0])) is not int:
+                    return True
+                return any(path == session and interface == SESSION and member == "Closed"
+                           for path, interface, member, _body in self.signals())
+        except Exception:
+            LOGGER.exception("Could not hear whether the desktop closed the session")
+            return verify
+        return False
 
     def fileno(self) -> int:
         return self.bus.fileno()
@@ -204,6 +250,22 @@ class JeepneyBus:
         self._filter = self._conn.filter(MatchRule(type="signal"), queue=self._signals)
         self._conn.send_and_get_reply(message_bus.AddMatch(MatchRule(type="signal", sender=BUS_NAME)), timeout=CALL_SECONDS)
         self.unique_name = self._conn.unique_name
+        self._layout_followed = False
+
+    def follow_layout(self) -> Optional[int]:
+        from jeepney import DBusAddress, MessageType, new_method_call
+        from jeepney.bus_messages import MatchRule, message_bus
+
+        try:
+            if not self._layout_followed:
+                self._conn.send_and_get_reply(message_bus.AddMatch(MatchRule(
+                    type="signal", sender=KDE_KEYBOARD, interface=KDE_LAYOUTS)), timeout=CALL_SECONDS)
+                self._layout_followed = True
+            reply = self._conn.send_and_get_reply(new_method_call(
+                DBusAddress("/Layouts", KDE_KEYBOARD, KDE_LAYOUTS), "getLayout"), timeout=CALL_SECONDS)
+        except TimeoutError:
+            return None
+        return reply.body[0] if reply.header.message_type != MessageType.error else None
 
     def call(self, path: str, interface: str, method: str, signature: str, body: tuple) -> tuple:
         from jeepney import DBusAddress, MessageType, new_method_call

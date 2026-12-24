@@ -7,6 +7,7 @@ import tracemalloc
 import unittest
 from pathlib import Path
 
+from core.tests import made_up_time
 from core.tests.responder_harness import wait_for
 from core.tests.test_link import Side, machine_with_peer
 from core import link_trace
@@ -19,6 +20,7 @@ CYCLES = 60
 TRACE = link_trace.__file__
 
 
+@made_up_time.each_test
 class LinkChurnResourceTests(unittest.TestCase):
     def setUp(self):
         self.machine = machine_with_peer()

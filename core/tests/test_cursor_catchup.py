@@ -7,9 +7,11 @@ import unittest
 from unittest.mock import patch
 
 from core import cursor_motion, protocol, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, HERE, TOKENS, Initiator, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class CatchupTests(unittest.TestCase):
     def trained(self, **options):
         motion = cursor_motion.Motion(**options)
@@ -41,6 +43,7 @@ class CatchupTests(unittest.TestCase):
         self.assertIsNone(motion.next_at)
 
 
+@made_up_time.each_test
 class ReceiverCatchupTests(unittest.TestCase):
     def setUp(self):
         self.machine = Machine([entry(B, 'Driver')])
@@ -86,6 +89,7 @@ class ReceiverCatchupTests(unittest.TestCase):
         self.assertEqual(self.buttons, [(self.start[0] + 132, self.start[1])])
 
 
+@made_up_time.each_test
 class EncryptedCatchupTests(unittest.TestCase):
     def test_known_position_is_current_when_encrypted_recovery_dispatch_finishes(self):
         machine = Machine([entry(B, 'Driver')])

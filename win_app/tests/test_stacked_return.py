@@ -10,6 +10,7 @@ from links_rig import B, HERE, Rig, edge_zone
 from core import protocol, receiver, return_edge
 from core.return_edge import Rect
 from core.tests.responder_harness import CAPS, TOKENS, FakeDesktop, Machine, entry
+from core.tests import waiting
 
 
 STACKED = [Rect(0, -1080, 1920, 1080), Rect(0, 0, 1920, 1080)]
@@ -100,12 +101,36 @@ class StackedReturnTests(unittest.TestCase):
         host, switch = self.journey(32)
         entered, release, arrived = threading.Event(), threading.Event(), threading.Event()
         place = host.desktop.set_cursor_position
-        failures = []
+        failures, contended = [], threading.Event()
+        lock = host.sender._lock
+
+        class Contended:
+            def acquire(self, blocking=True, timeout=-1):
+                if lock.acquire(False):
+                    return True
+                if not blocking:
+                    return False
+                contended.set()
+                return lock.acquire(True, timeout)
+
+            def release(self):
+                lock.release()
+
+            def __enter__(self):
+                return self.acquire()
+
+            def __exit__(self, *_exc):
+                lock.release()
+
+            def __getattr__(self, name):
+                return getattr(lock, name)
+
+        host.sender._lock = Contended()
 
         def paused_pin(x, y):
             if (x, y) == DEPARTURE:
                 entered.set()
-                if not release.wait(3):
+                if not release.wait(waiting.HANG_SECONDS):
                     failures.append("pin release timed out")
             place(x, y)
             if (x, y) == LOWER_ARRIVAL:
@@ -123,15 +148,15 @@ class StackedReturnTests(unittest.TestCase):
                                      name="synthetic-link")
         hook.start()
         try:
-            self.assertTrue(entered.wait(2), "the captured pointer never entered its pin warp")
+            self.assertTrue(waiting.happened(entered), "the captured pointer never entered its pin warp")
             returning.start()
             # Either the return completes first (the broken ordering) or waits for the old warp.
-            arrived.wait(.25)
+            waiting.until(lambda: arrived.is_set() or contended.is_set())
         finally:
             release.set()
-            hook.join(2)
+            waiting.ended(hook)
             if returning.ident is not None:
-                returning.join(2)
+                waiting.ended(returning)
         self.assertFalse(hook.is_alive())
         self.assertFalse(returning.is_alive())
         self.assertEqual(failures, [])
@@ -161,7 +186,7 @@ class StackedReturnTests(unittest.TestCase):
         def transaction():
             with host.sender._lock:
                 locked.set()
-                release.wait(3)
+                release.wait()
 
         def hook():
             host.sender.on_pointer_move()
@@ -171,16 +196,16 @@ class StackedReturnTests(unittest.TestCase):
         pointer = threading.Thread(target=hook, name="synthetic-hook")
         owner.start()
         try:
-            self.assertTrue(locked.wait(2))
+            self.assertTrue(waiting.happened(locked))
             placed_before = list(host.desktop.placed)
             pointer.start()
-            self.assertTrue(completed.wait(.5), "the mouse hook waited for an owner transaction")
+            self.assertTrue(waiting.happened(completed), "the mouse hook waited for an owner transaction")
             self.assertEqual(host.desktop.placed, placed_before, "a contended pin must be skipped")
         finally:
             release.set()
-            owner.join(2)
+            waiting.ended(owner)
             if pointer.ident is not None:
-                pointer.join(2)
+                waiting.ended(pointer)
         self.assertFalse(owner.is_alive())
         self.assertFalse(pointer.is_alive())
 

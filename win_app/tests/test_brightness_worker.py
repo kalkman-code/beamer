@@ -7,6 +7,7 @@ from unittest.mock import patch
 import display_brightness
 import input_injector
 from brightness_worker import BrightnessWorker
+from core.tests import waiting
 
 
 class BrightnessInputTests(unittest.TestCase):
@@ -20,14 +21,14 @@ class BrightnessInputTests(unittest.TestCase):
 
         def slow_adjust(_steps):
             entered.set()
-            release.wait(2)
+            release.wait()
 
         with patch.object(display_brightness, "adjust", side_effect=slow_adjust):
             worker = threading.Thread(target=input_injector.inject_key, args=("brightness_up", True))
             worker.start()
-            worker.join(0.2)
+            waiting.ended(worker)
             self.assertFalse(worker.is_alive(), "brightness injection held the input reader")
-            self.assertTrue(entered.wait(1), "brightness work was not started")
+            self.assertTrue(waiting.happened(entered), "brightness work was not started")
 
     def test_repeated_presses_coalesce_to_the_latest_net_target(self):
         entered = threading.Event()
@@ -39,19 +40,20 @@ class BrightnessInputTests(unittest.TestCase):
             steps.append(target)
             if len(steps) == 1:
                 entered.set()
-                release.wait(2)
+                release.wait()
             else:
                 done.set()
 
+        self.addCleanup(release.set)
         worker = BrightnessWorker(adjust)
         worker.submit(1)
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         worker.submit(1)
         worker.submit(1)
         worker.submit(-1)
         worker.submit(1)
         release.set()
-        self.assertTrue(done.wait(1))
+        self.assertTrue(waiting.happened(done))
         self.assertEqual(steps, [1, 2])
 
 

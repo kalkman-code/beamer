@@ -12,13 +12,14 @@ from core.audio_approval import APPROVAL_TIMEOUT, AudioApprovals, approval_store
 from core.audio_page_model import activate_audio_approval, approval_countdown
 from core.audio_product import CAPABILITY
 from core.audio_service import AudioService
-from core.tests import test_link
+from core.tests import made_up_time, test_link
 from core.tests.test_audio_security import A, B, C, TOKEN, pair
 
 APPROVAL = protocol.AUDIO_APPROVAL_CAPABILITY
 A_ID, B_ID, C_ID = map(protocol.id_text, (A, B, C))
 
 
+@made_up_time.each_test
 class AudioApprovalTests(unittest.TestCase):
     def setUp(self):
         self.a, self.b = AudioApprovals(), AudioApprovals()
@@ -496,6 +497,7 @@ class AudioApprovalTests(unittest.TestCase):
             self.assertNotIn(APPROVAL, protocol.caps_for_peer([*caps, APPROVAL], platform, extended=True))
 
 
+@made_up_time.each_test
 class AudioApprovalLinkTests(unittest.TestCase):
     def connected(self, *, legacy=False):
         def service():

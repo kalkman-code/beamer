@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from core import pairing
 from core.pairing import Announcer, Discovery, PairingHost
+from core.tests import made_up_time, waiting
 
 
 
@@ -31,6 +32,7 @@ def wait_until(predicate, timeout=5.0):
     return False
 
 
+@made_up_time.each_test
 class LoopbackTests(unittest.TestCase):
     """The two socket loops against each other on 127.0.0.1, with the broadcast address
     replaced so nothing leaves this machine."""
@@ -158,6 +160,7 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(self.discovery._replies.qsize(), 0)
 
 
+@made_up_time.each_test
 class ImpostorTests(unittest.TestCase):
     """Something on the network answering in the PC's place, over a real socket."""
 
@@ -255,6 +258,7 @@ class ImpostorTests(unittest.TestCase):
         self.assertEqual([str(result) for result in results], [pairing.ERROR_REFUSED])
 
 
+@made_up_time.each_test
 class FindTests(unittest.TestCase):
     """A PC whose beacons never reach the Mac, found by its address instead."""
 
@@ -310,7 +314,7 @@ class FindTests(unittest.TestCase):
 
         with mock.patch.object(pairing.socket, "getaddrinfo", slow):
             self.discovery.find("slow.invalid")
-            self.assertTrue(resolving.wait(1.0))
+            self.assertTrue(waiting.happened(resolving))
             sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.addCleanup(sender.close)
             sender.sendto(pairing.encode(pairing.beacon_msg("NEAR-PC", 51820)), ("127.0.0.1", self.mac_port))

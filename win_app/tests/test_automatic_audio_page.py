@@ -203,6 +203,49 @@ class AutomaticAudioTest(unittest.TestCase):
         self.panel.routes['sound'].buttons[0].click()
         self.assertFalse(self.fixture.calls)
 
+    def test_the_controlled_computer_can_allow_its_sound_or_is_told_which_setting_to_change(self):
+        self.fixture.active(role='controlled', sound=route('blocked', 'approval_required', 'local'))
+        self.page.refresh()
+        button = self.panel.routes['sound'].buttons[0]
+        self.assertEqual(button.text(), 'Allow')
+        button.click()
+        self.assertEqual(self.fixture.calls, [('allow_sound', PEER)])
+        self.fixture.active(role='controlled', sound=route('blocked', 'play_on_here', 'local'))
+        self.page.refresh()
+        self.assertTrue(self.panel.routes['sound'].buttons[0].isHidden())
+        self.assertIn('set Play on to Follow keyboard and mouse'.casefold(),
+                      self.panel.toggle.accessibleDescription().casefold())
+
+    def test_the_app_offers_sound_when_it_connects_before_an_output_appears(self):
+        for offered in (True, False):
+            owner = SimpleNamespace(_config=None, video_service=None, _settings_port=mock.Mock(return_value=1),
+                                    audio_service=SimpleNamespace(available=False, offered=offered))
+            caps = WindowsApplication._identity(owner)['caps']
+            self.assertEqual('audio_follow_v1' in caps, offered)
+            self.assertEqual('audio_switch_v1' in caps, offered)
+
+    def test_choose_a_device_goes_to_the_picker_it_names(self):
+        self.page.show()
+        self.fixture.settings['audio_follow'].update(output='gone', mic_input='gone', mic_enabled=True)
+        for key, reason, field in (('sound', 'output_missing', 'output'), ('mic', 'mic_missing', 'mic_input')):
+            self.fixture.active(**{'mic': route(), key: route('blocked', reason, 'local')})
+            self.page.refresh()
+            button = self.panel.routes[key].buttons[0]
+            self.assertEqual(button.text(), 'Choose a device')
+            with mock.patch.object(self.page._choices[field], 'setFocus') as focus:
+                button.click()
+            focus.assert_called_once_with()
+            self.assertFalse(self.page.more.is_open)
+
+    def test_show_fix_from_the_other_computer_goes_to_the_blocked_row(self):
+        self.fixture.active(role='controlled', sound=route('blocked', 'worker_failed', 'local'))
+        pending = [(PEER, 'sound', 'worker_failed')]
+        self.fixture.take_audio_fix_highlight = lambda: pending.pop() if pending else None
+        with mock.patch('automatic_audio.widgets.reveal') as reveal:
+            self.page.refresh()
+            self.page.refresh()
+        reveal.assert_called_once_with(self.panel.routes['sound'])
+
     def test_expired_and_permission_needed_wording_and_prompt_logging(self):
         self.fixture.states[PEER] = ApprovalState('expired', request='exp-1')
         self.page.refresh()

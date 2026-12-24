@@ -9,6 +9,7 @@ except ImportError:
     pointer_style = None
 from core import protocol
 from core import feature_flags
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, Initiator, Machine, entry, wait_for
 
 
@@ -19,6 +20,7 @@ def _phone_entry(peer_id=B, name="iPhone", platform="ios"):
     return entry(peer_id, name, platform=platform, port=0, host="", send=False, allow_drive=True)
 
 
+@made_up_time.each_test
 @patch.object(feature_flags, "PHONE_FEATURES", True)
 class PointerStyleShortcutTests(unittest.TestCase):
     def _connect_phone(self, caps=None, pointer_style_cb=None):
@@ -182,6 +184,7 @@ class PointerStyleShortcutTests(unittest.TestCase):
         )
 
 
+@made_up_time.each_test
 class PointerStyleVectorTests(unittest.TestCase):
     def test_shared_vectors(self):
         self.assertIsNotNone(pointer_style)

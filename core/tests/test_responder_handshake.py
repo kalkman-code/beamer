@@ -15,6 +15,7 @@ from unittest import mock
 
 from core import protocol, receiver
 from core.tests import v5_link
+from core.tests import made_up_time
 from core.tests.responder_harness import (
     B, C, D, HERE, TOKENS, Initiator, Machine, entry, silent_close, token, wait_for,
 )
@@ -24,6 +25,7 @@ def raw_preamble(key_id, share=None, prefix=None):
     return protocol.WIRE_MAGIC + bytes([protocol.LINK_VERSION]) + (prefix or os.urandom(8)) + key_id + (share or os.urandom(32))
 
 
+@made_up_time.each_test
 class Case(unittest.TestCase):
     peers = None
     zones = ()
@@ -45,6 +47,7 @@ class Case(unittest.TestCase):
         return sock
 
 
+@made_up_time.each_test
 class TheWelcomesHardwareAddress(unittest.TestCase):
     """`hw` in the welcome is this machine's address on the interface the link came in by."""
 
@@ -323,6 +326,7 @@ class TheDeadlines(Case):
             self.assertGreater(elapsed, 0.8)
 
 
+@made_up_time.each_test
 class TheSlots(unittest.TestCase):
     def test_a_second_connection_from_an_address_replaces_the_first(self):
         slots = receiver.HandshakeSlots()

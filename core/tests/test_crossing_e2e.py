@@ -17,6 +17,7 @@ from unittest import mock
 
 from core import return_edge, ways
 from core.return_edge import Rect
+from core.tests import made_up_time
 from core.tests.crossing_harness import THIRD_AT, Net, per_screen_layout
 from core.tests.crossing_shells import SHELLS
 
@@ -28,6 +29,7 @@ SETTLE_LIMIT = 1.0
 THIRD_SETS = [list(combo) for size in (1, 2, 3) for combo in itertools.combinations(return_edge.PARTS, size)]
 
 
+@made_up_time.each_test
 class Desks(unittest.TestCase):
     DESKS = ()  # (name, platform, displays, seed)
 

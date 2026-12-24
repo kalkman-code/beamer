@@ -8,12 +8,15 @@
 #
 # Run as root in ubuntu:24.04 (deb) or fedora:44 (rpm), with a full-history checkout (the build number
 # is the commit count) mounted under /work:
-#   rc_build_linux_packages_container.sh <deb|rpm> /work/src-<name> /work/out-<name>
+#   rc_build_linux_packages_container.sh <deb|rpm> /work/src-<name> /work/out-<name> [/work/<previous release package>]
+# With the previous package it also runs tools/rc_test_linux_package_update.sh before the install checks.
 set -euo pipefail
 
 format=${1:?usage: rc_build_linux_packages_container.sh <deb|rpm> /work/src-<name> /work/out-<name>}
 src=${2:?source directory under /work}
 out=${3:?new output directory under /work}
+previous=${4:-}
+[[ -z "$previous" || -f "$previous" ]] || { echo "Previous package not found: $previous" >&2; exit 1; }
 case "$src" in /work/src-*) ;; *) echo "Refusing source outside /work/src-*" >&2; exit 1 ;; esac
 case "$out" in /work/out-*) ;; *) echo "Refusing output outside /work/out-*" >&2; exit 1 ;; esac
 [[ ! -e "$out" ]] || { echo "Refusing to reuse $out" >&2; exit 1; }
@@ -31,7 +34,7 @@ case "$format:$ID:$VERSION_ID" in
             ca-certificates git python3 python3-devel gcc-c++ cmake pkgconf-pkg-config \
             qt6-qtbase-devel libX11-devel libXrandr-devel gstreamer1-devel \
             gstreamer1-plugins-base-devel libei libxkbcommon-x11 xcb-util-cursor \
-            opus rpm-build rpmdevtools pipewire-utils >/dev/null ;;
+            opus rpm-build rpmdevtools systemd-rpm-macros pipewire-utils >/dev/null ;;
     *) echo "Build deb on ubuntu:24.04 and rpm on fedora:44, not $format on $ID $VERSION_ID" >&2; exit 1 ;;
 esac
 git config --global --add safe.directory "$src"
@@ -50,6 +53,11 @@ work=$(mktemp -d)/beamer-$format
 
 package=$(find "$work/package" -maxdepth 1 -name "beamer-*.$format" -print -quit)
 test -f "$package"
+if [[ -n "$previous" ]]; then
+    bash tools/rc_test_linux_package_update.sh "$format" "$previous" "$package"
+else
+    echo "UPDATE TEST NOT RUN: no previous package given"
+fi
 if [[ "$format" == deb ]]; then
     dpkg-deb --info "$package"
     dpkg-deb --contents "$package" > "$work/contents.txt"

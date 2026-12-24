@@ -1,15 +1,29 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [Parameter(Mandatory)][ValidateSet('Prepare', 'Install', 'Grant', 'Approve', 'Revoke', 'Stop', 'Disable', 'Remove', 'Status')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Prepare', 'Install', 'Approve', 'Revoke', 'Stop', 'Disable', 'Remove', 'Status')][string]$Action,
     [string]$SettingsPath,
-    [string[]]$PeerIds
+    [string[]]$PeerIds,
+    [switch]$KeepOff
 )
+
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $forwarded = @(foreach ($name in $PSBoundParameters.Keys) {
+        if ($PSBoundParameters[$name] -isnot [switch]) { "-$name"; $PSBoundParameters[$name] }
+        elseif ($PSBoundParameters[$name]) { "-$name" }
+    })
+    & ([Environment]::GetFolderPath('Windows') + '\Sysnative\WindowsPowerShell\v1.0\powershell.exe') `
+        -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath @forwarded
+    exit $LASTEXITCODE
+}
 
 $ErrorActionPreference = 'Stop'
 # Setup started from PowerShell 7 passes on its PSModulePath, and Windows PowerShell 5.1 then fails
 # to autoload Get-Acl and Set-Acl from PowerShell 7's Security module, so Prepare stopped every
 # secure desktop install. Only the system modules: this runs elevated, so no user module path.
-if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = Join-Path $PSHOME 'Modules' }
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    $env:PSModulePath = "$PSHOME\Modules"
+    $env:PATH = [Environment]::SystemDirectory + ';' + [Environment]::GetFolderPath('Windows')
+}
 $ServiceName = 'BeamerSecureDesktop'
 $RuleName = 'Beamer Secure Desktop (TCP-In)'
 $InstallDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Beamer Secure Desktop'
@@ -18,6 +32,8 @@ $Executable = Join-Path $InstallDir 'BeamerSecure.exe'
 $GrantFile = Join-Path $StateDir 'grants.dat'
 $PreparedFile = Join-Path $StateDir 'prepared-start-type.txt'
 $ApprovedKey = 'HKLM:\SOFTWARE\Beamer\SecureDesktop'
+$UnfinishedValue = 'UnfinishedStartType'
+$KeyScheme = 2
 
 function Assert-PlainPath([string]$Path) {
     $part = [IO.Path]::GetFullPath($Path)
@@ -126,8 +142,16 @@ function Stop-OwnedService {
     }
 }
 
+function Remove-InstalledFiles([string]$Path) {
+    for ($attempt = 0; $attempt -lt 20 -and (Test-Path -LiteralPath $Path); $attempt++) {
+        if ($attempt) { Start-Sleep -Milliseconds 250 }
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $Path) { throw 'Secure desktop files are still in use' }
+}
+
 function Invoke-Sc([string[]]$Arguments) {
-    & "$env:SystemRoot\System32\sc.exe" @Arguments | Out-Null
+    & ([Environment]::SystemDirectory + '\sc.exe') @Arguments | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Secure desktop service configuration failed' }
 }
 
@@ -141,6 +165,36 @@ function Get-GrantRuntimeState {
         Hash = if (Test-Path -LiteralPath $GrantFile) { (Get-FileHash -LiteralPath $GrantFile -Algorithm SHA256).Hash } else { $null }
         Approved = (Get-ItemProperty -LiteralPath $ApprovedKey -Name ApprovedPeers -ErrorAction SilentlyContinue).ApprovedPeers
     }
+}
+
+function Set-ApprovalRecord([string]$Name, [string[]]$Values) {
+    $Values = @($Values | Where-Object { $_ })
+    if ($Values.Count) {
+        if (-not (Test-Path -LiteralPath $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
+        New-ItemProperty -Path $ApprovedKey -Name $Name -PropertyType MultiString -Value $Values -Force | Out-Null
+    } else {
+        Remove-ItemProperty -Path $ApprovedKey -Name $Name -ErrorAction SilentlyContinue
+    }
+}
+
+function Remove-ReapprovalRecord([string[]]$Ids) {
+    $waiting = @((Get-ItemProperty -LiteralPath $ApprovedKey -Name ReapprovePeers -ErrorAction SilentlyContinue).ReapprovePeers)
+    Set-ApprovalRecord 'ReapprovePeers' @($waiting | Where-Object { $_ -and $_ -cnotin $Ids })
+}
+
+function Clear-OldGrants {
+    $result = & $Executable --retire
+    if ($LASTEXITCODE -ne 0) { throw 'Secure desktop could not check its approvals' }
+    $result = $result | ConvertFrom-Json
+    $kept = @($result.kept)
+    if (-not $kept.Count) {
+        $before = @($result.retired) + @((Get-ItemProperty -LiteralPath $ApprovedKey -Name ReapprovePeers -ErrorAction SilentlyContinue).ReapprovePeers) |
+            Where-Object { $_ } | Select-Object -Unique
+        Set-ApprovalRecord 'ApprovedPeers' @()
+        Set-ApprovalRecord 'ApprovedPairings' @()
+        Set-ApprovalRecord 'ReapprovePeers' @($before)
+    }
+    return $kept.Count -gt 0
 }
 
 function Restore-UnchangedGrant($Previous) {
@@ -207,6 +261,7 @@ function Enable-GrantedPeerFirewall {
     $scope = & $Executable --firewall-scope
     if ($LASTEXITCODE -ne 0) { throw 'Secure desktop firewall scope is unavailable' }
     $scope = $scope | ConvertFrom-Json
+    Set-ApprovalRecord 'ApprovedPairings' @($scope.granted_pairings)
     if (-not $scope.peer_ids.Count) {
         Disable-NetFirewallRule -DisplayName $RuleName
         return $false
@@ -214,6 +269,29 @@ function Enable-GrantedPeerFirewall {
     $addresses = @(Get-ApprovedPeerAddresses $scope.source_settings $scope.peer_ids)
     Enable-ApprovedPeerFirewall $addresses
     return $true
+}
+
+function Get-StartTypeBeforeUpdate {
+    $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if (-not $service) { return 'Absent' }
+    $startType = [string]$service.StartType
+    if ($startType -ceq 'Disabled' -and (Test-Path -LiteralPath $GrantFile)) {
+        $unfinished = (Get-ItemProperty -LiteralPath $ApprovedKey -Name $UnfinishedValue -ErrorAction SilentlyContinue).$UnfinishedValue
+        if ($unfinished -ceq 'Automatic') { return 'Automatic' }
+    }
+    return $startType
+}
+
+function Save-UnfinishedUpdate([string]$StartType) {
+    if ($StartType -cne 'Automatic') { Clear-UnfinishedUpdate; return }
+    if (-not (Test-Path -LiteralPath $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
+    New-ItemProperty -Path $ApprovedKey -Name $UnfinishedValue -PropertyType String -Value $StartType -Force | Out-Null
+}
+
+function Clear-UnfinishedUpdate {
+    if (Get-ItemProperty -LiteralPath $ApprovedKey -Name $UnfinishedValue -ErrorAction SilentlyContinue) {
+        Remove-ItemProperty -LiteralPath $ApprovedKey -Name $UnfinishedValue
+    }
 }
 
 function Restore-InstalledGrant {
@@ -227,16 +305,17 @@ function Restore-InstalledGrant {
         Remove-Item -LiteralPath $PreparedFile -Force
     }
     if (-not (Test-Path -LiteralPath $GrantFile)) { return 'none' }
-    if ($before -cne 'Automatic') { return 'kept-off' }
     try {
+        if (-not (Clear-OldGrants)) { return 'approve-again' }
+        if ($before -cne 'Automatic' -or $KeepOff) { return 'kept-off' }
         & $Executable --can-start | Out-Null
         if ($LASTEXITCODE -ne 0) { return 'stopped' }
         $scope = & $Executable --firewall-scope
         if ($LASTEXITCODE -ne 0) { throw 'Secure desktop firewall scope is unavailable' }
         $scope = $scope | ConvertFrom-Json
         # Readiness shows this list; rewrite it from the snapshot so the two cannot disagree.
-        if (-not (Test-Path -LiteralPath $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
-        New-ItemProperty -Path $ApprovedKey -Name ApprovedPeers -PropertyType MultiString -Value ([string[]]$scope.granted_ids) -Force | Out-Null
+        Set-ApprovalRecord 'ApprovedPeers' @($scope.granted_ids)
+        Set-ApprovalRecord 'ApprovedPairings' @($scope.granted_pairings)
         if (-not $scope.peer_ids.Count) { return 'stopped' }
         Enable-ApprovedPeerFirewall @(Get-ApprovedPeerAddresses $scope.source_settings $scope.peer_ids)
         Set-Service -Name $ServiceName -StartupType Automatic
@@ -267,7 +346,7 @@ if (-not $PSCmdlet.ShouldProcess($ServiceName, $Action)) { exit 0 }
 
 # Serialise grant changes in protected storage. A second manager must not revive a revoked pin.
 $OperationLock = $null
-if ($Action -in @('Prepare', 'Install', 'Grant', 'Approve', 'Revoke', 'Disable')) {
+if ($Action -in @('Prepare', 'Install', 'Approve', 'Revoke', 'Disable')) {
     Assert-ProtectedTree $StateDir -Confidential
     Set-ProtectedDirectory $StateDir
     $lockPath = Join-Path $StateDir 'operation.lock'
@@ -281,8 +360,9 @@ switch ($Action) {
     'Prepare' {
         Assert-ProtectedTree $InstallDir
         Assert-ProtectedTree $StateDir -Confidential
-        $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-        $startType = if ($existing) { [string]$existing.StartType } else { 'Absent' }
+        $startType = Get-StartTypeBeforeUpdate
+        if ($KeepOff) { $startType = 'Disabled' }
+        Save-UnfinishedUpdate $startType
         Stop-OwnedService
         Set-ProtectedDirectory $InstallDir
         Set-ProtectedDirectory $StateDir
@@ -320,37 +400,17 @@ switch ($Action) {
         Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
         New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Protocol TCP -LocalPort 24822 `
             -Action Allow -Profile Any -RemoteAddress 127.0.0.1 -Program $Executable -Enabled False | Out-Null
-        switch (Restore-InstalledGrant) {
+        if (-not (Test-Path -LiteralPath $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
+        New-ItemProperty -Path $ApprovedKey -Name KeyScheme -PropertyType DWord -Value $KeyScheme -Force | Out-Null
+        $restored = Restore-InstalledGrant
+        Clear-UnfinishedUpdate
+        switch ($restored) {
+            'approve-again' { Write-Output 'Secure desktop updated and off; approve each computer again' }
             'running' { Write-Output 'Secure desktop updated; approved computers keep their permission' }
             'stopped' { Write-Output 'Secure desktop updated but could not start; approvals are kept' }
             'kept-off' { Write-Output 'Secure desktop updated and left off, as it was before' }
             default { Write-Output 'Secure desktop installed disabled; no peer has gained access' }
         }
-    }
-    'Grant' {
-        if (-not $SettingsPath -or -not $PeerIds -or $PeerIds.Count -eq 0) { throw 'Select the settings file and paired peer IDs' }
-        if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) { throw 'Install secure desktop first' }
-        Assert-ProtectedTree $InstallDir
-        Assert-ProtectedTree $StateDir -Confidential
-        $previousState = Get-GrantRuntimeState
-        Stop-OwnedService
-        Disable-NetFirewallRule -DisplayName $RuleName
-        try {
-            & $Executable --enrol --settings $SettingsPath --peer-id @PeerIds
-            if ($LASTEXITCODE -ne 0) { throw 'Secure desktop enrolment refused' }
-            if (-not (Enable-GrantedPeerFirewall)) { throw 'No approved paired PC is currently eligible for secure input' }
-            Set-Service -Name $ServiceName -StartupType Automatic
-            Start-Service -Name $ServiceName
-            (Get-Service -Name $ServiceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
-            if (-not (Test-Path -LiteralPath $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
-            New-ItemProperty -Path $ApprovedKey -Name ApprovedPeers -PropertyType MultiString -Value ([string[]]$PeerIds) -Force | Out-Null
-        } catch {
-            Stop-OwnedService
-            Disable-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
-            Restore-UnchangedGrant $previousState
-            throw
-        }
-        Write-Output 'Only the selected paired desktops can now use secure input'
     }
     { $_ -in @('Approve', 'Revoke') } {
         if (-not $PeerIds -or $PeerIds.Count -ne 1) { throw 'Select one paired computer' }
@@ -363,20 +423,24 @@ switch ($Action) {
         Disable-NetFirewallRule -DisplayName $RuleName
         try {
             if ($Action -eq 'Approve') {
+                Clear-OldGrants | Out-Null
+                Enable-ApprovedPeerFirewall @(Get-ApprovedPeerAddresses $SettingsPath $PeerIds)
                 $result = & $Executable --approve --settings $SettingsPath --peer-id @PeerIds
             } else {
                 $result = & $Executable --revoke --peer-id @PeerIds
             }
             if ($LASTEXITCODE -ne 0) { throw 'Secure desktop permission change refused' }
-            $approved = @($result | ConvertFrom-Json)
+            Disable-NetFirewallRule -DisplayName $RuleName
+            $approved = $result | ConvertFrom-Json
+            $approved = @($approved)
             $startAllowed = $true
             if ($Action -eq 'Revoke') {
                 & $Executable --can-start | Out-Null
                 $startAllowed = $LASTEXITCODE -eq 0
             }
-            if (-not (Test-Path -LiteralPath $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
+            Set-ApprovalRecord 'ApprovedPeers' $approved
+            Remove-ReapprovalRecord $PeerIds
             if ($approved.Count) {
-                New-ItemProperty -Path $ApprovedKey -Name ApprovedPeers -PropertyType MultiString -Value ([string[]]$approved) -Force | Out-Null
                 if ($startAllowed -and (Enable-GrantedPeerFirewall)) {
                     Set-Service -Name $ServiceName -StartupType Automatic
                     Start-Service -Name $ServiceName
@@ -385,7 +449,7 @@ switch ($Action) {
                     Disable-NetFirewallRule -DisplayName $RuleName
                 }
             } else {
-                Remove-ItemProperty -Path $ApprovedKey -Name ApprovedPeers -ErrorAction SilentlyContinue
+                Set-ApprovalRecord 'ApprovedPairings' @()
                 Disable-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
             }
         } catch {
@@ -394,13 +458,15 @@ switch ($Action) {
             Restore-UnchangedGrant $previousState
             throw
         }
+        Clear-UnfinishedUpdate
         Write-Output 'Secure input permission changed for the selected computer'
     }
     'Disable' {
         Stop-OwnedService
         Disable-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $GrantFile) { Remove-Item -LiteralPath $GrantFile -Force }
-        Remove-ItemProperty -Path $ApprovedKey -Name ApprovedPeers -ErrorAction SilentlyContinue
+        Clear-UnfinishedUpdate
+        foreach ($name in 'ApprovedPeers', 'ApprovedPairings', 'ReapprovePeers') { Set-ApprovalRecord $name @() }
         Write-Output 'Secure desktop stopped and all grants removed'
     }
     'Remove' {
@@ -409,10 +475,16 @@ switch ($Action) {
         Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
         if (Test-Path -LiteralPath $ApprovedKey) { Remove-Item -LiteralPath $ApprovedKey -Recurse -Force }
         if (Test-Path -LiteralPath $StateDir) {
+            Assert-ProtectedTree $StateDir -Confidential
             foreach ($item in Get-ChildItem -Force -LiteralPath $StateDir -Recurse) { Assert-PlainPath $item.FullName }
             Remove-Item -LiteralPath $StateDir -Recurse -Force
         }
-        Write-Output 'Secure desktop service, firewall rule and grants removed'
+        if (Test-Path -LiteralPath $InstallDir) {
+            Assert-ProtectedTree $InstallDir
+            foreach ($item in Get-ChildItem -Force -LiteralPath $InstallDir -Recurse) { Assert-PlainPath $item.FullName }
+            Remove-InstalledFiles $InstallDir
+        }
+        Write-Output 'Secure desktop service, firewall rule, grants and files removed'
     }
 }
 } finally {

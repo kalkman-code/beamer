@@ -9,8 +9,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mac_app"))
 
 import screen_view_source
+from core.tests import made_up_time
 
 
+@made_up_time.each_test
 class ScreenViewSourceSafetyTests(unittest.TestCase):
     def setUp(self):
         self.old_qualified = screen_view_source.MAC_SOURCE_QUALIFIED

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import unittest.mock
 from pathlib import Path
 
@@ -108,6 +109,21 @@ def _run_child(directory, ending):
     )
     result = subprocess.run([sys.executable, "-c", script], cwd=REPO, capture_output=True, timeout=30)
     return result, (Path(directory) / "crash.log").read_text(encoding="utf-8")
+
+
+class FatalSignalDefault(unittest.TestCase):
+    def test_every_system_but_windows_keeps_a_crash_file(self):
+        for platform, armed in (("darwin", True), ("linux", True), ("win32", False)):
+            with self.subTest(platform), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(crash_log.sys, "platform", platform), \
+                    mock.patch.object(crash_log.sys, "excepthook"), \
+                    mock.patch.object(crash_log.threading, "excepthook"), \
+                    mock.patch.object(crash_log, "_fault_file"), \
+                    mock.patch.object(crash_log.faulthandler, "enable") as enable:
+                crash_log.install(directory)
+                self.assertEqual(enable.called, armed)
+                if armed:
+                    crash_log._fault_file.close()
 
 
 # Not on macOS: a real fatal signal there makes ReportCrash put a crash report and its dialog on

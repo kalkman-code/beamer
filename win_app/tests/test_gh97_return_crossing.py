@@ -471,7 +471,7 @@ class MacReturnCrossingTests(unittest.TestCase):
     def _mac_controller(self, displays, zones):
         ctrl_type = load_methods(
             "mac_app/bridge.py", "KVMController",
-            ["_arrive", "_sync_after_arrival_warp", "_handle_local_mouse",
+            ["_arrive", "_shortcut_landing", "_sync_after_arrival_warp", "_handle_local_mouse",
              "_reset_local_screens", "_handle_display_peer_mouse",
              "_edge_notch_return", "_modifier_crossing_held",
              "_drag19_trace_gate", "_log_app_hold"],

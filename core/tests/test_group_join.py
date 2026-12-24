@@ -123,7 +123,7 @@ class GroupJoinTests(unittest.TestCase):
         self.owner.service.offer_group(self.gid, extra.id)
         self.net.drain()
         self.approve(extra, 'setup')
-        self.net.now += 61
+        self.net.now += 181
         self.owner.service.flush()
         self.net.drain()
         self.assertNotIn(first_attempt, self.owner.service.state['transactions'])
@@ -244,7 +244,7 @@ class GroupJoinTests(unittest.TestCase):
         existing_intro = next(p for p in self.member.service.pending() if p['kind'] == 'intro')
         self.member.service.reject(existing_intro['id'])
         self.assertEqual([], self.member.service.pending())
-        self.net.now += 61
+        self.net.now += 181
         self.owner.service.retry(rid)
         self.net.drain()
         self.assertTrue(any(p['kind'] == 'intro' for p in self.second.service.pending()))
@@ -259,7 +259,7 @@ class GroupJoinTests(unittest.TestCase):
     def test_retried_setup_is_always_durable_with_its_parent_reference(self):
         rid = self.owner.service.join_group(self.gid, self.member.id)
         self.net.drain()
-        self.net.now += 61
+        self.net.now += 181
         original = self.owner.service._save
         def save(state):
             for iid, offer in state['offers'].items():
@@ -280,7 +280,7 @@ class GroupJoinTests(unittest.TestCase):
         body = self.owner.service.state['offers'][old]['event']['body']
         receipt = {'type': 'group_setup', 'data': {'phase': 'accepted', 'body': body,
             'signature': group_crypto.sign(self.member.seed, 'setup-accepted', body)}}
-        self.net.now += 61
+        self.net.now += 181
         self.owner.service.retry(rid)
         self.owner.service.reject(rid)
         self.assertFalse(self.owner.service.handle(self.member.id, receipt))

@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "mac_app"))
 
 import awdl_mac
 import hardware_mac
+from core.tests import waiting
 
 
 def _quiet_logger(name: str = "beamer.awdl.test") -> logging.Logger:
@@ -416,7 +417,7 @@ class AwdlControllerLifecycleTests(unittest.TestCase):
 
         # Simulate airportd / sharingd silently bringing awdl0 back up mid-session
         env.awdl_up = True
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while env.awdl_up and time.monotonic() < deadline:
             time.sleep(0.01)
 
@@ -494,6 +495,74 @@ class AwdlControllerLifecycleTests(unittest.TestCase):
         # Second stop and subsequent link events after stop do nothing
         controller.stop()
         controller.on_link_up("peer2", "192.168.1.50")
+        self.assertEqual(env.ifconfig_actions, ["down", "up"])
+
+    def _marker(self) -> Path:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name) / "awdl-lowered"
+
+    def test_a_restart_after_a_crash_brings_awdl_back_up(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                env = FakeAwdlEnv()
+                marker = self._marker()
+                crashed = self.make_controller(env, enabled=True, marker_path=marker)
+                crashed.on_link_up("peer1", "192.168.1.50")
+                self.assertFalse(env.awdl_up)
+                self.assertTrue(marker.exists())
+
+                env.ifconfig_actions.clear()
+                restarted = self.make_controller(env, enabled=enabled, marker_path=marker)
+                worker = restarted.recover()
+                worker.join(waiting.HANG_SECONDS)
+                self.assertEqual(env.ifconfig_actions, ["up"])
+                self.assertTrue(env.awdl_up)
+                self.assertFalse(marker.exists())
+                self.assertIsNone(restarted.recover())
+
+    def test_a_restart_that_links_first_keeps_awdl_down_until_the_link_ends(self):
+        env = FakeAwdlEnv()
+        marker = self._marker()
+        self.make_controller(env, enabled=True, marker_path=marker).on_link_up("peer1", "192.168.1.50")
+        restarted = self.make_controller(env, enabled=True, marker_path=marker)
+        restarted.on_link_up("peer1", "192.168.1.50")
+        self.assertEqual(restarted.status, awdl_mac.STATUS_ACTIVE)
+        self.assertEqual(env.ifconfig_actions, ["down"])
+        restarted.on_link_down("peer1")
+        self.assertTrue(env.awdl_up)
+        self.assertFalse(marker.exists())
+
+    def test_the_marker_is_only_kept_while_beamer_has_awdl_down(self):
+        env = FakeAwdlEnv()
+        marker = self._marker()
+        marker.touch()
+        controller = self.make_controller(env, enabled=True, marker_path=marker)
+        self.assertFalse(marker.exists())
+        self.assertIsNone(controller.recover())
+
+        env.down_error = (1, "ifconfig: busy")
+        controller.on_link_up("peer1", "192.168.1.50")
+        self.assertFalse(marker.exists())
+        controller.on_link_down("peer1")
+        env.down_error = None
+        controller.on_link_up("peer1", "192.168.1.50")
+        self.assertTrue(marker.exists())
+
+        env.up_error = (1, "ifconfig: busy")
+        controller.stop()
+        self.assertTrue(marker.exists())
+        env.up_error = None
+        self.make_controller(env, marker_path=marker).recover().join(waiting.HANG_SECONDS)
+        self.assertTrue(env.awdl_up)
+        self.assertFalse(marker.exists())
+
+    def test_an_unwritable_marker_never_stops_lowering_or_restoring(self):
+        env = FakeAwdlEnv()
+        controller = self.make_controller(
+            env, enabled=True, marker_path=self._marker().parent / "missing" / "awdl-lowered")
+        controller.on_link_up("peer1", "192.168.1.50")
+        controller.on_link_down("peer1")
         self.assertEqual(env.ifconfig_actions, ["down", "up"])
 
     def test_noop_when_awdl_was_already_down(self):

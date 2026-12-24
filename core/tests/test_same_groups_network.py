@@ -3,9 +3,11 @@
 import unittest
 
 from core import protocol, settings_sync
+from core.tests import made_up_time
 from core.tests.responder_harness import Machine, Initiator, entry, ident, token, wait_for
 
 
+@made_up_time.each_test
 class ThreeDeskGroupsTests(unittest.TestCase):
     def setUp(self):
         self.ids = [ident(seed) for seed in (30, 60, 90)]

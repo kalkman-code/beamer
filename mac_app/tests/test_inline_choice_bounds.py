@@ -49,7 +49,8 @@ class InlineChoiceBoundsTests(unittest.TestCase):
             for edge in ('leadingAnchor', 'topAnchor', 'bottomAnchor')])
         host.layoutSubtreeIfNeeded()
         self.assertLess(choice.popup.frame().size.height, 30)
-        self.assertAlmostEqual(AppKit.NSMidY(choice.popup.frame()), 15, delta=.5)
+        aligned = choice.popup.alignmentRectForFrame_(choice.popup.frame())
+        self.assertAlmostEqual(AppKit.NSMidY(aligned), 15, delta=.5)
 
     def test_short_titles_stay_whole_in_a_row_narrower_than_them(self):
         # polish3 #2: in zh_Hans nothing else widens the App page at 300% in a 640 pt window, and

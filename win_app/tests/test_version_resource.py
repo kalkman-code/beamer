@@ -119,7 +119,7 @@ class SpecTests(unittest.TestCase):
 
     def test_every_build_script_checks_each_executable_before_signing_or_packaging(self):
         for name, checks in (
-                ('build_win_app.ps1', ('$Output', "dist\\BeamerDropHelper.exe')", "dist\\BeamerSecure\\BeamerSecure.exe')")),
+                ('build_win_app.ps1', ('$Output', "$DistDir 'BeamerDropHelper.exe')", "$DistDir 'BeamerSecure\\BeamerSecure.exe')")),
                 ('build_portable.ps1', ('$Executable', '$DropHelper'))):
             with self.subTest(script=name):
                 script = (WIN_APP / name).read_text(encoding='utf-8')

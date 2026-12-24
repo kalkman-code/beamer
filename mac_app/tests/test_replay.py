@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from bridge_fakes import PAIRED_TOKEN
 from core import protocol
 from core.tests.responder_harness import HERE, Machine
+from core.tests import waiting
 from two_machines import Duo, wait_for
 
 
@@ -68,7 +69,7 @@ def recorder(recordings):
 def replay(port, data):
     """Send `data` as a fresh connection and return every byte the responder sent back before it
     closed."""
-    with socket.create_connection(("127.0.0.1", port), timeout=3.0) as attacker:
+    with socket.create_connection(("127.0.0.1", port), timeout=waiting.HANG_SECONDS) as attacker:
         # A responder that refuses early closes before the whole recording is sent; what it
         # said before closing is still in the buffer to read.
         try:

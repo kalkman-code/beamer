@@ -6,9 +6,11 @@ from unittest import mock
 
 from core import feature_flags, protocol
 from core.mobile_source import MobileSource, Transmit
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, Initiator, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class MobileSourceWireTests(unittest.TestCase):
     def setUp(self):
         gate = mock.patch.object(feature_flags, "PHONE_FEATURES", True)

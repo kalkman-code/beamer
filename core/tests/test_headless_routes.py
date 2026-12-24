@@ -2,9 +2,11 @@ import unittest
 from unittest import mock
 
 from core import headless_routes, headless_visit, owner, protocol, return_edge
+from core.tests import made_up_time
 from core.tests.responder_harness import Machine, entry, reset_receiver_cursor
 
 
+@made_up_time.each_test
 class HeadlessRouteTests(unittest.TestCase):
     def setUp(self):
         self.displays = {"laptop": {"x": 0, "y": 0, "w": 1512, "h": 982}}
@@ -88,6 +90,7 @@ class HeadlessRouteTests(unittest.TestCase):
         self.assertEqual(result["route"]["return_zone"]["peer"], protocol.id_text(b"L" * 16))
 
 
+@made_up_time.each_test
 class HeadlessVisitTests(unittest.TestCase):
     def setUp(self):
         self.now = 10.0
@@ -236,6 +239,7 @@ class HeadlessVisitTests(unittest.TestCase):
                 self.assertTrue(self.mark_ready())
 
 
+@made_up_time.each_test
 class HeadlessOwnerTests(unittest.TestCase):
     def test_entering_timeout_cancels_vm2_wait_and_discards_held_input(self):
         host_id, mini_id = protocol.id_text(b"H" * 16), protocol.id_text(b"M" * 16)
@@ -393,6 +397,7 @@ class HeadlessOwnerTests(unittest.TestCase):
         return Media()
 
 
+@made_up_time.each_test
 class HeadlessReceiverTests(unittest.TestCase):
     def test_vm2_receiver_installs_single_virtual_output_return_then_invalidates_on_topology_change(self):
         host_id, mini_id = b"H" * 16, b"M" * 16

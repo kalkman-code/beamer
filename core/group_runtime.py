@@ -1,6 +1,7 @@
 """Desktop adapters for the signed group service; this module imports no native GUI code."""
 
 import copy
+import logging
 import sys
 import threading
 import weakref
@@ -10,10 +11,13 @@ from core import group_crypto
 from core.group_store import GroupStore, PortableGroupStore, ProtectedIdentityError, portable_seed, protected_seed
 from core.i18n import N_
 
+LOGGER = logging.getLogger("Beamer")
 CAPABILITY = "group_intro_v1"
 MESSAGE_TYPES = frozenset(("group_identity", "group_setup", "group_intro", "group_exchange",
     "group_remove", "group_ack", "group_sync", "group_ready", "group_restore"))
 
+RESEND_SECONDS = 5
+UNLOCK_SECONDS = 15
 _permission_stores = weakref.WeakValueDictionary()
 
 
@@ -28,7 +32,11 @@ def remember_settings(path, settings, *, committed=False):
     if store is None:
         return
     with store.lock:
-        saved = store.load()
+        try:
+            saved = store.load()
+        except ValueError:
+            LOGGER.warning("Group permissions could not be read; writing them again from the settings")
+            saved = {}
         for entry in settings.get("peers", []):
             if not entry.get("group_id") or not entry.get("group_key"):
                 continue
@@ -50,7 +58,7 @@ def peer_text(peer):
 def payload_allowed(entry, message, *, outgoing=False):
     if not isinstance(entry, dict):
         return False
-    if not entry.get("group_id") or entry.get("group_existing") is True:
+    if peerlist.shares(entry):
         return True
     kind = message.get("type") if isinstance(message, dict) else None
     if kind in MESSAGE_TYPES or kind in protocol.INPUT_TYPES or kind in (
@@ -60,6 +68,14 @@ def payload_allowed(entry, message, *, outgoing=False):
         return True
     # Group enrolment never delegates clipboard, files, commands, settings, media or capture.
     return False
+
+
+def pending(book, entry):
+    ident = entry.get("id") or None
+    if entry.get("group_id"):
+        return not book.group_input_allowed(ident)
+    runtime = getattr(book, "group_runtime", None)
+    return ident is not None and runtime is not None and runtime.unreconciled(entry)
 
 
 class GroupRuntime:
@@ -74,6 +90,11 @@ class GroupRuntime:
         self._blocked = frozenset()
         self._caps = {}
         self._routes = {}
+        self._timer = None
+        self._records = None
+        self._locked = self._relink = False
+        self._arguments = descriptor, path, book, service_factory
+        self._seed_provider = seed_provider or protected_seed
         self._view = {"enabled": False, "reason": self.reason, "groups": [], "pending": [], "peers": []}
         self.store = GroupStore(path)
         self.permissions = GroupStore(path.with_name("group-permissions.json"))
@@ -94,7 +115,7 @@ class GroupRuntime:
 
     def _initialize_async(self, descriptor, path, book, service_factory):
         try:
-            self._initialize(descriptor, path, book, None, service_factory)
+            self._unlock()
         finally:
             with self._lock:
                 self._seed_pending = False
@@ -108,12 +129,43 @@ class GroupRuntime:
         if self.enabled:
             self._changed()
 
+    @staticmethod
+    def _identity(state, descriptor):
+        previous = state.get("identity", {})
+        if not previous and not state.get("protected_id"):
+            candidates = {member.get("id"): member for group in state.get("groups", {}).values()
+                          for member in group.get("members", {}).values()
+                          if member.get("id") not in state.get("pins", {})}
+            if len(candidates) == 1:
+                previous = next(iter(candidates.values()))
+        return state.get("protected_id", previous.get("id", descriptor["id"])), state.get("protected_key", previous.get("key"))
+
+    def _unlock(self):
+        descriptor, path, book, service_factory = self._arguments
+
+        def provider(*arguments):
+            return seed
+        try:
+            if portable_runtime.enabled():
+                provider = self._seed_provider
+            else:
+                identity_id, _ = self._identity(GroupStore(path).load(), descriptor)
+                if protocol.read_id(identity_id) is not None:
+                    seed = self._seed_provider(identity_id, path)
+        except Exception as error:
+            failure = error
+
+            def provider(*arguments):
+                raise failure
+        with self._lock:
+            self._initialize(descriptor, path, book, provider, service_factory)
+
     def _initialize(self, descriptor, path, book, seed_provider, service_factory):
         store = GroupStore(path)
         permissions = GroupStore(path.with_name("group-permissions.json"))
         stage = 'startup'
+        vault = None
         try:
-            vault = None
             if portable_runtime.enabled():
                 vault = portable_runtime.store
                 if vault is None or not vault.is_unlocked:
@@ -123,17 +175,9 @@ class GroupRuntime:
             stage = 'journal'
             state = store.load()
             seed_provider = seed_provider or protected_seed
-            previous = state.get("identity", {})
-            if not previous and not state.get("protected_id"):
-                candidates = {member.get("id"): member for group in state.get("groups", {}).values()
-                              for member in group.get("members", {}).values()
-                              if member.get("id") not in state.get("pins", {})}
-                if len(candidates) == 1:
-                    previous = next(iter(candidates.values()))
-            identity_id = state.get("protected_id", previous.get("id", descriptor["id"]))
+            identity_id, expected_key = self._identity(state, descriptor)
             if protocol.read_id(identity_id) is None:
                 raise ValueError("Protected identity reference is invalid")
-            expected_key = state.get("protected_key", previous.get("key"))
             stage = 'identity'
             seed = (portable_seed(vault, identity_id, path, expected_key, seed_provider)
                     if vault is not None else seed_provider(identity_id, path))
@@ -161,6 +205,9 @@ class GroupRuntime:
                 self._refresh(service)
                 self.reason = ""
                 self.service = service
+                self._records = None
+                self._relink = self._relink or self._locked
+                self._locked = False
                 self._activation_ready = True
         except Exception as error:
             with self._lock:
@@ -172,7 +219,20 @@ class GroupRuntime:
                 self._allowed = frozenset()
                 self._blocked = frozenset()
                 self._view = {"enabled": False, "reason": self.reason, "groups": [], "pending": [], "peers": []}
+                self._locked = (stage == 'identity' and vault is None
+                                and not isinstance(error, (ValueError, ImportError)))
+                self._records = self._journal(state) if self._locked else None
+                if self._locked:
+                    self._start_timer(UNLOCK_SECONDS)
         book.group_runtime = self
+
+    @staticmethod
+    def _journal(state):
+        from core.group_pairing import GroupRecords
+        try:
+            return GroupRecords(state)
+        except ValueError:
+            return None
 
     @property
     def enabled(self):
@@ -183,12 +243,26 @@ class GroupRuntime:
         # Offer on links opened during the lookup; existing handshakes cannot gain capabilities later.
         return self._activation_ready or self._seed_pending
 
+    def _held(self, peer, check):
+        records, ident = self._records, peer_text(peer)
+        if records is None:
+            return False
+        entry = next((item for item in self.book.read() if item.get("id") == ident), None)
+        return entry is not None and getattr(records, check)(entry)
+
     def allowed(self, peer):
-        return self.enabled and peer_text(peer) in self._allowed
+        if not self.enabled:
+            return self._held(peer, "made_by_hand")
+        return peer_text(peer) in self._allowed
+
+    def take_relink(self):
+        with self._lock:
+            relink, self._relink = self._relink, False
+            return relink
 
     def blocked(self, peer):
         if not self.enabled:
-            return False
+            return self._held(peer, "held_back")
         ident = peer_text(peer)
         if ident in self._blocked:
             return True
@@ -207,10 +281,39 @@ class GroupRuntime:
             return False
         return service._verified_tokens.get(ident) != group_crypto.digest(entry.get('token', ''))
 
+    def unreconciled(self, entry):
+        if not self.enabled or entry.get("group_id") or not getattr(self.service, "state", {}).get("groups"):
+            return False
+        return self.service.recovery_candidate(entry["id"]) or self.service.recovering_pair(entry)
+
     def view(self):
         if not self.enabled:
             return {"enabled": False, "reason": self.reason, "groups": [], "pending": [], "peers": []}
         return copy.deepcopy(self._view)
+
+    def _start_timer(self, seconds):
+        if self._timer is None:
+            self._timer = threading.Timer(seconds, self._timed)
+            self._timer.name = "Beamer-groups"
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _timed(self):
+        with self._lock:
+            self._timer = None
+        self.tick()
+
+    def tick(self):
+        if not self.enabled:
+            if self._locked:
+                self._unlock()
+                if self.enabled:
+                    self._changed()
+            return
+        try:
+            self.call("flush")
+        except Exception:
+            LOGGER.warning("A waiting group request could not be sent again", exc_info=True)
 
     def _refresh(self, service=None):
         service = service or self.service
@@ -225,6 +328,8 @@ class GroupRuntime:
             "peers": [{"id": entry["id"], "name": peerlist.label_for(entries, token=entry.get("token")) or entry.get("name", ""),
                        "available": CAPABILITY in self._caps[entry["id"]] if entry["id"] in self._caps else None}
                       for entry in entries if entry.get("in_use", True) is True]}
+        if getattr(service, "waiting", lambda: False)():
+            self._start_timer(RESEND_SECONDS)
 
     def call(self, name, *arguments, **choices):
         with self._lock:
@@ -312,6 +417,16 @@ class GroupRuntime:
             finally:
                 if self.service.locally_forgotten(entry):
                     self._blocked = self._blocked | {entry["id"]}
+        elif self._records is not None:
+            with self._lock:
+                if self.enabled:
+                    return self.forget_pair(token)
+                records = self._journal(self.store.load())
+                if records is None:
+                    raise ValueError("Open the group journal before forgetting a group member")
+                records.withdraw(records.state, entry["id"], group_crypto.digest(token))
+                self.store.save(records.state)
+                self._records = records
         elif entry.get("group_id"):
             raise ValueError("Open the group journal before forgetting a group member")
 

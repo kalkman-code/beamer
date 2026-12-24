@@ -15,6 +15,7 @@ else:
     import automation_guard
 
 import desktop_context_mac as context
+from core.tests import waiting
 
 
 class FakeServices(ctypes.CDLL):
@@ -72,7 +73,7 @@ class AutomationGuardTests(unittest.TestCase):
         for name in ("AEDeterminePermissionToAutomateTarget", b"AEDeterminePermissionToAutomateTarget"):
             worker = threading.Thread(target=delayed_request, args=(self.services[name],))
             worker.start()
-            worker.join(4)
+            waiting.ended(worker)
             self.assertFalse(worker.is_alive())
         self.assert_blocked("delayed_request", count=2)
 

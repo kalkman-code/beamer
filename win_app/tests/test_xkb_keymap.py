@@ -16,6 +16,67 @@ class KeymapTests(unittest.TestCase):
         lib.xkb_keymap_max_keycode.return_value = 255
         return lib
 
+    def test_an_incomplete_x11_load_never_exposes_unbound_keymap_functions(self):
+        lib = self.library()
+        with patch.dict(xkb._libs, clear=True), patch.object(xkb.ctypes.util, "find_library", side_effect=str), \
+                patch.object(xkb.ctypes, "CDLL", side_effect=[Mock(), lib, OSError(), lib]):
+            with self.assertRaises(RuntimeError):
+                xkb._load()
+            loaded, = xkb._load({"xkb": "xkbcommon"})
+            self.assertIs(loaded.xkb_context_new.restype, xkb.ctypes.c_void_p)
+            self.assertIs(loaded.xkb_state_new.restype, xkb.ctypes.c_void_p)
+
+    def test_a_missing_context_stops_before_reading_a_portal_layout(self):
+        lib = self.library()
+        lib.xkb_context_new.return_value = None
+        with patch.object(xkb, "_load", return_value=(lib,)), self.assertRaises(RuntimeError):
+            xkb.Keymap.from_text("synthetic")
+        lib.xkb_keymap_new_from_string.assert_not_called()
+
+    def test_a_missing_context_closes_the_x11_connection(self):
+        xcb, lib, x11 = Mock(), self.library(), Mock()
+        xcb.xcb_connect.return_value = 40
+        xcb.xcb_connection_has_error.return_value = 0
+        x11.xkb_x11_setup_xkb_extension.return_value = 1
+        lib.xkb_context_new.return_value = None
+        with patch.object(xkb, "_load", return_value=(xcb, lib, x11)), self.assertRaises(RuntimeError):
+            xkb.Keymap()
+        x11.xkb_x11_keymap_new_from_device.assert_not_called()
+        xcb.xcb_disconnect.assert_called_once_with(40)
+
+    def test_a_failed_initial_state_releases_both_layout_and_context(self):
+        lib = self.library()
+        lib.xkb_state_new.return_value = None
+        with patch.object(xkb, "_load", return_value=(lib,)), self.assertRaises(RuntimeError):
+            xkb.Keymap.from_text("synthetic")
+        lib.xkb_keymap_unref.assert_called_once_with(20)
+        lib.xkb_context_unref.assert_called_once_with(10)
+        lib.xkb_state_unref.assert_not_called()
+
+    def test_a_failed_replacement_leaves_the_current_layout_usable(self):
+        lib = self.library()
+        with patch.object(xkb, "_load", return_value=(lib,)):
+            keymap = xkb.Keymap.from_text("synthetic")
+        self.addCleanup(keymap.close)
+        lib.xkb_state_new.return_value = None
+        with self.assertRaises(RuntimeError):
+            keymap._use(21)
+        lib.xkb_keymap_unref.assert_called_once_with(21)
+        lib.xkb_state_unref.assert_not_called()
+        keymap.keysym(24, 0, 0)
+        lib.xkb_state_update_mask.assert_called_once_with(30, 0, 0, 0, 0, 0, 0)
+
+    def test_a_failed_modifier_probe_does_not_use_an_empty_state(self):
+        lib = self.library()
+        with patch.object(xkb, "_load", return_value=(lib,)):
+            keymap = xkb.Keymap.from_text("synthetic")
+        self.addCleanup(keymap.close)
+        lib.xkb_state_new.return_value = None
+        lib.xkb_state_serialize_mods.return_value = 0
+        self.assertEqual(keymap.modifier_mask(108), 0)
+        lib.xkb_state_update_key.assert_not_called()
+        lib.xkb_state_unref.assert_not_called()
+
     def test_layout_modifiers_use_named_indices_in_both_directions(self):
         lib = self.library()
         with patch.object(xkb, "_load", return_value=(lib,)):

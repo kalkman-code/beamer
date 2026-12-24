@@ -4,7 +4,20 @@ from types import SimpleNamespace
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mac_app"))
+_MAC_APP = str(Path(__file__).resolve().parents[2] / "mac_app")
+
+
+def setUpModule():
+    path, loaded = list(sys.path), sys.modules.pop("screen_view_source", None)
+
+    def restore():
+        sys.path[:] = path
+        sys.modules.pop("screen_view_source", None)
+        if loaded is not None:
+            sys.modules["screen_view_source"] = loaded
+
+    unittest.addModuleCleanup(restore)
+    sys.path.insert(0, _MAC_APP)
 
 
 class ConsentBoundaryTests(unittest.TestCase):

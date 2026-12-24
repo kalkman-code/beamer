@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 
+from core.tests import made_up_time
 from core.tests.test_crossing_follow_adapters import extract
 
 
@@ -69,6 +70,7 @@ class GuiThread:
         self.thread.join(5)
 
 
+@made_up_time.each_test
 class LinkBlipClipboardTests(unittest.TestCase):
     def setUp(self):
         self.gui = GuiThread()

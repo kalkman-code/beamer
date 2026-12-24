@@ -2,13 +2,17 @@
 
 import copy
 import threading
+import time
 import unittest
 from unittest.mock import Mock
 
 from core import protocol
-from core.tests.responder_harness import B, C, CAPS, Machine, Initiator, entry, wait_for
+from core.owner import Owner, Send
+from core.tests import made_up_time
+from core.tests.responder_harness import B, C, CAPS, HERE, Machine, Initiator, entry, wait_for
 
 
+@made_up_time.each_test
 class Wire(unittest.TestCase):
     def test_capability_extension_preserves_the_legacy_offer(self):
         caps = ["clipboard", "clipboard_image", "gestures", "media_keys", "text", "settings",
@@ -45,6 +49,7 @@ class Wire(unittest.TestCase):
             self.assertIsNone(protocol.read_crossing_hold(bad, result=result))
 
 
+@made_up_time.each_test
 class Receiver(unittest.TestCase):
     def setUp(self):
         self.caps = list(dict.fromkeys([*CAPS, "crossing_hold_v1"]))
@@ -127,6 +132,43 @@ class Receiver(unittest.TestCase):
         self.link.move(-500, 0)
         self.link.acked(self.link.seq)
         self.assertIsNotNone(self.link.expect("switch"))
+
+    def test_unpausing_during_a_visit_made_by_shortcut_gives_the_edge_home_back(self):
+        self.link.let_go()
+        self.assertTrue(wait_for(lambda: self.server._owner is None))
+        self.machine.settings.data["peers"][0]["side"] = "left"
+        self.machine.settings.data["zones"] = [{"peer": protocol.id_text(B), "kind": "edge"}]
+        here = protocol.id_text(HERE)
+        owner = Owner(protocol.id_text(B), time.monotonic)
+        owner.route = 10
+
+        def carry_out(actions):
+            for action in actions:
+                if isinstance(action, Send):
+                    self.link.send(action.message)
+
+        def push_home():
+            self.machine.desktop.cursor = (500, 500)
+            self.link.move(200, 0)
+            self.link.acked(self.link.seq)
+            self.machine.desktop.cursor = (0, 500)
+            for _ in range(2):
+                self.link.move(-500, 0)
+            self.link.acked(self.link.seq)
+            switch = self.link.expect("switch")
+            carry_out(owner.switch(here, switch))
+
+        owner.link_up(here, True)
+        owner.toggle_crossing_hold(True)
+        carry_out(owner.go(here))
+        carry_out(owner.accept(here, self.link.expect("accept")))
+        owner.crossing_hold_result(here, self.link.expect("crossing_hold_result"))
+        push_home()
+        self.assertEqual(owner.on, here)
+        carry_out(owner.toggle_crossing_hold(True))
+        self.assertTrue(wait_for(lambda: self.server._zones_live))
+        push_home()
+        self.assertIsNone(owner.on)
 
     def test_independent_keyboard_source_cannot_hold_the_pointer_lease(self):
         with self.server._lock:

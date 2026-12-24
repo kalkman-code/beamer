@@ -1,5 +1,6 @@
 """Time the real Qt pages without starting Beamer's background services."""
 
+import keychain_guard  # noqa: F401
 import argparse
 import cProfile
 import io

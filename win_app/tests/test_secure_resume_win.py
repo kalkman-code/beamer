@@ -232,8 +232,20 @@ class LiveWhileResumingTests(unittest.TestCase):
 
 
 class WinToWinSecureProofTests(unittest.TestCase):
-    """End-to-end Win-to-Win v6 loopback proof across UAC and sign-in transitions: real LinkSender,
-    LinkSet and OutboundLink driving both an ordinary LinkResponder and a _SecureReceiver."""
+
+    def service_and_link(self, payload):
+        from functools import partial
+        from core.secure_grants import Grant, Pair, ServiceGrantPolicy, approve
+        from core.secure_link import ServiceKeyLink
+        from core.tests.test_secure_enrolment import MemoryStore
+
+        driver = protocol.id_text(self.DRIVER_ID)
+        self.grant = Grant.issue(Pair.at_pc(self.target_settings, driver))
+        self.keys = MemoryStore()
+        self.keys.save(self.grant)
+        approved = approve(None, self.target_settings, payload["source_settings"], payload["name"], self.grant)
+        policy = ServiceGrantPolicy(approved, lambda: self.target_settings, app_version="test")
+        return policy, partial(ServiceKeyLink, service_keys=self.keys)
 
     def setUp(self):
         import errno
@@ -298,9 +310,10 @@ class WinToWinSecureProofTests(unittest.TestCase):
                 "allow_drive": True,
             }],
         }
-        self.policy = secure_desktop.GrantPolicy(grant_payload, lambda: self.target_settings, app_version="1.6.4")
+        self.policy, link_type = self.service_and_link(grant_payload)
         self.secure_injector = FakeInjector()
         self.secure_desktop_obj = FakeDesktop()
+        self.enterContext(mock.patch.object(secure_desktop, "_remote_source", return_value=True))
         self.secure = secure_desktop.create_receiver(
             self.policy,
             injector=self.secure_injector,
@@ -345,7 +358,7 @@ class WinToWinSecureProofTests(unittest.TestCase):
             return socket.create_connection(("127.0.0.1", port), timeout=timeout)
 
         def make_link(token, book, identity, **callbacks):
-            return link_module.OutboundLink(
+            return link_type(
                 token, book, identity, socket_factory=dial, reconnect_seconds=2.0, **callbacks
             )
 
@@ -387,8 +400,15 @@ class WinToWinSecureProofTests(unittest.TestCase):
             self.driver.on_motion(4, 0)
 
         # Driver must fail over to port 24822 and keep ownership without ever coming home.
-        with mock.patch.object(self.driver_clipboard, "get_contents",
-                               side_effect=AssertionError("secure endpoint must not read local clipboard")):
+        secure_reads = []
+        read = self.driver_clipboard.get_contents
+
+        def observe_read():
+            if self.driver.links.secure(self.TARGET_ID):
+                secure_reads.append(True)
+            return read()
+
+        with mock.patch.object(self.driver_clipboard, "get_contents", side_effect=observe_read):
             self.assertTrue(self.wait_for(lambda: self.secure.owner == self.DRIVER_ID, 5))
             self.assertTrue(self.driver.links.secure(self.TARGET_ID))
             self.assertEqual(self.driver.owner, self.TARGET_ID)
@@ -403,6 +423,7 @@ class WinToWinSecureProofTests(unittest.TestCase):
             self.driver.on_key("alt", False, 0x12)
             self.assertTrue(self.wait_for(lambda: ("move", 10, 0) in self.secure_injector.seen()[before:]))
             self.assertTrue(self.wait_for(lambda: ("key", "y", False) in self.secure_injector.seen()[before:]))
+            self.assertEqual(secure_reads, [])
 
         # UAC closes (Winlogon -> Default) while idle: peers_changed closes secure link and
         # driver redials ordinary port 24820 immediately without dropping the pointer home.
@@ -461,6 +482,27 @@ class WinToWinSecureProofTests(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: self.normal.owner == self.DRIVER_ID and not self.driver.links.secure(self.TARGET_ID), 5))
         self.assertEqual(self.driver.owner, self.TARGET_ID)
         self.assertNotIn(False, self.redirect_events)
+
+    def test_switch_uses_separate_keys_and_does_not_save_the_service_key_to_either_book(self):
+        self._drive_target()
+        link = self.driver.links._link(self.TARGET_ID)
+        ordinary = link.key_id
+        service = protocol.key_id(self.grant.token)
+        self.assertNotEqual(ordinary, service)
+        self.assertEqual(link._session.key_id, ordinary)
+        self.secure_available.set()
+        self.normal_available.clear()
+        self.driver.on_motion(4, 0)
+        self.assertTrue(self.wait_for(lambda: self.secure.owner == self.DRIVER_ID, 5))
+        self.assertEqual(link._session.key_id, service)
+        self.normal_available.set()
+        self.secure_available.clear()
+        self.secure.peers_changed()
+        self.assertTrue(self.wait_for(lambda: self.normal.owner == self.DRIVER_ID, 5))
+        self.assertEqual(link._session.key_id, ordinary)
+        for settings in (self.driver_settings, self.target_settings):
+            self.assertNotIn(self.grant.token, repr(settings))
+            self.assertEqual(protocol.key_id(settings["peers"][0]["token"]), ordinary)
 
 
 if __name__ == "__main__":

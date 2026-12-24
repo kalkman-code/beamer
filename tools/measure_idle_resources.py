@@ -6,6 +6,7 @@ it never orders a window onto the desktop and does not measure compositor render
 Synthetic fixtures forbid listeners, input capture, updates and network connections.
 The installed-win backend only reads explicit PIDs; it never starts or changes Beamer.
 """
+import keychain_guard  # noqa: F401
 import argparse
 import ast
 from contextlib import ExitStack
@@ -451,6 +452,7 @@ def measure_mac(args, cleanup, folder):
     book, identity = app.bridge.links_from_store(store, (args.root / "VERSION").read_text().strip())
     controller = WakingController(store.load(), logger=logger, book=book, identity=identity)
     controller.event_tap, controller.input_error = object(), None
+    controller._tap_enabled = lambda _tap: True
     controller.start_input_capture = forbidden
     window = app.ControlWindow.alloc().initWithController_settingsStore_logger_(controller, store, logger)
     cleanup.callback(window.appearance_watch.stop)

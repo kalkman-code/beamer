@@ -5,20 +5,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+if (Test-Path -LiteralPath $OutputDirectory) { throw "The runtime output already exists; choose a new folder: $OutputDirectory" }
 $dumpbin = Get-Command dumpbin.exe -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
 $viewer = Join-Path $BuildDirectory 'headless-viewer.dll'
 $phoneVideo = Join-Path $BuildDirectory 'phone-video-gst.dll'
 $pluginRoot = Join-Path $GStreamerRoot 'lib\gstreamer-1.0'
 $binRoot = Join-Path $GStreamerRoot 'bin'
 $scanner = Join-Path $GStreamerRoot 'libexec\gstreamer-1.0\gst-plugin-scanner.exe'
-# The output belongs to this checkout, so two worktrees' builds never replace each other's runtime.
-$repository = Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
-$expectedOutput = [IO.Path]::GetFullPath((Join-Path $repository 'win_app\build\headless-viewer-runtime'))
-$resolvedOutput = [IO.Path]::GetFullPath($OutputDirectory)
-$markerPath = Join-Path $resolvedOutput '.beamer-headless-viewer-runtime'
-if ($resolvedOutput -ne $expectedOutput) {
-    throw "The staged runtime output must be this checkout's dedicated directory: $expectedOutput"
-}
+$markerPath = Join-Path $OutputDirectory '.beamer-headless-viewer-runtime'
 $plugins = @('gstapp.dll', 'gstd3d11.dll', 'gstvideoparsersbad.dll')
 foreach ($optional in @('gstmediafoundation.dll', 'gstvideoconvertscale.dll', 'gstvideorate.dll', 'gstcoreelements.dll')) {
     if (Test-Path (Join-Path $pluginRoot $optional)) { $plugins += $optional }
@@ -51,13 +46,6 @@ while ($pending.Count -gt 0) {
     }
 }
 
-if (Test-Path -LiteralPath $resolvedOutput) {
-    if (-not (Test-Path -LiteralPath $markerPath) -or
-        (Get-Content -LiteralPath $markerPath -Raw).Trim() -ne 'Beamer headless viewer runtime') {
-        throw 'Refusing to replace a directory without the Beamer runtime marker.'
-    }
-    Remove-Item -LiteralPath $resolvedOutput -Recurse -Force
-}
 $runtimeBin = Join-Path $OutputDirectory 'gst-bin'
 $runtimePlugins = Join-Path $OutputDirectory 'gst-plugins'
 $runtimeLicences = Join-Path $OutputDirectory 'Licences\GStreamer'

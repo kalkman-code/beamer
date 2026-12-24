@@ -40,7 +40,8 @@ class WindowsInput:
     restarting Beamer."""
 
     def __init__(self, controller, logger=None, arrangement_callback=None, pressure_callback=None, arrival_callback=None,
-                 arrival_peer_callback=None, response_time_callback=None, accessibility_granted=None):
+                 arrival_peer_callback=None, response_time_callback=None, accessibility_granted=None,
+                 session_front=None):
         self._controller = controller
         self._receive_awake = ReceiveAwake()
         self._logger = logger or LOGGER
@@ -50,6 +51,7 @@ class WindowsInput:
         self._arrangement_callback = arrangement_callback
         self._lock = threading.RLock()
         self._running_for = None
+        self._session_away = False
         self._speeds = None
         self._armed_for = None
         self.state = ServerState.STOPPED
@@ -86,6 +88,7 @@ class WindowsInput:
                 controller.cfg.crossing.get("media_policy"), getattr(controller.cfg, "media_route_mode", "")),
             injector=input_injector_mac,
             accessibility_granted=accessibility_granted,
+            session_front=session_front,
             desktop=desktop_mac,
             cursor_concealment=lambda: getattr(controller.cfg, 'cursor_concealment', False),
             clipboard=clipboard_mac,
@@ -140,6 +143,12 @@ class WindowsInput:
     def receiving(self) -> bool:
         return bool(self._controller.receiving)
 
+    @property
+    def listen_fault(self) -> str:
+        if self.state is ServerState.ERROR and self.server.listening_port is None:
+            return self.detail
+        return ""
+
     def _input_sources(self):
         cfg = self._controller.cfg
         return {"keyboard": cfg.keyboard_source, "mouse": cfg.pointer_source}
@@ -153,7 +162,17 @@ class WindowsInput:
         known = [caps for caps in known if caps is not None]
         return any("settings" in caps for caps in known) if known else None
 
+    def session_changed(self, front, cfg) -> None:
+        self._session_away = not front
+        if front:
+            self.sync(cfg)
+            return
+        self.server.session_left()
+        self.stop()
+
     def sync(self, cfg) -> None:
+        if self._session_away:
+            return
         self._controller.crossing_displays_changed()
         self.server.input_sources_changed()
         speeds = (cfg.pointer_speed, cfg.scroll_speed, cfg.reverse_scroll)

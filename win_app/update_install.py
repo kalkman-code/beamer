@@ -16,6 +16,7 @@ import uuid
 SIGNER_THUMBPRINT = 'EA6F2A81A84E49D31FF7965A50D7DE771601DA0A'
 MAX_INSTALLER_BYTES = 150 * 1024 * 1024
 STALE_STAGE_SECONDS = 7 * 24 * 60 * 60
+READY_TIMEOUT_SECONDS = 30
 _VERSION = re.compile(r'\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:alpha|beta|rc)\.\d{1,4})?', re.ASCII)
 _DIGEST = re.compile(r'[a-fA-F0-9]{64}', re.ASCII)
 _NO_WINDOW = 0x08000000
@@ -166,6 +167,7 @@ $locked = $false
 $installationStarted = $false
 $backupValid = $false
 $success = $false
+$closed = $false
 try {
     Assert-OrdinaryUser
     Assert-UpdateRoot (Split-Path -Parent $Stage)
@@ -198,9 +200,11 @@ try {
     Publish-Receipt 'ready.json' @{stage=$StageName; pid=$ProcessId}
     if (-not $app.WaitForExit(120000)) { throw 'Beamer did not finish closing; no update was installed' }
     if (Test-Path -LiteralPath (Join-Path $Stage 'cancelled')) { throw 'The update was cancelled before installation' }
+    $closed = $true
     Assert-UpdateRoot (Split-Path -Parent $Stage)
     Assert-PlainPath $directory
     if ((Read-Digest $RunningExe) -ine $OriginalDigest) { throw 'Another operation replaced Beamer; no update was installed' }
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $backup = Join-Path $Stage 'previous.zip'
     $managed = @('Beamer.exe', 'BeamerDropHelper.exe', 'Install-Maintenance.ps1',
@@ -234,7 +238,9 @@ try {
         '/TASKS=""', '/RELAUNCH=1', ('/UPDATEEXE="' + $RunningExe + '"'),
         ('/LOG="' + (Join-Path $Stage 'setup.log') + '"'))
     $installationStarted = $true
-    $setup = Start-Process -FilePath $Installer -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+    $setup = Start-Process -FilePath $Installer -ArgumentList $arguments -PassThru -WindowStyle Hidden
+    $null = $setup.Handle
+    $setup.WaitForExit()
     if ($setup.ExitCode -ne 0) { throw ('The installer returned exit code ' + $setup.ExitCode) }
     $success = $true
 } catch {
@@ -257,6 +263,9 @@ try {
             $restore = Join-Path $Stage 'restore'
             [System.IO.Compression.ZipFile]::ExtractToDirectory($backup, $restore)
             foreach ($item in Get-ChildItem -LiteralPath $restore -Force) {
+                $current = Join-Path $directory $item.Name
+                if ((Test-Path -LiteralPath $current -PathType Leaf) -and
+                    (Read-Digest $current) -ieq (Read-Digest $item.FullName)) { continue }
                 Copy-Item -LiteralPath $item.FullName -Destination $directory -Recurse -Force
             }
             $restored = (Read-Digest $RunningExe) -ieq $OriginalDigest
@@ -277,13 +286,26 @@ try {
     if ($success) {
         Assert-PlainPath $Stage
         Remove-Item -LiteralPath $Stage -Recurse -Force
+    } elseif ($closed) {
+        try {
+            $reopen = @()
+            if ((Read-Digest $RunningExe) -ieq $OriginalDigest) {
+                $reopen = @('--task-start', '--update-failed', $ExpectedVersion)
+            } elseif ($installationStarted) {
+                (Open-VerifiedInstaller $RunningExe (Read-Digest $RunningExe) $ExpectedVersion).Dispose()
+                $reopen = @('--task-start')
+            }
+            if ($reopen) {
+                Start-Process -FilePath $RunningExe -WorkingDirectory $directory -ArgumentList $reopen
+            }
+        } catch { [System.IO.File]::WriteAllText((Join-Path $Stage 'reopen.log'), $_.Exception.Message) }
     }
 }
 '''.replace('@VERIFY@', _VERIFY)
 
 
 def _quote(value):
-    return "'" + str(value).replace("'", "''") + "'"
+    return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", str(value)) + "'"
 
 
 def _sha256(path):
@@ -337,6 +359,13 @@ def _remove_stage(stage):
     return True
 
 
+def _read_receipt(path):
+    try:
+        return json.loads(path.read_text(encoding='utf-8-sig'))
+    except (FileNotFoundError, PermissionError):
+        return None
+
+
 class PreparedUpdate:
     def __init__(self, stage, version, digest, running_exe, process_id, process_start, original_digest, installed_version, popen):
         self.helper = stage / 'install.ps1'
@@ -375,17 +404,17 @@ class PreparedUpdate:
                 '-OriginalDigest', self._original_digest, '-ExpectedDigest', self._digest,
                 '-ExpectedVersion', self._version, '-InstalledVersion', self._installed_version,
                 '-StageName', self._stage.name]
-            self._process = self._popen(command, cwd=str(self._stage), stdin=subprocess.DEVNULL,
+            self._process = self._popen(command, cwd=str(self._stage.parent), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-                env=_powershell_env(), creationflags=_NO_WINDOW | 0x00000200)
-            deadline = time.monotonic() + 5
+                env=_powershell_env() | {'PYINSTALLER_RESET_ENVIRONMENT': '1'},
+                creationflags=_NO_WINDOW | 0x00000200)
+            deadline = time.monotonic() + READY_TIMEOUT_SECONDS
             while True:
-                if self.receipt_path.is_file():
-                    failure = json.loads(self.receipt_path.read_text(encoding='utf-8-sig'))
+                failure = _read_receipt(self.receipt_path)
+                if failure is not None:
                     raise UpdateInstallError(failure.get('error') or 'The updater helper refused the update')
-                ready = self._stage / 'ready.json'
-                if ready.is_file():
-                    receipt = json.loads(ready.read_text(encoding='utf-8-sig'))
+                receipt = _read_receipt(self._stage / 'ready.json')
+                if receipt is not None:
                     if receipt != {'stage': self._stage.name, 'pid': self._process_id}:
                         raise UpdateInstallError('The updater readiness receipt changed')
                     if self._process.poll() is not None:

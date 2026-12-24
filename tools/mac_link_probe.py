@@ -95,7 +95,7 @@ store.save_settings(settings)
 controller.start_input_capture = lambda: False
 with mock.patch.object(app, 'accessibility_granted', return_value=False), mock.patch.object(app, 'input_monitoring_granted', return_value=False):
     window = app.ControlWindow.alloc().initWithController_settingsStore_logger_(controller, store, logger)
-window.windows_input = mock.Mock()
+window.windows_input = mock.Mock(listen_fault="")
 window.windows_input.server.links.return_value = []
 window.windows_input.server.owner = None
 window.windows_input.server.caps_of.return_value = None

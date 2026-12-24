@@ -1,5 +1,6 @@
 """Native Qt sidebar event, layout and full raster, with no desktop window."""
 import os
+import statistics
 import sys
 import tempfile
 import time
@@ -12,9 +13,13 @@ from PySide6.QtCore import Qt, QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from test_settings_layout_acceptance import SyntheticWindow, write_synthetic_settings
-from tools.page_switch_benchmark import assert_budget, measure
+from tools.page_switch_benchmark import assert_budget, instructions, measure
 import pages_win
 import theme
+
+WORK = {"overview": (135, 100), "crossing": (265, 170), "features": (170, 105), "design": (280, 165),
+        "transfers": (155, 100), "audio": (220, 150), "computers": (200, 105), "readiness": (75, 65), "app": (210, 135)}
+ALLOWANCE = 1.25
 
 
 class PageSwitchLatencyTests(unittest.TestCase):
@@ -75,7 +80,7 @@ class PageSwitchLatencyTests(unittest.TestCase):
                                 and os.environ.get("BEAMER_PAGE_SWITCH_COLD_PROFILE") == "1")
                 if profile_cold:
                     cold_state("before-click")
-                start = time.perf_counter()
+                start, before = time.perf_counter(), instructions()
                 button = window.sidebar._buttons[key]
                 window.sidebar.navigation_scroll.ensureWidgetVisible(button)
                 QTest.mouseClick(button, Qt.MouseButton.LeftButton)
@@ -103,12 +108,16 @@ class PageSwitchLatencyTests(unittest.TestCase):
                 laid_out = time.perf_counter()
                 image = window.grab()
                 painted = time.perf_counter()
+                if before is not None:
+                    work[key].append((instructions() - before) / 1e6)
                 self.assertEqual(window._page, key)
                 self.assertTrue(window.stack.currentWidget().isVisible())
                 self.assertFalse(image.isNull())
                 return dict(dispatch_ms=(dispatched - start) * 1000,
                             queued_layout_ms=(laid_out - dispatched) * 1000,
                             raster_ms=(painted - laid_out) * 1000, **queued_phases)
+
+            work = {key: [] for key in pages_win.KEYS}
 
             def idle(seconds):
                 window.hide()
@@ -122,7 +131,16 @@ class PageSwitchLatencyTests(unittest.TestCase):
                 report = measure(pages_win.KEYS, click_and_paint, idle,
                                  initial_page="app", startup=startup)
                 self.assertEqual(set(report["pages"]), set(pages_win.KEYS))
-                assert_budget(self, report, median_pages=pages_win.KEYS)
+                if not all(work.values()):
+                    assert_budget(self, report, median_pages=pages_win.KEYS)
+                    return
+                spent = {key: (max(values), statistics.median(values)) for key, values in work.items()}
+                print("Qt switch million instructions, worst and median:",
+                      {key: tuple(map(round, value)) for key, value in spent.items()}, flush=True)
+                for key, measured in spent.items():
+                    for name, value, limit in zip(("worst", "median"), measured, WORK[key]):
+                        with self.subTest(page=key, visit=name):
+                            self.assertLessEqual(value, limit * ALLOWANCE)
             finally:
                 window.server.stop()
                 window.close()

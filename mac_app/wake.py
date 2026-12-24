@@ -42,6 +42,7 @@ class WakingController(KVMController):
     different address for a machine from the one stored for it; the app persists it."""
 
     WAKE_POLL_SECONDS = 0.5
+    ADDRESS_REUSE_SECONDS = 60.0
 
     def __init__(self, cfg, wake_sender=send_magic_packet, mac_lookup=lookup_mac, **kwargs):
         self._waking = False
@@ -50,6 +51,7 @@ class WakingController(KVMController):
         self.wake_sender = wake_sender
         self.mac_lookup = mac_lookup
         self.on_mac_learned = None
+        self._addresses_checked = {}
         super().__init__(cfg, **kwargs)
 
     @property
@@ -171,6 +173,9 @@ class WakingController(KVMController):
         # gives 2.5 seconds, waits behind this callback.
         host = (link.entry() or {}).get("host") or self.cfg.host
         peer = protocol.id_text(fields["id"])
+        checked_host, checked_at = self._addresses_checked.get(peer, (None, 0.0))
+        if checked_host == host and self.clock() - checked_at < self.ADDRESS_REUSE_SECONDS:
+            return
         threading.Thread(target=self._learn_mac, args=(peer, host), name="Beamer-learn-mac", daemon=True).start()
 
     def _learn_mac(self, peer, host):
@@ -179,6 +184,8 @@ class WakingController(KVMController):
         except Exception:
             self.logger.exception("hardware address lookup failed")
             return
+        if mac:
+            self._addresses_checked[peer] = host, self.clock()
         if self._memory is not None:
             with self._cfg_lock:
                 if not mac or mac == self.cfg.mac_address:

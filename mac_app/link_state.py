@@ -112,6 +112,12 @@ def _peer_connected(controller, peer=None) -> bool:
     return False
 
 
+def listening(state, fault) -> LinkState:
+    if not fault or state.key in ("receiving", "windows", "waking", "unlocking"):
+        return state
+    return LinkState("port", FAULT, tr("Not listening"), tr("No receiver"), fault, FAULT)
+
+
 def describe(controller, *, peer=None) -> LinkState:
     """The controller may name each machine (`peer_label` the first, `on_label` the one input is
     on, `driver_label` the one driving this Mac), which tells two of one name apart; without, the
@@ -197,6 +203,8 @@ def describe(controller, *, peer=None) -> LinkState:
     address = tr("{host} port {port}").format(host=cfg.host, port=cfg.port)
     if kind == "forgotten":
         return LinkState("forgotten", FAULT, tr("Pairing removed"), tr("Refused"), tr("{name} no longer has this pairing: remove {name} here and pair the two again.").format(name=peer), FAULT)
+    if kind == "different" and status:
+        return LinkState("token", FAULT, tr("Pairing mismatch"), tr("Refused"), status, FAULT)
     if kind in ("unauthenticated", "wrong_id", "different", "unreadable"):
         return LinkState("token", FAULT, tr("Pairing mismatch"), tr("Refused"), tr("{name} refused this pairing. Remove it, then pair again.").format(name=peer), FAULT)
     if kind in ("older", "newer", "not_beamer"):

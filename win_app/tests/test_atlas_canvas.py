@@ -28,8 +28,8 @@ class AtlasCanvasTests(unittest.TestCase):
                          {"home": "This PC", "peer": "Studio PC"}, {}, "peer", own_id="home")
         canvas._geometry()
         own, peer = canvas.tile_rect("home"), canvas.tile_rect("peer")
-        self.assertAlmostEqual(own.left(), 12, delta=1)
-        self.assertAlmostEqual(peer.right(), canvas.width() - 12, delta=1)
+        self.assertAlmostEqual(own.left(), 44, delta=1)
+        self.assertAlmostEqual(peer.right(), canvas.width() - 44, delta=1)
         image = QImage(canvas.size(), QImage.Format.Format_ARGB32)
         canvas.render(image)
         self.assertEqual(image.pixelColor(round(own.left() + own.width() / 3), 8).name(),

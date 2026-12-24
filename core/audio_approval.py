@@ -33,6 +33,7 @@ class ApprovalState:
     save_pending: bool = False
     revoked: bool = False
     expires_at: float | None = None
+    hear: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class _Link:
     peer: str
     post: object
     pairing: str
+    names_purpose: bool = False
     seen_requests: set = field(default_factory=set)
     remote_grant: str | None = None
     advertised: tuple | None = None
@@ -82,6 +84,8 @@ class _Pending:
     expires_at: float | None = field(default_factory=lambda: monotonic() + APPROVAL_TIMEOUT)
     deferred_since: float | None = None
     expiry_reason: str = ''
+    purpose: str = ''
+    sound: bool = False
 
     def expired(self):
         if self.state == 'expired':
@@ -106,6 +110,7 @@ class AudioApprovals:
         self._links = {}
         self._pending = {}
         self._records = {}
+        self._sound = {}
         self._dirty = False
         self._retry_save_at = 0.0
         self._ack_links = {}
@@ -121,15 +126,22 @@ class AudioApprovals:
                         record = _Record.decode(peer, raw)
                         if record is not None:
                             self._records[peer] = record
+                    sound = document.get('sound')
+                    self._sound = {peer: grant for peer, grant in
+                                   (sound.items() if isinstance(sound, dict) else ())
+                                   if peer in self._records and self._records[peer].grant == grant}
             except (OSError, ValueError):
                 LOGGER.warning('Could not read automatic audio approvals')
 
     def _save(self):
         if self._store is not None:
             try:
+                sound = {peer: grant for peer, grant in self._sound.items()
+                         if peer in self._records and self._records[peer].grant == grant}
                 self._store.save(dict(version=1, scope=protocol.AUDIO_APPROVAL_SCOPE,
                                       pairs={peer: record.encode()
-                                             for peer, record in self._records.items()}))
+                                             for peer, record in self._records.items()},
+                                      **({'sound': sound} if sound else {})))
             except (OSError, ValueError):
                 if not self._dirty:
                     LOGGER.warning('Could not save automatic audio approvals')
@@ -175,7 +187,7 @@ class AudioApprovals:
     def _paired(self, own, peer, pairing):
         return self._pairs is None or (self._pairs[0] == own and self._pairs[1].get(peer) == pairing)
 
-    def attach(self, key, session, post):
+    def attach(self, key, session, post, *, names_purpose=False):
         if session._media_peer is None or session._media_revoked:
             return False
         own, peer = map(protocol.id_text, session._media_peer)
@@ -183,7 +195,7 @@ class AudioApprovals:
         with self._lock:
             if not self._paired(own, peer, pairing):
                 return False
-            link = _Link(session, own, peer, post, pairing)
+            link = _Link(session, own, peer, post, pairing, names_purpose)
             self._links[key] = link
             self._advertise(link)
         return True
@@ -231,7 +243,8 @@ class AudioApprovals:
                     return ApprovalState('expired', request=pending.local_request or pending.request)
                 if pending.local_request is not None:
                     return ApprovalState('waiting', request=pending.local_request, expires_at=pending.expires_at)
-                return ApprovalState(pending.state, request=pending.request, expires_at=pending.expires_at)
+                return ApprovalState(pending.state, request=pending.request, expires_at=pending.expires_at,
+                                     hear=pending.purpose == 'hear')
             record = self._peer_record(peer)
             if record is not None:
                 if record.state == 'approved':
@@ -256,8 +269,34 @@ class AudioApprovals:
                     return record.grant
             return None
 
+    def request_purpose(self, peer, request):
+        with self._lock:
+            pending = self._pending.get(peer)
+            return pending.purpose if pending is not None and pending.request == request else None
+
+    def sound_allowed(self, peer):
+        with self._lock:
+            record = self._peer_record(peer)
+            return (record is not None and record.state == 'approved'
+                    and self._sound.get(peer) == record.grant)
+
+    def allow_sound(self, peer):
+        with self._lock:
+            record = self._peer_record(peer)
+            if record is None or record.state != 'approved':
+                return False
+            previous = self._sound.get(peer)
+            self._sound[peer] = record.grant
+            if self._save():
+                return True
+            if previous is None:
+                self._sound.pop(peer)
+            else:
+                self._sound[peer] = previous
+            return False
+
     @staticmethod
-    def _send(link, kind, request):
+    def _send(link, kind, request, **fields):
         if link.session._media_revoked:
             return False
         return bool(link.post({
@@ -267,6 +306,7 @@ class AudioApprovals:
             'source': link.own,
             'destination': link.peer,
             'request': request,
+            **fields,
         }))
 
     def _advertise(self, link, *, force=False):
@@ -349,7 +389,7 @@ class AudioApprovals:
                     if record is not None and record.state == 'provisional' and record.grant == request:
                         self._forget(peer, record)
 
-    def request(self, peer, *, expired_request=None):
+    def request(self, peer, *, expired_request=None, purpose='other'):
         with self._lock:
             link = self._live_link(peer)
             pending = self._pending.get(peer)
@@ -360,15 +400,17 @@ class AudioApprovals:
                 state = self.snapshot(peer)
                 if (state.state, state.request) != ('expired', expired_request):
                     return False
+                purpose = pending.purpose
             record = self._record(link)
             if record is not None and record.state not in ('revoked', 'dismissed', 'declined'):
                 return False
             self._advertise(link)
             request = protocol.id_text(token_bytes(16))
-            if not self._send(link, 'request', request):
+            fields = dict(purpose=purpose) if link.names_purpose else {}
+            if not self._send(link, 'request', request, **fields):
                 LOGGER.info('Audio approval request failed to send: peer=%s request=%s', peer, request)
                 return False
-            self._pending[peer] = _Pending(link, request, 'waiting', local_request=request)
+            self._pending[peer] = _Pending(link, request, 'waiting', local_request=request, purpose=purpose)
             LOGGER.info('Audio approval request sent: peer=%s request=%s', peer, request)
             return True
 
@@ -381,7 +423,7 @@ class AudioApprovals:
                              'dismissed', 'manual')
             return self._replace(peer, record, fail_closed=True)
 
-    def respond(self, peer, request, *, allow):
+    def respond(self, peer, request, *, allow, sound=False):
         with self._lock:
             pending = self._pending.get(peer)
             if (pending is None or pending.state != 'incoming' or pending.expired()
@@ -391,6 +433,7 @@ class AudioApprovals:
                 return False
             if allow:
                 pending.state = 'confirming'
+                pending.sound = sound and pending.purpose == 'hear'
             else:
                 self._pending.pop(peer)
             LOGGER.info('Audio approval answered: peer=%s request=%s decision=%s',
@@ -465,7 +508,7 @@ class AudioApprovals:
             peer = link.peer
             record = self._record(link)
             if kind == 'request':
-                return self._receive_request(link, request)
+                return self._receive_request(link, request, message.get('purpose', ''))
             if kind in ('sync', 'disabled', 'check', 'missing'):
                 return self._reconcile(link, kind, request, record)
             if kind in ('cancel', 'revoke') and record is not None and record.grant == request:
@@ -493,6 +536,8 @@ class AudioApprovals:
                     return self._forget(peer, new)
             elif kind == 'ack' and pending.state == 'confirming':
                 new = _Record(link.own, link.pairing, request, 'approved', 'automatic')
+                if pending.sound:
+                    self._sound[peer] = request
                 if not self._replace(peer, new):
                     return False
                 self._pending.pop(peer)
@@ -545,7 +590,7 @@ class AudioApprovals:
         self._advertise_peer(peer)
         return True
 
-    def _receive_request(self, link, request):
+    def _receive_request(self, link, request, purpose=''):
         if request in link.seen_requests or len(link.seen_requests) >= MAX_REQUESTS_PER_LINK:
             return False
         link.seen_requests.add(request)
@@ -593,5 +638,5 @@ class AudioApprovals:
             LOGGER.info('Audio approval request received: peer=%s request=%s state=incoming', peer, request)
         self._pending[peer] = _Pending(
             link, request, state, local_request=pending.local_request if pending else None,
-            expires_at=expires_at, deferred_since=deferred_since, expiry_reason=expiry_reason)
+            expires_at=expires_at, deferred_since=deferred_since, expiry_reason=expiry_reason, purpose=purpose)
         return True

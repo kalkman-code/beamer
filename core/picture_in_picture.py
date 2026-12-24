@@ -180,7 +180,7 @@ class _Peer:
     expires: float = 0
     sequence: int = 0
     last_capture: float = float('-inf')
-    seen: set = field(default_factory=set)
+    seen: dict = field(default_factory=dict)
     last_terminal: str = ''
     prompt_after: float = float('-inf')
 
@@ -397,9 +397,9 @@ class Service:
                     return False
                 if request in item.seen:
                     return False
-                if len(item.seen) >= 128:
-                    return False
-                item.seen.add(request)
+                while len(item.seen) >= 128:
+                    del item.seen[next(iter(item.seen))]
+                item.seen[request] = None
                 if item.request or any(p.request for p in self._peers.values()) or self._clock() < item.prompt_after:
                     item.send(dict(type=MESSAGE, action='status', request=request, status='busy'))
                     return False

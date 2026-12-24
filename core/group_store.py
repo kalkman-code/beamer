@@ -121,7 +121,10 @@ def portable_seed(vault, machine_id, journal_path, expected_key, legacy_provider
     return seed
 
 
-def _mac_seed(machine_id):
+_interaction_lock = threading.Lock()
+
+
+def mac_secret(service, account, make=None):
     security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
     security.SecKeychainSetUserInteractionAllowed.argtypes = [ctypes.c_bool]
     security.SecKeychainSetUserInteractionAllowed.restype = ctypes.c_int32
@@ -132,82 +135,132 @@ def _mac_seed(machine_id):
         ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
     security.SecKeychainAddGenericPassword.restype = ctypes.c_int32
     security.SecKeychainItemFreeContent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    service, account = b"Beamer group signing identity v1", machine_id.encode("ascii")
     interaction = ctypes.c_bool()
     security.SecKeychainGetUserInteractionAllowed.argtypes = [ctypes.POINTER(ctypes.c_bool)]
     security.SecKeychainGetUserInteractionAllowed.restype = ctypes.c_int32
-    outcome = security.SecKeychainGetUserInteractionAllowed(ctypes.byref(interaction))
-    if outcome != 0:
-        raise ProtectedIdentityError('interaction-state', outcome)
-    outcome = security.SecKeychainSetUserInteractionAllowed(False)
-    if outcome != 0:
-        raise ProtectedIdentityError('disable-interaction', outcome)
-    try:
-        length, address = ctypes.c_uint32(), ctypes.c_void_p()
-        outcome = security.SecKeychainFindGenericPassword(None, len(service), service, len(account), account,
-            ctypes.byref(length), ctypes.byref(address), None)
-        if outcome == 0:
-            try:
-                return ctypes.string_at(address, length.value)
-            finally:
-                security.SecKeychainItemFreeContent(None, address)
-        if outcome != -25300:
-            raise ProtectedIdentityError('read', outcome)
-        seed = os.urandom(32)
-        buffer = ctypes.create_string_buffer(seed)
-        outcome = security.SecKeychainAddGenericPassword(None, len(service), service, len(account), account,
-                len(seed), buffer, None)
+    with _interaction_lock:
+        outcome = security.SecKeychainGetUserInteractionAllowed(ctypes.byref(interaction))
         if outcome != 0:
-            raise ProtectedIdentityError('save', outcome)
-        return seed
+            raise ProtectedIdentityError('interaction-state', outcome)
+        outcome = security.SecKeychainSetUserInteractionAllowed(False)
+        if outcome != 0:
+            raise ProtectedIdentityError('disable-interaction', outcome)
+        try:
+            length, address = ctypes.c_uint32(), ctypes.c_void_p()
+            outcome = security.SecKeychainFindGenericPassword(None, len(service), service, len(account), account,
+                ctypes.byref(length), ctypes.byref(address), None)
+            if outcome == 0:
+                try:
+                    return ctypes.string_at(address, length.value)
+                finally:
+                    security.SecKeychainItemFreeContent(None, address)
+            if outcome != -25300:
+                raise ProtectedIdentityError('read', outcome)
+            if make is None:
+                return None
+            secret = make()
+            buffer = ctypes.create_string_buffer(secret)
+            outcome = security.SecKeychainAddGenericPassword(None, len(service), service, len(account), account,
+                    len(secret), buffer, None)
+            if outcome != 0:
+                raise ProtectedIdentityError('save', outcome)
+            return secret
+        finally:
+            security.SecKeychainSetUserInteractionAllowed(interaction.value)
+
+
+def mac_keychain_unlocked():
+    security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+    security.SecKeychainGetStatus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    security.SecKeychainGetStatus.restype = ctypes.c_int32
+    status = ctypes.c_uint32()
+    return security.SecKeychainGetStatus(None, ctypes.byref(status)) == 0 and bool(status.value & 1)
+
+
+def mac_signing_team():
+    security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+    core = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    pointer = ctypes.c_void_p
+    security.SecCodeCopySelf.argtypes = [ctypes.c_uint32, ctypes.POINTER(pointer)]
+    security.SecCodeCopySelf.restype = ctypes.c_int32
+    security.SecCodeCopySigningInformation.argtypes = [pointer, ctypes.c_uint32, ctypes.POINTER(pointer)]
+    security.SecCodeCopySigningInformation.restype = ctypes.c_int32
+    core.CFDictionaryGetValue.argtypes = [pointer, pointer]
+    core.CFDictionaryGetValue.restype = pointer
+    core.CFStringGetCString.argtypes = [pointer, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+    core.CFStringGetCString.restype = ctypes.c_bool
+    core.CFRelease.argtypes = [pointer]
+    code, information = pointer(), pointer()
+    try:
+        if security.SecCodeCopySelf(0, ctypes.byref(code)) != 0:
+            return ""
+        if security.SecCodeCopySigningInformation(code, 2, ctypes.byref(information)) != 0:
+            return ""
+        team = core.CFDictionaryGetValue(information, pointer.in_dll(security, "kSecCodeInfoTeamIdentifier"))
+        text = ctypes.create_string_buffer(64)
+        if not team or not core.CFStringGetCString(team, text, len(text), 0x08000100):
+            return ""
+        return text.value.decode("utf-8")
     finally:
-        security.SecKeychainSetUserInteractionAllowed(interaction.value)
+        for held in (information, code):
+            if held:
+                core.CFRelease(held)
 
 
-def _windows_seed(machine_id, path):
+def _mac_seed(machine_id):
+    return mac_secret(b"Beamer group signing identity v1", machine_id.encode("ascii"), lambda: os.urandom(32))
+
+
+DPAPI_REFUSALS = (13, 87, -2146893813)
+
+
+def dpapi(value, protect, entropy, description=None, *, machine=False):
     from ctypes import wintypes
 
     class Blob(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
 
-    crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
     crypt32.CryptProtectData.argtypes = [ctypes.POINTER(Blob), wintypes.LPCWSTR, ctypes.POINTER(Blob),
         ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
     crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.POINTER(Blob),
         ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
-    entropy = ctypes.create_string_buffer(("Beamer group identity v1:" + machine_id).encode("ascii"))
-    entropy_blob = Blob(len(entropy.value), ctypes.cast(entropy, ctypes.POINTER(ctypes.c_ubyte)))
 
-    def transform(value, protect):
-        buffer = ctypes.create_string_buffer(value)
-        source = Blob(len(value), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
-        target = Blob()
-        if protect:
-            success = crypt32.CryptProtectData(ctypes.byref(source), tr("Beamer group identity"), ctypes.byref(entropy_blob),
-                None, None, 1, ctypes.byref(target))
-        else:
-            success = crypt32.CryptUnprotectData(ctypes.byref(source), None, ctypes.byref(entropy_blob),
-                None, None, 1, ctypes.byref(target))
-        if not success:
-            raise OSError("Protected identity is unavailable")
-        try:
-            return ctypes.string_at(target.data, target.size)
-        finally:
-            kernel32.LocalFree(target.data)
+    buffers = [ctypes.create_string_buffer(data, len(data)) for data in (value, entropy)]
+    source, salt = (Blob(len(buffer), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte))) for buffer in buffers)
+    target = Blob()
+    if protect:
+        success = crypt32.CryptProtectData(ctypes.byref(source), description, ctypes.byref(salt),
+            None, None, 5 if machine else 1, ctypes.byref(target))
+    else:
+        success = crypt32.CryptUnprotectData(ctypes.byref(source), None, ctypes.byref(salt),
+            None, None, 1, ctypes.byref(target))
+    if not success:
+        raise OSError(ctypes.get_last_error(), "Protected identity is unavailable")
+    try:
+        return ctypes.string_at(target.data, target.size)
+    finally:
+        kernel32.LocalFree(target.data)
 
+
+def _windows_seed(machine_id, path):
+    entropy = ("Beamer group identity v1:" + machine_id).encode("ascii")
     store = GroupStore(Path(path).with_name("group-identity.dpapi"))
     stored = store.load()
     if stored:
         if stored.get("id") != machine_id:
             raise ValueError("Protected identity belongs to another installation")
-        return transform(base64.b64decode(stored["protected"], validate=True), False)
+        return dpapi(base64.b64decode(stored["protected"], validate=True), False, entropy)
     seed = os.urandom(32)
-    store.save({"id": machine_id, "protected": base64.b64encode(transform(seed, True)).decode("ascii")})
+    sealed = dpapi(seed, True, entropy, tr("Beamer group identity"))
+    store.save({"id": machine_id, "protected": base64.b64encode(sealed).decode("ascii")})
     return seed
 
 
-def _linux_seed(machine_id):
+def linux_secrets(attributes, label, make=None):
     # Secret Service is optional. Never unlock a collection or open a desktop prompt here.
     import secretstorage
     connection = secretstorage.dbus_init()
@@ -220,18 +273,24 @@ def _linux_seed(machine_id):
             raise OSError("Set up the system key store before using groups") from None
         if collection.is_locked():
             raise OSError("Unlock the system key store before using groups")
-        attributes = {"application": "beamer", "purpose": "group-signing-v1", "machine-id": machine_id}
         found = list(collection.search_items(attributes))
-        if found:
-            if len(found) != 1 or found[0].is_locked():
-                raise OSError("Protected identity is unavailable")
-            return found[0].get_secret()
-        seed = os.urandom(32)
-        collection.create_item(tr("Beamer group signing identity"), attributes, seed, replace=False,
-                               content_type="application/octet-stream")
-        return seed
+        if any(item.is_locked() for item in found):
+            raise OSError("Protected identity is unavailable")
+        if found or make is None:
+            return [item.get_secret() for item in found]
+        secret = make()
+        collection.create_item(label, attributes, secret, replace=False, content_type="application/octet-stream")
+        return [secret]
     finally:
         connection.close()
+
+
+def _linux_seed(machine_id):
+    found = linux_secrets({"application": "beamer", "purpose": "group-signing-v1", "machine-id": machine_id},
+                          tr("Beamer group signing identity"), lambda: os.urandom(32))
+    if len(found) != 1:
+        raise OSError("Protected identity is unavailable")
+    return found[0]
 
 
 def protected_seed(machine_id, journal_path):

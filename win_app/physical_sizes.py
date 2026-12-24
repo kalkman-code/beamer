@@ -15,11 +15,9 @@ def edid_size(edid):
 
 def windows_size(screen_name, *, devices=None, read_edid=None):
     if devices is None:
-        import ctypes
         import desktop_win
-        device = desktop_win.DISPLAY_DEVICE()
-        device.cb = ctypes.sizeof(device)
-        if not desktop_win.user32.EnumDisplayDevicesW(screen_name, 0, ctypes.byref(device), 1):
+        device = desktop_win.monitor_device(screen_name)
+        if device is None:
             return None
         devices = device.DeviceID
     match = re.fullmatch(r"\\\\\?\\DISPLAY#([^#\\]+)#([^#\\]+)#\{[0-9A-Fa-f-]+\}", devices, re.I)
@@ -44,6 +42,8 @@ def measure(rectangles, *, screens=None, platform=None, wayland=False, stable_id
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtCore import QThread
 
+    if len(rectangles) > 16 or any(rect.width <= 0 or rect.height <= 0 for rect in rectangles.values()):
+        return {}
     app = QGuiApplication.instance()
     if app is None or QThread.currentThread() != app.thread():
         return measured_map(rectangles, {}, {}, stable_ids=stable_ids) if stable_ids else rectangles

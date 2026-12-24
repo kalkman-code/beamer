@@ -27,10 +27,9 @@ i18n_extract = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(i18n_extract)
 
 RETIRED = ("Connection", "Files", "Permissions")
-# Not the window's pages: Beamer Pocket's own settings screen, and the Beam menu's page.
 ELSEWHERE = {
+    "Another app is using port {port}. In Computers, under Connection, choose More and change Local listening port.",
     "Every page",
-    "Use Crossing ways to set each computer’s ways. Turning on shared desk profiles keeps each computer’s own ways.",
     "No connected phone can receive files. Check Files in Beamer Pocket's settings.",
     "Menu page is too large",
     "Menu page needs a saved snapshot",

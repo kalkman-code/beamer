@@ -52,6 +52,7 @@ class CrossingDiagnosticsTests(unittest.TestCase):
         item.receiving = False
         item._may_send = lambda peer: True
         item._cannot_reach = lambda peer: "PRIVATE-NAME"
+        item._barred_here = lambda peer: None
         item._note_clipboard = Mock()
         item.clock = lambda: 10
         item.owner = owner_module.Owner(A, item.clock)
@@ -72,7 +73,7 @@ class CrossingDiagnosticsTests(unittest.TestCase):
         item._book = SimpleNamespace(group_input_allowed=lambda peer: True)
         item._owner = owner_module.Owner(A, lambda: 10)
         item._owner.link_up(B, True)
-        item.driven = lambda: False
+        item.driven = item.session_away = lambda: False
         item.input_mode = "both"
         item.split_send_available = True
         item.input_held = lambda: True
@@ -222,7 +223,7 @@ class CrossingDiagnosticsTests(unittest.TestCase):
 
     def test_deferred_let_go_failures_are_reported_at_info(self):
         for platform in ("mac", "pc"):
-            name = "_go_after_let_go" if platform == "mac" else "_after_let_go"
+            name = "_go_after_let_go"
             for stopped in (False, True):
                 with self.subTest(platform=platform, stopped=stopped):
                     methods = (name, "_drag19_pending_owner_trace_fields") if platform == "mac" else (name,)
@@ -241,7 +242,7 @@ class CrossingDiagnosticsTests(unittest.TestCase):
                     namespace["time"] = SimpleNamespace(monotonic=lambda: 10)
                     namespace["threading"] = SimpleNamespace(Thread=lambda **kwargs: SimpleNamespace(start=kwargs["target"]))
                     callback = (lambda: item._go_after_let_go(None, None, peer=B)) if platform == "mac" else (
-                        lambda: item._after_let_go(B, None, None))
+                        lambda: item._go_after_let_go(B, None, None))
                     lines = self.diagnostics(callback)
                     self.assertIn("result=refused reason=" + ("stopped" if stopped else "let_go_timeout"), lines)
 

@@ -14,11 +14,16 @@ import threading
 import time
 
 from . import protocol
+from .i18n import N_
+from .session_front import SessionFront
 
 
 FULL_RECORD = {"schema": 1, "role": "full"}
 _NODE_FIELDS = frozenset(("schema", "role", "parent_id", "generation", "revision",
                           "consent", "paused", "policy"))
+
+
+STARTUP_READ_DELAYS = (0.05, 0.1, 0.25, 0.5, 1.0)
 
 
 class RecoveryRequired(ValueError):
@@ -188,16 +193,31 @@ def preflight(path):
     return _role(_read(path))
 
 
+def _read_when_free(path):
+    for delay in STARTUP_READ_DELAYS:
+        try:
+            return _read(path)
+        except RecoveryRequired as exc:
+            if not isinstance(exc.__cause__, OSError):
+                raise
+        time.sleep(delay)
+    return _read(path)
+
+
 def startup_role(path):
     """Select the receiver-only schema; managed and damaged records use managed recovery."""
     from . import node_storage
     if (node_storage.authority_path(path).exists()
             or node_storage._recovery_path(path).exists()):
         return copy.deepcopy(FULL_RECORD)
-    settings = _read(path)
-    record = settings.get('node_mode')
-    if isinstance(record, dict) and set(record) == _NODE_FIELDS:
-        return _role(settings)
+    try:
+        settings = _read_when_free(path)
+        record = settings.get('node_mode')
+        if isinstance(record, dict) and set(record) == _NODE_FIELDS:
+            return _role(settings)
+    except RecoveryRequired:
+        if node_storage.startup_role(path) != 'recovery':
+            raise
     return copy.deepcopy(FULL_RECORD)
 
 
@@ -219,13 +239,15 @@ def _role(settings):
 class NodeRuntime:
     """A receiver-only runtime; Full capture, sharing, pairing and navigation are never built."""
 
-    def __init__(self, path, *, platform, app_version, server_factory=None, parts=None):
+    def __init__(self, path, *, platform, app_version, server_factory=None, parts=None, session_front=None):
         from .receiver import LinkResponder, PeerBook
         self.path = Path(path)
         self.platform = platform
         self.app_version = app_version
         self.lock = threading.RLock()
         self.server = None
+        self.session_front = session_front or SessionFront()
+        self._session_away = False
         self.parts = parts
         self.server_factory = server_factory or LinkResponder
         self.detail = 'Not listening'
@@ -396,9 +418,18 @@ class NodeRuntime:
                 return
         except RecoveryRequired:
             self.stop()
-            self.detail = 'Node membership needs local recovery'
+            self.detail = N_('Node membership needs local recovery')
+            return
+        if self._session_away and self.session_front():
+            self._session_away = False
+            self.start()
             return
         if self.server is None:
+            return
+        if not self.session_front():
+            self._session_away = True
+            self.server.session_left()
+            self.stop()
             return
         from .receiver import InputScale
         values = self.parent_values or self.local_settings()
@@ -418,7 +449,8 @@ class NodeRuntime:
                 clipboard_settings=self.clipboard_settings, settings_callback=self.receive,
                 announce=lambda peer: [protocol.settings_msg(self.announcement())],
                 media_keys_allowed=lambda: 'input' in self.state()['policy']['capabilities'],
-                available=lambda: self.state()['role'] == 'node')
+                available=lambda: self.state()['role'] == 'node',
+                session_front=self.session_front)
         self.refresh()
         self.server.start(self._cached_settings['port'])
 
@@ -464,9 +496,13 @@ class ParentState:
 
 def launch_again(path, *, wait=True):
     """A local confirmed mode change launches only this app and the same settings path."""
+    import os
     import subprocess
     import sys
     command = [sys.executable]
+    environment = dict(os.environ)
+    if getattr(sys, 'frozen', False):
+        environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     if sys.platform == 'darwin' and getattr(sys, 'frozen', False):
         from Foundation import NSBundle
         command = [str(NSBundle.mainBundle().executablePath())]
@@ -476,7 +512,7 @@ def launch_again(path, *, wait=True):
     if wait:
         command.append('--node-relaunch')
     subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, close_fds=True,
+                     stderr=subprocess.DEVNULL, close_fds=True, env=environment,
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

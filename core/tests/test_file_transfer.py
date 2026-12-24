@@ -15,8 +15,10 @@ from unittest import mock
 
 from core.file_transfer import FileTransfers, validate_manifest
 from core import file_transfer
+from core.tests import made_up_time, waiting
 
 
+@made_up_time.each_test
 class ClipboardStatusTests(unittest.TestCase):
     def test_offer_explains_the_limit_even_when_the_size_rounds_down(self):
         offer = dict(direction="receive", state="offered", total=50_000_001, clipboard_over_limit=True)
@@ -47,6 +49,7 @@ class ClipboardStatusTests(unittest.TestCase):
             self.assertEqual(file_transfer.clipboard_status_suffix(dict(item, **change)), "")
 
 
+@made_up_time.each_test
 class PeerGenerationTests(unittest.TestCase):
     def setUp(self):
         self.endpoint = FileTransfers(lambda *_: True, lambda: {"files_receive": True})
@@ -137,6 +140,7 @@ class PeerGenerationTests(unittest.TestCase):
         settings.assert_not_called()
 
 
+@made_up_time.each_test
 class TransfersTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="files-test-")
@@ -368,7 +372,7 @@ class TransfersTest(unittest.TestCase):
             return original(*args, **kwargs)
         with mock.patch.object(self.a, "_scan", side_effect=delayed):
             ident = self.a.offer(self.b_id, [str(path)], regular_files_only=True)
-            self.assertTrue(scanning.wait(3))
+            self.assertTrue(waiting.happened(scanning))
             self.a.peer_down(self.b_id)
             self.wait(lambda: self.row(self.a, ident).get("state") == "paused")
             release.set()
@@ -559,7 +563,7 @@ class TransfersTest(unittest.TestCase):
         self.b.accept(declined)
         flushed = threading.Event()
         self.b._put(flushed.set)
-        self.assertTrue(flushed.wait(2))
+        self.assertTrue(waiting.happened(flushed))
         self.assertEqual("offered", self.row(self.b, declined)["state"])
         self.assertFalse((self.root / "received").exists())
         self.assertEqual(1, len(incoming))
@@ -665,7 +669,7 @@ class TransfersTest(unittest.TestCase):
         self.wait(lambda: len(self.hold) == 1)
         entered, release = threading.Event(), threading.Event()
         self.b._put(lambda: (entered.set(), release.wait(3)))
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         try:
             for _ in range(1024):
                 self.b.receive(self.a_id, file_msg("ack", id=ident, offset=0))
@@ -687,7 +691,7 @@ class TransfersTest(unittest.TestCase):
         source.write_text("test")
         entered, release = threading.Event(), threading.Event()
         self.a._put(lambda: (entered.set(), release.wait(3)))
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         try:
             for _ in range(1024):
                 self.a.receive(self.b_id, file_msg("ack", id="f" * 32, offset=0))
@@ -711,7 +715,7 @@ class TransfersTest(unittest.TestCase):
         with mock.patch("core.file_transfer._mark_download", side_effect=blocked_marker):
             self.b.accept(ident)
             try:
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(waiting.happened(entered))
                 revoke()
             finally:
                 release.set()
@@ -959,7 +963,7 @@ class TransfersTest(unittest.TestCase):
             handled.set()
 
         self.a._put(delayed_ack)
-        self.assertTrue(handled.wait(2))
+        self.assertTrue(waiting.happened(handled))
         self.assertEqual([0, 65536, 131072], [f["data"]["offset"] for f in self.hold],
                          "a queued acknowledgement must not skip the rejected chunk")
         self.drop_ack = False
@@ -1003,7 +1007,7 @@ class TransfersTest(unittest.TestCase):
         drained = threading.Event()
         self.b._queue.put((drained.set, ()))
         self.b._wake.set()
-        self.assertTrue(drained.wait(2))
+        self.assertTrue(waiting.happened(drained))
         self.assertEqual("error", self.row(self.b, ident)["state"])
         self.assertEqual("", self.row(self.b, ident)["path"])
         self.assertEqual([], list(destination.iterdir()))

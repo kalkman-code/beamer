@@ -2,6 +2,7 @@ import copy
 import unittest
 
 from core import physical_displays, receiver, settings_sync, protocol, ways
+from core.tests import made_up_time
 from core.tests.responder_harness import HERE, B
 
 
@@ -9,6 +10,7 @@ def screen(w=1920, h=1080, mm_w=480, mm_h=270, x=0, y=0):
     return dict(x=x, y=y, w=w, h=h, mm_w=mm_w, mm_h=mm_h)
 
 
+@made_up_time.each_test
 class PhysicalDisplayTests(unittest.TestCase):
     def test_equal_physical_monitors_have_equal_map_frames_despite_different_resolutions(self):
         native = {"0": screen(), "1": screen(w=3840, h=2160, y=1080)}
@@ -114,16 +116,17 @@ class PhysicalDisplayTests(unittest.TestCase):
                 self.assertIsNone(physical_displays.millimetres(*pair))
         self.assertEqual(physical_displays.millimetres(480.2, 270.4), (480, 270))
 
-    def test_match_sizes_is_explicit_preserves_manual_input_and_unknown_tiles(self):
+    def test_match_sizes_is_explicit_and_uses_the_resolution_when_millimetres_are_missing(self):
         layout = {"a": dict(x=0, y=0, w=160, h=100, displays={"0": screen()}),
                   "b": dict(x=160, y=0, w=160, h=100, displays={"0": screen(mm_w=960, mm_h=540)}),
                   "c": dict(x=320, y=0, w=160, h=100, displays={"0": dict(x=0, y=0, w=1920, h=1080)})}
         original = copy.deepcopy(layout)
         matched, unknown = physical_displays.match_real_sizes(layout)
         self.assertEqual(layout, original)
-        self.assertEqual(unknown, ["c"])
+        self.assertEqual(unknown, [])
+        self.assertEqual(physical_displays.size_report(layout), {"by_resolution": [["c", "0"]], "not_sized": []})
         self.assertEqual((matched["b"]["w"], matched["b"]["h"]), (2 * matched["a"]["w"], 2 * matched["a"]["h"]))
-        self.assertEqual((matched["c"]["w"], matched["c"]["h"]), (160, 100))
+        self.assertEqual((matched["c"]["w"], matched["c"]["h"]), (matched["a"]["w"], matched["a"]["h"]))
         manual = ways.resize_tile(matched["a"], 200)
         self.assertEqual(max(manual["w"], manual["h"]), 200)
 
@@ -157,7 +160,7 @@ class PhysicalDisplayTests(unittest.TestCase):
                          (160, 0))
         self.assertEqual(out["settings"]["layout"][own]["displays"], raw["layout"][own]["displays"])
 
-    def test_match_sizes_refuses_to_move_or_unlink_a_three_screen_desk(self):
+    def test_match_sizes_never_unlinks_a_three_screen_desk(self):
         from core import crossing_state, profiles
 
         own, peer = protocol.id_text(HERE), protocol.id_text(B)
@@ -174,9 +177,12 @@ class PhysicalDisplayTests(unittest.TestCase):
                          [("right", "0")])
         out = crossing_state.match_real_sizes(raw, platform="mac", capable={own, peer},
                                              live=lambda _: True, gone=lambda _: False, now=100)
-        self.assertFalse(out["accepted"])
-        self.assertFalse(out["send_picture"])
-        self.assertEqual(out["settings"], original)
+        self.assertTrue(out["accepted"], out["reason"])
+        layout = out["settings"]["layout"]
+        self.assertFalse(ways.screens_overlap(layout))
+        self.assertEqual([(contact[0], target["display"])
+                          for _, contact, target in ways.display_contacts(layout[own], layout[peer])],
+                         [("right", "0")])
         self.assertEqual(raw, original)
         self.assertEqual(profiles.advanced_edges_on(out["settings"]), profiles.advanced_edges_on(raw))
 

@@ -1,4 +1,5 @@
 """Write the palette proposal from measured sRGB stops and the pinned baseline."""
+import keychain_guard  # noqa: F401
 import colorsys
 import json
 import math

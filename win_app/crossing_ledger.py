@@ -246,8 +246,8 @@ class _Chip(QPushButton):
             segment.setAccessibleName(tr("{side} edge, {third} third, {state}").format(
                 side=tr(SIDE_NAMES[self.side]),
                 third=tr(ways.PART_NAMES_LOWER[title.lower()]), state=tr("on" if lit else "off")))
-            segment.setToolTip(tr("{third} third: click to {action}").format(
-                third=tr(title), action=tr("leave it out" if lit else "turn it on")))
+            segment.setToolTip((tr("{third} third: click to leave it out") if lit else
+                                tr("{third} third: click to turn it on")).format(third=tr(title)))
             segment.blockSignals(True)
             segment.setChecked(lit)
             segment.blockSignals(False)
@@ -524,6 +524,9 @@ class CornerGrid(QWidget):
             if kind == "held":
                 holder = labels.get(corners[corner].get("by"), tr('Another computer'))
                 button.set_state("held", tr("Left out: Put back to change its ways") if left_out else tr("{name}'s corner").format(name=holder), tr("{corner} corner, held by {name}").format(corner=title, name=holder), False)
+            elif kind == "blocked":
+                button.set_state("unavailable", tr("Left out: Put back to change its ways") if left_out else tr("Blocked"),
+                                 tr("{corner} corner, unavailable").format(corner=title), False)
             elif kind == "unavailable":
                 button.set_state("unavailable", tr("Left out: Put back to change its ways") if left_out else tr("Place {name} beside this {platform} first").format(name=name, platform=platform_word),
                                  tr("{corner} corner, unavailable").format(corner=title), False)

@@ -6,8 +6,9 @@ displays, keys and buttons let go, a refusal said in the app's words, and the cl
 import os
 import sys
 import threading
-import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -17,6 +18,7 @@ import desktop_portal
 import inject_portal
 import portal
 from core.return_edge import Rect
+from core.tests import waiting
 from inject_x11 import MAP, NO_REPEAT, PRESS, RELEASE, REPEAT
 from portal_fakes import FakeBus, FakeDevice, FakeEi, vardict, wait_for
 
@@ -181,6 +183,30 @@ class KeyboardReplacementTest(unittest.TestCase):
             steps = inject_portal.plan_key("y", down, "y", remote.state, remote.layout,
                                            remote.group, remote.locks)
             remote.keys(inject_portal.wayland_steps(steps))
+
+    def test_every_keymap_opened_is_closed_when_replaced_or_the_session_ends(self):
+        opened, closed = [], []
+
+        class CountedKeymap(ReplacementKeymap):
+            def __init__(self, layout):
+                super().__init__(layout)
+                opened.append(self)
+
+            def close(self):
+                closed.append(self)
+
+        remote = self.remote()
+        remote._keymap = CountedKeymap
+        for number in range(50):
+            device = self.add(remote, str(number), "us")
+            self.assertEqual(len(opened) - len(closed), 1)
+            remote._ei_event(("device_paused", device))
+            remote._ei_event(("device_removed", device))
+            self.assertEqual(len(opened) - len(closed), 0)
+        self.add(remote, "last", "us")
+        remote._reset()
+        self.assertEqual(len(opened), 51)
+        self.assertEqual(closed, opened)
 
     def test_replaced_keyboard_uses_its_new_keymap(self):
         remote = self.remote()
@@ -414,18 +440,33 @@ class RemoteTest(unittest.TestCase):
                                 (29, False), (30, False)])
         self.assertEqual([item[2:] for item in self.ei.sends("button")], [(0x110, True), (0x110, False)])
 
+    def freeze_clock(self):
+        now = [1000.0]
+        self.enterContext(mock.patch.object(inject_portal, "time", SimpleNamespace(monotonic=lambda: now[0])))
+        return now
+
+    def round_trip(self):
+        self.assertTrue(self.remote.ask(lambda _: True, default=False, timeout=waiting.HANG_SECONDS))
+
     def answer_locks(self, press, release):
-        """The desktop's word on the locks after Beamer's Caps Lock, a moment later, as KWin and
-        mutter send it: one for the press, with Lock still down, and one for the release."""
+        now = self.freeze_clock()
         sent = self.ei.key
+        read = self.ei.events
+        replies = []
 
         def key(device, code, down):
             sent(device, code, down)
             if code == 58:
-                mods, delay = (press, 0.03) if down else (release, 0.06)
-                threading.Timer(delay, lambda: self.ei.feed(("modifiers", device) + mods)).start()
+                replies.append(("modifiers", device) + (press if down else release))
+
+        def events():
+            if replies:
+                now[0] += 0.03
+                return [replies.pop(0)]
+            return read()
 
         self.ei.key = key
+        self.ei.events = events
 
     def test_a_letter_right_after_caps_lock_waits_for_the_desktop_to_say_it_is_on(self):
         # KWin 6.7.5: A typed as Shift+a under the new Caps Lock came out as a.
@@ -451,13 +492,18 @@ class RemoteTest(unittest.TestCase):
         self.assertEqual([item[2:] for item in self.ei.sends("key")], [(58, True), (58, False), (30, True), (30, False)])
 
     def test_a_desktop_that_never_says_still_gets_the_letter(self):
+        now = self.freeze_clock()
         self.up()
-        began = time.monotonic()
         for down in (True, False):
             inject_portal.inject_key("caps_lock", down)
         inject_portal.inject_key("S", True, "s")
+        wait_for(lambda: len(self.ei.sends("key")) == 2, what="the lock key")
+        now[0] += inject_portal.LOCK_SECONDS - 0.01
+        self.round_trip()
+        self.round_trip()
+        self.assertEqual(len(self.ei.sends("key")), 2, "the letter did not wait for the desktop")
+        now[0] += 0.02
         wait_for(lambda: len(self.ei.sends("key")) >= 3, what="the letter")
-        self.assertLess(time.monotonic() - began, 1.0)
         self.assertEqual([item[2:] for item in self.ei.sends("key")], [(58, True), (58, False), (31, True)])
 
     def test_old_compositor_without_own_modifier_reports_types_caps_case_on_and_off(self):
@@ -664,8 +710,124 @@ class RemoteTest(unittest.TestCase):
         self.bus.emit(SESSION, portal.SESSION, "Closed", ())
         wait_for(lambda: self.problems, what="the problem")
         self.assertEqual(self.problems[0], inject_portal.CLOSED)
+        wait_for(lambda: not self.remote._thread.is_alive(), what="the session down")
         self.assertEqual(self.ei.sends("key")[-1][2:], (42, False))
         self.assertTrue(self.ei.closed and self.bus.closed)
+
+
+    def permissions(self):
+        states = []
+        inject_portal.on_permission = lambda *state: states.append(state)
+        self.addCleanup(setattr, inject_portal, "on_permission", None)
+        return states
+
+    def test_a_stop_whose_input_connection_closes_first_offers_the_request_and_stays_stopped(self):
+        states = self.permissions()
+        self.up()
+        saved = inject_portal.RETRY_SECONDS
+        inject_portal.RETRY_SECONDS = 0.0
+        self.addCleanup(setattr, inject_portal, "RETRY_SECONDS", saved)
+        read, receive = self.ei.events, self.bus.receive
+        disconnected, closed = threading.Event(), threading.Event()
+
+        def events():
+            found = read()
+            if ("disconnect",) in found:
+                disconnected.set()
+            return found
+
+        def hear(timeout):
+            if disconnected.is_set() and not closed.is_set():
+                closed.set()
+                self.bus.emit(SESSION, portal.SESSION, "Closed", ())
+            return receive(timeout)
+
+        self.ei.events, self.bus.receive = events, hear
+        self.ei.feed(("disconnect",))
+        wait_for(lambda: self.problems, what="the problem")
+        self.assertEqual(self.problems, [inject_portal.CLOSED])
+        self.assertEqual(states[-1], ("unavailable", inject_portal.CLOSED, True))
+        wait_for(lambda: not self.remote._thread.is_alive(), what="the session down")
+        self.bus.closed = False
+        thread = self.remote._thread
+        inject_portal.inject_key("ctrl", True)
+        self.assertIs(self.remote._thread, thread)
+        self.assertEqual(len(self.bus.made("CreateSession")), 1)
+
+    def test_a_stop_whose_closed_signal_comes_first_offers_the_request(self):
+        states = self.permissions()
+        self.up()
+        self.bus.emit(SESSION, portal.SESSION, "Closed", ())
+        self.ei.feed(("disconnect",))
+        wait_for(lambda: self.problems, what="the problem")
+        self.assertEqual(self.problems, [inject_portal.CLOSED])
+        self.assertEqual(states[-1], ("unavailable", inject_portal.CLOSED, True))
+
+    def test_stop_while_connecting_never_reopens_on_the_next_input(self):
+        def stopped(body):
+            self.bus.emit(body[0], portal.SESSION, "Closed", ())
+            raise portal.PortalError("Invalid session")
+
+        states = self.permissions()
+        self.bus.returns["ConnectToEIS"] = stopped
+        self.remote.start()
+        wait_for(lambda: not self.remote._thread.is_alive(), what="the stopped session")
+        self.assertEqual(states[-1], ("unavailable", inject_portal.CLOSED, True))
+        self.remote._retry_at = 0
+        self.bus.closed = False
+        inject_portal.can_receive_input()
+        self.assertFalse(self.remote._thread.is_alive())
+        self.assertEqual(len(self.bus.made("CreateSession")), 1)
+
+    def test_a_vanished_session_without_a_closed_signal_requires_a_new_request(self):
+        states = self.permissions()
+        self.up()
+        self.ei.feed(("disconnect",))
+        wait_for(lambda: not self.remote._thread.is_alive(), what="the stopped session")
+        self.remote._retry_at = 0
+        self.bus.closed = False
+        self.ei = FakeEi()
+        inject_portal.can_receive_input()
+        self.assertEqual(states[-1], ("unavailable", inject_portal.CLOSED, True))
+        self.assertFalse(self.remote._thread.is_alive())
+        self.assertEqual(len(self.bus.made("CreateSession")), 1)
+        self.remote.request_again()
+        wait_for(self.remote.ready.is_set, what="explicit request")
+        self.assertEqual(len(self.bus.made("CreateSession")), 2)
+
+    def test_a_session_closed_under_its_dialog_offers_the_request_and_works_again(self):
+        states = self.permissions()
+        granted = self.bus.answers["Start"]
+        self.bus.answers["Start"] = None
+        self.remote.start()
+        wait_for(lambda: self.bus.made("Start"), what="the dialog")
+        self.bus.emit(SESSION, portal.SESSION, "Closed", ())
+        wait_for(lambda: self.problems, what="the problem")
+        self.assertEqual(self.problems, [inject_portal.CLOSED])
+        self.assertEqual(states[-1], ("unavailable", inject_portal.CLOSED, True))
+        self.bus.closed = False
+        self.bus.answers["Start"] = granted
+        self.remote.request_again()
+        wait_for(lambda: states[-1][0] == "ready", what="the second request")
+
+    def lose_input_and_ask_again(self, token):
+        self.bus.answers["Start"] = (0, {"devices": 3, "restore_token": token})
+        states = self.permissions()
+        self.up()
+        self.ei.feed(("disconnect",))
+        wait_for(lambda: states[-1][0] == "unavailable", what="the ended session")
+        self.assertTrue(states[-1][2])
+        wait_for(lambda: not self.remote._thread.is_alive(), what="the session down")
+        self.bus.closed = False
+        self.ei = FakeEi()
+        self.remote.request_again()
+        wait_for(lambda: states[-1][0] == "ready", what="the session asked for again")
+
+    def test_a_lost_input_connection_offers_the_request_with_a_kept_permission(self):
+        self.lose_input_and_ask_again("new")
+
+    def test_a_lost_input_connection_offers_the_request_with_no_kept_permission(self):
+        self.lose_input_and_ask_again("")
 
 
 # Review fixes
@@ -686,6 +848,7 @@ class RemoteTest(unittest.TestCase):
 
     def test_a_session_that_ended_opens_again_without_asking_but_a_refusal_stands(self):
         self.up()
+        self.bus.versions[portal.SESSION] = 1
         saved = inject_portal.RETRY_SECONDS
         inject_portal.RETRY_SECONDS = 0.0
         try:
@@ -699,6 +862,206 @@ class RemoteTest(unittest.TestCase):
         finally:
             inject_portal.RETRY_SECONDS = saved
 
+    def _connect_again(self):
+        self.ready_meanwhile = inject_portal.can_receive_input()
+        second = self.second_bus = FakeBus(versions=self.bus.versions)
+        second.answers, second.returns, second.calls = self.bus.answers, self.bus.returns, self.bus.calls
+        return second
+
+    def _replace_keyboard(self, ei, *more):
+        self.replacement = FakeDevice("replacement", {4}, keymap="xkb_keymap {}")
+        ei.feed(("device_paused", self.keyboard), ("device_removed", self.keyboard),
+                ("device_added", self.replacement), *more)
+
+    def _change_layout_while_holding(self, *names):
+        self.up()
+        self.remote._connect = self._connect_again
+        self.first, self.second = self.ei, FakeEi()
+        for name in names:
+            inject_portal.inject_key(name, True)
+        wait_for(lambda: len(self.first.sends("key")) == len(names), what="the held keys")
+        self.ei = self.second
+        self._replace_keyboard(self.first)
+
+    def _bring_up_second(self):
+        keyboard = FakeDevice("second keyboard", {4}, keymap="xkb_keymap {}")
+        pointer = FakeDevice("second pointer", {2, 16, 32}, regions=[(0, 0, 1920, 1080, 1.0)])
+        self.second.feed(("device_added", keyboard), ("device_added", pointer),
+                         ("device_resumed", keyboard), ("device_resumed", pointer))
+
+    def test_a_key_held_through_a_gnome_layout_change_is_let_go_by_a_new_session(self):
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self._change_layout_while_holding("a", "ctrl")
+            wait_for(lambda: len(self.bus.made("ConnectToEIS")) == 2, what="a new session")
+            wait_for(self.remote.ready.is_set, what="the session again")
+            self.assertTrue(self.first.closed)
+            self.assertTrue(self.ready_meanwhile)
+            inject_portal.inject_key("a", False)
+            inject_portal.inject_key("s", True)
+            inject_portal.inject_key("s", False)
+            self._bring_up_second()
+            wait_for(lambda: len(self.second.sends("key")) == 2, what="typing after it")
+        self.assertEqual([item[2:] for item in self.second.sends("key")], [(31, True), (31, False)])
+        self.assertEqual(self.bus.made("SelectDevices")[1][1]["restore_token"], ("s", "new"))
+        self.assertEqual(self.problems, [])
+
+    def _stays_stopped(self, states, sessions=1):
+        wait_for(lambda: not self.remote._thread.is_alive(), what="the stopped session")
+        self.assertEqual(states[-1], ("unavailable", inject_portal.CLOSED, True))
+        self.remote._retry_at = 0
+        self.assertFalse(inject_portal.can_receive_input())
+        self.assertFalse(self.remote._thread.is_alive())
+        self.assertEqual(len(self.bus.made("CreateSession")), sessions)
+
+    def test_a_stop_with_a_key_held_never_opens_a_new_session(self):
+        states = self.permissions()
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self.up()
+            self.remote._connect = self._connect_again
+            inject_portal.inject_key("a", True)
+            wait_for(lambda: self.ei.sends("key"), what="the held key")
+            self.ei.feed(("device_paused", self.keyboard), ("device_removed", self.keyboard), ("disconnect",))
+            self._stays_stopped(states)
+
+    def test_a_stop_heard_with_a_layout_change_never_opens_a_new_session(self):
+        for how in ("disconnect", "closed", "signal"):
+            with self.subTest(how=how), mock.patch("linux_desktop.desktop", return_value="gnome"):
+                self.tearDown()
+                self.setUp()
+                states = self.permissions()
+                self.up()
+                self.remote._connect = self._connect_again
+                inject_portal.inject_key("a", True)
+                wait_for(lambda: self.ei.sends("key"), what="the held key")
+                if how == "disconnect":
+                    self._replace_keyboard(self.ei, ("disconnect",))
+                    self._stays_stopped(states)
+                    continue
+
+                def stop(_body):
+                    if how == "closed":
+                        self.bus.failures["Close"] = portal.PortalError("No such object")
+                    else:
+                        self.bus.emit(SESSION, portal.SESSION, "Closed", ())
+                    return 0, {"devices": 3, "clipboard_enabled": True, "restore_token": "new"}
+
+                self.bus.answers["Start"] = stop
+                self._replace_keyboard(self.ei)
+                self._stays_stopped(states, sessions=2)
+                self.assertTrue(self.bus.closed and self.second_bus.closed)
+
+    def test_the_old_session_stays_open_until_the_new_one_can_hear_a_stop(self):
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self._change_layout_while_holding("a")
+            wait_for(lambda: self.bus.made("Close"), what="the old session to close")
+            wait_for(self.remote.ready.is_set, what="the session again")
+        names = [method for _interface, method, _body in self.bus.calls]
+        self.assertEqual(names.count("ConnectToEIS"), 2)
+        self.assertGreater(names.index("Close"), len(names) - 1 - names[::-1].index("ConnectToEIS"))
+        self.assertTrue(self.bus.closed)
+
+    def test_held_keys_are_let_go_when_the_new_session_waits_for_an_answer(self):
+        saved = inject_portal.REOPEN_SECONDS
+        inject_portal.REOPEN_SECONDS = 0.05
+        self.addCleanup(setattr, inject_portal, "REOPEN_SECONDS", saved)
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self.up()
+            self.remote._connect = self._connect_again
+            inject_portal.inject_key("a", True)
+            wait_for(lambda: self.ei.sends("key"), what="the held key")
+            self.first, self.ei = self.ei, FakeEi()
+            self.bus.answers["Start"] = None
+            self._replace_keyboard(self.first)
+            wait_for(lambda: self.first.closed and self.bus.closed, what="the old session to close")
+            self.assertFalse(self.second_bus.closed)
+
+    def test_input_waits_between_the_old_keyboard_and_its_replacement(self):
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self.freeze_clock()
+            self.up()
+            self.remote._connect = self._connect_again
+            self.remote._eis_at = float("-inf")
+            inject_portal.inject_key("a", True)
+            wait_for(lambda: self.ei.sends("key"), what="the held key")
+            self.first, self.second = self.ei, FakeEi()
+            self.remote._ei_factory = lambda fd: self.second
+            self.first.feed(("device_paused", self.keyboard), ("device_removed", self.keyboard))
+            wait_for(lambda: self.remote._keyboard_device is None, what="the keyboard to go")
+            inject_portal.inject_key("s", True)
+            inject_portal.inject_key("s", False)
+            self.round_trip()
+            self.first.feed(("device_added", FakeDevice("replacement", {4}, keymap="xkb_keymap {}")))
+            wait_for(lambda: len(self.bus.made("ConnectToEIS")) == 2, what="a new session")
+            self._bring_up_second()
+            wait_for(lambda: len(self.second.sends("key")) == 2, what="the waiting input")
+        self.assertEqual([item[2:] for item in self.second.sends("key")], [(31, True), (31, False)])
+
+    def _change_layout_after_a_release(self, seconds):
+        now = self.freeze_clock()
+        self.up()
+        self.remote._connect = self._connect_again
+        for down in (True, False):
+            inject_portal.inject_key("a", down)
+        wait_for(lambda: len(self.ei.sends("key")) == 2, what="the key and its release")
+        now[0] += seconds
+        first, self.ei = self.ei, FakeEi()
+        self._replace_keyboard(first)
+
+    def test_a_release_sent_as_gnome_changes_the_layout_is_not_trusted(self):
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self._change_layout_after_a_release(0)
+            wait_for(lambda: len(self.bus.made("ConnectToEIS")) == 2, what="a new session")
+
+    def test_a_layout_change_well_after_the_last_key_keeps_the_session(self):
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self._change_layout_after_a_release(inject_portal.RELEASE_SECONDS + 0.1)
+            wait_for(lambda: self.replacement in self.remote._added, what="the replacement")
+            self.round_trip()
+        self.assertEqual(len(self.bus.made("ConnectToEIS")), 1)
+
+    def test_a_new_session_that_cannot_open_no_longer_takes_input(self):
+        def broken():
+            raise OSError("no session bus")
+
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self.up()
+            self.remote._connect = broken
+            inject_portal.inject_key("a", True)
+            wait_for(lambda: self.ei.sends("key"), what="the held key")
+            self._replace_keyboard(self.ei)
+            wait_for(lambda: self.problems, what="the problem")
+            wait_for(lambda: not self.remote._thread.is_alive(), what="the thread to end")
+        self.assertFalse(inject_portal.can_receive_input())
+
+    def test_a_layout_change_with_nothing_held_keeps_the_session(self):
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self._change_layout_while_holding()
+            self.remote.ask(lambda _: True)
+        self.assertEqual(len(self.bus.made("ConnectToEIS")), 1)
+
+    def test_a_held_key_elsewhere_or_without_a_remembered_permission_keeps_the_session(self):
+        for desktop, token in (("kde", "new"), ("gnome", "")):
+            with self.subTest(desktop=desktop, token=token), \
+                    mock.patch("linux_desktop.desktop", return_value=desktop):
+                self.tearDown()
+                self.setUp()
+                self.bus.answers["Start"] = (0, {"devices": 3, "clipboard_enabled": True, "restore_token": token})
+                self._change_layout_while_holding("a")
+                self.remote.ask(lambda _: True)
+                self.assertEqual(len(self.bus.made("ConnectToEIS")), 1)
+
+    def test_text_beamer_put_on_the_clipboard_survives_the_new_session(self):
+        with mock.patch("linux_desktop.desktop", return_value="gnome"):
+            self.up()
+            self.remote._connect = self._connect_again
+            self.remote.ask(lambda session: session.set_selection({"text/plain": b"kept"}))
+            inject_portal.inject_key("a", True)
+            wait_for(lambda: self.ei.sends("key"), what="the held key")
+            first, self.ei = self.ei, FakeEi()
+            self._replace_keyboard(first)
+            wait_for(lambda: len(self.bus.made("SetSelection")) == 2, what="the clipboard offered again")
+            self.assertEqual(self.remote.ask(lambda session: session.offer), {"text/plain": b"kept"})
+
     def test_nothing_queues_once_the_desktop_has_refused(self):
         self.bus.answers["Start"] = (1, {})
         self.remote.start()
@@ -711,7 +1074,9 @@ class RemoteTest(unittest.TestCase):
         self.remote.start()
         wait_for(self.remote.ready.is_set, what="the session")
         inject_portal.inject_key("ctrl", True)
-        time.sleep(0.2)
+        wait_for(lambda: self.remote._held, what="the input waiting for devices")
+        self.round_trip()
+        self.assertEqual(self.ei.sends("key"), [])
         self.keyboard = FakeDevice("keyboard", {4}, keymap="xkb_keymap {}")
         self.absolute = FakeDevice("absolute", {2, 16, 32}, regions=[(0, 0, 1920, 1080, 1.0)])
         self.ei.feed(("device_added", self.keyboard), ("device_added", self.absolute),
@@ -741,9 +1106,10 @@ class RemoteTest(unittest.TestCase):
         gate = threading.Event()
 
         def slow(session):
-            gate.wait(2)
+            waiting.happened(gate)
             return read
 
+        self.addCleanup(gate.set)
         self.assertIsNone(self.remote.ask(slow, timeout=0.1, discard=os.close))
         gate.set()
         wait_for(lambda: _closed(read), what="the late fd closed")
@@ -767,8 +1133,9 @@ class RemoteTest(unittest.TestCase):
     def test_input_after_a_stop_does_not_open_the_session_again(self):
         self.up()
         self.remote.stop()
+        thread = self.remote._thread
         inject_portal.inject_key("ctrl", True)
-        time.sleep(0.2)
+        self.assertIs(self.remote._thread, thread)
         self.assertFalse(self.remote._thread is not None and self.remote._thread.is_alive())
 
 
@@ -779,6 +1146,7 @@ class RemoteTest(unittest.TestCase):
         wait_for(lambda: self.ei.sends("button"), what="the press")
         holder = next(d for d in (self.pointer, self.absolute) if d.name == self.ei.sends("button")[0][1])
         self.ei.feed(("device_removed", holder))
+        wait_for(lambda: holder not in self.remote._devices, what="the device to go")
         inject_portal.inject_mouse_button("left", False)
         inject_portal.inject_key("ctrl", True)
         wait_for(lambda: self.ei.sends("key"), what="the session carrying on")
@@ -897,9 +1265,11 @@ class RemoteTest(unittest.TestCase):
         try:
             self.remote.start()
             wait_for(lambda: self.problems, what="the problem")
+            wait_for(lambda: not self.remote._thread.is_alive(), what="the thread to end")
+            thread = self.remote._thread
             for _ in range(5):
                 inject_portal.inject_key("ctrl", True)
-                time.sleep(0.05)
+                self.assertIs(self.remote._thread, thread)
             self.assertEqual(len(self.problems), 1)
             self.assertIn("libei", self.problems[0])
             self.assertEqual(self.bus.made("CreateSession"), [])
@@ -915,8 +1285,10 @@ class RemoteTest(unittest.TestCase):
             wait_for(lambda: self.problems, what="the problem")
             wait_for(lambda: not self.remote.ready.is_set(), what="the session down")
             self.bus.closed = False  # a new connection could be made
+            wait_for(lambda: not self.remote._thread.is_alive(), what="the thread to end")
+            thread = self.remote._thread
             inject_portal.inject_key("ctrl", True)
-            time.sleep(0.2)
+            self.assertIs(self.remote._thread, thread)
             self.assertEqual(len(self.bus.made("CreateSession")), 1)
         finally:
             inject_portal.RETRY_SECONDS = saved
@@ -931,8 +1303,10 @@ class RemoteTest(unittest.TestCase):
             wait_for(lambda: self.problems, what="the problem")
             wait_for(lambda: not self.remote.ready.is_set(), what="the session down")
             self.bus.closed = False  # a new connection could be made
+            wait_for(lambda: not self.remote._thread.is_alive(), what="the thread to end")
+            thread = self.remote._thread
             inject_portal.inject_key("ctrl", True)
-            time.sleep(0.2)
+            self.assertIs(self.remote._thread, thread)
             self.assertEqual(len(self.bus.made("CreateSession")), 1)
         finally:
             inject_portal.RETRY_SECONDS = saved

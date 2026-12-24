@@ -15,6 +15,7 @@ import theme
 from core import protocol
 from core.response_time import ResponseTime
 from core.tests.responder_harness import token
+from core.tests import waiting
 from win_app.tests.test_settings_layout_acceptance import SyntheticWindow, write_synthetic_settings
 
 
@@ -370,7 +371,7 @@ class WholeWindowReconciliationTests(ComputerResponseBase):
                 self.window.settings_watcher.directoryChanged.emit(str(self.window.config_path.parent))
             else:
                 # Atomic replacement may notify the file or its parent.
-                deadline = monotonic() + 2
+                deadline = monotonic() + waiting.HANG_SECONDS
                 while not (directory_changes.count() or file_changes.count()) and monotonic() < deadline:
                     QTest.qWait(20)
                 self.assertGreater(directory_changes.count() + file_changes.count(), 0,

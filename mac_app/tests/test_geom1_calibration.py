@@ -14,7 +14,7 @@ def expected_text_rect(view):
 class GeometryFixtureCalibrationTest(unittest.TestCase):
     def test_wide_overview_card_text_keeps_the_rendered_inset(self):
         with patch.dict(os.environ, {"UI_GEOMETRY_PAGES": "[]"}):
-            control = fixture.offscreen_control_window(paired=True)
+            control = fixture.offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
@@ -54,7 +54,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
 
     def test_computer_row_rendered_text_keeps_the_card_inset(self):
         with patch.dict(os.environ, {"UI_GEOMETRY_PAGES": "[]"}):
-            control = fixture.offscreen_control_window(paired=True)
+            control = fixture.offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
@@ -93,7 +93,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
     @patch("core.feature_flags.LEGACY_ZONE_EDITOR_ENABLED", True)
     def test_crossing_action_row_title_keeps_the_card_inset(self):
         with patch.dict(os.environ, {"UI_GEOMETRY_PAGES": "[]"}):
-            control = fixture.offscreen_control_window(paired=True)
+            control = fixture.offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
@@ -124,7 +124,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
 
     def test_static_text_cell_adapter_preserves_original_horizontal_alignment(self):
         with patch.dict(os.environ, {"UI_GEOMETRY_PAGES": "[]"}):
-            control = fixture.offscreen_control_window(paired=True)
+            control = fixture.offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
@@ -159,7 +159,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
 
     def test_native_calibration_uses_mounted_card_text(self):
         with patch.dict(os.environ, {"UI_GEOMETRY_PAGES": "[]"}):
-            control = fixture.offscreen_control_window(paired=True)
+            control = fixture.offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)
@@ -219,7 +219,7 @@ class GeometryFixtureCalibrationTest(unittest.TestCase):
 
     def test_text_inside_a_control_keeps_its_cell_alignment(self):
         with patch.dict(os.environ, {"UI_GEOMETRY_PAGES": "[]"}):
-            control = fixture.offscreen_control_window(paired=True)
+            control = fixture.offscreen_control_window(paired=True, cleanup=self.addCleanup)
         self.addCleanup(control.window.close)
         self.addCleanup(control.previews.stop)
         self.addCleanup(control.appearance_watch.stop)

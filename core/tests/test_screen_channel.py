@@ -6,12 +6,14 @@ import time
 import unittest
 
 from core import protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import wait_for
 from core.tests.test_audio_security import A, B, TOKEN, pair
 from core.tests.test_video_source_service import Capture
 from core.video_source_service import VideoSourceService
 
 
+@made_up_time.each_test
 class ScreenChannelTests(unittest.TestCase):
     def setUp(self):
         self.capture, self.posts, self.indicators = Capture(), [], []

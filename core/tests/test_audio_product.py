@@ -161,7 +161,7 @@ class AudioProductTests(unittest.TestCase):
         self.settings['output'] = ''
         self.configure()
         self.assertFalse(self.product.start_send(A))
-        self.assertIn('Allow app audio', self.product.status)
+        self.assertIn('App to share in Audio', self.product.status)
         self.assertNotIn('Choose connected headphones', self.product.status)
 
     def test_receiver_without_playback_reports_the_missing_adapter(self):
@@ -184,7 +184,7 @@ class AudioProductTests(unittest.TestCase):
         self.settings.update(destination='', sources=[])
         self.configure()
         # The sentence names the row as the Audio page labels it.
-        self.assertIn('in Destination computer', self.product.status)
+        self.assertIn('under Play on in Audio', self.product.status)
 
     def test_disconnected_destination_is_reported_before_native_capture(self):
         self.peers = []

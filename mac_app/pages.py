@@ -67,7 +67,7 @@ SCOPE = {
     "advanced": N_("Addresses, Wake-on-LAN and frame rate belong to this Mac only."),
     "crossing": N_("These ways lead to the selected computer. Its side is shared with it. Resistance, drag protection and Shortcut apply to every destination from this Mac."),
     "design": N_("Crossing styles may follow another computer. Notch style and window appearance stay on this Mac."),
-    "keyboard": N_("Modifier keys and Stays here apply to this Mac's input. Pointer speed and scrolling apply when another computer controls this screen."),
+    "keyboard": N_("Modifier keys and the keys and buttons kept here apply to this Mac's input. Pointer speed and scrolling apply when another computer controls this screen."),
     "files": N_("Receiving settings, size limit and destination apply to this Mac only. Originals stay in place."),
 }
 # With Same on all machines on, under each row of the shared pages that stays this Mac's own.
@@ -107,11 +107,14 @@ def opening_page(last, accessibility, input_monitoring, paired=True, post_event=
     return "overview"
 
 
-def dots(accessibility, input_monitoring, link_key, dormant=False, needs_relaunch=False, post_event=True):
+def dots(accessibility, input_monitoring, link_key, dormant=False, needs_relaunch=False, post_event=True,
+         listening_failed=False):
     """Pairing faults belong to Computers; missing Mac access belongs to Readiness."""
     marks = {}
     if not (accessibility and post_event and input_monitoring) or needs_relaunch:
         marks["readiness"] = "amber"
+    if listening_failed:
+        marks["readiness"] = "fault"
     if link_key == "token":
         marks["computers"] = "fault"
     if dormant:

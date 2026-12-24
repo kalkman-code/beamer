@@ -4,10 +4,12 @@ import unittest
 from unittest import mock
 
 from core import owner, profiles, protocol, return_edge
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, FakeDesktop, Initiator, Machine, entry, wait_for, reset_receiver_cursor
 from mac_app import crossing as mac_crossing
 
 
+@made_up_time.each_test
 class NotchReturnOption(unittest.TestCase):
     def take(self, enabled=True, *, offset=0.5, desktop=None, independent=False):
         machine = Machine([entry(B, "Mac", side="left")], [], desktop=desktop)

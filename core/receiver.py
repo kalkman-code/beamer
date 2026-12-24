@@ -19,6 +19,7 @@ from typing import Callable, Optional, Tuple
 from . import return_edge as crossing
 from . import drawn
 from . import peerlist
+from . import portable_runtime
 from . import feature_flags
 from . import idle_quiet
 from . import cursor_motion
@@ -73,6 +74,13 @@ BIND_RETRY_SECONDS = 5.0
 # so a stranger holding these slots loses them within seconds, while the real peer's handshake
 # takes milliseconds and always finds one free.
 MAX_PENDING_CONNECTIONS = 4
+
+
+def port_in_use(port):
+    fixed = sys.platform == "darwin" or portable_runtime.enabled()
+    text = (tr("Another app is using port {port}. Close that app. Beamer will try again.") if fixed else
+            tr("Another app is using port {port}. In Computers, under Connection, choose More and change Local listening port."))
+    return text.format(port=port)
 
 
 class ServerState(Enum):
@@ -174,6 +182,11 @@ INBOX_BYTES = protocol.MAX_FRAME_BYTES
 # drag. A longer one means the link is behind, and replaying it costs more than the time it covers
 # (GH15c: 1.5.10 fell seconds behind a 1000 Hz hand), so it goes as one move to its latest position.
 MOTION_REPLAY_SAMPLES = 4
+MOTION_REPLAY_SECONDS = 0.040
+WALL_LOSS_PX = 8
+WALL_SPLITS = 2
+SLOW_MOVE_SECONDS = 0.010
+VERY_SLOW_MOVE_SECONDS = 0.020
 
 _HEADLESS_TYPES = frozenset({'headless_offer', 'headless_accept', 'headless_state', 'headless_feedback'})
 _VIDEO_TYPES = frozenset({'video_offer', 'video_accept', 'video_state', 'video_feedback'})
@@ -965,6 +978,8 @@ class LinkResponder:
                 and protocol.read_id(peer.get('id')) is not None)
 
     _secure_handover = None
+    _input_blocked = None
+    _blocked_take_callback = None
     _clipboard_send_epoch = 0
     _shared_pointer_provider = None
     shared_pointer_mode = False
@@ -1020,7 +1035,10 @@ class LinkResponder:
         link_callback=None,
         announce=None,
         available=None,
+        session_front=None,
         secure_handover=None,
+        input_blocked=None,
+        blocked_take_callback=None,
         local_motion=None,
         local_motion_enabled=None,
         max_frame_bytes=protocol.MAX_FRAME_BYTES,
@@ -1085,6 +1103,7 @@ class LinkResponder:
         self._status_callback = status_callback
         self._injector = injector
         self._accessibility_granted = accessibility_granted
+        self._session_front = session_front
         self._gamepad_factory = gamepad_factory
         self._gamepad = None
         self._gamepad_failed = set()
@@ -1095,6 +1114,8 @@ class LinkResponder:
         self._hardware = hardware
         self._available = available
         self._secure_handover = secure_handover
+        self._input_blocked = input_blocked
+        self._blocked_take_callback = blocked_take_callback
         self.local_motion = local_motion
         self.cursor_concealment = cursor_concealment or (lambda: False)
         self.local_motion_enabled = local_motion_enabled
@@ -1202,7 +1223,10 @@ class LinkResponder:
         self._headless_input_binding = None
         self._headless_input_display = None
         self._zones_live = False
+        self._held_place = None
+        self._move_seconds = self._last_move_seconds = 0.0
         self._sent_home_at = {}             # peer id: when it was sent home or ended by force
+        self._blocked_home = {}
         self._forced = None                 # the forced end's timer after a send-home
         self._clipboard_mark = None         # the clipboard's change stamp when this owner's visit began
         self._clipboard_send_epoch = 0
@@ -1709,7 +1733,7 @@ class LinkResponder:
             permission = self._input_permission()
             if permission:
                 self._release_key_routes_locked(link)
-                self._key_refused(link, name, permission)
+                self._key_refused(link, name, "busy" if permission == "sent_home" else permission)
                 return
             if self._beam_input_fenced() or self._unlocking.is_set():
                 self._key_refused(link, name, "busy")
@@ -1864,7 +1888,7 @@ class LinkResponder:
                 if not reported:
                     reported = True
                     LOGGER.error("Cannot listen on port %s: %s", port, exc)
-                    self._set_status(ServerState.ERROR, tr("Another app is using port {port}. Change the port on Advanced.").format(port=port))
+                    self._set_status(ServerState.ERROR, port_in_use(port))
                 stop_event.wait(BIND_RETRY_SECONDS)
         return None
 
@@ -1893,7 +1917,7 @@ class LinkResponder:
 
     # The handshake (section 2)
 
-    def _check_available(self) -> bool:
+    def _check_available(self, answering=None) -> bool:
         """End every old-desktop link when input authority becomes unavailable or unknown."""
         available = getattr(self, "_available", None)
         if available is None:
@@ -1909,7 +1933,7 @@ class LinkResponder:
             for link in self._links.values():
                 self._release_key_routes_locked(link)
                 link.close()
-            connections = list(self._connections)
+            connections = [connection for connection in self._connections if connection is not answering]
         for connection in connections:
             _close_socket(connection)
         self._run(after)
@@ -1918,7 +1942,8 @@ class LinkResponder:
     def _handshake(self, connection: socket.socket, host: str, accepted: float) -> Optional[_Link]:
         """Steps 2 to 9 of the responder's handshake. The link, once its `welcome` has gone, or
         None once the connection has been answered or needs closing with nothing sent."""
-        if not self._check_available():
+        if not self._check_available(answering=connection):
+            self._show_pairing_kept(connection, host, accepted)
             return None
         try:
             try:
@@ -2052,6 +2077,22 @@ class LinkResponder:
                      disk_usage_enabled=welcome["data"].get("disk_usage_v1") is True,
                      idle_quiet_enabled=welcome["data"].get(idle_quiet.FIELD) is True,
                      keyboard_sync_enabled=keyboard_sync_enabled)
+
+    _shows_pairing_kept = True
+
+    def _show_pairing_kept(self, connection, host, accepted) -> None:
+        if not self._shows_pairing_kept:
+            return
+        try:
+            preamble = protocol.recv_link_preamble(connection, accepted + PREAMBLE_SECONDS)
+            entry = self._book.find(protocol.split_preamble(preamble)[1])
+            if entry is None:
+                return
+            session = protocol.LinkSession(entry["token"], protocol.ROLE_RESPONDER)
+            session.accept_preamble(preamble)
+            self._answer(connection, host, session.preamble())
+        except (socket.timeout, protocol.ConnectionClosed, protocol.ProtocolError, OSError) as exc:
+            LOGGER.info("Handshake with %s ended: %s", host, exc)
 
     def _hardware_towards(self, host, identity):
         """The `hw` for the welcome to `host`, as the initiator's hook does for its hello: the hook is
@@ -2993,16 +3034,26 @@ class LinkResponder:
                 safe = safe and isinstance(screen, crossing.Rect) and inside(screen)
             if safe and model._at_edge(monitors, pointer, display_map):
                 safe = False
-        if (not safe and self._display_peer_zone is None and not local_motion
-                and len(read["samples"]) > MOTION_REPLAY_SAMPLES):
-            self._apply_collapsed_locked(link, read, after, geometry)
+        each = self._display_peer_zone is not None or local_motion
+        samples = read["samples"]
+        if (not safe and len(samples) > 1
+                and (not each and len(samples) > MOTION_REPLAY_SAMPLES
+                     or self._move_seconds * len(samples) > MOTION_REPLAY_SECONDS)):
+            self._apply_collapsed_locked(link, read, after, geometry, each=each)
             return
+        began = time.monotonic()
         # Every sample still feeds pressure and decay. Native movement is combined only when
         # no moving axis can reach a wall and no drag needs the intermediate path.
         # A stationary axis may already be against an unused wall.
         scaled_dx = scaled_dy = 0
-        for dx, dy in read["samples"]:
+        for index, (dx, dy) in enumerate(samples):
             if self._owner is not link:
+                return
+            left = len(samples) - index
+            if (index and not safe and left > 1
+                    and time.monotonic() - began + self._move_seconds * left > MOTION_REPLAY_SECONDS):
+                self._apply_collapsed_locked(link, dict(read, samples=samples[index:]), after,
+                                             self._geometry_now(), each=each)
                 return
             segment = dict(read, dx=dx, dy=dy)
             was_live = self._zones_live
@@ -3025,58 +3076,136 @@ class LinkResponder:
                 self._inject_timed_locked(link, dict(read, dx=scaled_dx, dy=scaled_dy), scaled=True, geometry=geometry)
             else:
                 self._inject_timed_locked(link, read, geometry=geometry)
+            self._note_move_seconds(time.monotonic() - began)
 
-    def _apply_collapsed_locked(self, link, read, after, geometry):
+    def _geometry_now(self):
+        desktop = self._desktop_module()
+        return desktop.monitors(), desktop.cursor_position(), getattr(desktop, "display_map", lambda: {})()
+
+    def _note_move_seconds(self, elapsed):
+        self._move_seconds = elapsed if elapsed >= VERY_SLOW_MOVE_SECONDS else min(elapsed, self._last_move_seconds)
+        self._last_move_seconds = elapsed
+
+    def _push_wall_locked(self, link, read, samples, after, geometry):
+        monitors, pointer, display_map = geometry
+        used, feedback = 0, []
+        try:
+            for dx, dy in samples:
+                if not any(model.armed and model._outward(dx, dy) > 0
+                           and model._at_edge(monitors, pointer, display_map) for _peer, model in self._armed):
+                    break
+                self._held_place, step = [], []
+                if not self._zones_locked(link, dict(read, dx=dx, dy=dy), step,
+                                          geometry=(monitors, pointer, display_map)):
+                    break
+                used, feedback = used + 1, step
+                if self._held_place:
+                    pointer = self._held_place[-1]
+                if self._owner is not link or not self._zones_live:
+                    break
+        finally:
+            self._held_place = None
+        after.extend(feedback)
+        return used, pointer
+
+    def _collapsed_run(self, samples, monitors, pointer, splits):
+        preview = copy.copy(self.input_scale)
+        x, y = pointer
+
+        def screen_at(x, y, margin):
+            return next((screen for screen in monitors
+                         if screen.x + margin <= x <= screen.right - margin
+                         and screen.y + margin <= y <= screen.bottom - margin), None)
+
+        def sides(screen, x, y):
+            return {side for side, touching in (("left", x <= screen.x), ("right", x >= screen.right),
+                                                ("top", y <= screen.y), ("bottom", y >= screen.bottom)) if touching}
+
+        rim = screen_at(x, y, 0)
+        leaning = sides(rim, x, y) if rim is not None else set()
+        allowed = WALL_LOSS_PX if self._move_seconds > SLOW_MOVE_SECONDS else 0
+        away = allowed if splits == WALL_SPLITS else WALL_LOSS_PX
+        lost, reached, turned = {}, None, {}
+        for index, (dx, dy) in enumerate(samples):
+            step_x, step_y = preview.move(dx, dy) if preview is not None else (dx, dy)
+            next_x, next_y = x + step_x, y + step_y
+            inside = screen_at(next_x, next_y, 1)
+            rim = inside or rim
+            touching = sides(rim, next_x, next_y) if inside is None and rim is not None else set()
+            if touching:
+                kept_x = min(rim.right, max(rim.x, next_x))
+                kept_y = min(rim.bottom, max(rim.y, next_y))
+                for side in touching:
+                    lost[side] = lost.get(side, 0) + (abs(next_x - kept_x) if side in ("left", "right")
+                                                      else abs(next_y - kept_y))
+                next_x, next_y = kept_x, kept_y
+            if touching - leaning and reached is None:
+                reached = index + 1
+            if splits and any(lost.get(side, 0) > allowed for side in touching - leaning):
+                return reached, True
+            for side in leaning:
+                if side in touching:
+                    turned.pop(side, None)
+                elif splits and lost.get(side, 0) > away:
+                    turned.setdefault(side, index)
+                    off = {"left": next_x - rim.x, "right": rim.right - next_x,
+                           "top": next_y - rim.y, "bottom": rim.bottom - next_y}[side]
+                    if off > away:
+                        return turned[side], True
+            x, y = next_x, next_y
+            if preview is not None:
+                next_scale = copy.copy(preview)
+                self._match_pointer_displays(self._owner, point=(x, y), scale=next_scale)
+                if next_scale._physical != preview._physical:
+                    return index + 1, False
+        return len(samples), False
+
+    def _apply_collapsed_locked(self, link, read, after, geometry, each=False):
         """Keep native calls combined between density transitions and the first wall approach.
 
         Projection uses the same per-axis gain and fractional carry as injection. A run ends
         after the sample that enters a different density; the next run reads the actual cursor.
         """
         samples = read["samples"]
-        offset, split_on_wall = 0, True
+        offset, splits = 0, WALL_SPLITS
         while offset < len(samples):
-            monitors, pointer, _display_map = geometry
-            self._match_pointer_displays(link, point=pointer)
-            preview = copy.copy(self.input_scale)
-            x, y = pointer
-            split = len(samples)
-            for index in range(offset, len(samples)):
-                dx, dy = samples[index]
-                step_x, step_y = preview.move(dx, dy) if preview is not None else (dx, dy)
-                x, y = x + step_x, y + step_y
-                next_scale = copy.copy(preview)
-                if next_scale is not None:
-                    self._match_pointer_displays(link, point=(x, y), scale=next_scale)
-                transition = next_scale is not None and next_scale._physical != preview._physical
-                wall = not any(screen.x < x < screen.right and screen.y < y < screen.bottom for screen in monitors)
-                if transition or split_on_wall and wall:
-                    split = index + 1
-                    split_on_wall = False
-                    break
-            part = samples[offset:split]
-            offset = split
+            monitors, pointer, display_map = geometry
+            began, was_live = time.monotonic(), self._zones_live
+            place = pointer
+            if not each and self._armed:
+                used, place = self._push_wall_locked(link, read, samples[offset:], after, geometry)
+                offset += used
+                if self._owner is not link or (was_live and not self._zones_live):
+                    return
+                if offset == len(samples):
+                    self._desktop_module().set_cursor_position(*place)
+                    self._note_move_seconds(time.monotonic() - began)
+                    return
+            self._match_pointer_displays(link, point=place)
+            count, at_wall = self._collapsed_run(samples[offset:], monitors, place, splits)
+            splits -= at_wall
+            part = samples[offset:offset + count]
+            offset += count
             move = {key: value for key, value in read.items() if key != "samples"}
             move.update(dx=sum(dx for dx, _dy in part), dy=sum(dy for _dx, dy in part))
-            was_live = self._zones_live
-            zones_at = time.monotonic()
-            consumed = self._zones_locked(link, move, after, geometry=geometry)
-            link.timing.add("zones", time.monotonic() - zones_at)
-            if self._owner is not link or (was_live and not self._zones_live):
-                return
-            if not consumed:
-                if self.input_scale is None:
-                    self._inject_timed_locked(link, move, geometry=geometry)
-                else:
-                    scaled_dx = scaled_dy = 0
+            if each:
+                self._apply_input_locked(link, move, after, geometry=geometry)
+            else:
+                zones_at = time.monotonic()
+                consumed = self._zones_locked(link, move, after, geometry=(monitors, place, display_map))
+                link.timing.add("zones", time.monotonic() - zones_at)
+                if not consumed and self._owner is link:
+                    scaled_dx, scaled_dy = place[0] - pointer[0], place[1] - pointer[1]
                     for dx, dy in part:
-                        part_dx, part_dy = self.input_scale.move(dx, dy)
+                        part_dx, part_dy = self.input_scale.move(dx, dy) if self.input_scale is not None else (dx, dy)
                         scaled_dx += part_dx
                         scaled_dy += part_dy
                     self._inject_timed_locked(link, dict(move, dx=scaled_dx, dy=scaled_dy), scaled=True, geometry=geometry)
+                self._note_move_seconds(time.monotonic() - began)
+            if self._owner is not link or (was_live and not self._zones_live):
+                return
             if offset < len(samples):
-                desktop = self._desktop_module()
-                geometry = (desktop.monitors(), desktop.cursor_position(),
-                            getattr(desktop, "display_map", lambda: {})())
+                geometry = self._geometry_now()
 
     @staticmethod
     def _is_phone_link(link: _Link) -> bool:
@@ -3122,12 +3251,12 @@ class LinkResponder:
                 if not ok:
                     with self._lock:
                         self.pointer_style.clear()
-                    self._set_status(ServerState.CONNECTED, pointer_style.LASER_UNAVAILABLE_STATUS)
+                    self._set_status(ServerState.CONNECTED, tr(pointer_style.LASER_UNAVAILABLE_STATUS))
 
             after.append(_apply_laser)
         else:
             self.pointer_style.clear()
-            after.append(lambda: self._set_status(ServerState.CONNECTED, pointer_style.LASER_UNAVAILABLE_STATUS))
+            after.append(lambda: self._set_status(ServerState.CONNECTED, tr(pointer_style.LASER_UNAVAILABLE_STATUS)))
         return True
 
     def _apply_input_locked(self, link, read, after, geometry=None):
@@ -3135,7 +3264,7 @@ class LinkResponder:
             self._match_pointer_displays(link, point=geometry[1] if geometry is not None else None)
         if self._apply_laser_shortcut_locked(link, read, after):
             return
-        zones_at = time.monotonic()
+        zones_at = began = time.monotonic()
         consumed = read["type"] == protocol.MSG_MOUSEMOVE and self._local_or_zones_locked(link, read, after, geometry=geometry)
         link.timing.add("zones", time.monotonic() - zones_at)
         if not consumed:
@@ -3143,6 +3272,8 @@ class LinkResponder:
             if self.local_motion is not None:
                 geometry = None
             self._inject_timed_locked(link, read, geometry=geometry)
+        if read["type"] == protocol.MSG_MOUSEMOVE:
+            self._note_move_seconds(time.monotonic() - began)
 
     def _record_incoming_move(self, link: _Link, read: dict) -> None:
         now = time.monotonic()
@@ -3701,7 +3832,10 @@ class LinkResponder:
             elif isinstance(model, crossing.CornerPush):
                 part = model.corner
             if outcome.action == crossing.HOLD:
-                desktop.set_cursor_position(*outcome.position)
+                if self._held_place is None:
+                    desktop.set_cursor_position(*outcome.position)
+                else:
+                    self._held_place.append(outcome.position)
                 after.append(lambda: self._callback("pressure", model.edge, outcome.pressure, False, part))
                 return True
             offset = corner_offset(model.corner, model.edge) if isinstance(model, crossing.CornerPush) else outcome.offset
@@ -3951,6 +4085,8 @@ class LinkResponder:
                     edge = focus.get("edge") if focus.get("edge") in crossing.EDGES else "none"
                     LOGGER.info("crossing focus result=refused reason=%s edge=%s", reason, edge)
                     link.post(protocol.refuse_msg(focus["route"], reason, other=other))
+                    if self._blocked_take_callback is not None and link.peer_id in self._blocked_home:
+                        self._blocked_take_callback(link.peer_id)
                     return
                 if ((self._owner is link or link in self._lease_modes)
                         and self.beam_endpoint is not None and self.beam_endpoint.runtime is not None):
@@ -4075,6 +4211,9 @@ class LinkResponder:
             why = "busy"
             if isinstance(away, bytes) and len(away) == protocol.MACHINE_ID_SIZE:
                 other = away
+        elif old_mode is None and id(link) not in shared_drivers and self._input_is_blocked():
+            why = "sent_home"
+            self._blocked_home.setdefault(link.peer_id, None)
         elif sent_home_at is not None and time.monotonic() - sent_home_at < SENT_HOME_SECONDS:
             why = "sent_home"
         elif self._independent_mode:
@@ -4360,6 +4499,54 @@ class LinkResponder:
         turned off, or Windows locking. False when nobody drives this machine. If the owner has not
         let go within FORCED_END_SECONDS, its ownership ends by force."""
         return self._send_home(None)
+
+    def send_home_blocked(self) -> bool:
+        with self._lock:
+            before = dict(self._sent_home_at)
+            sent = self._send_home(None)
+            for peer, when in self._sent_home_at.items():
+                if before.get(peer) != when:
+                    self._blocked_home[peer] = when
+            return sent
+
+    def input_permission_changed(self) -> None:
+        with self._lock:
+            why = self._input_permission()
+            if why is None:
+                return
+            after = self._end_all_locked(why=why)
+            self.cancel_key_routes()
+            for link in self._links.values():
+                self._release_key_routes_locked(link)
+        self._run(after)
+
+    def session_left(self, wait=0.3) -> None:
+        self.input_permission_changed()
+        deadline = time.monotonic() + wait
+        with self._lock:
+            links = list(self._links.values())
+        while any(link.outbox and not link.closed.is_set() for link in links) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if links:
+            time.sleep(0.02)
+        self.stop()
+
+    def input_unblocked(self) -> list:
+        with self._lock:
+            held, self._blocked_home = self._blocked_home, {}
+            for peer, when in held.items():
+                if when is not None and self._sent_home_at.get(peer) == when:
+                    del self._sent_home_at[peer]
+            return list(held)
+
+    def _input_is_blocked(self) -> bool:
+        if self._input_blocked is None:
+            return False
+        try:
+            return self._input_blocked() is True
+        except Exception:
+            LOGGER.exception("Could not tell whether Windows blocks input here")
+            return False
 
     def _send_home(self, expected: Optional[_Link]) -> bool:
         with self._lock:
@@ -5289,8 +5476,8 @@ class LinkResponder:
             from core import screen_options
 
             provider = self._screen_landing_provider
-            centering = screen_options.landing_mode(provider() if provider is not None else None,
-                                                    focus.get("display"), self._cursor_centering_mode())
+            overrides = provider() if provider is not None else None
+            centering = screen_options.landing_mode(overrides, focus.get("display"), self._cursor_centering_mode())
 
             def _place_pointer(x: int, y: int) -> None:
                 def placed() -> None:
@@ -5338,12 +5525,16 @@ class LinkResponder:
                 if focus.get("resume"):
                     LOGGER.info("%s's input resumed after reconnect; pointer stays at (%d, %d)", link.name, x, y)
                 else:
+                    display = focus.get("display")
+                    if display is None and overrides:
+                        display = screen_options.display_at(getattr(desktop, "display_map", lambda: {})(), (x, y))
+                        centering = screen_options.landing_mode(overrides, display, self._cursor_centering_mode())
                     if crossing.should_centre_arrival(centering, via_edge=False):
                         monitors = desktop.monitors()
                         display_map = getattr(desktop, "display_map", lambda: {})()
                         target = crossing.shortcut_arrival_position(
                             monitors, (x, y), centering=centering,
-                            display=focus.get("display"), display_map=display_map,
+                            display=display, display_map=display_map,
                         )
                         if target is not None:
                             x, y = target
@@ -5446,6 +5637,9 @@ class LinkResponder:
 
     def _input_permission(self) -> Optional[str]:
         try:
+            front = getattr(self, "_session_front", None)
+            if front is not None and not front():
+                return "sent_home"
             granted = getattr(self, "_accessibility_granted", None)
             if granted is not None and not granted():
                 return "accessibility"

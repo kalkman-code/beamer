@@ -3,6 +3,7 @@
 Run only with a synthetic HOME, private X server, and heaptrack. Platform input
 in the loopback fixtures is synthetic; Qt clipboard ownership is real X11.
 """
+import keychain_guard  # noqa: F401
 import argparse
 import collections
 import gc

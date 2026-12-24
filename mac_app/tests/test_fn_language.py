@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fn_language
 import keyboard_layout
 from bridge_fakes import FakeQuartz as Q
+from core.tests import waiting
 
 
 def fn(down):
@@ -222,7 +223,7 @@ class MacKeyboardLayoutLanguageTests(unittest.TestCase):
             out = []
             t = threading.Thread(target=lambda: out.append(keyboard_layout.select_language("ru", timeout=0.5)))
             t.start()
-            t.join(2.0)
+            t.join(waiting.HANG_SECONDS)
             self.assertEqual(out, [True])
             self.assertEqual(calls, ["ru"])
 
@@ -235,7 +236,7 @@ class MacKeyboardLayoutLanguageTests(unittest.TestCase):
             out = []
             t = threading.Thread(target=lambda: out.append(keyboard_layout.select_language("ru", timeout=0.01)))
             t.start()
-            t.join(2.0)
+            t.join(waiting.HANG_SECONDS)
             self.assertEqual(out, [False])
         self.assertEqual(len(queued), 1)
         queued[0]()  # Late delivery after cancellation must do nothing.
@@ -252,7 +253,7 @@ class MacKeyboardLayoutLanguageTests(unittest.TestCase):
 
         def native(language, allowed=None):
             admitted.set()
-            if not release.wait(3.0):
+            if not release.wait(waiting.HANG_SECONDS):
                 raise RuntimeError("Fake native selection was not released")
             changes.append(language)
             return True
@@ -263,19 +264,19 @@ class MacKeyboardLayoutLanguageTests(unittest.TestCase):
             executor = None
             worker.start()
             try:
-                self.assertTrue(posted.wait(2.0))
+                self.assertTrue(waiting.happened(posted))
                 executor = threading.Thread(target=queued[0])
                 executor.start()
-                self.assertTrue(admitted.wait(2.0))
+                self.assertTrue(waiting.happened(admitted))
                 worker.join(0.15)
                 self.assertTrue(worker.is_alive())
                 self.assertEqual(outcomes, [])
                 self.assertEqual(changes, [])
             finally:
                 release.set()
-                worker.join(3.0)
+                waiting.ended(worker)
                 if executor is not None:
-                    executor.join(3.0)
+                    executor.join(waiting.HANG_SECONDS)
             self.assertFalse(worker.is_alive())
             self.assertFalse(executor.is_alive())
             self.assertEqual(outcomes, [True])
@@ -296,7 +297,7 @@ class MacKeyboardLayoutLanguageTests(unittest.TestCase):
                 target=lambda: out.append(keyboard_layout.select_language("ru", timeout=0.5, admit=lambda _op: False))
             )
             t.start()
-            t.join(2.0)
+            t.join(waiting.HANG_SECONDS)
             self.assertEqual(out, [False])
             native.assert_not_called()
 
@@ -445,12 +446,12 @@ class FnLanguageControllerTests(unittest.TestCase):
             worker = threading.Thread(target=self.tap)
             worker.start()
             try:
-                self.assertTrue(posted.wait(2.0))
+                self.assertTrue(waiting.happened(posted))
                 self.controller._step(lambda owner: owner.go(None))
                 queued[0]()
-                worker.join(3.0)
+                waiting.ended(worker)
             finally:
-                worker.join(3.0)
+                worker.join(waiting.HANG_SECONDS)
             self.assertFalse(worker.is_alive())
             native.assert_not_called()
             alert.assert_not_called()
@@ -466,7 +467,7 @@ class FnLanguageControllerTests(unittest.TestCase):
 
         def native(_language, allowed=None):
             admitted.set()
-            if not release.wait(3.0):
+            if not release.wait(waiting.HANG_SECONDS):
                 raise RuntimeError("Fake native selection was not released")
             order.append("selected")
             return True
@@ -482,19 +483,19 @@ class FnLanguageControllerTests(unittest.TestCase):
             worker, executor, owner = threading.Thread(target=self.tap), None, None
             worker.start()
             try:
-                self.assertTrue(posted.wait(2.0))
+                self.assertTrue(waiting.happened(posted))
                 executor = threading.Thread(target=queued[0])
                 executor.start()
-                self.assertTrue(admitted.wait(2.0))
+                self.assertTrue(waiting.happened(admitted))
                 owner = threading.Thread(target=return_home)
                 owner.start()
                 self.assertFalse(home.wait(0.05))
             finally:
                 release.set()
-                worker.join(3.0)
+                worker.join(waiting.HANG_SECONDS)
                 for thread in (executor, owner):
                     if thread is not None:
-                        thread.join(3.0)
+                        thread.join(waiting.HANG_SECONDS)
             self.assertFalse(any(thread is not None and thread.is_alive()
                                  for thread in (worker, executor, owner)))
         self.assertEqual(order, ["selected", "home"])

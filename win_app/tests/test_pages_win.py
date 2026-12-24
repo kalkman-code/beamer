@@ -1887,6 +1887,10 @@ class CrossingPageTest(unittest.TestCase):
         self.assertTrue(row.jump.hint.isHidden())
         self.assertFalse(self.page.sender.jump_recording)
         self.assertTrue(recorder.isVisibleTo(self.page))
+        for _ in range(500):
+            if not recorder.visibleRegion().isEmpty():
+                break
+            QTest.qWait(20)
         self.assertFalse(recorder.visibleRegion().isEmpty())
         self.assertTrue(escape.isHidden())
         QTest.mouseClick(recorder, Qt.MouseButton.LeftButton)

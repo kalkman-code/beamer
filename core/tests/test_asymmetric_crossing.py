@@ -6,10 +6,12 @@ import socket
 import unittest
 
 from core import link, protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, Machine, entry, wait_for
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class WinsockErrorClassificationTests(unittest.TestCase):
     def test_windows_winsock_codes_classify_unreachable_refused_and_timeout(self):
         cases = [
@@ -41,6 +43,7 @@ class WinsockErrorClassificationTests(unittest.TestCase):
                 self.assertEqual(ended.kind, expected)
 
 
+@made_up_time.each_test
 class ResponderCrossingDiagnosticsTests(unittest.TestCase):
     def machine(self, peers, own, *, away=False, name="Synthetic-Host"):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

@@ -48,6 +48,50 @@ def read_exec(path: Path) -> list:
     return [arg.replace("%%", "%") for arg in args]
 
 
+class SourceInstallTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": str(self.root / "empty")}))
+
+    def install(self, prefix):
+        app = prefix / "lib" / "beamer"
+        (app / "win_app").mkdir(parents=True)
+        (app / "VERSION").write_text("1.6.5")
+        module = app / "win_app" / "autostart_x11.py"
+        module.write_text("")
+        launcher = prefix / "bin" / "beamer"
+        launcher.parent.mkdir()
+        launcher.write_text("#!/bin/sh\n")
+        launcher.chmod(0o755)
+        return module, launcher
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX launcher")
+    def test_an_arch_style_install_starts_its_own_launcher(self):
+        module, launcher = self.install(self.root / "usr")
+        self.assertEqual(autostart_x11._source_launcher(module), str(launcher))
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX launcher")
+    def test_a_nix_profile_link_is_used_because_the_store_path_goes_with_an_update(self):
+        module, launcher = self.install(self.root / "store" / "abc-beamer")
+        profile = self.root / "profile" / "bin"
+        profile.mkdir(parents=True)
+        (profile / "beamer").symlink_to(launcher)
+        with mock.patch.dict(os.environ, {"PATH": str(profile)}):
+            self.assertEqual(autostart_x11._source_launcher(module), str(profile / "beamer"))
+        other = self.root / "other"
+        other.mkdir()
+        (other / "beamer").write_text("#!/bin/sh\n")
+        (other / "beamer").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(other)}):
+            self.assertEqual(autostart_x11._source_launcher(module), str(launcher))
+
+    def test_a_checkout_or_a_missing_launcher_cannot_start_at_sign_in(self):
+        self.assertIsNone(autostart_x11._source_launcher(Path(autostart_x11.__file__)))
+        module, launcher = self.install(self.root / "usr")
+        launcher.unlink()
+        self.assertIsNone(autostart_x11._source_launcher(module))
+
+
 class AutostartX11Test(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -67,10 +67,11 @@ from capture_x11 import (  # noqa: F401  (the same evdev names and titles as X11
     input_title,
 )
 from core import keytable, peerlist
-from core.i18n import tr
+from core.i18n import N_, tr
 from core import return_edge as crossing
 import desktop_portal
 import inject_portal
+import lock_watch_linux
 import portal
 
 LOGGER = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ IDLE_SECONDS = 0.3
 HELD_SECONDS = 1.0
 # Fallback ceiling when the sender has not yet signalled landing completion via notify_away(False).
 LANDING_SECONDS = 0.15
+LOCK_STATE_SECONDS = 30.0
 # How long the portal has to answer a request no user sees (zones, barriers).
 REQUEST_SECONDS = 10.0
 # After the desktop disables the session, the barriers are set again no sooner than this.
@@ -142,9 +144,9 @@ HELD_MODS = {42: 1, 54: 1, 29: 4, 97: 4, 56: 8, 125: 64, 126: 64}
 _NORMAL = {"left": (-1, 0), "right": (1, 0), "top": (0, -1), "bottom": (0, 1)}
 
 # The app's own sentences for what Wayland takes away; the bridge shows them as they are.
-NO_PORTAL = ('This desktop cannot give Beamer keyboard and mouse access, so this computer cannot control another computer. It can receive input if the desktop allows remote control.')
+NO_PORTAL = N_('This desktop cannot give Beamer keyboard and mouse access, so this computer cannot control another computer. It can receive input if the desktop allows remote control.')
 REFUSED = peerlist.CAPTURE_REFUSED
-ENDED = "The desktop stopped letting Beamer capture the keyboard and mouse: {detail}"
+ENDED = N_("The desktop stopped letting Beamer capture the keyboard and mouse: {detail}")
 SESSION_CLOSED = peerlist.CAPTURE_CLOSED
 
 
@@ -378,28 +380,31 @@ class _Session:
                     results = portal.plain(self.portal.call(INTERFACE, "CreateSession2", "a{sv}",
                                                             ({"session_handle_token": ("s", self.portal.token())},)))
                 except portal.PortalError as exc:
-                    raise CaptureUnavailable(f"{NO_PORTAL} ({exc})") from exc
+                    raise CaptureUnavailable(f"{tr(NO_PORTAL)} ({exc})") from exc
                 self.handle = results[0]["session_handle"]
                 options = {"capabilities": ("u", CAP_KEYBOARD | CAP_POINTER), "persist_mode": ("u", 2)}
                 token = self._tokens.read()
                 if token:
                     options["restore_token"] = ("s", token)
                 started = self.portal.request(INTERFACE, "Start", "osa{sv}", lambda handle_token: (
-                    self.handle, "", dict(options, handle_token=("s", handle_token))))
+                    self.handle, "", dict(options, handle_token=("s", handle_token))), session=self.handle)
                 if started.get("capabilities", 0) & (CAP_KEYBOARD | CAP_POINTER) != CAP_KEYBOARD | CAP_POINTER:
                     self._tokens.write("")
                     raise CaptureUnavailable(tr(REFUSED))
                 if started.get("restore_token"):
                     self._tokens.write(started["restore_token"])
             else:
+                session_token = self.portal.token()
                 try:
                     results = self.portal.request(INTERFACE, "CreateSession", "sa{sv}", lambda handle_token: ("", {
                         "handle_token": ("s", handle_token),
-                        "session_handle_token": ("s", self.portal.token()),
+                        "session_handle_token": ("s", session_token),
                         "capabilities": ("u", CAP_KEYBOARD | CAP_POINTER),
-                    }))
+                    }), session=self.portal.session_path(session_token))
+                except portal.SessionClosed:
+                    raise
                 except portal.PortalError as exc:
-                    raise CaptureUnavailable(f"{NO_PORTAL} ({exc})") from exc
+                    raise CaptureUnavailable(f"{tr(NO_PORTAL)} ({exc})") from exc
                 self.handle = results["session_handle"]
                 if results.get("capabilities", 0) & (CAP_KEYBOARD | CAP_POINTER) != CAP_KEYBOARD | CAP_POINTER:
                     self._tokens.write("")
@@ -407,6 +412,8 @@ class _Session:
         except portal.Refused:
             self._tokens.write("")
             raise CaptureUnavailable(tr(REFUSED)) from None
+        except portal.SessionClosed as exc:
+            raise CaptureUnavailable(tr(SESSION_CLOSED)) from exc
         fd = self.portal.call(INTERFACE, "ConnectToEIS", "oa{sv}", (self.handle, {}))[0]
         try:
             self.ei = self._ei_factory(fd)
@@ -479,7 +486,8 @@ class Hooks:
     `on_failure(exc)` when capture stops on its own after it started."""
 
     def __init__(self, on_key, on_mouse, on_motion, connect: Optional[Callable[[], object]] = None,
-                 ei: Optional[Callable[[int], object]] = None, tokens=None, clock=time.monotonic) -> None:
+                 ei: Optional[Callable[[int], object]] = None, tokens=None, clock=time.monotonic,
+                 session_watch=lock_watch_linux.SessionWatch) -> None:
         self._on_key = on_key
         self._on_mouse = on_mouse
         self._on_motion = on_motion
@@ -502,6 +510,9 @@ class Hooks:
         self._models: Callable[[], list] = lambda: []
         self._shared_pointer: Optional[Callable[[], bool]] = None
         self.on_home: Optional[Callable[[], None]] = None
+        self.on_desktop_lock: Optional[Callable[[], None]] = None
+        self._make_session_watch = session_watch
+        self._session_watch = None
         self.on_failure: Optional[Callable[[BaseException], None]] = None
         self.on_permission: Optional[Callable[[str, str, bool], None]] = None
         self._session: Optional[_Session] = None
@@ -509,6 +520,7 @@ class Hooks:
         # The lock this machine's letters are named with while its keyboard is on a peer with
         # `caps_case` (WIRE.md section 7); None at home and towards any other peer.
         self._sent_caps_lock: Optional[bool] = None
+        self._buttons_down: Dict[int, Tuple[int, int]] = {}
         self._reset()
 
     def follow_caps_lock(self, following: bool) -> None:
@@ -554,8 +566,9 @@ class Hooks:
         self._sent_home_at: Optional[float] = None
         self._key = None
         self._zones: List[crossing.Rect] = []
-        self._keymap = None
-        self._mods = (0, 0, 0, 0)
+        self._keyboards: List[object] = []
+        self._layout: Optional[int] = None
+        self._drop_keymap()
         self._names_down: Dict[Tuple[int, int], str] = {}
         self._carry = [0.0, 0.0]
         self._scroll_carry = [0.0, 0.0]
@@ -618,6 +631,25 @@ class Hooks:
     def shared_pointer_from(self, predicate: Callable[[], bool]) -> None:
         """Whether desk-wide shared_pointer_v1 mode is active (retains barriers while driven)."""
         self._shared_pointer = predicate
+
+    def session_away(self) -> bool:
+        watch = self._session_watch
+        return watch is not None and watch.away()
+
+    def _zone_models(self) -> list:
+        return [] if self.session_away() else list(self._models())
+
+    def _desktop_locking(self) -> None:
+        self.on_desktop_lock()
+        self._wake()
+
+    def _follow_session(self) -> None:
+        if self.on_desktop_lock is None:
+            return
+        watch = self._session_watch = self._make_session_watch(self._desktop_locking)
+        watch.start()
+        if not watch.wait(LOCK_STATE_SECONDS) and not self._stopping.is_set():
+            LOGGER.info("This desktop does not say whether it is locked; input can still leave this computer")
 
     def _shared_pointer_active(self) -> bool:
         predicate = self._shared_pointer
@@ -714,6 +746,9 @@ class Hooks:
 
     def stop(self) -> None:
         self._stopping.set()
+        watch = self._session_watch
+        if watch is not None:
+            watch.stop()
         self._wake()
         thread = self._thread
         if thread is None:
@@ -737,6 +772,7 @@ class Hooks:
 
     def _run(self) -> None:
         session = None
+        running = False
         try:
             self._open_wake()
             session = self._session = _Session(self._connect, self._ei_factory, self._tokens, self._stopping.is_set)
@@ -744,9 +780,13 @@ class Hooks:
             self._beat = self._clock()
             threading.Thread(target=self._watch, name="Beamer-hooks-watch", daemon=True).start()
             self._ready.set()
+            self._follow_session()
             session.open()
             self._set_zones(session.zones())
+            if self._whole_edges:
+                self._set_layout(session.portal.layout())
             self._report_permission("ready")
+            running = True
             while not self._stopping.is_set():
                 self._beat = self._clock()
                 self._wait(session)
@@ -754,8 +794,12 @@ class Hooks:
                 for path, interface, member, body in session.portal.signals():
                     if interface == INTERFACE and body and body[0] == session.handle:
                         self._signal(member, body[1] if len(body) > 1 else {})
+                    elif interface == portal.KDE_LAYOUTS and self._whole_edges:
+                        self._set_layout(body[0] if member == "layoutChanged" and body else session.portal.layout())
                     elif interface == portal.SESSION and member == "Closed" and path == session.handle:
                         raise CaptureUnavailable(tr(SESSION_CLOSED))
+                if self._activation is not None and self.session_away() and self._away_wanted():
+                    self._home()
                 events = session.ei.events()
                 for event in events:
                     self._beat = self._clock()
@@ -766,13 +810,21 @@ class Hooks:
                     except Exception:
                         LOGGER.exception("An input event could not be read; carrying on")
                 self._tick()
-        except Exception as exc:
+        except Exception as error:
+            exc = error
+            opened = session is not None and session.handle is not None
+            if (running and isinstance(error, CaptureUnavailable)
+                    or opened and isinstance(error, portal.PortalError) and self._activation is None
+                    and session.portal.closes(session.handle)):
+                exc = CaptureUnavailable(tr(SESSION_CLOSED))
+                exc.__cause__ = error
             if not self._stopping.is_set():
-                LOGGER.exception("Keyboard and mouse capture stopped")
-                refused = getattr(exc, "sentence", None) == tr(REFUSED)
+                LOGGER.error("Keyboard and mouse capture stopped", exc_info=exc)
+                sentence = getattr(exc, "sentence", None)
+                refused = sentence == tr(REFUSED)
                 status = "refused" if refused else "unavailable"
                 self._report_permission(status, getattr(exc, "sentence", str(exc)),
-                                        refused or getattr(exc, "sentence", None) == tr(SESSION_CLOSED))
+                                        refused or opened or sentence == tr(SESSION_CLOSED))
             started = self._ready.is_set()
             self._failure = exc if not started else None
             self._ready.set()
@@ -782,6 +834,9 @@ class Hooks:
                 except Exception:
                     LOGGER.exception("Could not report that capture stopped")
         finally:
+            watch, self._session_watch = self._session_watch, None
+            if watch is not None:
+                watch.stop()
             self._end(session)
             self._stopping.set()
 
@@ -795,7 +850,7 @@ class Hooks:
             LOGGER.exception("Could not let go of the captured input; closing the session lets go of it")
         finally:
             self._activation = None
-            self._names_down.clear()
+            self._release_names()
             desktop_portal.set_captured(False)
             if session is not None:
                 try:
@@ -817,7 +872,7 @@ class Hooks:
         try:
             ready, _, _ = select.select(fds, [], [], TICK_SECONDS)
         except (OSError, ValueError) as exc:
-            raise CaptureUnavailable(ENDED.format(detail=exc)) from exc
+            raise CaptureUnavailable(tr(ENDED).format(detail=exc)) from exc
         if wake_read is not None and wake_read in ready:
             try:
                 while os.read(wake_read, 256):
@@ -871,6 +926,7 @@ class Hooks:
             # Asked of the sender too: a tray switch may have sent input away a moment ago.
             if was_away or self._away_wanted():
                 LOGGER.info("The desktop ended the capture while input was away; bringing it home")
+                self._release_names()
                 self._home()
         elif member == "ZonesChanged":
             # Mutter and KWin disable the session on a monitor change; mutter says only this.
@@ -881,6 +937,7 @@ class Hooks:
 
     def _activated(self, options: dict) -> None:
         self._reject_unannounced = False
+        self._release_buttons()
         activation = options.get("activation_id", NO_ID)
         point = _finite_point(options.get("cursor_position")) or desktop_portal.cursor_position()
         barrier = options.get("barrier_id")
@@ -896,6 +953,9 @@ class Hooks:
         desktop_portal.set_captured(True)
         if wall is None:
             LOGGER.info("Captured at a barrier Beamer does not know; letting go")
+            self._let_go(desktop_portal.clamp_to(self._zones, *point))
+            return
+        if self.session_away():
             self._let_go(desktop_portal.clamp_to(self._zones, *point))
             return
         if self._whole_edges and not self._selected_at(wall, point):
@@ -1032,12 +1092,12 @@ class Hooks:
             if activation is not None and self._session is not None:
                 self._session.release(activation, point)
         except Exception as exc:
-            raise CaptureUnavailable(ENDED.format(detail=f"letting go failed: {exc}")) from exc
+            raise CaptureUnavailable(tr(ENDED).format(detail=tr("letting go failed: {error}").format(error=exc))) from exc
         finally:
             with self._home_lock:
                 self._activation = None
                 self._home_ready = False
-            self._names_down.clear()
+            self._release_names()
             desktop_portal.set_captured(False)
             if release_started_ns is not None and home_started_ns is not None:
                 _trace_elapsed("inbound", "home_observed_to_release", home_started_ns, time.monotonic_ns())
@@ -1104,7 +1164,7 @@ class Hooks:
             elif self._file_drag_handing_off():
                 if self._clock() - self._press._last_push > HELD_SECONDS:
                     self._let_go(self._press.point)
-            elif self._press.idle() or not self._models():
+            elif self._press.idle() or not self._zone_models():
                 self._let_go(self._press.point)
             return
         if self._away_wanted():
@@ -1127,7 +1187,7 @@ class Hooks:
 
     def _place_barriers(self, session) -> None:
         try:
-            models = list(self._models())
+            models = self._zone_models()
         except Exception:
             LOGGER.exception("Could not read the zones; no barriers until the next change")
             models = []
@@ -1172,44 +1232,51 @@ class Hooks:
             self._devices.add(id(device))
             self._leaving.discard(id(device))
             if hasattr(device, "keymap") and 4 in getattr(device, "caps", ()):  # libei.CAP_KEYBOARD
+                self._keyboards.append(device)
                 self._read_keymap(device)
             return
         if kind == "disconnect":
-            raise CaptureUnavailable(ENDED.format(detail="its input connection closed"))
-        if kind == "device_removed":
-            if self._press is not None and any(at == id(event[1]) for _kind, at, _code in self._press.held):
-                self._let_go(self._press.point)
-            self._devices.discard(id(event[1]))
-            if id(event[1]) in self._leaving:
-                self._leaving.discard(id(event[1]))
-            elif not self._devices and self._session is not None and self._session.enabled:
-                # Input methods replace devices too; only sustained loss of every device implies cancel.
-                if self._removed_at is None:
-                    self._removed_at = self._clock()
-            return
-        if kind == "device_paused":
-            device = event[1]
-            if self._press is not None and any(at == id(device) for _kind, at, _code in self._press.held):
-                self._let_go(self._press.point)
-            for device_id, code in tuple(self._names_down):
-                if device_id == id(device):
-                    self._key_event(code, False, device)
-            return
-        if kind == "modifiers":
-            self._mods = tuple(event[2:6])
-            return
-        if kind == "start":
-            self._sequences[event[1]] = event[2]
-            if self._reject_unannounced:
-                self._rejected.add(event[2])
-            return
-        if kind == "stop":
-            # What arrives between a let-go and the desktop ending the capture belongs to nobody.
+            raise CaptureUnavailable(tr(ENDED).format(detail=tr("its input connection closed")))
+        if kind in ("stop", "device_removed"):
             ended = self._sequences.pop(event[1], None)
             if ended not in self._sequences.values():
                 self._rejected.discard(ended)
             if not self._sequences:
                 self._early = []
+            if kind == "stop":
+                return
+        if kind in ("device_paused", "device_removed"):
+            device = event[1]
+            if self._press is not None and any(at == id(device) for _kind, at, _code in self._press.held):
+                self._let_go(self._press.point)
+            self._frame = [item for item in self._frame if item[0] != "key" or item[1] is not device]
+            self._early = [(item, seq) for item, seq in self._early if item[0] != "key" or item[1] is not device]
+            for device_id, code in tuple(self._names_down):
+                if device_id == id(device):
+                    self._key_event(code, False, device)
+            if kind == "device_paused":
+                return
+            self._keyboards = [item for item in self._keyboards if item is not device]
+            if device is self._keymap_device:
+                if self._keyboards:
+                    self._read_keymap(self._keyboards[-1])
+                else:
+                    self._drop_keymap()
+            self._devices.discard(id(device))
+            if id(device) in self._leaving:
+                self._leaving.discard(id(device))
+            elif not self._devices and self._session is not None and self._session.enabled:
+                if self._removed_at is None:
+                    self._removed_at = self._clock()
+            return
+        if kind == "modifiers":
+            if event[1] is self._keymap_device:
+                self._mods = tuple(event[2:6])
+            return
+        if kind == "start":
+            self._sequences[event[1]] = event[2]
+            if self._reject_unannounced:
+                self._rejected.add(event[2])
             return
         if kind not in ("motion", "button", "key", "scroll", "scroll_discrete", "frame"):
             return
@@ -1252,14 +1319,26 @@ class Hooks:
         else:
             self._frame.append(event)
 
+    def _set_layout(self, layout: Optional[int]) -> None:
+        self._layout = layout
+        if layout is not None:
+            self._mods = (*self._mods[:3], layout)
+
+    def _drop_keymap(self) -> None:
+        keymap, self._keymap = getattr(self, "_keymap", None), None
+        self._keymap_device = None
+        self._mods = (0, 0, 0, self._layout or 0)
+        if keymap is not None:
+            keymap.close()
+
     def _read_keymap(self, device) -> None:
+        self._drop_keymap()
+        self._keymap_device = device
         try:
             text = device.keymap()
             if text:
                 import xkb_x11
 
-                if self._keymap is not None:
-                    self._keymap.close()
                 self._keymap = xkb_x11.Keymap.from_text(text)
         except Exception:
             LOGGER.exception("Could not read the captured keyboard's layout; keys with no fixed name are dropped")
@@ -1351,8 +1430,28 @@ class Hooks:
         if fixed is None:
             return
         press, release, data = fixed
+        if down:
+            self._buttons_down[code] = (release, data)
+        else:
+            self._buttons_down.pop(code, None)
         # An answer of False, the button kept here, cannot be played back on Wayland.
         self._on_mouse(press if down else release, 0, 0, data)
+
+    def _release_buttons(self) -> None:
+        while self._buttons_down:
+            _code, (release, data) = self._buttons_down.popitem()
+            try:
+                self._on_mouse(release, 0, 0, data)
+            except Exception:
+                LOGGER.exception("Could not let go of a button from an earlier capture")
+
+    def _release_names(self) -> None:
+        while self._names_down:
+            (_device, code), name = self._names_down.popitem()
+            try:
+                self._on_key(name, False, code, keytable.EVDEV_US.get(code))
+            except Exception:
+                LOGGER.exception("Could not let go of a key as the capture ended")
 
     def _key_event(self, code: int, down: bool, device) -> None:
         key = (id(device), code)

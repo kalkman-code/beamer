@@ -14,8 +14,10 @@ import threading
 import time
 
 from core import group_crypto as crypto, pairing, protocol
+from core.i18n import tr
 
 CAPABILITY = "group_intro_v1"
+CLOCK_SKEW_SECONDS = 120
 TYPES = frozenset("group_" + name for name in (
     "identity", "setup", "intro", "exchange", "remove", "ack", "sync", "ready", "restore"))
 
@@ -63,13 +65,8 @@ def _descriptor(value):
     return copy.deepcopy(value)
 
 
-class GroupService:
-    def __init__(self, descriptor, seed, load, save, peers, install, forget, send, clock=time.time, recovery_permissions=None):
-        self.identity = _descriptor(dict(descriptor, key=crypto.public_key(seed)))
-        self.id, self.seed = self.identity["id"], seed
-        self._save, self._peers, self._install, self._forget, self._send, self.clock = save, peers, install, forget, send, clock
-        self.lock = threading.RLock()
-        state = load()
+class GroupRecords:
+    def __init__(self, state):
         if not isinstance(state, dict) or state.get("v", 1) != 1:
             raise GroupError("Group journal is unavailable")
         self.state = copy.deepcopy(state)
@@ -78,10 +75,98 @@ class GroupService:
             self.state.setdefault(key, {})
             if not isinstance(self.state[key], dict):
                 raise GroupError("Invalid group journal")
+
+    def _denied(self, gid, key):
+        return any(e["body"]["group"] == gid and e["body"]["key"] == key
+                   for e in self.state["revocations"].values())
+
+    def recovering_pair(self, entry):
+        digest = crypto.digest(entry.get('token', ''))
+        for restore in self.state['restorations'].values():
+            if restore.get('outgoing'):
+                continue
+            if (entry['id'] == restore.get('replace') and digest == restore.get('old_token')
+                    or entry['id'] == restore.get('owner_previous') and digest == restore.get('owner_old_token')):
+                return True
+        for tx in self.state['bootstraps'].values():
+            if (not tx.get('outgoing') and tx['previous']['id'] == entry['id']
+                    and tx.get('committed') and not tx.get('stored') and digest == tx.get('old_token')):
+                return True
+        return False
+
+    def locally_forgotten(self, entry):
+        forgotten = self.state["forgotten"].get(entry["id"])
+        return bool(forgotten and (entry.get("group_id") or forgotten == crypto.digest(entry.get("token", ""))))
+
+    def _sponsor_denied(self, gid, sponsor):
+        g = self.state["groups"].get(gid, {})
+        desc = g.get("members", {}).get(sponsor, g.get("former_members", {}).get(sponsor, {}))
+        return self._denied(gid, desc.get("key"))
+
+    @staticmethod
+    def _cancel_join(state, request_id):
+        join = state['joins'][request_id]
+        join['cancelled'] = True
+        for setup in join.get('setups', [join['setup']]):
+            if setup is None:
+                continue
+            state['used'][setup] = 'refused'
+            state['offers'].pop(setup, None)
+        for iid in join['started'].values():
+            tx = state['transactions'].get(iid)
+            if tx is not None and not tx.get('stored'):
+                state['used'][iid] = 'refused'
+                del state['transactions'][iid]
+
+    @staticmethod
+    def withdraw(s, peer_id, digest):
+        s["forgotten"][peer_id] = digest
+        for rid, join in s['joins'].items():
+            if peer_id == join['member']['id'] or peer_id in join['targets']:
+                GroupRecords._cancel_join(s, rid)
+        for rid, endpoints in list(s["setup_history"].items()):
+            if peer_id in endpoints:
+                s["used"][rid] = "forgotten"
+                del s["setup_history"][rid]
+        for iid, tx in list(s["transactions"].items()):
+            if any(tx["grant"][role]["id"] == peer_id for role in ("issuer", "member", "target")):
+                s["used"][iid] = "forgotten"
+                del s["transactions"][iid]
+        for field in ("offers", "setup_receipts"):
+            for rid, offer in list(s[field].items()):
+                body = offer["event"]["body"]
+                if peer_id in (body["owner"]["id"], body["member"]["id"]):
+                    s["used"][rid] = "forgotten"
+                    del s[field][rid]
+
+    def held_back(self, entry):
+        ident = entry["id"]
+        return (self.locally_forgotten(entry) or self.recovering_pair(entry)
+                or not entry.get("group_id") and any(
+                    ident in group["members"] and self._denied(gid, group["members"][ident]["key"])
+                    for gid, group in self.state["groups"].items()))
+
+    def made_by_hand(self, entry):
+        gid, key = entry.get("group_id"), entry.get("group_key")
+        member = self.state["groups"].get(gid, {}).get("members", {}).get(entry["id"], {})
+        return (entry.get("group_existing") is True and key is not None and member.get("key") == key
+                and entry["id"] not in self.state["forgotten"] and not self.held_back(entry)
+                and not self._denied(gid, key) and not self._denied(gid, self.state.get("protected_key"))
+                and not self._sponsor_denied(gid, entry.get("group_sponsor")))
+
+
+class GroupService(GroupRecords):
+    def __init__(self, descriptor, seed, load, save, peers, install, forget, send, clock=time.time, recovery_permissions=None):
+        self.identity = _descriptor(dict(descriptor, key=crypto.public_key(seed)))
+        self.id, self.seed = self.identity["id"], seed
+        self._save, self._peers, self._install, self._forget, self._send, self.clock = save, peers, install, forget, send, clock
+        self.lock = threading.RLock()
+        super().__init__(load())
         self._challenges, self._verified, self._ready = {}, {}, set()
         self._verified_tokens = {}
         self._checkpoints = set()
         self._echoes = {}
+        self._answered = {}
         self.enabled = True
         self.recovery_permissions = recovery_permissions or (lambda: self.state.get("permissions", {}))
         def remember_identity(s):
@@ -148,10 +233,6 @@ class GroupService:
         return (issuer not in self.state["forgotten"] and authority.get("key") == key and authority.get(right) is True
                 and not self._denied(gid, key))
 
-    def _denied(self, gid, key):
-        return any(e["body"]["group"] == gid and e["body"]["key"] == key
-                   for e in self.state["revocations"].values())
-
     def _emit(self, peer, kind, data):
         message = {"type": "group_" + kind, "data": copy.deepcopy(data)}
         if len(crypto.encode(message)) > 16384:
@@ -177,6 +258,7 @@ class GroupService:
             self._ready.discard(peer_id)
             self._challenges.pop(peer_id, None)
             self._echoes.pop(peer_id, None)
+            self._answered.pop(peer_id, None)
 
     def allowed(self, peer_id):
         with self.lock:
@@ -206,29 +288,6 @@ class GroupService:
             descriptor['key'] == key for descriptor in group['members'].values()))
             for group in self.state['groups'].values())
 
-    def recovering_pair(self, entry):
-        digest = crypto.digest(entry.get('token', ''))
-        for restore in self.state['restorations'].values():
-            if restore.get('outgoing'):
-                continue
-            if (entry['id'] == restore.get('replace') and digest == restore.get('old_token')
-                    or entry['id'] == restore.get('owner_previous') and digest == restore.get('owner_old_token')):
-                return True
-        for tx in self.state['bootstraps'].values():
-            if (not tx.get('outgoing') and tx['previous']['id'] == entry['id']
-                    and tx.get('committed') and not tx.get('stored') and digest == tx.get('old_token')):
-                return True
-        return False
-
-    def locally_forgotten(self, entry):
-        forgotten = self.state["forgotten"].get(entry["id"])
-        return bool(forgotten and (entry.get("group_id") or forgotten == crypto.digest(entry.get("token", ""))))
-
-    def _sponsor_denied(self, gid, sponsor):
-        g = self.state["groups"].get(gid, {})
-        desc = g.get("members", {}).get(sponsor, g.get("former_members", {}).get(sponsor, {}))
-        return self._denied(gid, desc.get("key"))
-
     def handle(self, peer_id, message):
         with self.lock:
             try:
@@ -247,16 +306,19 @@ class GroupService:
             except (ValueError, KeyError, TypeError, OverflowError):
                 return False
 
+    def _prove(self, peer, nonce):
+        body = {"from": self.identity, "to": peer, "challenge": nonce, "nonce": self._challenges[peer]}
+        self._answered[peer] = nonce
+        self._emit(peer, "identity", {"phase": "proof", "body": body,
+                   "signature": crypto.sign(self.seed, "identity", body)})
+
     def _receive_identity(self, peer, data):
         phase = data.get("phase")
         if phase == "challenge" and set(data) == {"phase", "nonce"}:
             _bytes(data["nonce"], 32)
             if peer not in self._challenges:
                 self.on_link(peer)
-            body = {"from": self.identity, "to": peer, "challenge": data["nonce"],
-                    "nonce": self._challenges[peer]}
-            self._emit(peer, "identity", {"phase": "proof", "body": body,
-                       "signature": crypto.sign(self.seed, "identity", body)})
+            self._prove(peer, data["nonce"])
         elif phase == "proof" and set(data) == {"phase", "body", "signature"}:
             body = data["body"]
             if set(body) != {"from", "to", "challenge", "nonce"}:
@@ -276,6 +338,8 @@ class GroupService:
             self._verified[peer] = desc["key"]
             self._verified_tokens[peer] = crypto.digest(self._peer(peer).get('token', ''))
             self._echoes[peer] = body["nonce"]
+            if self._answered.get(peer) != body["nonce"]:
+                self._prove(peer, body["nonce"])
             self._sync(peer, body["nonce"])
             entry = self._peer(peer)
             if entry is not None and not entry.get("group_id"):
@@ -286,6 +350,8 @@ class GroupService:
                             self.restore_member(gid, peer)
                         except GroupError:
                             pass
+                    if self.state["groups"][gid]["members"].get(peer, {}).get("key") == desc["key"]:
+                        self._enrol_initial(gid, peer)
 
     def _sync(self, peer, echo):
         for eid, event in list(self.state["revocations"].items()):
@@ -415,8 +481,7 @@ class GroupService:
             self._commit(lambda s: s["restorations"].__setitem__(rid, {"event": event, "outgoing": True,
                 "acks": {}, "started": {}}))
             self.recovery.approve_owner(group_id, approval=rid)
-            for target in (peer_id, *targets):
-                self._emit(target, "restore", event)
+            self._emit(peer_id, "restore", event)
             return rid
 
     def _receive_restore(self, peer, data):
@@ -554,6 +619,10 @@ class GroupService:
             g["members"][b["member"]["id"]] = b["member"]
         self._commit(update)
         self._enrol_initial(b["group"], b["member"]["id"], recovery=b["previous"]["id"])
+        if not held.get("announced"):
+            self._commit(lambda s: s["restorations"][request_id].__setitem__("announced", True))
+            for target in b["targets"]:
+                self._emit(target, "restore", held["event"])
         for target in b["targets"]:
             current = self.state["restorations"][request_id]
             if target not in current["acks"] or target in current["started"]:
@@ -677,22 +746,26 @@ class GroupService:
             self._emit(peer_id, "setup", event)
             return rid
 
+    def _expired(self, body):
+        return body["expires"] + CLOCK_SKEW_SECONDS < self.clock()
+
     def _fresh(self, body):
         if (type(body["issued"]) is not int or type(body["expires"]) is not int
-                or not body["issued"] <= self.clock() <= body["expires"]
+                or not body["issued"] - CLOCK_SKEW_SECONDS <= self.clock()
+                or self._expired(body)
                 or not 0 < body["expires"] - body["issued"] <= 60):
             raise GroupError("Group invitation expired")
 
     def _expire_pending(self):
         expired_offers = [rid for rid, offer in self.state["offers"].items()
-                          if offer["event"]["body"]["expires"] < self.clock()]
+                          if self._expired(offer["event"]["body"])]
         # A stored receipt may still need delivery after expiry; its transaction retains no
         # ephemeral secret, but must survive until the other endpoint can finish pairing.
         expired_transactions = [iid for iid, tx in self.state["transactions"].items()
-                                if tx["grant"]["expires"] < self.clock() and not self._finishing(tx)]
+                                if self._expired(tx["grant"]) and not self._finishing(tx)]
         expired_used = [rid for rid, value in self.state["used"].items()
                         if isinstance(value, dict) and type(value.get("expires")) is int
-                        and value["expires"] < self.clock()]
+                        and self._expired(value)]
         stored_secrets = [iid for iid, tx in self.state["transactions"].items()
                           if tx.get("stored") and "secret" in tx]
         if not expired_offers and not expired_transactions and not expired_used and not stored_secrets:
@@ -750,10 +823,15 @@ class GroupService:
                 return
             self._fresh(body)
             self._bound_pending()
-            if any(not o["outgoing"] and o["event"]["body"]["owner"]["id"] == peer
-                   for o in self.state["offers"].values()):
+            held = {rid: o["event"]["body"] for rid, o in self.state["offers"].items()
+                    if not o["outgoing"] and o["event"]["body"]["owner"]["id"] == peer}
+            if any(offer["expires"] >= body["issued"] for offer in held.values()):
                 return
             def record(s):
+                for rid, offer in held.items():
+                    del s["offers"][rid]
+                    s["setup_history"].pop(rid, None)
+                    s["used"].setdefault(rid, {"digest": crypto.digest(offer), "expires": offer["expires"]})
                 s["offers"].setdefault(body["id"], {"outgoing": False, "event": data})
                 s["setup_history"].setdefault(body["id"], [owner["id"], member["id"]])
             self._commit(record)
@@ -779,6 +857,16 @@ class GroupService:
         else:
             raise GroupError("Invalid setup phase")
 
+    def _offer_open(self, request_id):
+        offer = self.state["offers"].get(request_id)
+        return offer is not None and not self._expired(offer["event"]["body"])
+
+    def waiting(self):
+        with self.lock:
+            return (any(offer["outgoing"] for offer in self.state["offers"].values())
+                    or any(tx.get("relay") and not tx.get("stored") and not self._expired(tx["grant"])
+                           for tx in self.state["transactions"].values()))
+
     def pending(self):
         with self.lock:
             result = []
@@ -790,10 +878,11 @@ class GroupService:
                 ready = sum(bool(self.state['transactions'].get(join['started'].get(target), {}).get('stored'))
                             for target in join['targets'])
                 result.append({'id': rid, 'kind': 'progress', 'name': join['member']['name'], 'group': g['name'],
-                    'detail': ('Waiting for group approval on the new device.' if not enrolled else
-                        '%s of %s desktop introductions saved. Offline or unavailable desktops wait for a compatible connection. '
-                        'Each new pair needs approval on both devices. Retry expired requests explicitly; clipboard and files stay off.'
-                        % (ready, len(join['targets'])))})
+                    'detail': (tr('Waiting for group approval on the new device.') if not enrolled and self._offer_open(join['setup']) else
+                        tr('Request expired. Ask again') if not enrolled else
+                        tr('{ready} of {total} desktop introductions saved. Offline or unavailable desktops wait for a compatible connection. '
+                           'Each new pair needs approval on both devices. Retry expired requests explicitly; clipboard and files stay off.')
+                        .format(ready=ready, total=len(join['targets'])))})
             for rid, restore in self.state["restorations"].items():
                 if not restore.get("outgoing") or restore.get("cancelled"):
                     continue
@@ -801,35 +890,36 @@ class GroupService:
                 awaiting = [target for target in b["targets"]
                             if target not in restore["started"] or not self.state["transactions"].get(restore["started"][target], {}).get("stored")]
                 if b["member"]["id"] not in restore["acks"] or awaiting:
-                    detail = ("Restore expired. Pair again or select Restore member after reinstall." if b["expires"] < self.clock()
-                              else "Restore is pending on %s computers. Input remains blocked until signed consent and revocation reconciliation complete. Missing permission records stay off." % (len(awaiting) + (b["member"]["id"] not in restore["acks"])))
+                    waiting = len(awaiting) + (b["member"]["id"] not in restore["acks"])
+                    detail = (tr("Restore expired. Pair again or choose Restore group links.") if b["expires"] < self.clock()
+                              else tr("Restore is pending on {count} computers. Input remains blocked until signed consent and revocation reconciliation complete. Missing permission records stay off.").format(count=waiting))
                     result.append({"id": rid, "kind": "progress", "name": b["member"]["name"],
                                    "group": self._group(b["group"])["name"], "detail": detail})
             for rid, offer in self.state["offers"].items():
-                if not offer["outgoing"] and not offer.get("accepted"):
+                if not offer["outgoing"] and not offer.get("accepted") and self._offer_open(rid):
                     b = offer["event"]["body"]
                     result.append({"id": rid, "kind": "setup", "name": b["owner"]["name"], "group": b["name"],
-                        "detail": "Allow this desktop to introduce devices and remove group members. Each new pair still needs approval here."})
+                        "detail": tr("Allow this desktop to introduce devices and remove group members. Each new pair still needs approval here.")})
             for iid, tx in self.state["transactions"].items():
                 if not tx.get("stored") and (tx.get("relay") or tx.get("approved")):
                     b = tx["grant"]
                     result.append({"id": iid, "kind": "progress", "name": b["member"]["name"] + " / " + b["target"]["name"],
                         "group": self._group(b["group"])["name"], "detail":
-                        "Enrolment is pending. Retry repeats this attempt. Cancelling stops local retries; a peer may already have saved. Use Remove from group to revoke access."})
+                        tr("Enrolment is pending. Retry this request repeats this attempt. Cancelling stops local retries; a peer may already have saved. Use Remove member to revoke access.")})
                     continue
                 if not tx.get("relay") and not tx.get("approved") and not tx.get("stored"):
                     b = tx["grant"]
                     other = b["target"] if self.id == b["member"]["id"] else b["member"]
                     directions = []
                     if b["forward"]:
-                        directions.append(b["member"]["name"] + " can control " + b["target"]["name"] + ".")
+                        directions.append(tr("{name} can control {target}.").format(name=b["member"]["name"], target=b["target"]["name"]))
                     if b["reverse"]:
-                        directions.append(b["target"]["name"] + " can control " + b["member"]["name"] + ".")
+                        directions.append(tr("{name} can control {target}.").format(name=b["target"]["name"], target=b["member"]["name"]))
                     result.append({"id": iid, "kind": "intro", "name": other["name"], "group": self._group(b["group"])["name"],
-                        "detail": ("Add the existing pair to this group. Keep its current permissions and pairing token. "
-                                   "Both devices must approve. Group removal will revoke this pair."
+                        "detail": (tr("Add the existing pair to this group. Keep its current permissions and pairing token. "
+                                      "Both devices must approve. Group removal will revoke this pair.")
                                    if tx.get('existing') else
-                                   " ".join(directions or ["No input direction is enabled."]) + " Clipboard, files and crossings start off.")})
+                                   " ".join([*(directions or [tr("No input direction is enabled.")]), tr("Clipboard, files and crossings start off.")]))})
             return result
 
     def approve(self, request_id):
@@ -879,20 +969,6 @@ class GroupService:
             elif tx.get("start"):
                 self._answer(request_id)
 
-    def _cancel_join(self, state, request_id):
-        join = state['joins'][request_id]
-        join['cancelled'] = True
-        for setup in join.get('setups', [join['setup']]):
-            if setup is None:
-                continue
-            state['used'][setup] = 'refused'
-            state['offers'].pop(setup, None)
-        for iid in join['started'].values():
-            tx = state['transactions'].get(iid)
-            if tx is not None and not tx.get('stored'):
-                state['used'][iid] = 'refused'
-                del state['transactions'][iid]
-
     def reject(self, request_id):
         with self.lock:
             joins = [rid for rid, join in self.state['joins'].items() if not join.get('cancelled')
@@ -923,27 +999,8 @@ class GroupService:
     def forget_pair(self, peer_id):
         """Withdraw local consent before deleting credentials; this sends no group revocation."""
         with self.lock:
-            def forget(s):
-                entry = self._peer(peer_id)
-                s["forgotten"][peer_id] = crypto.digest(entry["token"]) if entry else True
-                for rid, join in s['joins'].items():
-                    if peer_id == join['member']['id'] or peer_id in join['targets']:
-                        self._cancel_join(s, rid)
-                for rid, endpoints in list(s["setup_history"].items()):
-                    if peer_id in endpoints:
-                        s["used"][rid] = "forgotten"
-                        del s["setup_history"][rid]
-                for iid, tx in list(s["transactions"].items()):
-                    if any(tx["grant"][role]["id"] == peer_id for role in ("issuer", "member", "target")):
-                        s["used"][iid] = "forgotten"
-                        del s["transactions"][iid]
-                for field in ("offers", "setup_receipts"):
-                    for rid, offer in list(s[field].items()):
-                        body = offer["event"]["body"]
-                        if peer_id in (body["owner"]["id"], body["member"]["id"]):
-                            s["used"][rid] = "forgotten"
-                            del s[field][rid]
-            self._commit(forget)
+            entry = self._peer(peer_id)
+            self._commit(lambda s: self.withdraw(s, peer_id, crypto.digest(entry["token"]) if entry else True))
             self._ready.discard(peer_id)
             self._verified.pop(peer_id, None)
 
@@ -1102,7 +1159,7 @@ class GroupService:
             raise GroupError("Already paired or peer list full")
         self._expire_pending()
         superseded = [ident for ident, tx in self.state['transactions'].items()
-                      if tx.get('existing') and not tx.get('stored') and tx['grant']['expires'] < self.clock()
+                      if tx.get('existing') and not tx.get('stored') and tx['grant']['expires'] < max(self.clock(), b['issued'])
                       and all(tx['grant'][role] == b[role] for role in ('issuer', 'member'))]
         if superseded:
             # A fresh signed invitation needs fresh consent; an abandoned approval cannot block it forever.
@@ -1645,7 +1702,8 @@ class GroupService:
                 b = recovery["event"]["body"]
                 if b["expires"] < self.clock():
                     continue
-                for target in (b["member"]["id"], *b["targets"]):
+                targets = b["targets"] if b["member"]["id"] in recovery["acks"] else ()
+                for target in (b["member"]["id"], *targets):
                     if target not in recovery["acks"] and (peer_id is None or target == peer_id):
                         self._emit(target, "restore", recovery["event"])
                 self._advance_restore(rid)
@@ -1664,7 +1722,7 @@ class GroupService:
             for offer in list(self.state["offers"].values()) + list(self.state["setup_receipts"].values()):
                 b = offer["event"]["body"]
                 target = b["member"]["id"] if offer["outgoing"] else b["owner"]["id"]
-                if ((peer_id is None or target == peer_id) and (b["expires"] >= self.clock() or offer.get("accepted"))
+                if ((peer_id is None or target == peer_id) and (not self._expired(b) or offer.get("accepted"))
                         and not self._denied(b["group"], b["member"]["key"])):
                     if offer["outgoing"] or offer.get("accepted"):
                         self._emit(target, "setup", offer["event"])
@@ -1680,7 +1738,7 @@ class GroupService:
                                     if peer_id is None or peer_id == target:
                                         self._emit(target, 'exchange', {'id': iid, 'from': source,
                                             'to': target, 'phase': phase, 'body': body})
-                            if b['expires'] >= self.clock() and not tx.get('stored'):
+                            if not self._expired(b) and not tx.get('stored'):
                                 for target in (b['member']['id'], b['target']['id']):
                                     if peer_id is None or peer_id == target:
                                         self._emit(target, 'intro', {'grant': b, 'signature': tx['signature']})
@@ -1700,7 +1758,7 @@ class GroupService:
                         if peer_id is None or peer_id == b["member"]["id"]:
                             self._emit(b["member"]["id"], "exchange", {"id": iid, "from": b["target"]["id"],
                                 "to": b["member"]["id"], "phase": "stored", "body": tx["receipt"]})
-                    elif b["expires"] >= self.clock():
+                    elif not self._expired(b):
                         for target in (b["member"]["id"], b["target"]["id"]):
                             if peer_id is None or peer_id == target:
                                 self._emit(target, "intro", {"grant": b, "signature": tx["signature"]})

@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import json
 import sys
 import tempfile
 import unittest
@@ -45,6 +46,21 @@ class AudioSettingsTest(unittest.TestCase):
             self.assertEqual(audio_product.output_mix(saved), (50, 50, True, PEER))
             default = audio_product.set_output_device(saved, '')
             self.assertEqual(audio_product.output_mix(default), (67, 80, True, PEER))
+
+    def test_only_a_new_install_starts_on_follow_keyboard_and_mouse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            fresh = SettingsStore(path).load_settings()["audio_follow"]
+            self.assertEqual((fresh["local_route"], fresh["local_route_origin"]), ("follow", "default"))
+            self.assertEqual(SettingsStore(path).load_settings()["audio_follow"], fresh)
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            for saved in (None, {"local_route": "local"}, {"hear_controlled": True}):
+                with self.subTest(saved=saved):
+                    settings.pop("audio_follow", None)
+                    path.write_text(json.dumps(settings | ({"audio_follow": saved} if saved else {})), encoding="utf-8")
+                    after = SettingsStore(path).load_settings()["audio_follow"]
+                    self.assertEqual(after["local_route"], "local")
+                    self.assertNotIn("local_route_origin", after)
 
     def test_audio_round_trips_and_survives_an_unrelated_config_save(self):
         with tempfile.TemporaryDirectory() as directory:

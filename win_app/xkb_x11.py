@@ -22,21 +22,22 @@ _libs = {}
 def _load(names=None):
     names = names or {"xcb": "xcb", "xkb": "xkbcommon", "xkb_x11": "xkbcommon-x11"}
     if any(key not in _libs for key in names):
+        loaded = _libs.copy()
         for key, name in names.items():
-            if key in _libs:
+            if key in loaded:
                 continue
             path = ctypes.util.find_library(name) or {
                 "xcb": "libxcb.so.1", "xkbcommon": "libxkbcommon.so.0",
                 "xkbcommon-x11": "libxkbcommon-x11.so.0",
             }[name]
             try:
-                _libs[key] = ctypes.CDLL(path)
+                loaded[key] = ctypes.CDLL(path)
             except OSError as exc:
                 raise RuntimeError(f"Could not load lib{name} ({path}): {exc}; Beamer reads the keyboard layout through it") from exc
         u32, p = ctypes.c_uint32, ctypes.c_void_p
         if "xcb" in names:
-            _bind_x11(_libs["xcb"], _libs["xkb_x11"])
-        xkb = _libs["xkb"]
+            _bind_x11(loaded["xcb"], loaded["xkb_x11"])
+        xkb = loaded["xkb"]
         xkb.xkb_keymap_new_from_string.restype = p
         xkb.xkb_keymap_new_from_string.argtypes = [p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
         xkb.xkb_context_new.restype = p
@@ -64,6 +65,7 @@ def _load(names=None):
         xkb.xkb_keymap_mod_get_index.argtypes = [p, ctypes.c_char_p]
         xkb.xkb_keysym_to_utf32.restype = u32
         xkb.xkb_keysym_to_utf32.argtypes = [u32]
+        _libs.update(loaded)
     return tuple(_libs[key] for key in names)
 
 
@@ -98,8 +100,10 @@ class Keymap:
         if self._x11.xkb_x11_setup_xkb_extension(self._conn, 1, 0, 0, None, None, None, None) != 1:
             self.close()
             raise RuntimeError("This X server has no XKB extension")
-        self._context = self._xkb.xkb_context_new(0)
         try:
+            self._context = self._xkb.xkb_context_new(0)
+            if not self._context:
+                raise RuntimeError("Could not read the keyboard layout")
             self.reload()
         except Exception:
             self.close()
@@ -113,11 +117,16 @@ class Keymap:
         (self._xkb,) = _load({"xkb": "xkbcommon"})
         self._xcb = self._x11 = self._conn = self._keymap = self._state = None
         self._context = self._xkb.xkb_context_new(0)
-        keymap = self._xkb.xkb_keymap_new_from_string(self._context, text.encode(), _FORMAT_TEXT_V1, 0)
-        if not keymap:
-            self.close()
+        if not self._context:
             raise RuntimeError("Could not read the keyboard layout the desktop gave")
-        self._use(keymap)
+        try:
+            keymap = self._xkb.xkb_keymap_new_from_string(self._context, text.encode(), _FORMAT_TEXT_V1, 0)
+            if not keymap:
+                raise RuntimeError("Could not read the keyboard layout the desktop gave")
+            self._use(keymap)
+        except Exception:
+            self.close()
+            raise
         return self
 
     def reload(self) -> None:
@@ -129,6 +138,9 @@ class Keymap:
 
     def _use(self, keymap) -> None:
         state = self._xkb.xkb_state_new(keymap)
+        if not state:
+            self._xkb.xkb_keymap_unref(keymap)
+            raise RuntimeError("Could not read the keyboard layout")
         if self._state:
             self._xkb.xkb_state_unref(self._state)
         if self._keymap:
@@ -164,6 +176,8 @@ class Keymap:
     def modifier_mask(self, keycode: int) -> int:
         """Core modifier bits depressed by this key, rather than assuming AltGr is Mod5."""
         state = self._xkb.xkb_state_new(self._keymap)
+        if not state:
+            return 0
         try:
             self._xkb.xkb_state_update_key(state, keycode, 1)
             return self.core_mods(self._xkb.xkb_state_serialize_mods(state, 1))

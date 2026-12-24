@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QApplication
 
 from tests.native_drag_fixture import drag_module
+from core.tests import waiting
 
 drag = drag_module()
 
@@ -57,7 +58,7 @@ class HomeTests(unittest.TestCase):
             self.adapter.paths = ["C:\\Users\\test-user\\a.txt"]
 
     def settle(self):
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while (self.adapter.keeping or self.adapter.handing_off) and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(.01)
@@ -106,6 +107,58 @@ class HomeTests(unittest.TestCase):
         self.settle()
         self.assertEqual([("left", False)], [event for event in self.events if event != "move"])
         self.adapter.service.begin.assert_not_called()
+
+    def close_adapter(self):
+        self.adapter.timer = mock.Mock()
+        self.adapter.targets = []
+        self.adapter.phone_zone = self.adapter.active_cancel = None
+        self.adapter.close()
+
+    def test_quit_while_probing_releases_the_kept_press_without_more_input(self):
+        self.files_after = 1
+        with mock.patch.object(drag, "QTimer") as timer:
+            self.assertTrue(self.adapter.carry_home(PEER))
+            look = timer.singleShot.call_args.args[1]
+            self.close_adapter()
+            look()
+        self.assertEqual(self.events, ["move", ("left", False)])
+        self.assertFalse(self.adapter.keeping)
+        self.adapter.service.begin.assert_not_called()
+        self.assertFalse(self.adapter.carry_home(PEER))
+
+    def test_quit_after_escape_does_not_transfer_files_or_release_a_later_press(self):
+        self.files_after = 1
+        with mock.patch.object(drag, "QTimer") as timer:
+            self.assertTrue(self.adapter.carry_home(PEER))
+            timer.singleShot.call_args.args[1]()
+            release = timer.singleShot.call_args.args[1]
+            self.close_adapter()
+            self.held.add("left")
+            release()
+        self.adapter.service.begin.assert_not_called()
+        self.assertEqual(self.held, {"left"})
+        self.assertEqual(self.events, ["move", ("esc", True), ("esc", False), ("left", False)])
+
+    def test_quit_cancels_the_queued_switch_to_the_other_computer(self):
+        self.adapter.app = mock.Mock()
+        self.adapter.app.sender.go.return_value = False
+        self.adapter.targets = []
+        with mock.patch.object(drag, "QTimer") as timer:
+            self.adapter._handoff((PEER, "left", 0.2, "0", "right", ["file"]))
+            switch = timer.singleShot.call_args.args[1]
+            self.close_adapter()
+            switch()
+        self.adapter.app.sender.go.assert_not_called()
+        self.adapter.service.begin.assert_not_called()
+
+    def test_quit_while_checking_the_peer_cannot_claim_a_new_press(self):
+        def capable(peer):
+            self.close_adapter()
+            return True
+        self.adapter.service.capable.side_effect = capable
+        self.assertFalse(self.adapter.carry_home(PEER))
+        self.assertFalse(self.adapter.keeping)
+        self.assertEqual(self.events, [])
 
     def test_a_press_already_gone_is_not_released_again(self):
         self.files_after = 1

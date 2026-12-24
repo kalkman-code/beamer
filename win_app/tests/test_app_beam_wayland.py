@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import Mock
 
@@ -13,6 +14,7 @@ from app_beam_wayland import WindowPortalCapture
 from portal import Refused, SESSION
 from portal_screencast import SCREENCAST
 from core.app_beam import MAX_BYTES
+from core.tests import waiting
 
 
 class Portal:
@@ -26,7 +28,7 @@ class Portal:
     def version(self, _interface): return 4
     def token(self): return 'session1'
 
-    def request(self, interface, method, signature, body):
+    def request(self, interface, method, signature, body, session=None):
         self.options[method] = body('request1')[-1]
         if method == 'CreateSession': return {'session_handle': '/test/session'}
         if method == 'Start': return {'streams': self.streams, 'restore_token': 'never-store-this'}
@@ -134,40 +136,60 @@ class WindowPortalTests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
         capture, portal, _ = self.adapter()
         request = portal.request
-        def wait(*args):
+        def wait(*args, **kwargs):
             if args[1] == 'Start':
                 entered.set()
-                release.wait(2)
-            return request(*args)
+                release.wait(waiting.HANG_SECONDS)
+            return request(*args, **kwargs)
         portal.request = wait
         result = []
         thread = threading.Thread(target=lambda: result.extend(capture.windows()))
         thread.start()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         capture.close()
         release.set()
-        thread.join(2)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result, [])
         self.assertFalse(capture.available())
         self.assertTrue(portal.closed)
+
+    def test_session_closed_under_its_chooser_ends_the_wait(self):
+        import portal
+        from portal_fakes import FakeBus
+
+        for method in ('SelectSources', 'Start'):
+            with self.subTest(method=method):
+                bus = FakeBus(versions={'org.freedesktop.portal.ScreenCast': 6})
+                self.addCleanup(os.close, bus._read)
+                self.addCleanup(os.close, bus._write)
+                bus.answers['CreateSession'] = (0, {'session_handle': '/test/session'})
+                bus.answers[method] = lambda _body, bus=bus: bus.emit('/test/session', portal.SESSION, 'Closed', ())
+                deadline = time.monotonic() + waiting.HANG_SECONDS
+                capture, _, _ = self.adapter()
+                capture._connect = lambda stopping: portal.Portal(
+                    bus, lambda: stopping() or time.monotonic() > deadline)
+                self.assertEqual(capture.windows(), [])
+                self.assertEqual(len(bus.made(method)), 1)
+                self.assertLess(time.monotonic(), deadline)
+                self.assertTrue(bus.closed)
 
     def test_stop_while_connecting_never_starts_a_late_chooser(self):
         entered, release = threading.Event(), threading.Event()
         capture, portal, _ = self.adapter()
         def connect(stopping):
             entered.set()
-            release.wait(2)
+            release.wait(waiting.HANG_SECONDS)
             self.assertTrue(stopping())
             return portal
         capture._connect = connect
         result = []
         thread = threading.Thread(target=lambda: result.extend(capture.windows()))
         thread.start()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         capture.stop()
         release.set()
-        thread.join(2)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result, [])
         self.assertEqual(portal.options, {})
@@ -177,17 +199,17 @@ class WindowPortalTests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
         def safe():
             entered.set()
-            release.wait(2)
+            release.wait(waiting.HANG_SECONDS)
             return True
         capture, portal, _ = self.adapter(safe=safe)
         capture._connect = Mock(return_value=portal)
         result = []
         thread = threading.Thread(target=lambda: result.extend(capture.windows()))
         thread.start()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         capture.stop()
         release.set()
-        thread.join(2)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result, [])
         capture._connect.assert_not_called()

@@ -1,60 +1,50 @@
 #!/usr/bin/env bash
+# rc_install_mac.sh <DMG> <version> <build> <DMG SHA-256> [<owner pid> <owner birth>]
 set -euo pipefail
-dmg=${1:?candidate DMG}
-version=${2:?expected version}
-build=${3:?expected build number}
-backup=${4:?new backup directory}
-dmg_sha=${5:?expected DMG SHA256}
-owner_pid=${6:-}
-owner_birth=${7:-}
+usage='usage: rc_install_mac.sh <DMG> <version> <build> <DMG SHA-256> [<owner pid> <owner birth>]'
+dmg=${1:?$usage}
+version=${2:?$usage}
+build=${3:?$usage}
+dmg_sha=${4:?$usage}
+owner_pid=${5:-}
+owner_birth=${6:-}
+[[ "$dmg_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "$usage" >&2; exit 2; }
 test -f "$dmg"
 test "$(shasum -a 256 "$dmg" | awk '{print $1}')" = "$dmg_sha"
-test ! -e "$backup"
-mkdir -m 700 -p "$backup"
-mount="$backup/mount.noindex"
-stage_dir=/Applications/.Beamer-rc-installing.noindex
-staged="$stage_dir/Beamer.app"
-replaced="$stage_dir/previous/Beamer.app"
-support="$HOME/Library/Application Support/Beamer"
-test ! -e "$stage_dir"
-mkdir -m 700 "$stage_dir"
-mkdir "$mount"
-installed=0
-cleanup() {
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+run="$(/bin/bash "$here/run_folder.sh" --beside /Applications install)"
+mount="$(mktemp -d /private/tmp/beamer-mount.XXXXXX)"
+mounted=0
+finish() {
     result=$?
     trap - EXIT
-    if [ "$installed" -eq 0 ] && [ -d "$replaced" ]; then
-        if [ -e /Applications/Beamer.app ]; then
-            mv /Applications/Beamer.app "$staged" || exit "$result"
-        fi
-        mv "$replaced" /Applications/Beamer.app || exit "$result"
+    if [ "$mounted" -eq 1 ]; then
+        hdiutil detach -quiet "$mount" || { echo "Could not detach $mount" >&2; result=1; }
     fi
-    hdiutil detach -quiet "$mount" || true
-    rm -rf "${stage_dir:?}"
+    /bin/bash "$here/run_folder.sh" --finish "$run" "$result"
     exit "$result"
 }
-trap cleanup EXIT
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mount" "$dmg"
-ditto "$mount/Beamer.app" "$staged"
-codesign --verify --deep --strict "$staged"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$staged/Contents/Info.plist")" = uk.co.kalkman.beamer
-staged_sign="$(codesign -dvv "$staged" 2>&1)"
-staged_auth="$(printf '%s\n' "$staged_sign" | sed -n 's/^Authority=//p' | head -n 1)"
-staged_team="$(printf '%s\n' "$staged_sign" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
-if printf '%s\n' "$staged_sign" | grep -Fxq 'Signature=adhoc' \
-    || ! [[ "$staged_auth" = 'Developer ID Application: '?* ]] \
-    || [ -z "$staged_team" ] || [ "$staged_team" = 'not set' ]; then
-    echo "Refusing to install a non-Developer-ID build to /Applications/Beamer.app under uk.co.kalkman.beamer (Authority: ${staged_auth:-none})" >&2
+mounted=1
+candidate="$mount/Beamer.app"
+codesign --verify --deep --strict "$candidate"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$candidate/Contents/Info.plist")" = uk.co.kalkman.beamer
+candidate_sign="$(codesign -dvv "$candidate" 2>&1)"
+candidate_auth="$(printf '%s\n' "$candidate_sign" | sed -n 's/^Authority=//p' | head -n 1)"
+candidate_team="$(printf '%s\n' "$candidate_sign" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+if printf '%s\n' "$candidate_sign" | grep -Fxq 'Signature=adhoc' \
+    || ! [[ "$candidate_auth" = 'Developer ID Application: '?* ]] \
+    || [ -z "$candidate_team" ] || [ "$candidate_team" = 'not set' ]; then
+    echo "Refusing to install a non-Developer-ID build to /Applications/Beamer.app under uk.co.kalkman.beamer (Authority: ${candidate_auth:-none})" >&2
     exit 1
 fi
-xcrun stapler validate "$staged"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$staged/Contents/Info.plist")" = "$version"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$staged/Contents/Info.plist")" = "$build"
-codesign --verify --deep --strict /Applications/Beamer.app
-# A hidden folder still contains a registerable bundle, including its Finder helper.
-# Keep rollback as an archive; only the in-flight atomic replacement may be a loose app.
-ditto -c -k --keepParent /Applications/Beamer.app "$backup/Beamer.zip"
-unzip -tq "$backup/Beamer.zip"
+xcrun stapler validate "$candidate"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$candidate/Contents/Info.plist")" = "$version"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$candidate/Contents/Info.plist")" = "$build"
 if pgrep -x Beamer >/dev/null; then
     descendant() {
         child=$1
@@ -82,12 +72,5 @@ if pgrep -x Beamer >/dev/null; then
     for attempt in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Beamer >/dev/null || break; sleep 1; done
 fi
 if pgrep -x Beamer >/dev/null; then echo 'Beamer is still running' >&2; exit 1; fi
-# Beamer.sock is live IPC and cannot be copied by ditto.
-rsync -a --no-specials --no-devices "$support/" "$backup/support/"
-mkdir "$stage_dir/previous"
-mv /Applications/Beamer.app "$replaced"
-mv "$staged" /Applications/Beamer.app
-codesign --verify --deep --strict /Applications/Beamer.app
-xcrun stapler validate /Applications/Beamer.app
-installed=1
-printf 'MAC_INSTALLED %s build %s; app stopped; backup %s\n' "$version" "$build" "$backup"
+BEAMER_REQUIRE_STAPLE=1 /bin/bash "$here/replace_mac_app.sh" "$candidate" /Applications/Beamer.app
+printf 'MAC_INSTALLED %s build %s; app stopped\n' "$version" "$build"

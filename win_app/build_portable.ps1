@@ -1,7 +1,9 @@
-# Builds Beamer-Portable-<version>-windows-x64.zip. It stands alone: it builds (or reuses this commit's
-# signed) native audio helper itself and bundles a SOURCE_SHA.json receipt. A stable version is signed
-# unless -PrivateTest -Unsigned is given, as in build_win_app.ps1.
-param([string]$OutputDirectory, [switch]$Unsigned, [switch]$PrivateTest, [switch]$CheckPython)
+# Builds Beamer-Portable-<version>-windows-x64.zip in a new folder and prints it as "Build folder: <path>".
+# The zip is dist\Beamer-Portable-<version>-windows-x64.zip there, or in -OutputDirectory when that is given.
+# It builds its own native audio helper, or takes the one in -AppBuild, the folder build_win_app.ps1 printed
+# for this commit, and bundles a SOURCE_SHA.json receipt. A stable version is signed unless
+# -PrivateTest -Unsigned is given, as in build_win_app.ps1.
+param([string]$OutputDirectory, [string]$AppBuild, [switch]$Unsigned, [switch]$PrivateTest, [switch]$CheckPython)
 
 $ErrorActionPreference = 'Stop'
 
@@ -13,9 +15,6 @@ function Invoke-Native {
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ProjectDir = Split-Path -Parent $ScriptDir
-$DistDir = Join-Path $ScriptDir 'dist\portable'
-$WorkDir = Join-Path $ScriptDir 'build\portable'
-$Payload = Join-Path $DistDir 'Beamer-portable'
 $Version = (Get-Content (Join-Path $ProjectDir 'VERSION') -Raw).Trim()
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$') { throw 'VERSION is not a supported Beamer version' }
 . "$PSScriptRoot/python_pin.ps1"
@@ -23,10 +22,34 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$') { throw 'VERSION is
 Assert-BeamerBuildPython (Join-Path $ScriptDir '.venv\Scripts\python.exe')
 if ($CheckPython) { return }
 . "$PSScriptRoot/build_signing.ps1"
+. "$PSScriptRoot/../tools/run_folder.ps1"
 $SignTool = Get-BeamerSignTool -Version $Version -Unsigned:$Unsigned -PrivateTest:$PrivateTest
+$ArchiveName = "Beamer-Portable-$Version-windows-x64.zip"
+if ($OutputDirectory) {
+    $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+    if (Test-Path -LiteralPath (Join-Path $OutputDirectory $ArchiveName)) { throw "$(Join-Path $OutputDirectory $ArchiveName) already exists; choose a new folder" }
+}
+$HeadCommit = git -C $ProjectDir rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the portable build commit' }
+$SharedHelper = $null
+if ($AppBuild) {
+    $AppBuild = Resolve-BeamerBuildFolder -Path $AppBuild -Kind app
+    $AppReceipt = Join-Path $AppBuild 'work\receipt\SOURCE_SHA.json'
+    if ((Get-Content -LiteralPath $AppReceipt -Raw | ConvertFrom-Json).source_sha -cne $HeadCommit) { throw "$AppBuild was not built from $HeadCommit" }
+    if (git -C $ProjectDir status --porcelain -- . ':(exclude)docs') { throw '-AppBuild needs a checkout without uncommitted changes outside docs\' }
+    $SharedHelper = Join-Path $AppBuild 'work\audio\windows_audio.exe'
+    if (-not (Test-Path -LiteralPath $SharedHelper -PathType Leaf)) { throw "No audio helper at $SharedHelper" }
+    if (-not $Unsigned) { Assert-BeamerSignedArtifact $SharedHelper }
+}
+$BuildFolder = New-BeamerRunFolder -Label 'windows-portable' -Fallback (Join-Path $ScriptDir 'build')
+$DistDir = Join-Path $BuildFolder 'dist'
+$WorkDir = Join-Path $BuildFolder 'work'
+$Payload = Join-Path $DistDir 'Beamer-portable'
+New-Item -ItemType Directory -Path $DistDir, $WorkDir | Out-Null
+$env:PYINSTALLER_CONFIG_DIR = Join-Path $WorkDir 'pyinstaller'
+Write-Output "Build folder: $BuildFolder"
 if (-not $OutputDirectory) { $OutputDirectory = $DistDir }
-$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
-$Archive = Join-Path $OutputDirectory "Beamer-Portable-$Version-windows-x64.zip"
+$Archive = Join-Path $OutputDirectory $ArchiveName
 
 Push-Location $ScriptDir
 try {
@@ -50,38 +73,24 @@ sys.exit(0 if sys.platform == 'win32' and struct.calcsize('P') == 8 and sys.vers
     if ($LASTEXITCODE -ne 0) { throw 'Translation qualification failed' }
     Invoke-Native { & $Python -m PyInstaller --version }
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller is unavailable' }
-    $OpusOutput = Join-Path $ScriptDir 'build\opus'
+    $OpusOutput = Join-Path $WorkDir 'opus'
     Invoke-Native { & (Join-Path $ProjectDir 'tools\audio_follow\build_windows_opus.ps1') -OutputDirectory $OpusOutput -Python $Python }
     if ($LASTEXITCODE -ne 0) { throw 'Path-mapped Opus build failed' }
     $env:BEAMER_AUDIO_OPUS_LIBRARY = Join-Path $OpusOutput 'opus.dll'
-    $RuntimeOutput = Join-Path $ScriptDir 'build\headless-viewer-runtime'
+    $RuntimeOutput = Join-Path $WorkDir 'headless-viewer-runtime'
     $RuntimeBuilder = Join-Path $ProjectDir 'native\headless_viewer_win\qualification\build-runtime.ps1'
     Invoke-Native { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RuntimeBuilder -OutputDirectory $RuntimeOutput }
     if ($LASTEXITCODE -ne 0) { throw 'The native headless viewer runtime failed to build or stage' }
     $env:BEAMER_HEADLESS_RUNTIME_DIR = $RuntimeOutput
 
-    # build_portable.spec refuses to package without the audio helper while audio follow is enabled
-    # (G3). Reuse the one build_win_app.ps1 made only when that build was this exact commit and, for a
-    # signed portable, the helper carries the release signature; otherwise build and sign a fresh one.
-    $HeadCommit = git -C $ProjectDir rev-parse --verify HEAD
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the portable build commit' }
-    $SharedHelper = Join-Path $ScriptDir 'build\audio\windows_audio.exe'
-    $LastBuilt = Join-Path $ScriptDir 'build\last-built.txt'
-    $Reuse = (Test-Path -LiteralPath $SharedHelper -PathType Leaf) -and (Test-Path -LiteralPath $LastBuilt -PathType Leaf) -and
-        ((Get-Content -LiteralPath $LastBuilt -Raw).Trim() -ceq $HeadCommit) -and
-        -not (git -C $ProjectDir status --porcelain -- . ':(exclude)docs')
-    if ($Reuse -and -not $Unsigned) {
-        $HelperSignature = Get-AuthenticodeSignature -LiteralPath $SharedHelper
-        $Reuse = $HelperSignature.Status -eq 'Valid' -and $HelperSignature.SignerCertificate.Thumbprint -eq 'EA6F2A81A84E49D31FF7965A50D7DE771601DA0A'
-    }
-    if ($Reuse) {
+    # build_portable.spec refuses to package without the audio helper while audio follow is enabled (G3).
+    if ($SharedHelper) {
         $AudioHelper = $SharedHelper
         Write-Output "Audio helper: reusing $AudioHelper from build_win_app.ps1 at $HeadCommit"
     } else {
         $AudioHelper = Join-Path $WorkDir 'audio\windows_audio.exe'
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $AudioHelper) | Out-Null
-        if (Test-Path -LiteralPath $AudioHelper) { Remove-Item -LiteralPath $AudioHelper -Force }
-        Invoke-Native { & cmd.exe /d /c (Join-Path $ProjectDir 'tools\audio_follow\build_windows_audio.cmd') $AudioHelper }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $AudioHelper) | Out-Null
+        Invoke-Native { & cmd.exe /d /c call (Join-Path $ProjectDir 'tools\audio_follow\build_windows_audio.cmd') $AudioHelper }
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $AudioHelper)) { throw 'Native audio helper build failed' }
         Sign-BeamerArtifact $AudioHelper
         Write-Output "Audio helper: built $AudioHelper"
@@ -90,10 +99,11 @@ sys.exit(0 if sys.platform == 'win32' and struct.calcsize('P') == 8 and sys.vers
 
     Set-BeamerBuildNumber $ProjectDir
     Write-BeamerSourceReceipt -ProjectDir $ProjectDir -Directory (Join-Path $WorkDir 'receipt')
-    Invoke-Native { & $Python -m PyInstaller --clean --noconfirm --distpath $DistDir --workpath $WorkDir build_portable.spec }
+    Invoke-Native { & $Python -m PyInstaller --clean --noconfirm --distpath $DistDir --workpath (Join-Path $WorkDir 'portable') build_portable.spec }
     if ($LASTEXITCODE -ne 0) { throw 'Portable PyInstaller build failed' }
     $Executable = Join-Path $Payload 'Beamer.exe'
     Assert-BeamerVersionResource $Executable $Version
+    Assert-BeamerRigPointer -ProjectDir $ProjectDir -Python $Python -Path $Executable
     $BundledReceipt = Join-Path $Payload '_internal\SOURCE_SHA.json'
     if (-not (Test-Path -LiteralPath $BundledReceipt -PathType Leaf) -or
         (Get-Content -LiteralPath $BundledReceipt -Raw | ConvertFrom-Json).source_sha -cne $HeadCommit) {
@@ -123,10 +133,15 @@ sys.exit(0 if sys.platform == 'win32' and struct.calcsize('P') == 8 and sys.vers
         }
     }
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-    Compress-Archive -Path $Payload -DestinationPath $Archive -Force
+    Compress-Archive -Path $Payload -DestinationPath $Archive
     if ($Unsigned) { Write-Output "Built unsigned private portable candidate: $Archive" }
     else { Write-Output "Built signed portable release: $Archive" }
     Write-Output "SHA256: $((Get-FileHash $Archive -Algorithm SHA256).Hash.ToLowerInvariant())"
+    Complete-BeamerRunFolder $BuildFolder
+}
+catch {
+    Complete-BeamerRunFolder $BuildFolder -Failed
+    throw
 }
 finally {
     Pop-Location

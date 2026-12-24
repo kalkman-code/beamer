@@ -15,7 +15,7 @@ from core.audio_page_model import audio_switch_model
 from core.audio_runtime import SourceBusPump
 from core.audio_service import AudioService
 from core.audio_wire import STREAM_KIND_MIC, make_stream_id
-from core.tests import test_link
+from core.tests import made_up_time, test_link
 from core.tests.test_audio_control_visits import AutomaticAdapter
 from core.tests.test_audio_security import A, B, C, TOKEN, pair
 from core.tests.test_audio_service import Player, SyntheticCodec, SyntheticMixer
@@ -204,6 +204,7 @@ def _approve_pair(service_a, service_b, id_a, id_b):
     )
 
 
+@made_up_time.each_test
 class PairedPlaybackTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch('core.audio_service.library_path', return_value='synthetic'))
@@ -411,6 +412,7 @@ class PairedPlaybackTests(unittest.TestCase):
         self.assertFalse(row.action)
 
 
+@made_up_time.each_test
 class StandaloneSwitchServiceTests(unittest.TestCase):
     def mixer_pair(self):
         pc = AudioService(platform='windows', adapter=_SharedApps(), feature_enabled=True)
@@ -1137,8 +1139,8 @@ class StandaloneSwitchServiceTests(unittest.TestCase):
         self.assertFalse(listener.switch_status()['peer_levels'])
         self.assertEqual(sender.switch_status()['local_level'], 0)
         _link_services(sender, listener, caps=caps)
-        self.assertTrue(_wait_until(lambda: playing('usb')))
-        self.assertEqual(len([c for c in source.captures if not c.closed.is_set()]), 1)
+        self.assertTrue(_wait_until(lambda: playing('usb')
+                                    and len([c for c in source.captures if not c.closed.is_set()]) == 1))
         self.assertFalse(sink.captures)
 
     @mock.patch.object(feature_flags, 'AUDIO_MIXER_ENABLED', False)
@@ -1230,6 +1232,7 @@ class StandaloneSwitchServiceTests(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: not svc_a.product.streams and not svc_b.product.streams))
 
 
+@made_up_time.each_test
 class SourceBusPumpRuntimeTests(unittest.TestCase):
     def test_visit_grant_never_includes_a_fixed_app_for_the_same_peer(self):
         from core.audio_programmes import ProgrammeCapture
@@ -1440,7 +1443,7 @@ class SourceBusPumpRuntimeTests(unittest.TestCase):
         bus = pump.bus_capture(PEER_B)
         start = time.monotonic()
         frames = 0
-        while time.monotonic() - start < 0.40:
+        while time.monotonic() - start < 2.0:
             bus.read_frame(0.1)
             frames += 1
         elapsed = time.monotonic() - start
@@ -1821,6 +1824,7 @@ class SourceBusPumpRuntimeTests(unittest.TestCase):
                 self.assertNotIn(ident, link.switch_streams)
 
 
+@made_up_time.each_test
 class PlatformAdapterCapabilitiesTests(unittest.TestCase):
     @mock.patch.object(feature_flags, 'AUDIO_MIXER_ENABLED', False)
     def test_headset_tap_uses_no_input_or_mixer_and_requires_permission(self):
@@ -2016,6 +2020,7 @@ class PlatformAdapterCapabilitiesTests(unittest.TestCase):
         self.assertEqual(started, ['pipewire:11:browser'])
 
 
+@made_up_time.each_test
 class AudioSwitchPageModelTests(unittest.TestCase):
     def test_labels_follow_the_direction_and_live_output_without_hiding_a_blocker(self):
         from core.tests.audio_page_fixture import AudioFixture, PEER, PEER_TWO

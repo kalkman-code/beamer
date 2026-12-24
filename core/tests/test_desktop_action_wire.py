@@ -8,10 +8,12 @@ from types import SimpleNamespace as NS
 from core import protocol, receiver
 from core import feature_flags
 from core.link import OutboundLink
+from core.tests import made_up_time
 from core.tests.responder_harness import B, Initiator, Machine, entry, wait_for, reset_receiver_cursor
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class DesktopWire(unittest.TestCase):
     @patch.object(feature_flags, "PHONE_FEATURES", True)
     def test_paired_phone_cannot_claim_desktop_role_in_authenticated_hello(self):

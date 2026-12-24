@@ -9,12 +9,13 @@ import unittest
 from unittest import mock
 
 from core import protocol, receiver
-from core.tests import pngs
+from core.tests import made_up_time, pngs
 from core.tests.responder_harness import B, C, TOKENS, Initiator, Machine, entry, wait_for
 
 ACCEPT, REFUSE = protocol.MSG_ACCEPT, protocol.MSG_REFUSE
 
 
+@made_up_time.each_test
 class Case(unittest.TestCase):
     peers = None
     zones = ()

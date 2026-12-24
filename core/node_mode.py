@@ -15,6 +15,7 @@ import json
 import secrets
 
 from core import settings_sync, ways
+from core.i18n import N_
 
 
 FULL_RECORD = {"schema": 1, "role": "full"}
@@ -69,7 +70,7 @@ def _names(value, *, allowed=None, limit=128):
             or any(not isinstance(name, str) or not name or len(name) > 256 for name in value)
             or len(value) != len(set(value))
             or allowed is not None and not set(value) <= set(allowed)):
-        raise PolicyRejected("The policy contains invalid or duplicate names")
+        raise PolicyRejected(N_("The policy contains invalid or duplicate names"))
     return sorted(value)
 
 
@@ -78,7 +79,7 @@ def normalise_policy(policy, supported=None, *, trigger_keys=DEFAULT_TRIGGER_KEY
         raise PolicyRejected("The parent policy is incomplete")
     capabilities = _names(policy["capabilities"], allowed=supported)
     if CAPABILITY not in capabilities:
-        raise PolicyRejected("Both computers must support Node mode")
+        raise PolicyRejected(N_("Both computers must support Node mode"))
     values = policy["values"]
     if not isinstance(values, dict) or set(values) != set(settings_sync.STAMPED_KEYS):
         raise PolicyRejected("The policy must contain every managed preference")
@@ -87,25 +88,25 @@ def normalise_policy(policy, supported=None, *, trigger_keys=DEFAULT_TRIGGER_KEY
     except (TypeError, ValueError):
         valid = False
     if not valid:
-        raise PolicyRejected("A managed preference is invalid or unsupported")
+        raise PolicyRejected(N_("A managed preference is invalid or unsupported"))
     targets = policy["targets"]
     if not isinstance(targets, list) or len(targets) > 64:
         raise PolicyRejected("The target list is invalid")
     seen, routes = set(), []
     for target in targets:
         if not isinstance(target, dict) or set(target) != {"peer", "display", "side", "methods", "parts", "corner"}:
-            raise PolicyRejected("A target is incomplete")
+            raise PolicyRejected(N_("A target is incomplete"))
         if (not _machine_id(target["peer"]) or not isinstance(target["display"], str)
                 or not target["display"] or len(target["display"]) > 256
                 or target["side"] not in ways.EDGES or target["corner"] not in ways.CORNERS):
-            raise PolicyRejected("A target identity or physical side is invalid")
+            raise PolicyRejected(N_("A target identity or physical side is invalid"))
         _names(target["methods"], allowed=("edge", "part", "corner", "shortcut"))
         _names(target["parts"], allowed=ways.PARTS)
         if "part" in target["methods"] and not target["parts"]:
-            raise PolicyRejected("A partial edge must name its parts")
+            raise PolicyRejected(N_("A partial edge must name its parts"))
         identity = (target["peer"], target["display"])
         if identity in seen:
-            raise PolicyRejected("A target is duplicated")
+            raise PolicyRejected(N_("A target is duplicated"))
         seen.add(identity)
         canonical = copy.deepcopy(target)
         canonical["methods"] = [name for name in ("edge", "part", "corner", "shortcut") if name in target["methods"]]
@@ -245,11 +246,11 @@ def runtime_status(settings, *, supported, permissions=(), displays=(), connecte
         if record["role"] != "node":
             return {"role": record["role"], "can_arm": record["role"] == "full", "reason": ""}
         if record["status"] != "active" or record["paused"]:
-            return {"role": "node", "can_arm": False, "reason": "Node mode is paused locally"}
+            return {"role": "node", "can_arm": False, "reason": N_("Node mode is paused locally")}
         normalise_policy(record["policy"], supported)
         _facts(record["policy"], settings, permissions, displays)
         if not connected:
-            return {"role": "node", "can_arm": False, "reason": "Parent offline; keeping the last acknowledged revision"}
+            return {"role": "node", "can_arm": False, "reason": N_("Parent offline; keeping the last acknowledged revision")}
         return {"role": "node", "can_arm": True, "reason": ""}
     except (RecoveryRequired, PolicyRejected) as exc:
         return {"role": runtime_role(settings), "can_arm": False, "reason": str(exc)}
@@ -334,14 +335,14 @@ def _facts(policy, settings, permissions, displays):
     if policy["targets"]:
         required.add("input")
     if not required <= set(permissions) - revoked:
-        raise PolicyRejected("A required permission must be granted locally")
+        raise PolicyRejected(N_("A required permission must be granted locally"))
     if not set(policy["displays"]) <= set(displays):
-        raise PolicyRejected("A required physical display is unavailable")
+        raise PolicyRejected(N_("A required physical display is unavailable"))
     for target in policy["targets"]:
         peer = _paired(settings, target["peer"])
         if (peer is None or peer.get("send") is not True or peer.get("in_use") is not True
                 or target["display"] not in displays):
-            raise PolicyRejected("A target needs an existing local pairing, route permission and display")
+            raise PolicyRejected(N_("A target needs an existing local pairing, route permission and display"))
 
 
 def _new_record(settings, parent_id, node_id, generation, policy, snapshot):
@@ -358,12 +359,12 @@ def begin_enrolment(settings, parent_id, generation, policy, *, local_consent, s
                     permissions=(), displays=(), trigger_keys=DEFAULT_TRIGGER_KEYS):
     """Peer role/children must be authenticated discovery state, not fields of the offer."""
     if runtime_role(settings) != "full":
-        raise PolicyRejected("Leave the existing membership before choosing a parent")
+        raise PolicyRejected(N_("Leave the existing membership before choosing a parent"))
     if (local_consent is not True or not _machine_id(settings.get("machine_id"))
             or not _machine_id(parent_id) or parent_id == settings["machine_id"]
             or parent_role != "full" or settings.get("node_children") or node_has_children
             or settings["machine_id"] in parent_children or _paired(settings, parent_id) is None):
-        raise PolicyRejected("This computer cannot accept the proposed parent")
+        raise PolicyRejected(N_("This computer cannot accept the proposed parent"))
     proposed = normalise_policy(policy, supported, trigger_keys=trigger_keys)
     _facts(proposed, settings, permissions, displays)
     saved = copy.deepcopy(settings)
@@ -416,7 +417,7 @@ def accept_policy(record, envelope, supported, *, authenticated_peer, permission
     except RecoveryRequired as exc:
         raise PolicyRejected("The local membership requires recovery") from exc
     if current["paused"] or current["status"] != "active":
-        raise PolicyRejected("Node mode is paused locally or awaits acknowledgement")
+        raise PolicyRejected(N_("Node mode is paused locally or awaits acknowledgement"))
     if (not isinstance(envelope, dict) or set(envelope) != _ACK_FIELDS | {"policy"}
             or authenticated_peer != current["parent_id"]
             or any(envelope[key] != current[key] for key in ("parent_id", "node_id", "generation"))
@@ -468,7 +469,7 @@ def materialise(settings, record, *, platform):
     for target in targets:
         peer = _paired(saved, target["peer"])
         if peer is None or peer.get("send") is not True or peer.get("in_use") is not True:
-            raise PolicyRejected("The target no longer has local route permission")
+            raise PolicyRejected(N_("The target no longer has local route permission"))
         groups.setdefault(target["peer"], []).append(target)
     for peer in saved.get("peers", []):
         wanted = groups.get(peer.get("id"), [])
@@ -484,7 +485,7 @@ def materialise(settings, record, *, platform):
         compiled = ways.compile_layout(saved, saved.get("layout", {}), platform=platform,
                                        live=lambda _peer: True, gone=lambda _peer: False)
         if not compiled.get("accepted"):
-            raise PolicyRejected("The complete target layout cannot be compiled")
+            raise PolicyRejected(N_("The complete target layout cannot be compiled"))
         routes = []
         for target in targets:
             for method in target["methods"]:
@@ -496,7 +497,7 @@ def materialise(settings, record, *, platform):
                            and (method != "part" or zone.get("parts") == target["parts"])
                            and (method != "corner" or zone.get("corner") == target["corner"])]
                 if not matches:
-                    raise PolicyRejected("A requested target is unavailable on the physical layout")
+                    raise PolicyRejected(N_("A requested target is unavailable on the physical layout"))
                 routes.extend(copy.deepcopy(matches))
         saved["zones"] = routes
     else:
@@ -507,10 +508,10 @@ def materialise(settings, record, *, platform):
 def set_paused(settings, paused, *, permissions=(), displays=()):
     record = load_record(settings)
     if record["role"] != "node" or type(paused) is not bool:
-        raise PolicyRejected("There is no Node membership to pause")
+        raise PolicyRejected(N_("There is no Node membership to pause"))
     if not paused:
         if record["status"] != "active":
-            raise PolicyRejected("Enrolment is not acknowledged")
+            raise PolicyRejected(N_("Enrolment is not acknowledged"))
         _facts(record["policy"], settings, permissions, displays)
     saved = copy.deepcopy(settings)
     saved["node_mode"]["paused"] = paused
@@ -558,10 +559,10 @@ def _revoke_membership(settings):
 
 def leave(settings, choice="keep", *, forget_parent=False):
     if choice not in ("keep", "restore") or type(forget_parent) is not bool:
-        raise PolicyRejected("Choose Keep current or Restore before leaving")
+        raise PolicyRejected(N_("Choose Keep current or Restore before leaving"))
     role = runtime_role(settings)
     if role == "full":
-        raise PolicyRejected("This computer is already Full")
+        raise PolicyRejected(N_("This computer is already Full"))
     original = settings.get("node_mode", {})
     saved = _revoke_membership(settings)
     if role == "recovery" and choice == "keep":
@@ -612,14 +613,14 @@ def begin_parent(settings, node_id, generation, policy, *, local_consent, suppor
             or not _machine_id(node_id) or node_id == settings.get("machine_id")
             or node_role != "full" or node_children or _paired(settings, node_id) is None
             or node_id in settings.get("node_children", {})):
-        raise PolicyRejected("This computer cannot manage the proposed node")
+        raise PolicyRejected(N_("This computer cannot manage the proposed node"))
     proposed = normalise_policy(policy, supported, trigger_keys=trigger_keys)
     if not _counter(generation) or generation <= settings.get("node_child_revocations", {}).get(node_id, 0):
-        raise PolicyRejected("This child membership generation is revoked")
+        raise PolicyRejected(N_("This child membership generation is revoked"))
     saved = copy.deepcopy(settings)
     children = saved.setdefault("node_children", {})
     if len(children) >= 32:
-        raise PolicyRejected("This parent already manages the maximum number of nodes")
+        raise PolicyRejected(N_("This parent already manages the maximum number of nodes"))
     if not children:
         saved["node_parent_snapshot"] = _snapshot(settings)
     children[node_id] = _new_record(settings, settings["machine_id"], node_id, generation,
@@ -650,7 +651,7 @@ def propose_policy(settings, node_id, policy, revision, *, local_consent, suppor
     require_full(settings)
     child = settings.get("node_children", {}).get(node_id)
     if local_consent is not True or child is None or child["status"] != "active":
-        raise PolicyRejected("Choose a connected, enrolled node locally before proposing policy")
+        raise PolicyRejected(N_("Choose a connected, enrolled node locally before proposing policy"))
     proposed = normalise_policy(policy, supported, trigger_keys=trigger_keys)
     floor = settings.get("node_proposals", {}).get(node_id, child)["revision"]
     if not _counter(revision) or revision <= floor:
@@ -664,7 +665,7 @@ def desired_envelope(settings, node_id):
     require_full(settings)
     child = settings.get("node_children", {}).get(node_id)
     if child is None:
-        raise PolicyRejected("This computer does not manage that node")
+        raise PolicyRejected(N_("This computer does not manage that node"))
     desired = settings.get("node_proposals", {}).get(node_id)
     return copy.deepcopy(desired if desired is not None else
                          {key: child[key] for key in _ACK_FIELDS | {"policy"}})
@@ -673,7 +674,7 @@ def desired_envelope(settings, node_id):
 def release_child(settings, node_id):
     require_full(settings)
     if node_id not in settings.get("node_children", {}):
-        raise PolicyRejected("This computer does not manage that node")
+        raise PolicyRejected(N_("This computer does not manage that node"))
     saved = copy.deepcopy(settings)
     child = saved["node_children"].pop(node_id)
     saved.get("node_proposals", {}).pop(node_id, None)

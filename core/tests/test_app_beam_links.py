@@ -1,6 +1,7 @@
 import unittest
 
 from core import app_beam
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, Machine, entry, wait_for
 from core.tests.test_link import Side
 from core.tests.test_portal_wire import jpeg
@@ -26,6 +27,7 @@ class Hooks:
         return self.allowed and key not in self.detached
 
 
+@made_up_time.each_test
 class AppBeamLinkTests(unittest.TestCase):
     def connection(self, enabled=True):
         inbound, outbound = Hooks(), Hooks()

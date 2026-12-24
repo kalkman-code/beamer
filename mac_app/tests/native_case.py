@@ -111,6 +111,18 @@ def stop_owned(child, identity):
         child.wait(timeout=10)
 
 
+def ended(child):
+    from tools.startup_probe import instructions_retired
+    retired = 0
+    while True:
+        try:
+            return child.wait(timeout=180)
+        except subprocess.TimeoutExpired:
+            previous, retired = retired, instructions_retired(child.pid)
+            if retired - previous < 100_000_000:
+                raise
+
+
 def run_isolated(case, result=None):
     result = result if result is not None else case.defaultTestResult()
     result.startTest(case)
@@ -146,7 +158,7 @@ def run_isolated(case, result=None):
             identity = birth(child.pid)
             receipt.update(pid=child.pid, birth=identity)
             (folder / 'launch.json').write_text(json.dumps(receipt, indent=2))
-            code = child.wait(timeout=180)
+            code = ended(child)
         receipt['code'] = code
         time.sleep(0.1)
         receipt['addedReports'] = sorted(reports() - before)

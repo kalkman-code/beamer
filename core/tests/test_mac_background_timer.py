@@ -131,7 +131,8 @@ class CaptureStatusTests(unittest.TestCase):
         loaded = methods("mac_app/bridge.py", "KVMController",
             {"_input_thread_entry", "_capture_ready_watcher", "_capture_status_changed", "_run_event_tap"},
             dict(threading=threading, gestures=SimpleNamespace(GESTURE_EVENT_TYPES=()),
-                 media_keys=SimpleNamespace(NX_SYSDEFINED_EVENT_TYPE=14)))
+                 media_keys=SimpleNamespace(NX_SYSDEFINED_EVENT_TYPE=14),
+                 tr=lambda text, *_a, **_k: text, N_=lambda text: text))
         capture = SimpleNamespace(logger=mock.Mock(), _return_local=mock.Mock(),
             started=True, _waiting_for_interior_motion=False,
             capture_lock=threading.Lock(), capture_thread=threading.current_thread(),
@@ -194,13 +195,16 @@ class CaptureStatusTests(unittest.TestCase):
             def __getattr__(self, name):
                 return 0
         quartz = Quartz()
-        for name in ("CGEventMaskBit", "CFRunLoopAddSource", "CGEventTapEnable", "CFRunLoopRun"):
+        live, released = [], []
+        for name in ("CGEventMaskBit", "CFRunLoopAddSource", "CFRunLoopRemoveSource", "CGEventTapEnable"):
             setattr(quartz, name, lambda *_: None)
         quartz.CGEventMaskBit = lambda *_: 0
         tap = object()
         quartz.CGEventTapCreate = lambda *_: tap
         quartz.CFMachPortCreateRunLoopSource = lambda *_: object()
         quartz.CFRunLoopGetCurrent = lambda: object()
+        quartz.CFRunLoopRun = lambda: live.append(capture.event_tap)
+        quartz.CFMachPortInvalidate = released.append
         capture.quartz = quartz
         capture.tap_callback_ref = object()
         capture.tap_ready = threading.Event()
@@ -209,7 +213,8 @@ class CaptureStatusTests(unittest.TestCase):
         capture._drag19_annotated_source = capture._drag19_annotated_tap = None
         capture.on_status_change = mock.Mock()
         capture._run_event_tap()
-        self.assertIs(capture.event_tap, tap)
+        self.assertEqual(live, [tap])
+        self.assertEqual(released, [tap])
         self.assertTrue(capture.tap_ready.is_set())
         capture.on_status_change.assert_called_once_with()
 

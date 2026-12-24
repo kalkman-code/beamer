@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from core import desktop_context_wire as wire
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, Initiator, Machine, entry, wait_for
 from unittest.mock import Mock
 
@@ -16,6 +17,7 @@ SAMPLE = {
 }
 
 
+@made_up_time.each_test
 class ContextWireTests(unittest.TestCase):
     def test_shared_phone_vectors(self):
         path = Path(__file__).resolve().parents[2] / "tools" / "desktop_context_vectors.json"
@@ -96,6 +98,7 @@ class ContextWireTests(unittest.TestCase):
         self.assertFalse(wire.permissions({"enabled": True, "notes": True})["notes"])
 
 
+@made_up_time.each_test
 class ContextLinkTests(unittest.TestCase):
     def setUp(self):
         from core import feature_flags
@@ -163,6 +166,7 @@ class ContextLinkTests(unittest.TestCase):
         self.assertFalse(server._context_for_send(link, delivery)["data"]["enabled"])
 
 
+@made_up_time.each_test
 class ContextFeedTests(unittest.TestCase):
     def test_no_native_reads_without_opt_in_and_no_duplicate_updates(self):
         from core.desktop_context import DesktopContextFeed

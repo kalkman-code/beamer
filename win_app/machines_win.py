@@ -61,12 +61,12 @@ def valid_pairing_address(text: str) -> bool:
 def _keep_hostnames_together(text: str) -> str:
     return _HOSTNAME_WITH_HYPHEN.sub(lambda match: match.group().replace("-", "\u2011"), text)
 from core import alpha as core_alpha
-from core import disk_usage, display_identity, feature_flags, pairing, peerlist, desk_power
+from core import disk_usage, display_identity, feature_flags, pairing, peerlist, desk_power, secure_driver
 from core.desktop_context_wire import permissions as context_permissions
 from core.i18n import N_
 from core.easy_pair import SAS_DIGITS
 
-KEEP_NOTE = "It stays paired on that computer until you remove this one there too."
+KEEP_NOTE = N_("It stays paired on that computer until you remove this one there too.")
 EMPTY = "No computers paired yet."
 CODE_DIGITS = 6
 QR_SCALE = 5
@@ -649,7 +649,7 @@ class PeerRow(QWidget):
                  on_repair: Optional[Callable] = None, on_pin: Optional[Callable] = None,
                  on_send_input: Optional[Callable] = None, on_desk_power: Optional[Callable] = None,
                  on_screen_view: Optional[Callable] = None, screen_view_info: Optional[Callable] = None,
-                 on_connect: Optional[Callable] = None) -> None:
+                 on_connect: Optional[Callable] = None, on_secure_input: Optional[Callable] = None) -> None:
         super().__init__()
         self.setProperty("vernier", "plain")
         self.token = token
@@ -659,6 +659,10 @@ class PeerRow(QWidget):
         self._context_supported = on_desktop_context is not None
         self._on_remove = on_remove
         self._on_connect = on_connect
+        self._on_secure_input = on_secure_input
+        self.secure_input = _button(tr("Secure input"))
+        self.secure_input.hide()
+        self.secure_input.clicked.connect(lambda: self._on_secure_input(self.token))
         self._on_desktop_context = on_desktop_context or (lambda *_: None)
         self._on_desk_power = on_desk_power
         self._on_rename = on_rename or (lambda *_: None)
@@ -980,6 +984,7 @@ class PeerRow(QWidget):
         viewing_layout.setContentsMargins(0, 0, 0, 0)
         viewing_layout.setSpacing(8)
         viewing_layout.addWidget(widgets.detach_widget(self.screen_view))
+        viewing_layout.addWidget(self.secure_input)
         buttons = _plain()
         actions = _Flow(buttons, gap=8)
         for group in (primary, viewing):
@@ -1271,8 +1276,9 @@ class PeerRow(QWidget):
         self.power_group.setVisible(not self._phone and not asking and bool(self.power_switches))
         for key, switch in self.power_switches.items():
             switch.blockSignals(True)
-            switch.setChecked(grant[key])
+            switch.setChecked(grant[key] and peerlist.shares(entry))
             switch.blockSignals(False)
+            switch.setEnabled(self._on_desk_power is not None and peerlist.shares(entry))
             switch.setAccessibleName(tr("{name}: {control}").format(
                 name=label, control=switch.property("setting_caption") or switch.text()))
         self.response_metrics.setVisible(not self._phone and not asking and bool(self.response_metrics.text()))
@@ -1331,6 +1337,9 @@ class PeerRow(QWidget):
         self.screen_view.setEnabled(bool(enabled) and not dormant and not asking)
         self.screen_view.setText(tr('Stop screen view') if viewing else caption[0] if caption else tr('View screen'))
         self.screen_view.setAccessibleName(tr('View screen of {name}').format(name=label))
+        self.secure_input.setVisible(self._on_secure_input is not None and not self._phone and not asking
+                                     and secure_driver.offered(entry))
+        self.secure_input.setAccessibleName(tr("{name}: {control}").format(name=label, control=tr("Secure input")))
         self.context_screen_note.setText(tr('Shares Beamer Pocket only, after approval on your iPhone.')
                                         if entry.get('platform') == 'ios'
                                         else tr('Live screen viewing is unavailable on Android.'))
@@ -1466,7 +1475,7 @@ class MachinesModule(widgets.Module):
                  peer_kind: str = "all", on_pin: Optional[Callable] = None,
                  on_send_input: Optional[Callable] = None, on_desk_power: Optional[Callable] = None,
                  on_screen_view: Optional[Callable] = None, screen_view_info: Optional[Callable] = None,
-                 on_connect: Optional[Callable] = None) -> None:
+                 on_connect: Optional[Callable] = None, on_secure_input: Optional[Callable] = None) -> None:
         super().__init__(tr("Paired phones" if peer_kind == "phone" else "Computers"))
         if peer_kind in {"all", "computer"}:
             self.body.removeWidget(self.eyebrow)
@@ -1477,7 +1486,7 @@ class MachinesModule(widgets.Module):
                            on_desktop_context,
                            on_rename or (lambda *_: None), on_cycle,
                            on_repair or (lambda *_: None), on_pin, on_send_input, on_desk_power,
-                           on_screen_view, screen_view_info, on_connect)
+                           on_screen_view, screen_view_info, on_connect, on_secure_input)
         self.rows: dict = {}
         self.rows_layout = QVBoxLayout()
         # Computer cards stand apart from the pair buttons and from each other, as on the Mac.

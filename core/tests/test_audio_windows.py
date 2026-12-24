@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from core.audio_windows import PCMResampler, WindowsAudioAdapter, WindowsCaptureWorker, _MixedCapture, _read_record
+from core.tests import waiting
 
 
 class WindowsAudioTests(unittest.TestCase):
@@ -425,6 +426,22 @@ class WindowsAudioTests(unittest.TestCase):
         self.assertEqual(launch.call_args.args[0],
                          ['helper.exe', 'capture-live', '42', '48000', str(os.getpid())])
         self.assertTrue(guard.close.called)
+
+    def test_a_capture_helper_reason_read_late_is_still_reported(self):
+        awaited = threading.Event()
+        reason = iter((b'mic capture Start failed', b''))
+        process = Mock()
+        process.poll.return_value = 1
+        process.stdout = io.BytesIO(b'')
+        process.stderr.read = lambda _size: (awaited.wait(), next(reason))[1]
+        with patch('core.audio_windows.subprocess.Popen', return_value=process):
+            worker = WindowsCaptureWorker('helper.exe', 42, guard=Mock())
+        join = worker.stderr_reader.join
+        worker.stderr_reader.join = lambda timeout=None: (awaited.set(), join(timeout))
+        self.addCleanup(worker.close)
+        with patch('core.audio_windows.HELPER_REASON_SECONDS', waiting.HANG_SECONDS), \
+                self.assertRaisesRegex(EOFError, 'mic capture Start failed'):
+            worker.read_frame(5)
 
     def test_worker_close_kills_stall_with_bounded_waits(self):
         worker = WindowsCaptureWorker.__new__(WindowsCaptureWorker)

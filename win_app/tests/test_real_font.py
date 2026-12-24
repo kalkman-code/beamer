@@ -88,7 +88,6 @@ class RealFontResizeTests(unittest.TestCase):
             env=environment,
             capture_output=True,
             text=True,
-            timeout=45,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

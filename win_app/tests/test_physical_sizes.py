@@ -26,6 +26,25 @@ def edid(width=48, height=27):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_invalid_display_snapshot_keeps_the_saved_layout_until_all_screens_are_ready(self):
+        from core import crossing_state
+
+        saved = app_config.migrate(None)
+        screen = Rect(0, 0, 1920, 1080)
+        displays = {"0": screen, "1": Rect(1920, 0, 1280, 720)}
+
+        def update(rectangles):
+            return crossing_state.displays_changed(
+                saved, platform=app_config.CROSSING_PLATFORM,
+                own_displays=physical_sizes.measure(rectangles, screens=[]), now=1)
+
+        saved = update(displays)["settings"]
+        for missing in ({"0": Rect(0, 0, 0, 0)}, {"0": screen, "1": Rect(1920, 0, 0, 720)},
+                        {str(i): Rect(1920*i, 0, 1920, 1080) for i in range(17)}):
+            with self.subTest(count=len(missing)):
+                self.assertEqual(update(missing)["settings"]["layout"], saved["layout"])
+        self.assertTrue(update({"0": screen})["changed"])
+
     def test_windows_scales_screen_size_but_keeps_native_origin(self):
         app = QApplication.instance() or QApplication([])
         screen = SimpleNamespace(geometry=lambda: QRect(1920, 0, 1280, 720),

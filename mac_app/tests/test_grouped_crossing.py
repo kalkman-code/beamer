@@ -244,6 +244,8 @@ class GroupedCrossing(unittest.TestCase):
         self.assertEqual(indices, sorted(indices))
         self.assertEqual(control.fit_map_button.title, 'Fit')
         self.assertEqual(control.match_real_sizes_button.title, 'Match reported screen sizes')
+        self.assertEqual(control.match_real_sizes_button.view.toolTip(),
+                         'Sets each screen to its real size. This replaces sizes you typed in.')
 
         for width in (640, 900, 1800):
             control.window.setFrame_display_(((100000, 100000), (width, 860)), False)

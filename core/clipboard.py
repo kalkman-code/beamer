@@ -59,11 +59,11 @@ _OPT_OUT = {'canincludeinclipboardhistory', 'canuploadtocloudclipboard'}
 
 def validate_exclusions(value):
     if not isinstance(value, (list, tuple)) or len(value) > 128:
-        raise ValueError('Use up to 128 excluded apps.')
+        raise ValueError(N_('Use up to 128 excluded apps.'))
     result = []
     for item in value:
         if not isinstance(item, str) or not item.strip() or len(item) > 255 or any(ord(c) < 32 for c in item):
-            raise ValueError('Enter an app name, executable name or bundle ID.')
+            raise ValueError(N_('Enter an app name, executable name or bundle ID.'))
         item = item.strip()
         if item.casefold() not in {s.casefold() for s in result}:
             result.append(item)

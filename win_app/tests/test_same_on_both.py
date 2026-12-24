@@ -105,6 +105,27 @@ class SameOnBothTest(unittest.TestCase):
         self.assertEqual(capability.scope, 'This computer only.')
         self.assertTrue(self.window.app_setting_rows["Appearance"].control.isVisibleTo(ledger))
 
+    def test_a_corrected_clock_is_settled_when_a_peer_sends_its_settings(self):
+        now, ahead = int(time.time()), int(time.time()) + 400 * 86400
+        own = self.window._config.machine_id
+        settings = app_config.load_settings(self.path)
+        settings.update(name_set_at=ahead, name_by=own)
+        app_config.write_settings(self.path, settings)
+        self.window._config.same_on_both = True
+        self.window._config.same_groups = list(settings_sync.ALL_GROUPS)
+        self.window._config.same_set_at, self.window._config.same_by = ahead, own
+        self.window._config.same_stamps = {"resistance_px": [ahead, own]}
+        self.window._persist()
+        self.sent.clear()
+        message = mac_message(True, now - 50)
+        message["stamps"] = {}
+        self.window._on_settings(protocol.id_text(harness.B), message)
+        stored = app_config.load_settings(self.path)
+        for stamp in (stored["name_set_at"], self.window._config.same_set_at,
+                      self.window._config.same_stamps["resistance_px"][0]):
+            self.assertLessEqual(abs(stamp - now), 60)
+        self.assertTrue(any(abs(data["set_at"] - now) <= 60 for _peer, data in self.sent))
+
     def test_off_by_default_with_each_page_its_own(self):
         self.assertFalse(self.window.same_checks["everything"].isChecked())
         self.assertEqual(set(self.window.same_checks), {"crossing", "design", "ways", "shortcut", "names", "everything"})

@@ -203,7 +203,7 @@ class LibrarySheet(AppKit.NSObject):
             callback()
             self.error.set("")
         except (OSError, TypeError, ValueError) as error:
-            message = str(error)
+            message = tr(str(error))
             self.error.set(message, ink="fault")
             if isinstance(self.window, AppKit.NSWindow) and self.window.isKeyWindow():
                 AppKit.NSAccessibilityPostNotificationWithUserInfo(

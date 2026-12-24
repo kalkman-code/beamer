@@ -10,6 +10,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import QApplication, QLabel
 
 from core import support_matrix
+from core.tests import waiting
 from support_page import SupportPage
 import theme
 
@@ -32,7 +33,7 @@ class SupportPageTests(unittest.TestCase):
         self.page.show()
         # A paragraph's LayoutRequest climbs one container per event pass and restarts the page's
         # zero-delay refit each time (seven passes on the PC), so wait for that refit to run.
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         for passes in itertools.count():
             QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
             self.app.processEvents()

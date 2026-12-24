@@ -37,10 +37,10 @@ if [[ ! "$build_count" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 receipt="$root/SOURCE_SHA.json"
-trap 'rm -f "$receipt"' EXIT
-printf '{\n  "source_sha": "%s",\n  "build_count": %s\n}\n' "$source_sha" "$build_count" > "$receipt"
 output="$root/dist/flatpak/$arch"
 mkdir -p "$output"
+trap 'mv -f "$receipt" "$output/SOURCE_SHA.json"' EXIT
+printf '{\n  "source_sha": "%s",\n  "build_count": %s\n}\n' "$source_sha" "$build_count" > "$receipt"
 flatpak-builder --user --arch="$arch" --install-deps-from=flathub --assumeyes \
     --override-source-date-epoch="$SOURCE_DATE_EPOCH" \
     --disable-rofiles-fuse --force-clean --repo="$output/repo" "$output/build" "$root/uk.co.kalkman.beamer.json"

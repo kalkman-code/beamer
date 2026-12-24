@@ -5,6 +5,7 @@ width and scale because Qt reads scale settings before QApplication is construct
 """
 
 from __future__ import annotations
+import keychain_guard  # noqa: F401
 
 import json
 import os

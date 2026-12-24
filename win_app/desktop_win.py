@@ -14,6 +14,7 @@ import threading
 import time
 from typing import List, Tuple
 
+from core.i18n import tr
 from core.return_edge import Rect
 
 _IS_WINDOWS = sys.platform == "win32"
@@ -107,6 +108,19 @@ class DISPLAY_DEVICE(ctypes.Structure):
                 ("DeviceID", ctypes.c_wchar * 128), ("DeviceKey", ctypes.c_wchar * 128)]
 
 
+def monitor_device(name):
+    first = None
+    for index in range(16):
+        device = DISPLAY_DEVICE()
+        device.cb = ctypes.sizeof(device)
+        if not user32.EnumDisplayDevicesW(name, index, ctypes.byref(device), 1):
+            break
+        if device.DeviceID and device.StateFlags & 1:
+            return device
+        first = first or device
+    return first
+
+
 def local_display_map() -> dict:
     """Hardware interface identities, kept separate from protocol display indices."""
     _require()
@@ -114,10 +128,8 @@ def local_display_map() -> dict:
     def collect(monitor, _dc, _rect, _data):
         info = MONITORINFOEX()
         info.cbSize = ctypes.sizeof(info)
-        device = DISPLAY_DEVICE()
-        device.cb = ctypes.sizeof(device)
-        if user32.GetMonitorInfoW(monitor, ctypes.byref(info)) and user32.EnumDisplayDevicesW(
-                info.szDevice, 0, ctypes.byref(device), 1) and device.DeviceID:
+        device = monitor_device(info.szDevice) if user32.GetMonitorInfoW(monitor, ctypes.byref(info)) else None
+        if device is not None and device.DeviceID:
             ident = "win:" + hashlib.sha256(device.DeviceID.encode("utf-8")).hexdigest()
             r = info.rcMonitor
             rows.append((ident, Rect(r.left, r.top, r.right-r.left, r.bottom-r.top)))
@@ -166,9 +178,12 @@ def local_action_state() -> dict:
 
 def cursor_position() -> Tuple[int, int]:
     _require()
+    import input_injector
+
     point = POINT()
-    if not user32.GetCursorPos(ctypes.byref(point)):
-        raise ctypes.WinError(ctypes.get_last_error())
+    with input_injector.desktop_gate:
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            raise ctypes.WinError(ctypes.get_last_error())
     return point.x, point.y
 
 
@@ -182,25 +197,28 @@ def set_cursor_position(x: int, y: int) -> None:
 def set_cursor_position_with_callback(x: int, y: int, on_placed=None, *, place_if_current=None) -> None:
     """Report blocked placement without claiming that the receiver arrived."""
     _require()
+    import input_injector
+
     x, y = int(x), int(y)
     error = None
     def place():
         nonlocal error
         # Capture here: the ownership guard and foreground queries also call Win32.
-        ctypes.set_last_error(0)
-        if user32.SetCursorPos(x, y):
+        with input_injector.desktop_gate:
+            ctypes.set_last_error(0)
+            placed = user32.SetCursorPos(x, y)
+            error = ctypes.get_last_error() or None
+        if placed:
             _refused_under[0] = None
             if on_placed is not None:
                 on_placed()
             return True
-        error = ctypes.get_last_error() or None
         return False
 
     # The warp and its completion share the receiver's ownership lock.
     result = place_if_current(place) if place_if_current is not None else place()
     if result is not False:
         return
-    import input_injector
 
     blocker = input_injector.foreground_blocker()
     input_injector.report_input_problem(blocker, operation="SetCursorPos", error=error)
@@ -295,9 +313,9 @@ def full_screen_app():
         state.value in _EXCLUSIVE_STATES
         or (state.value == QUNS_BUSY and _foreground_covers_its_monitor())
     ):
-        return _foreground_app_name() or "An app"
+        return _foreground_app_name() or tr("An app")
     if _foreground_is_borderless_fullscreen(hwnd):
-        return _foreground_app_name() or "An app"
+        return _foreground_app_name() or tr("An app")
     return None
 
 

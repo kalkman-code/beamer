@@ -15,6 +15,7 @@ from unittest import mock
 
 from core import crossing_state, profiles, return_edge, ways
 from core.return_edge import Rect
+from core.tests import made_up_time
 from core.tests.crossing_harness import Net, text
 from core.tests.crossing_shells import SHELLS
 from core.tests.responder_harness import entry
@@ -69,6 +70,7 @@ def archived(desk, row):
     return any(item["row"] == profiles.canonical_row(row) for item in desk.settings["crossing_own"]["saved"])
 
 
+@made_up_time.each_test
 class Mesh(unittest.TestCase):
     def setUp(self):
         grace = mock.patch.object(return_edge, "ARRIVAL_GRACE_SECONDS", 0.0)

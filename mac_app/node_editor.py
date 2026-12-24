@@ -209,7 +209,7 @@ class NodeEditor:
             self.add_route.setEnabled_(editable and bool(self.target_display.numberOfItems() and self.target_peer.numberOfItems()))
             self.feedback.setStringValue_('')
         except (ValueError, OSError) as exc:
-            self.feedback.setStringValue_(str(exc))
+            self.feedback.setStringValue_(tr(str(exc)))
         self.refresh()
 
     def _displays(self):
@@ -243,7 +243,7 @@ class NodeEditor:
             self._routes()
             self.feedback.setStringValue_('')
         except ValueError as exc:
-            self.feedback.setStringValue_(str(exc))
+            self.feedback.setStringValue_(tr(str(exc)))
 
     def _remove_route(self):
         index = self._value(self.routes)
@@ -287,7 +287,7 @@ class NodeEditor:
             self.feedback.setStringValue_(tr('Saved locally. The revision becomes active only after acknowledgement.'))
             self.refresh()
         except (ValueError, OSError) as exc:
-            self.feedback.setStringValue_(str(exc))
+            self.feedback.setStringValue_(tr(str(exc)))
 
     def refresh(self):
         try:
@@ -305,4 +305,4 @@ class NodeEditor:
             self.actions['apply'].setEnabled_(bool(child and child.get('status') == 'active'))
             self.actions['release'].setEnabled_(bool(child))
         except (ValueError, OSError) as exc:
-            self.feedback.setStringValue_(str(exc))
+            self.feedback.setStringValue_(tr(str(exc)))

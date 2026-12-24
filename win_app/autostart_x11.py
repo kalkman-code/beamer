@@ -13,13 +13,16 @@ file and so clears them.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
 
+from core.i18n import N_, tr
+
 ENTRY_NAME = "beamer.desktop"
-COMMENT = "Shares one keyboard and mouse between your computers"
+COMMENT = N_("Shares one keyboard and mouse between your computers")
 # The spec's reserved characters: an Exec argument holding any of them must be double-quoted.
 _RESERVED = set(" \t\n\"'\\<>~|&;$*?#()`")
 
@@ -36,8 +39,17 @@ def _entry_path(base: Optional[os.PathLike]) -> Path:
 
 
 def installed_exe() -> Optional[str]:
-    """The exe an entry can start, or None when running from source, where there is none."""
-    return sys.executable if getattr(sys, "frozen", False) else None
+    return sys.executable if getattr(sys, "frozen", False) else _source_launcher(Path(__file__))
+
+
+def _source_launcher(module: Path) -> Optional[str]:
+    app = module.resolve().parents[1]
+    launcher = app.parent.parent / "bin" / "beamer"
+    if (app.parts[-2:] != ("lib", "beamer") or not (app / "VERSION").is_file()
+            or not launcher.is_file() or not os.access(launcher, os.X_OK)):
+        return None
+    found = shutil.which("beamer")
+    return os.path.abspath(found) if found and os.path.samefile(found, launcher) else str(launcher)
 
 
 def can_run_for_current_user() -> bool:
@@ -69,7 +81,7 @@ def entry_text(exe: str) -> str:
         f"Exec={exec_line(exe)}\n"
         "X-GNOME-Autostart-enabled=true\n"
         "NoDisplay=true\n"
-        f"Comment={COMMENT}\n"
+        f"Comment={tr(COMMENT)}\n"
     )
 
 

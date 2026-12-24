@@ -4,6 +4,7 @@ Run from an isolated source snapshot with a synthetic HOME. WIDEWIN_OUT selects
 the render directory; WIDEWIN_CAPTURE_ONLY records an unfixed baseline.
 """
 from __future__ import annotations
+import keychain_guard  # noqa: F401
 
 import json
 import math

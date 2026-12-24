@@ -13,6 +13,7 @@ from unittest import mock
 from core import protocol, receiver
 from core import link as link_module
 from core.link import OutboundLink
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, CAPS, HERE, TOKENS, Machine, Settings, entry, wait_for
 
 LOOPBACK = "127.0.0.1"
@@ -116,6 +117,7 @@ class DialWaitObserver:
                 self._cond.wait(remaining)
 
 
+@made_up_time.each_test
 class ResponseTimeLinkTests(unittest.TestCase):
     def test_idle_probes_survive_full_file_drag_capabilities_and_reconnect(self):
         from core.tests.test_key_routes import native_capabilities
@@ -360,6 +362,7 @@ def scripted_session(connection, token):
     return session, hello
 
 
+@made_up_time.each_test
 class LinkHandshakeTests(unittest.TestCase):
     def setUp(self):
         self.machine = machine_with_peer()
@@ -479,6 +482,7 @@ def other_token():
     return base64.urlsafe_b64encode(bytes((9 + i) % 256 for i in range(32))).decode("ascii").rstrip("=")
 
 
+@made_up_time.each_test
 class LinkRefusalTests(unittest.TestCase):
     def serve(self, script):
         server = Scripted(script)
@@ -584,7 +588,7 @@ class LinkRefusalTests(unittest.TestCase):
         link = self.link(side)
         first_wait = self.waits.wait_next(0)
         self.assertIsNotNone(first_wait, side.states)
-        self.assertIn("under another computer. Use Re-pair on Computers.", side.last_text())
+        self.assertIn("under another computer. Choose Pair again in Computers.", side.last_text())
         self.assertEqual(side.peer().get("dormant_reason"), "wrong_id")
         seen = server.connections
         link._wake.set()
@@ -622,7 +626,7 @@ class LinkRefusalTests(unittest.TestCase):
         before_forgotten = self.waits.count()
         now[0] += link_module.FORGOTTEN_AFTER_SECONDS
         self.assertTrue(wait_for(lambda: "no longer has this pairing" in (side.last_text() or ""), 5.0), side.states)
-        self.assertEqual(side.last_text(), "Far no longer has this pairing. Use Re-pair on Computers.")
+        self.assertEqual(side.last_text(), "Far no longer has this pairing. Choose Pair again in Computers.")
         self.assertEqual(side.peer().get("dormant_reason"), "forgotten")
         seen = server.connections
         slow_wait = self.waits.wait_next(
@@ -664,6 +668,31 @@ class LinkRefusalTests(unittest.TestCase):
         self.assertTrue(self.seen(side, before + 3), side.states)
         self.assertTrue(all("no longer has this pairing" not in text for _up, text in side.states))
 
+    def test_a_pc_that_answers_the_preamble_and_closes_for_hours_still_has_this_pairing(self):
+        def script(connection):
+            session = protocol.LinkSession(TOKENS[B], protocol.ROLE_RESPONDER)
+            session.accept_preamble(protocol.recv_link_preamble(connection, time.monotonic() + 5))
+            connection.sendall(session.preamble())
+
+        server = self.serve(script)
+        side = Side(None, linked=True, platform="windows")
+        side.peer()["port"] = server.port
+        now = [1000.0]
+
+        def factory(address, timeout):
+            if address[1] == link_module.SECURE_DESKTOP_PORT:
+                raise ConnectionRefusedError(errno.ECONNREFUSED, "refused")
+            return socket.create_connection(address, timeout=timeout)
+
+        self.link(side, clock=lambda: now[0], socket_factory=factory)
+        self.assertTrue(self.seen(side, 2), side.states)
+        now[0] += 10 * link_module.FORGOTTEN_AFTER_SECONDS
+        before = len(side.states)
+        self.assertTrue(self.seen(side, before + 3), side.states)
+        self.assertEqual({text for _up, text in side.states}, {
+            "Lost the link to Far. If Windows is waiting for a sign-in or permission, use the keyboard on Far."})
+        self.assertIsNone(side.peer().get("dormant_reason"))
+
     def test_a_machine_never_linked_that_closes_unanswered_is_never_said_to_have_removed_this_one(self):
         server, side, now = self.closing_peer(linked=False)
         self.link(side, clock=lambda: now[0])
@@ -680,7 +709,7 @@ class LinkRefusalTests(unittest.TestCase):
             server.hold(connection)
 
         server = self.serve(script)
-        side = Side(None)
+        side = Side(None, linked=False)
         side.peer()["port"] = server.port
         self.link(side)
         self.assertTrue(wait_for(lambda: side.states))
@@ -703,6 +732,7 @@ class LinkRefusalTests(unittest.TestCase):
         self.assertEqual(side.ups, [])
 
 
+@made_up_time.each_test
 class LocalStopReadErrorTests(unittest.TestCase):
     def test_a_read_error_from_local_stop_reports_off_and_keeps_the_down_callback(self):
         machine = machine_with_peer()
@@ -793,6 +823,7 @@ class LocalStopReadErrorTests(unittest.TestCase):
 
 
 
+@made_up_time.each_test
 class LinkLiveTests(unittest.TestCase):
     def setUp(self):
         self.machine = machine_with_peer()
@@ -816,7 +847,7 @@ class LinkLiveTests(unittest.TestCase):
                                ("o", False), ("o", True), ("o", False)):
                 self.assertTrue(self.link.send_input(protocol.key_msg("keydown" if down else "keyup", name)))
                 expected.append(("key", name, down))
-        self.assertTrue(wait_for(lambda: self.link._last_ack_seq == len(expected)))
+        self.assertTrue(wait_for(lambda: self.link._last_ack_seq == len(expected), 10.0))
         self.assertEqual(self.machine.injected(), expected)
 
     def test_send_input_numbers_from_one_and_the_responder_injects_for_its_owner(self):
@@ -955,6 +986,7 @@ def protocol_id(ident):
     return ident
 
 
+@made_up_time.each_test
 class LinkLivenessTests(unittest.TestCase):
     def test_a_silent_peer_ends_the_link_after_two_seconds(self):
         from core import link_trace
@@ -976,13 +1008,15 @@ class LinkLivenessTests(unittest.TestCase):
             began = link._last_rx
             self.assertTrue(wait_for(lambda: any(not up and "stopped responding" in text
                                                  for up, text in side.states), 5.0), side.states)
+            silent = time.monotonic() - began
             self.assertTrue(wait_for(lambda: dump.called), "idle timeout left no stall record")
             dump.assert_called_once_with(link.peer_id, "link_lost")
             trace = link._timing.trace.snapshot("link_lost", "test")
             deadlines = [event for event in trace["events"] if event[1] == "silence_deadline"]
             self.assertEqual(len(deadlines), 1)
             self.assertGreaterEqual(deadlines[0][-1], int(link_module.SILENCE_SECONDS * 1e9))
-        self.assertGreaterEqual(time.monotonic() - began, 1.5)
+        self.assertGreaterEqual(silent, 2.0)
+        self.assertLess(silent, 2.3)
         self.assertFalse(link.live())
 
 
@@ -1080,6 +1114,7 @@ class FakeClock:
         return self.now
 
 
+@made_up_time.each_test
 class AckStallTests(unittest.TestCase):
     def test_a_blocked_clipboard_callback_is_included_in_ack_stall_credit(self):
         clock = FakeClock()
@@ -1202,6 +1237,7 @@ class AckStallTests(unittest.TestCase):
         self.assertFalse(machine.responder.driven)
 
 
+@made_up_time.each_test
 class LinkFollowTests(unittest.TestCase):
     def link(self, clock, tried):
         side = Side(None)
@@ -1327,6 +1363,7 @@ class LinkFollowTests(unittest.TestCase):
         self.assertEqual(side.peer()["host"], LOOPBACK)
 
 
+@made_up_time.each_test
 class LinkTunnelTests(unittest.TestCase):
     def test_an_unreachable_host_falls_back_to_the_tunnel(self):
         import errno
@@ -1344,6 +1381,7 @@ class LinkTunnelTests(unittest.TestCase):
         self.assertTrue(link.via_tunnel)
 
 
+@made_up_time.each_test
 class LinkHeldTests(unittest.TestCase):
     def test_held_us_is_taken_off_the_sample_and_never_goes_below_zero(self):
         def script(connection):
@@ -1369,6 +1407,7 @@ class LinkHeldTests(unittest.TestCase):
         self.assertEqual(link.round_trips(), [0.0])
 
 
+@made_up_time.each_test
 class LinkReviewFindingsTests(unittest.TestCase):
     """What the cold review of the first version found, each shown failing before it was fixed."""
 
@@ -1609,6 +1648,7 @@ class LinkReviewFindingsTests(unittest.TestCase):
         self.assertFalse(link.peer_locked)
 
 
+@made_up_time.each_test
 class LinkFramingTests(unittest.TestCase):
     def serve(self, after_welcome):
         def script(connection):
@@ -1757,6 +1797,7 @@ class LinkFramingTests(unittest.TestCase):
         self.assertEqual(len(side.messages), 1)
 
 
+@made_up_time.each_test
 class GeminiFindingsTests(unittest.TestCase):
     def test_a_link_that_is_down_refuses_what_its_capabilities_would_have_dropped(self):
         side = Side(None)
@@ -1793,6 +1834,7 @@ class GeminiFindingsTests(unittest.TestCase):
         self.assertEqual(link.pending(), 3)
 
 
+@made_up_time.each_test
 class RoundTripLogTests(unittest.TestCase):
     """Section 9: every 60 seconds while input is on the link, the count, median, 95th percentile,
     largest and mean held_us of the round trips measured since the last line."""
@@ -1846,6 +1888,7 @@ class RoundTripLogTests(unittest.TestCase):
             self.link._tick(220.2)
 
 
+@made_up_time.each_test
 class LinkHardwareTests(unittest.TestCase):
     """`hw` in the hello is the address on the interface towards the host this link dials."""
 

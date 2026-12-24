@@ -1,5 +1,6 @@
 """Run one synthetic test module against bundled production code."""
 
+from tools import keychain_guard  # noqa: F401
 import argparse
 import json
 import sys

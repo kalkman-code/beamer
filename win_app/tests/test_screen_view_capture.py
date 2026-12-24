@@ -11,6 +11,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
+from core.tests import waiting
 
 
 class ScreenCaptureTests(unittest.TestCase):
@@ -70,7 +71,7 @@ class ScreenCaptureTests(unittest.TestCase):
         with patch.object(source, '_approve_wayland', return_value=True) as approve, patch.object(
                 source, '_session_safe', return_value=True):
             source.request('Synthetic peer (0123)', answers.append)
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while not answers and time.monotonic() < deadline:
                 self.app.processEvents()
                 time.sleep(.01)
@@ -92,7 +93,7 @@ class ScreenCaptureTests(unittest.TestCase):
         with patch.object(source, "_session_safe", return_value=True), patch.object(
                 source, "_approve_wayland", side_effect=AssertionError("unexpected Beamer prompt")):
             source.request("Computer", answers.append, remembered="wayland-portal", persist=True)
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while not answers and time.monotonic() < deadline:
                 self.app.processEvents()
                 time.sleep(.01)
@@ -105,17 +106,17 @@ class ScreenCaptureTests(unittest.TestCase):
         portal, started, released, answers = Mock(), threading.Event(), threading.Event(), []
         def choose(selection):
             started.set()
-            released.wait(2)
+            released.wait(waiting.HANG_SECONDS)
             return [('late', 'Screen')]
         portal.screens.side_effect = choose
         source._wayland = portal
         with patch.object(source, '_approve_wayland', return_value=True), patch.object(
                 source, '_session_safe', return_value=True):
             source.request('Synthetic peer', answers.append)
-            self.assertTrue(started.wait(1))
+            self.assertTrue(waiting.happened(started))
             source.stop()
             released.set()
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while not answers and time.monotonic() < deadline:
                 self.app.processEvents()
                 time.sleep(.01)

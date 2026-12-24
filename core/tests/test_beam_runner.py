@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from core.beam_runner import FlowRunner, RecordingAdapter, RunAbort, StepFailure
+from core.tests import made_up_time
 
 
 def action(*steps):
@@ -16,6 +17,7 @@ def branch(condition, then, otherwise=()):
     return {'kind': 'if', 'condition': condition, 'then': list(then), 'else': list(otherwise)}
 
 
+@made_up_time.each_test
 class BeamRunnerTests(unittest.TestCase):
     def test_operational_failure_is_visible_to_the_immediately_following_result_branch(self):
         adapter = RecordingAdapter(fail_on=('open_app',))

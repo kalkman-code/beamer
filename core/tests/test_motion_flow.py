@@ -8,10 +8,12 @@ import queue
 from types import SimpleNamespace
 
 from core import link as link_module, owner, protocol
+from core.tests import made_up_time
 from core.tests.app_methods import load_methods
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class MotionFlowTests(unittest.TestCase):
     def test_non_motion_queue_and_clipboard_barriers_do_not_consult_motion_capabilities(self):
         sender_type = load_methods("win_app/sender.py", "LinkSender", ["_queue", "_deliver", "_merged_move"],

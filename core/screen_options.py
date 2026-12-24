@@ -19,6 +19,12 @@ def normalise_landing(value):
             and mode in ("off", "always")}
 
 
+def display_at(display_map, point):
+    x, y = point
+    return next((key for key, rect in display_map.items()
+                 if rect.x <= x < rect.x + rect.width and rect.y <= y < rect.y + rect.height), None)
+
+
 def landing_mode(overrides, display, default):
     if display is not None and isinstance(overrides, dict):
         choice = overrides.get(display)

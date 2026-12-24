@@ -16,12 +16,14 @@ import time
 import weakref
 
 from core import feature_flags
-from core.audio_devices import OutputMonitor, OUTPUT_MONITOR_RETRY_SECONDS, default_endpoint
+from core.audio_devices import OutputMonitor, OUTPUT_MONITOR_RETRY_SECONDS, default_endpoint, without_frames
 from core.audio_apps import ALL_APPS
+from core.audio_mutes import SpeakerMutes
 
 FRAME_BYTES = 1920
 NO_WINDOW = 0x08000000
 MAX_SOURCES = 4
+MUTE_SECONDS = 1.5
 # Process loopback leaves short holes in its capture clock where a render stream stops or
 # starts. Fill holes up to this length with silence so each 10 ms frame still stands for
 # 10 ms; anything longer is a clock reset and restarts the timeline.
@@ -115,48 +117,99 @@ def _cable_render(renders, recording):
     return matching[0] if len(matching) == 1 else None
 
 
-class _WindowsLocalSpeakerMute:
-    """Mute the default Windows render endpoint while streaming and restore prior state."""
+class _SpeakerMuteHold:
 
-    def __init__(self, helper, *, runner=None):
+    def __init__(self, command, mutes, popen):
+        self.muted = self.undone = False
+        self._mark = mutes.new_mark()
+        environment = {key: value for key, value in os.environ.items() if key != 'BEAMER_MUTE_MARK'}
+        if self._mark is not None:
+            environment['BEAMER_MUTE_MARK'] = mutes.mark_file(self._mark)
+        self.claimed, self.ended = threading.Event(), threading.Event()
+        self._mutes = mutes
+        try:
+            self._process = popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  creationflags=NO_WINDOW, close_fds=True, env=environment)
+        except OSError:
+            mutes.drop_mark(self._mark)
+            raise
+        threading.Thread(target=self._watch, name='beamer-speaker-mute', daemon=True).start()
+
+    def _read(self):
+        value = json.loads(self._process.stdout.readline(4096) or b'{}')
+        return value if isinstance(value, dict) else {}
+
+    def _watch(self):
+        device = None
+        try:
+            claim = self._read()
+            if claim.get('muted') is True:
+                identity, level = claim['id'], float(claim['level'])
+                self._mutes.hold(identity, level, self._mark)
+                device = identity
+                self.muted = True
+                self.claimed.set()
+                self.undone = self._read().get('undone') is True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        finally:
+            if device is not None:
+                self._mutes.release(device, self.undone)
+            else:
+                self._mutes.drop_mark(self._mark)
+            self.claimed.set()
+            self.ended.set()
+            self._process.stdout.close()
+            self._process.wait()
+
+    def let_go(self):
+        try:
+            self._process.stdin.close()
+        except OSError:
+            pass
+
+
+class _WindowsLocalSpeakerMute:
+
+    def __init__(self, helper, *, mutes=None, popen=None, runner=None):
         self._helper = helper
+        self._mutes = mutes or SpeakerMutes()
+        self._popen = popen or subprocess.Popen
         self._runner = runner or subprocess.run
-        self._muted_by_us = False
+        self._hold = None
         self._lock = threading.Lock()
 
-    def _run(self, arguments):
-        return self._runner([self._helper, *arguments], capture_output=True, text=True,
-                            timeout=1.5, check=False, creationflags=NO_WINDOW)
+    def undo(self, device, level):
+        try:
+            result = self._runner([self._helper, 'mute-undo', device, f'{level:.6f}'], capture_output=True, text=True,
+                                  timeout=MUTE_SECONDS, check=False, creationflags=NO_WINDOW)
+            return result.returncode == 0 and json.loads(result.stdout or '{}').get('undone') is True
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            return False
 
     def acquire(self):
         with self._lock:
-            if self._muted_by_us:
+            if self._hold is not None:
                 return True
+            self._mutes.undo(self.undo, now=True)
             try:
-                state = self._run(['mute-local-get'])
-                if state.returncode != 0:
-                    return False
-                data = json.loads((state.stdout or '').strip() or '{}')
-                if data.get('muted') is True:
-                    return False
-                muted = self._run(['mute-local-set', '1'])
-                if muted.returncode == 0:
-                    self._muted_by_us = True
-                    return True
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
-            return False
+                hold = _SpeakerMuteHold([self._helper, 'mute-hold'], self._mutes, self._popen)
+            except OSError:
+                return False
+            hold.claimed.wait(MUTE_SECONDS)
+            if not hold.muted:
+                hold.let_go()
+                return False
+            self._hold = hold
+            return True
 
     def restore(self):
         with self._lock:
-            if not self._muted_by_us:
-                return False
-            self._muted_by_us = False
-            try:
-                restored = self._run(['mute-local-set', '0'])
-                return restored.returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                return False
+            hold, self._hold = self._hold, None
+        if hold is None:
+            return False
+        hold.let_go()
+        return hold.ended.wait(MUTE_SECONDS) and hold.undone
 
 
 class WindowsAudioTask:
@@ -628,7 +681,7 @@ class WindowsCaptureWorker:
                     produced = 0
                 emit(resampler.feed(pcm))
         except (EOFError, OSError, ValueError) as error:
-            self._error = error
+            self._error = without_frames(error)
             self._fatal = not isinstance(error, EOFError)
             if self._fatal:
                 try:
@@ -650,6 +703,8 @@ class WindowsCaptureWorker:
                 raise EOFError('Programme mute helper stopped' + (': ' + details if details else ''))
             if self._fatal or (self._error is not None and self.records.empty()):
                 error = self._error
+                if self.stderr_reader is not None:
+                    self.stderr_reader.join(HELPER_REASON_SECONDS)
                 details = bytes(self._stderr).decode('utf-8', 'replace').strip()[:512]
                 self.close()
                 raise EOFError(str(error) + (': ' + details if details else ''))
@@ -744,14 +799,29 @@ class _MixedCapture:
                     self._on_close()
 
 
+class OutputInvalidatedError(EOFError):
+    pass
+
+
+STATUS_FIELDS = ('endpoint_capacity', 'endpoint_padding', 'native_expired', 'native_underruns',
+                 'max_hold_ms', 'max_loop_ms')
+
+PLAYBACK_LIMIT_NS = 60_000_000
+HELPER_REASON_SECONDS = 2.0
+PLAYBACK_QUEUE_RECORDS = PLAYBACK_LIMIT_NS // 10_000_000
+
+
 class WindowsPlaybackWorker:
     """Bounded PCM transport; a blocked Windows pipe never stalls the audio mixer."""
 
     def __init__(self, helper, output_id, *, startup_timeout=5.0):
         self.closed = threading.Event()
         self.ready = threading.Event()
-        self.records = queue.Queue(maxsize=2)
+        self.records = queue.Queue(maxsize=PLAYBACK_QUEUE_RECORDS)
         self.expired = self.written = 0
+        self.queue_full = self.past_deadline = 0
+        self._status = {}
+        self._last_drop = {}
         self._error = None
         self._stderr = bytearray()
         self._close_lock = threading.Lock()
@@ -777,21 +847,34 @@ class WindowsPlaybackWorker:
             if _exact(self.process.stdout, 6) != b'ready\n':
                 raise OSError('Windows audio output refused the selected endpoint')
             self.ready.set()
-            self.process.stdout.read(1)
+            while line := self.process.stdout.readline(256):
+                self._read_status(line)
             if not self.closed.is_set():
                 self._error = OSError('Windows audio output device was lost')
         except (EOFError, OSError, ValueError) as error:
             if not self.closed.is_set():
-                self._error = error
+                self._error = without_frames(error)
         finally:
             self.ready.set()
 
+    def _read_status(self, line):
+        name, *values = line.split()
+        if name == b'status' and len(values) == len(STATUS_FIELDS) and all(value.isdigit() for value in values):
+            self._status = dict(zip(STATUS_FIELDS, map(int, values)))
+
+    def playback_counters(self):
+        return dict(detail=dict(self._status, queue_full=self.queue_full, past_deadline=self.past_deadline,
+                                expired=self.expired, **self._last_drop))
+
+    def _record_drop(self):
+        status = self._status
+        self._last_drop = dict(drop_expired=self.expired,
+                               drop_endpoint_capacity=status.get('endpoint_capacity', 0),
+                               drop_endpoint_padding=status.get('endpoint_padding', 0))
+
     def _drain_stderr(self):
         try:
-            while not self.closed.is_set():
-                block = self.process.stderr.read(1024)
-                if not block:
-                    break
+            while block := self.process.stderr.read(1024):
                 self._stderr.extend(block)
                 del self._stderr[:-4096]
         except (OSError, ValueError):
@@ -799,7 +882,11 @@ class WindowsPlaybackWorker:
 
     def _check_alive(self):
         if self.closed.is_set() or self._error is not None or self.process.poll() is not None:
+            if self.errors.ident is not None:
+                self.errors.join(.1 if self.process.poll() is None else HELPER_REASON_SECONDS)
             details = bytes(self._stderr).decode('utf-8', 'replace').strip()[:512]
+            if '"hresult":"0x88890004"' in details:
+                raise OutputInvalidatedError('Windows audio output device was invalidated')
             raise EOFError('Windows audio output device was lost' + (': ' + details if details else ''))
 
     def _write(self):
@@ -824,7 +911,7 @@ class WindowsPlaybackWorker:
                     raise OSError('Partial Windows playback record')
                 self.written += 1
         except (EOFError, OSError, ValueError) as error:
-            self._error = error
+            self._error = without_frames(error)
             if not self.closed.is_set():
                 self.close()
         finally:
@@ -834,7 +921,7 @@ class WindowsPlaybackWorker:
                     self.audio_scheduling_released = True
                 except OSError as error:
                     self.audio_scheduling_released = False
-                    self._error = error
+                    self._error = without_frames(error)
                     if not self.closed.is_set():
                         self.close()
 
@@ -846,12 +933,16 @@ class WindowsPlaybackWorker:
             raise ValueError('Expected monotonic nanosecond playback deadline')
         now = time.monotonic_ns()
         if deadline <= now:
+            self.past_deadline += 1
+            self._record_drop()
             return False
-        if deadline - now > 60_000_000:
+        if deadline - now > PLAYBACK_LIMIT_NS:
             raise ValueError('Playback deadline exceeds native queue limit')
         try:
             self.records.put_nowait((deadline, pcm))
         except queue.Full:
+            self.queue_full += 1
+            self._record_drop()
             return False
         return True
 
@@ -878,6 +969,7 @@ class WindowsPlaybackWorker:
 
 PROCESS_LOOPBACK_MIN_BUILD = 20348
 PROCESS_LOOPBACK_EXCLUDE_BUILD = 20438
+WINDOWS_11_BUILD = 22000
 
 
 def windows_build_number():
@@ -905,10 +997,18 @@ def windows_process_loopback_capability(build=None):
     )
 
 
+def windows_sound_limit(build=None):
+    cap = windows_process_loopback_capability(build)
+    too_old = cap['build'] is not None and cap['build'] < WINDOWS_11_BUILD and not cap['exclude_verified']
+    return 'windows_11_required' if too_old else ''
+
+
 class WindowsAudioAdapter:
-    def __init__(self, helper=None, *, local_mute_factory=None):
+    def __init__(self, helper=None, *, local_mute_factory=None, mutes=None):
         self.helper = str(helper or Path(getattr(sys, '_MEIPASS', Path(sys.executable).parent)) / 'windows_audio.exe')
-        self._local_mute_factory = local_mute_factory or (lambda: _WindowsLocalSpeakerMute(self.helper))
+        self._mutes = mutes or SpeakerMutes()
+        self._local_mute_factory = local_mute_factory or (
+            lambda: _WindowsLocalSpeakerMute(self.helper, mutes=self._mutes))
         self.sources = ()
         self._names = {}
         self._consented = False
@@ -927,6 +1027,9 @@ class WindowsAudioAdapter:
 
     def _available(self):
         return sys.platform == 'win32' and os.path.isfile(self.helper)
+
+    def installed(self):
+        return self._available()
 
     def _helper_images(self):
         return frozenset(('windows_audio.exe', Path(self.helper).name.casefold()))
@@ -1022,7 +1125,10 @@ class WindowsAudioAdapter:
                 self._monitor_retry_at = now + OUTPUT_MONITOR_RETRY_SECONDS
                 self._output_monitor = OutputMonitor([self.helper, 'outputs-watch'],
                     on_change=self._outputs_changed, creationflags=NO_WINDOW)
-            return self._output_monitor.snapshot()
+            outputs = self._output_monitor.snapshot()
+            self._mutes.devices_changed((row['id'] for row in outputs),
+                                        _WindowsLocalSpeakerMute(self.helper).undo)
+            return outputs
 
     def set_outputs_changed(self, callback):
         self._outputs_changed = callback
@@ -1119,6 +1225,10 @@ class WindowsAudioAdapter:
         with self._lock:
             return 'ready' if (not self._closed and self._available()) else 'unavailable'
 
+    @property
+    def sound_limit(self):
+        return windows_sound_limit() if feature_flags.AUDIO_SWITCH_ENABLED else ''
+
     def snapshot(self):
         with self._lock:
             available = not self._closed and self._available()
@@ -1143,6 +1253,7 @@ class WindowsAudioAdapter:
                         mic_outputs=mic_outputs,
                         mic_inputs=[row for row in self.enumerate_mic_inputs() if _physical_endpoint(row)] if available else [],
                         windows_build=cap['build'],
+                        sound_limit=self.sound_limit,
                         windows_exclude_verified=cap['exclude_verified'],
                         supports_duplex_all_apps=(feature_flags.AUDIO_SWITCH_ENABLED and loopback_ok
                                                   and cap['exclude_verified']),

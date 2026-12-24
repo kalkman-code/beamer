@@ -636,7 +636,7 @@ def follow_note(rows):
     return tr(OLD_PEER_NOTE if NEEDS_DESIGN_SYNC in reasons else DESIGN_UNAVAILABLE)
 
 
-STOP_FOLLOWING = "Stop following"
+STOP_FOLLOWING = N_("Stop following")
 
 
 def follow_lock(following, same_on, desktops):
@@ -734,6 +734,34 @@ def _normalise_design(values, default_size=False):
         values.update(effect_size_fraction=fraction, effect_size=size)
 
 
+def _stamps_in(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if type(item) is int and (key == "set_at" or key.endswith("_set_at")):
+                yield value, key, value.get(key[:-len("set_at")] + "by", "")
+            else:
+                yield from _stamps_in(item)
+    elif isinstance(value, list):
+        if len(value) == 2 and type(value[0]) is int and isinstance(value[1], str) and _id(value[1]) is not None:
+            yield value, 0, value[1]
+        else:
+            for item in value:
+                yield from _stamps_in(item)
+
+
+def settle_clock(settings, data, own_id, now=None):
+    now = int(time.time() if now is None else now)
+    if not _valid_envelope(data, now) or not data["on"] or not isinstance(data.get("stamps"), dict):
+        return False
+    ahead = [(holder, key, by) for holder, key, by in _stamps_in(settings) if holder[key] > now + DAY]
+    if (not ahead or any(by not in ("", own_id) for _holder, _key, by in ahead)
+            or any(holder[key] > now + DAY for holder, key, _by in _stamps_in(data))):
+        return False
+    for holder, key, _by in ahead:
+        holder[key] = now
+    return True
+
+
 def next_stamp(held, now):
     """The stamp for a change made here: now, or one past the stamp held if that is not older.
     Two changes in one second would otherwise tie and the second be ignored at the other end, and
@@ -756,6 +784,8 @@ def policy_stamp(same_set_at, now, *, stamps=None, design_set_at=0):
 def rename_peer(entry, text, by, now=None):
     """The fields to store for a local rename of a paired machine."""
     now = time.time() if now is None else now
+    if text.strip() and text.strip() == (entry.get("label") or entry.get("name")):
+        return {}
     return {"label": text.strip()[:64],
             "label_set_at": next_stamp(entry.get("label_set_at", 0), now),
             "label_by": by}
@@ -1088,7 +1118,7 @@ MASTER_DETAILS = {
 # Where each group's own switch now lives, as the master's table says it and links to it.
 GROUP_HOMES = {
     "crossing": ("crossing", N_("Share crossing resistance and drag protection in Crossing")),
-    "shortcut": ("crossing", N_("Share switching shortcuts in Crossing")),
+    "shortcut": ("crossing", N_("Share the switching shortcut in Crossing")),
     "design": ("design", N_("Share design settings in Design")),
     "names": ("computers", N_("Share computer names in Computers")),
     "ways": ("crossing", N_("Share crossing ways and profiles in Crossing")),

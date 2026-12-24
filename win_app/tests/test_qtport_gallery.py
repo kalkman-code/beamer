@@ -230,7 +230,7 @@ class QtPortGalleryTests(unittest.TestCase):
                     note = self.window.colour_note.text()
                     self.assertNotIn("Colours the", note)
                     self.assertNotIn("This design follows", note)
-                    self.assertIn(i18n.tr("This design follows another computer; choose Own design to edit."), note)
+                    self.assertIn(i18n.tr("This design follows another computer. Choose None in Match design with to edit."), note)
         finally:
             i18n.install("en")
 

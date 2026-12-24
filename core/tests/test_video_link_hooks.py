@@ -3,6 +3,7 @@
 import unittest
 
 from core import protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, Machine, entry, wait_for
 from core.tests.test_audio_link_hooks import AudioHooks
 from core.tests.test_link import Side
@@ -15,6 +16,7 @@ class VideoHooks(AudioHooks):
         super().attach(*args)
 
 
+@made_up_time.each_test
 class VideoLinkTests(unittest.TestCase):
     def connection(self):
         inbound, outbound = VideoHooks(), VideoHooks()

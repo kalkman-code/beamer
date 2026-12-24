@@ -10,6 +10,7 @@ import logging
 import AppKit
 import Quartz
 
+import mac_permissions
 import macos_compat
 import motion
 import theme
@@ -129,6 +130,7 @@ class SetupCard:
         self.control = control
         self.flow = flow if flow is not None else setup_flow(control)
         self.current = None
+        self.relaunch_needed = False
         module = widgets.Module(spacing=10)
         self.view = module.view
         self.view.layer().setCornerRadius_(tokens.RADIUS["section"])
@@ -188,7 +190,11 @@ class SetupCard:
                 description = tr("Lets Beamer read this keyboard and trackpad, to send them to another computer.")
         self.text.set(description)
         shown = self.actions[view.key]
-        if shown is self.grant:
+        self.relaunch_needed = self._needs_relaunch(view.key)
+        if self.relaunch_needed:
+            self.text.set(tr("Relaunch Beamer to finish"))
+            self.grant.set_title(tr("Relaunch"))
+        elif shown is self.grant:
             self.grant.set_title(permission_title(self.flow.record, view.key))
         self.skip_help.set(tr(first_setup.SKIP_ALL_HELP if view.total == 1 else first_setup.SKIP_HELP))
         for button in (self.grant, self.local_network, self.pair):
@@ -198,6 +204,10 @@ class SetupCard:
         motion.set_hidden_now(self.skip.view, view.total == 1)
         motion.set_hidden_now(self.skip_all.view, view.total != 1)
 
+    def _needs_relaunch(self, key):
+        return (self.actions[key] is self.grant
+                and self.control._permission_state(key) == mac_permissions.GRANTED_NEEDS_RELAUNCH)
+
     def run_again(self):
         self.flow.reopen()
         self.refresh()
@@ -205,6 +215,9 @@ class SetupCard:
 
     def _grant(self):
         key = self.current.key if self.current is not None else None
+        if key is not None and self._needs_relaunch(key):
+            self.control.relaunch_(None)
+            return
         if key in ("accessibility", "post_event", "input_monitoring"):
             self.control._setup_card_request(key)
         elif key == "screen_recording":

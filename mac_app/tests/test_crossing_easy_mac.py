@@ -107,9 +107,7 @@ class CrossingEasyMacTests(Page):
         canvas.show_layout(tiles, states, labels, own, multi_peer)
         canvas._draw(False)
 
-        # Fix 1: no always-on padlocks inside unlocked tiles; lock glyphs appear only when locked.
         self.assertTrue(all(btn.isHidden() for btn in canvas.padlocks.values()))
-        self.assertTrue(all(layer.isHidden() for layer in canvas.lock_glyph_layers.values()))
 
         screens = [layer for layer in canvas.display_layers[multi_peer] if not layer.isHidden()]
         self.assertEqual(
@@ -149,10 +147,10 @@ class CrossingEasyMacTests(Page):
         self.assertEqual([str(l.string()) for l in canvas.display_number_layers[own]], ["1"])
         self.assertEqual([str(l.string()) for l in canvas.display_number_layers[single_peer]], ["1"])
 
-        # Locking a screen shows only the tiny lock glyph and reserves right gutter.
-        canvas.locked_at = lambda machine, display: machine == own and str(display) == "0"
+        canvas.on_screen_lock = lambda *_key: None
+        canvas.setFrame_(((0, 0), (960, 390)))
         canvas._draw(False)
-        self.assertFalse(canvas.lock_glyph_layers[(own, "0")].isHidden())
+        self.assertFalse(canvas.padlocks[(own, "0")].isHidden())
 
     def test_easy_edge_popover_edits_edge_thirds_corners_notch_and_screen_lock(self):
         window = self._window()

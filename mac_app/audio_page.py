@@ -852,9 +852,13 @@ class AudioPage:
         self.more.view.scrollRectToVisible_(self.more.view.bounds())
 
     def focus_output(self):
-        self.output.scrollRectToVisible_(self.output.bounds())
-        if self.output.window() is not None and self.output.window().isKeyWindow():
-            self.output.window().makeFirstResponder_(self.output)
+        self.focus_choice('output')
+
+    def focus_choice(self, field):
+        control = self._choices[field]
+        control.scrollRectToVisible_(control.bounds())
+        if control.window() is not None and control.window().isKeyWindow():
+            control.window().makeFirstResponder_(control)
 
     def _choose(self, field, index):
         if 0 <= index < len(self._items[field]):
@@ -951,7 +955,8 @@ class AudioPage:
             return self._update_prefs(lambda prefs: desktop_preferences(dict(prefs, app_routes={}, other_apps={})))
         peer_id = (desktop_preferences(self._settings().get('audio_follow'))['local_route']
                    if row_id == 'local' else row_id)
-        self.automatic.perform_switch_action(peer_id, action, reason, owner)
+        self.automatic.perform_switch_action(
+            peer_id, action, reason, owner, **({'sending': True} if row_id == 'local' else {}))
 
     def _rebuild_peer_rows(self, peer_models):
         order = tuple(row.id for row in peer_models)
@@ -1070,7 +1075,7 @@ class AudioPage:
         for peer_model in model.peer_rows:
             row = self._peer_rows.get(peer_model.id)
             if row is not None:
-                row.update(peer_model, enabled=enabled, only=model.mix.only)
+                row.update(peer_model, enabled=enabled and peer_model.available, only=model.mix.only)
         self._peers_row.view.setHidden_(not model.peer_rows)
         show_empty = not model.has_peers
         if self._empty_peers_shown is not show_empty:

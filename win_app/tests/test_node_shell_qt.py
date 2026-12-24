@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -258,18 +258,31 @@ class NodeShellTests(unittest.TestCase):
         self.assertTrue(run.call_args.kwargs['hidden'])
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_corrupt_role_stops_before_migration_or_instance_claim(self):
+    def test_corrupt_role_opens_recovery_without_migration_or_full_window(self):
         import kvm_bridge_win
         import app_beam_capture
         self.path.write_text('{')
         args = SimpleNamespace(config=self.path, hidden=True, node_relaunch=False, node_qualify=None,
-                               relaunched=False, identify_x11=None)
+                               relaunched=False, identify_x11=None, task_start=False)
+        run = Mock()
         with patch.object(kvm_bridge_win, 'parse_args', return_value=args), \
                 patch.object(app_beam_capture, 'dispatch_native_worker', return_value=False), \
-                patch.object(kvm_bridge_win.portable_runtime, 'initialise', side_effect=AssertionError('Full portable startup')), \
-                patch.object(kvm_bridge_win, '_claim_instance', side_effect=AssertionError('Claim before role validation')):
-            with self.assertRaises(SystemExit):
-                kvm_bridge_win.main()
+                patch.object(kvm_bridge_win.portable_runtime, 'initialise'), \
+                patch.object(kvm_bridge_win.portable_runtime, 'close'), \
+                patch.object(kvm_bridge_win, '_claim_instance', return_value=lambda: None), \
+                patch.object(kvm_bridge_win, '_claim_input_controller', side_effect=AssertionError('Input controller')), \
+                patch.object(kvm_bridge_win, 'prepare_windows_startup', side_effect=AssertionError('Full migration')), \
+                patch.object(kvm_bridge_win, 'WindowsApplication', side_effect=AssertionError('Full window constructed')), \
+                patch.object(kvm_bridge_win, 'configure_logging', return_value=None), \
+                patch.object(kvm_bridge_win, 'QApplication'), \
+                patch.object(kvm_bridge_win, 'theme'), \
+                patch.object(kvm_bridge_win.runtime_leftovers, 'start'), \
+                patch('core.thread_cpu_log.start'), \
+                patch.dict(sys.modules, {'node_window': SimpleNamespace(run=run)}):
+            kvm_bridge_win.main()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0].view()['role'], 'recovery')
+        self.assertEqual(self.path.read_text(), '{')
 
     def test_computer_row_has_no_node_entry(self):
         from machines_win import PeerRow

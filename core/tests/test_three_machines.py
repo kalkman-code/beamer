@@ -10,6 +10,7 @@ from unittest import mock
 from core import return_edge
 from core import owner as owner_module
 from core import protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import Initiator, Machine, entry, ident, token, wait_for
 
 O, O2 = ident(130), ident(160)
@@ -123,6 +124,7 @@ def moves(machine):
     return [call for call in machine.injected() if call[0] == "move"]
 
 
+@made_up_time.each_test
 class Chain(unittest.TestCase):
     """Owner to A, A's zone to B, B's zone to C, C's zone back to A, over four real links."""
 
@@ -292,6 +294,7 @@ class WhereTheRoutesMustAgree(Chain):
         self.assertNotIn(text(A), [data for peer, data in self.o.sent if peer == text(B)][-1]["reach"])
 
 
+@made_up_time.each_test
 class Competing(unittest.TestCase):
     def setUp(self):
         self.a = responder(self, A, [(O, "left"), (O2, "right")], zones=(O, O2))
@@ -326,6 +329,7 @@ class Competing(unittest.TestCase):
         self.assertTrue(wait_for(lambda: moves(self.a) == [("move", 1, 2)]))
 
 
+@made_up_time.each_test
 class TwoDesktopsTakeEachOther(unittest.TestCase):
     """Each runs a responder and an owner, and its responder's `busy` reads its own owner."""
 

@@ -55,6 +55,26 @@ class DesktopPolicyTests(unittest.TestCase):
         self.assertEqual(list(mapping.values()), [Rect(0, 0, 1920, 1080)])
         self.assertTrue(next(iter(mapping)).startswith("win:"))
 
+    def test_the_active_monitor_names_a_screen_when_a_switched_off_one_is_listed_first(self):
+        def info(monitor, output):
+            output._obj.szDevice = "DISPLAY1"
+            output._obj.rcMonitor = desktop.RECT(0, 0, 3840, 2160)
+            return 1
+        listed = []
+        def device(name, index, output, flags):
+            if index >= len(listed):
+                return 0
+            output._obj.DeviceID, output._obj.StateFlags = listed[index]
+            return 1
+        self.api.EnumDisplayMonitors.side_effect = lambda dc, clip, callback, data: callback(1, None, None, 0)
+        self.api.GetMonitorInfoW.side_effect = info
+        self.api.EnumDisplayDevicesW.side_effect = device
+        listed[:] = [("television", 1)]
+        television = next(iter(desktop.local_display_map()))
+        listed[:] = [("ultrawide", 0), ("television", 1)]
+        self.assertEqual(list(desktop.local_display_map()), [television])
+        self.assertEqual(desktop.monitor_device("DISPLAY1").DeviceID, "television")
+
     def test_cursor_read_refusal_is_explicit_and_stale_placement_guard_never_moves(self):
         def position(output):
             output._obj.x, output._obj.y = -100, 20

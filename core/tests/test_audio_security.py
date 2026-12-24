@@ -10,7 +10,7 @@ from nacl.bindings import crypto_aead_chacha20poly1305_ietf_decrypt
 from nacl.exceptions import CryptoError
 
 from core import protocol, receiver
-from core.tests import test_link
+from core.tests import made_up_time, test_link
 
 
 A, B, C = b'a' * 16, b'b' * 16, b'c' * 16
@@ -28,6 +28,7 @@ def pair(token=TOKEN):
     return a, b
 
 
+@made_up_time.each_test
 class AudioSecurityTests(unittest.TestCase):
     def channels(self, clock=lambda: 1.):
         a, b = pair()
@@ -253,6 +254,7 @@ class AudioSecurityTests(unittest.TestCase):
             a.audio_channel(STREAM, sending=True, endpoint=('127.0.0.1', 24822))
 
 
+@made_up_time.each_test
 class AudioLinkLifecycleTests(unittest.TestCase):
     def test_unpair_revokes_incoming_channel_synchronously(self):
         machine = test_link.machine_with_peer()

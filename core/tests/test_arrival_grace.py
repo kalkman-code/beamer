@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from core import protocol, receiver, return_edge
+from core.tests import made_up_time, waiting
 
 
 MONITORS = [return_edge.Rect(0, 0, 100, 100)]
@@ -19,6 +20,7 @@ class Clock:
         return self.now
 
 
+@made_up_time.each_test
 class ReturnEdgeArrivalGrace(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -218,7 +220,7 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
                         responder._lock.release()
             contender = threading.Thread(target=replace_visit_if_unlocked)
             contender.start()
-            contender.join(2)
+            waiting.ended(contender)
             self.assertFalse(contender.is_alive())
             warped_for.append(responder._visit)
             return True
@@ -291,6 +293,7 @@ class ReturnEdgeArrivalGrace(unittest.TestCase):
                 models[other_peer].feed(MONITORS, (99, 50), 10, 0).action)
 
 
+@made_up_time.each_test
 class IncomingMoveLogging(unittest.TestCase):
     def test_logs_one_second_of_move_counts_and_raw_delta_sums(self):
         link = SimpleNamespace(name="Peer", incoming_moves_at=None, incoming_move_count=0,

@@ -14,6 +14,40 @@ def default_endpoint(devices, *, allowed):
     return ''
 
 
+def without_frames(error):
+    seen = set()
+    chain = [error]
+    while chain:
+        item = chain.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        item.__traceback__ = None
+        chain += (item.__cause__, item.__context__)
+    return error
+
+
+def _pipewire_name(ident):
+    prefix, _, rest = str(ident).partition(':')
+    serial, _, name = rest.partition(':')
+    return name if prefix == 'pipewire' and serial.isdigit() else ''
+
+
+def same_device(first, second):
+    name = _pipewire_name(first)
+    return first == second or bool(name) and name == _pipewire_name(second)
+
+
+def current_device(chosen, rows):
+    idents = [row['id'] for row in rows or () if isinstance(row, dict) and row.get('id')
+              and row.get('available') is True]
+    if chosen in idents:
+        return chosen
+    name = _pipewire_name(chosen)
+    matches = [ident for ident in idents if name and _pipewire_name(ident) == name]
+    return matches[0] if len(matches) == 1 else ''
+
+
 def output_list(values):
     if not isinstance(values, list) or len(values) > 256:
         raise ValueError('Invalid audio output list')

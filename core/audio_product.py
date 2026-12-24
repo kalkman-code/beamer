@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from core import feature_flags
 from core.audio_apps import ALL_APPS
+from core.audio_devices import current_device, same_device
 from core.i18n import N_, tr
 
 LOGGER = logging.getLogger(__name__)
@@ -25,6 +26,8 @@ ROUTE_LOCAL = 'local'
 ROUTE_PEER = 'peer'
 ROUTE_FOLLOW = 'follow'
 ROUTE_INHERIT = 'inherit'
+ROUTE_DEFAULT = 'default'
+ROUTE_CHOSEN = 'chosen'
 OTHER_APPS = 'other'
 VOLUME_MIN = 0
 VOLUME_MAX = 100
@@ -32,6 +35,10 @@ MAX_APP_ROUTES = 64
 MAX_OUTPUT_LEVELS = 32
 # What is heard here when a local level cannot be applied. The forwarded stream carries on either way.
 LOCAL_SILENT, LOCAL_FULL = 'silent', 'full'
+RECOVERABLE_PAUSES = frozenset((
+    'accept_post_failed', 'capture_unavailable', 'control_event_failed', 'control_queue_full',
+    'control_queue_overflow', 'device_lost', 'device_unavailable', 'output_lost', 'renewal_control_failed',
+    'renewal_failed', 'snapshot_invalid', 'start_receive_failed', 'start_send_failed', 'stream_failed'))
 _OUTPUT_PROMPT = N_('Choose connected headphones. Audio will not fall back to speakers.')
 _ACTIVE_STATUS = N_('Audio forwarding is active.')
 USAGE_DESCRIPTION = N_("Beamer captures this computer's playback only when you allow it, to send audio to your chosen paired computer. Beamer captures your microphone only when you turn on microphone sharing.")
@@ -47,6 +54,10 @@ _SECTION_TITLES = {
     'windows': (N_("Send from this PC"), N_("Listen on this PC")),
     'linux': (N_("Send from this computer"), N_("Listen on this computer")),
 }
+
+
+def _recoverable(pause):
+    return pause.partition(':')[0] in RECOVERABLE_PAUSES
 
 
 def platform_status(platform):
@@ -206,7 +217,7 @@ def _normalise_peer_routes(raw):
         if not peer or not isinstance(entry, dict) or len(routes) >= 32:
             continue
         routes[peer] = dict(
-            play_on=_peer_play_on(entry.get('play_on')),
+            **({'play_on': _peer_play_on(entry['play_on'])} if 'play_on' in entry else {}),
             volume=_volume(entry.get('volume'), VOLUME_MAX),
             muted=entry.get('muted') is True,
         )
@@ -300,6 +311,8 @@ def normalise(raw):
         result['mic_input'] = _safe_device_id(raw.get('mic_input', ''))
     if 'local_route' in raw:
         result['local_route'] = _local_route(raw.get('local_route'))
+        if raw.get('local_route_origin') in (ROUTE_DEFAULT, ROUTE_CHOSEN):
+            result['local_route_origin'] = raw['local_route_origin']
     if 'local_volume' in raw:
         result['local_volume'] = _volume(raw.get('local_volume'), VOLUME_MAX)
     if 'local_muted' in raw:
@@ -326,7 +339,7 @@ def normalise(raw):
 LOCAL_LEVEL_FIELDS = frozenset(('shared_here_volume',))
 MIX_FIELDS = LOCAL_LEVEL_FIELDS | frozenset(('mute_shared_here', 'incoming_muted', 'listen_only', 'output_levels'))
 SWITCH_FIELDS = MIX_FIELDS | frozenset((
-    'local_route', 'local_volume', 'local_muted', 'peer_routes', 'app_routes', 'other_apps'))
+    'local_route', 'local_route_origin', 'local_volume', 'local_muted', 'peer_routes', 'app_routes', 'other_apps'))
 
 
 def runtime_preferences(raw):
@@ -355,6 +368,7 @@ def desktop_preferences(raw):
         output=raw['output'],
         mute_local_speaker=raw.get('mute_local_speaker', False),
         local_route=raw.get('local_route', ROUTE_LOCAL),
+        local_route_origin=raw.get('local_route_origin'),
         local_volume=raw.get('local_volume', VOLUME_MAX),
         local_muted=raw.get('local_muted', False),
         mute_shared_here=raw.get('mute_shared_here'),
@@ -368,15 +382,22 @@ def desktop_preferences(raw):
     ))
 
 
+def new_install_preferences():
+    return desktop_preferences(dict(local_route=ROUTE_FOLLOW, local_route_origin=ROUTE_DEFAULT))
+
+
+def local_route_undecided(prefs):
+    origin, route = prefs.get('local_route_origin'), prefs.get('local_route', ROUTE_LOCAL)
+    return origin == ROUTE_DEFAULT or (origin is None and route == ROUTE_LOCAL)
+
+
 def effective_peer_route(prefs, peer_id):
     """Return the effective route, volume and mute for one paired computer."""
     prefs = desktop_preferences(prefs)
     peer = _peer_id(peer_id)
     saved = prefs['peer_routes'].get(peer) if peer else None
-    if saved is not None:
-        return dict(saved)
     default_mode = ROUTE_FOLLOW if prefs.get('hear_controlled', False) else ROUTE_PEER
-    return dict(play_on=default_mode, volume=VOLUME_MAX, muted=False)
+    return dict(play_on=default_mode, volume=VOLUME_MAX, muted=False) | (saved or {})
 
 
 def effective_other_apps_route(prefs):
@@ -562,8 +583,9 @@ def output_mix(prefs, *, endpoint=''):
     levels = history.get(selected, {})
     limit = levels.get('limit', VOLUME_MAX)
     if endpoint and endpoint != selected:
-        limit = min(limit, history.get(endpoint, {}).get('limit', VOLUME_MAX),
-                    history.get('', {}).get('limit', VOLUME_MAX))
+        limit = min(limit, history.get('', {}).get('limit', VOLUME_MAX),
+                    *(entry.get('limit', VOLUME_MAX) for device, entry in history.items()
+                      if same_device(device, endpoint)))
     return OutputMix(min(limit, levels.get('volume', VOLUME_MAX)), limit,
                      prefs.get('incoming_muted', False), prefs.get('listen_only', ''))
 
@@ -599,7 +621,7 @@ def set_output_device(prefs, device, *, current_limit=None):
 
 def set_local_route(prefs, target):
     prefs = desktop_preferences(prefs)
-    return desktop_preferences(dict(prefs, local_route=_local_route(target)))
+    return desktop_preferences(dict(prefs, local_route=_local_route(target), local_route_origin=ROUTE_CHOSEN))
 
 
 def set_local_mix(prefs, *, volume=None, muted=None, mute_shared_here=None, shared_here_volume=None):
@@ -625,6 +647,8 @@ def set_peer_route(prefs, peer_id, *, play_on=None, volume=None, muted=None):
     current = effective_peer_route(prefs, peer)
     if play_on is not None:
         current['play_on'] = _peer_play_on(play_on)
+    elif 'play_on' not in routes.get(peer, {}) and not prefs['hear_controlled']:
+        del current['play_on']
     if volume is not None:
         current['volume'] = _volume(volume, current['volume'])
     if muted is not None:
@@ -717,6 +741,7 @@ class AudioProduct:
         self.focused_peer = None
         self.automatic = None
         self.automatic_peers = set()
+        self.sound_peers = set()
         self.standalone_peers = set()
         self.standalone_send_peers = set()
         self.standalone_receive_peers = set()
@@ -729,6 +754,7 @@ class AudioProduct:
         self._mic_route = None
         self._have_mic_route = False
         self._paused = False
+        self._pause_reason = ''
         self._closed = False
 
     def configure(self, settings, peers):
@@ -834,16 +860,16 @@ class AudioProduct:
         if direction == 'mic_receive':
             return self.settings.get('mic_output') or (
                 self.automatic_output(direction) if peer in self.setup_mic_sources else '')
-        return self.settings['output'] or (
+        chosen = self.settings['output']
+        return (current_device(chosen, self.snapshot.get('outputs')) or chosen) if chosen else (
             self.automatic_output('receive') if peer in self.setup_sources else '')
 
     def _output_ready(self, peer=None):
         if not self.settings['output'] and peer in self.setup_sources:
             return bool(self.automatic_output('receive'))
         chosen = self.settings['output']
-        return bool(chosen) and (bool(self.windows_default_output(self.snapshot)) or any(
-            device.get('id') == chosen and device.get('available') is True
-            for device in self.snapshot.get('outputs', ()) if isinstance(device, dict)))
+        return bool(chosen) and bool(self.windows_default_output(self.snapshot)
+                                     or current_device(chosen, self.snapshot.get('outputs')))
 
     def _mic_output_ready(self, peer=None):
         chosen = self.settings.get('mic_output', '')
@@ -954,9 +980,9 @@ class AudioProduct:
             selected = {'receive': ('output', 'outputs'),
                         'mic_send': ('mic_input', 'mic_inputs')}.get(direction)
             if selected and (device := self.settings.get(selected[0])):
-                if any(row.get('id') == device and row.get('available') is True
-                       and not row.get('virtual') for row in (snapshot.get(selected[1]) or ())):
-                    return device
+                rows = [row for row in snapshot.get(selected[1]) or () if not row.get('virtual')]
+                if current := current_device(device, rows):
+                    return current
                 # Windows Audio Follow can use the current physical default without
                 # overwriting the saved output or substituting a different microphone.
                 if direction == 'receive' and self.platform == 'windows':
@@ -966,6 +992,24 @@ class AudioProduct:
                  'mic_send': 'default_mic', 'mic_receive': 'virtual_mic_output'}[direction]
         return _safe_device_id(snapshot.get(field))
 
+    def _asks_for_sound(self, peer, settings):
+        return ('hear_controlled' in settings and local_route_undecided(settings)
+                and (settings.get('local_route') == ROUTE_FOLLOW or peer in self.standalone_peers))
+
+    def visit_preferences(self, peer, settings):
+        if self.automatic != (peer, 'controlled') or not self._asks_for_sound(peer, settings):
+            return settings
+        return dict(settings, local_route=ROUTE_FOLLOW if peer in self.sound_peers else ROUTE_LOCAL)
+
+    def _visit_send_blocker(self, peer):
+        if peer not in self.standalone_peers and not self._asks_for_sound(peer, self.settings):
+            return ''
+        if local_follows_input(self.visit_preferences(peer, self.settings)):
+            return ''
+        if self.settings.get('local_route') == peer:
+            return 'muted'
+        return 'approval_required' if self.settings.get('local_route') == ROUTE_FOLLOW else 'play_on_here'
+
     def automatic_blocker(self, direction, peer):
         role = 'controller' if direction in ('receive', 'mic_send') else 'controlled'
         if self.automatic != (peer, role):
@@ -974,25 +1018,27 @@ class AudioProduct:
             return 'unsupported'
         if 'hear_controlled' in self.settings:
             if direction == 'receive':
-                if peer in self.settings.get('peer_routes', {}):
-                    route = effective_peer_route(self.settings, peer)
-                    if route['muted'] or route['play_on'] != ROUTE_FOLLOW:
-                        return 'muted'
-                elif not self.settings['hear_controlled']:
+                route = effective_peer_route(self.settings, peer)
+                if (not self.settings['hear_controlled'] or route['muted']
+                        or route['play_on'] != ROUTE_FOLLOW):
                     return 'muted'
             if direction == 'send':
                 if self.settings.get('local_muted', False):
                     return 'muted'
-                if peer in self.standalone_peers and not local_follows_input(self.settings):
-                    return 'muted'
+                if self.snapshot.get('sound_limit') == 'windows_11_required':
+                    return 'windows_11_required'
+                if blocker := self._visit_send_blocker(peer):
+                    return blocker
             if direction == 'mic_send' and not self.settings.get('mic_enabled', False):
                 return 'muted'
         mute = {'send': 'send_muted', 'mic_send': 'mic_muted'}.get(direction, 'playback_muted')
         if self.settings.get(mute, False):
             return 'muted'
+        snapshot = self.snapshot
+        if direction == 'send' and snapshot.get('sound_limit') == 'windows_11_required':
+            return 'windows_11_required'
         if self._paused:
             return 'paused'
-        snapshot = self.snapshot
         platform_blocker = snapshot.get('automatic_blockers', {}).get(direction)
         if platform_blocker in ('pipewire_access', 'unsafe_sound_capture', 'backend_unavailable'):
             return platform_blocker
@@ -1046,10 +1092,17 @@ class AudioProduct:
                 return 'muted'
         if direction == 'mic_send' and not self.settings.get('mic_enabled', False):
             return 'muted'
+        snapshot = self.snapshot
+        if direction == 'send' and snapshot.get('sound_limit') == 'windows_11_required':
+            return 'windows_11_required'
         if self._paused:
             return 'paused'
-        snapshot = self.snapshot
         platform_blocker = snapshot.get('automatic_blockers', {}).get(direction)
+        by_programme = (direction == 'send' and self.platform == 'linux' and feature_flags.audio_mixer_enabled()
+                        and bool(snapshot.get('supports_per_app_routing'))
+                        and bool(snapshot.get('supports_other_apps_exclusion')))
+        if by_programme and platform_blocker == 'unsafe_sound_capture':
+            platform_blocker = None
         if platform_blocker in ('pipewire_access', 'unsafe_sound_capture', 'backend_unavailable'):
             # When macOS supports tap-only clocking for standalone switch routes, duplex headsets
             # do not expose physical microphone inputs to the tap IOProc.
@@ -1077,6 +1130,8 @@ class AudioProduct:
                 return 'unsafe_sound_capture'
         if direction == 'send' and snapshot.get('tap_only_clock_available') is True:
             endpoint = self.automatic_endpoint(direction, snapshot) or 'tap-only'
+        elif by_programme:
+            endpoint = self.automatic_endpoint(direction, snapshot) or 'programmes'
         elif direction == 'receive':
             endpoint = self.standalone_output(snapshot)
         else:
@@ -1231,13 +1286,24 @@ class AudioProduct:
     def _pause(self, reason, *, exc_info=False):
         if not self._paused:
             LOGGER.warning('Audio paused: %s', reason, exc_info=exc_info)
+        self._set_paused(reason)
+
+    def _set_paused(self, reason):
+        if not self._paused or not _recoverable(reason):
+            self._pause_reason = reason
         self._paused = True
+
+    @property
+    def recoverable_pause(self):
+        reason = self._pause_reason if self._paused else ''
+        return reason if _recoverable(reason) else ''
 
     def resume(self):
         with self.lock:
             if not self._closed:
                 was_paused = self._paused
                 self._paused = False
+                self._pause_reason = ''
                 self._update_status()
                 if was_paused:
                     LOGGER.info('Audio resumed')
@@ -1288,11 +1354,11 @@ class AudioProduct:
             elif self.snapshot.get('capture_available') is not True:
                 self.status = tr('Sending selected app audio is unavailable on this computer in this build.')
             elif not self.settings['capture_consent']:
-                self.status = tr('Allow this computer to send audio, then choose an app and select Allow app audio.')
+                self.status = tr('In Audio, choose where this computer’s sound plays under Play on.')
             elif self.snapshot.get('permission') == 'denied':
-                self.status = tr('System audio permission was not granted. Allow audio recording, then select Allow app audio again.')
+                self.status = tr('System audio permission was not granted. Allow audio recording, then try again in Audio.')
             elif self.snapshot.get('permission') != 'ready':
-                self.status = tr('Choose an app and select Allow app audio. App authorisation must be renewed after Beamer restarts.')
+                self.status = tr('Choose an app under App to share in Audio. You must allow it again after Beamer restarts.')
             elif (self.settings['sources'] and self.snapshot.get('playback_available') is True
                     and not self._output_ready()):
                 # Both directions are set up here; receiving still lacks its output.
@@ -1304,7 +1370,7 @@ class AudioProduct:
         elif self.settings['sources'] and self.snapshot.get('playback_available') is not True:
             self.status = tr('Receiving audio is unavailable on this computer in this build. This computer can only send selected app audio.')
         elif self.settings['capture_consent'] and not self.settings['sources']:
-            self.status = tr('Choose a paired computer in Destination computer, then allow app audio.')
+            self.status = tr('Choose a paired computer under Play on in Audio.')
         elif not self._output_ready():
             self.status = (tr('Choose an output') if self.windows_default_output(self.snapshot)
                            else tr(_OUTPUT_PROMPT))

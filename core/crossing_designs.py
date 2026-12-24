@@ -13,6 +13,7 @@ import json
 import logging
 
 from . import custom_colours, effects
+from .i18n import N_
 
 LOGGER = logging.getLogger(__name__)
 
@@ -204,7 +205,7 @@ def with_override(designs, peer_id, way, values):
             return result
         revision = previous.get("_revision", 0)
         if revision >= MAX_REVISION:
-            raise ValueError("This crossing design has reached its revision limit")
+            raise ValueError(N_("This crossing design has reached its revision limit"))
         entry["_revision"] = revision + 1
         result[key] = entry
     else:
@@ -219,7 +220,7 @@ def without_override(designs, peer_id, way):
     if previous is not None and not previous.get("_deleted"):
         revision = previous.get("_revision", 0)
         if revision >= MAX_REVISION:
-            raise ValueError("This crossing design has reached its revision limit")
+            raise ValueError(N_("This crossing design has reached its revision limit"))
         result[key] = {"_revision": revision + 1, "_deleted": True}
     return result
 

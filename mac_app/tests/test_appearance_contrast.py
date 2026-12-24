@@ -105,6 +105,8 @@ class Bitmap:
         width, height = view.bounds().size
         self.rep = view.bitmapImageRepForCachingDisplayInRect_(view.bounds())
         view.cacheDisplayInRect_toBitmapImageRep_(view.bounds(), self.rep)
+        self.rep = self.rep.bitmapImageRepByConvertingToColorSpace_renderingIntent_(
+            AppKit.NSColorSpace.sRGBColorSpace(), AppKit.NSColorRenderingIntentDefault)
         self.scale = self.rep.pixelsWide() / width
         self.height = height
         self.data = bytes(self.rep.bitmapData())
@@ -174,7 +176,7 @@ class AppearanceContrast(unittest.TestCase):
             controller, store, logger)
         from test_window_geometry import preload_pages
         preload_pages(cls.control)
-        cls.control.windows_input = mock.Mock()
+        cls.control.windows_input = mock.Mock(listen_fault="")
         cls.control.windows_input.server.links.return_value = []
         cls.control.windows_input.server.owner = None
         cls.control.windows_input.server.reverse_offers.return_value = []

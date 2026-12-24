@@ -2,6 +2,8 @@
 import ctypes
 from pathlib import Path
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -56,6 +58,55 @@ class GroupStorageErrors(unittest.TestCase):
             self.assertEqual(group_store._mac_seed('synthetic'), b's' * 32)
         api.SecKeychainItemFreeContent.assert_called_once()
         api.SecKeychainAddGenericPassword.assert_not_called()
+
+    def test_overlapping_reads_never_look_up_with_interaction_allowed(self):
+        state = {'allowed': True}
+        first_inside, first_done = threading.Event(), threading.Event()
+        seen, calls = [], []
+        api = Mock()
+
+        def get(pointer):
+            pointer._obj.value = state['allowed']
+            return 0
+
+        def set_allowed(value):
+            state['allowed'] = bool(value)
+            return 0
+
+        def find(*_arguments):
+            seen.append(state['allowed'])
+            calls.append(None)
+            if len(calls) == 1:
+                first_inside.set()
+                time.sleep(.3)
+            else:
+                first_done.wait(1)
+            seen.append(state['allowed'])
+            return -25293
+
+        api.SecKeychainGetUserInteractionAllowed.side_effect = get
+        api.SecKeychainSetUserInteractionAllowed.side_effect = set_allowed
+        api.SecKeychainFindGenericPassword.side_effect = find
+
+        def read(done=None):
+            try:
+                group_store._mac_seed('synthetic')
+            except group_store.ProtectedIdentityError:
+                pass
+            if done is not None:
+                done.set()
+
+        with patch.object(group_store.ctypes, 'CDLL', return_value=api):
+            first = threading.Thread(target=read, args=(first_done,))
+            first.start()
+            self.assertTrue(first_inside.wait(2))
+            second = threading.Thread(target=read)
+            second.start()
+            first.join(4)
+            second.join(4)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(seen, [False] * 4)
+        self.assertTrue(state['allowed'])
 
     def runtime(self, path, provider, service_factory=None):
         return group_runtime.GroupRuntime(dict(id=OWN, name='Synthetic computer', platform='macos', port=24820),

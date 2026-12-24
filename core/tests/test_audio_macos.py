@@ -249,6 +249,7 @@ class MacAudioAdapterTests(unittest.TestCase):
         worker.process = process
         worker.closed = False
         worker._pending = bytearray()
+        worker._last_stderr_error = None
         os.set_blocking(read_fd, False)
         try:
             os.write(write_fd, struct.pack('<Q', 123) + bytes(1920))

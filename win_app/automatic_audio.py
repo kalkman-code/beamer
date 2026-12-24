@@ -239,15 +239,12 @@ class AutomaticAudio(SectionPanel):
         self.location = sound_host.add(TaskRow(actions=0))
         self._highlight = None
 
-    def highlight(self, row, reason):
-        self._highlight = (row, reason)
-
     def _save_action(self, action, *args, **kwargs):
         self.help.set_status()
         self.page.set_error('' if action(*args, **kwargs) else tr('The audio setting could not be saved. Try again.'))
         self.page.refresh()
 
-    def perform_switch_action(self, peer_id, action, reason='', owner=''):
+    def perform_switch_action(self, peer_id, action, reason='', owner='', *, sending=False):
         """Handle an inline action button on a standalone switch computer row."""
         service = self.service
         if action == 'computers':
@@ -263,7 +260,9 @@ class AutomaticAudio(SectionPanel):
         elif action == 'cancel':
             self._save_action(service.approvals.cancel, peer_id, service.approvals.snapshot(peer_id).request)
         elif action == 'ask':
-            self._save_action(service.ensure_hear_approval, peer_id)
+            self._save_action(service.ensure_hear_approval, peer_id, **({'sending': True} if sending else {}))
+        elif action == 'allow':
+            self._save_action(service.allow_visit_sound, peer_id)
         elif action == 'fix':
             if owner == 'remote':
                 self._save_action(service.show_remote_audio_fix, 'sound')
@@ -289,6 +288,8 @@ class AutomaticAudio(SectionPanel):
         elif status.action == 'ask':
             if service.automatic_status()['peer'] == peer:
                 self._save_action(service.ensure_hear_approval, peer)
+        elif status.action == 'allow':
+            self._save_action(service.allow_visit_sound, peer)
         elif status.action == 'resume':
             if service.automatic_status()['peer'] == peer:
                 self.page._resume()
@@ -299,7 +300,7 @@ class AutomaticAudio(SectionPanel):
                 self.page.refresh()
                 return
             if status.action == 'choose':
-                self.page.open_more()
+                self.page.focus_choice('output' if key == 'sound' else 'mic_input')
                 return
             if status.owner == 'remote':
                 self._save_action(service.show_remote_audio_fix, key)
@@ -325,6 +326,9 @@ class AutomaticAudio(SectionPanel):
         reflect_switch(self.mic, raw['mic_enabled'], self.service is not None)
         self.toggle.setAccessibleDescription(sound.message)
         self.mic.setAccessibleDescription(mic.message)
+        take = getattr(self.service, 'take_audio_fix_highlight', None)
+        if callable(take) and (task := take()):
+            self._highlight = task[1:]
         # Keep routine status in More, but surface a broken route immediately.
         target = self._sound_fix if sound.needs_attention else self._sound_status
         if self.routes['sound'] is not target:

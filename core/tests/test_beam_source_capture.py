@@ -5,6 +5,7 @@ import unittest
 
 from core.beam_gestures import CaptureContext, GateEvent
 from core.beam_source import DEFAULTS, preferences
+from core.tests import waiting
 from win_app.beam_capture import BeamCaptureController
 
 
@@ -32,7 +33,7 @@ class SourceFeedbackTests(unittest.TestCase):
             self.assertTrue(capture.button_event('back', True))
             capture.key_event('escape', True)
             self.assertTrue(capture.button_event('back', False))
-            self.assertTrue(completed.wait(1))
+            self.assertTrue(waiting.happened(completed))
             self.assertEqual([GateEvent.ARMED, GateEvent.CANCELLED], [r.event for r in feedback])
             self.assertEqual(context, feedback[0].context)
             self.assertTrue(all(value != main_thread for value in threads))

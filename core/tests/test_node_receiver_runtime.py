@@ -1,8 +1,11 @@
 import base64
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from core import node_receiver_runtime as node_mode, protocol
 
@@ -35,6 +38,17 @@ class NodeRuntimeTests(unittest.TestCase):
             self.assertEqual(node_mode.startup_role(self.path), node_mode.FULL_RECORD)
         self.path.write_text(json.dumps({'node_mode': node_mode.FULL_RECORD}))
         self.assertEqual(node_mode.preflight(self.path), node_mode.FULL_RECORD)
+
+    def test_a_packaged_restart_unpacks_its_own_copy(self):
+        for frozen in (True, False):
+            with self.subTest(frozen=frozen), mock.patch.object(sys, 'platform', 'win32'), \
+                    mock.patch.object(sys, 'frozen', frozen, create=True), \
+                    mock.patch.dict(os.environ, {'KEPT': 'yes'}), mock.patch('subprocess.Popen') as start:
+                os.environ.pop('PYINSTALLER_RESET_ENVIRONMENT', None)
+                node_mode.launch_again(self.path)
+            environment = start.call_args.kwargs['env']
+            self.assertEqual(environment['KEPT'], 'yes')
+            self.assertEqual(environment.get('PYINSTALLER_RESET_ENVIRONMENT'), '1' if frozen else None)
 
     def test_boolean_full_schema_requires_recovery(self):
         self.path.write_text(json.dumps({'node_mode': {'schema': True, 'role': 'full'}}))

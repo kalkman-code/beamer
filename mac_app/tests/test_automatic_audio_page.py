@@ -96,6 +96,15 @@ class AutomaticAudioPageTests(unittest.TestCase):
         row.press(0)
         self.open_url.assert_called_once()
 
+    def test_the_controlled_computer_can_allow_its_sound_or_is_told_which_setting_to_change(self):
+        self.service.active(role='controlled', sound=route('blocked', 'approval_required', 'local'))
+        self.page.refresh()
+        self.panel.routes['sound'].press(0)
+        self.assertEqual(self.service.calls, [('allow_sound', PEER)])
+        self.service.active(role='controlled', sound=route('blocked', 'play_on_here', 'local'))
+        self.page.refresh()
+        self.assertTrue(self.panel.routes['sound'].buttons[0].view.isHidden())
+
     def test_share_microphone_toggle_surfaces_on_demand_permission_prompt_and_settings_fallback(self):
         self.service.mic_setup_fix = dict(
             action='open_url', label='Open microphone settings',

@@ -205,11 +205,13 @@ class EasyCrossingAdversarialTests(unittest.TestCase):
         portrait = {**NORMAL_DISPLAY, "1": return_edge.Rect(0, 90, 90, 120)}
         rotated = self._apply(crossing_state.displays_changed, settings, own_displays=portrait,
                               platform=PLATFORM, capable=set(layout), now=110)
-        self.assertEqual(_routes(rotated), {(B, "0", "right")})
-        upper, = rotated["zones"]
-        self.assertAlmostEqual(upper["contact_span"][0], 49 / 540)
-        self.assertEqual(upper["contact_span"][1], 1.0)
-        self.assertAlmostEqual(upper["target_span"][1], 491 / 539)
+        self.assertEqual(_routes(rotated), {(B, "0", "right"), (C, "1", "right")})
+        upper = next(zone for zone in rotated["zones"] if zone["peer"] == B)
+        lower = next(zone for zone in rotated["zones"] if zone["peer"] == C)
+        self.assertAlmostEqual(upper["contact_span"][0], 7 / 90)
+        self.assertAlmostEqual(upper["contact_span"][1], 84 / 90)
+        self.assertAlmostEqual(lower["contact_span"][0], 10 / 120)
+        self.assertAlmostEqual(lower["contact_span"][1], 80 / 120)
         restored = self._apply(crossing_state.displays_changed, rotated,
                                own_displays=STACKED_DISPLAYS, platform=PLATFORM,
                                capable=set(layout), now=111)

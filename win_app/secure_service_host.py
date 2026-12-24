@@ -314,6 +314,10 @@ def _launch_worker(executable: Path, session: int):
                 raise _WorkerCleanupError(1460, "Secure worker termination was not confirmed")
 
 
+WORKER_RETRY_SECONDS = 2.0
+WORKER_RETRY_MAX_SECONDS = 60.0
+
+
 class _ServiceHost:
     def __init__(self, executable):
         self.executable = executable
@@ -351,7 +355,7 @@ class _ServiceHost:
             return 1
 
     def _supervise(self):
-        worker, session, retry_at = None, None, 0.0
+        worker, session, retry_at, started_at, delay = None, None, 0.0, 0.0, WORKER_RETRY_SECONDS
         try:
             while not self.stop.is_set():
                 console = k32.WTSGetActiveConsoleSessionId()
@@ -360,18 +364,21 @@ class _ServiceHost:
                     if worker:
                         old, worker = worker, None
                         old.close()
-                    session, retry_at = console, 0.0
+                    session, retry_at, delay = console, 0.0, WORKER_RETRY_SECONDS
                 if worker and worker.exited():
                     old, worker = worker, None
                     old.close()
-                    retry_at = now + 2.0
+                    if now - started_at >= WORKER_RETRY_MAX_SECONDS:
+                        delay = WORKER_RETRY_SECONDS
+                    retry_at, delay = now + delay, min(delay * 2, WORKER_RETRY_MAX_SECONDS)
                 if not worker and console not in (0, 0xFFFFFFFF) and now >= retry_at and not self.stop.is_set():
+                    started_at = now
                     try:
                         worker = _launch_worker(self.executable, console)
                     except _WorkerCleanupError:
                         raise
                     except OSError:
-                        retry_at = now + 2.0
+                        retry_at, delay = now + delay, min(delay * 2, WORKER_RETRY_MAX_SECONDS)
                 self.stop.wait(0.25)
         finally:
             if worker:

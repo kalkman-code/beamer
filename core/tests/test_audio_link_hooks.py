@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from core import protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, CAPS, HERE, TOKENS, Machine, entry, reset_receiver_cursor, wait_for
 from core.tests.test_link import Side
 
@@ -28,6 +29,7 @@ class AudioHooks:
         self.messages.append((key, message))
 
 
+@made_up_time.each_test
 class AudioLinkHookTests(unittest.TestCase):
     def connection(self, *, own_refusal=True, peer_refusal=True):
         inbound, outbound = AudioHooks(), AudioHooks()

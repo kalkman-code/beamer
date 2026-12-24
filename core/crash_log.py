@@ -1,11 +1,3 @@
-"""What a crash leaves behind, for both apps: an exception that ends a worker thread, or the main
-thread itself, goes to the log, and on macOS a fatal signal writes every thread's Python stack beside it.
-
-Without this a thread's uncaught exception went to stderr, which a bundled app has nowhere to show,
-and a native crash left only the system's report, which names the C frames but not the Python
-line that called into them. An uncaught startup exception on the main thread likewise left
-Beamer.log ending at its last ordinary line.
-"""
 
 from __future__ import annotations
 
@@ -14,14 +6,13 @@ import logging
 import sys
 import threading
 
+from core import log_repeat
+
 # Held for the life of the process: faulthandler writes to the descriptor, not the object.
 _fault_file = None
 
 
 def install(directory, logger=None, fatal_signals=None) -> None:
-    """`directory` is where the app's log lives; `crash.log` is written there on a fatal signal.
-    `fatal_signals` defaults to macOS only: on Windows faulthandler also reports access violations
-    that the code raising them goes on to handle, and would fill the file with crashes that were not."""
     global _fault_file
     logger = logger or logging.getLogger("Beamer")
 
@@ -40,6 +31,7 @@ def install(directory, logger=None, fatal_signals=None) -> None:
             try:
                 logger.critical("the main thread ended on an uncaught exception",
                                 exc_info=(exc_type, exc_value, exc_traceback))
+                log_repeat.flush_all()
                 for handler in logger.handlers:
                     handler.flush()
             except Exception:
@@ -49,7 +41,7 @@ def install(directory, logger=None, fatal_signals=None) -> None:
     threading.excepthook = log_thread_exception
     sys.excepthook = log_main_exception
     if fatal_signals is None:
-        fatal_signals = sys.platform == "darwin"
+        fatal_signals = sys.platform != "win32"
     if not fatal_signals:
         return
     try:

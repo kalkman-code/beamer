@@ -8,6 +8,7 @@ import unittest
 from core import feature_flags, keyboard_sync, protocol, return_edge
 from core.tests.responder_harness import B, CAPS, HERE, Initiator, Machine, entry, wait_for
 from core.tests.test_link import Side
+from core.tests import made_up_time, waiting
 
 EXTENDED_CAPS = (
     protocol.CAPS_CASE_CAPABILITY,
@@ -17,6 +18,7 @@ EXTENDED_CAPS = (
 )
 
 
+@made_up_time.each_test
 class CapsExtraNegotiationTests(unittest.TestCase):
     def test_new_capabilities_live_only_in_caps_extra_and_are_desktop_only(self):
         offered = (*CAPS, *EXTENDED_CAPS)
@@ -87,6 +89,7 @@ class CapsExtraNegotiationTests(unittest.TestCase):
         self.assertIs(feature_flags.MULTI_INTERFACE_FAILOVER_ENABLED, True)
 
 
+@made_up_time.each_test
 class CapsCaseReceiverTests(unittest.TestCase):
     def _run_pair(self, receiver_caps, sender_caps, *, with_cased=True):
         machine = Machine([entry(B, "Peer")], caps=receiver_caps).start()
@@ -140,6 +143,7 @@ class CapsCaseReceiverTests(unittest.TestCase):
         self.assertEqual(cased, [("A", True, "a"), ("A", False, "a")])
 
 
+@made_up_time.each_test
 class InputLanguageReceiverTests(unittest.TestCase):
     def test_input_language_protocol_validation(self):
         msg = protocol.input_language_msg("ru", seq=4)
@@ -186,7 +190,7 @@ class InputLanguageReceiverTests(unittest.TestCase):
         # Focus carries input_language='ru'; slow OS call runs off-thread while key input proceeds!
         link.send(protocol.focus_v6(1, HERE, input_language="ru"))
         self.assertEqual(link.answer(1)[0], protocol.MSG_ACCEPT)
-        self.assertTrue(started.wait(1.0))
+        self.assertTrue(waiting.happened(started))
 
         # Keypress injects immediately while slow_select is still blocked!
         self.assertIsNotNone(link.acked(link.input(protocol.key_msg("keydown", "a", us="a"))))
@@ -217,6 +221,7 @@ class InputLanguageReceiverTests(unittest.TestCase):
         self.assertEqual(switched, [])
 
 
+@made_up_time.each_test
 class CursorCenteringReceiverTests(unittest.TestCase):
     def test_cursor_centering_modes_across_edge_shortcut_and_resume_arrivals(self):
         machine = Machine([entry(B, "Peer")]).start()

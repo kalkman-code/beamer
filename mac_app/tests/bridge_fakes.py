@@ -9,6 +9,7 @@ from unittest import mock
 import config
 from core import protocol
 from core.tests import pngs
+from core.tests import waiting
 
 
 def stop_controller(controller):
@@ -198,9 +199,9 @@ def crossing_config(token="synthetic-token", **overrides):
     return cfg
 
 
-def settle(controller, timeout=2.0):
+def settle(controller):
     """Wait until the pasteboard work the controller started is done, and what waited behind it sent."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + waiting.HANG_SECONDS
     while (controller._clip_wait or controller._pasteboard_busy) and time.monotonic() < deadline:
         time.sleep(0.002)
     assert not (controller._clip_wait or controller._pasteboard_busy), "pasteboard work never finished"

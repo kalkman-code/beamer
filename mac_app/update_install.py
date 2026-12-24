@@ -28,10 +28,16 @@ _DEVELOPER_ID_REQUIREMENT = (
 )
 MAX_DMG_BYTES = 150 * 1024 * 1024
 READY_TIMEOUT_SECONDS = 30
+STALE_RECOVERY_SECONDS = 7 * 24 * 60 * 60
 _VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)\.[0-9]{1,4})?\Z")
 _MACOS_VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}\Z")
 _MARKER = ".beamer-update-owned"
 _MARKER_CONTENT = "Beamer updater\n"
+_FAILURE_NOTE = "last-update-failed"
+_EXCHANGE = (
+    'ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]); '
+    'function run(paths) { if ($.renamex_np(paths[0], paths[1], 2) !== 0) throw new Error("exchange failed") }'
+)
 
 
 class UpdateInstallError(OSError):
@@ -134,6 +140,32 @@ def _remove_owned(directory, parent):
     shutil.rmtree(directory)
 
 
+def _recovery_folder():
+    return Path.home() / "Library" / "Application Support" / "Beamer" / "UpdateRecovery"
+
+
+def take_failure(current):
+    note = _recovery_folder() / _FAILURE_NOTE
+    try:
+        if note.is_symlink() or not note.is_file():
+            return None
+        version = note.read_text(encoding="utf-8").strip()
+        note.unlink()
+    except (OSError, UnicodeError):
+        return None
+    return updates.newer_release(current, {"tag_name": version, "prerelease": "-" in version})
+
+
+def _sweep_stale(parent, pattern):
+    cutoff = time.time() - STALE_RECOVERY_SECONDS
+    for directory in parent.glob(pattern):
+        try:
+            if directory.lstat().st_mtime < cutoff and not os.path.ismount(directory / "mount.noindex"):
+                _remove_owned(directory, parent)
+        except OSError:
+            continue
+
+
 def _copy_verified_asset(source, destination, digest):
     if source.is_symlink() or not source.is_file():
         raise UpdateInstallError("The downloaded update is not a regular file")
@@ -160,8 +192,11 @@ def _replacement_script(target, staged, stage, workdir, pid, version, old_versio
         f"stage={quote(str(stage))}", f"workdir={quote(str(workdir))}",
         f"version={quote(version)}", f"old_version={quote(old_version)}",
         f"identity={quote(identity)}", f"pid={pid}",
+        f"note={quote(str(workdir.parent / _FAILURE_NOTE))}",
         'previous="$stage/previous/Beamer.app"', 'archive="$workdir/Beamer-before.zip"',
-        'exec >>"$workdir/helper.log" 2>&1', "moved=0", "installed=0",
+        f"log={quote(str(Path.home() / 'Library' / 'Logs' / 'Beamer' / 'Beamer.log'))}",
+        'executable="$target/Contents/MacOS/Beamer"',
+        'exec >>"$workdir/helper.log" 2>&1', "launching=0", "installed=0",
         'test -f "$stage/.beamer-update-owned"',
         'test "$(cat "$stage/.beamer-update-owned")" = "Beamer updater"',
         "verify() {",
@@ -173,33 +208,79 @@ def _replacement_script(target, staged, stage, workdir, pid, version, old_versio
         '  test "$(cat "$1/Contents/Resources/VERSION")" = "$2" || return 1',
         f"  test \"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$1/Contents/Info.plist\")\" = {quote(BUNDLE_ID)} || return 1",
         "}",
-        "cleanup() {",
-        "  result=$?", "  trap - EXIT",
-        '  if [ "$moved" -eq 1 ] && [ "$installed" -eq 0 ]; then',
-        '    if [ -e "$target" ]; then /bin/mv "$target" "$stage/failed.app" || exit "$result"; fi',
-        '    /bin/mv "$previous" "$target" || exit "$result"',
+        "original() {",
+        '  test "$(/usr/bin/stat -f \'%d:%i\' "$1" 2>/dev/null)" = "$identity"',
+        "}",
+        "exchange() {",
+        f'  /usr/bin/osascript -l JavaScript -e {quote(_EXCHANGE)} "$1" "$2"',
+        "}",
+        "running() {",
+        '  names=$(LC_ALL=en_US.UTF-8 /bin/ps -xwwo comm=) || return 0',
+        '  if printf \'%s\\n\' "$names" | /usr/bin/grep -Fxq "$executable"; then return 0; fi',
+        "  if printf '%s\\n' \"$names\" | /usr/bin/grep -Eq '/AppTranslocation/.+/Beamer[.]app/Contents/MacOS/Beamer$'; then return 0; fi",
+        '  /usr/sbin/lsof -t -a -u "$(/usr/bin/id -u)" -d txt "$executable" >/dev/null 2>&1',
+        "}",
+        "quits() {",
+        "  /usr/bin/grep -F 'quit requested: reason=' \"$log\" 2>/dev/null | /usr/bin/grep -Fvc 'reason=event-loop-exit' || :",
+        "}",
+        "start_new() {",
+        '  before=$(quits)', "  launching=1", "  limit=60", "  alive=0", "  missing=0",
+        '  /usr/bin/open -a "$target" || limit=10',
+        "  while :; do",
+        "    if running; then",
+        "      limit=10; missing=0; alive=$((alive + 1))",
+        '      [ "$alive" -lt 16 ] || return 0',
+        "    else",
+        "      alive=0; missing=$((missing + 1))",
+        '      [ "$(quits)" -le "$before" ] || return 0',
+        '      [ "$missing" -lt "$limit" ] || return 1',
+        "    fi",
+        "    /bin/sleep 0.5",
+        "  done",
+        "}",
+        "restore() {",
+        '  if original "$target"; then return 0; fi',
+        '  if original "$staged"; then kept="$staged"; elif original "$previous"; then kept="$previous"; else return 1; fi',
+        '  if [ -e "$target" ]; then',
+        '    if exchange "$kept" "$target"; then return 0; fi',
+        '    /bin/mv "$target" "$stage/failed.app" || return 1',
         "  fi",
-        '  if [ "$installed" -eq 0 ] && [ -f "$workdir/ready" ] && ! /bin/kill -0 "$pid" 2>/dev/null; then',
-        '    if verify "$target" "$old_version" && test "$(/usr/bin/stat -f \'%d:%i\' "$target")" = "$identity"; then',
-        '      /usr/bin/open -a "$target" || :',
+        '  if /bin/mv "$kept" "$target"; then return 0; fi',
+        '  if [ -e "$stage/failed.app" ]; then /bin/mv "$stage/failed.app" "$target"; fi',
+        "  return 1",
+        "}",
+        "cleanup() {",
+        "  result=$?", "  trap - EXIT", "  trap '' HUP INT TERM", "  set +e",
+        '  if [ "$installed" -eq 0 ] && [ "$launching" -eq 1 ] && running; then installed=1; fi',
+        '  if [ "$installed" -eq 1 ]; then',
+        '    /bin/rm -f "$note"',
+        '  elif [ -f "$workdir/ready" ]; then',
+        '    if original "$target" || original "$staged" || original "$previous"; then /bin/rm -f "$archive"; fi',
+        '    [ -f "$note" ] || /bin/ln "$workdir/failure" "$note" || /bin/mv -f "$workdir/failure" "$note"',
+        '    restore || exit "$result"',
+        '    if ! /bin/kill -0 "$pid" 2>/dev/null && verify "$target" "$old_version" && original "$target"; then',
+        '      /usr/bin/open -a "$target"',
         "    fi",
         "  fi",
         '  if [ -f "$stage/.beamer-update-owned" ] && [ "$(cat "$stage/.beamer-update-owned")" = "Beamer updater" ]; then',
         '    /bin/rm -rf "${stage:?}"',
-        "  fi", '  exit "$result"', "}", "trap cleanup EXIT",
+        "  fi", '  exit "$result"', "}", "trap cleanup EXIT", "trap 'exit 1' HUP INT TERM",
         'verify "$staged" "$version"', 'verify "$target" "$old_version"',
-        'test "$(/usr/bin/stat -f \'%d:%i\' "$target")" = "$identity"',
-        'printf \'ready\\n\' >"$workdir/ready"', "attempt=0",
+        'original "$target"',
+        '/bin/ln -f "$workdir/failure" "$note" || :',
+        'printf \'ready\\n\' >"$workdir/ready.new"', '/bin/mv "$workdir/ready.new" "$workdir/ready"', "attempt=0",
         'while /bin/kill -0 "$pid" 2>/dev/null; do',
         '  attempt=$((attempt + 1)); [ "$attempt" -lt 1500 ] || exit 1',
         "  /bin/sleep 0.2", "done",
         'verify "$staged" "$version"', 'verify "$target" "$old_version"',
-        'test "$(/usr/bin/stat -f \'%d:%i\' "$target")" = "$identity"',
+        'original "$target"',
         '/usr/bin/ditto -c -k --keepParent "$target" "$archive"',
-        '/usr/bin/unzip -tq "$archive"', 'mkdir "$stage/previous"',
-        '/bin/mv "$target" "$previous"', "moved=1",
-        '/bin/mv "$staged" "$target"', 'verify "$target" "$version"',
-        "installed=1", '/usr/bin/open -a "$target"', "",
+        '/usr/bin/unzip -tq "$archive"',
+        'if ! exchange "$staged" "$target"; then',
+        '  mkdir "$stage/previous"', '  /bin/mv "$target" "$previous"', '  /bin/mv "$staged" "$target"',
+        "fi",
+        'verify "$target" "$version"',
+        "start_new", "installed=1", "",
     ))
 
 
@@ -238,6 +319,7 @@ class PreparedUpdate:
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=5)
+            (self._workdir.parent / _FAILURE_NOTE).unlink(missing_ok=True)
             self.cleanup()
             raise
 
@@ -256,7 +338,7 @@ def prepare_update(asset_path, version, digest, running_bundle, pid=None, *, run
         return None
     if target.is_symlink() or target.resolve(strict=True) != target:
         raise UpdateInstallError("The installed app must not be a symlink")
-    if target.name != "Beamer.app" or not os.access(target.parent, os.W_OK):
+    if target.name != "Beamer.app" or not all(os.access(path, os.W_OK) for path in (target.parent, target)):
         raise UpdateInstallError("The installed app cannot be replaced in this folder")
     if not isinstance(version, str) or not _VERSION.fullmatch(version):
         raise UpdateInstallError("The offered update version is invalid")
@@ -266,13 +348,14 @@ def prepare_update(asset_path, version, digest, running_bundle, pid=None, *, run
     if type(pid) is not int or pid < 1:
         raise UpdateInstallError("The requesting process identity is invalid")
     runner, popen = runner or subprocess.run, popen or subprocess.Popen
-    recovery = Path.home() / "Library" / "Application Support" / "Beamer" / "UpdateRecovery"
+    recovery = _recovery_folder()
     recovery.mkdir(mode=0o700, parents=True, exist_ok=True)
     if recovery.resolve(strict=True) != recovery:
         raise UpdateInstallError("The update recovery folder must not be a symlink")
     recovery_stat = recovery.stat()
     if recovery_stat.st_uid != os.geteuid() or recovery_stat.st_mode & 0o022:
         raise UpdateInstallError("The update recovery folder is not private to this user")
+    _sweep_stale(recovery, "update-*")
     workdir = Path(tempfile.mkdtemp(prefix="update-", dir=recovery))
     (workdir / _MARKER).write_text(_MARKER_CONTENT, encoding="utf-8")
     stage = None
@@ -282,6 +365,7 @@ def prepare_update(asset_path, version, digest, running_bundle, pid=None, *, run
         dmg = workdir / "update.dmg"
         _copy_verified_asset(Path(asset_path), dmg, digest)
         old_version = _verify_bundle(target, runner)
+        _sweep_stale(target.parent, ".Beamer-update-*.noindex")
         if updates.newer_release(old_version, {"tag_name": version, "prerelease": "-" in version}) is None:
             raise UpdateInstallError("The offered release is not an allowed upgrade for this installation")
         original = target.stat()
@@ -305,6 +389,7 @@ def prepare_update(asset_path, version, digest, running_bundle, pid=None, *, run
             _run(["/usr/bin/hdiutil", "detach", str(mount)], runner)
             detached = True
         dmg.unlink()
+        (workdir / "failure").write_text(version + "\n", encoding="utf-8")
         helper = workdir / "replace.sh"
         helper.write_text(_replacement_script(target, staged, stage, workdir,
             pid, version, old_version, identity), encoding="utf-8")

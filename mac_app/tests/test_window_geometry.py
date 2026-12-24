@@ -24,6 +24,7 @@ import settings_store
 from bridge_fakes import FakeClipboard, FakeQuartz, stop_controller
 from fake_link import FakeLink
 from core import profiles
+from core.tests import waiting
 
 
 class _SyntheticActionsEditor(kvm_bridge_app.local_actions_ui.Editor):
@@ -190,7 +191,7 @@ class WindowGeometryTests(unittest.TestCase):
                     design_offscreen.settle(control.window)
                     self.assertTrue(automation_guard.installed())
                 self.assertEqual(len(vars(control)), 0)
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + waiting.HANG_SECONDS
                 while not callbacks and time.monotonic() < deadline:
                     NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(.01))
                 self.assertEqual(callbacks, [True])

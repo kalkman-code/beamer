@@ -4,6 +4,7 @@ import socket
 import unittest
 
 from core import video_contract as v
+from core.tests import made_up_time
 from core.tests.test_audio_security import pair, A, B
 from core.tests.test_video_security import Clock
 from core.tests.responder_harness import wait_for
@@ -29,6 +30,7 @@ class Capture:
         self.stopped += 1
 
 
+@made_up_time.each_test
 class VideoSourceTests(unittest.TestCase):
     def setUp(self):
         from core.video_source_service import VideoSourceService

@@ -250,11 +250,15 @@ class TextSizeRowTests(unittest.TestCase):
         page = shown.findChild(GroupedCrossingPage)
         panel = next(p for p in shown.findChildren(SectionPanel) if p.isVisibleTo(shown))
         button = window.fit_map_button
-        item = next(
-            panel.heading.itemAt(index)
-            for index in range(panel.heading.count())
-            if panel.heading.itemAt(index).widget() is button
-        )
+        layouts = [panel.heading]
+        item = None
+        while item is None:
+            layout = layouts.pop(0)
+            for entry in (layout.itemAt(index) for index in range(layout.count())):
+                if entry.widget() is button:
+                    item = entry
+                elif entry.layout() is not None:
+                    layouts.append(entry.layout())
         width = button.width()
         return {
             "column": column.height(),

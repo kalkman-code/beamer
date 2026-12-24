@@ -8,12 +8,14 @@ import unittest
 from core import feature_flags, owner, protocol
 from core.link import LinkEnded
 from core.owner import Send
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, Machine, entry, wait_for
 from core.tests.test_endpoint_failover import WelcomeSocket
 from core.tests.test_link import Side
 from core.tests.test_owner import MOVE, Clock, button, focuses, key, moved
 
 
+@made_up_time.each_test
 class NetworkResumeOwnerTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -103,6 +105,7 @@ class NetworkResumeOwnerTests(unittest.TestCase):
         self.assertEqual(self.o.resume_deadline, deadline)
 
 
+@made_up_time.each_test
 class ProtocolResumeFocusTests(unittest.TestCase):
     def test_focus_resume_roundtrip_and_validation(self):
         msg = protocol.focus_v6(3, HERE, resume=True)
@@ -123,6 +126,7 @@ class ProtocolResumeFocusTests(unittest.TestCase):
         self.assertTrue(protocol.read_focus(bad_with_stay, HERE)["malformed"])
 
 
+@made_up_time.each_test
 class StaleSessionAndFastRedialTests(unittest.TestCase):
     def test_stale_session_replacement_releases_keys_and_accepts_resume_without_moving_pointer(self):
         arrivals = []
@@ -181,6 +185,7 @@ class StaleSessionAndFastRedialTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2.0)
 
 
+@made_up_time.each_test
 class MultiInterfaceFailoverDefaultTests(unittest.TestCase):
     def test_multi_interface_failover_is_enabled_and_recovers_from_stalled_primary(self):
         self.assertIs(feature_flags.MULTI_INTERFACE_FAILOVER_ENABLED, True)

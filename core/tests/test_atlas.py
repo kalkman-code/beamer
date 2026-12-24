@@ -219,9 +219,14 @@ class AtlasTests(unittest.TestCase):
                                                          "target_span": [0.0, 1.0]}])
 
         settings = self.settings(A)
-        result = ways.compile_layout(settings, self.picture(settings, A, self.tile(160, 20, 160, 10)), now=10)
+        result = ways.compile_layout(settings, self.picture(settings, A, self.tile(160, 90, 160, 100)), now=10)
         self.assertEqual(result["tiles"][A]["state"], "gap")
         self.assertEqual(ways.has_way(result["settings"], A), False)
+
+        settings = self.settings(A)
+        result = ways.compile_layout(settings, self.picture(settings, A, self.tile(160, 20, 160, 10)), now=10)
+        self.assertEqual(result["tiles"][A]["state"], "part")
+        self.assertEqual(result["settings"]["zones"][0]["contact_span"], [0.2, 0.3])
 
         settings = self.settings(A)
         result = ways.compile_layout(settings, self.picture(settings, A, self.tile(160, 100, 100, 100)), now=10)

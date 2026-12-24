@@ -5,6 +5,7 @@ import time
 import unittest
 
 from core import local_actions, return_edge
+from core.tests import made_up_time
 from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 
 
@@ -43,17 +44,20 @@ class SlowStateBackend(CountingBackend):
         return super().state()
 
 
+@made_up_time.each_test
 class MotionCost(unittest.TestCase):
     def test_per_move_cost_stays_under_budget_at_1000_hz(self):
         backend = SlowStateBackend()
         actions = [dict(id="a", display="screen", shape="edge", edge="left", action="wrap", enabled=True)]
         runtime = local_actions.Runtime(backend, dict(actions=actions))
         runtime.motion(1, 0)
-        moves = 500
-        started = time.perf_counter()
+        moves, spent = 500, 0.0
         for _ in range(moves):
+            time.sleep(0.001)
+            started = time.perf_counter()
             runtime.motion(1, 0)
-        per_move_ms = (time.perf_counter() - started) * 1000 / moves
+            spent += time.perf_counter() - started
+        per_move_ms = spent * 1000 / moves
         self.assertLess(per_move_ms, 0.5, "%.3f ms a move" % per_move_ms)
 
     def test_the_timer_tick_refreshes_what_moves_reuse(self):

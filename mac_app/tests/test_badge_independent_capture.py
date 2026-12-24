@@ -1,6 +1,7 @@
 """Independent glyphless captures; never a replacement for the strict centring tests."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -109,6 +110,16 @@ class IndependentBadgeCaptures(unittest.TestCase):
         window.setContentView_(view)
         return window
 
+    def fit_whole_points(self, window, view):
+        previous = getattr(self, 'whole_width', None)
+        if previous is not None:
+            previous.setActive_(False)
+        natural = view.fittingSize()
+        size = math.ceil(natural.width), math.ceil(natural.height)
+        self.whole_width = view.widthAnchor().constraintEqualToConstant_(size[0])
+        self.whole_width.setActive_(True)
+        window.setContentSize_(size)
+
     def pair(self, kind, dark, view, label, border=0):
         view.layoutSubtreeIfNeeded()
         theme.repaint(view)
@@ -136,6 +147,7 @@ class IndependentBadgeCaptures(unittest.TestCase):
                 before = geometry(view, label.view)
                 bitmap = capture(view, scale, folder / f'{phase}.png')
                 self.assertEqual(before, geometry(view, label.view))
+                self.assertEqual(bitmap['bitmap_scale'], [scale, scale])
                 records.append(dict(phase=phase, geometry=before, **bitmap))
             metadata = dict(kind=kind, dark=dark, scale=scale, border=border,
                             colour_only=True, records=records,
@@ -168,7 +180,7 @@ class IndependentBadgeCaptures(unittest.TestCase):
                 label.upper = text != 'gyjp'
                 label.set(text)
                 label._render()
-                window.setContentSize_(pill.view.fittingSize())
+                self.fit_whole_points(window, pill.view)
                 self.pair(text, dark, pill.view, label)
 
     def test_stretched_status(self):
@@ -204,7 +216,7 @@ class IndependentBadgeCaptures(unittest.TestCase):
             theme.set_dark(dark)
             window.setAppearance_(theme.appearance_named(dark))
             badge.words._render()
-            window.setContentSize_(badge.view.fittingSize())
+            self.fit_whole_points(window, badge.view)
             self.pair('alpha', dark, badge.view, badge.words, border=2)
 
     def test_wrapped(self):

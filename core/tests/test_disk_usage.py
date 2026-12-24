@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from core import disk_usage, protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, HERE, Initiator, Machine, entry, wait_for
 from core.tests.test_link import Side, machine_with_peer
 
@@ -11,6 +12,7 @@ from core.tests.test_link import Side, machine_with_peer
 USAGE = {"total": 100_000_000_000, "used": 12_000_000_000, "free": 88_000_000_000}
 
 
+@made_up_time.each_test
 class DiskUsageTests(unittest.TestCase):
     def test_local_usage_reads_cache_without_starting_the_sampler(self):
         sampler = disk_usage.Sampler(collect=lambda _path: SimpleNamespace(**USAGE))

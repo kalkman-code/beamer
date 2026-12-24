@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from core import cursor_dissolve, design_policy, effects, portal_presentation
+from core.tests import waiting
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,7 +138,7 @@ class MacCursorContract(unittest.TestCase):
 
     def test_watchdog_shows_native_cursor_without_a_render_tick(self):
         self.start()
-        self.assertTrue(self.native.shown.wait(1.0))
+        self.assertTrue(waiting.happened(self.native.shown))
         self.assertEqual(self.native.hidden, 0)
         self.overlay._sync_cursor(1.1)
         self.assertIsNone(self.overlay.player.arrival)

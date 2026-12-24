@@ -3,6 +3,7 @@
 Run Mac and Qt separately: their modules intentionally share names.
 """
 
+import keychain_guard  # noqa: F401
 import argparse
 import json
 import logging

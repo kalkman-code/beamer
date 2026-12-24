@@ -129,6 +129,8 @@ def fixture(entries, connected, appearance="system", *, cleanup=None):
         return True
     controller.set_redirecting = redirect
     controller.event_tap = object()
+    controller.check_capture = lambda: None
+    controller.accessibility_changed = lambda granted: None
     controller.retry_capture = lambda *args: None
     controller.send_to_peer = lambda *args: None
     with mock.patch.object(app, "accessibility_granted", return_value=True), mock.patch.object(app, "input_monitoring_granted", return_value=True):

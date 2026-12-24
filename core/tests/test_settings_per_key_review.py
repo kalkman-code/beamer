@@ -5,7 +5,7 @@ import time
 import unittest
 
 from core import protocol, settings_sync
-from core.tests import settings_behaviour
+from core.tests import made_up_time, settings_behaviour
 from core.tests.settings_behaviour import IDS, fixture
 from core.tests.test_settings_per_key_desks import Desks
 
@@ -42,6 +42,7 @@ class RoutedDesks(Desks):
                 app.routed.clear()
 
 
+@made_up_time.each_test
 class TriggerClashFlood(unittest.TestCase):
     def setUp(self):
         # A fourth desk for this case only: IDS is shared, and other suites assert on its length.
@@ -63,6 +64,7 @@ class TriggerClashFlood(unittest.TestCase):
         desks.edit(0, trigger_key="f13")
 
 
+@made_up_time.each_test
 class SliderAndPresetSplit(unittest.TestCase):
     def test_the_latest_pace_choice_survives_a_machine_that_missed_a_length_change(self):
         desks = Desks(self, ("mac", "win"))

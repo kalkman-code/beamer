@@ -91,6 +91,19 @@ class OwnerCase(unittest.TestCase):
         self.assertEqual(self.o.chain, ("A", "B", "C"))
 
 
+class LongRunChainTests(OwnerCase):
+    def test_the_active_chain_drops_a_loop_when_the_pointer_goes_back(self):
+        self.take("B")
+        at = "B"
+        for _ in range(50):
+            for target in ("C", "B", "C", "D", "B"):
+                self.switch(at, target)
+                self.o.accept(target, {"route": self.o.route})
+                at = target
+        self.assertEqual(self.o.on, "B")
+        self.assertEqual(self.o.chain, ("A", "B"))
+
+
 class TakeFromHomeTests(OwnerCase):
     def test_a_take_by_a_zone_carries_the_route_the_landing_the_resistance_and_the_reach(self):
         actions = self.o.go("B", "left", 0.5)
@@ -255,6 +268,19 @@ class TakeFromHomeTests(OwnerCase):
         self.assertFalse(self.o.held_back("B", edge=False))
         self.assertEqual(moved(self.o.go("B")).to, "B")
         self.assertFalse(self.o.held_back("B"))
+
+    def test_unblocked_lifts_only_a_sent_home_hold(self):
+        self.o.go("B", edge="left", offset=0.5)
+        self.o.refuse("B", {"route": self.o.route, "why": "sent_home"})
+        self.o.unblocked("C")
+        self.assertEqual(self.o.go("B", edge="left", offset=0.5), [])
+        self.o.unblocked("B")
+        self.assertEqual(moved(self.o.go("B", edge="left", offset=0.5)).to, "B")
+        self.o.go(None)
+        self.o.go("C")
+        self.o.refuse("C", {"route": self.o.route, "why": "owned"})
+        self.assertEqual(self.o.unblocked("C"), [])
+        self.assertTrue(self.o.held_back("C"))
 
     def test_the_sent_home_window_is_the_responders_own(self):
         from core import receiver

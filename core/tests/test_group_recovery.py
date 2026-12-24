@@ -32,7 +32,7 @@ class RecoveryTests(unittest.TestCase):
     def test_expired_pending_transactions_are_tombstoned_and_capacity_recovers(self):
         invitation = self.a.service.introduce(self.gid, self.c.id, self.b.id)
         self.net.drain()
-        self.net.now += 61
+        self.net.now += 181
         for node in (self.a, self.b, self.c):
             node.service.flush()
             self.assertNotIn(invitation, node.saved["transactions"])
@@ -48,7 +48,7 @@ class RecoveryTests(unittest.TestCase):
         self.net.drain()
         self.c.service.approve(invitation)
         self.net.drain()
-        self.net.now += 61
+        self.net.now += 181
         self.b.restart()
         self.c.restart()
         self.assertNotIn(invitation, self.b.saved["transactions"])
@@ -63,7 +63,7 @@ class RecoveryTests(unittest.TestCase):
         self.net.pair(self.a, d)
         request = self.a.service.offer_group(self.gid, d.id)
         self.net.drain()
-        self.net.now += 61
+        self.net.now += 181
         for node in (self.a, self.b, self.c, d):
             node.service.flush()
             self.assertEqual({}, node.saved["offers"])
@@ -95,7 +95,7 @@ class RecoveryTests(unittest.TestCase):
                 break
             self.net.nodes[target].service.handle(source, message)
         self.assertIsNotNone(dropped)
-        self.net.now += 61
+        self.net.now += 181
         for node in (self.a, self.b, self.c):
             node.restart()
             self.assertIn(invitation, node.saved["transactions"])
@@ -120,7 +120,7 @@ class RecoveryTests(unittest.TestCase):
         else:
             self.fail("No initiator confirmation reached the relay")
         old_transcript = copy.deepcopy(self.b.saved["transactions"][invitation]["transcript"])
-        self.net.now += 61
+        self.net.now += 181
         for node in (self.a, self.b, self.c):
             node.restart()
             self.assertEqual(old_transcript, node.saved["transactions"][invitation]["transcript"])

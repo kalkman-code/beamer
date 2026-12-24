@@ -1,12 +1,18 @@
 """A disclosure's 200 ms response includes preparing its natural height."""
-import time
+import sys
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+from core.tests import waiting
+import grouped_settings
 from grouped_settings import DisclosureRow
 import motion
 
@@ -25,23 +31,27 @@ class DisclosureDeadlineTests(unittest.TestCase):
         app.processEvents()
         original = motion._natural_height
 
+        now = [1000.0]
+        clock = SimpleNamespace(monotonic=lambda: now[0])
+
         def slow_height(widget):
-            time.sleep(.110)
+            now[0] += .110
             return original(widget)
 
         try:
             with patch.object(motion, 'reduced', return_value=False), patch.object(
-                    motion, '_natural_height', side_effect=slow_height):
-                started = time.monotonic()
+                    motion, '_natural_height', side_effect=slow_height), patch.object(
+                    motion, 'time', clock), patch.object(grouped_settings, 'time', clock):
                 QTest.mouseClick(row.button, Qt.MouseButton.LeftButton, delay=0)
-                while motion.running(row.well, 'shown') and time.monotonic() - started < 1:
-                    QTest.qWait(1)
-                elapsed = (time.monotonic() - started) * 1000
+                slide = motion._runs(row.well)['shown']
+                self.assertEqual([timer.interval() for timer in slide.findChildren(QTimer)],
+                                 [motion.DURATION - 110], 'preparation did not come out of the animation')
+                self.assertGreaterEqual(slide.currentTime(), 110)
+                waiting.until(lambda: QTest.qWait(1) or not motion.running(row.well, 'shown'))
                 self.assertTrue(row.is_open)
                 self.assertTrue(row.well.isVisibleTo(window))
                 self.assertEqual(row.well.maximumHeight(), motion.QWIDGETSIZE_MAX)
                 self.assertTrue(row.well.layout().isEnabled())
-                self.assertLessEqual(elapsed, 250, f'Preparation plus animation took {elapsed:.1f} ms')
         finally:
             window.close()
             window.deleteLater()

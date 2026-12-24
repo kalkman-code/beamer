@@ -212,7 +212,7 @@ class NodeEditor(QDialog):
             self.add_route.setEnabled(editable and bool(self.target_display.count() and self.target_peer.count()))
             self.feedback.clear()
         except (ValueError, OSError) as exc:
-            self.feedback.setText(str(exc))
+            self.feedback.setText(tr(str(exc)))
         self.refresh()
 
     def _displays(self):
@@ -249,7 +249,7 @@ class NodeEditor(QDialog):
             self._routes()
             self.feedback.clear()
         except ValueError as exc:
-            self.feedback.setText(str(exc))
+            self.feedback.setText(tr(str(exc)))
 
     def _remove_route(self):
         row = self.routes.currentRow()
@@ -291,7 +291,7 @@ class NodeEditor(QDialog):
             self.feedback.setText(tr('Saved locally. The revision becomes active only after acknowledgement.'))
             self.refresh()
         except (ValueError, OSError) as exc:
-            self.feedback.setText(str(exc))
+            self.feedback.setText(tr(str(exc)))
 
     def refresh(self):
         try:
@@ -309,4 +309,4 @@ class NodeEditor(QDialog):
             self.actions['apply'].setEnabled(bool(child and child.get('status') == 'active'))
             self.actions['release'].setEnabled(bool(child))
         except (ValueError, OSError) as exc:
-            self.feedback.setText(str(exc))
+            self.feedback.setText(tr(str(exc)))

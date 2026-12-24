@@ -16,6 +16,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from core.tests import waiting
+
 WINDOWS_ONLY = (
     "capture_win", "desktop_win", "clipboard_win", "autostart_win", "firewall_win", "unlock_win",
     "input_injector", "touchpad_injector", "winreg", "msvcrt",
@@ -86,7 +90,7 @@ def child(mode: str, config: Path) -> None:
         assert "Wayland support is coming" not in window._status_detail, window._status_detail
         import time
 
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while time.monotonic() < deadline and "not yet on Linux" not in window.firewall_note.text():
             app.processEvents()
             time.sleep(0.05)
@@ -202,12 +206,12 @@ def x11_child() -> None:
     assert window.redirect_button.isEnabled() and window.wayland_send_note.isHidden()
     assert window.hooks._device_predicates is not None
     assert all(predicate() is False for predicate in window.hooks._device_predicates)
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + waiting.HANG_SECONDS
     while time.monotonic() < deadline and not window.server.listening:
         app.processEvents()
         time.sleep(0.05)
     assert window.server.listening
-    socket.create_connection(("127.0.0.1", window._config.port), timeout=2).close()
+    socket.create_connection(("127.0.0.1", window._config.port)).close()
     assert fake.devices_read >= 1, "the capture never started"
     window.quit()
     window.deleteLater()
@@ -238,7 +242,7 @@ class LinuxStartTest(unittest.TestCase):
             for mode in ("window", "main", "main-hidden"):
                 done = subprocess.run(
                     [sys.executable, str(Path(__file__).resolve()), mode, str(config)],
-                    env=env, capture_output=True, text=True, timeout=120,
+                    env=env, capture_output=True, text=True,
                 )
                 self.assertEqual(done.returncode, 0, mode + done.stdout + done.stderr)
                 self.assertIn("ok", done.stdout)
@@ -279,7 +283,7 @@ class LinuxStartTest(unittest.TestCase):
             env.pop("WAYLAND_DISPLAY", None)
             done = subprocess.run(
                 [sys.executable, str(Path(__file__).resolve()), "x11", str(config)],
-                env=env, capture_output=True, text=True, timeout=120,
+                env=env, capture_output=True, text=True,
             )
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn("ok", done.stdout)

@@ -29,15 +29,18 @@ class PortalReplacement(unittest.TestCase):
         self.now = 1.0
         self.desktop = Mock()
         helpers = functions("capture_portal.py", {"_finite", "_finite_point"}, {"math": math})
-        namespace = functions("capture_portal.py", {"_ei_event", "_tick", "_signal"},
+        namespace = functions("capture_portal.py", {"_ei_event", "_tick", "_signal", "_release_names"},
                               {**helpers, "Optional": Optional, "LOGGER": Mock(), "desktop_portal": self.desktop,
                                "DISABLED_SECONDS": 0.3, "HOME_AGAIN_SECONDS": 0.5,
                                "LANDING_SECONDS": 0.1}, "Hooks")
-        hooks_type = type("Hooks", (), {name: namespace[name] for name in ("_ei_event", "_tick", "_signal")})
+        hooks_type = type("Hooks", (), {name: namespace[name] for name in ("_ei_event", "_tick", "_signal", "_release_names")})
         self.hooks = h = hooks_type()
         self.pointer, self.keyboard = object(), object()
         h._devices = {id(self.pointer), id(self.keyboard)}
         h._leaving = set()
+        h._sequences, h._rejected, h._names_down = {}, set(), {}
+        h._early, h._frame, h._keyboards = [], [], []
+        h._keymap_device = None
         h._removed_at = None
         h._session = NS(enabled=True)
         h._clock = lambda: self.now

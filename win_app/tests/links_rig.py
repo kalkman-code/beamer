@@ -13,6 +13,7 @@ from app_config import Config
 from core import protocol, receiver
 from core.return_edge import Rect
 from core.tests import responder_harness as harness
+from core.tests import waiting
 import sender
 
 HERE, B, C = harness.HERE, harness.B, harness.C
@@ -33,13 +34,13 @@ class FakeClipboard(harness.FakeClipboard):
     def get_contents(self):
         self.get_started.set()
         if self.block_get:
-            self.release_get.wait(3)
+            self.release_get.wait(waiting.HANG_SECONDS)
         return super().get_contents()
 
     def set_contents(self, text, image):
         self.set_started.set()
         if self.block_set:
-            self.release_set.wait(3)
+            self.release_set.wait(waiting.HANG_SECONDS)
         return super().set_contents(text, image)
 
 
@@ -167,7 +168,7 @@ class Rig:
 
     def flush(self):
         """What the outbound worker would have done with everything queued so far."""
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while time.monotonic() < deadline:
             while not self.sender._outbound.empty():
                 self.sender._deliver(self.sender._outbound.get_nowait())

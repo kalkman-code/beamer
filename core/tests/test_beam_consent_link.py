@@ -7,11 +7,13 @@ from core import protocol
 from core.beam_consent import ReceiverConfirmation
 from core.beam_link import BeamClient
 from core.beam_runtime import BeamRuntime
+from core.tests import made_up_time
 from core.tests.beam_a_harness import AcceptanceCase, OWNER, SOURCES, request
 from core.tests.responder_harness import B, Machine, entry, wait_for
 from core.tests.test_beam_native import Backend
 
 
+@made_up_time.each_test
 class ConsentTransportTests(AcceptanceCase):
     def setUp(self):
         super().setUp()
@@ -129,6 +131,7 @@ class ConsentTransportTests(AcceptanceCase):
                 self.assertTrue(wait_for(lambda: not machine.responder._connections))
 
 
+@made_up_time.each_test
 class SourceLifetimeTests(AcceptanceCase):
     def client_and_invocation(self):
         self.now = 0

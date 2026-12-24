@@ -18,6 +18,7 @@ from core import protocol
 from core.clipboard import local_files_from_uri_list
 from core.file_drag import FileDrag
 from core.file_transfer import FileTransfers
+from core.tests import waiting
 import file_drag_linux as drag
 import portal as portal_module
 
@@ -167,8 +168,8 @@ def _make_fake_app(files, send_fn, caps_map, *, owner=None, go_result=True, inpu
     return app
 
 
-def _wait_until(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
+def _wait_until(predicate):
+    deadline = time.monotonic() + waiting.HANG_SECONDS
     while time.monotonic() < deadline:
         if predicate():
             return True

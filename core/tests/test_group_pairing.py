@@ -172,7 +172,7 @@ class GroupTests(unittest.TestCase):
             for tx in transactions.values():
                 self.assertTrue(tx.get("stored"), node.n)
                 self.assertNotIn("secret", tx, node.n)
-        self.net.now += 61
+        self.net.now += 181
         for node in (self.b, self.c):
             node.restart()
             for tx in node.saved["transactions"].values():
@@ -206,7 +206,7 @@ class GroupTests(unittest.TestCase):
                 node.save(state)
             node.service._save = save
         self.introduce()
-        self.net.now += 61
+        self.net.now += 181
         for node in (self.b, self.c):
             receipts = {}
             for iid, tx in node.saved["transactions"].items():
@@ -422,7 +422,7 @@ class GroupTests(unittest.TestCase):
     def test_expired_grant_is_not_approved(self):
         self.a.service.introduce(self.gid, self.c.id, self.b.id)
         self.net.drain()
-        self.net.now += 61
+        self.net.now += 181
         with self.assertRaises(group.GroupError):
             self.b.service.approve(self.b.service.pending()[0]["id"])
 
@@ -521,7 +521,7 @@ class GroupTests(unittest.TestCase):
         self.net.drain()
         device.service.approve(device.service.pending()[0]["id"])
         self.net.queue.clear()
-        self.net.now += 61
+        self.net.now += 181
         self.a.service.flush()
         self.net.queue.clear()
         device.restart()
@@ -545,7 +545,7 @@ class GroupTests(unittest.TestCase):
             self.net.nodes[target].service.handle(source, msg)
         self.assertIsNotNone(receipt)
         self.assertFalse(any(p["id"] == self.b.id for p in self.c.peers))
-        self.net.now += 61
+        self.net.now += 181
         self.c.restart()
         self.a.service.on_link(self.c.id)
         self.c.service.on_link(self.a.id)
@@ -567,7 +567,7 @@ class GroupTests(unittest.TestCase):
         self.assertTrue(any(p["id"] == self.c.id for p in self.b.peers))
         self.assertFalse(any(p["id"] == self.b.id for p in self.c.peers))
         self.net.queue.clear()
-        self.net.now += 61
+        self.net.now += 181
         for node in (self.a, self.b, self.c):
             node.restart()
         for node in (self.b, self.c):

@@ -30,19 +30,14 @@ class InstallerMaintenanceContractTests(unittest.TestCase):
         self.assertNotIn("New-NetFirewallRule", install)
         self.assertIn('$_.Path -eq $ExeDestination', install)
         self.assertNotIn("--uninstall-cleanup", setup)
-        updater_run = setup[setup.index('[Run]'):setup.index('[UninstallRun]')]
+        updater_run = setup[setup.index('[Run]'):setup.index('[Code]')]
         entries = [line for line in updater_run.splitlines() if line.startswith('Filename:')]
-        self.assertEqual(len(entries), 3)
-        self.assertIn('#ifdef SignInstaller', updater_run)
-        self.assertIn('Check: IsUpdateRelaunch', entries[0])
-        self.assertIn('Check: IsSilentUpgrade', entries[1])
+        self.assertEqual(len(entries), 1)
         self.assertIn('WizardSilent and WasInstalled and not IsUpdateRelaunch', setup)
-        for entry in entries[:2]:
-            self.assertIn('Parameters: "--task-start --hidden"', entry)
-        self.assertIn('Check: IsInteractiveLaunch', entries[2])
-        self.assertIn('postinstall skipifsilent', entries[2])
-        self.assertIn('Description: "Launch Beamer"', entries[2])
-        self.assertIn('Parameters: "--task-start"', entries[2])
+        self.assertIn('Check: IsInteractiveLaunch', entries[0])
+        self.assertIn('postinstall skipifsilent', entries[0])
+        self.assertIn('Description: "Launch Beamer"', entries[0])
+        self.assertIn('Parameters: "--task-start"', entries[0])
         for entry in entries:
             self.assertIn('runasoriginaluser', entry)
         self.assertIn('Parameters: "--task-start"', setup.split('[Icons]')[1].split('[UninstallDelete]')[0])
@@ -50,6 +45,31 @@ class InstallerMaintenanceContractTests(unittest.TestCase):
         self.assertIn("ExpandConstant('{param:RELAUNCH|0}') = '1'", setup)
         self.assertIn("ExpandConstant('{param:UPDATEEXE|}')", setup)
         self.assertIn('-Remove', setup)
+
+    def test_install_update_and_uninstall_clear_unpacked_copies(self):
+        setup = (WIN_APP / "Beamer-Setup.iss").read_text(encoding="utf-8")
+        clear = setup[setup.index("procedure ClearUnpackedCopies"):]
+        clear = clear[:clear.index("end;\n") + 4]
+        self.assertIn("ExpandConstant('{app}\\Beamer.exe'), '--clear-unpacked-copies'", clear)
+        self.assertIn("ewWaitUntilTerminated", clear)
+        self.assertNotIn("RaiseException", clear)
+        uninstall = setup[setup.index("procedure CurUninstallStepChanged"):setup.index("function InitializeMachinePass")]
+        self.assertLess(uninstall.index("CheckSignedInUserWith"), uninstall.index("ClearUnpackedCopies;"))
+        install = setup[setup.index("procedure CurStepChanged"):]
+        self.assertLess(install.index("if MachinePass then begin"), install.index("ClearUnpackedCopies;"))
+        self.assertLess(install.index("ClearUnpackedCopies"), install.index("WizardIsTaskSelected('autostart')"))
+        self.assertEqual(setup.count('Type: dirifempty; Name: "{localappdata}\\Beamer\\Runtime"'), 1)
+        self.assertNotIn('filesandordirs; Name: "{localappdata}\\Beamer\\Runtime', setup)
+        entry = (WIN_APP / "kvm_bridge_win.py").read_text(encoding="utf-8")
+        self.assertIn('sys.argv[1:2] == ["--clear-unpacked-copies"]', entry)
+
+    def test_elevated_install_and_uninstall_leave_the_admins_runtime_alone(self):
+        setup = (WIN_APP / "Beamer-Setup.iss").read_text(encoding="utf-8")
+        clear = setup.split("procedure ClearUnpackedCopies;", 1)[1].split("end;", 1)[0]
+        self.assertIn("if IsAdmin then Exit;", clear.split("Exec(", 1)[0])
+        runtime = next(line for line in setup.splitlines() if line.startswith("Type: dirifempty;")
+                       and "Beamer\\Runtime" in line)
+        self.assertIn("Check: not IsAdmin", runtime)
 
     def test_hotspot_rules_are_public_only_for_the_sharing_address(self):
         # GitHub #73: every Public rule names the sharing PC's own 192.168.137.1 and its /24, so
@@ -339,6 +359,23 @@ Repair-BeamerGameInput
 if ($script:restarted.Count -ne 1 -or $script:restarted[0] -ne 'GameInputSvc') { throw 'Did not recover only GameInputSvc' }
 ''')
 
+    def test_uninstall_never_treats_a_task_name_as_a_pattern(self):
+        self.run_probe(r'''
+$script:tasks = @([pscustomobject]@{ TaskName='Beamer-[p]c'; TaskPath='\'; User='S-1-5-21-123' },
+    [pscustomobject]@{ TaskName='Beamer-pc'; TaskPath='\'; User='S-1-5-21-456' })
+function Resolve-BeamerUserSid($Identity) { return $Identity }
+function Get-ScheduledTask { param($TaskPath, $ErrorAction) return $script:tasks }
+function Export-ScheduledTask { param($TaskName, $TaskPath, $ErrorAction)
+    $user = @($script:tasks | Where-Object { $_.TaskName -ceq $TaskName })[0].User
+    return '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal><UserId>' + $user + '</UserId><LogonType>InteractiveToken</LogonType></Principal></Principals><Actions><Exec><Command>C:\Beamer\Beamer.exe</Command></Exec></Actions></Task>'
+}
+function Unregister-ScheduledTask { param($TaskName, $TaskPath, $InputObject, $Confirm, $ErrorAction)
+    $script:tasks = @($script:tasks | Where-Object { if ($InputObject) { $_ -ne $InputObject } else { $_.TaskName -notlike $TaskName } })
+}
+Update-BeamerAutostart -ExePath 'C:\Beamer\Beamer.exe' -UserSid 'S-1-5-21-123' -Remove
+if ((@($script:tasks).TaskName -join ',') -cne 'Beamer-pc') { throw "Left: $(@($script:tasks).TaskName -join ',')" }
+''')
+
     def test_uninstall_removes_only_matching_tasks_and_program_rules(self):
         self.run_probe(r'''
 $script:removedTasks = @()
@@ -348,7 +385,7 @@ function Get-ScheduledTask { param($TaskPath, $ErrorAction) return [pscustomobje
 function Export-ScheduledTask { param($TaskName, $TaskPath, $ErrorAction)
     return '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal><UserId>S-1-5-21-123</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Actions><Exec><Command>C:\Beamer\Beamer.exe</Command></Exec></Actions></Task>'
 }
-function Unregister-ScheduledTask { param($TaskName, $TaskPath, $Confirm, $ErrorAction) $script:removedTasks += $TaskName }
+function Unregister-ScheduledTask { param($InputObject, $Confirm, $ErrorAction) $script:removedTasks += $InputObject.TaskName }
 $script:names = @('Beamer Receiver (TCP-In)', 'Beamer Pairing (UDP-In)', 'Beamer Pairing (TCP-In)',
     'Beamer Receiver Hotspot (TCP-In)', 'Beamer Pairing Hotspot (UDP-In)', 'Beamer Pairing Hotspot (TCP-In)')
 function Get-NetFirewallRule { param($DisplayName, $ErrorAction)
@@ -446,7 +483,7 @@ class MaintenanceFailureTests(unittest.TestCase):
         return subprocess.run(
             [shutil.which("powershell") or "pwsh", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-File", str(script)],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, errors="replace", timeout=30,
         )
 
     def test_child_logs_the_real_error_and_failing_step(self):
@@ -460,13 +497,14 @@ class MaintenanceFailureTests(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Install-Maintenance.ps1')
 function New-Object { return [pscustomobject]@{} | Add-Member ScriptMethod IsInRole { param($role) return $true } -PassThru }
+function Assert-BeamerTargetExe {}
 function Update-BeamerAutostart { throw 'Synthetic task failure 0xD000005A: accès refusé' }
 function Repair-BeamerFirewall { throw 'Firewall must not run after the first failure' }
 function Update-BeamerGameInputRecovery { throw 'Recovery must not run after the first failure' }
 function Repair-BeamerGameInput { throw 'Service repair must not run after the first failure' }
 function Remove-BeamerFirewall { throw 'Firewall removal must not run after the first failure' }
 $ExePath = Join-Path $PSScriptRoot 'Beamer.exe'
-$UserSid = 'S-1-5-18'
+$UserSid = "USERSID"
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Install-Maintenance.ps1'), [ref]$null, [ref]$null)
 # Keep file invocation semantics ($PSScriptRoot) after replacing the maintenance mutations.
 $entry = Join-Path $PSScriptRoot 'entry.ps1'
@@ -474,14 +512,61 @@ $ast.EndBlock.Statements[-1].Extent.Text | Set-Content -LiteralPath $entry -Enco
 & $entry
 exit $LASTEXITCODE
 ''', encoding="utf-8-sig")
-            result = self.run_script(driver)
-            output = (result.stdout or "") + (result.stderr or "")
-            self.assertEqual(result.returncode, 1, output)
-            log = root / "install-maintenance.log"
-            self.assertTrue(log.is_file(), output)
-            detail = log.read_text(encoding="utf-8-sig")
-            self.assertIn("Synthetic task failure 0xD000005A: accès refusé", detail)
-            self.assertIn("Update-BeamerAutostart", detail)
+            source = driver.read_text(encoding="utf-8-sig")
+            for user, logged in (("$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)", True),
+                                 ("S-1-5-18", False)):
+                with self.subTest(logged=logged):
+                    log = root / "install-maintenance.log"
+                    log.unlink(missing_ok=True)
+                    driver.write_text(source.replace("USERSID", user), encoding="utf-8-sig")
+                    result = self.run_script(driver)
+                    output = (result.stdout or "") + (result.stderr or "")
+                    self.assertEqual(result.returncode, 1, output)
+                    self.assertIn("Synthetic task failure 0xD000005A", output)
+                    self.assertEqual(log.is_file(), logged, output)
+                    if logged:
+                        detail = log.read_text(encoding="utf-8-sig")
+                        self.assertIn("Synthetic task failure 0xD000005A: accès refusé", detail)
+                        self.assertIn("Update-BeamerAutostart", detail)
+
+    def test_a_missing_beamer_stops_an_install_but_not_a_removal(self):
+        with tempfile.TemporaryDirectory(prefix="beamer-maintenance-missing-") as directory:
+            root = Path(directory)
+            shutil.copyfile(MAINTENANCE, root / MAINTENANCE.name)
+            driver = root / "probe.ps1"
+            for remove, expected in (("$true", 0), ("$false", 1)):
+                with self.subTest(remove=remove):
+                    done = root / "done.txt"
+                    done.unlink(missing_ok=True)
+                    driver.write_text(r'''
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Install-Maintenance.ps1')
+function New-Object { return [pscustomobject]@{} | Add-Member ScriptMethod IsInRole { param($role) return $true } -PassThru }
+function Get-BeamerProfileImagePath([string]$UserSid) { return $PSScriptRoot }
+function Step($Name) { Add-Content -LiteralPath (Join-Path $PSScriptRoot 'done.txt') -Value $Name }
+function Remove-BeamerSecureDesktop { Step 'secure' }
+function Update-BeamerAutostart { Step 'tasks' }
+function Remove-BeamerLegacyMachineEntries { Step 'entries' }
+function Remove-BeamerFirewall { Step 'rules' }
+function Remove-BeamerSharedComponents { Step 'shared' }
+function Clear-BeamerUnpackedCopies { return 0 }
+function Remove-BeamerProtectedMaintenanceCopy { Step 'copy' }
+function Repair-BeamerFirewall { Step 'repair' }
+function Update-BeamerGameInputRecovery { Step 'repair' }
+function Repair-BeamerGameInput { Step 'repair' }
+$ExePath = Join-Path $PSScriptRoot 'app\Beamer.exe'
+$UserSid = 'S-1-5-18'
+[switch]$Remove = REMOVE
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Install-Maintenance.ps1'), [ref]$null, [ref]$null)
+$entry = Join-Path $PSScriptRoot 'entry.ps1'
+$ast.EndBlock.Statements[-1].Extent.Text | Set-Content -LiteralPath $entry -Encoding UTF8
+& $entry
+exit $LASTEXITCODE
+'''.replace("REMOVE", remove), encoding="utf-8-sig")
+                    result = self.run_script(driver)
+                    self.assertEqual(result.returncode, expected, (result.stdout or "") + (result.stderr or ""))
+                    self.assertEqual(done.read_text().split() if done.is_file() else [],
+                                     ["secure", "tasks", "entries", "rules", "shared", "copy"] if expected == 0 else [])
 
     def test_launcher_distinguishes_cancel_failure_and_success_without_uac(self):
         for outcome, expected in (("cancel", 1223), ("wrapped-cancel", 1223), ("failure", 1), ("success", 0), ("launch-error", 1)):

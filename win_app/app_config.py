@@ -39,6 +39,7 @@ from core import ways
 from core import protocol
 from core import receiver
 from core import i18n
+from core.i18n import N_, tr
 from core import return_edge
 from core import ways, crossing_state, virtual_desktops
 from core import profiles
@@ -1075,11 +1076,11 @@ def learn_peer_id(settings: dict, index: int, peer_id: str) -> None:
     named the empty id at it."""
     peers = settings["peers"]
     if not is_machine_id(peer_id):
-        raise ConfigError("The paired computer needs a valid ID.")
+        raise ConfigError(N_("The paired computer needs a valid ID."))
     if peers[index].get("id"):
-        raise ConfigError("That paired computer already has an ID.")
+        raise ConfigError(N_("That paired computer already has an ID."))
     if peer_id == settings["machine_id"] or any(peer.get("id") == peer_id for peer in peers):
-        raise ConfigError("Two computers cannot use the same ID.")
+        raise ConfigError(N_("Two computers cannot use the same ID."))
     for zone in settings["zones"]:
         if zone.get("peer") == "":
             zone["peer"] = peer_id
@@ -1096,7 +1097,7 @@ def _refuse_unreadable_target(path: Path) -> dict | None:
     except (OSError, ValueError):
         existing = None
     if not isinstance(existing, dict) or existing.get("schema") != SCHEMA:
-        raise SettingsFileError(f"{path} is not a version {SCHEMA} Beamer settings file, and is left as it is")
+        raise SettingsFileError(tr("{path} is not a version {version} Beamer settings file, and is left as it is").format(path=path, version=SCHEMA))
     return existing
 
 
@@ -1119,7 +1120,7 @@ def _write_json(path: Path, payload: dict) -> None:
             store.write(payload)
             remember_settings(path, payload, committed=True)
         except PortableStoreError as exc:
-            raise SettingsFileError("Portable settings could not be saved") from exc
+            raise SettingsFileError(N_("Portable settings could not be saved")) from exc
         settings_changed()
         input_mode_audit.record(LOGGER, before, payload)
         return
@@ -1177,7 +1178,7 @@ def _read_object(path: Path):
         try:
             settings = _portable_store(path).read()
         except PortableStoreError as exc:
-            raise SettingsFileError("Portable settings could not be read") from exc
+            raise SettingsFileError(N_("Portable settings could not be read")) from exc
         if settings:
             settings["port"] = portable_runtime.reserve_listener(settings.get("port", 0))
         return settings
@@ -1190,9 +1191,9 @@ def _read_object(path: Path):
 
 def _portable_store(path):
     if Path(path).resolve() != portable_runtime.settings_path().resolve():
-        raise SettingsFileError("Portable settings must stay beside the app")
+        raise SettingsFileError(N_("Portable settings must stay beside the app"))
     if portable_runtime.store is None or not portable_runtime.store.is_unlocked:
-        raise SettingsFileError("Portable settings are locked")
+        raise SettingsFileError(N_("Portable settings are locked"))
     return portable_runtime.store
 
 
@@ -1212,6 +1213,8 @@ def load_settings(path: Path) -> dict:
     legacy = _read_object(legacy_config_path(path))
     if not path.exists() or (portable_runtime.enabled() and not _portable_store(path).read()):
         settings = migrate(legacy)
+        if legacy is None and feature_flags.AUDIO_FOLLOW_ENABLED:
+            settings['audio_follow'] = audio_product.new_install_preferences()
         if feature_flags.AUDIO_FOLLOW_ENABLED or 'audio_follow' in settings:
             settings['audio_follow'] = audio_product.desktop_preferences(settings.get('audio_follow'))
         if portable_runtime.enabled():
@@ -1230,7 +1233,7 @@ def load_settings(path: Path) -> dict:
         or not isinstance(settings.get("peers"), list) or not isinstance(settings.get("zones"), list)
         or not all(isinstance(entry, dict) for entry in settings["peers"] + settings["zones"])
     ):
-        raise SettingsFileError(f"{path} is not a version {SCHEMA} Beamer settings file, and is left as it is")
+        raise SettingsFileError(tr("{path} is not a version {version} Beamer settings file, and is left as it is").format(path=path, version=SCHEMA))
     original = copy.deepcopy(settings)
     _crossing_gate.migrate_exclusions(settings)
     if feature_flags.AUDIO_FOLLOW_ENABLED or 'audio_follow' in settings:
@@ -1513,7 +1516,7 @@ def set_jump_key(path: Path, peer_id: str, value, trigger_key: str) -> dict:
         settings = load_settings(path)
         entry = next((peer for peer in settings["peers"] if peer["id"] == peer_id), None)
         if entry is None:
-            raise ConfigError("That computer is no longer paired with this computer. Pair them again.")
+            raise ConfigError(N_("That computer is no longer paired with this computer. Pair them again."))
         try:
             entry["jump_key"] = ways.check_jump_key(settings, peer_id, value, trigger_key) or ""
         except ValueError as exc:
@@ -1651,7 +1654,7 @@ def set_peer_hardware_address(path: Path, peer: str, address: str) -> bool:
 
 def set_peer_desk_power(path: Path, token: str, key: str, value: bool) -> dict:
     if type(value) is not bool or key not in dict(desk_power.permission_choices()):
-        raise ConfigError("Power permission is unavailable or invalid")
+        raise ConfigError(N_("Power permission is unavailable or invalid"))
     with SETTINGS_LOCK:
         settings = load_settings(path)
         try:
@@ -1682,7 +1685,7 @@ def set_peer_desktop_context(path: Path, peer_id: str, **choices) -> dict:
         settings = load_settings(path)
         entry = next((peer for peer in settings["peers"] if peer["id"] == peer_id), None)
         if entry is None:
-            raise ConfigError("That computer is no longer paired with this computer. Pair them again.")
+            raise ConfigError(N_("That computer is no longer paired with this computer. Pair them again."))
         entry["desktop_context"] = context_permissions({**context_permissions(entry.get("desktop_context")), **choices})
         write_settings(path, settings)
         return copy.deepcopy(entry["desktop_context"])
@@ -1694,7 +1697,7 @@ def set_ways(path: Path, peer: str, *, side=None, methods, parts, corner, live=N
         settings = load_settings(path)
         entry = next((item for item in settings["peers"] if item.get("id") == peer), None)
         if entry is None:
-            raise ConfigError("That computer is not paired with this computer. Pair them first.")
+            raise ConfigError(N_("That computer is not paired with this computer. Pair them first."))
         outcome = crossing_state.edit_ways(
             settings, peer, platform=CROSSING_PLATFORM, edge=bool(set(methods) & {"edge", "part"}),
             thirds=list(ways.PARTS) if "edge" in methods else parts,

@@ -1,10 +1,12 @@
 """Synthetic images only: never open a physical capture during qualification."""
 
 import os
+import subprocess
 import sys
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -14,6 +16,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from core.portal_peek import Frame
+from core.tests import waiting
 
 
 class PortalCaptureTests(unittest.TestCase):
@@ -77,7 +80,7 @@ class PortalCaptureTests(unittest.TestCase):
         result = []
         thread = threading.Thread(target=lambda: result.append(capture.capture((0, 0, 160, 96))))
         thread.start()
-        thread.join(1)
+        thread.join(waiting.HANG_SECONDS)
         self.app.processEvents()
         self.assertEqual(result, [None])
         self.assertEqual(calls, [])
@@ -161,12 +164,64 @@ class PortalCaptureTests(unittest.TestCase):
         with patch("portal_capture_qt.desktop_safe", safety):
             capture = PortalCapture(grab=lambda _r: None)
             capture.set_enabled(True)
-            self.assertTrue(observed.wait(1))
+            self.assertTrue(waiting.happened(observed))
             for _ in range(5):
                 capture.safe()
             capture.stop()
         self.assertTrue(threads)
         self.assertNotIn(threading.get_ident(), threads)
+
+
+class LocalSessionLaunchCountTests(unittest.TestCase):
+    def setUp(self):
+        import portal_capture_qt
+        self.module, self.clock, self.locked = portal_capture_qt, [100.0], False
+        desktop = SimpleNamespace(refresh_lock_state=lambda: self.locked)
+        for active in (
+                patch.dict(sys.modules, {"desktop_x11": desktop}),
+                patch.object(portal_capture_qt.sys, "platform", "linux"),
+                patch.object(portal_capture_qt, "_local_session", (False, float("-inf"))),
+                patch.object(portal_capture_qt.time, "monotonic", side_effect=lambda: self.clock[0])):
+            active.start()
+            self.addCleanup(active.stop)
+
+    def run_for_a_minute(self, expected, **reply):
+        with patch.object(self.module.subprocess, "run", **reply) as run:
+            for _ in range(6000):
+                self.clock[0] += .01
+                self.assertIs(self.module.desktop_safe(), expected)
+        self.assertLessEqual(run.call_count, 62)
+
+    def test_a_minute_of_screen_view_ticks_does_not_start_loginctl_per_tick(self):
+        self.run_for_a_minute(True, return_value=SimpleNamespace(returncode=0, stdout="Active=yes\nRemote=no\n"))
+
+    def test_a_failing_loginctl_is_not_started_per_tick(self):
+        self.run_for_a_minute(False, side_effect=subprocess.TimeoutExpired("loginctl", .3))
+
+    def test_a_lock_or_unknown_state_invalidates_the_previous_session_check(self):
+        for locked in (True, None):
+            with self.subTest(locked=locked):
+                self.clock[0] += 2
+                reply = SimpleNamespace(returncode=0, stdout="Active=yes\nRemote=no\n")
+                with patch.object(self.module.subprocess, "run", return_value=reply) as run:
+                    self.assertTrue(self.module.desktop_safe())
+                    self.locked = locked
+                    self.assertFalse(self.module.desktop_safe())
+                    self.locked = False
+                    reply.stdout = "Active=no\nRemote=no\n"
+                    self.assertFalse(self.module.desktop_safe())
+                    self.assertEqual(run.call_count, 2)
+
+    def test_a_lock_is_seen_at_once_and_a_switched_session_within_a_second(self):
+        reply = SimpleNamespace(returncode=0, stdout="Active=yes\nRemote=no\n")
+        with patch.object(self.module.subprocess, "run", return_value=reply):
+            self.assertTrue(self.module.desktop_safe())
+            self.locked = True
+            self.assertFalse(self.module.desktop_safe())
+            self.locked = False
+            reply.stdout = "Active=no\nRemote=no\n"
+            self.clock[0] += self.module.LOCAL_SESSION_SECONDS
+            self.assertFalse(self.module.desktop_safe())
 
 
 if __name__ == "__main__":

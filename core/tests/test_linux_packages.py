@@ -3,6 +3,7 @@ import os
 import unittest
 from pathlib import Path
 import importlib.util
+import subprocess
 import tarfile
 from unittest import mock
 
@@ -148,6 +149,8 @@ class LinuxPackageTests(unittest.TestCase):
             control = stage / "DEBIAN/control"
             self.assertTrue(control.is_file())
             self.assertEqual(control.stat().st_mode & 0o777, 0o644)
+            for name in ("postinst", "prerm", "postrm"):
+                self.assertEqual((stage / "DEBIAN" / name).stat().st_mode & 0o777, 0o755)
             fields = dict(line.split(": ", 1) for line in control.read_text(encoding="utf-8").splitlines()
                           if ": " in line)
             self.assertEqual(fields["Package"], "beamer")
@@ -184,6 +187,45 @@ class LinuxPackageTests(unittest.TestCase):
             launcher = (stage / "usr/bin/beamer").read_text(encoding="utf-8")
             self.assertIn("exec /usr/lib/beamer/Beamer \"$@\"", launcher)
             self.assertIn("/usr/lib/beamer/_internal/libopus.so.0", launcher)
+
+    def run_debian_script(self, name, *arguments, running=True):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            calls = root / "calls"
+            calls.touch()
+            for tool in ("systemctl", "deb-systemd-invoke"):
+                (root / tool).write_text(f'#!/bin/sh\necho {tool} "$@" >>"{calls}"\nexit 1\n')
+                (root / tool).chmod(0o755)
+            manager = root / "manager"
+            if running:
+                manager.mkdir()
+            script = packages.DEBIAN_SCRIPTS[name].replace("/run/systemd/system", str(manager))
+            subprocess.run(["/bin/sh", "-c", script, name, *arguments], check=True,
+                           env={"PATH": f"{root}:/usr/bin:/bin"})
+            return calls.read_text().splitlines()
+
+    @unittest.skipUnless(os.name == "posix", "Debian maintainer scripts need a POSIX shell")
+    def test_debian_scripts_restart_on_update_and_stop_on_removal(self):
+        reload = "systemctl --system daemon-reload"
+        restart = "deb-systemd-invoke try-restart beamerd.service"
+        self.assertEqual(self.run_debian_script("postinst", "configure", ""), [reload])
+        self.assertEqual(self.run_debian_script("postinst", "configure", "1.6.4"), [reload, restart])
+        self.assertEqual(self.run_debian_script("prerm", "upgrade", "1.6.5"), [])
+        self.assertEqual(self.run_debian_script("prerm", "remove"), ["deb-systemd-invoke stop beamerd.service"])
+        self.assertEqual(self.run_debian_script("postrm", "upgrade", "1.6.5"), [])
+        self.assertEqual(self.run_debian_script("postrm", "remove"), [reload])
+        for name, arguments in (("postinst", ("configure", "1.6.4")), ("prerm", ("remove",)), ("postrm", ("remove",))):
+            self.assertEqual(self.run_debian_script(name, *arguments, running=False), [])
+
+    def test_rpm_scripts_use_the_systemd_macros_and_restart_after_a_release_without_them(self):
+        spec = packages._rpm_spec("1.6.5", "x86_64", "fedora-44")
+        self.assertIn("%post\n%systemd_post beamerd.service\nif [ $1 -gt 1 ]", spec)
+        self.assertIn("systemd-update-helper mark-restart-system-units beamerd.service", spec)
+        self.assertIn("%preun\n%systemd_preun beamerd.service\n", spec)
+        self.assertIn("%postun\n%systemd_postun_with_restart beamerd.service\n", spec)
+        self.assertIn("\n%{?systemd_requires}\nBuildRequires: systemd-rpm-macros\n", spec)
+        for build in (".github/workflows/linux-packages.yml", "tools/rc_build_linux_packages_container.sh"):
+            self.assertIn("systemd-rpm-macros", (packages.ROOT / build).read_text(encoding="utf-8"))
 
     def test_enabled_native_assets_are_required_from_build_environment(self):
         with self.assertRaisesRegex(ValueError, "opus_library"):

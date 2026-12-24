@@ -222,6 +222,29 @@ class LinuxPermissionsTest(unittest.TestCase):
             self.assertEqual(status.text(), "Not requested")
         module.deleteLater()
 
+    def test_request_stays_available_if_the_previous_session_is_still_closing(self):
+        surface = self.permissions_surface("linux", True)
+        surface._overview_page(QVBoxLayout(), None)
+        self.addCleanup(surface.permissions_module.deleteLater)
+        for direction in ("capture", "remote"):
+            with self.subTest(direction=direction):
+                attempts = []
+
+                def request():
+                    attempts.append(direction)
+                    if len(attempts) == 1:
+                        raise RuntimeError("still closing")
+                    surface.permission_state.report(direction, "ready")
+
+                surface.permission_state.bind_requester(direction, request)
+                surface.permission_state.report(direction, "unavailable", retryable=True)
+                retry = surface.permission_rows[direction][2]
+                retry.click()
+                self.assertFalse(retry.isHidden())
+                retry.click()
+                self.assertEqual(surface.permission_state.status(direction), ("ready", ""))
+                self.assertTrue(retry.isHidden())
+
     def test_overview_omits_permissions_card_on_x11_and_windows(self):
         for platform_name, wayland in (("linux", False), ("win32", True)):
             surface = self.permissions_surface(platform_name, wayland)

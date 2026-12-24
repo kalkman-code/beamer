@@ -214,8 +214,9 @@ class PhoneUiTests(unittest.TestCase):
                      "remove_button", "really", "keep", "directions", "direction_group", "shortcut_cycle",
                      "repair_button", "confirm", "left_out", "pin_address",
                      "context_group", "context_status", "power_group", "response_metrics", "disk",
-                     "screen_view", "context_screen_note"):
+                     "screen_view", "context_screen_note", "secure_input"):
             setattr(row, name, Control())
+        row._on_secure_input = None
         row.led = SimpleNamespace(set_tone=lambda tone: None)
         row.confirm.visible = False
         row.refresh(entries()[0], "My phone", SimpleNamespace(tone="signal", word="Linked", detail="Connected"),

@@ -111,8 +111,11 @@ class OwnScreensQtTests(unittest.TestCase):
         self.enterContext(mock.patch.object(window, "_start_sending"))
         self.enterContext(mock.patch.object(window, "_stop_sending"))
 
+        note = "No pairing needed. Your full-screen settings apply even with resistance off."
+        self.assertEqual(window.own_screens_note.text(), note)
         switch.click()
         self.assertTrue(switch.isChecked())
+        self.assertEqual(window.own_screens_note.text(), note)
         self.assertTrue(window._config.own_screens_resistance)
         self.assertIs(json.loads(path.read_text())["own_screens_resistance"], True)
         self.assertIs(window.sender, sender)

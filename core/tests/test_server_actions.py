@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from core import pairing, protocol
 from core.server_actions import ActionError, ActionRegistry, ServerEndpoint
+from core.tests import waiting
 
 
 @unittest.skipUnless(os.name == 'posix', 'Server actions require Unix private files and executors')
@@ -51,7 +52,7 @@ class ServerActionsTests(unittest.TestCase):
         return pairing._b64(self.key.sign(raw, ec.ECDSA(hashes.SHA256())))
 
     def wait(self):
-        self.assertTrue(self.endpoint.wait(3))
+        self.assertTrue(waiting.happened(self.endpoint))
         self.assertTrue(self.replies)
         return self.replies[-1]['data']
 

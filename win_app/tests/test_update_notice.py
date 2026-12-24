@@ -64,6 +64,40 @@ class UpdateNoticeTest(unittest.TestCase):
         self.addCleanup(window.quit)
         return window
 
+    def ask_for_update(self, ends, answer=None):
+        import secure_settings
+        shown = []
+
+        def choose(box):
+            shown.append(([button.text() for button in box.buttons()], box.text(), box.defaultButton().text()))
+            next(button for button in box.buttons() if button.text() == answer).click()
+
+        self.window._update = FOUND
+        with patch.object(kvm.sys, "platform", "win32"), patch.object(kvm.sys, "frozen", True, create=True), \
+                patch.object(secure_settings, "status", return_value=ends), \
+                patch.object(kvm.QMessageBox, "exec", choose), \
+                patch.object(kvm.update_runtime, "InstallJob") as job:
+            self.window.download_update()
+        return shown, job.return_value.start.called
+
+    def test_an_update_that_ends_approvals_asks_first(self):
+        import secure_settings
+        ends = secure_settings.Status(installed=True, running=True, outdated=True)
+        for answer, started in (("Cancel", False), ("Get update", True)):
+            shown, begun = self.ask_for_update(ends, answer)
+            self.assertEqual([text for _, text, _ in shown], [secure_settings.APPROVE_AGAIN])
+            self.assertEqual(shown[0][2], "Cancel")
+            self.assertIs(begun, started)
+            self.window._update_install_job = None
+
+    def test_other_updates_start_without_a_question(self):
+        import secure_settings
+        for status in (secure_settings.Status(), secure_settings.Status(installed=True, outdated=True),
+                       secure_settings.Status(installed=True, running=True, approved=("synthetic",)),
+                       secure_settings.Status(error=True)):
+            self.window._update_install_job = None
+            self.assertEqual(self.ask_for_update(status), ([], True))
+
     def test_quiet_patch_is_available_on_updates_page_without_a_banner_or_tray_alert(self):
         quiet = updates.newer_release("1.5.10", {"tag_name": "v1.5.12"})
         with patch.object(kvm.portal, "sandboxed", return_value=False):
@@ -128,6 +162,46 @@ class UpdateNoticeTest(unittest.TestCase):
         self.assertFalse(self.window.update_button.isHidden())
         self.assertIn("1.5.11", self.window.update_status.text())
         self.assertTrue(self.window.check_updates_button.isEnabled())
+
+    def test_reopened_after_a_failed_update_says_so_until_the_next_try(self):
+        failed = kvm.update_runtime.status_text("failed")
+        found = updates.newer_release(kvm.VERSION, {"tag_name": "v99.0.1"})
+        with patch.object(self.window, "show_window") as shown:
+            for ignored in ("nonsense", kvm.VERSION, "0.0.1"):
+                self.window.show_failed_update(ignored)
+            shown.assert_not_called()
+            self.window.show_failed_update("99.0.1")
+        shown.assert_called_once_with(page="app")
+        self.assertFalse(self.window.update_notice.isHidden())
+        self.assertEqual(self.window.update_notice_text.text(), failed)
+        self.assertEqual(self.window.update_status.text(), failed)
+        self.assertFalse(self.window.update_status.isHidden())
+        self.assertFalse(self.window.update_page_notes.isHidden())
+        self.window._on_update(found)
+        self.assertEqual(self.window.update_status.text(), failed)
+        with patch.object(kvm.QDesktopServices, "openUrl") as opened:
+            self.window.update_page_notes.click()
+        self.assertEqual(opened.call_args.args[0].toString(), updates.RELEASES_PAGE)
+        self.window._on_update_check("available", found)
+        self.assertIn("99.0.1", self.window.update_status.text())
+        self.assertIn("99.0.1", self.window.update_notice_text.text())
+
+    def test_a_failure_in_the_open_window_is_said_in_the_notice_until_hidden(self):
+        failed = kvm.update_runtime.status_text("failed")
+        quiet = updates.newer_release(kvm.VERSION, {"tag_name": ".".join(
+            [*kvm.VERSION.split("-")[0].split(".")[:2], "999"])})
+        self.window._on_update(quiet)
+        self.assertTrue(self.window.update_notice.isHidden())
+        self.window._show_update_install("failed")
+        self.assertFalse(self.window.update_notice.isHidden())
+        self.assertEqual(self.window.update_notice_text.text(), failed)
+        self.window.update_dismiss.click()
+        self.assertTrue(self.window.update_notice.isHidden())
+
+    def test_failed_update_switch_carries_the_version(self):
+        with patch.object(sys, "argv", ["Beamer.exe", "--task-start", "--update-failed", "99.0.1"]):
+            arguments = kvm.parse_args()
+        self.assertEqual((arguments.update_failed, arguments.task_start, arguments.hidden), ("99.0.1", True, False))
 
     def test_manual_check_reports_no_update_and_retryable_failure(self):
         self.window._on_update_check("current", None)

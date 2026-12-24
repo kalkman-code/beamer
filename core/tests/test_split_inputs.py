@@ -5,10 +5,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 from core import owner, peerlist, protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, Initiator, Machine, entry, wait_for
 from core.tests.app_methods import load_methods
 
 
+@made_up_time.each_test
 class SplitOwner(unittest.TestCase):
     def setUp(self):
         self.o = owner.Owner("A", lambda: 1000.0)
@@ -85,6 +87,7 @@ class SplitOwner(unittest.TestCase):
         self.assertEqual(self.o.input({"type": "keyup", "data": {"key": "shift"}}), [])
 
 
+@made_up_time.each_test
 class SplitWire(unittest.TestCase):
     def test_unsupported_split_return_explains_peer_update(self):
         self.assertIsNotNone(peerlist.refusal_text("split_unsupported", "Peer", None))
@@ -103,6 +106,7 @@ class SplitWire(unittest.TestCase):
             self.assertTrue(protocol.read_focus(message, HERE)["malformed"], repr(value))
 
 
+@made_up_time.each_test
 class SplitFileDrag(unittest.TestCase):
     def adapter(self, platform):
         injector = mock.Mock()
@@ -116,7 +120,7 @@ class SplitFileDrag(unittest.TestCase):
         adapter.app = SimpleNamespace(sender=SimpleNamespace(input_mode="keyboard"))
         adapter.paths, adapter.targets = ["synthetic-file.txt"], []
         adapter.phone_zone = SimpleNamespace(owns_drag=False)
-        adapter.handing_off = False
+        adapter.handing_off = adapter._closed = False
         adapter._switch = mock.Mock()
         return adapter, injector
 
@@ -140,6 +144,7 @@ class SplitFileDrag(unittest.TestCase):
             self.assertEqual(adapter.paths, ["synthetic-file.txt"])
 
 
+@made_up_time.each_test
 class SplitReceiver(unittest.TestCase):
     def setUp(self):
         self.machine = Machine([entry(B, "Keyboard source")]).start()

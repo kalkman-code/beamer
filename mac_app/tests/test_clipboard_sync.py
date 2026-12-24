@@ -1,6 +1,7 @@
 import threading
 
 from core import clipboard, owner, protocol
+from core.tests import waiting
 from test_mac_links import Base, _wait
 from fake_link import CAPS
 
@@ -37,7 +38,7 @@ class RichClipboardOrdering(Base):
         self.delayed_peer()
         key = {'type': protocol.MSG_KEYDOWN, 'data': {'key': 'v'}}
         self.controller._step(lambda _: [action, owner.Send(self.peer, key)])
-        self.assertTrue(self.ready.wait(2))
+        self.assertTrue(waiting.happened(self.ready))
         self.assertEqual(self.link._sent, [])
         self.controller.clipboard_channel.receive(self.peer, self.held.pop())
         self.assertTrue(_wait(lambda: self.link._sent == [key]))
@@ -53,7 +54,7 @@ class RichClipboardOrdering(Base):
     def test_disconnect_discards_data_and_releases_waiter(self):
         self.delayed_peer()
         self.controller._step(lambda _: [owner.SendClipboard(self.peer)])
-        self.assertTrue(self.ready.wait(2))
+        self.assertTrue(waiting.happened(self.ready))
         self.controller._drop_up(self.link)
         self.assertEqual(self.controller.clipboard_channel._out, {})
         self.assertTrue(_wait(lambda: not self.controller._pasteboard_busy))

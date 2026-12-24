@@ -1,4 +1,5 @@
 """Profile a scripted Qt instance with isolated state and no native input or services."""
+import keychain_guard  # noqa: F401
 import argparse
 import cProfile
 import json

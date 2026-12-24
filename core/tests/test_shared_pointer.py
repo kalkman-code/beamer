@@ -5,12 +5,14 @@ import unittest
 
 from core import owner, protocol
 from core.owner import LOCAL, Moved, Send
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, CAPS, D, HERE, Initiator, Machine, entry, wait_for
 from core.tests.test_owner import Clock, focuses, key, moved
 
 SHARED_CAPS = [*CAPS, protocol.SHARED_POINTER_CAPABILITY]
 
 
+@made_up_time.each_test
 class SharedPointerProtocolTests(unittest.TestCase):
     def test_shared_pointer_v1_uses_caps_extra_and_is_desktop_only(self):
         offered = (*CAPS, protocol.SHARED_POINTER_CAPABILITY)
@@ -52,6 +54,7 @@ class SharedPointerProtocolTests(unittest.TestCase):
         self.assertIsNone(protocol.read_input(key_bad))
 
 
+@made_up_time.each_test
 class SharedPointerOwnerTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -134,6 +137,7 @@ class SharedPointerOwnerTests(unittest.TestCase):
         self.assertEqual(self.a.shared_target, self.b.shared_target)
 
 
+@made_up_time.each_test
 class SharedPointerReceiverTests(unittest.TestCase):
     def test_two_collaborative_drivers_inject_into_same_target_and_release_independently(self):
         machine = Machine([entry(B, "Bee"), entry(C, "Sea")], caps=SHARED_CAPS).start()

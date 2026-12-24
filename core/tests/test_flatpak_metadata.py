@@ -21,6 +21,12 @@ class MetadataTests(unittest.TestCase):
         self.assertIn("--requirements flatpak/requirements.txt", inventory)
         self.assertNotIn("python3-jsonschema", modules)
 
+    def test_the_sandbox_may_talk_to_nothing_but_the_tray_the_keyring_and_the_login_service(self):
+        manifest = json.loads((Path(__file__).resolve().parents[2] / "uk.co.kalkman.beamer.json").read_text())
+        self.assertEqual([arg for arg in manifest["finish-args"] if arg.startswith(("--talk-", "--system-", "--own-", "--socket=s"))],
+                         ["--talk-name=org.kde.StatusNotifierWatcher", "--talk-name=org.freedesktop.secrets",
+                          "--system-talk-name=org.freedesktop.login1"])
+
     def test_flatpak_roots_match_baseapp_without_weakening_distro_requirements(self):
         root = Path(__file__).resolve().parents[2]
         manifest = json.loads((root / "uk.co.kalkman.beamer.json").read_text())

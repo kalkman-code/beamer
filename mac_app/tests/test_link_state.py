@@ -74,6 +74,11 @@ class LinkStateTest(unittest.TestCase):
         state = link_state.describe(controller(kind="unauthenticated", connected=False))
         self.assertIn("Remove it, then pair again", state.detail)
 
+    def test_another_computer_at_the_address_is_not_a_reason_to_remove_this_one(self):
+        text = "A different Beamer answered for Desk. Check its address in Computers."
+        state = link_state.describe(controller(kind="different", status=text, connected=False))
+        self.assertEqual(state.detail, text)
+
     def test_connected_states(self):
         self.assertState("mac", "ink")
         self.assertState("windows", "signal", redirecting=True)

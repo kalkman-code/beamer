@@ -227,6 +227,66 @@ def proof_injection_and_capture():
         hooks.stop()
 
 
+class KeyboardHolder:
+
+    def __init__(self):
+        from Xlib import X, display
+        from Xlib.ext import xinput
+
+        self.X = X
+        self.display = display.Display()
+        self.keyboard = next(info.deviceid for info in self.display.xinput_query_device(xinput.AllMasterDevices).devices
+                             if info.use == xinput.MasterKeyboard)
+        reply = xinput.XIGrabDevice(
+            display=self.display.display, opcode=self.display.display.get_extension_major("XInputExtension"),
+            deviceid=self.keyboard, grab_window=self.display.screen().root, time=X.CurrentTime, cursor=X.NONE,
+            grab_mode=xinput.GrabModeAsync, paired_device_mode=xinput.GrabModeAsync, owner_events=False, mask=0)
+        self.held = reply.status == 0
+
+    def close(self):
+        self.display.xinput_ungrab_device(self.keyboard, self.X.CurrentTime)
+        self.display.sync()
+        self.display.close()
+
+
+def proof_hold():
+    import capture_x11
+    import inject_x11
+
+    seen, away, lost = Seen(), [False], []
+    hooks = capture_x11.Hooks(seen.on_key, seen.on_mouse, seen.on_motion)
+    hooks.drop_injected = False
+    hooks.grab_while(lambda: away[0])
+    hooks.on_hold_lost = lambda: (lost.append(True), away.__setitem__(0, False))
+    hooks.start()
+    try:
+        holder = KeyboardHolder()
+        check("a second client holds the keyboard", holder.held)
+        check("the crossing is refused while it does", not hooks.hold_for_crossing())
+        away[0] = True
+        check("input away without the keyboard comes home", wait(lambda: lost), lost)
+        seen.take()
+        away[0] = True
+        lost.clear()
+        hooks.on_hold_lost = None
+        inject_x11.inject_key("w", True)
+        inject_x11.inject_key("w", False)
+        keys, _mice, _motions = seen.take()
+        check("a key the second client had is not also sent", not keys, keys)
+        away[0] = False
+        holder.close()
+        check("the crossing is allowed after it lets go", wait(hooks.hold_for_crossing))
+        away[0] = True
+        check("and the keyboard stays held", wait(lambda: hooks.grabbed) and not other_client_grab())
+        started = time.monotonic()
+        hooks.yield_devices(1.0)
+        check("the keyboard is let go for the lock screen", wait(other_client_grab, 0.5), time.monotonic() - started)
+        check("and is not taken back while it locks", not hooks.hold_for_crossing())
+        away[0] = False
+    finally:
+        hooks.stop()
+
+
 def passive_key_grab(keycode):
     """A second client holding a passive grab on `keycode`, as a desktop shortcut daemon does."""
     from Xlib import X, display
@@ -638,6 +698,7 @@ if __name__ == "__main__":
         sys.exit(min(len(failures), 100))
     else:
         proof_injection_and_capture()
+        proof_hold()
         proof_seams()
         proof_killed_process_lets_go()
         proof_clipboard()

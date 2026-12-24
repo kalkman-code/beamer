@@ -15,7 +15,7 @@ import core
 from core import audio_product, protocol
 from core.audio_engine import pcm_level
 from core.audio_service import AudioService
-from core.tests import test_audio_control_visits as visits, test_audio_switch_service as switch
+from core.tests import made_up_time, test_audio_control_visits as visits, test_audio_switch_service as switch
 from core.tests.test_audio_security import A, B, TOKEN
 from core.tests.test_audio_service import Adapter, SyntheticCodec, SyntheticMixer
 
@@ -32,9 +32,11 @@ def frozen_module(sha, path, name):
     module.__file__ = sha + ':' + path
     sys.modules[name] = module
     exec(compile(source, module.__file__, 'exec'), module.__dict__)
+    made_up_time.also.add(module)
     return module
 
 
+@made_up_time.each_test
 class AudioMuteCompatibilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -158,6 +160,7 @@ class AudioMuteCompatibilityTests(unittest.TestCase):
         self.exercise_16(current_sends=False)
 
 
+@made_up_time.each_test
 class FollowMuteCompatibilityTests(visits.ControlVisitFixture):
     """A released 1.6.1 peer supports Follow and does not advertise Audio switch."""
 

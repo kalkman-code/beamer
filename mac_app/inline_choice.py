@@ -25,6 +25,18 @@ class _ChoiceCell(AppKit.NSPopUpButtonCell):
         return frame
 
 
+DISABLED_INK = "ink_2"
+DISABLED_COLOUR = AppKit.NSColor.colorWithName_dynamicProvider_(
+    None, lambda _appearance: theme.colour(DISABLED_INK))
+
+
+def _disabled_title(title):
+    styled = widgets.attributed(title, theme.TYPE["small"], 600).mutableCopy()
+    styled.addAttribute_value_range_(AppKit.NSForegroundColorAttributeName, DISABLED_COLOUR,
+                                     (0, styled.length()))
+    return styled
+
+
 class ChoiceState(AppKit.NSPopUpButton):
     presentation_ref = None
     # A widgets.MenuChoice sized to its longest title, as a weak reference, to measure it again
@@ -228,7 +240,7 @@ class InlineChoice(AppKit.NSStackView):
             item.setAttributedTitle_(None)
         selected = state.selectedItem()
         if selected is not None and not enabled:
-            selected.setAttributedTitle_(widgets.attributed(title, theme.TYPE["small"], 600, "ink_3"))
+            selected.setAttributedTitle_(_disabled_title(title))
         state.setToolTip_(title)
         state.setAccessibilityValue_(title)
         state.setHidden_(time_choices)

@@ -19,6 +19,7 @@ import flatpak_startup_qt
 import portal
 import theme
 from win_app.tests.portal_fakes import FakeBus
+from core.tests import waiting
 
 
 class BackgroundBus(FakeBus):
@@ -55,13 +56,13 @@ class FlatpakStartupTests(unittest.TestCase):
     def dispose(self, page):
         page.shutdown()
         if page._worker is not None:
-            page._worker.join(1)
+            page._worker.join(waiting.HANG_SECONDS)
         if isValid(page):
             page.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def until(self, predicate):
-        end = time.monotonic() + 2
+        end = time.monotonic() + waiting.HANG_SECONDS
         while not predicate() and time.monotonic() < end:
             self.app.processEvents()
             time.sleep(0.002)
@@ -149,7 +150,7 @@ class FlatpakStartupTests(unittest.TestCase):
         worker = page._worker
         page.cancel.click()
         self.until(lambda: page._worker is None)
-        worker.join(1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertTrue(bus.aborted)
         self.assertTrue(bus.closed)
@@ -166,7 +167,7 @@ class FlatpakStartupTests(unittest.TestCase):
         worker = page._worker
         parent.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        worker.join(1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertTrue(bus.aborted)
         self.app.processEvents()
@@ -177,17 +178,17 @@ class FlatpakStartupTests(unittest.TestCase):
 
         def connect():
             entered.set()
-            release.wait(2)
+            release.wait(waiting.HANG_SECONDS)
             return bus
 
         page._connect = connect
         page.enable.click()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         worker = page._worker
         page.shutdown()
         page.request(False)
         release.set()
-        worker.join(1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertTrue(bus.closed)
         self.assertEqual(bus.calls, [])

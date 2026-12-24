@@ -102,7 +102,7 @@ SCOPE = {
     "audio": N_("This computer and explicitly allowed paired audio sources."),
     "crossing": N_("Ways below lead to the selected computer. Its side is shared with that computer. Resistance, drag protection and Shortcut apply to this computer's input for every destination."),
     "design": N_('Crossing styles may follow another computer. Window appearance and frame rate stay on this computer.'),
-    "keyboard": N_("Modifier keys and Stays here belong to this computer's input. Pointer speed and scrolling belong to this screen when another computer drives it. Every computer keeps its own."),
+    "keyboard": N_("Modifier keys and the keys and buttons kept here belong to this computer's input. Pointer speed and scrolling belong to this screen when another computer drives it. Every computer keeps its own."),
 }
 # With Same on all machines on, under each row of the shared pages that stays this PC's own.
 OWN_ROW = N_('This computer only.')
@@ -269,7 +269,7 @@ def is_effect(style: str) -> bool:
     """Whether `style` is one of the crossing effects, which draw the arrival as well as the push."""
     return style in effects.EFFECT_IDS
 
-PLACES = {"edge": "the edge", "corner": "a corner"}
+PLACES = {"edge": N_("the edge"), "corner": N_("a corner")}
 
 
 def preview_place(methods) -> str:
@@ -286,8 +286,9 @@ def place_note(style: str, place: str, methods) -> str:
     ways = {"edge": {"edge", "part"}, "corner": {"corner"}}[place]
     if set(methods) & ways:
         return ""
+    shown = tr(PLACES[place])
     return tr("{place} is not one of this computer's ways in, so this only shows how it would look. Turn it on in Crossing.").format(
-        place=PLACES[place].capitalize())
+        place=shown[:1].upper() + shown[1:])
 
 
 

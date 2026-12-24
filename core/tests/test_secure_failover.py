@@ -5,14 +5,36 @@ import socket
 import threading
 import time
 import unittest
+from unittest import mock
 
 from core import protocol, receiver
-from core.link import LinkEnded
+from core.link import LinkEnded, OutboundLink
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, Initiator, Machine, entry, wait_for
 from core.tests.test_link import Side, Scripted, scripted_session
 
 
+class OrdinaryLinkTests(unittest.TestCase):
+    def test_a_link_without_a_service_key_store_never_dials_the_service(self):
+        attempts = []
+
+        def dial(target, timeout):
+            attempts.append(target[1])
+            raise ConnectionRefusedError(errno.ECONNREFUSED, "synthetic refusal")
+
+        side = Side(platform="windows")
+        link = side.link(socket_factory=dial)
+        self.addCleanup(link.stop)
+        with self.assertRaises(LinkEnded):
+            link._connect_primary(side.peer(), "127.0.0.1", 24820, False)
+        self.assertEqual(attempts, [24820])
+
+
+@made_up_time.each_test
 class SecureFailoverTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(OutboundLink, "uses_secure_service", True))
+
     def machine(self, own=HERE):
         machine = Machine([entry(B, "Driver")], own=own).start()
         self.addCleanup(machine.stop)
@@ -202,6 +224,7 @@ class SecureFailoverTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: ("text", "ordinary text after secure input") in normal.injected()))
 
 
+@made_up_time.each_test
 class DesktopAvailabilityTests(unittest.TestCase):
     def machine(self, available, limit=None):
         machine = Machine([entry(B, "Driver")])

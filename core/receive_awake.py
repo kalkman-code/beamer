@@ -9,6 +9,7 @@ import sys
 import threading
 
 from core import feature_flags
+from core.i18n import tr
 
 LOGGER = logging.getLogger("Beamer")
 _INHIBIT_METHOD = "Inhibit"
@@ -31,7 +32,7 @@ class LinuxAssertion:
         connection = open_dbus_connection(bus="SESSION")
         try:
             reply = connection.send_and_get_reply(new_method_call(
-                self.address, _INHIBIT_METHOD, "ss", ("Beamer", "Receiving control")), timeout=1.0)
+                self.address, _INHIBIT_METHOD, "ss", ("Beamer", tr("Receiving control"))), timeout=1.0)
             if (reply.header.message_type != self._reply_type
                     or reply.header.fields.get(HeaderFields.signature) != "u" or len(reply.body) != 1
                     or type(reply.body[0]) is not int or not 0 <= reply.body[0] <= 0xffffffff):

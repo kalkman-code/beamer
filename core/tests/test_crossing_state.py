@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from core import owner, protocol, return_edge, settings_sync, ways
 from core.tests.crossing_harness import Hand, Net, Screen, per_screen_layout
 from core.tests.responder_harness import ident
+from core.tests import made_up_time, waiting
 
 
 OWN, A, B = [protocol.id_text(ident(seed)) for seed in (90, 60, 120)]
@@ -28,6 +29,7 @@ def settings():
             "layout_set_at": 1, "layout_by": OWN}
 
 
+@made_up_time.each_test
 class CrossingStateTests(unittest.TestCase):
     def state(self):
         from core import crossing_state
@@ -69,7 +71,7 @@ class CrossingStateTests(unittest.TestCase):
         thread = next(thread for thread in threading.enumerate()
                       if thread.name == "hand-pings" and thread.ident not in before)
         closer = threading.Thread(target=lambda: (hand.close(), closed.set()))
-        self.assertTrue(started.wait(1))
+        self.assertTrue(waiting.happened(started))
         closer.start()
         try:
             self.assertFalse(closed.wait(0.05), "Hand.close returned before its keep-alive thread exited")

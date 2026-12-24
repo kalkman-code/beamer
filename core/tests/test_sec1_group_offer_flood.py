@@ -44,7 +44,7 @@ class OfferFloodTests(unittest.TestCase):
         request = owner.service.offer_group(gid, victim.id)
         replay = copy.deepcopy(net.queue[0][2])
         net.drain()
-        net.now += 61
+        net.now += 181
         victim.service.flush()
         victim.service.flush()
         self.assertNotIn(request, victim.saved["used"])
@@ -61,11 +61,11 @@ class OfferFloodTests(unittest.TestCase):
         victim = net.node(1)
         markers = {"a" * 32: "refused", "b" * 32: "forgotten", "c" * 32: "d" * 64}
         victim.saved["used"] = dict(markers, **{
-            "e" * 32: {"digest": "f" * 64, "expires": net.now - 1},
-            "0" * 32: {"digest": "1" * 64, "expires": net.now}})
+            "e" * 32: {"digest": "f" * 64, "expires": net.now - 121},
+            "0" * 32: {"digest": "1" * 64, "expires": net.now - 120}})
         victim.restart()
         self.assertEqual(dict(markers, **{
-            "0" * 32: {"digest": "1" * 64, "expires": net.now}}), victim.service.state["used"])
+            "0" * 32: {"digest": "1" * 64, "expires": net.now - 120}}), victim.service.state["used"])
         net.now += 1
         victim.service.flush()
         self.assertEqual(markers, victim.saved["used"])
@@ -91,7 +91,7 @@ class OfferFloodTests(unittest.TestCase):
         request = owner.service.introduce(fixture.gid, member.id, target.id)
         replay = copy.deepcopy(net.queue)
         net.drain()
-        net.now += 61
+        net.now += 181
         for node in (owner, member, target):
             node.service.flush()
             node.service.flush()

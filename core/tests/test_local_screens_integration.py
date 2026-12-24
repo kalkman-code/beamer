@@ -499,7 +499,7 @@ class LocalScreenPlatformDecisions(unittest.TestCase):
             return True
 
         hook_type = load_methods("win_app/capture_win.py", "Hooks", ["_mouse_proc"], dict(
-            HC_ACTION=0, WM_MOUSEMOVE=512, LLMHF_INJECTED=1, INJECTED_MARK=123,
+            HC_ACTION=0, WM_MOUSEMOVE=512, LLMHF_INJECTED=1, INJECTED_MARK=123, RIG_POINTER_MARK=None, RESERVED_TEST_MOUSE_TAG=124,
             POINT=lambda: SimpleNamespace(x=0, y=0), MSLLHOOKSTRUCT=object,
             ctypes=SimpleNamespace(cast=lambda event, kind: SimpleNamespace(contents=event),
                                    POINTER=lambda kind: kind, byref=lambda point: point),

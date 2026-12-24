@@ -5,11 +5,13 @@ from __future__ import annotations
 import math
 import time
 
+from core.i18n import N_
+
 
 CAPABILITY = "pointer_style"
 LASER_SHORTCUT_KEY = "l"
 LASER_MODIFIER_KEYS = frozenset(("shift", "ctrl", "alt", "cmd"))
-LASER_UNAVAILABLE_STATUS = "Laser pointer is unavailable on this display session"
+LASER_UNAVAILABLE_STATUS = N_("Laser pointer is unavailable on this display session")
 
 STYLES = ("dot", "ring", "spotlight", "crosshair")
 SIZES = ("small", "medium", "large")

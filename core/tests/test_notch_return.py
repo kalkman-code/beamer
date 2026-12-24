@@ -4,10 +4,12 @@ import unittest
 from unittest import mock
 
 from core import protocol, return_edge
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, HERE, Machine, entry, reset_receiver_cursor
 from mac_app.crossing import CrossingEngine
 
 
+@made_up_time.each_test
 class LayoutReturn(unittest.TestCase):
     def take(self, side, fields, *, zones=None, independent=False, inputs="both", extra_peers=(),
              notch_span=None, driver_way_back=None):

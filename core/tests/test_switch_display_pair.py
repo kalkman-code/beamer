@@ -7,11 +7,13 @@ from unittest import mock
 
 from core import protocol, receiver, return_edge
 from core.return_edge import Rect
+from core.tests import made_up_time
 from core.tests.responder_harness import Initiator, Machine, entry, wait_for, B, HERE
 
 MONITORS = [Rect(0, 0, 1920, 1080)]
 
 
+@made_up_time.each_test
 class Outcomes(unittest.TestCase):
     def push(self, model):
         outcome = None
@@ -34,6 +36,7 @@ class Outcomes(unittest.TestCase):
         self.assertEqual((outcome.display, outcome.side), ("2", "right"))
 
 
+@made_up_time.each_test
 class DrivenSwitch(unittest.TestCase):
     def setUp(self):
         grace = mock.patch.object(return_edge, "ARRIVAL_GRACE_SECONDS", 0.0)

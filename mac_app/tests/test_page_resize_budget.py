@@ -7,12 +7,9 @@ import unittest
 import AppKit
 
 from mac_app.tests.design_offscreen import kvm_bridge_app, offscreen_control_window, settle
+from tools.page_switch_benchmark import instructions
 
-# Offscreen Crossing resize took 35–37 ms a step with a native flipped row view
-# and 40-41 ms with a Python isFlipped; the row view cost keyboard access, so the Python isFlipped
-# stays. A timing bar tight enough to see 12 % is noise on a shared Mac; the clock only catches a
-# gross regression.
-CROSSING_STEP_MEDIAN_MS = 80.0
+CROSSING_STEP_WORK = 380
 
 
 class PageResizeBudgetTests(unittest.TestCase):
@@ -65,14 +62,15 @@ class PageResizeBudgetTests(unittest.TestCase):
         steps = []
         widths = list(range(760, 1441, 40)) + list(range(1440, 759, -40))
         for index, width in enumerate(widths):
-            started = time.perf_counter()
+            started, before = time.perf_counter(), instructions()
             window.setFrame_display_(((100000 + index, 100000), (width, 800)), False)
             window.contentView().layoutSubtreeIfNeeded()
-            steps.append((time.perf_counter() - started) * 1000)
+            steps.append(((instructions() - before) / 1e6, (time.perf_counter() - started) * 1000))
         self.assertFalse(window.isVisible())
-        median = statistics.median(steps)
-        self.assertLessEqual(median, CROSSING_STEP_MEDIAN_MS,
-                             f"median {median:.1f} ms over {len(steps)} steps; max {max(steps):.1f} ms")
+        median = statistics.median(work for work, _ms in steps)
+        print(f"Mac Crossing resize: median {median:.1f} million instructions, "
+              f"{statistics.median(ms for _work, ms in steps):.1f} ms over {len(steps)} steps", flush=True)
+        self.assertLessEqual(median, CROSSING_STEP_WORK * 2)
 
 
 if __name__ == "__main__":

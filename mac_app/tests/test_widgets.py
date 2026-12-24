@@ -13,6 +13,7 @@ import objc
 
 AppKit.NSApplication.sharedApplication()
 
+import inline_choice
 import theme
 import widgets
 
@@ -182,13 +183,11 @@ class WidthTests(unittest.TestCase):
         self.assertEqual(choice.popup.accessibilityValue(), title)
 
     def test_disabled_native_menu_value_keeps_disabled_ink(self):
-        # A disabled popup's value reads in the shared disabled ink (ink_3), as Windows'
-        # disabled controls do; the custom cell draws it undimmed so it stays legible.
         choice = widgets.MenuChoice([("none", "No supported device connected")])
         choice.popup.setEnabled_(False)
         foreground = choice.popup.attributedTitle().attribute_atIndex_effectiveRange_(
             AppKit.NSForegroundColorAttributeName, 0, None)[0]
-        self.assertTrue(foreground.isEqual_(theme.colour("ink_3")))
+        self.assertTrue(foreground.isEqual_(inline_choice.DISABLED_COLOUR))
         choice.popup.setEnabled_(True)
         self.assertIsNone(choice.popup.selectedItem().attributedTitle())
 

@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 
 from core import windows_tools
 from core import portable_runtime
+from core.i18n import N_
 
 TASK_PREFIX = "Beamer-"
 # Task Scheduler's default, 7, starts a program as a background job with low memory and disk
@@ -48,7 +49,7 @@ def _run(args: list) -> subprocess.CompletedProcess:
         try:
             return windows_tools.run(command, timeout=10)
         except subprocess.TimeoutExpired as exc:
-            raise OSError("Windows Task Scheduler did not respond") from exc
+            raise OSError(N_("Windows Task Scheduler did not respond")) from exc
     return windows_tools.run(args)
 
 
@@ -59,7 +60,7 @@ def _process_user() -> str:
     secur32.GetUserNameExW(NAME_SAM_COMPATIBLE, None, ctypes.byref(size))
     buffer = ctypes.create_unicode_buffer(size.value)
     if not secur32.GetUserNameExW(NAME_SAM_COMPATIBLE, buffer, ctypes.byref(size)):
-        raise OSError("could not read the signed-in account name")
+        raise OSError(N_("could not read the signed-in account name"))
     return buffer.value
 
 
@@ -82,7 +83,7 @@ def _session_value(info_class: int) -> str:
     if not query(
         None, WTS_CURRENT_SESSION, info_class, ctypes.byref(value), ctypes.byref(size)
     ):
-        raise OSError("could not read the signed-in account")
+        raise OSError(N_("could not read the signed-in account"))
     try:
         return ctypes.wstring_at(value.value)
     finally:
@@ -94,7 +95,7 @@ def current_user() -> str:
     domain = _session_value(WTS_DOMAIN_NAME)
     username = _session_value(WTS_USER_NAME)
     if not username:
-        raise OSError("could not identify the signed-in account")
+        raise OSError(N_("could not identify the signed-in account"))
     return f"{domain}\\{username}" if domain else username
 
 
@@ -170,7 +171,7 @@ def _task_root(name: str, run: Runner):
     try:
         return ET.fromstring(result.stdout.lstrip("\ufeff"))
     except ET.ParseError as exc:
-        raise OSError("Windows returned invalid sign-in task XML") from exc
+        raise OSError(N_("Windows returned invalid sign-in task XML")) from exc
 
 
 def _task_enabled(name: str, run: Runner) -> bool:
@@ -252,7 +253,7 @@ def _user_sid(user: str) -> str:
     try:
         sid, _, _ = win32security.LookupAccountName(None, user)
     except win32security.error as exc:
-        raise OSError("could not identify the sign-in task owner") from exc
+        raise OSError(N_("could not identify the sign-in task owner")) from exc
     return win32security.ConvertSidToStringSid(sid)
 
 
@@ -260,7 +261,7 @@ def set_enabled(enabled: bool, exe: str, user: Optional[str] = None, run: Runner
                 *, arguments: str = "--hidden") -> None:
     """Raises OSError with schtasks' own words when Windows refuses."""
     if portable_runtime.enabled():
-        raise OSError("Portable Beamer cannot change start at sign-in")
+        raise OSError(N_("Portable Beamer cannot change start at sign-in"))
     user = user or current_user()
     name = task_name(user)
     if preferred_run_level() == "HighestAvailable":
@@ -290,7 +291,7 @@ def set_enabled(enabled: bool, exe: str, user: Optional[str] = None, run: Runner
         result = run(["schtasks", "/delete", "/tn", name, "/f"])
     else:
         if not can_run_for_current_user():
-            raise OSError("Start at sign-in needs Beamer to run as the signed-in account")
+            raise OSError(N_("Start at sign-in needs Beamer to run as the signed-in account"))
         if _replacement_ready(_task_root(name, run), exe, arguments, user):
             remove_legacy_task(run, disable_first=True)
             return

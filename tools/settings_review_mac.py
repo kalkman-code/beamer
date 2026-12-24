@@ -1,5 +1,6 @@
 """Render every native settings page without ordering or activating a window."""
 
+from tools import keychain_guard  # noqa: F401
 import argparse
 import json
 from pathlib import Path

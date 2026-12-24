@@ -3,7 +3,7 @@ not load: each module of the app's own folder and of core/, by name, from the bu
 from this source tree.
 
     python3 tools/import_probe.py mac mac_app/dist/Beamer.app [--arch x86_64]
-    python  tools/import_probe.py win win_app/dist/Beamer.exe
+    python  tools/import_probe.py win <build folder>/dist/Beamer.exe
 
 The Mac bundle carries its own python, which runs this file again inside the bundle (`--arch`
 runs it under Rosetta). The Windows build is one windowed exe with no interpreter to lend, so it

@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from linux_proof_process import OwnedProcess, finish, identity
+from core.tests import waiting
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux procfs ownership proof")
@@ -34,7 +35,7 @@ class OwnedProcessTests(unittest.TestCase):
 
     def test_completed_child_needs_no_signal(self):
         child = OwnedProcess([sys.executable, "-c", "pass"])
-        child.wait(timeout=5)
+        child.wait(timeout=waiting.HANG_SECONDS)
         with patch.object(subprocess.Popen, "send_signal", side_effect=AssertionError("unexpected signal")):
             finish(child)
 
@@ -50,7 +51,7 @@ class OwnedProcessTests(unittest.TestCase):
                 child = OwnedProcess([sys.executable, "-c", code], env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 try:
-                    child.wait(timeout=5)
+                    child.wait(timeout=waiting.HANG_SECONDS)
                     records = [json.loads(line) for line in registry.read_text().splitlines()]
                     grandchild = next(row for row in records if row["creator"][0] == child.pid)
                     module = sys.modules[OwnedProcess.__module__]

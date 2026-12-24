@@ -1,4 +1,5 @@
 """Exercise py2app's __main__ identity without starting services or opening windows."""
+import keychain_guard  # noqa: F401
 import argparse
 import importlib
 import json

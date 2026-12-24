@@ -22,6 +22,8 @@ class _Stub:
         self._same_seen = None
         self._design_seen = {"glow": "old"}
         self.design = {"glow": "new"}
+        self._page = "design"
+        self._refresh_close_footer = lambda: None
 
     def _same_fields(self):
         return {}

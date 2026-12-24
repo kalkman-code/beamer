@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QW
 import feature_ledger
 import theme
 import widgets
+from core.tests import waiting
 
 
 class SingleControlRowsTests(unittest.TestCase):
@@ -267,7 +268,7 @@ class SingleControlRowsTests(unittest.TestCase):
         self.assertIs(view.grouped_row.well.rows[0].content_only, view.content)
 
         def settle_disclosure():
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while motion.running(view.grouped_row.well, 'shown') and time.monotonic() < deadline:
                 QTest.qWait(1)
             self.assertFalse(motion.running(view.grouped_row.well, 'shown'))

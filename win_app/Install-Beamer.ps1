@@ -21,16 +21,19 @@ if ($LASTEXITCODE -ne 0) { throw 'The installer must run for the signed-in user.
 
 . "$PSScriptRoot\Get-InstallDirectory.ps1"
 $InstallDir = Get-BeamerInstallDirectory
-$ExeSource = Join-Path $PSScriptRoot 'dist\Beamer.exe'
 $ExeDestination = Join-Path $InstallDir 'Beamer.exe'
 
 . "$PSScriptRoot/../tools/fast_beta_windows_tests.ps1"
+. "$PSScriptRoot/../tools/run_folder.ps1"
 $BuildScope = Get-BeamerInstallBuildScope -Source (Split-Path -Parent $PSScriptRoot) -ModulesFile $ModulesFile -Since $Since
 if ($BuildScope.Reason) { Write-Host "Falling back to core-flow tests: $($BuildScope.Reason)." }
 $BuildParameters = $BuildScope.Parameters
-& "$PSScriptRoot\build_win_app.ps1" @BuildParameters
+& "$PSScriptRoot\build_win_app.ps1" @BuildParameters | Tee-Object -Variable BuildOutput | Out-Host
+$BuildFolder = Resolve-BeamerBuildFolder -Path (Get-BeamerPrintedBuildFolder $BuildOutput) -Kind app
+$BuildDist = Join-Path $BuildFolder 'dist'
+$ExeSource = Join-Path $BuildDist 'Beamer.exe'
 if (-not (Test-Path $ExeSource)) { throw 'The Windows build did not produce Beamer.exe' }
-if (-not (Test-Path "$PSScriptRoot\dist\BeamerDropHelper.exe")) { throw 'The Windows build did not produce BeamerDropHelper.exe' }
+if (-not (Test-Path "$BuildDist\BeamerDropHelper.exe")) { throw 'The Windows build did not produce BeamerDropHelper.exe' }
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $InstalledProcesses = @(Get-Process 'Beamer' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExeDestination })
@@ -49,8 +52,8 @@ for ($attempt = 1; ; $attempt++) {
 }
 
 $Shell = New-Object -ComObject WScript.Shell
-Copy-Item -Path "$PSScriptRoot\dist\BeamerDropHelper.exe" -Destination $InstallDir -Force
-$BeamToSource = Join-Path $PSScriptRoot 'dist\BeamerShell.dll'
+Copy-Item -LiteralPath "$BuildDist\BeamerDropHelper.exe" -Destination $InstallDir -Force
+$BeamToSource = Join-Path $BuildDist 'BeamerShell.dll'
 $BeamToHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $BeamToSource).Hash.ToLowerInvariant()
 $BeamToName = "BeamerShell-$BeamToHash.dll"
 $BeamToDestination = Join-Path $InstallDir $BeamToName

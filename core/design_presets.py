@@ -19,6 +19,7 @@ import unicodedata
 import uuid
 
 from . import custom_colours, effects, settings_sync
+from .i18n import N_
 
 MAX_BYTES = 16 * 1024
 MAX_ENTRIES = 256
@@ -45,13 +46,13 @@ def _validate(value, schema):
     if not valid:
         raise ValueError("Invalid design field type")
     if "const" in schema and value != schema["const"]:
-        raise ValueError("Unsupported design format or version")
+        raise ValueError(N_("Unsupported design format or version"))
     if "enum" in schema and value not in schema["enum"]:
-        raise ValueError("Unsupported design choice")
+        raise ValueError(N_("Unsupported design choice"))
     if kind == "object":
         properties = schema["properties"]
         if set(value) - set(properties) or set(schema["required"]) - set(value):
-            raise ValueError("Missing or unknown design field")
+            raise ValueError(N_("Missing or unknown design field"))
         for key, item in value.items():
             _validate(item, properties[key])
     elif kind == "array":
@@ -61,14 +62,14 @@ def _validate(value, schema):
             _validate(item, schema["items"])
     elif kind == "string":
         if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", MAX_BYTES):
-            raise ValueError("Invalid design text length")
+            raise ValueError(N_("Invalid design text length"))
         if any(unicodedata.category(char) in ("Cc", "Cf", "Cs") for char in value):
-            raise ValueError("Design text contains control characters")
+            raise ValueError(N_("Design text contains control characters"))
         if "pattern" in schema and not re.fullmatch(schema["pattern"], value):
-            raise ValueError("Invalid colour")
+            raise ValueError(N_("Invalid colour"))
     elif kind in ("integer", "number"):
         if not schema.get("minimum", value) <= value <= schema.get("maximum", value) or not math.isfinite(value):
-            raise ValueError("Design number is outside its bounds")
+            raise ValueError(N_("Design number is outside its bounds"))
 
 
 def _depth_guard(text):
@@ -107,14 +108,14 @@ def _constant(_value):
 def loads(raw):
     """Validate bounded UTF-8 bytes without reading any external resources."""
     if type(raw) is not bytes or len(raw) > MAX_BYTES:
-        raise ValueError("Design must be at most 16.384 KB of UTF-8 JSON")
+        raise ValueError(N_("Design must be at most 16.384 KB of UTF-8 JSON"))
     try:
         text = raw.decode("utf-8", errors="strict")
         _depth_guard(text)
         value = json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
         return normalise(value)
     except (UnicodeError, RecursionError, OverflowError) as error:
-        raise ValueError("Invalid design JSON") from error
+        raise ValueError(N_("Invalid design JSON")) from error
 
 
 def normalise(value):
@@ -125,9 +126,9 @@ def normalise(value):
     if has_shortcut_colour != (value["version"] == 2):
         raise ValueError("Independent Shortcut colours require design file version 2")
     if not settings_sync.valid_shortcut_colour(design.get("shortcut_colour", "match")):
-        raise ValueError("Shortcut colour is not offered")
+        raise ValueError(N_("Shortcut colour is not offered"))
     if design["style"] not in STYLES or design["arrival"] not in ARRIVALS:
-        raise ValueError("Design style is not offered")
+        raise ValueError(N_("Design style is not offered"))
     result = copy.deepcopy(value)
     colours = design["colours"]
     angle = colours["angle"] if len(colours["stops"]) > 1 else 0
@@ -141,7 +142,7 @@ def _encode(value):
     raw = json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
                      separators=(",", ":")).encode("utf-8")
     if len(raw) > MAX_BYTES:
-        raise ValueError("Design exceeds 16.384 KB")
+        raise ValueError(N_("Design exceeds 16.384 KB"))
     return raw
 
 
@@ -149,9 +150,9 @@ def dumps(value, *, licence=None):
     """Export only after an explicit terms choice; never silently relicense."""
     result = normalise(value)
     if licence not in LICENCES:
-        raise ValueError("Choose a licence before exporting")
+        raise ValueError(N_("Choose a licence before exporting"))
     if "licence" in result and result["licence"] != licence:
-        raise ValueError("Existing sharing terms must be retained")
+        raise ValueError(N_("Existing sharing terms must be retained"))
     result["licence"] = licence
     return _encode(result)
 
@@ -161,12 +162,12 @@ def _read(path, *, dir_fd=None):
     before = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
     if (not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES
             or getattr(before, "st_file_attributes", 0) & 0x400):
-        raise ValueError("Design must be a regular file of at most 16.384 KB")
+        raise ValueError(N_("Design must be a regular file of at most 16.384 KB"))
     fd = os.open(path, flags, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
-            raise ValueError("Design file changed while opening")
+            raise ValueError(N_("Design file changed while opening"))
         raw = stream.read(MAX_BYTES + 1)
     return loads(raw)
 
@@ -175,7 +176,7 @@ def read_file(path):
     try:
         return _read(path)
     except OSError as error:
-        raise ValueError("Cannot read design file") from error
+        raise ValueError(N_("Cannot read design file")) from error
 
 
 def _atomic_write(root, directory_fd, name, raw):
@@ -205,7 +206,7 @@ def write_file(path, value, *, licence=None):
     raw = dumps(value, licence=licence)
     path = Path(path).absolute()
     if not path.parent.is_dir():
-        raise ValueError("Choose an existing export folder")
+        raise ValueError(N_("Choose an existing export folder"))
     with Library(path.parent)._directory() as (root, directory_fd):
         target = path.name if directory_fd is not None else root / path.name
         try:
@@ -214,7 +215,7 @@ def write_file(path, value, *, licence=None):
             info = None
         if info is not None and (not stat.S_ISREG(info.st_mode)
                                  or getattr(info, "st_file_attributes", 0) & 0x400):
-            raise ValueError("Export must replace a regular file, not a link")
+            raise ValueError(N_("Export must replace a regular file, not a link"))
         _atomic_write(root, directory_fd, path.name, raw)
 
 
@@ -286,7 +287,7 @@ class Library:
             except FileNotFoundError:
                 continue
             if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-                raise ValueError("Design library cannot use symbolic links")
+                raise ValueError(N_("Design library cannot use symbolic links"))
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not self.directory.is_dir():
             raise ValueError("Invalid design library directory")
@@ -312,11 +313,11 @@ class Library:
                 for path in (*reversed(root.parents), root):
                     handle = create(str(path), 0x80, 3, None, 3, 0x02200000, None)
                     if handle == wintypes.HANDLE(-1).value:
-                        raise ValueError("Cannot lock design library directory")
+                        raise ValueError(N_("Cannot lock design library directory"))
                     handles.append(handle)
                     info = path.lstat()
                     if getattr(info, "st_file_attributes", 0) & 0x400:
-                        raise ValueError("Design library cannot use reparse points")
+                        raise ValueError(N_("Design library cannot use reparse points"))
                 yield root, None
             finally:
                 for handle in reversed(handles):
@@ -327,7 +328,7 @@ class Library:
             try:
                 opened = os.fstat(fd)
                 if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
-                    raise ValueError("Design library changed while opening")
+                    raise ValueError(N_("Design library changed while opening"))
                 yield root, fd
             finally:
                 os.close(fd)
@@ -350,7 +351,7 @@ class Library:
         with self._directory() as (root, fd), os.scandir(fd if fd is not None else root) as paths:
             for count, path in enumerate(paths):
                 if count >= MAX_DIRECTORY_ENTRIES:
-                    raise ValueError("Design library contains too many files")
+                    raise ValueError(N_("Design library contains too many files"))
                 if not path.name.endswith(".beamerdesign"):
                     continue
                 if path.name == _ACTIVE_ID + ".beamerdesign":
@@ -363,7 +364,7 @@ class Library:
                     continue
                 entries.append(entry)
                 if len(entries) > MAX_ENTRIES:
-                    raise ValueError("Design library is full")
+                    raise ValueError(N_("Design library is full"))
         return sorted(entries, key=lambda entry: (entry["preset"]["name"].casefold(), entry["id"]))
 
     def get(self, entry_id):
@@ -372,7 +373,7 @@ class Library:
             with self._directory() as (root, fd):
                 return {"id": entry_id, "preset": _read(self._at(root, fd, name), dir_fd=fd)}
         except OSError as error:
-            raise ValueError("Cannot read library design") from error
+            raise ValueError(N_("Cannot read library design")) from error
 
     def _write(self, entry_id, value):
         name = self._filename(entry_id)
@@ -407,7 +408,7 @@ class Library:
             if hashlib.sha256(_encode(entry["preset"])).digest() == digest:
                 return entry
         if len(entries) >= MAX_ENTRIES:
-            raise ValueError("Design library is full")
+            raise ValueError(N_("Design library is full"))
         return self._write(str(uuid.uuid4()), value)
 
     def rename(self, entry_id, name):

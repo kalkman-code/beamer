@@ -12,7 +12,9 @@ import app_config
 import kvm_bridge_win as kvm
 import theme
 from core import desk_zones, protocol
+from core.map_viewport import map_height
 from core.return_edge import Rect
+from core.tests import waiting
 import test_crossing_page_parity as parity
 from zone_painter import ZoneCanvas
 
@@ -82,12 +84,12 @@ class CrossingFixPass(unittest.TestCase):
                 thread = threading.Thread(target=link_save)
                 threads.append(thread)
                 thread.start()
-                self.assertTrue(started.wait(1))
+                self.assertTrue(waiting.happened(started))
                 finished.wait(.15)
             return saved
         with mock.patch.object(app_config, "load_settings", side_effect=keys_read):
             self.window._set_shortcut_cycle(peer, False)
-        threads[0].join(2)
+        waiting.ended(threads[0])
         self.assertFalse(threads[0].is_alive())
         saved = load(self.path)
         self.assertEqual(saved["peers"][0].get("label"), "Name learned on link")
@@ -136,11 +138,43 @@ class CrossingFixPass(unittest.TestCase):
             result = []
             thread = threading.Thread(target=lambda: result.append(self.window._own_displays()))
             thread.start()
-            thread.join(2)
+            thread.join(waiting.HANG_SECONDS)
             self.assertEqual(result, [{"screen": Rect(0, 0, 160, 100)}])
             desktop.display_map.assert_not_called()
             result[0].clear()
             self.assertTrue(self.window._own_displays())
+
+    def test_a_screen_the_portal_reports_after_qt_reaches_the_map(self):
+        import desktop_portal
+        from display_map_fixture import refresh_own_displays
+        one, two = Rect(0, 0, 1280, 800), Rect(1280, 0, 1024, 768)
+        self.addCleanup(desktop_portal.set_zones, [])
+        self.addCleanup(setattr, desktop_portal, "_screens", [])
+        desktop_portal._screens = [one]
+        desktop_portal.set_zones([one])
+        self.addCleanup(setattr, desktop_portal, "on_geometry", None)
+        desktop_portal.on_geometry = self.window.bridge.portal_displays_changed.emit
+        with mock.patch.object(self.window, "_refresh_own_displays",
+                               refresh_own_displays.__get__(self.window)), \
+             mock.patch.object(self.window.sender, "_desktop_module", return_value=desktop_portal), \
+             mock.patch.object(desktop_portal, "refresh_qt_screens"), \
+             mock.patch.object(kvm, "_NATIVE_PLATFORM", "linux"), \
+             mock.patch.object(self.window, "_start_sending") as started:
+            self.window._displays_changed()
+            self.assertEqual(len(self.window._own_displays()), 1)
+            for screens in ([one, two], [one]):
+                desktop_portal._screens = screens
+                self.window._displays_changed()
+                worker = threading.Thread(target=desktop_portal.set_zones, args=(screens,))
+                worker.start()
+                worker.join(2)
+                self.app.processEvents()
+                self.assertEqual(len(self.window._own_displays()), len(screens))
+                own = app_config.load_settings(self.window.config_path)["layout"][self.window._config.machine_id]
+                self.assertEqual(len(own["displays"]), len(screens))
+            started.reset_mock()
+            self.window._portal_displays_changed()
+            started.assert_not_called()
 
     def test_escape_cancels_jump_and_restores_empty_or_saved_chip(self):
         self.window._select_feature_capability("crossing-ways")
@@ -264,7 +298,9 @@ class CrossingFixPass(unittest.TestCase):
         parity.settle(self.window)
         self.assertTrue(self.window.crossing_stage.isVisible())
         self.assertTrue(self.window.atlas_canvas.isVisible())
-        self.assertEqual(self.window.atlas_canvas.height(), 288)
+        view = self.window.crossing_deck_scroll.viewport().height()
+        self.assertEqual(self.window.atlas_canvas.height(), map_height(view))
+        self.assertLess(self.window.atlas_canvas.height(), view)
         canvas = self.window.atlas_canvas
         stage = self.window.crossing_stage
         self.assertLessEqual(canvas.mapTo(stage, QPoint(0, canvas.height())).y(), stage.height())

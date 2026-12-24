@@ -215,7 +215,7 @@ class AutomaticAudio(SectionPanel):
         self.page.set_error('' if action(*args, **kwargs) else tr('The audio setting could not be saved. Try again.'))
         self.page.refresh()
 
-    def perform_switch_action(self, peer_id, action, reason='', owner=''):
+    def perform_switch_action(self, peer_id, action, reason='', owner='', *, sending=False):
         """Handle an inline action button on a standalone switch computer row."""
         service = self.service
         if action == 'computers':
@@ -231,7 +231,9 @@ class AutomaticAudio(SectionPanel):
         elif action == 'cancel':
             self.save_action(service.approvals.cancel, peer_id, service.approvals.snapshot(peer_id).request)
         elif action == 'ask':
-            self.save_action(service.ensure_hear_approval, peer_id)
+            self.save_action(service.ensure_hear_approval, peer_id, **({'sending': True} if sending else {}))
+        elif action == 'allow':
+            self.save_action(service.allow_visit_sound, peer_id)
         elif action == 'fix':
             if owner == 'remote':
                 self.save_action(service.show_remote_audio_fix, 'sound')
@@ -259,6 +261,8 @@ class AutomaticAudio(SectionPanel):
         elif status.action == 'ask':
             if service.automatic_status()['peer'] == peer:
                 self.save_action(service.ensure_hear_approval, peer)
+        elif status.action == 'allow':
+            self.save_action(service.allow_visit_sound, peer)
         elif status.action == 'resume':
             if service.automatic_status()['peer'] == peer:
                 self.page._resume()
@@ -273,7 +277,7 @@ class AutomaticAudio(SectionPanel):
             self.page.refresh()
             return
         if status.action == 'choose':
-            self.page.open_more()
+            self.page.focus_choice('output' if key == 'sound' else 'mic_input')
             return
         if status.owner == 'remote':
             self.save_action(self.service.show_remote_audio_fix, key)

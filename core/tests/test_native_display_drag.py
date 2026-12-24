@@ -141,7 +141,7 @@ class NativeDisplayDragTests(unittest.TestCase):
         cls = load_methods("win_app/diagram.py", "AtlasCanvas",
                            ["mousePressEvent", "mouseReleaseEvent", "_selection_message", "_set_description"],
                            {"Qt": qt, "QPointF": lambda point: point,
-                            "OTHER": "Other computer", "RESIZE_HELP": "Resize help",
+                            "OTHER": "Other computer", "RESIZE_HELP": "Resize help", "trc": lambda _context, message: message,
                             "motion": SimpleNamespace(stop=Mock()), "ways": ways})
         canvas = cls()
         canvas.advanced_edges = False
@@ -149,6 +149,7 @@ class NativeDisplayDragTests(unittest.TestCase):
         canvas._segment_drag = canvas._segment_press = None
         canvas.labels = {"own": "Main"}
         canvas.setAccessibleDescription = Mock()
+        canvas._kept_edges = lambda: []
         canvas._resize_at = canvas._third_at = lambda point: None
         canvas._shows_cycle = lambda peer: False
         canvas.profile_mode = canvas.read_only = False
@@ -175,7 +176,7 @@ class NativeDisplayDragTests(unittest.TestCase):
     def test_win_plain_own_display_drag(self):
         canvas = self.win()
         canvas.mousePressEvent(self.win_event())
-        canvas.setAccessibleDescription.assert_called_once_with("Selected computer: Main Resize help")
+        canvas.setAccessibleDescription.assert_called_once_with("Selected computer: Main; Resize help")
         self.assertEqual(canvas._drag, "own")
         self.assertEqual(canvas._drag_display, "one")
 

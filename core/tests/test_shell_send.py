@@ -7,11 +7,13 @@ import unittest
 
 from core import shell_send
 from core.file_transfer import FileTransfers
+from core.tests import made_up_time
 
 
 PEER = "1234567890abcdef1234567890abcdef"
 
 
+@made_up_time.each_test
 class ShellSendTests(unittest.TestCase):
     def setUp(self):
         self.offers = []

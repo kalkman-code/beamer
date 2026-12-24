@@ -4,6 +4,7 @@ from pathlib import Path
 from types import MethodType, SimpleNamespace
 import threading
 import unittest
+from core.tests import waiting
 
 
 SOURCE = Path(__file__).resolve().parents[2] / "win_app" / "kvm_bridge_win.py"
@@ -65,7 +66,7 @@ class CrossingLockOrderTests(unittest.TestCase):
 
         thread = threading.Thread(target=responder)
         thread.start()
-        self.assertTrue(ready.wait(2))
+        self.assertTrue(waiting.happened(ready))
         try:
             with settings_lock:
                 read_settings.set()
@@ -74,7 +75,7 @@ class CrossingLockOrderTests(unittest.TestCase):
             carry(owner, outcome, phase="notify")
         finally:
             read_settings.set()
-            thread.join(2)
+            waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertEqual(completed, [True])
         self.assertIn("responder peers", calls)

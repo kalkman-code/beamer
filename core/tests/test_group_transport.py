@@ -5,10 +5,12 @@ import time
 from types import SimpleNamespace
 
 from core import protocol
+from core.tests import made_up_time
 from core.tests.test_link import Side
 from core.tests.responder_harness import B, CAPS, HERE, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class GroupTransportTests(unittest.TestCase):
     def test_reconciled_group_input_is_acknowledged_and_hold_controls_round_trip(self):
         caps = list(dict.fromkeys([*CAPS, "group_intro_v1", protocol.CROSSING_HOLD_CAPABILITY]))

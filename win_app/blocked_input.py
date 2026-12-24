@@ -2,9 +2,8 @@
 
 While a window of a higher integrity holds the foreground, Windows drops every move, click and key
 Beamer injects and refuses SetCursorPos: an app running as administrator, or a system window such
-as the NVIDIA tray menu. Nothing Beamer sends from the driver can reach the PC until someone closes
-that window with the PC's own mouse or keyboard. Return the pointer to the driving computer
-at once and identify the window so the user can clear it before attempting another crossing.
+as the NVIDIA tray menu. blocked_release clears a system window; when that fails, return the pointer
+to the driving computer at once and identify the window.
 """
 
 from __future__ import annotations
@@ -71,6 +70,24 @@ class BlockedInputGuard:
                        "sent the driver home" if sent else "no driver to send home")
         return sent
 
+    def refused(self, peer, blocker, kind: str) -> None:
+        if kind not in input_blocked.KINDS:
+            return
+        now = self._clock()
+        with self._lock:
+            if now - self._noticed.get((peer, blocker.key), float("-inf")) < NOTICE_SECONDS:
+                return
+            self._noticed[(peer, blocker.key)] = now
+        self._notify(peer, blocker, kind)
+
+    def cleared(self, peers) -> None:
+        with self._lock:
+            for peer in peers:
+                self._homed.pop(peer, None)
+        for peer in peers:
+            if input_blocked.CAPABILITY in (self._caps_of(peer) or ()):
+                self._send(peer, input_blocked.clear_message())
+
     def _notify(self, peer, blocker, kind) -> None:
         caps = self._caps_of(peer) or ()
         if input_blocked.CAPABILITY not in caps:
@@ -107,10 +124,12 @@ class ForegroundWatch:
         self._elevated = elevated
         self._hwnd = None
         self._found = None
+        self.ordinary = 0
 
     def reset(self) -> None:
         self._hwnd = None
         self._found = None
+        self.ordinary = 0
 
     def check(self):
         """(blocker, kind) while a proven blocker holds the foreground, else None."""
@@ -128,6 +147,8 @@ class ForegroundWatch:
                     self._hwnd = hwnd
                 if kind is not None:
                     self._found = (blocker, kind)
+                elif blocker.query_error is None:
+                    self.ordinary = hwnd
         return self._found
 
 
@@ -140,6 +161,12 @@ def still_blocking(blocker, kind, *, current=None, elevated=None) -> bool:
         from firewall_win import is_elevated
         elevated = is_elevated()
     return current.key == blocker.key and current.blocking(receiver_elevated=elevated) == kind
+
+
+def foreground_blocks() -> bool:
+    from firewall_win import is_elevated
+    from input_blocker import foreground_blocker
+    return foreground_blocker().blocking(receiver_elevated=is_elevated()) is not None
 
 
 def app_title(blocker) -> str:

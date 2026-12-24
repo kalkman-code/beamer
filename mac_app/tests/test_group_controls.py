@@ -21,6 +21,9 @@ class Runtime:
     def view(self):
         return copy.deepcopy(self.data)
 
+    def unreconciled(self, entry):
+        return False
+
     def call(self, method, *args, **kwargs):
         self.calls.append((method, args, kwargs))
 

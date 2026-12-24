@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WINDOWS_ONLY = {
     "drop_helper_ipc.py", "drop_helper_main.py", "shell_send_windows.py",
     "secure_desktop_win.py", "secure_service_host.py", "secure_store_acl.py", "secure_worker.py",
+    "secure_approval_win.py", "secure_service_keys.py",
     "file_drag_win.py",
 }
 

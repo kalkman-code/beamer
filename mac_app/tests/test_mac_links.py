@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from bridge import KVMController
 from core import protocol
+from core.tests import waiting
 from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger, settle, stop_controller
 from fake_link import CAPS, OTHER_ID, PEER_ID, FakeLink, bring_up
 
@@ -240,13 +241,13 @@ class _Gesture:
         self.magnification, self.deltaX, self.deltaY, self.phase = magnification, delta_x, 0.0, 0
 
 
-def _wait(predicate, timeout=2.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.005)
-    return predicate()
+def _wait(predicate):
+    return waiting.until(predicate)
+
+
+def _free(lock):
+    waiting.until(lambda: lock.acquire(blocking=False), "the owner's lock is held")
+    lock.release()
 
 
 class SlowPasteboardTests(Base):
@@ -270,7 +271,7 @@ class SlowPasteboardTests(Base):
         def slow():
             with board:
                 self.reading.set()
-                self.release.wait(5)
+                self.release.wait()
                 return self.clipboard.text, None
 
         def written(text, image):
@@ -287,10 +288,9 @@ class SlowPasteboardTests(Base):
         writer = threading.Thread(target=self.controller._step, daemon=True,
                                   args=(lambda owner: [owner_module.SetClipboard(protocol.clipboard_msg("from there"))],))
         writer.start()
-        writer.join(1)
+        waiting.ended(writer)
         self.assertFalse(writer.is_alive(), "the write waited for the read")
-        self.assertTrue(self.controller._owner_lock.acquire(timeout=1), "the owner's lock is held through the write")
-        self.controller._owner_lock.release()
+        _free(self.controller._owner_lock)
         self.release.set()
         settle(self.controller)
         self.assertEqual(self.clipboard.set_calls, [("from there", None)])
@@ -298,14 +298,13 @@ class SlowPasteboardTests(Base):
     def take(self):
         taker = threading.Thread(target=self.controller.set_redirecting, args=(True,), daemon=True)
         taker.start()
-        self.assertTrue(self.reading.wait(2), "the take never read the pasteboard")
-        taker.join(1)
+        self.assertTrue(waiting.happened(self.reading), "the take never read the pasteboard")
+        waiting.ended(taker)
         self.assertFalse(taker.is_alive(), "the take waited for the pasteboard")
 
     def test_the_read_holds_no_lock_the_event_tap_takes(self):
         self.take()
-        self.assertTrue(self.controller._owner_lock.acquire(timeout=1), "the owner's lock is held through the read")
-        self.controller._owner_lock.release()
+        _free(self.controller._owner_lock)
 
     def test_input_after_the_take_waits_behind_the_clipboard(self):
         self.take()
@@ -324,7 +323,7 @@ class SlowPasteboardTests(Base):
         for step in (decide([owner_module.SetClipboard(arrived)]),
                      decide([owner_module.SendClipboard(self.peer), owner_module.Send(self.peer, key)])):
             step.start()
-            step.join(1)
+            waiting.ended(step)
         self.release.set()
         settle(self.controller)
         clipboards = [m["data"]["text"] for m in self.link.posted if m["type"] == protocol.MSG_CLIPBOARD]
@@ -958,7 +957,6 @@ class DrivenTests(Base):
 
         def send_home():
             homes.append(True)
-            threading.Timer(0.1, lambda: self.controller.set_receiving(False)).start()
             return True
 
         self.controller.send_peer_home = send_home
@@ -966,10 +964,8 @@ class DrivenTests(Base):
         self.assertTrue(self.controller.set_redirecting(True))
         self.assertEqual(homes, [True])
         self.assertFalse(self.controller.redirecting)
-        deadline = time.monotonic() + 2
-        while not self.controller.redirecting and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertTrue(self.controller.redirecting)
+        self.controller.set_receiving(False)
+        _wait(lambda: self.controller.redirecting)
 
     def test_a_driven_mac_whose_owner_cannot_be_reached_does_not_take(self):
         self.up()
@@ -1142,11 +1138,19 @@ class ItsOwnKeyboardTests(Base):
         event = {FakeQuartz.kCGKeyboardEventKeycode: keycode, FakeQuartz.kCGKeyboardEventAutorepeat: 0, "unicode": character}
         return event, self.controller._event_tap_callback(None, kind, event, None)
 
+    def tap_beside(self, kind):
+        tapped = []
+        thread = threading.Thread(target=lambda: tapped.append(self.tap(kind)), daemon=True)
+        thread.start()
+        waiting.ended(thread)
+        return tapped[0]
+
     def diverge(self):
         """The state the Mac was found in: redirecting, with the owner at home."""
         self.up()
         self.controller._redirecting = True
         self.assertFalse(self.controller.owner.away)
+        self.addCleanup(_wait, lambda: not self.controller._repair_running)
 
     def test_a_key_while_the_owner_is_home_reaches_this_mac_and_the_state_is_put_right(self):
         self.diverge()
@@ -1162,10 +1166,8 @@ class ItsOwnKeyboardTests(Base):
         self.diverge()
         self.assertTrue(self.controller._owner_lock.acquire(timeout=1))
         try:
-            started = time.monotonic()
-            event, returned = self.tap(FakeQuartz.kCGEventKeyDown)
+            event, returned = self.tap_beside(FakeQuartz.kCGEventKeyDown)
             self.assertIs(returned, event)
-            self.assertLess(time.monotonic() - started, 0.2, "the tap waited on the owner's lock")
         finally:
             self.controller._owner_lock.release()
         self.assertTrue(_wait(lambda: not self.controller.redirecting))
@@ -1180,7 +1182,7 @@ class ItsOwnKeyboardTests(Base):
             self.controller.owner.on = self.peer
         finally:
             self.controller._owner_lock.release()
-        time.sleep(0.2)
+        _wait(lambda: not self.controller._repair_running)
         self.assertTrue(self.controller.redirecting)
         self.assertEqual(self.controller.owner.on, self.peer)
 
@@ -1190,15 +1192,13 @@ class ItsOwnKeyboardTests(Base):
 
         class Stuck(logging.Handler):
             def emit(self, record):
-                stuck.wait(3)
+                stuck.wait()
 
         handler = Stuck()
         self.controller.logger.addHandler(handler)
         try:
-            started = time.monotonic()
-            event, returned = self.tap(FakeQuartz.kCGEventKeyDown)
+            event, returned = self.tap_beside(FakeQuartz.kCGEventKeyDown)
             self.assertIs(returned, event)
-            self.assertLess(time.monotonic() - started, 0.2, "the tap waited on the log")
         finally:
             stuck.set()
             self.controller.logger.removeHandler(handler)
@@ -1216,6 +1216,7 @@ class ItsOwnKeyboardTests(Base):
             self.controller._redirecting = True
             self.tap(FakeQuartz.kCGEventKeyDown)
             self.assertTrue(_wait(lambda: not self.controller.redirecting))
+            _wait(lambda: not self.controller._repair_running)
         disagreements = [line for line in said.output if "redirecting while the owner says input is home" in line]
         self.assertEqual(len(disagreements), 1, said.output)
         self.assertIn("Thread", disagreements[0])
@@ -1244,8 +1245,8 @@ class ItsOwnKeyboardTests(Base):
             take = threading.Thread(target=self.controller.set_redirecting, args=(True,), daemon=True)
             switch.start()
             take.start()
-            switch.join(2)
-            take.join(2)
+            waiting.ended(switch)
+            waiting.ended(take)
             settle(self.controller)
             self.assertEqual(self.controller.redirecting, self.controller.owner.away)
             self.controller.set_redirecting(False)

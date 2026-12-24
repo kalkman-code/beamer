@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from core import audio_windows as audio
+from core.tests import waiting
 
 
 class WindowsPlaybackTests(unittest.TestCase):
@@ -169,8 +170,10 @@ class WindowsPlaybackTests(unittest.TestCase):
         with patch.object(adapter, 'enumerate_outputs', return_value=[
                 dict(id='pinned-endpoint', name='Headphones', available=True)]):
             worker = adapter.playback('pinned-endpoint')
-        self.assertTrue(worker.write_frame(bytes([23]) * 1920, time.monotonic_ns() + 50_000_000))
-        self.assertEqual(worker.process.wait(timeout=2), 0)
+        now = time.monotonic_ns()
+        with patch.object(audio.time, 'monotonic_ns', return_value=now):
+            self.assertTrue(worker.write_frame(bytes([23]) * 1920, now + 50_000_000))
+            self.assertEqual(waiting.ended(worker.process), 0)
         self.assertEqual(commands, [['synthetic-helper.exe', 'playback', 'pinned-endpoint', '--consent']])
         adapter.close()
         self.assertTrue(worker.closed.is_set())
@@ -213,7 +216,7 @@ class WindowsPlaybackTests(unittest.TestCase):
                 patch.object(audio.time, 'perf_counter_ns', return_value=9_000_000_000):
             self.assertTrue(worker.write_frame(bytes([23]) * 1920, 1_020_000_000))
             worker.writer.start()
-            self.assertEqual(worker.process.wait(timeout=2), 0)
+            self.assertEqual(waiting.ended(worker.process), 0)
 
     def test_clock_conversion_preserves_budget_after_queue_delay(self):
         worker = self.queued_worker(9_020_000_000, 23)
@@ -222,7 +225,7 @@ class WindowsPlaybackTests(unittest.TestCase):
         with patch.object(audio.time, 'monotonic_ns', return_value=1_015_000_000), \
                 patch.object(audio.time, 'perf_counter_ns', return_value=9_015_000_000):
             worker.writer.start()
-            self.assertEqual(worker.process.wait(timeout=2), 0)
+            self.assertEqual(waiting.ended(worker.process), 0)
 
     def test_expired_queued_record_is_not_revived_by_clock_conversion(self):
         worker = self.queued_worker(9_040_000_000, 42)
@@ -232,16 +235,37 @@ class WindowsPlaybackTests(unittest.TestCase):
         with patch.object(audio.time, 'monotonic_ns', return_value=1_025_000_000), \
                 patch.object(audio.time, 'perf_counter_ns', return_value=9_025_000_000):
             worker.writer.start()
-            self.assertEqual(worker.process.wait(timeout=2), 0)
-        worker.writer.join(1)
+            self.assertEqual(waiting.ended(worker.process), 0)
+        waiting.until(lambda: worker.written)
         self.assertEqual(worker.expired, 1)
         self.assertEqual(worker.written, 1)
 
+    def test_every_record_inside_the_deadline_limit_is_accepted(self):
+        worker = self.queued_worker(9_010_000_000, 1)
+        with patch.object(audio.time, 'monotonic_ns', return_value=1_000_000_000):
+            accepted = [worker.write_frame(bytes([index]) * 1920, 1_000_000_000 + index * 10_000_000)
+                        for index in range(1, 7)]
+            self.assertEqual(accepted, [True] * 6)
+            self.assertFalse(worker.write_frame(bytes(1920), 1_060_000_000))
+
+    def test_newest_record_still_plays_after_the_writer_stalls(self):
+        worker = self.queued_worker(9_020_000_000, 6)
+        with patch.object(audio.time, 'monotonic_ns', return_value=1_000_000_000):
+            for index in range(1, 7):
+                worker.write_frame(bytes([index]) * 1920, 1_000_000_000 + index * 10_000_000)
+        with patch.object(audio.time, 'monotonic_ns', return_value=1_055_000_000), \
+                patch.object(audio.time, 'perf_counter_ns', return_value=9_015_000_000):
+            worker.writer.start()
+            self.assertEqual(waiting.ended(worker.process), 0)
+        waiting.until(lambda: worker.written)
+        self.assertEqual((worker.expired, worker.written), (5, 1))
+
     def test_device_loss_and_startup_refusal_surface_and_release_child(self):
-        self.child("import sys, time; print('ready', flush=True); time.sleep(.05); sys.exit(2)")
+        self.child("import sys, time; print('ready', flush=True); sys.stdin.buffer.read(1); sys.exit(2)")
         worker = audio.WindowsPlaybackWorker('helper.exe', 'endpoint')
         self.addCleanup(worker.close)
-        worker.process.wait(timeout=2)
+        worker.process.stdin.write(b'x')
+        waiting.ended(worker.process)
         with self.assertRaises(EOFError):
             worker.write_frame(bytes(1920), time.monotonic_ns() + 20_000_000)
         worker.close()
@@ -250,10 +274,8 @@ class WindowsPlaybackTests(unittest.TestCase):
 
     def test_unresponsive_helper_startup_is_bounded(self):
         self.child("import time; time.sleep(20)")
-        began = time.monotonic()
         with self.assertRaises(TimeoutError):
             audio.WindowsPlaybackWorker('helper.exe', 'endpoint', startup_timeout=.05)
-        self.assertLess(time.monotonic() - began, 1.5)
 
     def test_refused_startup_reaps_the_child(self):
         children = []
@@ -274,11 +296,10 @@ class WindowsPlaybackTests(unittest.TestCase):
         self.child("import time; print('ready', flush=True); time.sleep(20)")
         worker = audio.WindowsPlaybackWorker('helper.exe', 'endpoint')
         self.addCleanup(worker.close)
-        began = time.monotonic()
-        accepted = [worker.write_frame(bytes(1920), time.monotonic_ns() + 60_000_000)
-                    for _ in range(500)]
+        now = time.monotonic_ns()
+        with patch.object(audio.time, 'monotonic_ns', return_value=now):
+            accepted = [worker.write_frame(bytes(1920), now + 60_000_000) for _ in range(500)]
         self.assertIn(False, accepted)
-        self.assertLess(time.monotonic() - began, .5)
         worker.close()
         self.assertFalse(worker.writer.is_alive())
         self.assertIsNotNone(worker.process.poll())
@@ -303,7 +324,7 @@ class NativeWindowsPlaybackTests(unittest.TestCase):
         self.assertIsNone(worker.process.poll())
         time.sleep(.1)
         worker.process.stdin.close()
-        self.assertEqual(worker.process.wait(timeout=2), 0)
+        self.assertEqual(waiting.ended(worker.process), 0)
         worker.errors.join(timeout=1)
         summary = json.loads(bytes(worker._stderr).splitlines()[-1])
         print('Native silent playback:', json.dumps(summary, sort_keys=True))

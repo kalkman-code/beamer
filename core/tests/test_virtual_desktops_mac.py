@@ -29,8 +29,10 @@ def source(name, nodes, namespace=None, owner=None):
         body = next(node for node in body if isinstance(node, ast.ClassDef) and node.name == owner).body
     selected = [node for node in body if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in nodes]
     namespace = dict(namespace or {})
-    from core import feature_flags
+    from core import feature_flags, log_repeat
     namespace.setdefault('feature_flags', feature_flags)
+    namespace.setdefault('log_repeat', log_repeat)
+    namespace.setdefault('threading', threading)
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(ROOT / "mac_app" / name), "exec"), namespace)
     return namespace
 

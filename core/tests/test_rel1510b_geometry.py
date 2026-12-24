@@ -5,9 +5,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from core import protocol, receiver, return_edge
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, FakeDesktop, Machine, entry
 
 
+@made_up_time.each_test
 class ReceiverQueuedGeometryTests(unittest.TestCase):
     def test_motion_batch_reads_geometry_once_before_injection(self):
         # display_map has its own adapter cache; count receiver reads independently.

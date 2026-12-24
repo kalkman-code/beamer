@@ -13,13 +13,16 @@ The link listener is real: it listens on a free port for the second or so the pr
 The run loop never turns, so the startup timer, show_on_startup and controller.start() do not run.
 """
 
+import importlib.util
 import json
 import logging
 import os
-import socket
 import sys
 import traceback
 from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("keychain_guard", Path(__file__).with_name("keychain_guard.py"))
+_spec.loader.exec_module(importlib.util.module_from_spec(_spec))
 
 NOTCH_TOP = 32.0
 NOTCH_SIDE = 789.0  # Each auxiliary top area of a 16-inch MacBook Pro, in points.
@@ -53,9 +56,9 @@ def _notched_screens():
 
 
 def _free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    from core.tests.responder_harness import free_port
+
+    return free_port()
 
 
 def _teardown(app):
@@ -71,6 +74,7 @@ def _teardown(app):
     for observer in app.local_action_observers:
         centre.removeObserver_(observer)
     AppKit.NSNotificationCenter.defaultCenter().removeObserver_(app.screen_observer)
+    AppKit.NSNotificationCenter.defaultCenter().removeObserver_(app.front_observer)
     app.settings_session_centre.removeObserver_(app.control_window)
     for window in AppKit.NSApp.windows():
         window.orderOut_(None)
@@ -145,6 +149,9 @@ def run(directory):
             opener = app.control_window.page
             opening_pages = sorted(app.control_window.pages)
             app.control_window._select_page("computers")
+            with mock.patch.object(app.control_window, "recheck_permissions") as front:
+                AppKit.NSNotificationCenter.defaultCenter().postNotificationName_object_(
+                    AppKit.NSApplicationDidBecomeActiveNotification, AppKit.NSApp)
             result = dict(
                 version=app_module.VERSION,
                 frozen=getattr(sys, "frozen", False),
@@ -157,6 +164,7 @@ def run(directory):
                 beam_endpoint=getattr(controller, "beam_endpoint", None) is not None,
                 node_session=getattr(controller, "node_session", None) is not None,
                 opener=opener,
+                front_checks=front.call_count,
                 opening_pages=opening_pages,
                 pages=sorted(app.control_window.pages),
             )

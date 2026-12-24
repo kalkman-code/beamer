@@ -18,7 +18,7 @@ import diagram
 import easy_edge_popover
 import test_crossing_page_parity as parity
 from actions_on_fixture import actions_on_for
-from core import crossing_state, desk_zones, profiles
+from core import crossing_resistance, crossing_state, desk_zones, i18n, profiles
 from core.tests.crossing_harness import per_screen_layout
 
 
@@ -55,6 +55,8 @@ class CrossingEasyQtTests(unittest.TestCase):
         self.assertTrue(page.overlap_fix.isHidden())
         self.assertTrue(page.sections["map"][0].isAncestorOf(window.identify_button))
         self.assertTrue(window.match_real_sizes_button.isVisibleTo(page))
+        self.assertEqual(window.match_real_sizes_button.toolTip(),
+                         "Sets each screen to its real size. This replaces sizes you typed in.")
         self.assertTrue(window.fit_map_button.isVisibleTo(page))
         self.assertEqual(
             window.atlas_canvas_hint.text(),
@@ -91,6 +93,121 @@ class CrossingEasyQtTests(unittest.TestCase):
         saved = app_config.load_settings(self.path)["crossing_resistance"]
         self.assertEqual(saved["distances"], dict.fromkeys(page.resistance_selection, 73))
         self.assertEqual({page.resistance_value(key) for key in page.resistance_selection}, {73})
+
+    def resistance_map(self):
+        window = self.window
+        self.enterContext(mock.patch.object(window, "_stop_sending"))
+        page = window.crossing_page
+        settings = app_config.load_settings(self.path)
+        own = settings["machine_id"]
+        right = self.peers[0]["id"]
+        settings["layout"][own].update(w=320, displays={
+            "0": dict(x=0, y=0, w=160, h=100), "1": dict(x=160, y=0, w=160, h=100)})
+        settings["layout"][right]["x"] = 320
+        app_config.write_settings(self.path, settings)
+        window._read_crossing()
+        page.same_resistance.click()
+        parity.settle(window)
+        local = crossing_resistance.pair("0", "", "1")
+        peer = crossing_resistance.pair("1", right, "0")
+        return local, peer
+
+    def resistance_labels(self):
+        atlas = self.window.atlas_canvas
+        painter = mock.Mock()
+        painter.fontMetrics.return_value = atlas.fontMetrics()
+        atlas._paint_resistance(painter)
+        return {call.args[-1]: call.args[0] for call in painter.drawText.call_args_list}
+
+    def test_local_off_label_fits_without_covering_screen_numbers(self):
+        self.resistance_map()
+        self.addCleanup(i18n.install, i18n.language())
+        i18n.install("es")
+        self.window.resize(640, 800)
+        parity.settle(self.window)
+        atlas = self.window.atlas_canvas
+        atlas.render(QImage(atlas.size(), QImage.Format.Format_ARGB32))
+        label = self.resistance_labels()[i18n.tr("Off")]
+        self.assertTrue(atlas.rect().contains(label.toAlignedRect()))
+        self.assertEqual(sum(machine == atlas._own_id() for machine, *_ in atlas.display_number_rects), 2)
+        for *_screen, number in atlas.display_number_rects:
+            self.assertFalse(label.intersects(number))
+
+    def test_distance_labels_leave_every_number_clear_on_a_four_screen_desk(self):
+        self.resistance_map()
+        window = self.window
+        settings = app_config.load_settings(self.path)
+        settings["layout"][self.peers[1]["id"]].update(x=-160, y=0)
+        app_config.write_settings(self.path, settings)
+        window._read_crossing()
+        atlas = window.atlas_canvas
+        own = atlas._own_id()
+        for local in (False, True):
+            if window.own_screens_switch.isChecked() != local:
+                window.own_screens_switch.click()
+            for width in (640, 680, 720, 760, 800, 840):
+                with self.subTest(local=local, width=width):
+                    window.resize(width, 800)
+                    parity.settle(window)
+                    atlas.render(QImage(atlas.size(), QImage.Format.Format_ARGB32))
+                    painter = mock.Mock()
+                    painter.fontMetrics.return_value = atlas.fontMetrics()
+                    atlas._paint_resistance(painter)
+                    labels = [call.args[0] for call in painter.drawText.call_args_list]
+                    self.assertEqual(len(labels), 3)
+                    self.assertEqual(sum(machine == own for machine, *_ in atlas.display_number_rects), 2)
+                    for index, label in enumerate(labels):
+                        self.assertTrue(atlas.rect().contains(label.toAlignedRect()))
+                        for *_screen, number in atlas.display_number_rects:
+                            self.assertFalse(label.intersects(number))
+                        for other in labels[index + 1:]:
+                            self.assertFalse(label.intersects(other))
+
+    def test_local_resistance_off_ignores_map_clicks_and_keeps_the_peer_editable(self):
+        local, peer = self.resistance_map()
+        window = self.window
+        atlas = window.atlas_canvas
+        page = window.crossing_page
+
+        def click(key, extend=False):
+            segments = {k: (a, b) for k, a, b in atlas.resistance_segments()}
+            start, end = segments[key]
+            pos = QPoint(*(round((a + b) / 2) for a, b in zip(start, end)))
+            modifiers = Qt.KeyboardModifier.ShiftModifier if extend else Qt.KeyboardModifier.NoModifier
+            QTest.mouseClick(atlas, Qt.MouseButton.LeftButton, modifiers, pos)
+
+        self.assertIn("Off", self.resistance_labels())
+        click(local)
+        self.assertEqual(page.resistance_selection, set())
+        self.assertTrue(page.resistance_value_row.isHidden())
+        self.assertIn("Local resistance is off", page.resistance_caption.text())
+        with mock.patch.object(window, "_profile_event") as save:
+            page._save_resistance_selection()
+            save.assert_not_called()
+
+        window.own_screens_switch.click()
+        click(local)
+        self.assertFalse(page.resistance_value_row.isHidden())
+        page.edge_distance.setValue(73)
+        page._save_resistance_selection()
+        click(peer, extend=True)
+        self.assertEqual(page.resistance_selection, {local, peer})
+        window.own_screens_switch.click()
+        self.assertEqual(page.resistance_selection, {peer})
+        self.assertIn("Off", self.resistance_labels())
+        self.assertNotIn("73 px", self.resistance_labels())
+        page.edge_distance.setValue(0)
+        click(local, extend=True)
+        self.assertEqual(page.resistance_selection, {peer})
+        page._save_resistance_selection()
+        saved = app_config.load_settings(self.path)[crossing_resistance.KEY]
+        self.assertEqual(saved["distances"], {local: 73, peer: 0})
+        self.assertIn("0 px", self.resistance_labels())
+        window.own_screens_switch.click()
+        self.assertNotIn("Off", self.resistance_labels())
+        self.assertIn("73 px", self.resistance_labels())
+        click(local)
+        self.assertEqual(page.edge_distance.value(), 73)
 
     def test_select_screen_and_override_pointer_landing(self):
         window = self.window
@@ -142,7 +259,6 @@ class CrossingEasyQtTests(unittest.TestCase):
         image.fill(Qt.GlobalColor.transparent)
         canvas.render(image)
 
-        # Fix 1: no always-on padlock widgets inside unlocked tiles.
         self.assertTrue(all(not btn.isVisible() for btn in canvas.padlocks.values()))
 
         for display in ("0", "1"):

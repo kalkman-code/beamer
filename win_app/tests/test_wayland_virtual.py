@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import wayland_virtual
+from core.tests import waiting
 
 
 def message(obj, opcode, body=b''):
@@ -88,7 +89,7 @@ class Compositor:
 
     def close(self):
         self.client.close()
-        self.thread.join(2)
+        self.thread.join(waiting.HANG_SECONDS)
         self.server.close()
 
 

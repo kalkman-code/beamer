@@ -10,6 +10,7 @@ import unittest
 from core import protocol, receiver, reverse_desktop
 from core.tests.test_reverse_desktop import EPOCH, ReverseDesktopTests, ready
 from core.tests.responder_harness import B, wait_for
+from core.tests import made_up_time, waiting
 
 
 class _FakeLink:
@@ -26,6 +27,7 @@ class _FakeLink:
         self.closed.set()
 
 
+@made_up_time.each_test
 class NotifyIsSerialisedTests(unittest.TestCase):
     def test_a_stop_during_a_ready_computation_is_delivered_after_it(self):
         changes = []
@@ -48,7 +50,7 @@ class NotifyIsSerialisedTests(unittest.TestCase):
         link._events.append(True)
         tick = threading.Thread(target=link._notify, name="tick")
         tick.start()
-        self.assertTrue(inside.wait(5))
+        self.assertTrue(waiting.happened(inside))
 
         def stop():
             truth["target"] = None
@@ -66,6 +68,7 @@ class NotifyIsSerialisedTests(unittest.TestCase):
         self.assertFalse(link._was_ready)
 
 
+@made_up_time.each_test
 class WriterWaitTests(unittest.TestCase):
     def test_writer_caps_its_wait_only_while_the_phone_offers_or_is_driven(self):
         reverse = collections.namedtuple("Reverse", "adapter")
@@ -82,6 +85,7 @@ class WriterWaitTests(unittest.TestCase):
         self.assertEqual(receiver.writer_wait(5.05, 5.0, True), 5.05 - 5.0)
 
 
+@made_up_time.each_test
 class DeliveryFilterTests(unittest.TestCase):
     def test_let_go_focus_is_sent_other_sends_drop_when_not_driving(self):
         own = b"\x01" * 16
@@ -102,6 +106,7 @@ class DeliveryFilterTests(unittest.TestCase):
             self.assertEqual(reverse_desktop.deliverable(message, B, True), "skip", message)
 
 
+@made_up_time.each_test
 class NavigationAndRowTests(ReverseDesktopTests):
     def test_escape_and_home_navigate_only_with_the_permission(self):
         self.connect()

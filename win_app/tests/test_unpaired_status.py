@@ -45,7 +45,7 @@ class UnpairedStatusTests(unittest.TestCase):
 
     def test_the_status_names_a_page_that_exists(self):
         self.assertEqual(self.window._status, ServerState.WAITING)
-        self.assertEqual(self.window._status_detail, 'Not paired yet: press Pair a computer on Readiness')
+        self.assertEqual(self.window._status_detail, 'Not paired yet: choose Pair a computer in Computers')
         self.assertTrue(self.window.sidebar.foot.font().underline())
         self.assertNotIn('readiness', kvm.pages_win.dots(False, None))
         self.assertFalse(self.window.same_switches["names"].isEnabled())

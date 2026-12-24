@@ -8,6 +8,7 @@ from core import protocol, receiver
 from core.tests.responder_harness import B, CAPS, HERE, Machine, Settings, entry, wait_for
 from core.tests.test_link import Side
 from core.tests.test_portal_wire import frame, jpeg, request
+from core.tests import made_up_time, waiting
 
 
 class PortalHooks:
@@ -30,6 +31,7 @@ class PortalHooks:
         return self.allowed and key is session and key not in self.detached
 
 
+@made_up_time.each_test
 class PortalLinkHookTests(unittest.TestCase):
     def connection(self, *, inbound_service=True, enabled=True):
         inbound, outbound = PortalHooks(), PortalHooks()
@@ -166,6 +168,7 @@ class SyntheticCapture:
         return Frame(jpeg(), 16, 9, 'jpeg')
 
 
+@made_up_time.each_test
 class PortalRuntimeLinkTests(unittest.TestCase):
     def connection(self):
         from core.portal_runtime import PortalRuntime
@@ -203,7 +206,7 @@ class PortalRuntimeLinkTests(unittest.TestCase):
                 source, viewer, capture, _viewer_capture = self.connection()
                 capture.block = True
                 self.assertTrue(viewer.approach(HERE, request()['arrival']))
-                self.assertTrue(capture.entered.wait(2))
+                self.assertTrue(waiting.happened(capture.entered))
                 if revoke == 'disable':
                     source.set_enabled(False)
                 else:

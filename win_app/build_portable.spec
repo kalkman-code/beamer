@@ -6,6 +6,7 @@ import runpy
 source_dir = Path(SPECPATH)
 # Loaded by path, so tools/ never joins the analysis search path. workpath is PyInstaller's.
 write_version_file = runpy.run_path(str(source_dir.parent / "tools" / "windows_version_resource.py"))["write_version_file"]
+refuse_strays = runpy.run_path(str(source_dir.parent / "tools" / "packed_libraries.py"))["refuse_strays"]
 app_modules = sorted(path.stem for path in source_dir.glob("*.py") if path.stem != "kvm_bridge_win")
 core_modules = sorted(f"core.{path.stem}" for path in (source_dir.parent / "core").glob("*.py") if path.stem != "__init__")
 
@@ -58,7 +59,7 @@ analysis = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[str(source_dir / "hooks" / "portable_storage.py")],
-    excludes=["PIL", "pystray", "tkinter", "numpy", "cryptography", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.Qt3DCore", "PySide6.QtMultimedia"],
+    excludes=["sitecustomize", "PIL", "pystray", "tkinter", "numpy", "cryptography", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.Qt3DCore", "PySide6.QtMultimedia"],
     noarchive=False,
 )
 
@@ -69,6 +70,7 @@ filtered_binaries = [
     and not binary[0].lower().startswith("api-ms-win-")
 ]
 
+refuse_strays(filtered_binaries, source_dir.parent, "Beamer.exe", named=audio_binaries + headless_binaries)
 python_archive = PYZ(analysis.pure)
 executable = EXE(
     python_archive,
@@ -100,15 +102,18 @@ executable = EXE(
 drop_analysis = Analysis(
     [str(source_dir / "drop_helper_main.py")],
     pathex=[str(source_dir), str(source_dir.parent)],
-    binaries=[], datas=[], hiddenimports=["win32timezone"],
+    binaries=[], datas=[(str(source_dir / "Beamer.ico"), "."), (str(source_dir.parent / "VERSION"), ".")],
+    hiddenimports=["win32timezone"],
     hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=["tkinter", "numpy", "cryptography", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtMultimedia"],
     noarchive=False,
 )
+drop_binaries = [binary for binary in drop_analysis.binaries if binary[0].lower() != "ucrtbase.dll"
+                 and not binary[0].lower().startswith("api-ms-win-")]
+refuse_strays(drop_binaries, source_dir.parent, "BeamerDropHelper.exe")
 drop_executable = EXE(
     PYZ(drop_analysis.pure), drop_analysis.scripts,
-    [binary for binary in drop_analysis.binaries if binary[0].lower() != "ucrtbase.dll"
-     and not binary[0].lower().startswith("api-ms-win-")],
+    drop_binaries,
     drop_analysis.datas, [], name="BeamerDropHelper", console=False,
     upx=False, uac_admin=False, icon=str(source_dir / "Beamer.ico"),
     version=write_version_file(source_dir.parent, workpath, "BeamerDropHelper", "Beamer drop helper"),

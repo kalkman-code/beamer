@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from core import process_priority
+from core.tests import waiting
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -92,7 +93,7 @@ class WindowsPriorityTests(unittest.TestCase):
         self._set(2, 1)
         thread = threading.Thread(target=older)
         thread.start()
-        self.assertTrue(started.wait(5))
+        self.assertTrue(waiting.happened(started))
         process_priority.raise_to_normal()
         raised.set()
         thread.join(5)

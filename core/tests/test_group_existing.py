@@ -60,7 +60,7 @@ class ExistingPairTests(unittest.TestCase):
                 elif action == 'cancel':
                     self.owner.service.reject(rid)
                 else:
-                    self.net.now += 61
+                    self.net.now += 181
                 if action != 'reject':
                     try:
                         self.first.service.approve(request)
@@ -187,7 +187,7 @@ class ExistingPairTests(unittest.TestCase):
         rid = self.owner.service.join_group(self.gid, self.member.id)
         self.net.drain()
         self.approve(self.member, 'setup')
-        self.net.now += 61
+        self.net.now += 181
         self.owner.service.retry(rid)
         self.net.drain()
         self.approve(self.member, 'intro')
@@ -210,7 +210,7 @@ class ExistingPairTests(unittest.TestCase):
         iid = self.owner.saved['joins'][rid]['started'][self.first.id]
         self.assertEqual(1, len(self.owner.saved['transactions'][iid]['existing_receipts']))
         self.assertFalse(self.owner.saved['transactions'][iid].get('stored'))
-        self.net.now += 61
+        self.net.now += 181
         self.first.service._send = send
         self.first.service.flush()
         self.net.drain()
@@ -239,7 +239,7 @@ class ExistingPairTests(unittest.TestCase):
             return send(target, message)
         self.owner.service._send = drop_consent
         self.approve(self.first, 'intro')
-        self.net.now += 61
+        self.net.now += 181
         self.member.restart()
         self.owner.service._send = send
         for other in (self.owner, self.first):
@@ -281,7 +281,7 @@ class ExistingPairTests(unittest.TestCase):
         rid = self.start()
         self.approve(self.member, 'intro')
         old = self.owner.saved['joins'][rid]['started'][self.first.id]
-        self.net.now += 61
+        self.net.now += 181
         self.owner.service.retry(rid)
         self.net.drain()
         self.approve(self.member, 'intro')

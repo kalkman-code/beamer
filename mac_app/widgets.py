@@ -25,7 +25,7 @@ import motion
 import theme
 import tokens
 from core.i18n import N_, tr
-from core import i18n
+from core import i18n, key_names
 from ignored_titles import is_modifier_release, recorded_entry
 from key_codes import KEY_NAME_TO_CODE, PRINTABLE_KEY_FALLBACKS, SPECIAL_KEY_NAMES, key_cap, key_title
 from core import alpha as core_alpha
@@ -1315,7 +1315,7 @@ class _WrappingButton(AppKit.NSButton):
         objc.super(_WrappingButton, self).setAccessibilityLabel_(label)
         cell = self.cell()
         if cell is not None:
-            cell.setAccessibilityLabel_(label)
+            cell.setAccessibilityLabel_(self.accessibilityLabel())
 
 
 class Button:
@@ -3015,7 +3015,7 @@ class JumpKeyRecorder:
         if not self.value:
             return tr("Choose a key combination")
         names = {"ctrl": "Control", "alt": "Option", "shift": "Shift", "cmd": "Command"}
-        return " ".join(names.get(part, key_title(part)) for part in self.value.split("+"))
+        return " ".join(key_names.shown(names[part]) if part in names else key_title(part) for part in self.value.split("+"))
 
     def set_value(self, value):
         self.value = value or ""
@@ -3794,8 +3794,8 @@ class Sidebar:
         named = state.word == tr("On {name}").format(name=self._peer_name)
         self.peer.view.setHidden_(not self._peer_name or named)
         if connected:
-            response = f"Response time: {response_time_ms} ms" if response_time_ms is not None else "Response time: —"
-            spoken_response = response if response_time_ms is not None else "Response time: no fresh measurement"
+            response = tr("Response time: {value} ms").format(value=response_time_ms) if response_time_ms is not None else tr("Response time: —")
+            spoken_response = response if response_time_ms is not None else tr("Response time: no fresh measurement")
         else:
             response = spoken_response = ""
         self.response_time.set(response)

@@ -39,6 +39,8 @@ class _FakeQt:
 class _FakeQApplication:
     def __init__(self, argv):
         self.argv = argv
+        self.session_end = []
+        self.aboutToQuit = types.SimpleNamespace(connect=self.session_end.append)
         self.exec_code = 0
 
     @staticmethod
@@ -66,6 +68,10 @@ class _FakeKernel32:
         return -1
 
     def SetPriorityClass(self, _process, _priority):
+        return 1
+
+    def SetProcessShutdownParameters(self, level, flags):
+        self.shutdown_order = (level, flags)
         return 1
 
 
@@ -128,6 +134,7 @@ class WinExitCleanupTests(unittest.TestCase):
         node_run=None,
     ):
         logger = logging.getLogger(f"test.win_exit_cleanup.{id(self)}")
+        self.reasons = []
         logger.handlers.clear()
         logger.propagate = True
         timers = []
@@ -181,6 +188,7 @@ class WinExitCleanupTests(unittest.TestCase):
             task_start=False,
             identify_x11=None,
             node_qualify=None,
+            update_failed=None,
             node_relaunch=False,
             quit=False,
             quit_pid=None,
@@ -231,7 +239,9 @@ class WinExitCleanupTests(unittest.TestCase):
             "_source_receipt": lambda: {"build_count": "12579"},
             "_delete_top_level_widgets": lambda: events.append("delete_top_level_widgets"),
             "send_instance_quit": lambda **_kw: True,
+            "log_repeat": types.SimpleNamespace(flush_all=lambda: events.append("log_repeat.flush_all")),
             "unlock_portable": lambda: True,
+            "runtime_leftovers": types.SimpleNamespace(start=lambda: events.append("runtime_leftovers.start")),
             "_require_full_portable": lambda *_a: None,
         }
         _load_main_functions(namespace)
@@ -269,7 +279,7 @@ class WinExitCleanupTests(unittest.TestCase):
         fake_node_shell_qt.run = node_run or (lambda *_a, **_kw: "node-done")
 
         fake_quit_reason = types.ModuleType("core.quit_reason")
-        fake_quit_reason.record = lambda *_a, **_kw: None
+        fake_quit_reason.record = lambda reason, **options: self.reasons.append((reason, options))
         fake_quit_reason.log_quit = lambda *_a, **_kw: None
 
         fake_core = types.ModuleType("core")
@@ -313,6 +323,7 @@ class WinExitCleanupTests(unittest.TestCase):
         self.assertEqual(exited.exception.code, 0)
         self.assertEqual(lock_released, ["released"])
         self.assertIn("portable_runtime.close", events)
+        self.assertIn("log_repeat.flush_all", events)
         self.assertEqual(len(created_apps), 1)
         self.assertTrue(created_apps[0].shown)
         self.assertNotIn("indicator.show", events)
@@ -321,6 +332,62 @@ class WinExitCleanupTests(unittest.TestCase):
         self.assertEqual(len(timers), 1)
         timers[0][1]()
         self.assertEqual(created_apps[0].admin_offers, ["1.6.2/12579"])
+
+    def test_windows_ending_the_session_closes_beamer_before_the_event_loop_returns(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory(prefix="beamer-session-end-"))
+        config = Path(folder) / "settings.json"
+        config.write_text("{}", encoding="utf-8")
+        ns, modules, _timers, created_apps, _events, _logger = self._build_env(
+            config_path=config, instance_release=lambda: None)
+        seen = []
+        kernel = _FakeKernel32()
+        ns["_windows_kernel32"] = lambda: kernel
+        helper = mock.Mock()
+        create = ns["WindowsApplication"]
+
+        def with_helper(*args, **kwargs):
+            application = create(*args, **kwargs)
+            application.file_drag = types.SimpleNamespace(drop_helper=helper)
+            return application
+        ns["WindowsApplication"] = with_helper
+
+        class EndingQApplication(_FakeQApplication):
+            def exec(self):
+                for action in self.session_end:
+                    action()
+                seen.append(created_apps[0].quit_calls)
+                created_apps[0]._closing = True
+                for action in self.session_end:
+                    action()
+                seen.append(created_apps[0].quit_calls)
+                return 0
+
+        ns["QApplication"] = EndingQApplication
+        with mock.patch.dict(sys.modules, modules), self.assertRaises(SystemExit):
+            ns["main"]()
+        self.assertEqual(seen, [1, 1])
+        helper.finishing.join.assert_called_once_with(5)
+        self.assertEqual(kernel.shutdown_order, (0x300, 0))
+        self.assertIn(("event-loop-exit", {"overwrite": False}), self.reasons)
+
+    def test_unused_copies_are_looked_for_once_the_log_is_ready(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory(prefix="beamer-leftovers-start-"))
+        config = Path(folder) / "settings.json"
+        config.write_text("{}", encoding="utf-8")
+        for role in ("full", "node"):
+            with self.subTest(role=role):
+                ns, modules, _timers, _apps, events, _logger = self._build_env(
+                    config_path=config, instance_release=lambda: None, controller_release=lambda: None,
+                    role_record={"role": role})
+                ns["configure_logging"] = lambda: events.append("log")
+                with mock.patch.dict(sys.modules, modules):
+                    try:
+                        ns["main"]()
+                    except SystemExit:
+                        pass
+                self.assertEqual(events.count("runtime_leftovers.start"), 1)
+                if role == "full":
+                    self.assertLess(events.index("log"), events.index("runtime_leftovers.start"))
 
     def test_exit_cleanup_exception_is_logged_and_does_not_replace_clean_exit(self):
         folder = self.enterContext(tempfile.TemporaryDirectory(prefix="beamer-exit-guard-"))

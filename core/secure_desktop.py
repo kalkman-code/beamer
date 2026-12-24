@@ -6,9 +6,12 @@ worker. A source settings file can revoke a protected grant, never create one.
 """
 
 import copy
+import errno
 import hmac
+import ipaddress
 import math
 import os
+import socket
 import threading
 import time
 
@@ -33,6 +36,23 @@ _INPUT_TYPES = frozenset({
 })
 _MESSAGE_TYPES = _INPUT_TYPES | {protocol.MSG_FOCUS, protocol.MSG_PING}
 _DEFAULT_SPEEDS = (1.0, 1.0, False)
+
+
+def _remote_source(host):
+    if not isinstance(host, str):
+        return False
+    try:
+        address = ipaddress.IPv4Address(host)
+        if address.is_loopback or address.is_multicast or address.is_reserved or address.packed[0] == 0:
+            return False
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.bind((str(address), 0))
+            except OSError as exc:
+                return exc.errno in (errno.EADDRNOTAVAIL, 10049)
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def _input_speeds(settings):
@@ -167,6 +187,9 @@ class GrantPolicy:
         return {"id": self._machine_id, "name": self._name, "platform": "windows",
                 "app": self._app_version, "caps": []}
 
+    def _matches_pairing(self, peer, grant):
+        return hmac.compare_digest(peer["token"], grant["token"])
+
     def _read_current(self):
         try:
             current = self._source_load()
@@ -189,7 +212,7 @@ class GrantPolicy:
                 if (peer is not None and peer.get("in_use", True) is True
                         and peer.get("allow_drive") is True and protocol.linkable(peer)
                         and peer.get("platform") == grant["platform"]
-                        and hmac.compare_digest(peer["token"], grant["token"])):
+                        and self._matches_pairing(peer, grant)):
                     effective = copy.deepcopy(grant)
                     side = peer.get("side")
                     if side in return_edge.EDGES:
@@ -311,6 +334,8 @@ class _NoClipboard:
 
 
 class _SecureReceiver(receiver.LinkResponder):
+    _shows_pairing_kept = False
+
     def __init__(self, policy, *, injector, desktop, available, status_callback):
         self._policy = policy
         self._desktop_available = available
@@ -323,6 +348,11 @@ class _SecureReceiver(receiver.LinkResponder):
             zones=book.zones,
             available=self._ready, max_frame_bytes=MAX_FRAME_BYTES,
         )
+
+    def _handshake(self, connection, host, accepted):
+        if _remote_source(host) is not True:
+            return None
+        return super()._handshake(connection, host, accepted)
 
     def _arm_locked(self, peers, zones, arrival_peer=None, landed=False):
         owner = self._category_owners["mouse"] if self._independent_mode else self._owner

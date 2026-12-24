@@ -72,7 +72,7 @@ class NodeAdaptersTests(unittest.TestCase):
         server = Mock()
         link = Mock()
         with patch.object(module.receiver, 'LinkResponder', return_value=server) as responder, \
-                patch.object(module, 'OutboundLink', return_value=link) as outbound:
+                patch.object(module, 'ServiceKeyLink', return_value=link) as outbound:
             backend = module.Backend(self.runtime)
             backend.start(self.saved, False)
             self.assertIs(responder.call_args.args[0], self.runtime.transport_book)
@@ -98,7 +98,7 @@ class NodeAdaptersTests(unittest.TestCase):
         server = Mock()
         link = Mock()
         with patch.object(module.receiver, 'LinkResponder', return_value=server) as responder, \
-                patch.object(module, 'OutboundLink', return_value=link) as outbound:
+                patch.object(module, 'ServiceKeyLink', return_value=link) as outbound:
             backend = module.Backend(self.runtime)
             backend.start(self.saved, False)
             self.assertIs(responder.call_args.args[0], self.runtime.transport_book)

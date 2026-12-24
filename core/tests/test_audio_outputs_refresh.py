@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from core.audio_service import AudioService
+from core.tests import made_up_time
 from core.tests.test_audio_service import SyntheticCodec, SyntheticMixer
 
 
@@ -30,6 +31,7 @@ class ActivityAdapter:
         self.outputs_changed = callback
 
 
+@made_up_time.each_test
 class OutputsRefreshTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch('core.audio_service.library_path', return_value='synthetic-test-codec'))

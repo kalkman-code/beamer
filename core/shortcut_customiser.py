@@ -8,6 +8,7 @@ import copy
 from dataclasses import dataclass
 
 from core import settings_sync, virtual_desktops, ways
+from core import key_names
 from core.i18n import N_, tr
 
 
@@ -348,5 +349,5 @@ def keycaps(value, platform="mac"):
                  space="Space", tab="Tab", page_up="Page Up", page_down="Page Down",
                  caps_lock="Caps Lock", backspace="Backspace", delete="Delete")
     return tuple(tr("Right {key}").format(key=names.get(part[:-2], part[:-2])) if part.endswith("_r")
-                 else names.get(part, part.upper() if len(part) == 1 or part.startswith("f")
-                                else part.replace("_", " ").title()) for part in value.split("+"))
+                 else key_names.shown(names.get(part, part.upper() if len(part) == 1 or part.startswith("f")
+                                                else part.replace("_", " ").title())) for part in value.split("+"))

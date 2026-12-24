@@ -4,10 +4,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 from core import desk_power, feature_flags, protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import Machine, B, entry, reset_receiver_cursor
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class PowerWireTests(unittest.TestCase):
     def setUp(self):
         self.flags = patch.multiple(feature_flags, LOCK_ALL_ENABLED=True, PEER_AWAKE_ENABLED=True)

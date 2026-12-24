@@ -3,6 +3,7 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include "local_playback_target.h"
+#include "speaker_mute.h"
 #include <map>
 #include <memory>
 #include <set>
@@ -15,6 +16,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <wrl.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -146,6 +148,8 @@ static AUDIOCLIENT_ACTIVATION_PARAMS capture_request(DWORD pid, DWORD owner, boo
 
 static ComPtr<IMMDeviceEnumerator> endpoints();
 static std::string utf8(const wchar_t* text);
+static std::string json_string(const std::string& text);
+static void write_endpoint_json(std::string result);
 
 static std::string endpoint_id(IMMDevice* endpoint) {
     if (!endpoint) return {};
@@ -164,34 +168,6 @@ static HRESULT default_endpoint(IMMDeviceEnumerator* enumerator, EDataFlow flow,
     }
     return enumerator->GetDefaultAudioEndpoint(flow, eConsole, device);
 }
-
-struct LocalSpeakerMuteGuard {
-    ComPtr<IAudioEndpointVolume> volume;
-    bool muted_by_us = false;
-    explicit LocalSpeakerMuteGuard(bool enable) {
-        if (!enable) return;
-        try {
-            auto enumerator = endpoints();
-            ComPtr<IMMDevice> device;
-            if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device))) return;
-            ComPtr<IAudioEndpointVolume> endpoint_volume;
-            if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
-                                        reinterpret_cast<void**>(endpoint_volume.GetAddressOf())))) return;
-            BOOL already_muted = FALSE;
-            if (FAILED(endpoint_volume->GetMute(&already_muted)) || already_muted) return;
-            if (SUCCEEDED(endpoint_volume->SetMute(TRUE, nullptr))) {
-                volume = endpoint_volume;
-                muted_by_us = true;
-            }
-        } catch (...) {
-        }
-    }
-    ~LocalSpeakerMuteGuard() {
-        if (muted_by_us && volume) {
-            volume->SetMute(FALSE, nullptr);
-        }
-    }
-};
 
 // Process loopback is upstream of the programme's render session. Pin the
 // session itself, never the default endpoint or a similarly named application.
@@ -287,38 +263,126 @@ static void local_playback(DWORD capturePid, DWORD sourcePid, unsigned char perc
     }
 }
 
-static void mute_local_get() {
-    auto enumerator = endpoints();
-    ComPtr<IMMDevice> device;
-    check(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device), "mute endpoint");
-    ComPtr<IAudioEndpointVolume> endpoint_volume;
-    check(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
-                           reinterpret_cast<void**>(endpoint_volume.GetAddressOf())), "mute activate");
-    BOOL muted = FALSE;
-    check(endpoint_volume->GetMute(&muted), "mute get");
-    std::string result = muted ? "{\"muted\":true}\n" : "{\"muted\":false}\n";
-    output(result.data(), result.size());
-    std::fflush(stdout);
+static std::wstring endpoint_name(const char* endpoint_id) {
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, endpoint_id, -1, nullptr, 0);
+    if (size <= 1 || size > 513) throw std::runtime_error("invalid output id");
+    std::wstring id(size, L'\0');
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, endpoint_id, -1, id.data(), size))
+        throw std::runtime_error("output id conversion");
+    id.resize(size - 1);
+    return id;
 }
 
-static void mute_local_set(bool mute) {
-    auto enumerator = endpoints();
+static const GUID BEAMER_MUTE = {0x6f0d6a52, 0x3c1b, 0x4c5e, {0x9a, 0x57, 0x21, 0x8e, 0x4b, 0x70, 0xd3, 0x16}};
+
+class MuteNotice : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IAudioEndpointVolumeCallback> {
+public:
+    std::atomic<bool> released{false};
+    STDMETHODIMP OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA change) override {
+        if (change && !change->bMuted && !IsEqualGUID(change->guidEventContext, BEAMER_MUTE)) released = true;
+        return S_OK;
+    }
+};
+
+class SpeakerEndpoint {
+    std::wstring id;
     ComPtr<IMMDevice> device;
-    check(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device), "mute endpoint");
-    ComPtr<IAudioEndpointVolume> endpoint_volume;
-    check(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
-                           reinterpret_cast<void**>(endpoint_volume.GetAddressOf())), "mute activate");
-    check(endpoint_volume->SetMute(mute ? TRUE : FALSE, nullptr), "mute set");
-    std::string result = mute ? "{\"muted\":true}\n" : "{\"muted\":false}\n";
-    output(result.data(), result.size());
-    std::fflush(stdout);
+    ComPtr<IAudioEndpointVolume> volume;
+    ComPtr<MuteNotice> notice;
+    void close() {
+        if (volume && notice) volume->UnregisterControlChangeNotify(notice.Get());
+        volume.Reset();
+        notice.Reset();
+    }
+public:
+    explicit SpeakerEndpoint(std::wstring endpoint) : id(std::move(endpoint)) {}
+    ~SpeakerEndpoint() { close(); }
+    bool active() {
+        DWORD state = 0;
+        ComPtr<IMMDevice> found;
+        if (!device && SUCCEEDED(endpoints()->GetDevice(id.c_str(), &found))) device = found;
+        return device && SUCCEEDED(device->GetState(&state)) && state == DEVICE_STATE_ACTIVE;
+    }
+    bool open() {
+        close();
+        device.Reset();
+        ComPtr<IMMEndpoint> description;
+        EDataFlow flow;
+        if (!active() || FAILED(device.As(&description)) || FAILED(description->GetDataFlow(&flow)) || flow != eRender)
+            return false;
+        ComPtr<IAudioEndpointVolume> opened;
+        if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                    reinterpret_cast<void**>(opened.GetAddressOf())))) return false;
+        auto watch = Microsoft::WRL::Make<MuteNotice>();
+        if (!watch || FAILED(opened->RegisterControlChangeNotify(watch.Get()))) return false;
+        volume = opened;
+        notice = watch;
+        return true;
+    }
+    bool get(float& level, bool& muted) {
+        BOOL value = FALSE;
+        if (!volume || FAILED(volume->GetMute(&value)) || FAILED(volume->GetMasterVolumeLevelScalar(&level))) return false;
+        muted = value != FALSE;
+        return true;
+    }
+    bool set_mute(bool muted) { return volume && SUCCEEDED(volume->SetMute(muted ? TRUE : FALSE, &BEAMER_MUTE)); }
+    bool released() const { return notice && notice->released; }
+};
+
+static void write_mute_result(bool undone) {
+    write_endpoint_json(undone ? "{\"undone\":true}" : "{\"undone\":false}");
 }
 
-static void capture(DWORD pid, DWORD rate, DWORD seconds, DWORD owner = 0, bool excludeTree = false, bool muteLocal = false) {
+static std::wstring mute_mark() {
+    std::vector<wchar_t> path(32768);
+    const DWORD length = GetEnvironmentVariableW(L"BEAMER_MUTE_MARK", path.data(), static_cast<DWORD>(path.size()));
+    return length < path.size() ? std::wstring(path.data(), length) : std::wstring();
+}
+
+static bool finish_speaker_mute(SpeakerMute<SpeakerEndpoint>& mute, const std::wstring& mark) {
+    const bool undone = mute.finish();
+    if (undone && !mark.empty()) DeleteFileW(mark.c_str());
+    return undone;
+}
+
+static void hold_speaker_mute() {
+    const std::wstring mark = mute_mark();
+    const HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+    if (GetFileType(pipe) != FILE_TYPE_PIPE) throw std::runtime_error("speaker mute control pipe");
+    ComPtr<IMMDevice> current;
+    check(endpoints()->GetDefaultAudioEndpoint(eRender, eConsole, &current), "mute endpoint");
+    const std::string id = endpoint_id(current.Get());
+    SpeakerEndpoint endpoint(endpoint_name(id.c_str()));
+    SpeakerMute<SpeakerEndpoint> mute(endpoint);
+    if (!mute.begin()) {
+        write_endpoint_json("{\"muted\":false}");
+        return;
+    }
+    char level[32];
+    std::snprintf(level, sizeof(level), "%.6f", mute.level());
+    try {
+        write_endpoint_json("{\"muted\":true,\"id\":" + json_string(id) + ",\"level\":" + level + "}");
+    } catch (...) {
+        finish_speaker_mute(mute, mark);
+        throw;
+    }
+    DWORD available = 0;
+    while (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) && !available && mute.poll()) Sleep(50);
+    write_mute_result(finish_speaker_mute(mute, mark));
+}
+
+static void undo_saved_mute(const char* endpoint_id, const char* saved_level) {
+    char* end = nullptr;
+    const float level = std::strtof(saved_level, &end);
+    if (end == saved_level || *end || !(level >= 0 && level <= 1)) throw std::runtime_error("invalid saved level");
+    SpeakerEndpoint endpoint(endpoint_name(endpoint_id));
+    write_mute_result(undo_speaker_mute(endpoint, level));
+}
+
+static void capture(DWORD pid, DWORD rate, DWORD seconds, DWORD owner = 0, bool excludeTree = false) {
     auto params = capture_request(pid, owner, excludeTree);
     ProcessWatch source(owner ? pid : 0), parent(owner);
     if (!source.alive() || !parent.alive()) throw std::runtime_error("capture process exited");
-    LocalSpeakerMuteGuard local_mute(muteLocal);
     auto callback = Microsoft::WRL::Make<Activation>();
     if (!callback || !callback->done) throw std::runtime_error("activation event");
     PROPVARIANT variant{};
@@ -558,13 +622,47 @@ struct RunningOutput {
     ~RunningOutput() { client->Stop(); }
 };
 
+struct ComApartment {
+    ComApartment() { check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx"); }
+    ~ComApartment() { CoUninitialize(); }
+};
+
+class EndpointWatch {
+    std::atomic<HRESULT> result{S_OK};
+    std::atomic<bool> active{true};
+    HANDLE stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::thread worker;
+    void watch(IMMDevice* endpoint) {
+        const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        while (WaitForSingleObject(stopped, 50) == WAIT_TIMEOUT) {
+            DWORD state = 0;
+            const HRESULT queried = endpoint->GetState(&state);
+            result = queried;
+            active = SUCCEEDED(queried) && state == DEVICE_STATE_ACTIVE;
+            if (!active) break;
+        }
+        if (SUCCEEDED(apartment)) CoUninitialize();
+    }
+public:
+    explicit EndpointWatch(IMMDevice* endpoint) {
+        if (!stopped) throw std::runtime_error("output state event");
+        worker = std::thread(&EndpointWatch::watch, this, endpoint);
+    }
+    ~EndpointWatch() {
+        SetEvent(stopped);
+        worker.join();
+        CloseHandle(stopped);
+    }
+    void require_active() const {
+        if (active) return;
+        check(result, "playback endpoint state");
+        throw std::runtime_error("output device was lost");
+    }
+};
+
 static void playback(const char* endpoint_id) {
     AudioTask scheduling;
-    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, endpoint_id, -1, nullptr, 0);
-    if (size <= 1 || size > 513) throw std::runtime_error("invalid output id");
-    std::wstring id(size, L'\0');
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, endpoint_id, -1, id.data(), size))
-        throw std::runtime_error("output id conversion");
+    const std::wstring id = endpoint_name(endpoint_id);
     auto enumerator = endpoints();
     ComPtr<IMMDevice> endpoint;
     // Pin the chosen ID. Never re-resolve the default after a device disappears.
@@ -588,10 +686,14 @@ static void playback(const char* endpoint_id) {
     UINT32 capacity = 0;
     check(client->GetBufferSize(&capacity), "playback GetBufferSize");
     if (capacity < 480) throw std::runtime_error("output buffer is too small");
+    EndpointWatch endpoint_state(endpoint.Get());
     RunningOutput running(client.Get());
     std::puts("ready");
     std::fflush(stdout);
     HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE reports = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD report_mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
+    const bool reporting = SetNamedPipeHandleState(reports, &report_mode, nullptr, nullptr);
     BYTE record[1928]{};
     DWORD filled = 0;
     UINT64 target = 0;
@@ -610,13 +712,33 @@ static void playback(const char* endpoint_id) {
         failures.push_back(history);
         if (failures.size() > 96) failures.pop_front();
     };
+    UINT64 last_loop = 0, last_report = 0, max_hold = 0, max_loop = 0;
+    UINT64 reported_expired = 0, reported_underruns = 0, reported_hold = 0, reported_loop = 0;
+    auto report_status = [&](UINT64 now, UINT32 queued) {
+        if (!reporting) return;
+        const UINT64 hold = max_hold / 1000000, loop = max_loop / 1000000;
+        const bool changed = expired != reported_expired || underruns != reported_underruns
+            || hold >= reported_hold + 5 || loop >= reported_loop + 5;
+        if (last_report && now - last_report < (changed ? 100000000ULL : 1000000000ULL)) return;
+        char line[160];
+        const int length = std::snprintf(line, sizeof(line), "status %u %u %llu %llu %llu %llu\n",
+                                         capacity, queued, expired, underruns, hold, loop);
+        DWORD written = 0;
+        if (length > 0) WriteFile(reports, line, static_cast<DWORD>(length), &written, nullptr);
+        last_report = now;
+        reported_expired = expired; reported_underruns = underruns;
+        reported_hold = hold; reported_loop = loop;
+    };
     ULONGLONG last_input = GetTickCount64();
     while (true) {
         UINT32 padding = 0;
+        const UINT64 loop_at = monotonic_ns();
+        if (last_loop) max_loop = (std::max)(max_loop, loop_at - last_loop);
+        last_loop = loop_at;
         if (tracing) padding_at = monotonic_ns();
         check(client->GetCurrentPadding(&padding), "playback GetCurrentPadding");
-        check(endpoint->GetState(&state), "playback endpoint state");
-        if (state != DEVICE_STATE_ACTIVE) throw std::runtime_error("output device was lost");
+        endpoint_state.require_active();
+        report_status(loop_at, padding);
         if (filled < sizeof(record)) {
             DWORD available = 0;
             if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
@@ -655,6 +777,7 @@ static void playback(const char* endpoint_id) {
                 // Count depletion only when more media resumes, excluding initial
                 // startup and the intentional drain after the final input record.
                 if (!padding && submitted) ++underruns;
+                max_hold = (std::max)(max_hold, now - received_at);
                 BYTE* buffer = nullptr;
                 check(writer->GetBuffer(needed, &buffer), "playback GetBuffer");
                 std::memset(buffer, 0, silence * 4);
@@ -683,11 +806,6 @@ static void playback(const char* endpoint_id) {
     std::fprintf(stderr, "{\"submitted_frames\":%llu,\"expired_records\":%llu,\"silence_frames\":%llu,\"underruns\":%llu,\"received_records\":%llu,\"capacity\":%u,\"mmcss\":true,\"mmcss_released\":true}\n",
                  submitted, expired, silence_frames, underruns, received_records, capacity);
 }
-
-struct ComApartment {
-    ComApartment() { check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx"); }
-    ~ComApartment() { CoUninitialize(); }
-};
 
 class OutputNotifications final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, FtmBase,
                                                        IMMNotificationClient> {
@@ -762,14 +880,12 @@ int main(int argc, char** argv) {
             watch_outputs();
             return 0;
         }
-        if (argc == 2 && std::strcmp(argv[1], "mute-local-get") == 0) {
-            mute_local_get();
+        if (argc == 2 && std::strcmp(argv[1], "mute-hold") == 0) {
+            hold_speaker_mute();
             return 0;
         }
-        if (argc == 3 && std::strcmp(argv[1], "mute-local-set") == 0) {
-            if (std::strcmp(argv[2], "0") != 0 && std::strcmp(argv[2], "1") != 0)
-                throw std::runtime_error("mute-local-set expects 0 or 1");
-            mute_local_set(std::strcmp(argv[2], "1") == 0);
+        if (argc == 4 && std::strcmp(argv[1], "mute-undo") == 0) {
+            undo_saved_mute(argv[2], argv[3]);
             return 0;
         }
         if ((argc == 4 || argc == 5) && std::strcmp(argv[1], "local-playback") == 0) {
@@ -798,18 +914,16 @@ int main(int argc, char** argv) {
             playback(argv[2]);
             return 0;
         }
-        const bool muteLocal = argc == 6 && std::strcmp(argv[5], "--mute-local") == 0;
-        if (argc != 5 && !muteLocal) throw std::runtime_error("usage: windows_audio tone|capture hz|pid rate seconds; capture-live|capture-all-live pid rate owner-pid [--mute-local]; capture-mic-live rate owner-pid; outputs; inputs; mute-local-get; mute-local-set 0|1; playback output-id --consent");
+        if (argc != 5) throw std::runtime_error("usage: windows_audio tone|capture hz|pid rate seconds; capture-live|capture-all-live pid rate owner-pid; capture-mic-live rate owner-pid; outputs; inputs; mute-hold; mute-undo output-id level; playback output-id --consent");
         const bool allApps = std::strcmp(argv[1], "capture-all-live") == 0;
         const bool live = allApps || std::strcmp(argv[1], "capture-live") == 0;
-        if (muteLocal && !live) throw std::runtime_error("--mute-local is valid only with live capture");
         DWORD value = std::strtoul(argv[2], nullptr, 10);
         DWORD rate = std::strtoul(argv[3], nullptr, 10);
         DWORD seconds = std::strtoul(argv[4], nullptr, 10);
         if (!value || (rate != 44100 && rate != 48000) || !seconds || (!live && seconds > 45))
             throw std::runtime_error("invalid synthetic probe arguments");
         TimerPeriod timing;
-        if (live) capture(value, rate, 0, seconds, allApps, muteLocal);
+        if (live) capture(value, rate, 0, seconds, allApps);
         else if (std::strcmp(argv[1], "tone") == 0) tone(value, rate, seconds);
         else if (std::strcmp(argv[1], "capture") == 0) capture(value, rate, seconds);
         else throw std::runtime_error("invalid mode");

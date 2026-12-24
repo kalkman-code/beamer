@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from instance_signal import InstanceSignalServer, request_running_instance
 from instance_signal import request_running_quit
+from core.tests import waiting
 
 
 class SingleInstanceTests(unittest.TestCase):
@@ -35,7 +36,7 @@ class SingleInstanceTests(unittest.TestCase):
             activate.assert_not_called()
         finally:
             server.close()
-            thread.join(1)
+            thread.join(waiting.HANG_SECONDS)
         self.assertTrue(request_running_quit(path))
         # A live PID whose socket is missing or unreachable must NOT report a false success.
         self.assertFalse(request_running_quit(path, pid=os.getpid()))
@@ -136,7 +137,7 @@ class SingleInstanceTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         finally:
             server.close()
-            thread.join(timeout=1)
+            thread.join(waiting.HANG_SECONDS)
 
     def test_malformed_and_oversize_requests_never_reach_callback(self):
         from core.shell_send import MAX_FRAME
@@ -157,7 +158,7 @@ class SingleInstanceTests(unittest.TestCase):
             self.assertEqual(seen, [])
         finally:
             server.close()
-            thread.join(timeout=1)
+            thread.join(waiting.HANG_SECONDS)
 
     def test_second_launch_signals_the_running_instance(self):
         with TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -168,10 +169,10 @@ class SingleInstanceTests(unittest.TestCase):
             thread.start()
             try:
                 self.assertTrue(request_running_instance(path, timeout=1))
-                self.assertTrue(activated.wait(1))
+                self.assertTrue(waiting.happened(activated))
             finally:
                 server.close()
-                thread.join(timeout=1)
+                thread.join(waiting.HANG_SECONDS)
 
 
 if __name__ == "__main__":

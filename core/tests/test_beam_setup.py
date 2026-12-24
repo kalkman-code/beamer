@@ -9,11 +9,13 @@ import uuid
 from core import feature_flags, protocol, receiver
 from core.beam_link import BeamEndpoint
 from core.beam_store import BeamStore, StoreError
+from core.tests import made_up_time
 from core.tests.beam_a_harness import OWNER, request
 from core.tests.responder_harness import B, C, D, Initiator, Machine, entry, wait_for
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class BeamSetupTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

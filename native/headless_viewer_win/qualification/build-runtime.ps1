@@ -1,13 +1,13 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
+    [string]$BuildDirectory = "$OutputDirectory-build",
     [string]$GStreamerRoot = (Join-Path $env:LOCALAPPDATA 'Programs\gstreamer\1.0\msvc_x86_64')
 )
 
 $ErrorActionPreference = 'Stop'
 $source = Split-Path $PSScriptRoot -Parent
-# Each checkout keeps its own CMake cache. One shared TEMP folder made a second worktree's
-# configure fail on the cache the first one wrote.
-$build = Join-Path (Split-Path (Split-Path $source -Parent) -Parent) 'win_app\build\headless-viewer-runtime-build'
+$build = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildDirectory)
+if (Test-Path -LiteralPath $build) { throw "The viewer build folder already exists; choose a new folder: $build" }
 $cmake = Get-Command cmake.exe -ErrorAction SilentlyContinue |
     Select-Object -First 1 -ExpandProperty Source
 if (-not $cmake) {

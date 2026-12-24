@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import links_rig
 from links_rig import B, C, CAPS, HERE, Rig, edge_zone, make_config
 
 import capture_win
@@ -15,14 +16,17 @@ import sender
 from core import owner as owner_module
 from core import protocol
 from core.return_edge import Rect
-from core.tests import pngs
+from core.tests import made_up_time, pngs, waiting
 from core.tests import responder_harness as harness
+
+made_up_time.also.update({sender, links_rig})
 
 
 def target_of(message):
     return protocol.read_id(message["data"]["target"])
 
 
+@made_up_time.each_test
 class DeadKeyRoutingTests(unittest.TestCase):
     def setUp(self):
         self.rig = Rig()
@@ -52,6 +56,7 @@ class DeadKeyRoutingTests(unittest.TestCase):
         self.assertFalse(self.sender.redirecting)
 
 
+@made_up_time.each_test
 class EdgeTests(unittest.TestCase):
     """The outward crossing: the zone's model, the gate and the pin, which is everything the hook
     thread does per mouse move."""
@@ -159,6 +164,7 @@ class EdgeTests(unittest.TestCase):
         self.assertFalse(self.sender.redirecting)
 
 
+@made_up_time.each_test
 class CornerTests(unittest.TestCase):
     """The corner is for a machine whose whole edge is busy: it wants a diagonal push in an
     8-pixel box, and nothing else."""
@@ -187,6 +193,7 @@ class CornerTests(unittest.TestCase):
         self.assertFalse(self.rig.sender.redirecting)
 
 
+@made_up_time.each_test
 class TakingTests(unittest.TestCase):
     def setUp(self):
         self.rig = Rig()
@@ -422,6 +429,7 @@ class TakingTests(unittest.TestCase):
         self.assertFalse(self.sender.redirecting)
 
 
+@made_up_time.each_test
 class NamingTests(unittest.TestCase):
     def test_duplicate_names_remain_names_without_exposing_peer_identity(self):
         rig = Rig(entries=[harness.entry(B, "Studio", side="left"), harness.entry(C, "Studio")], zones=[edge_zone(B)], up=())
@@ -435,6 +443,7 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(rig.sender._name(C), 'The other computer')
 
 
+@made_up_time.each_test
 class OnwardTests(unittest.TestCase):
     """A hand-over from the machine this PC's input is on (section 5)."""
 
@@ -595,6 +604,7 @@ class OnwardTests(unittest.TestCase):
         self.assertEqual(self.rig.alerts[-1], "Can't cross to Other: it is being driven from Mac.")
 
 
+@made_up_time.each_test
 class KeyTests(unittest.TestCase):
     """Keys leave as the key table names them for the peer's platform (WIRE.md section 7)."""
 
@@ -780,6 +790,7 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(self.keys(), [])
 
 
+@made_up_time.each_test
 class ReviewTests(unittest.TestCase):
     """What the cold reviews of step 5b found."""
 
@@ -790,16 +801,12 @@ class ReviewTests(unittest.TestCase):
         )
 
     def start_worker(self, rig):
-        import threading
-
         rig.sender._stop_event.clear()
         thread = threading.Thread(target=rig.sender._outbound_worker, daemon=True)
         thread.start()
         self.addCleanup(rig.sender._stop_event.set)
 
     def wait(self, predicate, timeout=3.0):
-        import time
-
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if predicate():
@@ -825,7 +832,7 @@ class ReviewTests(unittest.TestCase):
         rig.clipboard.block_get = True
         rig.clipboard.block_set = True
         rig.sender._deliver(owner_module.SendClipboard(B))
-        self.assertTrue(rig.clipboard.get_started.wait(1), "the first clipboard read never started")
+        self.assertTrue(waiting.happened(rig.clipboard.get_started), "the first clipboard read never started")
 
         write = threading.Thread(
             target=rig.sender._deliver,
@@ -839,9 +846,9 @@ class ReviewTests(unittest.TestCase):
         rig.sender._deliver(owner_module.SendClipboard(B))
         rig.sender._deliver(owner_module.Send(B, key))
         rig.clipboard.release_get.set()
-        self.assertTrue(rig.clipboard.set_started.wait(1), "the clipboard write never started")
+        self.assertTrue(waiting.happened(rig.clipboard.set_started), "the clipboard write never started")
         rig.clipboard.release_set.set()
-        write.join(1)
+        waiting.ended(write)
         self.assertFalse(write.is_alive(), "the clipboard write did not finish")
         self.assertTrue(self.wait(lambda: not rig.sender._clip_wait), "the peer's queued messages did not finish")
 
@@ -947,12 +954,13 @@ class ReviewTests(unittest.TestCase):
         rig.driven = True
         rig.sender.send_peer_home = lambda: False
         rig.sender.set_redirecting(True)
-        self.assertTrue(rig.sender._stop_event.wait(0.2) or True)
+        rig.sender._stop_event.wait(0.3)
         self.assertFalse(rig.sender.redirecting)
         self.assertTrue(self.wait(lambda: rig.alerts))
         self.assertTrue(rig.alerts[0].startswith("Cannot switch"))
 
 
+@made_up_time.each_test
 class MouseTests(unittest.TestCase):
     def setUp(self):
         self.rig = Rig()
@@ -998,6 +1006,7 @@ class MouseTests(unittest.TestCase):
         self.assertEqual(self.sender.round_trip_ms, 7)
 
 
+@made_up_time.each_test
 class ClipboardReliabilityTests(unittest.TestCase):
     def test_unsendable_clipboards_are_read_once_until_the_next_local_copy(self):
         for text, image, caps in ((None, None, CAPS), ("", None, CAPS),
@@ -1224,6 +1233,7 @@ class ClipboardReliabilityTests(unittest.TestCase):
         self.assertEqual(rig.sent(B, "clipboard"), [])
 
 
+@made_up_time.each_test
 class SettingsTests(unittest.TestCase):
     def test_a_machine_without_an_id_drives_nothing(self):
         rig = Rig(up=(), machine_id="")
@@ -1282,6 +1292,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(len(taken), 1)
 
 
+@made_up_time.each_test
 class ArrangementTests(unittest.TestCase):
     def test_this_pcs_edge_and_stamp_travel_to_a_peer_with_this_pc_as_the_author(self):
         rig = Rig()
@@ -1311,6 +1322,7 @@ class ArrangementTests(unittest.TestCase):
         self.assertEqual(seen, [])
 
 
+@made_up_time.each_test
 class WakeTests(unittest.TestCase):
     def setUp(self):
         self.woken = []
@@ -1334,6 +1346,7 @@ class WakeTests(unittest.TestCase):
         self.assertFalse(self.sender.wake(B))
 
 
+@made_up_time.each_test
 class SelfConnectionTests(unittest.TestCase):
     """The one way this PC could take its own daily link down: learning its own address as a peer's."""
 
@@ -1355,6 +1368,7 @@ class SelfConnectionTests(unittest.TestCase):
         self.assertFalse(sender.is_this_machine("192.0.2.5", local_addresses=[], address_towards=fail))
 
 
+@made_up_time.each_test
 class CaptureTests(unittest.TestCase):
     def test_the_hook_translates_a_windows_message_into_the_neutral_calls(self):
         self.assertEqual(capture_win.mouse_event(capture_win.WM_LBUTTONDOWN, 0), ("button", "left", True))
@@ -1364,6 +1378,7 @@ class CaptureTests(unittest.TestCase):
         self.assertIsNone(capture_win.mouse_event(0x9999, 0))
 
 
+@made_up_time.each_test
 class KeyboardSyncSenderTests(unittest.TestCase):
     class FakeLanguageBackend:
         def __init__(self, lang="en"):
@@ -1458,6 +1473,7 @@ class KeyboardSyncSenderTests(unittest.TestCase):
         self.assertIs(input_injector.current_keyboard_language, keyboard_language.current_language)
 
 
+@made_up_time.each_test
 class EscapeHomeSenderTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
@@ -1540,6 +1556,7 @@ class EscapeHomeSenderTests(unittest.TestCase):
         self.assertTrue(self.rig.sender.redirecting)
 
 
+@made_up_time.each_test
 class Wave12SenderWiringTests(unittest.TestCase):
     def test_audio_focus_hook_tracks_remote_and_local_focus(self):
         from core.audio_product import AudioProduct

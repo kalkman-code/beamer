@@ -8,7 +8,7 @@
 #
 # The x86_64 runs use a ditto copy of the signed app in a temporary folder, so the signature under
 # test is the real one. The copy is started only as `arch -x86_64 .../python`, never through Launch
-# Services, and is unregistered and removed afterwards, so Rosetta never marks the user's Beamer.
+# Services, and is unregistered and renamed afterwards, so Rosetta never marks the user's Beamer.
 #
 # Usage: tools/mac_probe_signed.sh <Beamer.app> [--source-root <dir>] [--arch arm64|x86_64|both] [--link-seconds N] [--update-manifest] [--manifest <path>] [--changelog <path>]
 #   --source-root  the source tree the app was built from (default: this checkout); bundle_import_probe
@@ -80,14 +80,19 @@ if [ -f "$APP/Contents/Resources/SOURCE_SHA" ] && git -C "$SOURCE_ROOT" rev-pars
 fi
 case " ${ARCHES[*]} " in *" x86_64 "*) /usr/bin/arch -x86_64 /usr/bin/true || { echo 'Rosetta is required to qualify Intel Mac builds' >&2; exit 1; } ;; esac
 
-STAGING="$(mktemp -d "${TMPDIR:-/private/tmp}/beamer-probe-signed.XXXXXX")"
+RUN_FOLDER="$REPO/tools/run_folder.sh"
+STAGING="$(/bin/bash "$RUN_FOLDER" probe-signed)"
 PROBE_APP=
 cleanup() {
+    local status=$?
+    trap - EXIT
     if [ -n "$PROBE_APP" ] && [ -d "$PROBE_APP" ]; then
         /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
             -u "$PROBE_APP" 2>/dev/null || true
+        mv "$PROBE_APP" "$STAGING/rosetta-probe-build" || status=1
     fi
-    rm -rf "${STAGING:?}"
+    /bin/bash "$RUN_FOLDER" --finish "$STAGING" "$status"
+    exit "$status"
 }
 trap cleanup EXIT
 

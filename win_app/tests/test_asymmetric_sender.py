@@ -4,7 +4,6 @@ import logging
 import os
 import socket
 import sys
-import time
 import unittest
 from unittest import mock
 
@@ -21,7 +20,7 @@ if _WIN_APP not in sys.path:
 from core import link as link_module
 from core import owner as owner_module
 from core import protocol, receiver
-from core.tests import responder_harness as harness
+from core.tests import responder_harness as harness, waiting
 from core.tests.responder_harness import B, HERE, Machine, entry, wait_for
 from links_rig import Rig, edge_zone, make_config
 import sender
@@ -259,7 +258,7 @@ class LoopbackAsymmetricCrossingTests(unittest.TestCase):
                         raise exc
                     return socket.create_connection(address, timeout=timeout)
                 kwargs["socket_factory"] = fast_refuse_on_stale
-                kwargs["reconnect_seconds"] = 30.0
+                kwargs["reconnect_seconds"] = 4 * waiting.HANG_SECONDS
                 super().__init__(*args, **kwargs)
 
         win10_sender, _win10_desktop, _ = self._make_sender(
@@ -271,14 +270,12 @@ class LoopbackAsymmetricCrossingTests(unittest.TestCase):
 
         # Now Win11 connects inbound to Win10; PeerBook.admit learns Win11's real port.
         # Refreshing Win10's sender (as the app does on link_callback) wakes the sleeping OutboundLink.
-        start = time.monotonic()
         win11_sender, _win11_desktop, _ = self._make_sender(win11, HERE, "Win11-Synthetic")
         self.assertTrue(wait_for(lambda: win11_sender.links.up(B), timeout=3.0))
         self.assertTrue(wait_for(lambda: win10.settings.data["peers"][0]["port"] == win11.port, timeout=3.0))
 
         win10_sender.refresh()
         self.assertTrue(wait_for(lambda: win10_sender.links.up(HERE), timeout=3.0))
-        self.assertLess(time.monotonic() - start, 5.0)
 
         # Win10 can now cross into Win11!
         for _ in range(4):

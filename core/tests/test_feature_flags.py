@@ -28,8 +28,7 @@ class ReleaseFlagSetTests(unittest.TestCase):
                      'LEGACY_ZONE_EDITOR_ENABLED',
                      'INTERNATIONAL_TYPING_ENABLED',
                      'MODIFIER_CROSSING_ENABLED', 'KEEP_AWAKE_ENABLED',
-                     'LIVE_PORTALS_ENABLED', 'APP_BEAM_ENABLED',
-                     'SECURE_SIGN_IN_TYPING_ENABLED'):
+                     'LIVE_PORTALS_ENABLED', 'APP_BEAM_ENABLED'):
             with self.subTest(name=name):
                 self.assertIs(getattr(feature_flags, name), False)
 
@@ -43,7 +42,7 @@ class MobileWorkbenchDefaultsTests(unittest.TestCase):
 
     def test_1_6_keeps_the_secure_desktop_service_and_holds_design_c(self):
         self.assertIs(feature_flags.SECURE_DESKTOP_SERVICE_ENABLED, True)
-        self.assertIs(feature_flags.SECURE_SIGN_IN_TYPING_ENABLED, False)
+        self.assertIs(feature_flags.SECURE_SIGN_IN_TYPING_ENABLED, True)
 
     def test_release_keeps_invited_phone_pairing_and_reverse_control_hidden(self):
         self.assertFalse(feature_flags.PAIRING_QR_VISIBLE)

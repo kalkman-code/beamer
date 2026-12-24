@@ -11,6 +11,7 @@ import config
 import wake
 from bridge_fakes import PAIRED_TOKEN, FakeQuartz, quiet_logger, stop_controller
 from core import protocol
+from core.tests import waiting
 from fake_link import FakeLink, bring_up
 from wake import REFUSED_KINDS, WakingController, not_woken_status, waking_status, mac_from_arp_output, magic_packet, parse_mac
 
@@ -109,7 +110,7 @@ class WakingControllerTests(unittest.TestCase):
     def _wait_for_wake_thread(self):
         for thread in threading.enumerate():
             if thread.name == "wake":
-                thread.join(timeout=5)
+                waiting.ended(thread)
 
     def test_redirecting_for_an_edge_forwards_display_and_side(self):
         with unittest.mock.patch.object(self.controller, "_awake", return_value=True), \
@@ -189,11 +190,11 @@ class WakingControllerTests(unittest.TestCase):
 
     def test_a_slow_address_lookup_does_not_hold_the_link_up_callback(self):
         release = threading.Event()
-        self.controller.mac_lookup = lambda host: release.wait(5) and None
+        self.controller.mac_lookup = lambda host: release.wait() and None
         done = threading.Event()
         threading.Thread(target=lambda: (bring_up(self.controller), done.set()), daemon=True).start()
         try:
-            self.assertTrue(done.wait(1.0), "the link's up callback waited for the address lookup")
+            self.assertTrue(waiting.happened(done), "the link's up callback waited for the address lookup")
         finally:
             release.set()
 
@@ -219,13 +220,13 @@ class WakingControllerTests(unittest.TestCase):
             bring_up(self.controller)
             self._wait_for_learning()
             for thread in racing:
-                thread.join(5)
+                waiting.ended(thread)
         self.assertIs(self.controller.cfg, newer)
 
     def _wait_for_learning(self):
         for thread in threading.enumerate():
             if thread.name == "Beamer-learn-mac":
-                thread.join(timeout=5)
+                waiting.ended(thread)
 
     def test_successful_connection_learns_and_reports_a_new_address(self):
         bring_up(self.controller)

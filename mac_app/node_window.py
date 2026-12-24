@@ -3,7 +3,7 @@
 import AppKit
 import weakref
 
-from core.i18n import tr
+from core.i18n import N_, tr
 
 
 class _Action(AppKit.NSObject):
@@ -198,9 +198,9 @@ class NodeWindow:
         self.following.setStringValue_(tr('Settings follow {name}.').format(name=view['parent_name'])
                                        if view.get('parent_name') else tr("Settings follow the paired computer."))
         self.status.setStringValue_(tr("Management was revoked locally. Full Beamer is available at the next start.") if role == "full" else str(view.get("status") or (
-            tr("Remote authority is stopped. Recover locally or leave with safe defaults.") if recovery
+            tr("Node settings need local recovery. Remote control is stopped.") if recovery
             else tr("Paused locally") if view.get("paused") else tr("Parent offline · using the last acknowledged revision"))))
-        self.permissions.setStringValue_("\n".join(map(str, view.get("permissions") or (tr("No local permissions reported."),))))
+        self.permissions.setStringValue_("\n".join((tr(str(name)) for name in view.get("permissions") or (N_("No local permissions reported."),))))
         self.displays.setStringValue_("\n".join(map(str, view.get("displays") or (tr("No displays reported. Routes stay paused."),))))
         self.parent_link.setStringValue_(tr("Parent: {parent}\nMembership: {generation} · Revision: {revision}").format(
             parent=parent or tr("Unavailable"), generation=view.get("generation", "—"), revision=view.get("revision", "—")))

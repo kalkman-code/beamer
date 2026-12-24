@@ -13,9 +13,9 @@ import time
 import unittest
 from unittest import mock
 
-from core import clipboard, file_transfer, group_crypto, group_recovery, pairing, protocol, video_contract
+from core import clipboard, file_transfer, group_crypto, group_pairing, group_recovery, pairing, protocol, video_contract
 from core.tests.test_network_fuzz import A, B, ID, SEED, mutations, parsed
-from core.tests import test_group_pairing as groups, test_video_security as videos
+from core.tests import made_up_time, test_group_pairing as groups, test_video_security as videos
 
 
 class FragmentedSocket:
@@ -39,6 +39,7 @@ class FragmentedSocket:
         return data
 
 
+@made_up_time.each_test
 class FramingProperties(unittest.TestCase):
     def test_generated_lengths_truncation_and_fragmentation(self):
         rng = random.Random(SEED)
@@ -80,6 +81,7 @@ class FramingProperties(unittest.TestCase):
             self.assertLessEqual(sock.reads, 6)
 
 
+@made_up_time.each_test
 class PairingStateProperties(unittest.TestCase):
     def test_v3_mutated_answers_and_completions_never_produce_a_different_token(self):
         saved = []
@@ -169,6 +171,7 @@ class PairingStateProperties(unittest.TestCase):
             self.assertEqual(len(result['secret']), 16)
 
 
+@made_up_time.each_test
 class FileStateProperties(unittest.TestCase):
     def test_offer_manifest_and_cancel_sequences_stay_bounded_and_expire(self):
         rng = random.Random(SEED)
@@ -262,6 +265,7 @@ class FileStateProperties(unittest.TestCase):
         self.assertGreater(failed, 0)
 
 
+@made_up_time.each_test
 class GroupStateProperties(unittest.TestCase):
     def test_valid_signed_grant_field_mutations_never_install_without_consent(self):
         fixture = groups.GroupTests()
@@ -280,7 +284,7 @@ class GroupStateProperties(unittest.TestCase):
             with self.subTest(mutation=index):
                 b.service.handle(source, candidate)
                 self.assertEqual([peer['id'] for peer in b.peers], [a.id])
-        net.now += 61
+        net.now += 61 + group_pairing.CLOCK_SKEW_SECONDS
         b.service.flush()
         self.assertEqual(b.service.pending(), [])
         self.assertEqual([peer['id'] for peer in b.peers], [a.id])
@@ -308,7 +312,7 @@ class GroupStateProperties(unittest.TestCase):
             self.assertEqual(len([peer for peer in c.peers if peer['id'] == b.id]), 1)
             self.assertEqual(next(p['token'] for p in b.peers if p['id'] == c.id),
                              next(p['token'] for p in c.peers if p['id'] == b.id))
-            net.now += 61
+            net.now += 61 + group_pairing.CLOCK_SKEW_SECONDS
             for node in (a, b, c):
                 node.service.flush()
             for source, target, message in captured:
@@ -327,6 +331,7 @@ class GroupStateProperties(unittest.TestCase):
                 self.assertEqual([p['id'] for p in fixture.b.peers], [fixture.a.id])
 
 
+@made_up_time.each_test
 class VideoProperties(unittest.TestCase):
     def test_video_control_field_mutations_are_domain_errors(self):
         vectors = json.loads((Path(__file__).parents[2] / 'docs/pipj2/vectors.json').read_text())

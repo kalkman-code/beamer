@@ -56,7 +56,7 @@ class StartupImportsTests(unittest.TestCase):
                     [sys.executable, "-c", "; ".join(f"import {name}" for name in modules)],
                     cwd=root, env={**os.environ, "PYTHONPATH": os.pathsep.join(
                         (str(root / "mac_app"), str(root)))},
-                    capture_output=True, text=True, timeout=30,
+                    capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 

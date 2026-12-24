@@ -22,7 +22,7 @@ BLOCKED = {
     "driven": N_("Another computer is controlling this one. Bring input back before switching to {name}."),
     "starting": N_("Beamer is still starting. Try switching to {name} again when it connects."),
     "receive": N_("{name} isn't accepting input. On {name}, change Input direction in Computers."),
-    "split": N_("Crossing to {name} needs both devices. Choose Keyboard and mouse under Input to send."),
+    "split": N_("Crossing to {name} needs both devices. In Keys & mouse, set Send from this computer to Keyboard and mouse."),
 }
 
 
@@ -67,12 +67,12 @@ def allows(required, held):
 def validate_exclusions(value):
     """Validate and deduplicate a list of crossing-excluded app patterns."""
     if not isinstance(value, (list, tuple)) or len(value) > MAX_EXCLUDED_APPS:
-        raise ValueError("Use up to 128 excluded apps.")
+        raise ValueError(N_("Use up to 128 excluded apps."))
     result = []
     seen = set()
     for item in value:
         if not isinstance(item, str) or not item.strip() or len(item) > 255 or any(ord(c) < 32 for c in item):
-            raise ValueError("Enter an app name, executable name or bundle ID.")
+            raise ValueError(N_("Enter an app name, executable name or bundle ID."))
         cleaned = item.strip()
         folded = cleaned.casefold()
         if folded not in seen:
@@ -170,13 +170,13 @@ def app_is_excluded(identifier, exclusions=()) -> bool:
 
 def _display_name(identifier) -> str:
     if isinstance(identifier, str):
-        return identifier.strip() or "An app"
+        return identifier.strip() or tr("An app")
     if isinstance(identifier, (list, tuple)):
         items = [item.strip() for item in identifier if isinstance(item, str) and item.strip()]
     else:
         items = list(_candidates(identifier))
     if not items:
-        return "An app"
+        return tr("An app")
     plain = [item for item in items if "." not in item]
     if plain:
         return plain[-1]

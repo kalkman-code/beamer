@@ -38,6 +38,7 @@ from core import screen_ink
 from core.beam_link import BeamClient
 from core import desktop_context_wire
 from core import disk_usage
+from core import updates
 from core import wifi_pauses
 from core import desktop_shortcuts_wire
 from core import receiver
@@ -65,6 +66,17 @@ STALL_SECONDS = 2.0
 SENT_RECORD_LIMIT = 20000
 ACK_STALL_SECONDS = 1.5
 INPUT_WINDOW = 32
+JOIN_ANY_AFTER = 4
+MOVE_LATE_SECONDS = 0.040
+MOVE_SPACING_SECONDS = 0.033
+MOVE_SPACING_STEP = 0.9
+LATE_WINDOW = 2
+LATE_HOLD_SECONDS = 0.100
+SPACED_WINDOW = 8
+SLOW_LINK_SECONDS = 0.200
+SLOW_LINK_FOR_SECONDS = 30.0
+MOVE_SPACING_FLOOR = 0.004
+MOVES_JOINED_SINCE = (1, 6, 5)
 MEDIA_KEYS = frozenset({"volume_mute", "volume_down", "volume_up", "media_next", "media_prev", "media_stop", "media_play_pause"})
 WINDOW_SECONDS = 30.0
 LOG_SECONDS = 60.0
@@ -88,6 +100,8 @@ _SERVER_ACTION_TYPES = frozenset({
 
 class LinkEnded(Exception):
     """The link is over; `text` is the sentence to show."""
+
+    outranks_ordinary = False
 
     def __init__(self, text, kind="failed", stop_dialling=False):
         super().__init__(text)
@@ -124,6 +138,8 @@ def connection_ended(exc, name):
 
 
 class OutboundLink:
+    uses_secure_service = False
+
     def __init__(
         self,
         token,
@@ -211,6 +227,11 @@ class OutboundLink:
         self.last_sent_seq = 0
         self._written_seq = 0
         self._sent_at = collections.deque()
+        self._move_spacing = 0.0
+        self._move_sent_at = 0.0
+        self._few_unanswered_since = -math.inf
+        self._link_slow_until = -math.inf
+        self._peer_joins_moves = False
         self._ack_pause_since = None
         self._ack_stall_credit = {}
         self._last_logged_sent_seq = 0
@@ -241,6 +262,8 @@ class OutboundLink:
         self._try_port = None
         self._followed_at = None
         self._followed_to = None
+        self._heard = ()
+        self._recognised = False
         self._answered = False
         self._endpoint_identity = None
         self._endpoints = collections.OrderedDict()
@@ -476,12 +499,16 @@ class OutboundLink:
                         # that time. Said once, and dialled slowly, rather than every two seconds for
                         # ever.
                         now = self._clock()
-                        if ended.kind == "closed" and entry.get("linked"):
+                        if ended.kind == "closed" and entry.get("linked") and not self._recognised:
                             if closed_since is None:
                                 closed_since = now
                         else:
                             closed_since = None
-                        if closed_since is not None and now - closed_since >= FORGOTTEN_AFTER_SECONDS:
+                        if (closed_since is not None and now - closed_since >= FORGOTTEN_AFTER_SECONDS
+                                and self._another_computer_at(entry)):
+                            self._report(False, tr("A different Beamer answered for {name}. Check its address in Computers.").format(name=self._name(entry)), "different")
+                            wait = max(wait, FORGOTTEN_RETRY_SECONDS)
+                        elif closed_since is not None and now - closed_since >= FORGOTTEN_AFTER_SECONDS:
                             name = self._name(entry)
                             try:
                                 self._book.mark_dormant(self.token, "forgotten")
@@ -490,7 +517,7 @@ class OutboundLink:
                             if self.kind != "forgotten":
                                 LOGGER.info("%s has closed every handshake for %d seconds; it no longer has this pairing",
                                             name, FORGOTTEN_AFTER_SECONDS)
-                            self._report(False, tr("{name} no longer has this pairing. Use Re-pair on Computers.").format(name=name), "forgotten")
+                            self._report(False, tr("{name} no longer has this pairing. Choose Pair again in Computers.").format(name=name), "forgotten")
                             wait = max(wait, FORGOTTEN_RETRY_SECONDS)
                         else:
                             self._report(False, ended.text, ended.kind)
@@ -648,7 +675,7 @@ class OutboundLink:
         # A beacon cannot move the secure endpoint. It uses only the saved address of a
         # paired Windows desktop, and every new attempt starts with that desktop's normal port.
         current = self.entry()
-        eligible = (port != SECURE_DESKTOP_PORT
+        eligible = (self.uses_secure_service and port != SECURE_DESKTOP_PORT
                     and current is not None and self._target(current) == (host, port)
                     and current.get("platform") == "windows"
                     and protocol.read_id(current.get("id")) is not None)
@@ -659,7 +686,7 @@ class OutboundLink:
         try:
             self._connect(current, host, SECURE_DESKTOP_PORT, direct=False, secure=True)
         except LinkEnded as secure_ended:
-            if ended is not None and secure_ended.kind in {"refused", "unreachable", "timeout", "closed", "stopped"}:
+            if ended is not None and not secure_ended.outranks_ordinary and secure_ended.kind in {"refused", "unreachable", "timeout", "closed", "stopped"}:
                 raise ended
             raise
 
@@ -667,7 +694,9 @@ class OutboundLink:
         name = self._name(entry)
         sock = None
         self.via_tunnel = False
+        self._recognised = self._recognised and secure
         self._secure_endpoint = secure
+        self._pairing_kept = False
         self._dialled_to, self._dialled_port = host, port
         try:
             try:
@@ -738,6 +767,8 @@ class OutboundLink:
         name = self._name(entry)
         if not entry.get("linked"):
             return tr("Update Beamer on {name}. If it is up to date, pair the two computers again.").format(name=name)
+        if self._pairing_kept and entry.get("platform") == "windows":
+            return peerlist.refusal_text("desktop_switch", name, None)
         return tr("{name} closed the connection and may have removed this computer. Check Computers there.").format(name=name)
 
     def _handshake(self, sock, entry, host, deadline, direct, port=None):
@@ -782,8 +813,10 @@ class OutboundLink:
             raise LinkEnded(tr("{name} runs a newer Beamer: update Beamer on this computer").format(name=name), "newer") from None
         try:
             session.accept_preamble(preamble)
+            self._recognised = True
         except protocol.PreambleRefused:
             raise LinkEnded(tr("A different Beamer answered for {name}. Check its address in Computers.").format(name=name), "different") from None
+        self._pairing_kept = True
         hello = protocol.hello_v6(
             own_id, identity["name"], identity["platform"], identity["app"], identity["caps"], int(identity.get("port") or 0), self._hardware_towards(host, identity), ping_rtt=True,
             disk_usage_v1=identity["platform"] in disk_usage.DESKTOPS and not self._secure_endpoint,
@@ -794,7 +827,10 @@ class OutboundLink:
             welcome = protocol.read_welcome(protocol.recv_first_msg(sock, session, deadline))
         except protocol.HelloRefused as refused:
             if refused.error == protocol.ERROR_WRONG_ID:
-                raise LinkEnded(tr("{name} has this pairing under another computer. Use Re-pair on Computers.").format(name=name), "wrong_id", stop_dialling=True) from None
+                raise LinkEnded(tr("{name} has this pairing under another computer. Choose Pair again in Computers.").format(name=name), "wrong_id", stop_dialling=True) from None
+            if entry.get("linked"):
+                self._pairing_kept = False
+                raise LinkEnded(self._closed_text(entry), "closed") from None
             raise LinkEnded(tr("{name} could not read the connection request. Update Beamer on both computers.").format(name=name), "unreadable") from None
         except (protocol.InvalidWelcome, protocol.NotAnObject):
             raise LinkEnded(tr("A different Beamer answered for {name}. Check its address in Computers.").format(name=name), "different") from None
@@ -852,6 +888,7 @@ class OutboundLink:
                                            and idle_quiet.supported(self.peer_platform)
                                            and not self._secure_endpoint, now)
             self.peer_name = fields["name"]
+            self._peer_joins_moves = (updates.parse_version(fields.get("app")) or (0,)) >= MOVES_JOINED_SINCE
             self.accepts_input = fields["accepts"]
             self._reset_link_state()
             self._last_rx = self._last_tx = self._last_progress = self._logged_at = now
@@ -962,6 +999,8 @@ class OutboundLink:
         self._writing = False
         self._seq = self.last_sent_seq = self._written_seq = 0
         self._sent_at.clear()
+        self._move_spacing = self._move_sent_at = 0.0
+        self._few_unanswered_since = self._link_slow_until = -math.inf
         self._ack_pause_since = None
         self._ack_stall_credit.clear()
         self._last_logged_sent_seq = 0
@@ -1886,6 +1925,11 @@ class OutboundLink:
             merged = None
             if seq and self._outbox:
                 merged = protocol.coalesce_mousemove(self._outbox[-1], message, preserve_path="motion_path" in self._caps)
+                if merged is None and ("motion_path" not in self._caps
+                                       and len(self._sent_at) + len(self._outbox) >= JOIN_ANY_AFTER):
+                    merged = protocol.coalesce_mousemove(self._outbox[-1], message)
+                    if merged is not None:
+                        del merged["data"]["samples"]
                 if merged is None:
                     merged = protocol.coalesce_scroll(self._outbox[-1], message)
             previous_size = _weight(self._outbox[-1]) if merged is not None else 0
@@ -1933,8 +1977,44 @@ class OutboundLink:
 
     def _input_ready(self):
         """The head of the outbox may go: input waits while INPUT_WINDOW frames are unacknowledged."""
+        return self._window_open() and self._motion_wait() is None
+
+    def _window_open(self):
         return bool(self._outbox) and not (
             len(self._sent_at) >= INPUT_WINDOW and self._outbox[0].get("type") in protocol.INPUT_TYPES)
+
+    def _late_after(self):
+        return min(sample for _at, sample in self._samples) + MOVE_LATE_SECONDS if self._samples else math.inf
+
+    def _late(self, seconds):
+        return seconds > MOVE_LATE_SECONDS and seconds > self._late_after()
+
+    def _motion_wait(self):
+        if len(self._outbox) != 1 or self._outbox[0].get("type") != protocol.MSG_MOUSEMOVE or not self._sent_at:
+            return None
+        now = self._clock()
+        if self._move_spacing < MOVE_SPACING_SECONDS and self._late(now - self._sent_at[0][1]):
+            self._move_spacing = MOVE_SPACING_SECONDS
+        spacing = self._move_spacing
+        if self._peer_joins_moves or now < self._link_slow_until:
+            if len(self._sent_at) < SPACED_WINDOW:
+                return None
+        elif spacing == MOVE_SPACING_SECONDS and len(self._sent_at) >= LATE_WINDOW:
+            spacing = LATE_HOLD_SECONDS
+        wait = self._move_sent_at + spacing - now
+        return wait if wait > 0 else None
+
+    def _take_input_locked(self):
+        message = self._outbox.popleft()
+        self._queued_bytes = max(0, self._queued_bytes - _weight(message))
+        if len(self._sent_at) >= LATE_WINDOW:
+            self._few_unanswered_since = math.inf
+        if message.get("type") == protocol.MSG_MOUSEMOVE:
+            self._move_sent_at = self._clock()
+            data = message["data"]
+            if self._move_spacing and not self._peer_joins_moves and len(data.get("samples", ())) > 1:
+                message = dict(message, data=dict(data, samples=[[data["dx"], data["dy"]]]))
+        return message
 
     def _writable(self):
         return self._input_ready() or bool(self._bulk_outbox)
@@ -1949,16 +2029,22 @@ class OutboundLink:
                             return
                         # Queue changes, advancing ACKs and close notify this condition. Only
                         # the test stall can clear without notification, so it retains a timeout.
-                        wait = WRITER_WAIT_SECONDS if self._stall.is_set() else None
+                        stalled = self._stall.is_set()
+                        wait = WRITER_WAIT_SECONDS if stalled else self._motion_wait()
+                        if wait is None and self._window_open():
+                            continue
                         waited_at = time.monotonic()
                         self._cond.wait(wait)
-                        if wait is not None:
+                        if stalled:
                             timing.add("writer_wait_lag", time.monotonic() - waited_at - wait)
                     if self._sock is not sock:
                         return
-                    message = self._outbox.popleft() if self._input_ready() else self._bulk_outbox.popleft()
+                    if self._input_ready():
+                        message = self._take_input_locked()
+                    else:
+                        message = self._bulk_outbox.popleft()
+                        self._queued_bytes = max(0, self._queued_bytes - _weight(message))
                     queued_at = self._queued_at.pop((message.get("data") or {}).get("seq"), None)
-                    self._queued_bytes = max(0, self._queued_bytes - _weight(message))
                     self._writing = True
                     self._last_progress = self._clock()
                 seq = message.get("data", {}).get("seq")
@@ -2089,10 +2175,20 @@ class OutboundLink:
                     sent = at
             if advanced and sent is not None:
                 sample = max(0.0, now - sent - held / 1_000_000)
+                if sample > SLOW_LINK_SECONDS and sent >= self._few_unanswered_since:
+                    self._link_slow_until = now + SLOW_LINK_FOR_SECONDS
+                if self._late(sample):
+                    self._move_spacing = MOVE_SPACING_SECONDS
+                else:
+                    self._move_spacing *= MOVE_SPACING_STEP
+                    if self._move_spacing < MOVE_SPACING_FLOOR:
+                        self._move_spacing = 0.0
                 self._samples.append((now, sample))
                 self._period.append((sample, held))
             while self._samples and now - self._samples[0][0] > WINDOW_SECONDS:
                 self._samples.popleft()
+            if self._few_unanswered_since == math.inf and len(self._sent_at) < LATE_WINDOW:
+                self._few_unanswered_since = now
             if advanced:
                 self._cond.notify_all()
             if ack["locked"] and not self._locked:
@@ -2111,6 +2207,11 @@ class OutboundLink:
 
     # Following a peer to a new endpoint (section 6)
 
+    def _another_computer_at(self, entry):
+        names = {name for address, port, name in self._heard
+                 if (address, port) == (entry.get("host"), entry.get("port"))}
+        return bool(names) and entry.get("name") not in names
+
     def follow(self, machines):
         """`machines`: what discovery hears, dicts with `name`, `address` and, while that machine shows
         a code, `id`. Only an endpoint learnt into an empty entry may follow discovery; saved choices,
@@ -2123,6 +2224,8 @@ class OutboundLink:
         first for ever."""
         if self._live or self.key_id is None:
             return
+        self._heard = tuple((machine.get("address"), machine.get("port"), machine.get("name"))
+                            for machine in machines if isinstance(machine, dict))
         now = self._clock()
         if now - self.down_since < FOLLOW_AFTER_SECONDS:
             return

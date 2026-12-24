@@ -4,6 +4,7 @@ import copy
 import threading
 
 from . import node_mode, node_storage, protocol, receiver
+from .session_front import SessionFront
 
 
 class GuardedInjector:
@@ -69,8 +70,9 @@ class _Book(receiver.PeerBook):
 
 
 class Runtime:
-    def __init__(self, session, backend_factory):
+    def __init__(self, session, backend_factory, *, session_front=None):
         self.session = session
+        self.session_front = session_front or SessionFront()
         self._backend_factory = backend_factory
         self.backend = None
         self._signature = None
@@ -88,7 +90,7 @@ class Runtime:
         session.input_runtime = self
 
     def input_ready(self):
-        if self._closed or self.backend is None:
+        if self._closed or self.backend is None or not self.session_front():
             return False
         try:
             settings = self.session._read()
@@ -159,6 +161,14 @@ class Runtime:
     def refresh(self):
         with self._lock:
             if self._closed:
+                return
+            if not self.session_front():
+                if self.backend is not None:
+                    self.backend.release()
+                    self.backend.server.session_left()
+                    self.backend.close()
+                    self.backend = None
+                self._signature = None
                 return
             try:
                 settings = self.settings()

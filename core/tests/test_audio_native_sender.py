@@ -245,6 +245,23 @@ class NativeSenderTransportTests(unittest.TestCase):
                 self.run_monitor(helper=str(helper))
                 self.assertEqual(self._last_popen.call_args.args[0][6], '/custom/libopus.0.dylib')
 
+    def test_packaged_linux_app_finds_its_own_libopus_without_the_launcher(self):
+        from core import audio_codec
+        with tempfile.TemporaryDirectory() as root:
+            internal = Path(root) / '_internal'
+            internal.mkdir()
+            bundled = internal / 'libopus.so.0'
+            bundled.write_bytes(b'')
+            env = dict(os.environ)
+            env.pop('AUD1_OPUS_LIBRARY', None)
+            with patch.object(audio_codec.sys, 'executable', str(Path(root) / 'Beamer')), \
+                    patch.object(audio_codec.sys, '_MEIPASS', str(internal), create=True), \
+                    patch.object(audio_codec.ctypes.util, 'find_library', return_value=None):
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(audio_codec.library_path(), str(bundled))
+                with patch.dict(os.environ, {'AUD1_OPUS_LIBRARY': '/custom/libopus.so.0'}):
+                    self.assertEqual(audio_codec.library_path(), '/custom/libopus.so.0')
+
     def test_non_bundled_helper_falls_back_to_library_path(self):
         from core.audio_native_sender import opus_library_path
         with tempfile.TemporaryDirectory() as root:

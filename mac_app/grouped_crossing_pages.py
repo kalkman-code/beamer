@@ -10,7 +10,7 @@ import feature_details
 import widgets
 import theme
 import tokens
-from core import crossing_resistance, protocol, crossing_state, drawn, edge_segments, feature_flags, identify_screens, profiles, screen_names, screen_options, screen_sizes, ways
+from core import crossing_resistance, protocol, crossing_state, drawn, edge_segments, feature_flags, identify_screens, map_viewport, profiles, screen_names, screen_options, screen_sizes, ways
 from core.i18n import tr, N_
 from grouped_settings import SectionPanel, OptionRow, ChildWell, GroupCaption, DisclosureRow, details, register_disclosures, destination_link
 from row_controls import detach
@@ -44,6 +44,9 @@ class ResistanceEditor:
         self.owner._profile_event(crossing_state.set_crossing_resistance, bool(value))
 
     def _apply(self):
+        selected = tuple(key for key in self.selection if self.value(key) is not None)
+        if not self.editing or not selected:
+            return
         try:
             value = int(self.distance.stringValue())
         except ValueError:
@@ -51,13 +54,17 @@ class ResistanceEditor:
         if not 0 <= value <= protocol.MAX_RESISTANCE_PX:
             self.atlas.announce(tr("Enter a valid push distance."))
             return
-        self.owner._profile_event(crossing_state.set_crossing_resistance, None, tuple(self.selection), value)
+        self.owner._profile_event(crossing_state.set_crossing_resistance, None, selected, value)
 
     def value(self, key):
-        default = self.owner.controller.cfg.crossing["resistance_px"]
-        return self.settings["distances"].get(key, default)
+        crossing = self.owner.controller.cfg.crossing
+        if not crossing_resistance.editable(key, crossing):
+            return None
+        return self.settings["distances"].get(key, crossing["resistance_px"])
 
     def select(self, key, extend):
+        if extend and self.value(key) is None:
+            return
         screen = getattr(self.atlas, "screen_editor", None)
         if screen is not None:
             screen.select(None, None)
@@ -73,15 +80,16 @@ class ResistanceEditor:
         self.same.value = self.settings["same"]
         self.same.set_enabled(not self.owner._editing_other())
         self.editing = not self.same.value and not self.owner._editing_other() and not self.atlas.read_only
-        self.selection.intersection_update(key for key, _start, _end in self.atlas.resistance_segments())
+        crossing = self.owner.controller.cfg.crossing
+        self.selection, caption = crossing_resistance.map_selection(
+            self.selection, self.atlas.resistance_segments(), crossing)
         self.view.setHidden_(not self.editing)
         self.controls.setHidden_(not self.selection)
+        self.caption.set(caption)
         if self.selection:
             self.distance.setStringValue_(str(min(self.value(key) for key in self.selection)))
-            self.caption.set(tr("Selected crossings") if len(self.selection) > 1 else tr("Selected crossing"))
-        else:
-            self.caption.set(tr("Click a crossing. Shift-click to select more."))
-        state = (self.settings, self.editing, frozenset(self.selection))
+        state = (self.settings, self.editing, frozenset(self.selection),
+                 crossing_resistance.own_screens_enabled(crossing))
         if state != previous:
             self._drawn_state = state
             self.atlas._draw(False)
@@ -652,6 +660,9 @@ def apply(owner, page_key, page):
         detach(view)
         widgets.hug(view)
         map_panel.heading_row.addArrangedSubview_(view)
+    crossing.match_sizes_note = widgets.note(reading=False)
+    crossing.match_sizes_row = map_panel.add(OptionRow(content=crossing.match_sizes_note.view))
+    crossing.show_match_note('')
 
     # Quiet banners for Advanced active, upgrade notice, and Shared desk custom zones.
     crossing.advanced_active_banner_view = banner_row(
@@ -686,7 +697,7 @@ def apply(owner, page_key, page):
 
     # Easy mode: cleaned-up Arrange map is always visible by default; hide inner map_tools strip.
     crossing.map_tools.setHidden_(True)
-    crossing.map_height.setConstant_(288.0)
+    crossing.map_height.setConstant_(float(map_viewport.MIN_HEIGHT))
     owner.atlas_canvas.set_arranging(True)
     owner.atlas_canvas.set_easy_mode(True)
     content(map_panel, crossing.frame)

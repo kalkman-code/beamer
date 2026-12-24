@@ -9,9 +9,11 @@ from unittest.mock import Mock, patch
 
 from core import protocol, receiver, setup_once
 from core.cursor_motion import FRAME, Motion
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, CAPS, TOKENS, FakeDesktop, Initiator, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class ReceiverMotionTests(unittest.TestCase):
     def setUp(self):
         self.machine = Machine([entry(B, 'Driver')], desktop=FakeDesktop())
@@ -255,6 +257,7 @@ class ReceiverMotionTests(unittest.TestCase):
         self.assertEqual(self.machine.desktop.cursor, before)
 
 
+@made_up_time.each_test
 class EncryptedSchedulingTests(unittest.TestCase):
     def test_gap_timer_runs_and_click_is_at_delivered_truth(self):
         machine = Machine([entry(B, 'Driver')])

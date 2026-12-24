@@ -6,7 +6,9 @@ import threading
 import time
 
 from . import display_identity, node_mode, node_storage, peerlist
-from .i18n import tr
+from .i18n import N_, tr
+
+PERMISSION_NAMES = (N_("input"), N_("clipboard"))
 
 
 CAPABILITY = node_mode.CAPABILITY
@@ -28,6 +30,7 @@ class NodeSession:
         self._peers, self._changed = peers, changed
         self._routes, self._states, self._offers = {}, {}, {}
         self._connected_peers = frozenset()
+        self._copy_kept = False
 
     def _read(self):
         return self._reader() if self._reader is not None else node_storage.read_document(self.path)
@@ -151,7 +154,7 @@ class NodeSession:
     def _online_full(self, peer):
         state = self._states.get(peer, {})
         if not self._routes.get(peer) or state.get('role') != 'full' or state.get('children'):
-            raise node_mode.PolicyRejected('Choose a connected Full computer without managed children')
+            raise node_mode.PolicyRejected(N_('Choose a connected Full computer without managed children'))
 
     def request_parent(self, peer, policy, *, local_consent):
         self._online_full(peer)
@@ -164,14 +167,14 @@ class NodeSession:
 
     def accept_offer(self, peer, *, local_consent, expected=None):
         if local_consent is not True:
-            raise node_mode.PolicyRejected('Enrolment requires explicit local consent')
+            raise node_mode.PolicyRejected(N_('Enrolment requires explicit local consent'))
         def enrol(value):
             offer = self._offers.get(peer)
             state = self._states.get(peer, {})
             if not self._routes.get(peer) or offer is None or state.get('role') != 'full':
-                raise node_mode.PolicyRejected('The authenticated parent offer is no longer connected')
+                raise node_mode.PolicyRejected(N_('The authenticated parent offer is no longer connected'))
             if expected is not None and expected != {key: offer[key] for key in ('generation', 'revision', 'digest')}:
-                raise node_mode.PolicyRejected('The parent offer changed. Review it before accepting')
+                raise node_mode.PolicyRejected(N_('The parent offer changed. Review it before accepting'))
             return node_mode.begin_enrolment(value, peer, offer['generation'], offer['policy'],
                 local_consent=local_consent, supported=self.supported,
                 permissions=self._permissions(), displays=self._displays(),
@@ -199,7 +202,7 @@ class NodeSession:
     def _supported_document(self, settings):
         record = node_mode.load_record(settings)
         if record['role'] != 'node':
-            raise node_mode.PolicyRejected('There is no Node policy to activate')
+            raise node_mode.PolicyRejected(N_('There is no Node policy to activate'))
         node_mode.normalise_policy(record['policy'], self.supported)
         return settings
 
@@ -215,20 +218,26 @@ class NodeSession:
                 role = record['role']
             except (OSError, ValueError, TypeError):
                 settings, record, role = {}, {}, 'recovery'
+                damaged = self._copy_kept
+            else:
+                damaged = False
             permissions = tuple(self._permissions())
             displays = tuple(self._displays())
             paused = record.get('paused', True)
             if role == 'recovery':
-                status = 'Node settings need local recovery. Remote control is stopped.'
+                status = (tr('Your settings could not be read. Beamer kept a copy. Start again, then pair your computers again.')
+                          if damaged else tr('Node settings need local recovery. Remote control is stopped.'))
             elif role == 'full':
-                status = 'Node mode has ended. Full Beamer is available on the next local start.'
+                status = tr('Node mode has ended. Full Beamer is available on the next local start.')
             else:
                 connected = bool(self._routes.get(record.get('parent_id')))
-                status = ('Paused locally' if paused else 'Parent connected' if connected else 'Parent offline') + ' · using revision ' + str(record.get('revision', 0))
+                status = (tr('Paused locally · using revision {revision}') if paused else
+                          tr('Parent connected · using revision {revision}') if connected else
+                          tr('Parent offline · using revision {revision}')).format(revision=record.get('revision', 0))
                 readiness = node_mode.runtime_status(settings, supported=self.supported,
                                                      permissions=permissions, displays=displays, connected=connected)
                 if not paused and readiness['reason']:
-                    status = readiness['reason']
+                    status = tr(readiness['reason'])
             parent_id = record.get('parent_id', '')
             parent_name = peerlist.label_for(settings.get('peers', []), peer_id=parent_id,
                                              hide=settings.get('hide_addresses', False)) if parent_id else ''
@@ -236,6 +245,18 @@ class NodeSession:
                         generation=record.get('generation', 0), revision=record.get('revision', 0),
                         paused=paused, status=status, permissions=permissions, displays=displays,
                         restore_available=node_mode._valid_snapshot(record.get('snapshot')))
+
+    def keep_unreadable(self):
+        try:
+            self._read()
+        except (OSError, ValueError, TypeError):
+            if node_storage.recovery_pending(self.path):
+                return
+            try:
+                node_storage.keep_copy(self.path)
+            except OSError:
+                return
+            self._copy_kept = True
 
     def pause(self):
         self._release()
@@ -268,7 +289,7 @@ class NodeSession:
     def receive(self, authenticated_peer, message, *, own_caps, peer_caps):
         """Only call from an authenticated link; envelope identities are never credentials."""
         if CAPABILITY not in own_caps or CAPABILITY not in peer_caps:
-            raise node_mode.PolicyRejected('Both computers must support Node mode')
+            raise node_mode.PolicyRejected(N_('Both computers must support Node mode'))
         if (not isinstance(message, dict) or set(message) != {'type', 'action', 'data'}
                 or message['type'] != MESSAGE or not isinstance(message['data'], dict)):
             raise node_mode.PolicyRejected('The Node message is incomplete')
@@ -353,9 +374,17 @@ def dispatch(path, *, platform, run, hidden=False):
     """Return before Full shell/controller construction for Node and every unreadable role."""
     if node_storage.startup_role(path) == 'full':
         return False
-    session = NodeSession(path, platform=platform, supported=(CAPABILITY,))
+    _open(NodeSession(path, platform=platform, supported=(CAPABILITY,)), run, hidden)
+    return True
+
+
+def recover(path, *, platform, run, read, hidden=False):
+    _open(NodeSession(path, platform=platform, supported=(CAPABILITY,), read=read), run, hidden)
+
+
+def _open(session, run, hidden):
     try:
+        session.keep_unreadable()
         run(session, hidden=hidden)
     finally:
         session.close()
-    return True

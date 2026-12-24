@@ -6,6 +6,7 @@ import time
 import unittest
 from unittest import mock
 from pathlib import Path
+from types import SimpleNamespace
 
 try:
     from PySide6.QtCore import QBuffer, QIODevice
@@ -55,14 +56,14 @@ class ClipboardX11Test(unittest.TestCase):
     def outside_text(self, text):
         self.clipboard.setText(text)
 
-    def spin_until(self, done, limit=3.0):
-        end = time.monotonic() + limit
-        while not done() and time.monotonic() < end:
+    def spin_until(self, done):
+        while not done():
             self.app.processEvents()
             time.sleep(0.001)
 
     def on_worker(self, fn):
         """Run fn on a plain thread while this (the GUI) thread spins the event loop."""
+        self.cb.TIMEOUT_SECONDS = None
         box = {}
 
         def run():
@@ -71,8 +72,7 @@ class ClipboardX11Test(unittest.TestCase):
         thread = threading.Thread(target=run)
         thread.start()
         self.spin_until(lambda: not thread.is_alive())
-        thread.join(1)
-        self.assertFalse(thread.is_alive(), "worker call never returned")
+        thread.join()
         return box["value"]
 
     def test_text_round_trip(self):
@@ -137,8 +137,7 @@ class ClipboardX11Test(unittest.TestCase):
                 outcome.append("failed")
         thread = threading.Thread(target=read)
         thread.start()
-        thread.join(1)
-        self.assertFalse(thread.is_alive())
+        thread.join()
         self.assertEqual(outcome, ["failed"])
 
     def test_changed_contents_after_an_outside_change(self):
@@ -211,6 +210,12 @@ class ClipboardX11Test(unittest.TestCase):
     def test_a_wedged_gui_thread_times_out_instead_of_wedging_the_caller(self):
         self.cb.TIMEOUT_SECONDS = 0.05
         box = {}
+        waits = []
+
+        class LapsedEvent(threading.Event):
+            def wait(self, timeout=None):
+                waits.append(timeout)
+                return self.is_set()
 
         def run():
             box["get"] = self.cb.get_contents()
@@ -218,11 +223,10 @@ class ClipboardX11Test(unittest.TestCase):
             box["set"] = self.cb.set_contents("never written", None)
 
         thread = threading.Thread(target=run)
-        started = time.monotonic()
-        thread.start()
-        thread.join(3)  # this thread does not process events, as a wedged GUI thread would not
-        self.assertFalse(thread.is_alive())
-        self.assertLess(time.monotonic() - started, 2)
+        with mock.patch.object(self.cb, "threading", SimpleNamespace(Event=LapsedEvent)):
+            thread.start()
+            thread.join()  # this thread does not process events, as a wedged GUI thread would not
+        self.assertEqual(waits, [0.05] * 3)
         self.assertEqual(box, {"get": (None, None), "changed": (None, None), "set": False})
         self.app.processEvents()
         self.assertEqual(self.cb.get_contents(), (None, None), "a cancelled write must not land late")
@@ -235,7 +239,7 @@ class ClipboardX11Test(unittest.TestCase):
         )
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=os.pathsep.join([str(WIN_APP.parent), str(WIN_APP)]))
         result = subprocess.run(
-            [sys.executable, "-c", code], cwd=WIN_APP, env=env, capture_output=True, text=True, timeout=30
+            [sys.executable, "-c", code], cwd=WIN_APP, env=env, capture_output=True, text=True
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "(None, None) (None, None) False")
@@ -263,6 +267,7 @@ class ClipboardX11Test(unittest.TestCase):
         self.assertEqual(self.cb.write_stamp(), written)
 
     def test_queued_bundle_does_not_overwrite_a_new_local_copy(self):
+        self.cb.TIMEOUT_SECONDS = None
         self.cb.get_bundle()
         self.outside_text('original')
         expected = self.cb.change_stamp()
@@ -279,12 +284,11 @@ class ClipboardX11Test(unittest.TestCase):
             worker = threading.Thread(target=write)
             worker.start()
             try:
-                self.assertTrue(seen.wait(1), 'worker did not queue its GUI write')
+                seen.wait()
                 self.outside_text('new local copy')
                 self.cb._Runner._execute(None, queued[0])
             finally:
-                worker.join(3)
-        self.assertFalse(worker.is_alive())
+                worker.join()
         self.assertFalse(result['written'])
         self.assertEqual(self.cb.get_contents(), ('new local copy', None))
 

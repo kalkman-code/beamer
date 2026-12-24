@@ -353,10 +353,28 @@ class OverlayTests(unittest.TestCase):
 
         with mock.patch.object(effect_overlay.sys, "platform", "linux"), \
              mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_DESKTOP": "plasma"}), \
+             mock.patch.object(effect_overlay, "_linux_motion", (False, float("-inf"))), \
              mock.patch.object(effect_overlay.shutil, "which", return_value="/usr/bin/tool"), \
              mock.patch.object(effect_overlay.subprocess, "run", side_effect=run):
             self.assertTrue(effect_overlay.system_reduced_motion())
         self.assertEqual(calls, ["kreadconfig6"])
+
+    def test_a_minute_of_gallery_ticks_does_not_start_a_settings_reader_per_tick(self):
+        clock, answers = [100.0], {"value": "true\n"}
+        with mock.patch.object(effect_overlay.sys, "platform", "linux"), \
+             mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}), \
+             mock.patch.object(effect_overlay, "_linux_motion", (False, float("-inf"))), \
+             mock.patch.object(effect_overlay.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(effect_overlay.shutil, "which", return_value="/usr/bin/tool"), \
+             mock.patch.object(effect_overlay.subprocess, "run", side_effect=lambda *_a, **_k: SimpleNamespace(
+                 returncode=0, stdout=answers["value"])) as run:
+            for _ in range(600):
+                clock[0] += .1
+                self.assertFalse(effect_overlay.system_reduced_motion())
+            self.assertLessEqual(run.call_count, 13)
+            answers["value"] = "false\n"
+            clock[0] += effect_overlay.REDUCED_MOTION_SECONDS
+            self.assertTrue(effect_overlay.system_reduced_motion())
 
     def test_the_window_never_takes_input_focus_or_a_taskbar_button(self):
         overlay = effect_overlay.EffectOverlay()

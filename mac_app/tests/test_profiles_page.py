@@ -416,10 +416,9 @@ class ProfilePage(Page):
     def test_off_intro_and_on_hint_use_their_own_instructions(self):
         window = self.desk()
         self.assertTrue(window.crossing_intro.text.startswith("This Mac keeps its own crossing ways"))
-        self.assertIn("Use Arrange screens", window.crossing_intro.text)
-        self.assertIn("Crossing ways", window.crossing_intro.text)
+        self.assertIn("Use the Map in Crossing to place computers", window.crossing_intro.text)
         self.assertEqual(window.ways_off_note.text,
-                         "Use Crossing ways to set each computer’s ways. Turning on shared desk profiles keeps each computer’s own ways.")
+                         "Set each computer’s ways in Crossing. Turning on shared desk profiles keeps each computer’s own ways.")
         window.ways_switch._toggle()
         self.assertIn("Click a computer on the map", window.crossing_intro.text)
         self.assertIn("ledger", window.crossing_intro.text)

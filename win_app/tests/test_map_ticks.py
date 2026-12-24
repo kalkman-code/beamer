@@ -299,7 +299,9 @@ class MapTicks(unittest.TestCase):
                 top, bottom = min(r.top() for r in rects), max(r.bottom() for r in rects)
                 self.assertAlmostEqual((left + right) / 2, canvas.width() / 2, delta=1)
                 self.assertAlmostEqual((top + bottom) / 2, canvas.height() / 2, delta=1)
-                room_w, room_h = canvas.width() - 24, canvas.height() - 54
+                from core.map_viewport import room
+                side, above = room(canvas.width(), canvas.height())
+                room_w, room_h = canvas.width() - 2 * side, canvas.height() - 2 * above
                 self.assertTrue(abs(right - left - room_w) <= 1 or abs(bottom - top - room_h) <= 1,
                                 (canvas._scale, right - left, bottom - top))
                 self.assertLessEqual(right - left, room_w + 1e-6)

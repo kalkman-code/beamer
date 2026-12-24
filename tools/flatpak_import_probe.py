@@ -10,6 +10,7 @@ WINDOWS_ONLY = {
     "autostart_win", "capture_win", "clipboard_win", "desktop_win", "drop_helper_ipc",
     "drop_helper_main", "file_drag_win", "firewall_win", "input_injector",
     "secure_desktop_win", "secure_service_host", "secure_store_acl", "secure_worker",
+    "secure_approval_win", "secure_service_keys",
     "touchpad_injector", "unlock_win",
 }
 names = ["core"] + sorted(f"core.{p.stem}" for p in (ROOT / "core").glob("*.py") if p.stem != "__init__")

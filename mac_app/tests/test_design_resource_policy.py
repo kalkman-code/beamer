@@ -240,6 +240,7 @@ class NativePolicyTests(unittest.TestCase):
         overlay.box = (0, 0, width, height)
         overlay._extents = overlay._placed = {}
         overlay.panels = {}
+        overlay._work = {}
         overlay._panel = mock.Mock(side_effect=lambda key: overlay.panels.setdefault(
             key, (mock.Mock(isVisible=mock.Mock(return_value=False)), mock.Mock())))
         frame = SimpleNamespace(origin=SimpleNamespace(x=0, y=0), size=SimpleNamespace(width=width, height=height))

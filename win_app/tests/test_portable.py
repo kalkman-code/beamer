@@ -329,7 +329,7 @@ class PortableTests(unittest.TestCase):
 
     def test_blocked_input_keeps_pairing_available_and_retries_without_hooks(self):
         owner = SimpleNamespace(
-            _closing=False, pairing=mock.Mock(), _input_controller_blocked=True,
+            _closing=False, pairing=mock.Mock(), _input_controller_blocked=True, _session_in_front=True,
             _config=SimpleNamespace(port=51234), _paired=True,
             _set_status=mock.Mock(), _listen=mock.Mock(), _start_receiver=mock.Mock(),
             _start_sending=mock.Mock(), _make_idle_pointer=mock.Mock(), _check_firewall=mock.Mock(),
@@ -351,7 +351,7 @@ class PortableTests(unittest.TestCase):
     def test_retry_after_input_lease_release_starts_this_copys_input(self):
         release, idle_pointer = mock.Mock(), object()
         owner = SimpleNamespace(
-            _closing=False, pairing=mock.Mock(), _input_controller_blocked=True,
+            _closing=False, pairing=mock.Mock(), _input_controller_blocked=True, _session_in_front=True,
             _config=SimpleNamespace(port=51234), _paired=True,
             _set_status=mock.Mock(), _listen=mock.Mock(), _start_receiver=mock.Mock(),
             _start_sending=mock.Mock(), _make_idle_pointer=mock.Mock(return_value=idle_pointer),
@@ -411,8 +411,9 @@ class PortableTests(unittest.TestCase):
                 mock.patch.object(kvm, 'PairingService', return_value=service) as factory:
             identity = kvm.WindowsApplication._identity(owner)
             self.assertIs(kvm.WindowsApplication._make_pairing(owner), service)
+            beacon_name = factory.call_args.args[0]()
         self.assertEqual(identity['name'], 'Synthetic PC (Portable)')
-        self.assertEqual(factory.call_args.args[0], identity['name'])
+        self.assertEqual(beacon_name, identity['name'])
         self.assertTrue(service.active_discovery)
 
     def test_portable_yields_when_legacy_installed_copy_starts_later(self):

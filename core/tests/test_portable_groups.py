@@ -13,11 +13,13 @@ from unittest.mock import patch
 from core import group_crypto, group_runtime, portable_runtime, protocol, receiver
 from core.group_store import GroupStore
 from core.portable_store import PortableStore
+from core.tests import made_up_time
 
 
 OWN = protocol.id_text(b'a' * 16)
 
 
+@made_up_time.each_test
 class PortableGroupTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

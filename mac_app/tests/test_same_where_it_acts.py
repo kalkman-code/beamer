@@ -23,6 +23,7 @@ import settings_store  # noqa: E402
 import theme  # noqa: E402
 from bridge_fakes import PAIRED_TOKEN, stop_controller  # noqa: E402
 from core import crossing_state, profiles, protocol, settings_sync  # noqa: E402
+from core.tests import waiting  # noqa: E402
 from design_offscreen import settle  # noqa: E402
 from fake_link import FakeLink  # noqa: E402
 from test_click_focus import key  # noqa: E402
@@ -119,12 +120,14 @@ class SameWhereItActsTests(unittest.TestCase):
         self.assertFalse(view.isHiddenOrHasHiddenAncestor())
         self.assertIs(view.window(), self.window)
 
+    def saved(self):
+        waiting.until(lambda: self.wait(0.01) or not self.control._save_pending, "the change was never saved")
+
     def press_right(self, view):
         self.window.makeFirstResponder_(view)
         right = AppKit.NSRightArrowFunctionKey
         view.keyDown_(key(self.window, right, 124))
-        # A ruler saves once it has been still for a moment (ControlWindow._changed).
-        self.wait(0.6)
+        self.saved()
         settle(self.window)
 
     def assert_marker_states(self, group):
@@ -282,11 +285,6 @@ class SameWhereItActsTests(unittest.TestCase):
         before = self.resistance()
         self.sent.clear()
         self.press_right(self.control.push_strip)
-        # The save lands once the ruler is still; the first one after a page build can be slow.
-        for _ in range(5):
-            if self.resistance() != before:
-                break
-            self.wait(0.6)
         self.assertNotEqual(self.resistance(), before)
         return before
 
@@ -321,7 +319,7 @@ class SameWhereItActsTests(unittest.TestCase):
         self.assertEqual(settings_sync.following_banner("Desktop PC"), "Matching Desktop PC's design")
         source = Path(kvm_bridge_app.__file__).read_text()
         self.assertNotIn('f"Following {name}, paused', source)
-        self.assertIn('f"Matching {name}, paused while Same on all computers is on."', source)
+        self.assertIn('tr("Matching {name}, paused while Same on all computers is on.")', source)
 
     def test_S15_controls_fit_in_both_appearances_and_both_widths(self):
         render_root = os.environ.get("BEAMER_RENDERS")

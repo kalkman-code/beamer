@@ -5,7 +5,7 @@ from PySide6.QtGui import QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDoubleSpinBox, QFormLayout,
     QLabel, QMenu, QMessageBox, QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from core import display_identity, node_receiver_runtime as node_mode, peerlist, protocol
+from core import display_identity, node_receiver_runtime as node_mode, peerlist, program_restart, protocol
 from core.i18n import tr
 import theme
 
@@ -222,7 +222,14 @@ def run(path, *, app_version, restart, hidden=False, signal_factory=None):
     runtime.start()
     if not hidden or not tray_available:
         window.show()
-    listener = signal_factory(lambda *_: window.show(), app.quit) if signal_factory else None
+    program = program_restart.RestartWhenFree(
+        busy=lambda: runtime.server is not None and runtime.server.driven, restart=restart, later=QTimer.singleShot)
+
+    def opened(*_):
+        program.opened()
+        window.show()
+
+    listener = signal_factory(opened, app.quit) if signal_factory else None
     try:
         return app.exec()
     finally:

@@ -6,36 +6,39 @@ import unittest
 from unittest import mock
 
 from core import idle_quiet, link as link_module, protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, wait_for
 from core.tests.test_link import Side, machine_with_peer
 
 
-class ObservedCondition(threading.Condition):
-    def __init__(self, lock):
-        super().__init__(lock)
-        self.writer = None
-        self.waiting = threading.Event()
-        self.returns = 0
+def observed_condition(lock):
+    class ObservedCondition(threading.Condition):
+        writer = None
+        returns = 0
+        waiting = threading.Event()
 
-    def wait(self, timeout=None):
-        if threading.current_thread().name != "Beamer-link-writer":
-            return super().wait(timeout)
-        self.writer = threading.current_thread()
-        self.waiting.set()
-        try:
-            return super().wait(timeout)
-        finally:
-            self.waiting.clear()
-            self.returns += 1
+        def wait(self, timeout=None):
+            if threading.current_thread().name != "Beamer-link-writer":
+                return super().wait(timeout)
+            self.writer = threading.current_thread()
+            self.waiting.set()
+            try:
+                return super().wait(timeout)
+            finally:
+                self.waiting.clear()
+                self.returns += 1
+
+    return ObservedCondition(lock)
 
 
+@made_up_time.each_test
 class IdleWriterTests(unittest.TestCase):
     def connect(self):
         machine = machine_with_peer()
         self.addCleanup(machine.stop)
         side = Side(machine)
         link = side.link()
-        condition = ObservedCondition(link._lock)
+        condition = observed_condition(link._lock)
         link._cond = condition
         self.addCleanup(link.stop)
         link.start()

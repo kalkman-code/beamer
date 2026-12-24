@@ -13,7 +13,7 @@ from unittest import mock
 
 from core import return_edge
 from core import protocol, receiver
-from core.tests import pngs
+from core.tests import made_up_time, pngs, waiting
 from core.receiver import ServerState
 from core.tests.responder_harness import (
     B, C, HERE, TOKENS, Initiator, Machine, entry, ident, silent_close, wait_for,
@@ -34,6 +34,7 @@ class SlotPerConnection(receiver.HandshakeSlots):
         super().free((host, id(connection)), connection)
 
 
+@made_up_time.each_test
 class Case(unittest.TestCase):
     zones = ()
     sides = {}
@@ -99,7 +100,7 @@ class StatusText(Case):
         self.assertTrue(wait_for(lambda: self.last_status() == (ServerState.CONNECTED, "Connected to Bee")))
         mark = len(self.machine.statuses)
         second = self.link()
-        self.assertTrue(first.closed.wait(2))
+        self.assertTrue(waiting.happened(first.closed))
         self.assertTrue(wait_for(lambda: ServerState.CONNECTED in [state for state, _ in self.machine.statuses[mark:]]))
         second.close()
         # The one WAITING after the handover is the second link's own end; a stale first link's
@@ -523,12 +524,13 @@ class RearmNeverRevives(Case):
         frame = link.session.seal(protocol.key_msg("keydown", "a", seq=1))
         with link.session.send_lock:
             link.sock.sendall(frame + frame)
-        self.assertTrue(link.closed.wait(3))
+        self.assertTrue(waiting.happened(link.closed))
         self.assertTrue(wait_for(lambda: self.machine.responder.links() == set()))
         # The owner's key went down once, and its ending released it; the replay was not injected twice.
         self.assertEqual(self.machine.injected(), [("key", "a", True), ("key", "a", False)])
 
 
+@made_up_time.each_test
 class Binding(unittest.TestCase):
     """I: a port something else holds is waited out rather than ending the listener."""
 
@@ -552,7 +554,7 @@ class Binding(unittest.TestCase):
             self.assertTrue(wait_for(lambda: any(state == ServerState.ERROR for state, _ in machine.statuses), 3.0), machine.statuses)
             detail = next(detail for state, detail in machine.statuses if state == ServerState.ERROR)
             self.assertIn(f"port {port}", detail)
-            self.assertIn("Change the port on Advanced.", detail)
+            self.assertIn("Close that app. Beamer will try again.", detail)
             holder.close()
             self.assertTrue(wait_for(lambda: (ServerState.WAITING, f"Waiting on port {port}") in machine.statuses, 3.0), machine.statuses)
 
@@ -604,6 +606,7 @@ class StrangersAndTheSlots(Case):
         self.assertTrue(wait_for(lambda: len(self.machine.responder._slots) == 0, 5.0), len(self.machine.responder._slots))
 
 
+@made_up_time.each_test
 class HelloAtItsLargest(unittest.TestCase):
     """L: the largest valid `hello` and `welcome` fit the first frame's limit."""
 

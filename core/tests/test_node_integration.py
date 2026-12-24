@@ -6,9 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from core import node_mode as node, node_overview, node_runtime
+from core.tests import made_up_time
 from core.tests.test_node_mode import HERE, PARENT, OTHER, settings, policy
 
 
+@made_up_time.each_test
 class NodeIntegrationTests(unittest.TestCase):
     def pair(self):
         documents = {HERE: settings(), PARENT: settings()}
@@ -146,6 +148,7 @@ class NodeIntegrationTests(unittest.TestCase):
         self.assertTrue(self.documents[HERE]['node_mode']['paused'])
 
 
+@made_up_time.each_test
 class NodeEncryptedLinkTests(unittest.TestCase):
     def test_enrolment_policy_ack_pause_and_reconnect_use_real_encrypted_links(self):
         from core import protocol

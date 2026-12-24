@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import kvm_bridge_app as app
 from core.response_time import ResponseTime
 from core.tests.phone_features import phone_features
+from core.tests import waiting
 from mac_app.tests.test_window_geometry import offscreen_control_window
 
 
@@ -196,7 +197,7 @@ class ConnectionResponseTests(unittest.TestCase):
                 self.echo(milliseconds)
                 self.assertTrue(self.window._settings_window_active())
                 before = getattr(self.window, '_response_write_count', 0)
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + waiting.HANG_SECONDS
                 while getattr(self.window, '_response_write_count', 0) == before and time.monotonic() < deadline:
                     app.AppKit.NSRunLoop.currentRunLoop().runUntilDate_(
                         app.AppKit.NSDate.dateWithTimeIntervalSinceNow_(.05))

@@ -3,11 +3,13 @@ import unittest
 
 from test_window_geometry import offscreen_control_window
 from design_offscreen import AppKit, raster, settle
+from tools.page_switch_benchmark import instructions
 
 
 # Zoom lays out the shown page; the others stay loaded and catch up while the window is idle. It
 # laid out all nine until 1.6.2: 186 to 195 ms on the MacBook, 162 ms on the mini.
-ZOOM_BUDGET_MS = 100
+ZOOM_WORK = 540
+ALLOWANCE = 1.25
 
 
 class ResizeAndNavigationTests(unittest.TestCase):
@@ -22,8 +24,9 @@ class ResizeAndNavigationTests(unittest.TestCase):
         window._select_page('app')
         settle(window.window)
         cpu_started = time.process_time()
-        started = time.monotonic()
+        started, before = time.monotonic(), instructions()
         window._set_zoom(.9)
+        work = (instructions() - before) / 1e6
         elapsed_ms = (time.monotonic() - started) * 1000
         cpu_ms = (time.process_time() - cpu_started) * 1000
         attached = [key for key, page in window.pages.items() if page.window() is not None]
@@ -32,15 +35,14 @@ class ResizeAndNavigationTests(unittest.TestCase):
                         for key, page in window.pages.items()
                         if key == window.page
                         and abs(page.documentView().bounds().size.width - window.page_host.bounds().size.width) > 1]
-        print(f'FIX160 zoom wall={elapsed_ms:.3f}ms process_cpu={cpu_ms:.3f}ms '
+        print(f'FIX160 zoom work={work:.1f}M wall={elapsed_ms:.3f}ms process_cpu={cpu_ms:.3f}ms '
               f'attached_pages={attached} stale_widths={stale_widths}', flush=True)
         content = window.window.contentView()
         self.assertAlmostEqual(content.logical_size().width, content.frame().size.width / .9)
         self.assertFalse(window.window.isVisible())
         self.assertEqual(set(attached), set(settings_pages))
         self.assertEqual(stale_widths, [])
-        self.assertLessEqual(elapsed_ms, ZOOM_BUDGET_MS,
-                             f'Window size callback: {elapsed_ms:.3f} ms; CPU {cpu_ms:.3f} ms')
+        self.assertLessEqual(work, ZOOM_WORK * ALLOWANCE, f'Window size callback: {work:.1f} million instructions')
 
     def test_every_sidebar_page_stays_attached_and_shows_at_current_width_without_replacing_its_document(self):
         window = self.window

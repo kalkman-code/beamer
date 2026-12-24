@@ -7,6 +7,16 @@ NOTICE = N_("Designs use built-in animations. Applying one changes style, colour
 FOLLOW_NOTICE = N_("Choose None in Match design with before applying or undoing a design. You can still save and import designs.")
 
 
+SETTING_NAMES = {
+    "glow_style": N_("glow style"), "glow_colour": N_("glow colour"), "effect_length": N_("effect length"),
+    "effect_size": N_("effect size"), "effect_pace": N_("effect pace"),
+    "effect_size_fraction": N_("effect size fraction"), "shortcut_arrival_style": N_("shortcut arrival style"),
+    "shortcut_colour": N_("shortcut colour"), "surprise_style": N_("surprise style"),
+    "surprise_colour": N_("surprise colour"), "surprise_size": N_("surprise size"),
+    "surprise_length": N_("surprise length"),
+}
+
+
 class Flow:
     def __init__(self, directory, read, commit, locked, palette):
         self.library = presets.Library(directory)
@@ -38,7 +48,7 @@ class Flow:
             from core import effects
             return f"{effects.format_pace(item)}×" if key == "effect_pace" and effects.valid_effect_pace(item) else item
 
-        return "\n".join(f"{key.replace('_', ' ')}: {display(key, current.get(key))} → {display(key, new)}"
+        return "\n".join(f"{tr(SETTING_NAMES[key])}: {display(key, current.get(key))} → {display(key, new)}"
                          for key, new in presets.settings_values(value).items())
 
     def apply(self, value):

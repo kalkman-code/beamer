@@ -389,7 +389,11 @@ class EdgeTarget(QWidget):
         event.ignore()
 
 
+HELPER_RETRY_MAX_SECONDS = 60
+
+
 class NativeFileDrag(QObject):
+    _closed = False
     handoff = Signal(object)
     home = Signal(object)
     woken = Signal()
@@ -435,11 +439,11 @@ class NativeFileDrag(QObject):
         self.woken.emit()
 
     def _resume(self):
-        if not self.timer.isActive() and not getattr(self, '_closed', False):
+        if not self._closed and not self.timer.isActive():
             self.timer.start()
 
     def capture(self):
-        return bool(self.app.sender.input_mode != "keyboard"
+        return bool(not self._closed and self.app.sender.input_mode != "keyboard"
                     and self.paths and not self.handing_off
                     and not (self.phone_zone is not None and self.phone_zone.owns_drag))
 
@@ -452,7 +456,7 @@ class NativeFileDrag(QObject):
         return True
 
     def _handoff(self, args):
-        if self.app.sender.input_mode == "keyboard":
+        if self._closed or self.app.sender.input_mode == "keyboard":
             self.handing_off = False
             return
         peer, edge, offset, display, side, paths = args
@@ -467,7 +471,7 @@ class NativeFileDrag(QObject):
 
     def _switch(self, peer, edge, offset, display, side, paths):
         try:
-            if self.app.sender.input_mode == "keyboard":
+            if self._closed or self.app.sender.input_mode == "keyboard":
                 return
             if not self.app.sender._desktop_module().button_down("left"):
                 LOGGER.info("Native file drag Windows handoff stopped: left button released")
@@ -484,15 +488,20 @@ class NativeFileDrag(QObject):
     def carry_home(self, peer):
         """Link thread, under the receiver's lock: `peer` took its input home and left its held
         press here. True when this adapter releases it, after taking any file drag under it home."""
-        if (hasattr(self, 'drop_helper') and (self.drop_helper is None or self.drop_helper.closed.is_set())
-                or self.native_running.is_set() or self.handing_off or self.keeping or not self.service.capable(peer)):
+        if self._closed or not self.service.capable(peer):
             return False
-        self.keeping = self.handing_off = True
-        self.paths = []
+        with self.keep_lock:
+            if (self._closed or self.native_running.is_set() or self.handing_off or self.keeping
+                    or hasattr(self, 'drop_helper') and (self.drop_helper is None or self.drop_helper.closed.is_set())):
+                return False
+            self.keeping = self.handing_off = True
+            self.paths = []
         self.home.emit(peer)
         return True
 
     def _carry_home(self, peer):
+        if self._closed:
+            return
         # Explorer's drag is still live under the kept press. A target under the pointer reads its
         # files, as the edge targets do for this PC's own mouse; a zero move makes OLE look again.
         point = QCursor.pos()
@@ -511,6 +520,8 @@ class NativeFileDrag(QObject):
         began = time.monotonic()
 
         def look():
+            if self._closed:
+                return
             if via_helper:
                 self._poll_helper()
             if not self.paths and time.monotonic() - began < PROBE_MS / 1000:
@@ -532,6 +543,8 @@ class NativeFileDrag(QObject):
         QTimer.singleShot(30, look)
 
     def _let_go_home(self, peer, paths):
+        if not self.keeping:
+            return
         try:
             with self.keep_lock:
                 if "left" in input_injector._buttons_down:
@@ -539,7 +552,7 @@ class NativeFileDrag(QObject):
         finally:
             self.paths = []
             self.keeping = self.handing_off = False
-        if paths:
+        if paths and not self._closed:
             self.service.begin(peer, paths, home=True)
 
     def _reset_helper(self):
@@ -548,6 +561,8 @@ class NativeFileDrag(QObject):
             self._helper_probe = None
 
     def _poll_helper(self):
+        if self._closed:
+            return
         helper = getattr(self, 'drop_helper', None)
         if helper is None:
             self._start_helper()
@@ -571,19 +586,24 @@ class NativeFileDrag(QObject):
         except (OSError, ValueError):
             LOGGER.exception('File drag helper failed; source drag disabled')
             self.paths = []
+            if time.monotonic() - getattr(self, '_helper_started_at', 0) >= HELPER_RETRY_MAX_SECONDS:
+                self._helper_failures = 0
             helper.close()
             self.drop_helper = None
 
     def _start_helper(self):
         if getattr(self, 'drop_helper', None) is not None or time.monotonic() < getattr(self, '_helper_retry_at', 0):
             return
-        self._helper_retry_at = time.monotonic() + 1
+        self._helper_failures = min(getattr(self, '_helper_failures', 0) + 1, 7)
+        self._helper_started_at = time.monotonic()
+        self._helper_retry_at = self._helper_started_at + min(
+            HELPER_RETRY_MAX_SECONDS, 2 ** (self._helper_failures - 1))
         try:
             from drop_helper_ipc import DropHelper
             self.drop_helper = DropHelper()
             if hasattr(self, 'service'):
                 self.service.source_context = self.drop_helper.source_context
-        except (OSError, pywintypes.error):
+        except (OSError, pywintypes.error, RuntimeError):
             LOGGER.exception('Medium-integrity file drag helper could not start; source drag disabled')
             self.drop_helper = None
 
@@ -640,6 +660,8 @@ class NativeFileDrag(QObject):
             run["ended"](False)
 
     def tick(self):
+        if self._closed:
+            return
         self._poll_helper()
         self.service.tick()
         self._wake_cancelled()
@@ -722,7 +744,7 @@ class NativeFileDrag(QObject):
         self._shield(True)
 
         def run():
-            pythoncom.OleInitialize()
+            ole_ready = False
             attached, press = [None], None
             pressed = False
 
@@ -733,6 +755,9 @@ class NativeFileDrag(QObject):
                 if pair:
                     _detach_input(pair)
             try:
+                pythoncom.OleInitialize()
+                ole_ready = True
+
                 def contents_requested(success):
                     current["read"] = True
                     detach()
@@ -794,11 +819,18 @@ class NativeFileDrag(QObject):
                         self.native_running.clear()
                     if self._run is current:
                         self._run = None
-                    uninitialise = ctypes.OleDLL("ole32").OleUninitialize
-                    uninitialise.argtypes = []
-                    uninitialise.restype = None
-                    uninitialise()
-        threading.Thread(target=run, name="Beamer-file-drag-STA", daemon=True).start()
+                    if ole_ready:
+                        uninitialise = ctypes.OleDLL("ole32").OleUninitialize
+                        uninitialise.argtypes = []
+                        uninitialise.restype = None
+                        uninitialise()
+        try:
+            threading.Thread(target=run, name="Beamer-file-drag-STA", daemon=True).start()
+        except (RuntimeError, OSError):
+            self.native_running.clear()
+            self._run = self.active_cancel = None
+            self._shield(False)
+            raise
 
     def _wake_cancelled(self):
         if self.active_cancel is not None and self.active_cancel.is_set() and self.native_running.is_set():
@@ -807,7 +839,9 @@ class NativeFileDrag(QObject):
             input_injector.inject_mouse_move(0, 0)
 
     def close(self):
-        self._closed = True
+        with self.keep_lock:
+            self._closed = True
+            self.paths = []
         self.service.close()
         self._wake_cancelled()
         self.timer.stop()
@@ -818,3 +852,5 @@ class NativeFileDrag(QObject):
             self.drop_helper.close()
         for target in self.targets + [self._probe] * bool(self._probe):
             target.close()
+        if self.keeping:
+            self._let_go_home(None, [])

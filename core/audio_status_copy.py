@@ -28,6 +28,14 @@ BLOCKER_COPY = {
     'playback_permission_denied': N_('Audio playback is blocked. Allow Beamer to play sound in system settings.'),
 }
 
+SYSTEM_LIMIT_COPY = {
+    'windows_11_required': N_('Sending sound needs Windows 11.'),
+    'macos_14_2_required': N_('Sound needs macOS 14.2 or later.'),
+}
+
+PLAY_ON_THERE = N_('{name} isn’t sending its sound. On {name}, set Play on to Follow keyboard and mouse.')
+PLAY_ON_HERE = N_('This computer’s sound isn’t playing on {name}. Set Play on to Follow keyboard and mouse to send it.')
+
 NOTICE_BLOCKER_COPY = {
     'pipewire_access': N_('Beamer can’t access sound because PipeWire isn’t reachable. Open Audio and select View Linux audio setup.'),
     'worker_failed': N_('Sound stopped because the audio connection was interrupted. Open Audio and select Try again.'),
@@ -35,6 +43,17 @@ NOTICE_BLOCKER_COPY = {
 
 
 def route_problem(name, reason, owner, *, notice=False):
+    if reason in SYSTEM_LIMIT_COPY:
+        if reason == 'windows_11_required' and owner == 'remote':
+            return tr('{name} can’t send sound. Sending sound needs Windows 11.').format(name=name)
+        return tr(SYSTEM_LIMIT_COPY[reason])
+    if reason == 'play_on_here':
+        return tr(PLAY_ON_THERE if owner == 'remote' else PLAY_ON_HERE).format(name=name)
+    if reason == 'sound_muted':
+        return tr('Sound from {name} is muted on {target}.').format(name=name, target=name)
+    if reason == 'sound_kept':
+        return tr('{name} is not sending sound. On {name}, set Play on to {target} and unmute it.').format(
+            name=name, target=tr('Follow keyboard and mouse'))
     if reason == 'declined':
         return tr('{name} declined audio. Open Audio in Beamer to ask again.').format(name=name)
     if reason == 'expired':

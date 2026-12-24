@@ -3,9 +3,11 @@ import unittest
 from pathlib import Path
 
 from core import picture_in_picture as pip
+from core.tests import made_up_time
 from core.tests.test_picture_in_picture import Capture
 
 
+@made_up_time.each_test
 class ScreenViewSessionTests(unittest.TestCase):
     def test_approved_request_has_no_session_deadline(self):
         now = 0

@@ -2,11 +2,21 @@
 libei context the test feeds events into. Neither needs D-Bus, libei or Qt, so the portal modules'
 tests run on every machine."""
 
+import contextlib
 import os
+import select
 import threading
 import time
+from types import SimpleNamespace
+from unittest import mock
 
 import portal
+from core.tests import waiting
+
+
+def drain(fd):
+    while select.select([fd], [], [], 0)[0]:
+        os.read(fd, 4096)
 
 
 def variant(value):
@@ -74,6 +84,7 @@ class FakeBus:
 
     def receive(self, timeout):
         with self._lock:
+            drain(self._read)
             found, self._signals = self._signals, []
         if not found and timeout > 0:
             time.sleep(min(timeout, 0.01))
@@ -134,6 +145,7 @@ class FakeEi:
 
     def events(self):
         with self._lock:
+            drain(self._read)
             found, self._events = self._events, []
         return found
 
@@ -182,10 +194,18 @@ class FakeEi:
         self.closed = True
 
 
-def wait_for(condition, timeout=3.0, what="the condition"):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if condition():
-            return
-        time.sleep(0.01)
-    raise AssertionError(f"timed out waiting for {what}")
+@contextlib.contextmanager
+def only_a_wake_ends_the_wait(module):
+    parked = threading.Event()
+
+    def until_woken(readers, writers, errors, _timeout):
+        parked.set()
+        return select.select(readers, writers, errors)
+
+    with mock.patch.object(module, "select", SimpleNamespace(select=until_woken)):
+        waiting.happened(parked)
+        yield
+
+
+def wait_for(condition, what="the condition"):
+    waiting.until(condition, f"timed out waiting for {what}")

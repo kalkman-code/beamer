@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "mac_app"))
 import machines
 import pages
 import tokens
-from core import peerlist
+from core import group_runtime, peerlist
 
 
 def method(file, name, **namespace):
@@ -164,9 +164,10 @@ class FlatPagesTests(unittest.TestCase):
             links = {entry["token"]: SimpleNamespace(live=lambda: True, kind="connected", status="") for entry in peers}
             owner = SimpleNamespace(controller=SimpleNamespace(
                 cfg=SimpleNamespace(hide_addresses=False),
-                book=Mock(read=Mock(return_value=peers)), links=links, owner=SimpleNamespace(on="local"), driver=None),
+                book=Mock(read=Mock(return_value=peers), group_runtime=None), links=links, owner=SimpleNamespace(on="local"), driver=None),
                 owner=Mock(inbound_ids=Mock(return_value=set())), open=pairing)
-            rows = method("machines_panel.py", "rows", machines=machines, peerlist=peerlist)(owner)
+            rows = method("machines_panel.py", "rows", machines=machines, peerlist=peerlist,
+                          group_runtime=group_runtime)(owner)
             self.assertEqual(len(rows), count)
             self.assertTrue(all(not row.phone and row.in_use and row.drives and row.driven for row in rows))
             self.assertTrue(all(row.state.key == "linked" for row in rows))

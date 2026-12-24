@@ -128,14 +128,15 @@ class SwitchTests(unittest.TestCase):
 
 
 class InstallerTests(unittest.TestCase):
-    def test_secure_desktop_is_selected_by_default_and_autostart_is_not(self):
+    def test_secure_desktop_and_autostart_are_only_offered(self):
         setup = (Path(__file__).parents[1] / "Beamer-Setup.iss").read_text(encoding="utf-8")
         tasks = {line.split('"')[1]: line for line in setup[setup.index('[Tasks]') : setup.index('[Files]')].splitlines()
                  if line.startswith("Name: ")}
-        self.assertNotIn("unchecked", tasks["securedesktop"])
+        self.assertIn("Flags: unchecked", tasks["securedesktop"])
         self.assertIn("Flags: unchecked", tasks["autostart"])
         # Installing selects the service, never an approval: the install action leaves it disabled.
-        self.assertNotIn("Approve", setup[setup.index("RunSecureAction('Install')") - 200 : setup.index("RunSecureAction('Install')") + 200])
+        install = setup.index("RunSecureAction(SecureAction('Install'))")
+        self.assertNotIn("Approve", setup[install - 200 : install + 200])
 
     def test_inno_setup_keeps_app_operations_unelevated(self):
         setup = (Path(__file__).parents[1] / "Beamer-Setup.iss").read_text(encoding="utf-8")
@@ -144,7 +145,10 @@ class InstallerTests(unittest.TestCase):
         code = setup[setup.index("[Code]") :]
         self.assertIn("Exec(ExpandConstant('{app}\\Beamer.exe'), '--enable-autostart'", code)
         self.assertIn("Invoke-InstallMaintenance.ps1", code)
-        self.assertNotIn("ShellExec('runas'", code)
+        import re
+        self.assertEqual(sorted(re.findall(r"ShellExec\('runas', ([^,]+),", code)),
+                         ["ExpandConstant('{srcexe}')", "PowerShellPath", "PowerShellPath"])
+        self.assertNotRegex(code, r"ShellExec\('runas', ExpandConstant\('\{app\}")
         self.assertIn("ewWaitUntilTerminated", code)
         self.assertIn("ResultCode <> 0", code)
         self.assertIn("RaiseException", code)

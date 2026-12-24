@@ -8,12 +8,14 @@ import unittest
 from unittest import mock
 
 from core import pairing, portable_runtime as runtime, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import (
     B, C, HERE, CAPS, FakeDesktop, FakeInjector, Initiator, Settings, entry, wait_for,
 )
 from core.tests.test_pairing_v3 import Book
 
 
+@made_up_time.each_test
 class PortableNetworkTests(unittest.TestCase):
     def setUp(self):
         runtime.close()

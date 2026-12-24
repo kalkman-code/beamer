@@ -14,6 +14,7 @@ import AppKit
 
 AppKit.NSApplication.sharedApplication()
 
+import inline_choice
 import theme
 import widgets
 
@@ -31,14 +32,19 @@ def _ratio(first, second):
     return (high + 0.05) / (low + 0.05)
 
 
-def _drawn_contrast(dark):
-    name = AppKit.NSAppearanceNameDarkAqua if dark else AppKit.NSAppearanceNameAqua
+def _srgb(colour):
+    colour = colour.colorUsingColorSpace_(AppKit.NSColorSpace.sRGBColorSpace())
+    return colour.redComponent(), colour.greenComponent(), colour.blueComponent()
+
+
+def _drawn_contrast(dark, name=None, surface="panel"):
+    name = name or (AppKit.NSAppearanceNameDarkAqua if dark else AppKit.NSAppearanceNameAqua)
     appearance = AppKit.NSAppearance.appearanceNamed_(name)
     theme.set_dark(dark)
     content = AppKit.NSView.alloc().initWithFrame_(((0, 0), (420, 80)))
     content.setAppearance_(appearance)
     content.setWantsLayer_(True)
-    content.layer().setBackgroundColor_(theme.colour("panel").CGColor())
+    content.layer().setBackgroundColor_(theme.colour(surface).CGColor())
     popup = widgets.choice_state()
     view = widgets.themed_popup(popup)
     content.addSubview_(view)
@@ -73,6 +79,34 @@ class DisabledPopupInkTests(unittest.TestCase):
         for dark in (False, True):
             with self.subTest(dark=dark):
                 self.assertGreaterEqual(_drawn_contrast(dark), 4.5)
+
+    def test_increase_contrast_and_wells_keep_the_disabled_value_readable(self):
+        for dark, name in ((False, AppKit.NSAppearanceNameAqua),
+                           (False, AppKit.NSAppearanceNameAccessibilityHighContrastAqua),
+                           (True, AppKit.NSAppearanceNameDarkAqua),
+                           (True, AppKit.NSAppearanceNameAccessibilityHighContrastDarkAqua)):
+            for surface in ("panel", "well"):
+                with self.subTest(appearance=str(name), surface=surface):
+                    self.assertGreaterEqual(_drawn_contrast(dark, name, surface), 4.5)
+
+    def test_a_theme_switch_redraws_a_disabled_value_in_the_right_ink(self):
+        popup = widgets.choice_state()
+        view = widgets.themed_popup(popup)
+        popup.addItemWithTitle_("No supported device connected")
+        popup.setEnabled_(False)
+        for dark in (False, True, False):
+            theme.set_dark(dark)
+            name = AppKit.NSAppearanceNameDarkAqua if dark else AppKit.NSAppearanceNameAqua
+            appearance = AppKit.NSAppearance.appearanceNamed_(name)
+            view.setAppearance_(appearance)
+            styled = popup.selectedItem().attributedTitle().attribute_atIndex_effectiveRange_(
+                AppKit.NSForegroundColorAttributeName, 0, None)[0]
+            resolved = []
+            appearance.performAsCurrentDrawingAppearance_(lambda: resolved.append(_srgb(styled)))
+            expected = _srgb(theme.colour(inline_choice.DISABLED_INK))
+            with self.subTest(dark=dark):
+                for got, wanted in zip(resolved[0], expected):
+                    self.assertAlmostEqual(got, wanted, places=3)
 
     def test_enabled_popup_keeps_the_native_title(self):
         popup = widgets.choice_state()

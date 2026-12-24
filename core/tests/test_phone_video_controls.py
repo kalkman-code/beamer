@@ -3,11 +3,13 @@
 import unittest
 from unittest import mock
 
+from core.tests import made_up_time
 from core.tests.phone_video_fixture import Fixture
 from core.tests.test_audio_security import A, B, pair
 from core.tests.responder_harness import wait_for
 
 
+@made_up_time.each_test
 class PhoneVideoControlTests(unittest.TestCase):
     def test_stop_ends_sharing_started_from_phone_request(self):
         fixture = Fixture()

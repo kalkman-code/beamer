@@ -7,7 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ProjectDir = Split-Path -Parent $ScriptDir
-if (-not $AcceptanceDirectory) { $AcceptanceDirectory = Join-Path $ProjectDir 'win_app\dist\portable\qualification' }
+. (Join-Path $ScriptDir 'run_folder.ps1')
+if (-not $AcceptanceDirectory) { $AcceptanceDirectory = Join-Path (New-BeamerRunFolder -Label 'portable-check' -Fallback (Join-Path $ProjectDir 'win_app\build')) 'qualification' }
 $AcceptanceDirectory = [IO.Path]::GetFullPath($AcceptanceDirectory)
 if (Test-Path $AcceptanceDirectory) { throw 'Use a fresh acceptance directory; existing test state is never removed' }
 $Zip = (Resolve-Path $Zip).Path

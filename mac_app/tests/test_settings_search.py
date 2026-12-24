@@ -9,6 +9,7 @@ from unittest.mock import patch
 from mac_app.tests.design_offscreen import AppKit, capture, settle
 from mac_app.tests.test_window_geometry import offscreen_control_window
 from core.tests.phone_features import phone_features
+from core.tests import waiting
 
 RENDER_ROOT = os.environ.get('BEAMER_PAIRUI_RENDERS')
 OUT = Path(RENDER_ROOT) if RENDER_ROOT else None
@@ -95,7 +96,7 @@ class SettingsSearchTests(unittest.TestCase):
 
     def wait_for_query(self, text):
         search = self.control.settings_filter
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while search._query_timer is not None and time.monotonic() < deadline:
             # Advance the scheduled search without flushing unrelated deferred AppKit draws.
             search._query_timer.fire()

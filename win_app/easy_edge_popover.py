@@ -113,7 +113,7 @@ class EasyEdgePopover(QFrame):
     """Compact popover opened by clicking an edge, segment, third, or corner on the Crossing map."""
 
     def __init__(self, parent, *, kind, target_id, display, display_label, computer_label,
-                 initial_scope="whole", peers=(), touching_for_scope=None,
+                 initial_scope="whole", peers=(), touching_for_scope=None, can_cross=None,
                  current_for_scope=None, shell_options=(), locked=False,
                  multi_screen=False, on_pick_automatic=None, on_pick_job=None,
                  on_toggle_lock=None, on_scope_changed=None, on_closed=None,
@@ -133,6 +133,7 @@ class EasyEdgePopover(QFrame):
         self.segment_count = max(1, int(segment_count or 1))
         self.segment_span = list(segment_span) if segment_span is not None else [0.0, 1.0]
         self.peers = list(peers)
+        self.can_cross = can_cross or (lambda _scope: True)
         self.touching_for_scope = touching_for_scope or (lambda _scope: None)
         self.current_for_scope = current_for_scope or (lambda _scope: {"status": "automatic"})
         self.shell_options = list(shell_options)
@@ -365,9 +366,10 @@ class EasyEdgePopover(QFrame):
         job = state.get("job") if status == "override" else False
         # A saved action job reads as Blocked while actions are off.
         job = action_gate.shown_job(job)
-        touching = self.touching_for_scope(self.scope)
+        available = self.can_cross(self.scope)
+        touching = self.touching_for_scope(self.scope) if available else None
 
-        if self.peers:
+        if available and self.peers:
             self._add_group_label(tr("Cross to"))
             ordered = []
             if touching is not None:
@@ -394,7 +396,7 @@ class EasyEdgePopover(QFrame):
                 self.item_buttons[f"peer:{peer_id}"] = btn
             self._add_sep()
 
-        actions_on = feature_flags.edge_actions_enabled()
+        actions_on = available and feature_flags.edge_actions_enabled()
         self._add_group_label(tr("Stop or other action") if actions_on else tr("Stop"))
 
         hold_selected = status == "override" and job is None

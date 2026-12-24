@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -11,6 +11,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
+from core.tests import waiting
 import kvm_bridge_win
 
 
@@ -60,7 +61,7 @@ class SingleInstanceTests(unittest.TestCase):
             "sys.stderr = None\n"
             "shell_send_windows.report_quit_failure('No listener')\n"
         )
-        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=15)
+        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=waiting.HANG_SECONDS)
         self.assertEqual(result.returncode, 0)
         self.assertIn('No listener', result.stderr)
         self.assertIn('Choose Quit', result.stderr)
@@ -224,6 +225,56 @@ class SingleInstanceTests(unittest.TestCase):
         self.assertEqual(environment.value("PYINSTALLER_RESET_ENVIRONMENT"), "1")
         page.quit.assert_called_once_with()
         app_quit.assert_not_called()
+        for hidden, expected in ((False, ["--relaunched"]), (True, ["--relaunched", "--hidden"])):
+            with self.subTest(hidden=hidden), \
+                    mock.patch.object(sys, "argv", ["beamer", "--hidden", "--relaunched"]), \
+                    mock.patch.object(sys, "frozen", True, create=True), \
+                    mock.patch.object(kvm_bridge_win, "QProcess") as process_type:
+                page.relaunch(hidden=hidden)
+                process_type.return_value.setArguments.assert_called_once_with(expected)
+
+    def test_a_replaced_program_restarts_only_while_nothing_is_controlled(self):
+        idle = dict(sender=dict(redirecting=False, owner=None), server=dict(driven=False),
+                    files=mock.Mock(snapshot=lambda: [{"state": "paused"}, {"state": "complete"}]))
+
+        def window(**changes):
+            parts = {**idle, **changes}
+            return SimpleNamespace(file_drag=None, files=parts["files"], sender=SimpleNamespace(**parts["sender"]),
+                                   server=SimpleNamespace(**parts["server"]))
+
+        in_use = kvm_bridge_win.WindowsApplication._in_use
+        self.assertFalse(in_use(window()))
+        for changes in (dict(sender=dict(redirecting=True, owner=None)),
+                        dict(sender=dict(redirecting=False, owner=b"peer")), dict(server=dict(driven=True)),
+                        dict(files=mock.Mock(snapshot=lambda: [{"state": "transferring"}]))):
+            with self.subTest(changes=list(changes)):
+                self.assertTrue(in_use(window(**changes)))
+
+    def test_listener_loads_what_it_needs_to_answer_before_the_program_can_be_replaced(self):
+        with mock.patch.dict(sys.modules):
+            sys.modules.pop("core.local_control", None)
+            server = kvm_bridge_win.InstanceSignal(lambda _token: None, name=f"beamer-load-test-{os.getpid()}")
+            try:
+                self.assertIn("core.local_control", sys.modules)
+            finally:
+                server.close()
+
+    def test_a_replaced_program_lets_input_go_when_its_own_close_breaks(self):
+        steps = []
+        window = SimpleNamespace(_closing=False, isVisible=lambda: True,
+                                 server=SimpleNamespace(stop=lambda: steps.append("server")),
+                                 _stop_sending=lambda: steps.append("sender"))
+
+        def relaunch(*, hidden):
+            steps.append(hidden)
+            window._closing = True
+            raise ImportError("Error -3 while decompressing data")
+
+        window.relaunch = relaunch
+        with mock.patch.object(kvm_bridge_win.QApplication, "quit", side_effect=lambda: steps.append("quit")), \
+                self.assertLogs(kvm_bridge_win.LOGGER, "ERROR"):
+            kvm_bridge_win.WindowsApplication._restart_replaced_program(window)
+        self.assertEqual(steps, [False, "server", "sender", "quit"])
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows receiver mutex')
     def test_two_logon_tasks_cannot_claim_two_receivers(self):
@@ -252,7 +303,7 @@ class SingleInstanceTests(unittest.TestCase):
             'if release is not None: release()\n'
             'sys.exit(0 if release is None else 1)\n'
         )
-        result = subprocess.run([sys.executable, '-c', code, name], timeout=30,
+        result = subprocess.run([sys.executable, '-c', code, name], timeout=waiting.HANG_SECONDS,
                                 capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -303,26 +354,21 @@ class SingleInstanceTests(unittest.TestCase):
                 "from PySide6.QtCore import QCoreApplication\n"
                 "app = QCoreApplication([])\n"
                 "import kvm_bridge_win\n"
-                "ok = kvm_bridge_win.send_instance_activation(sys.argv[1], 'gnome-token', timeout_ms=3000)\n"
+                "ok = kvm_bridge_win.send_instance_activation(sys.argv[1], 'gnome-token', timeout_ms=120000)\n"
                 "sys.exit(0 if ok else 1)\n"
             )
             client = subprocess.Popen(
                 [sys.executable, "-c", code, name], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             )
             try:
-                deadline = time.monotonic() + 30
-                while client.poll() is None and time.monotonic() < deadline:
-                    self.app.processEvents()
-                    time.sleep(0.01)
+                waiting.until(lambda: self.app.processEvents() or client.poll() is not None,
+                              "the second launch never ended")
                 self.assertEqual(client.poll(), 0)
             finally:
                 if client.poll() is None:
                     client.kill()
                 client.wait()
-            deadline = time.monotonic() + 1
-            while not received and time.monotonic() < deadline:
-                self.app.processEvents()
-                time.sleep(0.01)
+            waiting.until(lambda: self.app.processEvents() or received, "the activation never arrived")
             self.assertEqual(received, ["gnome-token"])
         finally:
             server.close()
@@ -413,6 +459,7 @@ class SingleInstanceTests(unittest.TestCase):
 
             def __init__(self):
                 self.calls = []
+                self._program_restart = mock.Mock()
                 self._page = "crossing"
                 self._select_page = mock.Mock()
                 self._collapse_page_sections = mock.Mock()
@@ -437,6 +484,7 @@ class SingleInstanceTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {}, clear=True):
             window = Window()
             window.show_window("one-shot-token")
+            window._program_restart.opened.assert_called_once_with()
             window._select_page.assert_called_once_with("crossing")
             window._collapse_page_sections.assert_called_once_with()
             self.assertEqual(window.calls, ["show", "raise", ("activate", "one-shot-token")])

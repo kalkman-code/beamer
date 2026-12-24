@@ -1,11 +1,14 @@
 from pathlib import Path
 import os
 import runpy
+import sys
 
 
 source_dir = Path(SPECPATH)
 # Loaded by path, so tools/ never joins the analysis search path. workpath is PyInstaller's.
 write_version_file = runpy.run_path(str(source_dir.parent / "tools" / "windows_version_resource.py"))["write_version_file"]
+refuse_strays = runpy.run_path(str(source_dir.parent / "tools" / "packed_libraries.py"))["refuse_strays"]
+use_rig_pointer = runpy.run_path(str(source_dir.parent / "tools" / "rig_pointer_build.py"))["apply"]
 # Every module of the app's folder and of core/, by name: the same set the import probe loads from
 # the built exe, so a module the analysis misses fails the probe and is never left out by drift here.
 app_modules = sorted(path.stem for path in source_dir.glob("*.py") if path.stem != "kvm_bridge_win")
@@ -73,7 +76,7 @@ analysis = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     # Server ECDSA may be installed for tests, but desktop apps retain libsodium only.
-    excludes=["PIL", "pystray", "tkinter", "numpy", "cryptography", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.Qt3DCore", "PySide6.QtMultimedia"],
+    excludes=["sitecustomize", "PIL", "pystray", "tkinter", "numpy", "cryptography", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.Qt3DCore", "PySide6.QtMultimedia"],
     noarchive=False,
 )
 
@@ -86,6 +89,9 @@ filtered_binaries = [
     and not b[0].lower().startswith("api-ms-win-")
 ]
 
+refuse_strays(filtered_binaries, source_dir.parent, "Beamer.exe",
+              named=audio_binaries + headless_binaries + screen_view_binaries)
+use_rig_pointer(sys.argv[1:], analysis.pure, workpath)
 python_archive = PYZ(analysis.pure)
 
 executable = EXE(
@@ -119,16 +125,19 @@ executable = EXE(
 drop_analysis = Analysis(
     [str(source_dir / 'drop_helper_main.py')],
     pathex=[str(source_dir), str(source_dir.parent)],
-    binaries=[], datas=[], hiddenimports=['win32timezone'],
+    binaries=[], datas=[(str(source_dir / "Beamer.ico"), "."), (str(source_dir.parent / "VERSION"), ".")],
+    hiddenimports=['win32timezone'],
     hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=['tkinter', 'numpy', 'cryptography', 'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtMultimedia'],
     noarchive=False,
 )
+drop_binaries = [b for b in drop_analysis.binaries if b[0].lower() not in excluded_binaries
+                 and not b[0].lower().startswith('api-ms-win-')]
+refuse_strays(drop_binaries, source_dir.parent, 'BeamerDropHelper.exe')
 drop_executable = EXE(
     PYZ(drop_analysis.pure), drop_analysis.scripts,
-    [b for b in drop_analysis.binaries if b[0].lower() not in excluded_binaries
-     and not b[0].lower().startswith('api-ms-win-')],
+    drop_binaries,
     drop_analysis.datas, [], name='BeamerDropHelper', console=False,
-    upx=False, uac_admin=False, icon=str(source_dir / 'Beamer.ico'),
+    upx=False, uac_admin=False, runtime_tmpdir=r"%LOCALAPPDATA%\Beamer\Runtime", icon=str(source_dir / 'Beamer.ico'),
     version=write_version_file(source_dir.parent, workpath, 'BeamerDropHelper', 'Beamer drop helper'),
 )

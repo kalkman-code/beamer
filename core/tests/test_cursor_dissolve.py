@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from core import cursor_dissolve, design_policy, effects
+from core.tests import waiting
 
 
 SNAPSHOT = cursor_dissolve.Snapshot(2, 2, bytes((255, 0, 0, 255, 0, 255, 0, 128,
@@ -70,7 +71,7 @@ class LifetimeTests(unittest.TestCase):
 
     def test_watchdog_restores_without_an_animation_frame_or_event_loop(self):
         self.lifetime.begin()
-        self.assertTrue(self.restored.wait(0.8))
+        self.assertTrue(waiting.happened(self.restored))
         self.assertFalse(self.reasons)
         self.assertFalse(self.lifetime.active)
 
@@ -90,7 +91,7 @@ class LifetimeTests(unittest.TestCase):
             self.assertFalse(self.lifetime.finish())
         self.assertTrue(self.lifetime.active)
         self.lifetime.show = show
-        self.assertTrue(self.restored.wait(0.8))
+        self.assertTrue(waiting.happened(self.restored))
         self.assertFalse(self.lifetime.active)
         self.assertFalse(self.reasons)
 
@@ -108,7 +109,7 @@ class LifetimeTests(unittest.TestCase):
         self.lifetime.begin()
         with self.assertLogs(cursor_dissolve.LOGGER, "ERROR"):
             self.assertFalse(self.lifetime.finish())
-        self.assertTrue(self.restored.wait(1.2))
+        self.assertTrue(waiting.happened(self.restored))
         self.assertEqual(attempts, ["dissolve"] * 3)
         self.assertFalse(self.reasons)
         self.assertFalse(self.lifetime.active)

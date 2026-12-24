@@ -26,6 +26,7 @@ import inject_portal
 import platform_parts
 import portal
 from core.tests.test_clipboard import _png_with_padding
+from core.tests import waiting
 from portal_fakes import FakeBus, FakeDevice, FakeEi, wait_for
 
 SESSION = "/org/freedesktop/portal/desktop/session/1_42/cosmic"
@@ -276,7 +277,7 @@ class FakeWaylandDataControlCompositor:
             self.server_sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-        self._thread.join(timeout=2.0)
+        self._thread.join(waiting.HANG_SECONDS)
         for sock in (self.server_sock, self.client_sock):
             try:
                 sock.close()
@@ -312,6 +313,39 @@ class MemoryTokens:
 
 
 @unittest.skipIf(sys.platform == "win32", "Wayland clipboard fallback runs only on POSIX")
+class ReplacedSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = clipboard_portal.WaylandDataControlBackend()
+        self.backend._manager_id, self.backend._device_id = 4, 5
+        ids = iter(range(100, 10000))
+        self.backend._id = lambda: next(ids)
+        self.backend._send = lambda *_args, **_options: None
+
+    def paste(self, source):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.backend._received_fds.append(write_fd)
+        self.backend._handle_event(source, 0, _wl_str("text/plain"))
+        self.assertTrue(select.select([read_fd], [], [], 2)[0], "the paste never finished")
+        return os.read(read_fd, 100)
+
+    def test_a_paste_request_for_a_replaced_copy_does_not_break_later_pastes(self):
+        self.backend.set_selection({"text/plain": b"first"})
+        replaced = self.backend._source_id
+        self.backend.set_selection({"text/plain": b"second"})
+        self.assertEqual(self.paste(replaced), b"")
+        self.assertEqual(self.paste(self.backend._source_id), b"second")
+        self.assertFalse(self.backend._received_fds)
+
+    def test_replaced_copies_are_forgotten_once_the_compositor_releases_them(self):
+        for number in range(300):
+            self.backend.set_selection({"text/plain": b"text"})
+            if number:
+                self.backend._handle_event(1, 1, struct.pack("=I", 99 + number))
+        self.assertEqual(self.backend._sources, {self.backend._source_id})
+        self.assertFalse(self.backend._destroyed_sources)
+
+
 class CosmicWaylandClipboardFallbackTests(unittest.TestCase):
     def setUp(self):
         desktop_portal._position = None

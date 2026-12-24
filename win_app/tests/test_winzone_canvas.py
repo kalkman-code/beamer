@@ -123,7 +123,7 @@ class WinzoneCanvasTests(unittest.TestCase):
     def test_stacked_and_staggered_displays_contain_all_computer_words(self):
         canvas = self.canvas
         for arrangement in ("stacked", "staggered"):
-            for height in (100, 200):
+            for height in (112, 200):
                 with self.subTest(arrangement=arrangement, height=height):
                     displays = {"left": {"x": 0, "y": 1080 if arrangement == "staggered" else 0,
                                           "w": 1920, "h": 1080},

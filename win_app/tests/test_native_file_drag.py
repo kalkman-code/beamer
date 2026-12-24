@@ -17,6 +17,7 @@ if sys.platform == "win32":
     from win32com.server.util import wrap
 
 from tests.native_drag_fixture import drag_module
+from core.tests import waiting
 
 drag = drag_module()
 windows_ole = unittest.skipUnless(
@@ -217,7 +218,7 @@ class NativeStartTests(unittest.TestCase):
         drag.NativeFileDrag.start(adapter, "id", [{"path": "a.txt", "kind": "file", "size": 1}], cancelled,
                                   lambda: events.append("started"), ended, None)
         if wait:
-            self.assertTrue(finished.wait(5))
+            self.assertTrue(waiting.happened(finished))
             self.wait_until(lambda: not adapter.native_running.is_set())
         return events if wait else adapter
 
@@ -323,7 +324,7 @@ class NativeStartTests(unittest.TestCase):
             adapter.released.set()
             adapter.held.discard("left")
             source.QueryContinueDrag(False, 0)
-            gate.wait(10)
+            gate.wait(waiting.HANG_SECONDS)
             return drag.COPY
         adapter = self.run_start(hang, wait=False)
         self.wait_until(lambda: "detach" in adapter.events)
@@ -348,7 +349,7 @@ class NativeStartTests(unittest.TestCase):
         def blocks_in_drag_over(adapter, source, events):
             adapter.released.set()
             adapter.held.discard("left")
-            gate.wait(10)
+            gate.wait(waiting.HANG_SECONDS)
             return 0
         adapter = self.run_start(blocks_in_drag_over, wait=False)
         self.wait_until(lambda: adapter.released.is_set())
@@ -366,7 +367,7 @@ class NativeStartTests(unittest.TestCase):
             adapter.released.set()
             source.QueryContinueDrag(False, 0)
             adapter._run["read"] = True
-            gate.wait(10)
+            gate.wait(waiting.HANG_SECONDS)
             return drag.COPY
         adapter = self.run_start(reads, wait=False)
         self.wait_until(lambda: adapter._run is not None and adapter._run["read"])

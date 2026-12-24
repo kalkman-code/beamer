@@ -5,11 +5,13 @@ import unittest
 from unittest import mock
 
 from core import portable_runtime, protocol
+from core.tests import made_up_time
 from core.tests.app_methods import load_methods
 from core.tests.responder_harness import B, HERE, Machine, entry, wait_for
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class PortableConnectionAdviceTests(unittest.TestCase):
     def test_portable_connection_explains_it_ask_and_separate_input_directions(self):
         app_type = load_methods("win_app/kvm_bridge_win.py", "WindowsApplication",
@@ -34,6 +36,7 @@ class PortableConnectionAdviceTests(unittest.TestCase):
         app.firewall_button.hide.assert_called_once_with()
 
 
+@made_up_time.each_test
 class AsymmetricConnectionTests(unittest.TestCase):
     def machine(self, peers, own):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

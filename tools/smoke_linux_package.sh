@@ -8,16 +8,15 @@ name="linuxpkg-flatpak-$(date +%s)-$$"
 created=false
 cleanup() {
     if "$created"; then
-        docker rm -f "${name:?}"
+        docker stop -t 1 "$name"
     fi
 }
 trap cleanup EXIT
 # Nested Flatpak needs SYS_ADMIN for namespaces and NET_ADMIN for its private loopback.
 # No host mounts, host namespaces, devices or published ports enter this container.
-docker create --name "$name" --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt seccomp=unconfined \
+docker run -d --rm --name "$name" --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt seccomp=unconfined \
     --security-opt apparmor=unconfined ubuntu:24.04 sleep infinity
 created=true
-docker start "$name"
 docker exec "$name" bash -ec '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq

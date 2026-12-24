@@ -12,6 +12,7 @@ import threading
 
 from core import picture_in_picture as pip
 from core.tests.test_picture_in_picture import Capture
+from core.tests import waiting
 
 
 class ScreenViewWindowTests(unittest.TestCase):
@@ -139,7 +140,7 @@ class ScreenViewTimerTests(unittest.TestCase):
         worker = threading.Thread(target=self.feature.service.handle,
             args=(self.key, {'type': pip.MESSAGE, 'action': 'request', 'request': '1' * 32}))
         worker.start()
-        worker.join(2)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.app.processEvents()
         self.assertTrue(self.feature.timer.isActive())

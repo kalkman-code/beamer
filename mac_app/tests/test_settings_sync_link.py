@@ -5,7 +5,6 @@ the Mac, _on_settings on the PC). The Mac's state travels over its own link and 
 
 import os
 import shutil
-import socket
 import sys
 import tempfile
 import threading
@@ -40,10 +39,7 @@ PC_ID = harness.HERE
 WITHOUT_SETTINGS = [cap for cap in harness.CAPS if cap != "settings"]
 
 
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+free_port = harness.free_port
 
 
 class MacEnd:

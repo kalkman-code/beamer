@@ -1,8 +1,6 @@
 """Application-wide sidebar hooks stay cheap and end with their owning window."""
 
-import statistics
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -151,24 +149,28 @@ class SidebarLifecycleTests(unittest.TestCase):
             window.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-    def test_sidebar_paint_filter_cost_stays_within_three_times_baseline(self):
+    def test_sidebar_adds_no_work_to_unrelated_paints(self):
         plain = QWidget()
         event = QPaintEvent(QRect(0, 0, 1, 1))
 
-        def duration():
-            start = time.perf_counter()
-            for _ in range(2000):
-                QApplication.sendEvent(plain, event)
-            return time.perf_counter() - start
+        def work():
+            calls = []
+            sys.setprofile(lambda _frame, kind, _arg: calls.append(None) if kind in ("call", "c_call") else None)
+            try:
+                for _ in range(2000):
+                    QApplication.sendEvent(plain, event)
+            finally:
+                sys.setprofile(None)
+            return len(calls)
 
         try:
-            duration()
-            baseline = statistics.median(duration() for _ in range(5))
+            work()
+            baseline = work()
             window, sidebar = window_with_sidebar()
             try:
-                duration()
-                with_sidebar = statistics.median(duration() for _ in range(5))
-                self.assertLess(with_sidebar, baseline * 3, (baseline, with_sidebar))
+                work()
+                with_sidebar = work()
+                self.assertLessEqual(with_sidebar, baseline, "a sidebar adds work to unrelated paints")
             finally:
                 window.deleteLater()
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

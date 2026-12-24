@@ -17,7 +17,7 @@ from unittest import mock
 
 from core import protocol
 from core.file_transfer import TERMINAL
-from core.tests import test_file_loopback, test_file_drag_loopback
+from core.tests import made_up_time, test_file_drag_loopback, test_file_loopback, waiting
 from core.tests.responder_harness import B, HERE, wait_for
 
 
@@ -26,6 +26,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+@made_up_time.each_test
 class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
     def setUp(self):
         self.random = random.Random(int(os.environ.get("BEAMER_STRESS_SEED", "180026")))
@@ -146,7 +147,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
         source = self.source()
         ident = self.offer(source)
         self.second.accept(ident)
-        self.assertTrue(self.refused.wait(5))
+        self.assertTrue(waiting.happened(self.refused))
         self.wait_state(self.first, ident, "paused")
         self.assert_no_public_payload()
         self.complete(ident, source)
@@ -156,7 +157,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
         source = self.source()
         ident = self.offer(source)
         self.second.accept(ident)
-        self.assertTrue(entered.wait(5))
+        self.assertTrue(waiting.happened(entered))
         self.assert_no_public_payload()
         self.assert_snapshot(self.second, ident)
         self.assertTrue(self.link.post(protocol.focus_v6(1, B, reach=[])))
@@ -172,7 +173,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
         source = self.source()
         ident = self.offer(source)
         self.second.accept(ident)
-        self.assertTrue(entered.wait(5))
+        self.assertTrue(waiting.happened(entered))
         self.link.drop("DRAG3 disconnect during destination write")
         self.assertTrue(wait_for(lambda: self.reconnections >= 2))
         self.assert_no_public_payload()
@@ -184,7 +185,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
         source = self.source()
         ident = self.offer(source)
         self.second.accept(ident)
-        self.assertTrue(entered.wait(5))
+        self.assertTrue(waiting.happened(entered))
         # Exercise the production ten-second retry, including frames queued behind disk I/O.
         self.wait_state(self.first, ident, "paused")
         self.assert_snapshot(self.second, ident)
@@ -206,7 +207,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
             source = self.source()
             ident = self.offer(source)
             self.second.accept(ident)
-            self.assertTrue(lost.wait(5))
+            self.assertTrue(waiting.happened(lost))
             self.wait_state(self.second, ident, "complete")
             self.assertNotEqual("complete", self.row(self.first, ident)["state"])
             self.complete(ident, source)
@@ -253,7 +254,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
         entered, release = self.stall_writer()
         ident = self.offer(self.source())
         self.second.accept(ident)
-        self.assertTrue(entered.wait(5))
+        self.assertTrue(waiting.happened(entered))
         self.second.cancel(ident)
         self.second.accept(ident)
         self.second.resume(ident)
@@ -270,7 +271,7 @@ class TransferStressTests(test_file_loopback.EncryptedFileLoopbackTests):
             thread.start()
         barrier.wait()
         for thread in threads:
-            thread.join(5)
+            waiting.ended(thread)
             self.assertFalse(thread.is_alive())
         release.set()
         self.cancelled(ident)
@@ -447,6 +448,7 @@ class DragStressTests(test_file_drag_loopback.FileDragLoopbackTests):
         self.assertEqual([], list((self.root / "b").glob(".beamer-*")))
 
 
+@made_up_time.each_test
 class OfferDiagnosticsTests(unittest.TestCase):
     def test_timeout_preserves_the_assertion_and_reports_the_transfer_worker_stack(self):
         release = threading.Event()

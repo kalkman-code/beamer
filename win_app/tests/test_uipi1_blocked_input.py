@@ -38,6 +38,16 @@ class BlockingKindTests(unittest.TestCase):
         self.assertEqual(TASK_MANAGER.blocking(), "admin")
         self.assertIsNone(TASK_MANAGER.blocking(receiver_elevated=True))
 
+    def test_a_window_that_refuses_messages_blocks_when_its_token_is_unreadable(self):
+        unread = ForegroundBlocker(hwnd=5, window_class="TRAY", query_error=5, refuses_messages=True)
+        self.assertEqual(unread.blocking(), "system")
+        self.assertEqual(unread.blocking(receiver_elevated=True), "system")
+        self.assertIn("is a system-level window", unread.message())
+        for answer in (False, None):
+            self.assertIsNone(ForegroundBlocker(hwnd=5, query_error=5, refuses_messages=answer).blocking())
+        self.assertIsNone(ForegroundBlocker(hwnd=5, window_class=GAMEINPUT_WINDOW_CLASS, query_error=5,
+                                            refuses_messages=True).blocking())
+
     def test_unproven_or_ordinary_foregrounds_never_count(self):
         for blocker in (MINECRAFT, ForegroundBlocker(), ForegroundBlocker(hwnd=5, query_error=5),
                         ForegroundBlocker(hwnd=5, window_class=GAMEINPUT_WINDOW_CLASS, integrity=0x4000)):
@@ -64,6 +74,25 @@ class GuardTests(unittest.TestCase):
         read = input_blocked.read(self.calls[0][2])
         self.assertEqual(self.calls[0][1], MAC)
         self.assertEqual(read, {"kind": "system", "app": "NVIDIA Container", "admin_setting": False})
+
+    def test_a_refused_crossing_is_told_why_at_most_every_twenty_seconds(self):
+        for _ in range(3):
+            self.guard.refused(MAC, NVIDIA_MENU, "system")
+        self.assertEqual([call[0] for call in self.calls], ["send"])
+        self.assertEqual(input_blocked.read(self.calls[0][2])["app"], "NVIDIA Container")
+        self.clock[0] += 20
+        self.guard.refused(MAC, NVIDIA_MENU, "system")
+        self.assertEqual([call[0] for call in self.calls], ["send", "send"])
+
+    def test_the_end_of_a_block_tells_only_capable_drivers_and_rearms_the_send_home(self):
+        self.guard.blocked(NVIDIA_MENU, "system")
+        self.guard.cleared([MAC])
+        self.assertTrue(input_blocked.is_clear(self.calls[-1][2]))
+        self.assertTrue(self.guard.blocked(TASK_MANAGER, "admin"))
+        count = len(self.calls)
+        self.caps = set()
+        self.guard.cleared([MAC])
+        self.assertEqual(len(self.calls), count)
 
     def test_administrator_window_offers_the_setting(self):
         self.guard.blocked(TASK_MANAGER, "admin")
@@ -121,6 +150,41 @@ class GuardTests(unittest.TestCase):
         self.guard._app_title = mock.Mock(side_effect=OSError(5, "denied"))
         self.guard.blocked(NVIDIA_MENU, "system")
         self.assertEqual(input_blocked.read(self.calls[0][2])["app"], "NVDisplay.Container")
+
+
+class UnreadableForegroundTests(unittest.TestCase):
+    def read(self, *, posted, error, registered=0xC123):
+        import input_blocker
+        user, kernel = mock.Mock(), mock.Mock()
+        user.GetForegroundWindow.return_value = 0x99
+        user.GetClassNameW.return_value = 0
+        user.RegisterWindowMessageW.return_value = registered
+        user.PostMessageW.return_value = posted
+
+        def owner(_hwnd, pid):
+            pid._obj.value = 4242
+            return 1
+
+        user.GetWindowThreadProcessId.side_effect = owner
+        kernel.OpenProcess.return_value = None
+        with mock.patch.object(input_blocker, "user32", user), \
+                mock.patch.object(input_blocker, "kernel32", kernel), \
+                mock.patch.object(input_blocker, "advapi32", mock.Mock()), \
+                mock.patch.object(input_blocker.ctypes, "set_last_error", create=True), \
+                mock.patch.object(input_blocker, "_last_error", return_value=error):
+            return input_blocker.foreground_blocker(), user
+
+    def test_access_denied_proves_the_block(self):
+        blocker, user = self.read(posted=0, error=5)
+        self.assertEqual(blocker.blocking(), "system")
+        user.PostMessageW.assert_called_once_with(0x99, 0xC123, 0, 0)
+
+    def test_a_delivered_message_or_another_error_does_not(self):
+        self.assertIsNone(self.read(posted=1, error=5)[0].blocking())
+        self.assertIsNone(self.read(posted=0, error=1400)[0].blocking())
+        blocker, user = self.read(posted=0, error=5, registered=0)
+        self.assertIsNone(blocker.blocking())
+        user.PostMessageW.assert_not_called()
 
 
 class ForegroundWatchTests(unittest.TestCase):
@@ -210,6 +274,8 @@ class InjectorReportTests(unittest.TestCase):
     def test_refusal_under_a_system_window_reports_the_block(self):
         input_injector.report_input_problem(NVIDIA_MENU, operation="SetCursorPos")
         self.assertEqual(self.blocked, [(NVIDIA_MENU, "system")])
+        self.assertEqual(self.notices, [])
+        input_injector.notify_input_problem(NVIDIA_MENU)
         self.assertIn("NVDisplay.Container.exe is a system-level window", self.notices[0])
 
     def test_refusal_under_an_ordinary_window_does_not(self):
@@ -219,17 +285,18 @@ class InjectorReportTests(unittest.TestCase):
     def test_every_refusal_reaches_the_guard_even_while_the_notice_is_quiet(self):
         for _ in range(3):
             input_injector.report_input_problem(NVIDIA_MENU, operation="SetCursorPos")
+            input_injector.notify_input_problem(NVIDIA_MENU)
         self.assertEqual(len(self.blocked), 3)
         self.assertEqual(len(self.notices), 1)
 
     def test_the_same_window_is_told_again_after_an_hour(self):
         # One NVIDIA tray window stayed open overnight and was never reported again.
-        input_injector.report_input_problem(NVIDIA_MENU)
+        input_injector.notify_input_problem(NVIDIA_MENU)
         self.clock[0] += input_injector.PROBLEM_REARM_SECONDS - 1
-        input_injector.report_input_problem(NVIDIA_MENU)
+        input_injector.notify_input_problem(NVIDIA_MENU)
         self.assertEqual(len(self.notices), 1)
         self.clock[0] += 1
-        input_injector.report_input_problem(NVIDIA_MENU)
+        input_injector.notify_input_problem(NVIDIA_MENU)
         self.assertEqual(len(self.notices), 2)
 
     def test_a_failing_guard_never_breaks_the_injector(self):
@@ -300,6 +367,15 @@ class DriverNoticeTests(unittest.TestCase):
         self.assertIn("NVIDIA Container on Desk is a system window", sender._alert.call_args.args[0])
         sender = self._sender(set())
         LinkSender.on_message(sender, MAC, message)
+        sender._alert.assert_not_called()
+
+    def test_clear_lifts_the_hold_without_an_alert(self):
+        import threading
+        sender = self._sender({input_blocked.CAPABILITY})
+        sender._lock, sender._owner = threading.RLock(), mock.Mock()
+        sender._queue, sender._report, sender._arm_locked = mock.Mock(), mock.Mock(), mock.Mock()
+        LinkSender.on_message(sender, MAC, input_blocked.clear_message())
+        sender._owner.unblocked.assert_called_once_with(MAC)
         sender._alert.assert_not_called()
 
     def test_only_the_machine_driven_last_may_say_so_and_not_in_a_loop(self):

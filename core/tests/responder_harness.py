@@ -5,6 +5,8 @@ clipboard and the settings the peer book reads."""
 
 import base64
 import copy
+import itertools
+import os
 import queue
 import socket
 import threading
@@ -181,20 +183,33 @@ CAPS = ["clipboard", "clipboard_image", "gestures", "media_keys", "text", "setti
         protocol.CROSSING_HOLD_CAPABILITY]
 
 
+FIRST_PORT, PORTS = 10000, 14400
+_port_numbers = itertools.count(os.getpid() * 8 % PORTS)
+
+
 def free_port():
-    """A free port for isolated test settings. Use it instead of Beamer's usual port so the
-    installed app can keep or reclaim its listener while tests run."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    for number in itertools.islice(_port_numbers, PORTS):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", FIRST_PORT + number % PORTS))
+            except OSError:
+                continue
+            return probe.getsockname()[1]
+    raise RuntimeError("no free port")
+
+
+TURN_SECONDS = 0.005
+
+
+def turns(seconds):
+    return range(max(1, round(seconds / TURN_SECONDS)))
 
 
 def wait_for(predicate, timeout=3.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    for _ in turns(timeout):
         if predicate():
             return True
-        time.sleep(0.005)
+        time.sleep(TURN_SECONDS)
     return bool(predicate())
 
 
@@ -338,15 +353,14 @@ class Initiator:
             if match(message):
                 self.unclaimed.remove(message)
                 return message
-        deadline = time.monotonic() + timeout
+        idle = iter(turns(timeout))
         while True:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return None
             try:
-                message = self.inbox.get(timeout=left)
+                message = self.inbox.get(timeout=TURN_SECONDS)
             except queue.Empty:
-                return None
+                if next(idle, None) is None:
+                    return None
+                continue
             self.seen.append(message)
             if match(message):
                 return message

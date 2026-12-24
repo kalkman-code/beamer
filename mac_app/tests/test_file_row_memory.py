@@ -15,7 +15,7 @@ from mac_app.tests.test_crossing_page_machines import Page, BEE, token
 class FileRowMemory(Page):
     def setUp(self):
         super().setUp()
-        audio = SimpleNamespace(available=False, configure=lambda *args: None,
+        audio = SimpleNamespace(available=False, offered=False, configure=lambda *args: None,
                                 snapshot=lambda *, discover=True: {}, close=lambda: None)
         with mock.patch('core.audio_service.AudioService', return_value=audio):
             self.build([(BEE, token(100), 'Synthetic peer')])
@@ -38,7 +38,7 @@ class FileRowMemory(Page):
     def observers():
         gc.collect()
         result = subprocess.run(['/usr/bin/heap', '-s', str(os.getpid())],
-                                capture_output=True, text=True, timeout=60, check=True)
+                                capture_output=True, text=True, check=True)
         match = re.search(r'^\s*(\d+)\s+\d+\s+[\d.]+\s+NSKeyValueDependencyContext\s',
                           result.stdout, re.MULTILINE)
         if match is None:

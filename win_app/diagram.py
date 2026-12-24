@@ -3,15 +3,15 @@ strip in Resistance. Geometry is pages_win's, pure and tested; this file only pa
 
 from __future__ import annotations
 
-from core.i18n import N_, tr, trc
+from core.i18n import N_, tr, trc, trn
 from core import crossing_resistance
-from core.map_viewport import MapViewport
+from core.map_viewport import LOCK_MARGIN, LOCK_SIZE, MapViewport, lock_box, names_top, room
 from core import i18n
 import math
 import sys
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QAccessible, QAccessibleAnnouncementEvent
+from PySide6.QtGui import QColor, QContextMenuEvent, QFontMetrics, QPainter, QPainterPath, QPen, QAccessible, QAccessibleAnnouncementEvent
 from PySide6.QtWidgets import QLineEdit, QPushButton, QSlider, QSizePolicy, QToolTip, QWidget
 
 import motion
@@ -23,7 +23,7 @@ from core import edge_segments, feature_flags, screen_names as core_screen_names
 
 from core.identify_screens import badge_numbers, display_numbers
 from core.resistance_strip import MAX_RESISTANCE, resistance_x, slider_fraction, slider_value
-from zone_painter import PADLOCK_INSET, PADLOCK_SIZE, Padlock, padlock_words
+from zone_painter import Padlock, padlock_words
 
 OTHER = N_('Other computer')
 DASHBOARD_NAME = N_('This computer')
@@ -43,7 +43,9 @@ QUIET_ALPHA = 0.55
 THIRD_GAP = 2.0
 CYCLE_BOX = 16.0
 RESIZE_GRIP = 16.0
-RESIZE_HELP = N_("Change display size in Settings.")
+NAME_ROWS = 28.0
+ASSIGNMENT_ROW = 20.0
+RESIZE_HELP = N_("Change screen size on the map in Crossing, under Advanced edges.")
 
 
 def _colour(name: str, alpha: float = 1.0) -> QColor:
@@ -358,12 +360,12 @@ def outcome_for_tile(state, crosses, is_own=False, other_name=""):
     if is_own:
         return ""
     if state in ("between", "set-elsewhere", "set_elsewhere") and other_name:
-        return f"Crosses to {other_name}" if state == "between" else f"Set on {other_name}"
+        return tr("Crosses to {computer}").format(computer=other_name) if state == "between" else tr("Set on {computer}").format(computer=other_name)
     if state in ("between", "set-elsewhere", "set_elsewhere"):
-        return "Set elsewhere"
+        return tr("Set elsewhere")
     if state == "gap" or not crosses:
-        return "Drag to touch" if state == "gap" else "Edge off"
-    return "Crosses"
+        return tr("Drag to touch") if state == "gap" else tr("Edge off")
+    return tr("Crosses")
 
 
 class AtlasCanvas(QWidget):
@@ -400,12 +402,14 @@ class AtlasCanvas(QWidget):
         self.on_segment_resize = None
         self.on_segment_merge = None
         self.on_segment_focus = None
+        self.desktop_edges = lambda: None
         self.easy_mode = True
         self.advanced_edges = False
         self.screen_names = {}
         self.identifying = False
         self.arranging = False
         self.padlocks = {}
+        self._padlock_order = []
         self.clear_mode = False
         self.reset_mode = False
         self.desk_zone_document = {"zones": []}
@@ -421,8 +425,8 @@ class AtlasCanvas(QWidget):
         self._segment_hit_cache = {"segments": [], "handles": [], "split": None}
         self.screen_title_rects = {}
         self.footer_pill_rects = {}
-        self.lock_glyph_rects = {}
         self.screen_label_rects = {}
+        self._assignment_rects = []
         self.grid_lines_drawn = 0
         self.setMinimumHeight(268)
         self.setMaximumHeight(268)
@@ -604,6 +608,33 @@ class AtlasCanvas(QWidget):
             return max(0.0, min(1.0, (point.y() - rect.top()) / max(1.0, rect.height())))
         return max(0.0, min(1.0, (point.x() - rect.left()) / max(1.0, rect.width())))
 
+    def segment_crosses(self, display, side, span):
+        edges = self.desktop_edges()
+        return edges is None or edges.crosses(str(display), side, span)
+
+    def _kept_edges(self):
+        edges = self.desktop_edges()
+        if edges is None:
+            return []
+        return [(display, side, span) for display in self._own_screen_keys()
+                for side in ("left", "right", "top", "bottom") for span in edges.kept.get((display, side), ())]
+
+    def _paint_kept_edges(self, painter):
+        painter.save()
+        for display, side, span in self._kept_edges():
+            rect = self._screen_box(self._own_id(), display)
+            length = rect.height() if side in ("left", "right") else rect.width()
+            low, high = span
+            shortest = min(1.0, 8.0 / max(1.0, length))
+            if high - low < shortest:
+                low, high = (low, low + shortest) if low + shortest <= 1.0 else (high - shortest, high)
+            for role, width in (("panel", 7.0), ("ink_3", 4.2)):
+                pen = QPen(_colour(role), width)
+                pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+                painter.setPen(pen)
+                painter.drawLine(self._point_on_edge(rect, side, low), self._point_on_edge(rect, side, high))
+        painter.restore()
+
     def _segment_midpoint_global(self, display, side, span):
         own_id = self._own_id()
         if own_id not in self.tiles:
@@ -634,7 +665,8 @@ class AtlasCanvas(QWidget):
         peer_names = {peer: self.labels.get(peer, tr(OTHER)) for peer in self.tiles}
         kind = seg.get("kind") or edge_segments.segment_kind(
             seg.get("job"), automatic=seg.get("automatic", False), touching_peer=seg.get("touching_peer"))
-        if kind == "action" and not feature_flags.edge_actions_enabled():
+        if (kind == "action" and not feature_flags.edge_actions_enabled()
+                or not self.segment_crosses(display, side, seg["span"])):
             kind = "blocked"
         span_text = edge_segments.format_span_percent(seg["span"])
         edge_name = tr({"left": "Left edge", "right": "Right edge",
@@ -730,7 +762,8 @@ class AtlasCanvas(QWidget):
                         dp1, dp2 = p1, p2
                     kind = seg.get("kind") or edge_segments.segment_kind(
                         seg.get("job"), automatic=seg.get("automatic", False), touching_peer=seg.get("touching_peer"))
-                    if kind == "action" and not actions_on:
+                    if (kind == "action" and not actions_on
+                            or not self.segment_crosses(disp_str, side, seg["span"])):
                         kind = "blocked"
                     is_active = (
                         (hovered is not None and hovered[0] == "segment"
@@ -861,6 +894,15 @@ class AtlasCanvas(QWidget):
             return self.tile_rect(peer)
         return self.display_rect(peer, display).adjusted(2, 2, -2, -2)
 
+    def _own_screen_keys(self):
+        own_id = self._own_id()
+        if own_id not in self.tiles or own_id in self.shelf_ids:
+            return []
+        tile = self.tiles[own_id]
+        if self._separate_screens(tile):
+            return [str(frame["display"]) for frame in ways._display_frames(tile)]
+        return [str(next(iter(tile.get("displays") or {}), "0"))]
+
     def _own_screen_entries(self):
         own_id = self._own_id()
         if own_id not in self.tiles or own_id in self.shelf_ids:
@@ -917,24 +959,6 @@ class AtlasCanvas(QWidget):
 
     def _is_screen_locked(self, machine, display):
         return bool(machine is not None and callable(self.locked_at) and self.locked_at(machine, display))
-
-    def _paint_lock_glyph(self, painter, rect):
-        """Draw a tiny crisp lock glyph inside the top-right reserved gutter when a screen is locked."""
-        size = 12.0
-        box = QRectF(rect.right() - size - 6.0, rect.top() + 5.0, size, size)
-        painter.save()
-        pen = QPen(_colour("ink_2"), 1.3)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        shackle = QRectF(box.left() + 3.0, box.top() + 0.8, 6.0, 5.5)
-        painter.drawArc(shackle, 0, 180 * 16)
-        painter.setBrush(_colour("ink_2"))
-        body = QRectF(box.left() + 1.8, box.top() + 5.2, 8.4, 6.2)
-        painter.drawRoundedRect(body, 1.8, 1.8)
-        painter.restore()
-        return box
 
     def _paint_perimeter_ticks(self, painter):
         """Draw 5 px perimeter ticks on the outer border only while hovering or editing an edge."""
@@ -1009,6 +1033,10 @@ class AtlasCanvas(QWidget):
             colour = _colour(tone)
             if zone.get("shape") == "corner":
                 cname = zone.get("corner", "")
+                edges = self.desktop_edges() if peer == own_id else None
+                if edges is not None and not any(edges.corner_crosses(str(key), cname) for key in (
+                        [display] if display is not None else [key for key, _rect in self._own_screen_entries()])):
+                    colour = _colour("ink_3")
                 vertex = {
                     "top_left": QPointF(rect.left(), rect.top()),
                     "top_right": QPointF(rect.right(), rect.top()),
@@ -1041,7 +1069,7 @@ class AtlasCanvas(QWidget):
         if screen_names is not None:
             self.set_screen_names(screen_names)
         seen = (tiles, labels, states, selected, cycle_mode, cycle, tuple(sorted(capable or ())), own_id,
-                rename_values, self.profile_mode, self.remote, self.read_only, hide_addresses)
+                rename_values, self.profile_mode, self.remote, self.read_only, hide_addresses, self._kept_edges())
         if seen == getattr(self, "_tiles_seen", None):
             return
         self._tiles_seen = seen
@@ -1067,13 +1095,11 @@ class AtlasCanvas(QWidget):
             self.states.setdefault(own_id, {}).update(
                 detail=own_detail, linked=True
             )
-        description = [self.labels.get(peer, OTHER) for peer in self.tiles]
+        description = [self.labels.get(peer, tr(OTHER)) for peer in self.tiles]
         own_detail = self.states.get(own_id, {}).get("detail", "")
         if own_id in self.tiles and own_detail:
             description.append(own_detail)
-        if not self.read_only and any(peer not in self.shelf_ids for peer in self.tiles):
-            description.append(tr(RESIZE_HELP))
-        self.setAccessibleDescription(trc("list", "; ").join(description))
+        self._set_description(trc("list", "; ").join(description))
         self._geometry()
         self._place_padlocks()
         if self._drag is None:
@@ -1092,44 +1118,90 @@ class AtlasCanvas(QWidget):
         for peer, tile in self.tiles.items():
             if peer in self.shelf_ids:
                 continue
-            displays = tile.get("displays") or {"0": {}}
-            for index, display in enumerate(displays):
-                if self._separate_screens(tile):
-                    rect = self.display_rect(peer, display).adjusted(2, 2, -2, -2)
-                else:
-                    rect = self.tile_rect(peer)
+            separate = self._separate_screens(tile)
+            for index, display in enumerate(tile.get("displays") or {"0": {}}):
+                rect = self._screen_rect(peer, display) if separate else self.tile_rect(peer)
                 number = display_numbers(tile).get(display, index + 1)
                 yield (peer, str(display)), rect, self.labels.get(peer, tr(OTHER)), number
 
+    def _screen_rect(self, peer, display):
+        full = self.display_rect(peer, display)
+        inset = min(2, full.width() / 4, full.height() / 4)
+        return full.adjusted(inset, inset, -inset, -inset)
+
+    def screen_caption(self, machine, display):
+        name = self.labels.get(machine, tr(OTHER))
+        return f"{name}, {self._screen_label(machine, display)}" if display else name
+
+    def _shows_lock(self, key):
+        if not callable(self.on_toggle_lock):
+            return False
+        return self._is_screen_locked(*key) if self.read_only else True
+
+    def _names_top(self, key, rect):
+        badge_space = 20.0 if rect.height() >= 44 else 0.0
+        assigned = key[0] == self._own_id() and getattr(self, "display_peer_labels", {}).get(key[1])
+        reserve = ASSIGNMENT_ROW if assigned and rect.width() >= 54 and rect.height() >= 64 else 0
+        top, fits = names_top(rect.width(), rect.height() - reserve, NAME_ROWS,
+                              badge_space - reserve, self._shows_lock(key))
+        return rect.top() + top, fits
+
+    @staticmethod
+    def _detail_height(words):
+        return min(theme.grow_with_text(16), max(16, words.height() - 48))
+
+    def _lock_rect(self, key, rect):
+        peer, foot = key[0], LOCK_MARGIN
+        if not self._shows_lock(key):
+            return None
+        if self._separate_screens(self.tiles[peer]):
+            top, fits = self._names_top(key, rect)
+            if not fits:
+                return None
+            below = top + NAME_ROWS
+        else:
+            below = rect.top() + 31 + self._detail_height(rect)
+            if self.states.get(peer, {}).get("legacy"):
+                foot = 44
+            elif self.in_use.get(peer, True) is False:
+                foot = 24
+        taken = [number for _, _, number in self._display_number_boxes(peer, self.tile_rect(peer))]
+        grip = self._resize_grip_rect(peer)
+        if grip is not None:
+            taken.append(grip)
+        box = lock_box(rect.getRect(), below, foot, [other.getRect() for other in taken])
+        return QRectF(*box) if box is not None else None
+
     def _place_padlocks(self):
-        if not self.arranging or self.easy_mode:
-            for button in self.padlocks.values():
-                button.hide()
-            return
-        seen = set()
+        order = []
         for key, rect, machine, number in self._padlock_frames():
-            seen.add(key)
+            order.append(key)
             button = self.padlocks.get(key)
             if button is None:
-                button = self.padlocks[key] = Padlock(self)
+                button = self.padlocks[key] = Padlock(self, LOCK_SIZE)
                 button.clicked.connect(lambda _checked=False, key=key: self._toggle_padlock(*key))
-            locked = bool(callable(self.locked_at) and self.locked_at(*key))
+            locked = self._is_screen_locked(*key)
             name, tip = padlock_words(machine, self._screen_label(key[0], key[1], number), locked)
             button.set_locked(locked)
-            button.setAccessibleName(name)
-            button.setToolTip(tip)
+            if button.accessibleName() != name:
+                button.setAccessibleName(name)
+                button.setToolTip(tip)
             button.setEnabled(not self.read_only)
-            if rect.width() >= PADLOCK_SIZE and rect.height() >= PADLOCK_SIZE:
-                inset = min(PADLOCK_INSET, max(0, (min(rect.width(), rect.height()) - PADLOCK_SIZE) / 2))
-                button.move(round(rect.right() - inset - PADLOCK_SIZE), round(rect.top() + inset))
-                button.show()
-            else:
-                button.hide()
-        for key in set(self.padlocks) - seen:
+            box = self._lock_rect(key, rect)
+            if box is not None:
+                button.move(round(box.left()), round(box.top()))
+            button.setVisible(box is not None)
+        for key in set(self.padlocks) - set(order):
             self.padlocks.pop(key).deleteLater()
+        if order != self._padlock_order:
+            self._padlock_order = order
+            previous = self.recentre_button
+            for key in order:
+                QWidget.setTabOrder(previous, self.padlocks[key])
+                previous = self.padlocks[key]
 
     def _toggle_padlock(self, machine, display):
-        if self.arranging and not self.read_only and callable(self.on_toggle_lock):
+        if not self.read_only and callable(self.on_toggle_lock):
             self.on_toggle_lock(machine, display)
 
     def set_left_out(self, peers, in_use=None, dormant=()):
@@ -1256,7 +1328,8 @@ class AtlasCanvas(QWidget):
             return
         frames = [frame for key in sorted(visible) for frame in ways._display_frames(visible[key])]
         cx, cy, width, height, self._scale, ox, oy = self.viewport.fit(
-            [(f["x"], f["y"], f["w"], f["h"]) for f in frames], self.width(), self.height())
+            [(f["x"], f["y"], f["w"], f["h"]) for f in frames], self.width(), self.height(),
+            *room(self.width(), self.height()))
         self._bounds = (cx, cy, width, height)
         self._origin = QPointF(ox, oy)
 
@@ -1444,6 +1517,15 @@ class AtlasCanvas(QWidget):
         engine finds them; thirds are measured along `screen`, the pointer's own display."""
         return ways.side_contacts(self.tiles[self._own_id()], self.tiles[peer])
 
+    @staticmethod
+    def _lit_at(state, screen, side):
+        parts = state.get("lit", state.get("thirds", []))
+        edges = state.get("lit_edges")
+        if edges is None:
+            return parts
+        available = edges.get((screen.get("display"), side), edges.get((None, side), ()))
+        return [part for part in parts if part in available]
+
     def _pad_corners(self):
         """Every corner of This PC that carries a pad, whichever machine holds it."""
         return {corner for peer, data in self.states.items()
@@ -1496,7 +1578,7 @@ class AtlasCanvas(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawLine(one, two)
         self.seam_paths.append((side, one, two, .35 if kept else alpha, pen.widthF()))
-        text = "wrap kept, Edge off" if kept else f"wraps to {name}"
+        text = tr("wrap kept, Edge off") if kept else tr("wraps to {name}").format(name=name)
         self.wrap_marks.append((peer, side, text, kept, .35 if kept else alpha))
 
     def _paint_wrap_labels(self, painter, rect, marks):
@@ -1506,7 +1588,7 @@ class AtlasCanvas(QWidget):
         same thing, as when one machine wraps on several, share one label naming them. Rows that do
         not fit the tile are left out; the seam still shows the side."""
         self.wrap_label_rects = []
-        if rect.height() < 78:
+        if not marks or rect.height() < 78:
             return
         row_height = theme.grow_with_text(16)
         pitch = row_height + 2
@@ -1521,8 +1603,8 @@ class AtlasCanvas(QWidget):
             side, text, kept, alpha = same[0]
             if len(same) > 1:
                 # The sides named, else counted, else the plain words: the seams still show which.
-                text = next((option for option in (f"{text} · {', '.join(mark[0] for mark in same)}",
-                                                   f"{text} · {len(same)} sides")
+                text = next((option for option in (f"{text} · {trc('list', ', ').join(tr(DIRECTION_NAMES[mark[0]]) for mark in same)}",
+                                                   f"{text} · {trn('{count} side', '{count} sides', len(same)).format(count=len(same))}")
                              if metrics.horizontalAdvance(option) <= rect.width() - 24), text)
                 side = "merged"
             room = rect.width() - (52 if side in ("left", "right") else 24)
@@ -1544,12 +1626,27 @@ class AtlasCanvas(QWidget):
             tops.append(max(min(last, wanted[row[0][0]]), tops[-1] + pitch if tops else first))
         for index in range(len(tops) - 1, -1, -1):
             tops[index] = min(tops[index], last if index == len(tops) - 1 else tops[index + 1] - pitch)
+        occupied = self._label_obstacles()
         for top, row in zip(tops, rows):
             for side, text, kept, alpha, width in row:
+                if not text:
+                    continue
                 ink = _colour("ink_3", .8) if kept else _colour("signal", alpha)
                 x = (rect.left() + 26 if side == "left" else rect.right() - 26 - width if side == "right"
                      else rect.right() - 12 - width)
                 box = QRectF(x, top, width + 1, row_height)
+                space = box.adjusted(-20 if side == "left" else 0, 0, 20 if side == "right" else 0, 0)
+                if any(space.intersects(other) for other in occupied):
+                    candidates = {y for other in occupied for y in (other.top() - pitch, other.bottom() + 2)
+                                  if rect.top() + 6 <= y <= last}
+                    for y in sorted(candidates, key=lambda y: (abs(y - top), y)):
+                        space.moveTop(y)
+                        if not any(space.intersects(other) for other in occupied):
+                            box.moveTop(y)
+                            break
+                    else:
+                        continue
+                occupied.append(space)
                 if side in ("left", "right"):
                     self._paint_push_arrow(painter, QPointF(rect.left() + 16 if side == "left" else rect.right() - 16,
                                                             box.center().y()), side, ink)
@@ -1628,8 +1725,9 @@ class AtlasCanvas(QWidget):
 
     def _third_tooltip(self, peer, third, side):
         picked = self.states.get(peer, {}).get("thirds", [])
-        name = ways.part_names(side)[third]
-        return f"{name} third: click to {'leave it out' if third in picked else 'turn it on'}"
+        name = tr(ways.part_names(side)[third])
+        return (tr("{third} third: click to leave it out") if third in picked else
+                tr("{third} third: click to turn it on")).format(third=name)
 
     @staticmethod
     def _paint_corner_pad(painter, rect, corner, opacity):
@@ -1719,34 +1817,23 @@ class AtlasCanvas(QWidget):
                    for frame in ways._display_frames(self.tiles[peer]))
 
     def _title_without_numbers(self, peer, rect):
-        """The name's text rect. Reserves right gutter for lock glyph/padlock or shortcut-cycle tick."""
-        tile = self.tiles.get(peer, {})
-        displays = tile.get("displays") or {"0": {}}
-        first_disp = str(next(iter(displays), "0"))
-        lock_gutter = 0.0
-        if self.arranging and not self.easy_mode and rect.width() >= PADLOCK_SIZE and rect.height() >= PADLOCK_SIZE:
-            inset = min(PADLOCK_INSET, max(0, (min(rect.width(), rect.height()) - PADLOCK_SIZE) / 2))
-            lock_gutter = inset + PADLOCK_SIZE + 4.0
-        elif self._is_screen_locked(peer, first_disp):
-            lock_gutter = 22.0
         pad = 12.0 if rect.width() >= 76 else 6.0
-        right_pad = max(pad, lock_gutter)
         if rect.height() < 32:
             return QRectF(rect.left() + 5, rect.top() + 11,
-                          max(1, rect.width() - 5 - max(5.0, lock_gutter)), max(1, rect.height() - 12))
+                          max(1, rect.width() - 10), max(1, rect.height() - 12))
         if not self._shows_cycle(peer):
             return QRectF(rect.left() + pad, self._title_top(rect),
-                          max(1, rect.width() - pad - right_pad),
+                          max(1, rect.width() - 2 * pad),
                           20 if rect.height() < 56 else 22)
         if 44 <= rect.height() < 56:
             return QRectF(rect.left() + pad, rect.top() + 4,
-                          max(1, rect.width() - pad - right_pad), 20)
-        room = max(8 + CYCLE_BOX + 6, right_pad)
+                          max(1, rect.width() - 2 * pad), 20)
+        room = max(8 + CYCLE_BOX + 6, pad)
         label = self.labels.get(peer, tr("an unknown computer"))
         if (rect.height() >= 56 and QFontMetrics(theme.font(tokens.TYPE["body"], 650)).horizontalAdvance(label)
                 <= rect.width() - 2*room):
             return QRectF(rect.left()+room, self._title_top(rect), rect.width()-2*room, 22)
-        right_edge = min(self._cycle_box(rect).left() - 6, rect.right() - lock_gutter)
+        right_edge = self._cycle_box(rect).left() - 6
         return QRectF(rect.left()+pad, self._title_top(rect), max(1, right_edge - rect.left() - pad),
                       20 if rect.height() < 56 else 22)
 
@@ -1790,8 +1877,8 @@ class AtlasCanvas(QWidget):
         self.wrap_label_rects = []
         self.screen_title_rects = {}
         self.footer_pill_rects = {}
-        self.lock_glyph_rects = {}
         self.screen_label_rects = {}
+        self._assignment_rects = []
         self.grid_lines_drawn = 0
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1853,17 +1940,13 @@ class AtlasCanvas(QWidget):
                         painter.setPen(QPen(_colour("ink_3"), 1.0))
                         painter.setBrush(Qt.BrushStyle.NoBrush)
                         painter.drawRoundedRect(screen_rect, 4, 4)
-                    locked_screen = self._is_screen_locked(peer, str(screen["display"]))
-                    if locked_screen and self.easy_mode and min(screen_rect.width(), screen_rect.height()) >= 24:
-                        self.lock_glyph_rects[(peer, str(screen["display"]))] = self._paint_lock_glyph(painter, screen_rect)
                     if screen_rect.width() < 28 or screen_rect.height() < 56:
                         continue
                     pad = 6.0
                     screen_num = all_numbers.get(screen["display"], 1)
                     custom_name = self._screen_name(peer, screen["display"])
                     screen_label = custom_name or tr("Screen {number}").format(number=screen_num)
-                    badge_space = 20.0 if screen_rect.height() >= 44 else 0.0
-                    top = screen_rect.top() + max(2.0, (screen_rect.height() - badge_space - 28.0) / 2)
+                    top, _fits = self._names_top((peer, str(screen["display"])), screen_rect)
                     title_rect = QRectF(screen_rect.left() + pad, top,
                                         max(1.0, screen_rect.width() - 2 * pad), 14)
                     painter.setPen(_colour("ink"))
@@ -1884,8 +1967,10 @@ class AtlasCanvas(QWidget):
                         ownership = getattr(self, "display_peer_labels", {}).get(screen["display"], "") if is_own else ""
                         if ownership:
                             painter.setPen(_colour("ink_2"))
-                            painter.setFont(theme.fitted_font(tokens.TYPE["small"], height=badge_space))
-                            painter.drawText(screen_rect.adjusted(26, 0, -6, -4),
+                            assignment = screen_rect.adjusted(26, screen_rect.height() - ASSIGNMENT_ROW, -6, -4)
+                            self._assignment_rects.append(assignment)
+                            painter.setFont(theme.fitted_font(tokens.TYPE["small"], height=assignment.height()))
+                            painter.drawText(assignment,
                                              Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight,
                                              painter.fontMetrics().elidedText(ownership, Qt.TextElideMode.ElideRight,
                                                                               max(1, round(screen_rect.width() - 32))))
@@ -1904,12 +1989,10 @@ class AtlasCanvas(QWidget):
             legacy = state_data.get("legacy", False)
             if not separate:
                 first_disp = str(next(iter(displays), "0"))
-                if self._is_screen_locked(peer, first_disp) and self.easy_mode and min(rect.width(), rect.height()) >= 24:
-                    self.lock_glyph_rects[(peer, first_disp)] = self._paint_lock_glyph(painter, rect)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(_colour(dot_colour))
                 # The screen's row grows with the text where the tile has the height to give.
-                detail_height = min(theme.grow_with_text(16), max(16, words.height() - 48))
+                detail_height = self._detail_height(words)
                 if words.height() >= 48 and words.width() >= 54:
                     painter.drawEllipse(QPointF(words.left() + 15, words.top() + 31 + detail_height / 2), 3, 3)
                 if self._hover == peer and not chosen and not is_own:
@@ -1952,6 +2035,7 @@ class AtlasCanvas(QWidget):
                     painter.drawText(words.adjusted(12, 0, -12, -12),
                                      Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter, label)
             foot = ("" if is_own else tr("Offline") if state_data.get("linked") is False else
+                    tr("Blocked") if state_data.get("blocked") else
                     tr("Crosses") if state_data.get("corners") or state_data.get("wraps") else
                     tr("Edge off") if state_data.get("edge_off") else
                     tr("Drag to touch") if state == "gap" else "" if state == "overlap" else
@@ -2025,8 +2109,8 @@ class AtlasCanvas(QWidget):
                 if peer == self.selected and sides and (
                         (held.get("state") in ("edge", "part") or held.get("unpicked"))
                         and held.get("thirds")):
-                    lit_thirds = held.get("lit", held.get("thirds", []))
                     for screen, contact in sides:
+                        lit_thirds = self._lit_at(held, screen, contact[0])
                         stretches = ways.third_stretches(contact, screen)
                         breaks = [before[3] for before, after in zip(stretches, stretches[1:])
                                   if before[1] == after[1] and abs(before[3] - after[2]) < 1e-6]
@@ -2059,7 +2143,10 @@ class AtlasCanvas(QWidget):
                       and held.get("crosses") is not False
                       and set(held.get("methods", ["edge"])) & {"edge", "part"}):
                     for screen, contact in found:
-                        for stretch in ways.crossing_stretches(contact, screen, held.get("lit", held.get("thirds", []))):
+                        parts = self._lit_at(held, screen, contact[0])
+                        if not parts and "lit_edges" in held and contact[0] != "corner":
+                            continue
+                        for stretch in ways.crossing_stretches(contact, screen, parts):
                             self._paint_contact(painter, own, own_rect, stretch, alpha=seam_alpha, screen=screen)
         # Segments replace the contact strokes. Existing wrap routes and active
         # corners still cross, so keep their indicators on both maps.
@@ -2126,6 +2213,7 @@ class AtlasCanvas(QWidget):
                                      QPointF(grip.right()-3, grip.bottom()-3-length))
         self._paint_zone_paths(painter)
         self._paint_advanced_segments(painter)
+        self._paint_kept_edges(painter)
         self._paint_perimeter_ticks(painter)
         self._paint_resistance(painter)
         if self.hasFocus() and self.selected in self.tiles and self._keyboard_focus:
@@ -2146,22 +2234,44 @@ class AtlasCanvas(QWidget):
         return [(key, project(start), project(end))
                 for key, start, end in crossing_resistance.segments(self.tiles, self._own_id(), self.shelf_ids)]
 
+    def _label_obstacles(self):
+        return [*self.screen_title_rects.values(), *self.screen_label_rects.values(),
+                *self._assignment_rects, *self.footer_pill_rects.values(),
+                *(box for _side, _text, box in self.wrap_label_rects),
+                *(QRectF(button.geometry()) for button in self.padlocks.values() if button.isVisibleTo(self)),
+                *(rect for _peer, _display, _number, rect in self.display_number_rects)]
+
     def _paint_resistance(self, painter):
         editor = getattr(self, "resistance_editor", None)
         if editor is None or not editor.resistance_editing:
             return
-        occupied = [*self.screen_title_rects.values(), *self.screen_label_rects.values(),
-                    *(rect for _peer, _display, _number, rect in self.display_number_rects)]
+        occupied = self._label_obstacles()
+        painter.setFont(theme.font(tokens.TYPE["small"], 600))
         for key, (x1, y1), (x2, y2) in self.resistance_segments():
             painter.setPen(QPen(_colour("signal" if key in editor.resistance_selection else "ink_2"), 2))
             painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
-            label = f"{editor.resistance_value(key)} px"
+            value = editor.resistance_value(key)
+            label = tr("Off") if value is None else f"{value} px"
             width = painter.fontMetrics().horizontalAdvance(label) + 12
             height = max(18, painter.fontMetrics().height() + 2)
             candidates = [QRectF(x1 + (x2 - x1) * at - width / 2, y1 + (y2 - y1) * at - height / 2, width, height)
                           for at in (0.68, 0.8, 0.55, 0.2)]
+            if x1 == x2:
+                candidates.extend((QRectF(x1 - width / 2, y1 - height + 4, width, height),
+                                   QRectF(x1 - width / 2, y1 - height, width, height),
+                                   QRectF(x2 - width / 2, y2, width, height),
+                                   QRectF(x1 - width / 2, y1 - 2 * height - 2, width, height),
+                                   QRectF(x2 - width / 2, y2 + height + 2, width, height)))
+            else:
+                candidates.extend(QRectF(x - width / 2, top, width, height)
+                                  for x in ((x1 + x2) / 2, x2, x1)
+                                  for top in (y1 - 4, y1 - height + 4))
+                candidates.extend((QRectF(x1 - width, y1 - height / 2, width, height),
+                                   QRectF(x2, y2 - height / 2, width, height)))
             rect = next((choice for choice in candidates if self.rect().contains(choice.toAlignedRect())
-                         and not any(choice.intersects(other) for other in occupied)), candidates[0])
+                         and not any(choice.intersects(other) for other in occupied)), None)
+            if rect is None:
+                continue
             occupied.append(rect)
             painter.fillRect(rect, _colour("panel"))
             painter.setPen(_colour("ink"))
@@ -2485,11 +2595,25 @@ class AtlasCanvas(QWidget):
     def contextMenuEvent(self, event):
         if self.read_only or not callable(self.on_toggle_lock):
             return
-        point = QPointF(event.pos())
-        peer, display = self.display_at(point)
-        if peer is None:
-            peer = next((key for key in reversed(list(self.tiles))
-                         if key not in self.shelf_ids and self._tile_contains(key, point)), None)
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            focused = next((key for key, button in self.padlocks.items() if button.hasFocus()), None)
+            if focused is None and self.advanced_edges and self._segment_focus:
+                focused = self._own_id(), self._segment_focus[1]
+            peer, display = focused or (self.selected if self.selected in self.tiles else self._own_id(), None)
+            if peer not in self.tiles or peer in self.shelf_ids:
+                return
+            displays = self.tiles[peer].get("displays") or {"0": {}}
+            if display is None:
+                display = next(iter(displays))
+            if display not in displays:
+                return
+            position = self.mapToGlobal(self._screen_box(peer, display).center().toPoint())
+        else:
+            point, position = QPointF(event.pos()), event.globalPos()
+            peer, display = self.display_at(point)
+            if peer is None:
+                peer = next((key for key in reversed(list(self.tiles))
+                             if key not in self.shelf_ids and self._tile_contains(key, point)), None)
         if peer is None or peer in self.shelf_ids:
             return
         tile = self.tiles[peer]
@@ -2513,7 +2637,7 @@ class AtlasCanvas(QWidget):
             can_rename=not self.read_only and not self.remote,
             on_rename=(lambda m=peer, d=display: self.on_screen_rename(m, d)) if callable(self.on_screen_rename) else None,
         )
-        menu.exec(event.globalPos())
+        menu.exec(position)
         event.accept()
 
     @theme.qt_override
@@ -2866,31 +2990,40 @@ class AtlasCanvas(QWidget):
                                   if side in ("left", "right") else
                                   (tile["x"] + tile["w"] / 2, own["x"], own["w"]))
             part = ways.ATLAS_PARTS[min(2, max(0, int((along-start) / (span/3))))]
-        parts = state.get("thirds", [])
+        parts = state.get("lit") or state.get("thirds", [])
         chosen_part = parts[0] if parts else part
         part_name = pages_win.part_names(side).get(chosen_part, chosen_part) if chosen_part else ""
         detail = tr(", {part} third").format(part=tr(ways.PART_NAMES_LOWER[part_name.lower()])) if part_name else ""
-        result = state.get("announcement", tr("Crosses."))
+        result = state.get("announcement")
+        if not result:
+            result = (tr("Blocked") if state.get("blocked") else tr("Crosses.") if state.get("crosses", True)
+                      else outcome_for_tile(state.get("state"), False))
         # Translators: {name} is a machine name; {position} is relative to this PC; {detail} optionally names the third crossed.
         message = tr("{name}, {position}{detail}. {result}").format(
-            name=self.labels.get(peer, OTHER), position=position, detail=detail, result=result)
+            name=self.labels.get(peer, tr(OTHER)), position=position, detail=detail, result=result)
         self.announce(message)
 
     def _locked(self, machine, display):
         """A locked screen neither moves nor takes zone edits here; say why instead."""
         if machine is None or not callable(self.locked_at) or not self.locked_at(machine, display):
             return False
-        self.announce(tr("This screen is locked. Unlock it with its padlock on the Map."))
+        shown = any(button.isVisibleTo(self) and key[0] == machine and display in (None, key[1])
+                    and self._is_screen_locked(*key) for key, button in self.padlocks.items())
+        self.announce(tr("This screen is locked. Unlock it with its padlock on the Map.") if shown else
+                      tr("This screen is locked. Right-click it to unlock it."))
         return True
 
     def _selection_message(self, peer):
         return tr("Selected computer: {name}").format(name=self.labels.get(peer, tr(OTHER)))
 
     def _set_description(self, message):
-        description = message
+        description = [message] if message else []
         if not self.read_only and any(peer not in self.shelf_ids for peer in self.tiles):
-            description += " " + tr(RESIZE_HELP)
-        self.setAccessibleDescription(description)
+            description.append(tr(RESIZE_HELP))
+        edge_names = {"left": "Left edge", "right": "Right edge", "top": "Top edge", "bottom": "Bottom edge"}
+        description.extend(f"{tr(edge_names[side])} ({edge_segments.format_span_percent(span)}): {tr('Blocked')}"
+                           for _display, side, span in self._kept_edges())
+        self.setAccessibleDescription(trc("list", "; ").join(description))
 
     def announce(self, message):
         self._set_description(message)

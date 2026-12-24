@@ -4,7 +4,7 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QLineEdit, QProgressBar, QVBoxLayout, QWidget
 
 import widgets
-from core.i18n import tr
+from core.i18n import N_, tr
 from app_config import ConfigError
 from files_view import byte_count, plain_note
 
@@ -124,15 +124,15 @@ class ClipboardPrivacy(QWidget):
                 self.exclusions.blockSignals(blocked)
         status = self.controller.clipboard_status()
         state = status.get("state", "idle")
-        text = {"sending": "Sending clipboard", "receiving": "Receiving clipboard", "blocked": "Clipboard blocked",
-                "complete": "Clipboard sent" if status.get("direction") == "send" else "Clipboard received",
-                "error": "Clipboard could not be shared"}.get(state, "Clipboard ready")
+        text = {"sending": N_("Sending clipboard"), "receiving": N_("Receiving clipboard"), "blocked": N_("Clipboard blocked"),
+                "complete": N_("Clipboard sent") if status.get("direction") == "send" else N_("Clipboard received"),
+                "error": N_("Clipboard could not be shared")}.get(state, N_("Clipboard ready"))
         if state == "idle" and not any(prefs[:2]):
-            text = "Clipboard sharing is off"
+            text = N_("Clipboard sharing is off")
         elif state == "idle" and not prefs[0]:
-            text = "Clipboard ready · receiving only"
+            text = N_("Clipboard ready · receiving only")
         elif state == "idle" and not prefs[1]:
-            text = "Clipboard ready · sending only"
+            text = N_("Clipboard ready · sending only")
         text = tr(text)
         total, done = max(0, status.get("total", 0)), max(0, status.get("done", 0))
         busy = state in ("sending", "receiving")

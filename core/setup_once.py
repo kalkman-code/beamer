@@ -694,9 +694,11 @@ class DesktopSetup:
             return False
         # The first crossing can offer an already enabled Follow setting locally.
         offer = service.hear_prompt() if state.state == "off" and not state.revoked else None
+        if state.state == "incoming" and service.needs_sound_answer(peer) is True:
+            return False
         if state.state == "incoming" or (offer and offer[0] == peer):
             sent = (service.respond_to_hear_prompt(offer, allow=True) if offer
-                    else service.respond_to_audio_approval(peer, state.request, allow=True))
+                    else service.respond_to_audio_approval(peer, state.request, allow=True, automatic=True))
             if not sent:
                 self._save_error = tr("Audio approval could not reach the other computer. Reconnect and try again.")
                 self._changed()

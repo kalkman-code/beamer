@@ -7,10 +7,10 @@ No private MediaRemote APIs, application launches, mutating scripting commands o
 """
 
 import ctypes
+import functools
 from contextlib import ExitStack
 import math
 from pathlib import Path
-import subprocess
 import sys
 import threading
 import time
@@ -180,6 +180,27 @@ class _AEDesc(ctypes.Structure):
     _fields_ = [("descriptorType", ctypes.c_uint32), ("dataHandle", ctypes.c_void_p)]
 
 
+class _AudioAddress(ctypes.Structure):
+    _fields_ = [("selector", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("element", ctypes.c_uint32)]
+
+
+@functools.lru_cache(maxsize=1)
+def _audio_reader():
+    library = ctypes.CDLL("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox")
+    read = library.AudioObjectGetPropertyData
+    read.argtypes = [ctypes.c_uint32, ctypes.POINTER(_AudioAddress), ctypes.c_uint32, ctypes.c_void_p,
+                     ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    read.restype = ctypes.c_int32
+    return read
+
+
+def _audio_property(device, selector, scope, kind):
+    value, size = kind(), ctypes.c_uint32(ctypes.sizeof(kind))
+    address = _AudioAddress(_fourcc(selector), _fourcc(scope), 0)
+    status = _audio_reader()(device, ctypes.byref(address), 0, None, ctypes.byref(size), ctypes.byref(value))
+    return value.value if status == 0 and size.value == ctypes.sizeof(kind) else None
+
+
 class _MacNative:
     deadline = 0
 
@@ -215,15 +236,14 @@ class _MacNative:
         return title if not error else None
 
     def audio(self):
-        # Standard Additions reads system output settings without targeting another app.
-        result = subprocess.run(
-            ["/usr/bin/osascript", "-e", "set v to get volume settings\n"
-             'return (output volume of v as text) & ":" & (output muted of v as text)'],
-            capture_output=True, text=True, timeout=.5, check=True)
-        volume, muted = result.stdout.strip().split(":")
-        if muted not in {"true", "false"}:
+        device = _audio_property(1, "dOut", "glob", ctypes.c_uint32)
+        if not device:
             return None
-        return {"volume": float(volume) / 100, "muted": muted == "true"}
+        volume = _audio_property(device, "vmvc", "outp", ctypes.c_float)
+        muted = _audio_property(device, "mute", "outp", ctypes.c_uint32)
+        if volume is None or muted is None:
+            return None
+        return {"volume": round(volume, 2), "muted": bool(muted)}
 
     def _running(self, app_id):
         from AppKit import NSRunningApplication

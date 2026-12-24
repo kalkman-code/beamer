@@ -156,9 +156,11 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(service["NSRequiredContext"], {"NSApplicationIdentifier": "com.apple.finder"})
         self.assertTrue(service["NSRestricted"])
         build = (ROOT / "mac_app/build_dmg.sh").read_text()
-        self.assertIn('"$app/Contents/MacOS/BeamerFinder.app" || return 1', build)
-        self.assertLess(build.index('"$app/Contents/MacOS/BeamerFinder.app" || return 1'),
-                        build.index('--entitlements "$entitlements" --identifier "$bundle_id" "$app"'))
+        self.assertIn('"$SCRIPT_DIR/sign_app.sh" "$APP"', build)
+        sign = (ROOT / "mac_app/sign_app.sh").read_text()
+        self.assertIn('"$APP/Contents/MacOS/BeamerFinder.app" || return 1', sign)
+        self.assertLess(sign.index('"$APP/Contents/MacOS/BeamerFinder.app" || return 1'),
+                        sign.index('--entitlements "$entitlements" --identifier "$BUNDLE_ID" "$APP"'))
 
 
 if __name__ == "__main__":

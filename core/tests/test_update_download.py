@@ -84,6 +84,15 @@ class UpdateDownloadTests(unittest.TestCase):
         self.assertEqual(self.name, found.path.name)
         found.cleanup()
 
+    def test_windows_installer_is_found_when_older_updaters_are_kept_off_it(self):
+        self.name = f'Beamer-Setup-{VERSION}.exe'
+        self.sums = f'{DIGEST}  ./{self.name}\n'.encode()
+        self.payload['assets'][0].update(name=self.name, browser_download_url=ROOT + self.name)
+        self.payload['assets'][1]['size'] = len(self.sums)
+        found = download.download_release(VERSION, 'win32', opener=self.opener, directory=self.directory.name)
+        self.assertEqual((self.name, DIGEST), (found.path.name, found.sha256))
+        found.cleanup()
+
     def test_every_current_release_stage_keeps_exact_version_binding(self):
         for version in ('1.6.0', '1.6.0-alpha.1', '1.6.0-beta.2', '1.6.0-rc.3'):
             with self.subTest(version=version):

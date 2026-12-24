@@ -26,6 +26,7 @@ for entry in (ROOT, ROOT / "win_app", ROOT / "win_app" / "tests"):
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
+    from PySide6.QtGui import QRawFont
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QLabel, QLineEdit,
                                    QWidget)
@@ -52,10 +53,25 @@ def _text(widget) -> str:
     return ""
 
 
+def _one_outline_per_glyph():
+    outlines = {}
+    read_outline = QRawFont.pathForGlyph
+
+    def path_for_glyph(raw, glyph):
+        face = (raw.familyName(), raw.styleName(), raw.weight(), raw.style(), raw.pixelSize(),
+                raw.hintingPreference(), glyph)
+        if face not in outlines:
+            outlines[face] = read_outline(raw, glyph)
+        return outlines[face]
+
+    return mock.patch.object(QRawFont, "pathForGlyph", path_for_glyph)
+
+
 @unittest.skipIf(theme is None, "PySide6 is not installed")
 class LiveFontSwitchTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(phone_features())
+        self.enterContext(_one_outline_per_glyph())
         self.app = QApplication.instance() or QApplication([])
         self.addCleanup(self._reset_fonts)
         self.enterContext(mock.patch.object(theme, "watch_system"))

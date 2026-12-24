@@ -275,6 +275,8 @@ struct PlaybackQueueTests {
             }
 
             do {
+                let renderAt = DispatchTime.now().uptimeNanoseconds + 1_000_000
+                while DispatchTime.now().uptimeNanoseconds < renderAt {}
                 let status = try engine.renderOffline(renderQuantum, to: outBuf)
                 require(status == .success, "offline render failed at cycle \(cycle)")
             } catch {

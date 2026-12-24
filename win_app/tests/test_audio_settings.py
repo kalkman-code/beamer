@@ -3,6 +3,7 @@
 import base64
 import copy
 from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -48,6 +49,24 @@ class AudioSettingsTest(unittest.TestCase):
             speakers = audio_product.set_output_device(saved, "")
             self.assertEqual(audio_product.output_mix(speakers), (40, 55, True, PEER))
             self.assertTrue(speakers["peer_routes"][PEER]["muted"])
+
+    def test_only_a_new_install_starts_on_follow_keyboard_and_mouse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            fresh = app_config.load_settings(path)["audio_follow"]
+            self.assertEqual((fresh["local_route"], fresh["local_route_origin"]), ("follow", "default"))
+            self.assertEqual(app_config.load_settings(path)["audio_follow"], fresh)
+            kept = audio_product.set_local_route(fresh, "local")
+            app_config.set_audio_follow(path, kept)
+            self.assertEqual(app_config.load_settings(path)["audio_follow"]["local_route_origin"], "chosen")
+            for saved in (None, {"local_route": "local"}, {"hear_controlled": True}):
+                with self.subTest(saved=saved):
+                    settings = json.loads(path.read_text(encoding="utf-8"))
+                    settings.pop("audio_follow")
+                    path.write_text(json.dumps(settings | ({"audio_follow": saved} if saved else {})), encoding="utf-8")
+                    after = app_config.load_settings(path)["audio_follow"]
+                    self.assertEqual(after["local_route"], "local")
+                    self.assertNotIn("local_route_origin", after)
 
     def test_defaults_do_not_authorise_capture_or_forwarding(self):
         with tempfile.TemporaryDirectory() as directory:

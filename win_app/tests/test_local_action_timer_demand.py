@@ -17,6 +17,7 @@ import kvm_bridge_win as app
 from core import local_actions
 from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 from core.tests.test_local_actions import Backend, config
+from core.tests import waiting
 
 
 class TimerHarness(QObject):
@@ -73,7 +74,7 @@ class LocalActionTimerTests(unittest.TestCase):
     def test_hook_thread_activity_waits_for_gui_event_loop_before_starting_timer(self):
         worker = threading.Thread(target=lambda: self.runtime.motion(1, 0))
         worker.start()
-        worker.join(timeout=1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertTrue(self.runtime.needs_clock())
         self.assertFalse(self.window.local_action_timer.isActive())

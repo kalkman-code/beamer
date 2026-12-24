@@ -2,6 +2,38 @@
 
 import math
 
+ROOM_X, ROOM_Y = 0.10, 0.12
+NARROW, SHORT = 480, 260
+LOCK_SIZE, LOCK_GAP, LOCK_MARGIN, LOCK_MIN_WIDTH = 30, 4, 6, 50
+MIN_HEIGHT, MAX_HEIGHT, HEIGHT_SHARE = 288, 520, 0.62
+
+
+def map_height(view_height):
+    return max(MIN_HEIGHT, min(MAX_HEIGHT, round(view_height * HEIGHT_SHARE)))
+
+
+def room(width, height, margin_x=12, margin_y=27):
+    return (max(margin_x, min(width * ROOM_X, margin_x + (width - NARROW) * 0.2)),
+            max(margin_y, min(height * ROOM_Y, margin_y + (height - SHORT) * 0.2)))
+
+
+def names_top(width, height, names, badge, lock):
+    block = names + LOCK_GAP + LOCK_SIZE
+    if not lock or width < LOCK_MIN_WIDTH or height < block + 2 * LOCK_MARGIN:
+        return max(2.0, (height - badge - names) / 2), False
+    return max(LOCK_MARGIN, (height - block) / 2), True
+
+
+def lock_box(screen, below, foot=LOCK_MARGIN, taken=()):
+    x, y, width, height = screen
+    left, top = round(x + width / 2 - LOCK_SIZE / 2), math.ceil(below + LOCK_GAP)
+    if width < LOCK_MIN_WIDTH or top + LOCK_SIZE > y + height - foot + 1:
+        return None
+    if any(left < ox + ow and ox < left + LOCK_SIZE and top < oy + oh and oy < top + LOCK_SIZE
+           for ox, oy, ow, oh in taken):
+        return None
+    return left, top, LOCK_SIZE, LOCK_SIZE
+
 
 class MapViewport:
     def __init__(self):

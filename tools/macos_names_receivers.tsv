@@ -1,0 +1,8 @@
+*	event	modifierFlags	NSEvent
+*	panel	URL	NSSavePanel
+*	AppKit.NSApp	isActive	NSApplication
+mac_app/closed_rows.py	join	isActive	NSLayoutConstraint
+mac_app/page_deck.py	slot.follow	isActive	NSLayoutConstraint
+mac_app/settings_ledger.py	constraint	isActive	NSLayoutConstraint
+mac_app/widgets.py	c	isActive	NSLayoutConstraint
+native/headless_mac/display_provider.mm		setName:	CGVirtualDisplayDescriptor

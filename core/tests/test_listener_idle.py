@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from core import receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import B, Machine, entry, wait_for
 
 
@@ -14,7 +15,7 @@ class CountingSelector:
     calls = 0
 
     def __init__(self):
-        self._inner = _Default()
+        self._inner = CountingSelector.default()
 
     def register(self, *args, **kwargs):
         return self._inner.register(*args, **kwargs)
@@ -27,12 +28,11 @@ class CountingSelector:
         self._inner.close()
 
 
-_Default = receiver.selectors.DefaultSelector
-
-
+@made_up_time.each_test
 class ListenerIdleTests(unittest.TestCase):
     def test_an_idle_listener_does_not_wake_and_stops_at_once(self):
         CountingSelector.calls = 0
+        CountingSelector.default = receiver.selectors.DefaultSelector
         with mock.patch.object(receiver.selectors, "DefaultSelector", CountingSelector):
             machine = Machine([entry(B, "Bee")]).start()
             self.addCleanup(machine.stop)

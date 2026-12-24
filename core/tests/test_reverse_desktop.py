@@ -11,6 +11,7 @@ from unittest.mock import patch
 from core import peerlist, protocol, reverse_desktop
 from core import feature_flags
 from core.reverse_input import CAPABILITY
+from core.tests import made_up_time
 from core.tests.responder_harness import Machine, Initiator, B, entry, wait_for
 
 GEOMETRY = dict(revision=1, display=0, width=1080, height=2400, rotation=0, insets=[10, 80, 20, 100])
@@ -21,6 +22,7 @@ def ready(epoch=EPOCH, permissions=("pointer",)):
     return dict(type="reverse_ready", data=dict(epoch=epoch, permissions=list(permissions), geometry=GEOMETRY))
 
 
+@made_up_time.each_test
 class ReverseDesktopTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(feature_flags, "PHONE_FEATURES", True))

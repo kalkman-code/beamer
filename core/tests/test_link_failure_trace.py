@@ -8,8 +8,10 @@ from unittest import mock
 from core import link_trace, protocol
 from core.tests.responder_harness import wait_for
 from core.tests.test_link import Side, machine_with_peer
+from core.tests import made_up_time, waiting
 
 
+@made_up_time.each_test
 class IdleFailureTraceTests(unittest.TestCase):
     def serving_finished(self, outbound):
         finished = threading.Event()
@@ -51,7 +53,7 @@ class IdleFailureTraceTests(unittest.TestCase):
                             mock.patch.object(link_trace, "dump_peer", side_effect=dumped):
                         outbound.start()
                         self.assertTrue(wait_for(lambda: side.ups), side.states)
-                        self.assertTrue(finished.wait(3), side.states)
+                        self.assertTrue(waiting.happened(finished), side.states)
                         outbound.stop()
                     self.assertEqual(outbound.last_sent_seq, 0)
                     self.assertEqual(len(observed), 1, "idle socket failure lost its recorder")
@@ -73,7 +75,7 @@ class IdleFailureTraceTests(unittest.TestCase):
                 outbound.start()
                 self.assertTrue(wait_for(outbound.live), side.states)
                 outbound.drop("Portal screen-sharing preference changed")
-                self.assertTrue(finished.wait(3), side.states)
+                self.assertTrue(waiting.happened(finished), side.states)
                 dump.assert_not_called()
         finally:
             outbound.stop()
@@ -91,7 +93,7 @@ class IdleFailureTraceTests(unittest.TestCase):
                         outbound.start()
                         self.assertTrue(wait_for(outbound.live), side.states)
                         outbound.stop(wait=wait)
-                        self.assertTrue(finished.wait(3), side.states)
+                        self.assertTrue(waiting.happened(finished), side.states)
                         dump.assert_not_called()
                 finally:
                     outbound.stop()
@@ -113,7 +115,7 @@ class IdleFailureTraceTests(unittest.TestCase):
                         else:
                             side.peer()["send"] = False
                         outbound._checked_at = 0
-                        self.assertTrue(finished.wait(3), side.states)
+                        self.assertTrue(waiting.happened(finished), side.states)
                         dump.assert_not_called()
                 finally:
                     outbound.stop()

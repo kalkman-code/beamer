@@ -13,6 +13,7 @@ from core import video_contract
 from core.tests.test_audio_security import pair as paired_links
 from core.screen_view_service import ScreenViewService, request_message
 from core.video_congestion import VideoSender
+from core.tests import made_up_time, waiting
 
 
 class _Video:
@@ -112,6 +113,7 @@ class _AcceptedVideo:
         pass
 
 
+@made_up_time.each_test
 class ScreenViewServiceTests(unittest.TestCase):
     def setUp(self):
         self.local = b"l" * 16
@@ -719,7 +721,7 @@ class ScreenViewServiceTests(unittest.TestCase):
             callback = threading.Thread(target=self.service._source_event,
                 args=("unsafe", self.peer.hex(), request, 1, "local-stop"))
             callback.start()
-            callback.join(timeout=1)
+            waiting.ended(callback)
             self.assertFalse(callback.is_alive())
             self.assertTrue(revoked.is_set())
             self.assertEqual(self.messages, [])
@@ -790,7 +792,7 @@ class ScreenViewServiceTests(unittest.TestCase):
         now[0] += 0.25
         worker = threading.Thread(target=self.service.tick)
         worker.start()
-        worker.join(timeout=1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertTrue(stop_finished.is_set())
         self.assertEqual(stop_waits, [True])

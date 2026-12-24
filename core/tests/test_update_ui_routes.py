@@ -56,10 +56,10 @@ class UpdateRouteTests(unittest.TestCase):
             'portal': SimpleNamespace(sandboxed=lambda: False), 'QDesktopServices': SimpleNamespace(openUrl=opened),
             'QUrl': lambda value: value, 'update_install_module': SimpleNamespace(prepare_update=prepare),
             'update_runtime': SimpleNamespace(InstallJob=factory, status_text=lambda state: state),
-            'VERSION': '1.5.19'})
+            'secure_settings': SimpleNamespace(update_ends_approvals=lambda: False), 'VERSION': '1.5.19'})
         window = SimpleNamespace(_update=('1.6.0', 'https://beamerapp.co.uk/updates'),
             update_checker=SimpleNamespace(download_url='https://beamerapp.co.uk/portable.zip'),
-            open_update=Mock(), quit=Mock(), bridge=SimpleNamespace(update_install_callback=SimpleNamespace(emit=Mock())),
+            open_update=Mock(), quit=Mock(), _refresh_update_notice=Mock(), bridge=SimpleNamespace(update_install_callback=SimpleNamespace(emit=Mock())),
             update_button=SimpleNamespace(setEnabled=Mock()), update_action=SimpleNamespace(setEnabled=Mock()),
             update_status=SimpleNamespace(setText=Mock()))
         for name in ('download_update', '_show_update_install'):
@@ -112,6 +112,27 @@ class UpdateRouteTests(unittest.TestCase):
         window.download_update()
         window.open_update.assert_called_once()
         factory.assert_not_called()
+
+    def test_a_failure_from_the_last_run_stays_until_the_first_automatic_check_after_it(self):
+        window, *_ = self.mac()
+        namespace = methods('mac_app', 'ControlWindow', ('show_update', 'show_previous_update_failure'), {
+            'sys': SimpleNamespace(frozen=True), 'tr': lambda value: value})
+        for name in ('show_update', 'show_previous_update_failure'):
+            setattr(window, name, MethodType(namespace[name], window))
+        window.controller = SimpleNamespace(cfg=SimpleNamespace(check_updates=True))
+        window.update_action.set_title = window._refresh_update_notice = Mock()
+        window._previous_update_failed = False
+        found = ('1.6.5', 'https://beamerapp.co.uk/updates')
+        window.show_previous_update_failure(found)
+        self.assertEqual(window.update_status.set.call_args.args, ('failed',))
+        window.show_update(found)
+        self.assertEqual(window.update_status.set.call_args.args, ('failed',))
+        window.show_update(found)
+        self.assertIsNone(window._update_install_state)
+        window.show_previous_update_failure(found)
+        window._show_update_install('downloading')
+        window.show_update(found)
+        self.assertNotEqual(window._update_install_state, 'failed')
 
     def test_duplicate_click_and_progress_controls(self):
         for build, action in ((self.mac, 'downloadUpdate_'), (self.win, 'download_update')):

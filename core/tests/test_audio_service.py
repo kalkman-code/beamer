@@ -12,12 +12,14 @@ from unittest import mock
 
 from core import audio_product, i18n, protocol
 from core.audio_engine import AudioMixer
+from core.tests import made_up_time
 from core.tests.test_audio_security import pair, A, B
 
 try:
-    from core.audio_service import AudioService
+    from core.audio_service import AudioService, DROP_TRACE_INTERVAL
 except ImportError:
     AudioService = None
+    DROP_TRACE_INTERVAL = 60.0
 
 
 class Capture:
@@ -93,6 +95,7 @@ class SyntheticMixer(AudioMixer):
         super().__init__(*args, **kwargs)
 
 
+@made_up_time.each_test
 class AudioServiceTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch('core.audio_service.library_path', return_value='synthetic-test-codec'))
@@ -333,7 +336,7 @@ class AudioServiceTests(unittest.TestCase):
         self.assertEqual(trace['max_iteration_ms'], 21.75)
         self.assertNotIn('private-peer-id', line)
 
-        service._drop_trace_at = time.monotonic() - 1
+        service._drop_trace_at = time.monotonic() - DROP_TRACE_INTERVAL - 1
         service.backend.hub.mixer.source_stats = {
             'remaining-peer': dict(late=3, lost=1, shed=5, silence=2, resets=1,
                                   quality='degraded'),
@@ -342,7 +345,7 @@ class AudioServiceTests(unittest.TestCase):
             service.snapshot()
         self.assertTrue(any('audio_drop_trace ' in item for item in captured.output))
 
-        service._drop_trace_at = time.monotonic() - 1
+        service._drop_trace_at = time.monotonic() - DROP_TRACE_INTERVAL - 1
         service.backend.hub.mixer.source_stats['remaining-peer']['late'] = 4
         with self.assertLogs('core.audio_service', level='WARNING') as captured:
             service.snapshot()
@@ -375,7 +378,7 @@ class AudioServiceTests(unittest.TestCase):
         self.assertEqual(trace['lost_frames'], 0)
         self.assertNotIn('synthetic-peer', captured.output[-1])
         mixer.render(.06)
-        service._drop_trace_at = time.monotonic() - 1
+        service._drop_trace_at = time.monotonic() - DROP_TRACE_INTERVAL - 1
         with self.assertLogs('core.audio_service', level='WARNING') as captured:
             service.snapshot()
         trace = json.loads(captured.output[-1].split('audio_drop_trace ', 1)[1])
@@ -846,7 +849,13 @@ class AudioServiceTests(unittest.TestCase):
                 time.sleep(.9)
                 return super().capture(sources)
 
+        class SlowPlayer(Player):
+            def write_frame(self, pcm, deadline):
+                time.sleep(.002)
+                super().write_frame(pcm, deadline)
+
         left, right, _qa, _qb, pump = self.connected_pair(left_adapter=SlowCapture())
+        self.enterContext(mock.patch(f'{__name__}.Player', SlowPlayer))
         pump()
         deadline = time.monotonic() + 2
         while (not right.adapter.players or not right.adapter.players[0].frames) and time.monotonic() < deadline:
@@ -856,7 +865,7 @@ class AudioServiceTests(unittest.TestCase):
         self.assertGreater(hub.submitted, 0)
         self.assertTrue(hub.submissions)
         self.assertTrue(hub.render_late_ms)
-        self.assertGreater(hub.max_iteration_ms, 0)
+        self.assertGreaterEqual(hub.max_iteration_ms, 1)
         self.assertTrue(all(submitted >= captured for submitted, captured in hub.submissions))
         self.assertTrue(left.product.streams)
 
@@ -1559,7 +1568,9 @@ class AudioServiceTests(unittest.TestCase):
     def test_pause_transitions_log_warning_once_and_product_snapshot_failure_logs(self):
         service = self.make_service()
         service.stop.set()
-        service.thread.join(1)
+        service.events.put_nowait(('stop',))
+        service.thread.join(5)
+        self.assertFalse(service.thread.is_alive())
         service.stop.clear()
         while not service.events.full():
             service.events.put_nowait(('tick',))
@@ -1576,7 +1587,9 @@ class AudioServiceTests(unittest.TestCase):
         broken = AudioService(adapter=Adapter(), feature_enabled=True)
         self.addCleanup(broken.close)
         broken.stop.set()
-        broken.thread.join(1)
+        broken.events.put_nowait(('stop',))
+        broken.thread.join(5)
+        self.assertFalse(broken.thread.is_alive())
         broken._state = {}
         with self.assertLogs('core.audio_product', level='WARNING') as captured:
             broken.product.configure(dict(enabled=True), [])

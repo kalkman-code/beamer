@@ -11,48 +11,60 @@ from types import SimpleNamespace
 from unittest import mock
 
 from core import owner, protocol
+from core.tests import made_up_time, waiting
 from links_rig import B, Rig
 import sender
 
 
-class ObservedEvent(threading.Event):
-    def __init__(self):
-        super().__init__()
-        self.waiting = threading.Event()
-        self.timeouts = []
-        self.before_wait = None
+made_up_time.also.add(sender)
 
-    def wait(self, timeout=None):
-        self.timeouts.append(timeout)
-        self.waiting.set()
-        callback, self.before_wait = self.before_wait, None
+
+def observed_event():
+    event = threading.Event()
+    event.waiting = threading.Event()
+    event.timeouts = []
+    event.before_wait = None
+    original_wait = event.wait
+
+    def wait(timeout=None):
+        event.timeouts.append(timeout)
+        event.waiting.set()
+        callback, event.before_wait = event.before_wait, None
         if callback is not None:
             callback()
-        return super().wait(timeout)
+        return original_wait(timeout)
+
+    event.wait = wait
+    return event
 
 
-class ObservedQueue(queue.Queue):
-    def __init__(self):
-        super().__init__(maxsize=sender.SEND_QUEUE_SIZE)
-        self.waiting = threading.Event()
-        self.timeouts = []
-        original_wait = self.not_empty.wait
+def observed_queue():
+    outbound = queue.Queue(maxsize=sender.SEND_QUEUE_SIZE)
+    outbound.waiting = threading.Event()
+    outbound.timeouts = []
+    original_wait = outbound.not_empty.wait
 
-        def wait(timeout=None):
-            self.timeouts.append(timeout)
-            self.waiting.set()
-            return original_wait(timeout)
+    def wait(timeout=None):
+        outbound.timeouts.append(timeout)
+        outbound.waiting.set()
+        return original_wait(timeout)
 
-        self.not_empty.wait = wait
+    outbound.not_empty.wait = wait
+    return outbound
 
 
+def since(start):
+    return round(time.monotonic() - start, 6)
+
+
+@made_up_time.each_test
 class SenderIdleWorkerTests(unittest.TestCase):
     def make_sender(self, *, linked=False):
         rig = Rig() if linked else Rig(entries=[], zones=[], up=())
         subject = rig.sender
-        subject._outbound = ObservedQueue()
-        subject._stop_event = ObservedEvent()
-        subject._tick_event = ObservedEvent()
+        subject._outbound = observed_queue()
+        subject._stop_event = observed_event()
+        subject._tick_event = observed_event()
         subject._followed_at = subject._clock()
         self.addCleanup(subject.stop)
         return rig, subject
@@ -64,28 +76,23 @@ class SenderIdleWorkerTests(unittest.TestCase):
         return thread
 
     def tick_waiting(self, subject):
-        deadline = time.monotonic() + .5
-        while time.monotonic() < deadline:
-            if subject._stop_event.waiting.is_set() or subject._tick_event.waiting.is_set():
-                return
-            time.sleep(.001)
-        self.fail("tick worker did not enter its wait")
+        waiting.happened(subject._tick_event.waiting)
 
     def test_empty_outbound_queue_blocks_without_periodic_timeout(self):
         _rig, subject = self.make_sender()
         self.worker(subject, subject._outbound_worker)
-        self.assertTrue(subject._outbound.waiting.wait(.5))
+        self.assertTrue(waiting.happened(subject._outbound.waiting))
         self.assertEqual(subject._outbound.timeouts, [None])
 
     def test_stop_wakes_empty_outbound_and_tick_workers(self):
         _rig, subject = self.make_sender()
         outbound = self.worker(subject, subject._outbound_worker)
         tick = self.worker(subject, subject._tick_worker)
-        self.assertTrue(subject._outbound.waiting.wait(.5))
+        self.assertTrue(waiting.happened(subject._outbound.waiting))
         self.tick_waiting(subject)
         started = time.monotonic()
         subject.stop()
-        self.assertLess(time.monotonic() - started, .15)
+        self.assertEqual(since(started), 0)
         self.assertFalse(outbound.is_alive())
         self.assertFalse(tick.is_alive())
         self.assertEqual(subject._outbound.unfinished_tasks, 0)
@@ -102,11 +109,11 @@ class SenderIdleWorkerTests(unittest.TestCase):
 
         subject._deliver = deliver
         self.worker(subject, subject._outbound_worker)
-        self.assertTrue(subject._outbound.waiting.wait(.5))
+        self.assertTrue(waiting.happened(subject._outbound.waiting))
         with subject._lock:
             subject._queue([owner.Send(B, protocol.key_msg("keydown", "a")),
                             owner.Send(B, protocol.key_msg("keyup", "a"))])
-        self.assertTrue(delivered.wait(.5))
+        self.assertTrue(waiting.happened(delivered))
         subject.stop()
         self.assertEqual([message["type"] for _peer, message in rig.links.input],
                          [protocol.MSG_KEYDOWN, protocol.MSG_KEYUP])
@@ -118,19 +125,19 @@ class SenderIdleWorkerTests(unittest.TestCase):
 
         def deliver(_action):
             entered.set()
-            release.wait(1)
+            release.wait()
 
         subject._deliver = deliver
         subject._queue([owner.Send(B, protocol.key_msg("keydown", "a"))])
         worker = self.worker(subject, subject._outbound_worker)
-        self.assertTrue(entered.wait(.5))
+        self.assertTrue(waiting.happened(entered))
         stopper = threading.Thread(target=subject.stop)
         stopper.start()
         try:
-            self.assertTrue(subject._stop_event.wait(.5))
+            self.assertTrue(waiting.happened(subject._stop_event))
         finally:
             release.set()
-            stopper.join(1)
+            waiting.ended(stopper)
         self.assertFalse(stopper.is_alive())
         self.assertFalse(worker.is_alive())
         self.assertEqual(subject._outbound.unfinished_tasks, 0)
@@ -150,7 +157,7 @@ class SenderIdleWorkerTests(unittest.TestCase):
                         owner.Send(B, protocol.key_msg("keyup", "a"))])
         with self.assertLogs(sender.LOGGER, level="ERROR"):
             self.worker(subject, subject._outbound_worker)
-            self.assertTrue(delivered.wait(.5))
+            self.assertTrue(waiting.happened(delivered))
         self.assertTrue(recovered.is_set())
         subject.stop()
         self.assertEqual(subject._outbound.unfinished_tasks, 0)
@@ -161,11 +168,12 @@ class SenderIdleWorkerTests(unittest.TestCase):
         subject._refresh_display_peers = lambda: refreshed.append(time.monotonic())
         subject.links.follow = lambda machines: followed.append(machines)
         subject.machines = lambda: ["synthetic beacon"]
+        started = time.monotonic()
         self.worker(subject, subject._tick_worker)
         time.sleep(1.12)
         subject.stop()
         self.assertEqual(followed, [["synthetic beacon"]])
-        self.assertEqual(len(refreshed), 1)
+        self.assertEqual([round(at - started, 6) for at in refreshed], [1.0])
 
     def test_empty_queue_wake_honours_owner_expiry_before_idle_interval(self):
         _rig, subject = self.make_sender(linked=True)
@@ -180,10 +188,12 @@ class SenderIdleWorkerTests(unittest.TestCase):
         subject.tick = tick
         self.worker(subject, subject._tick_worker)
         self.tick_waiting(subject)
+        started = time.monotonic()
         with subject._lock:
             subject._owner._left_out[B] = subject._clock() + .035
             subject._queue([])
-        self.assertTrue(expired.wait(.09), "owner deadline slept until a periodic tick")
+        self.assertTrue(waiting.happened(expired))
+        self.assertEqual(since(started), .035, "owner deadline slept until a periodic tick")
 
     def test_crossing_hold_deadline_is_scheduled_when_input_stays_local(self):
         _rig, subject = self.make_sender(linked=True)
@@ -197,8 +207,10 @@ class SenderIdleWorkerTests(unittest.TestCase):
                 expired.set()
 
         subject.tick = tick
+        started = time.monotonic()
         self.worker(subject, subject._tick_worker)
-        self.assertTrue(expired.wait(.09), "crossing confirmation deadline was delayed")
+        self.assertTrue(waiting.happened(expired))
+        self.assertEqual(since(started), .035, "crossing confirmation deadline was delayed")
 
     def test_queue_wake_between_schedule_and_wait_is_not_lost(self):
         _rig, subject = self.make_sender(linked=True)
@@ -217,25 +229,27 @@ class SenderIdleWorkerTests(unittest.TestCase):
 
         subject.tick = tick
         subject._tick_event.before_wait = change
+        started = time.monotonic()
         self.worker(subject, subject._tick_worker)
-        self.assertTrue(expired.wait(.2), "wake in the schedule/wait gap was lost")
+        self.assertTrue(waiting.happened(expired))
+        self.assertEqual(since(started), .035, "wake in the schedule/wait gap was lost")
         self.assertIsNone(subject._tick_event.before_wait)
 
     def test_frequent_input_wakes_do_not_postpone_clipboard_polling(self):
         _rig, subject = self.make_sender(linked=True)
         subject.set_redirecting(True)
         # The test owns delivery, so discard this fixture's initial focus/clipboard actions.
-        subject._outbound = ObservedQueue()
+        subject._outbound = observed_queue()
         subject._owner._wait = None
         polls = []
-        subject._note_clipboard = lambda: polls.append(time.monotonic()) or False
+        started = time.monotonic()
+        subject._note_clipboard = lambda: polls.append(since(started)) or False
         self.worker(subject, subject._tick_worker)
-        until = time.monotonic() + .34
-        while time.monotonic() < until:
+        while since(started) < .34:
             with subject._lock:
                 subject._queue([])
             time.sleep(.008)
-        self.assertGreaterEqual(len(polls), 3)
+        self.assertEqual(polls, [.1, .2, .3])
 
     def test_notifications_at_an_expired_deadline_do_not_starve_owner_tick(self):
         _rig, subject = self.make_sender(linked=True)
@@ -258,7 +272,7 @@ class SenderIdleWorkerTests(unittest.TestCase):
         subject._tick_event.wait = notify_on_wait
         subject.tick = tick
         worker = self.worker(subject, subject._tick_worker)
-        worker.join(.5)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertNotIn(B, subject._owner._left_out)
         self.assertEqual(len(notifications), 1)
@@ -266,14 +280,15 @@ class SenderIdleWorkerTests(unittest.TestCase):
     def test_headless_install_wakes_idle_worker_and_keeps_active_cadence(self):
         _rig, subject = self.make_sender()
         ticks = []
-        runtime = SimpleNamespace(begin=lambda: None, tick=lambda: ticks.append(time.monotonic()),
+        started = time.monotonic()
+        runtime = SimpleNamespace(begin=lambda: None, tick=lambda: ticks.append(since(started)),
                                   emergency=lambda _reason: None)
         self.worker(subject, subject._tick_worker)
         self.tick_waiting(subject)
         with mock.patch.object(sender.feature_flags, "HEADLESS_ENABLED", True):
             self.assertTrue(subject.install_headless_viewer(runtime))
         time.sleep(.25)
-        self.assertGreaterEqual(len(ticks), 2)
+        self.assertEqual(ticks, [.1, .2])
 
     def test_active_cadence_is_a_fixed_rate_when_every_wake_is_late(self):
         _rig, subject = self.make_sender()
@@ -295,7 +310,7 @@ class SenderIdleWorkerTests(unittest.TestCase):
         subject._tick_event.wait = late_wait
         subject.tick = tick
         worker = self.worker(subject, subject._tick_worker)
-        worker.join(2)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         # Six ticks fall within 0.63 s: 0.1 s apart, never 0.13 s.
         self.assertLessEqual(ticks[-1], .63)
@@ -306,10 +321,11 @@ class SenderIdleWorkerTests(unittest.TestCase):
         runtime = mock.Mock()
         subject._headless_runtime = runtime
         refreshed = []
-        subject._refresh_display_peers = lambda: refreshed.append(1)
+        started = time.monotonic()
+        subject._refresh_display_peers = lambda: refreshed.append(since(started))
         self.worker(subject, subject._tick_worker)
         time.sleep(.25)
-        self.assertGreaterEqual(len(refreshed), 2)
+        self.assertEqual(refreshed, [.1, .2])
         runtime.tick.assert_not_called()
 
     def test_configuring_headless_service_wakes_an_already_running_sender(self):

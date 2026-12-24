@@ -3,6 +3,7 @@ import unittest
 
 from core import picture_in_picture as pip
 from core.portal_peek import Frame
+from core.tests import made_up_time, waiting
 
 
 class Capture:
@@ -24,11 +25,12 @@ class Capture:
 JPEG = base64.b64decode('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCwAB//2Q==')
 
 
+@made_up_time.each_test
 class PictureInPictureTests(unittest.TestCase):
     def tick(self):
         self.service.tick()
         if self.service._worker is not None:
-            self.service._worker.join(2)
+            waiting.ended(self.service._worker)
             self.assertFalse(self.service._worker.is_alive())
     def setUp(self):
         self.now = 0
@@ -56,6 +58,16 @@ class PictureInPictureTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.sent[-1]['status'], 'declined')
         self.assertFalse(any(m['action'] == 'frame' for m in self.sent))
+
+    def test_viewing_still_works_after_hundreds_of_requests_on_one_link(self):
+        for number in range(400):
+            request = f'{number:032x}'
+            message = {'type': pip.MESSAGE, 'action': 'request', 'request': request}
+            self.assertTrue(self.service.handle(self.key, message), number)
+            self.service.handle(self.key, dict(message, action='stop'))
+            self.assertFalse(self.service.handle(self.key, message))
+            self.now += pip.PENDING_TIMEOUT + 1
+        self.assertLessEqual(len(self.service._peers[self.key].seen), 128)
 
     def test_cancel_fences_late_approval_and_stops_capture(self):
         req = {'type': pip.MESSAGE, 'action': 'request', 'request': '1' * 32}
@@ -190,6 +202,7 @@ def synthetic_jpeg(width, height, padding=0):
             + JPEG[start + 9:-2] + b'\0' * padding + JPEG[-2:])
 
 
+@made_up_time.each_test
 class SharpStillsTests(unittest.TestCase):
     def setUp(self):
         self.now = 0
@@ -213,7 +226,7 @@ class SharpStillsTests(unittest.TestCase):
         self.now = now
         self.service.tick()
         if self.service._worker is not None:
-            self.service._worker.join(2)
+            waiting.ended(self.service._worker)
             self.assertFalse(self.service._worker.is_alive())
 
     def test_contract_bounds_and_native_fit(self):

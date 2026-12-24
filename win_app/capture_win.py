@@ -1,57 +1,16 @@
-"""Low-level keyboard and mouse capture on Windows: the mirror of the Mac's
-Quartz event tap.
-
-Two WH_*_LL hooks on a thread of their own, which is the only place a
-low-level hook can live -- it needs a message loop, and the Qt main thread's
-belongs to the UI. While input is redirected to the Mac the hook callbacks
-swallow every event (return 1) and hand it to the sender instead; while it is
-not, they pass everything through untouched except a pointer being pushed
-against the edge that leads to the Mac, which the same return-edge model the
-Mac's own crossing uses holds and finally lets through.
-
-Three things here are safety, not features, and none of them may move off the
-callback thread:
-
-- A hook that returns 1 while whatever consumes its events is wedged takes
-  the user's keyboard and mouse away with no way back. So the callback itself
-  checks whether redirecting is still live, and the moment the sender says it
-  is not -- a dropped link, a missed acknowledgement -- it passes the event
-  through. Nothing it does can block.
-- Injected mouse moves are ignored (LLMHF_INJECTED), and injected mouse
-  buttons and wheel only when they carry INJECTED_MARK. Injected keys follow
-  the same mark rule: keys another program types (Logi Options+, a remapper)
-  are the user's and cross. Without that, every SendInput this PC makes for
-  the Mac's own input would come straight back round as a captured event. Raw
-  Input has no such flag, so the injector
-  stamps INJECTED_MARK into every SendInput's dwExtraInfo and the WM_INPUT
-  reader drops a move carrying it. Without that, the Mac's last deltas after
-  a return crossing -- injected here, then reported by Raw Input as the mouse
-  moving -- read as this PC's own push against the same edge and sent this
-  PC's input straight out to the Mac, which left the Mac's own notch and
-  shortcut dead until someone pressed Send input to Windows.
-- Shortcuts use the plain key with Shift and Caps Lock applied. When right Alt
-  changes that translation into printable text, AltGr's character travels as
-  text with the peer's modifiers bracketed around it.
-
-Pointer movement comes from Raw Input, not from the mouse hook, and that is
-not a preference. A low-level hook reports the cursor's position, which
-Windows has already clamped to the desktop, so at the very edge -- the one
-place a crossing has to measure a push -- every further move reports the same
-point and the pressure never builds. WM_INPUT carries the mouse's own
-relative counts, which the edge does not touch. The hook still owns buttons,
-the wheel and swallowing; Raw Input owns how far the hand moved.
-"""
 
 import ctypes
-from core import keytable
+from core import key_names, keytable
+from core.i18n import N_, tr
 import logging
 import sys
 import threading
 from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
 from core import receiver
-from core.capture_types import DeadKey, TextInput, compose_dead_key as _compose_dead_key
+from core.capture_types import DeadKey, LostKey, TextInput, compose_dead_key as _compose_dead_key
 from input_injector import INJECTED_MARK, SCAN_TO_US
+from rig_pointer import MARK as RIG_POINTER_MARK
 
 LOGGER = logging.getLogger(__name__)
 
@@ -71,6 +30,7 @@ RID_INPUT = 0x10000003
 RIDEV_INPUTSINK = 0x00000100
 RIM_TYPEMOUSE = 0
 MOUSE_MOVE_ABSOLUTE = 0x01
+RESERVED_TEST_MOUSE_TAG = 0x524D4B31
 HWND_MESSAGE = -3
 
 WH_KEYBOARD_LL = 13
@@ -240,21 +200,21 @@ for _index in range(24):
     VK_TITLES[0x70 + _index] = f"F{_index + 1}"
 for _index in range(10):
     VK_TITLES[0x60 + _index] = f"Num {_index}"
-BUTTON_TITLES = {"right": "Right button", "middle": "Middle button", "back": "Back button", "forward": "Forward button"}
+BUTTON_TITLES = {"right": N_("Right button"), "middle": N_("Middle button"), "back": N_("Back button"), "forward": N_("Forward button")}
 
 
 def input_title(entry: str) -> str:
     """The name an ignored-inputs entry is shown under."""
     kind, _, value = entry.partition(":")
     if kind == "button":
-        return BUTTON_TITLES.get(value, f"Button {value}")
+        return tr(BUTTON_TITLES[value]) if value in BUTTON_TITLES else tr("Button {number}").format(number=value)
     if kind == "key" and value.isdigit():
         vk = int(value)
         if vk in VK_TITLES:
-            return VK_TITLES[vk]
+            return key_names.shown(VK_TITLES[vk])
         if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
             return chr(vk)
-        return f"Key {vk}"
+        return tr("Key {number}").format(number=vk)
     return entry
 
 
@@ -905,6 +865,28 @@ class Hooks:
         if self._window and not user32.PostMessageW(self._window, WM_MODIFIER_RESYNC, 0, 0):
             LOGGER.warning("Could not queue the keyboard state after an input desktop switch")
 
+    def _release_lost_keys(self) -> None:
+        def lost(*vks):
+            return not any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in vks)
+
+        releases = []
+        for physical, (name, us, vk) in reversed(list(self._key_names.items())):
+            pressed_vk = self._physical_vks.get(physical, vk)
+            if lost(vk, pressed_vk):
+                del self._key_names[physical]
+                self._physical_vks.pop(physical, None)
+                releases.append((name, vk, us))
+                self._seen_down_vks.discard(pressed_vk)
+        for vk in [vk for vk in self._composed_local if lost(vk)]:
+            releases.append((self._composed_local.pop(vk), vk, None))
+        for swallowed, name in ((self._dead_keys_swallowed, DeadKey("")), (self._text_keyups_swallowed, TextInput(""))):
+            for vk in [vk for vk in swallowed if lost(vk)]:
+                swallowed.discard(vk)
+                releases.append((name, vk, None))
+        for name, vk, us in releases:
+            self._seen_down_vks.discard(vk)
+            self._on_key(LostKey(name) if isinstance(name, str) else name, False, vk, us)
+
     def _window_proc(self, hwnd, message, wparam, lparam):
         if message == WM_REARM_HOOKS:
             try:
@@ -937,6 +919,7 @@ class Hooks:
                     # Only prune observed real Ctrl presses: AltGr's synthetic Ctrl also reads down.
                     self._state.ctrl_down.intersection_update(ctrl_down)
                     self._state.altgr_down = altgr_down
+                    self._release_lost_keys()
                     point = POINT()
                     if user32.GetCursorPos(ctypes.byref(point)):
                         self._last_mouse_point = (point.x, point.y)
@@ -1110,11 +1093,14 @@ class Hooks:
             return user32.CallNextHookEx(None, code, wparam, lparam)
         try:
             data = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-            if data.flags & LLMHF_INJECTED and (
-                wparam == WM_MOUSEMOVE or data.dwExtraInfo == INJECTED_MARK
-            ):
-                if wparam == WM_MOUSEMOVE:
+            injected = data.flags & LLMHF_INJECTED
+            if wparam == WM_MOUSEMOVE:
+                tagged = data.dwExtraInfo == RESERVED_TEST_MOUSE_TAG
+                ignore = RIG_POINTER_MARK != RESERVED_TEST_MOUSE_TAG if tagged else injected
+                if ignore:
                     self._last_mouse_point = (data.pt.x, data.pt.y)
+                    return user32.CallNextHookEx(None, code, wparam, lparam)
+            elif injected and data.dwExtraInfo == INJECTED_MARK:
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             if (self._touchpad is not None
                     and self._touchpad.consume_wheel(wparam, data.pt.x, data.pt.y, data.mouseData)):
@@ -1391,6 +1377,8 @@ def hand_motion(flags: int, last_x: int, last_y: int, extra_information: int) ->
     if flags & MOUSE_MOVE_ABSOLUTE:
         return None
     if extra_information == INJECTED_MARK:
+        return None
+    if extra_information == RESERVED_TEST_MOUSE_TAG and RIG_POINTER_MARK != RESERVED_TEST_MOUSE_TAG:
         return None
     if not last_x and not last_y:
         return None

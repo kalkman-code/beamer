@@ -96,6 +96,8 @@ class QtRefreshSchedulingTests(unittest.TestCase):
                                         check_display_peer_viewers=Mock())
         window._refresh_crossing_exclusion_status = Mock()
         window._refresh_tray_state = Mock()
+        window._find_late_tray = Mock()
+        window._follow_session = Mock()
         window._tick_pinned_portal = Mock()
         window._sync_window_activity = Mock()
         window._sync_mobile_services = Mock()
@@ -152,6 +154,8 @@ class QtRefreshSchedulingTests(unittest.TestCase):
                                         check_display_peer_viewers=Mock())
         window._refresh_crossing_exclusion_status = Mock()
         window._refresh_tray_state = Mock()
+        window._find_late_tray = Mock()
+        window._follow_session = Mock()
         window._config = None
         window._check_full_screen()
         window._sync_mobile_services.assert_called_once_with()
@@ -174,6 +178,8 @@ class QtRefreshSchedulingTests(unittest.TestCase):
                                         check_display_peer_viewers=Mock())
         window._refresh_crossing_exclusion_status = Mock()
         window._refresh_tray_state = Mock()
+        window._find_late_tray = Mock()
+        window._follow_session = Mock()
         window._config = None
         window._sync_mobile_services()
         self.assertEqual(load.call_count, 1)

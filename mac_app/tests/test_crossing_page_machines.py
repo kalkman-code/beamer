@@ -20,12 +20,13 @@ import objc
 AppKit.NSApplication.sharedApplication()
 
 import bridge
+import diagram
 import kvm_bridge_app
 import settings_store
 from bridge_fakes import FakeClipboard, FakeQuartz, PAIRED_TOKEN, stop_controller
 from window_teardown import release_window
 import objc
-from core import crossing_resistance, protocol, settings_sync, ways
+from core import crossing_resistance, i18n, protocol, settings_sync, ways
 from fake_link import FakeLink
 from wake import WakingController
 
@@ -50,6 +51,7 @@ def press(button):
 
 class Page(unittest.TestCase):
     release_windows = True
+    shell_windows = ()
 
     def setUp(self):
         self.addCleanup(gc.collect)
@@ -90,7 +92,7 @@ class Page(unittest.TestCase):
         self.controller.start_input_capture = mock.Mock()
         self.controller._set_cursor_follows_mouse = mock.Mock()
         from mac_app.tests import tcc_guard
-        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=[])
+        tcc_guard.stub_mac_permissions(cleanup=self.addCleanup, shell_windows=list(self.shell_windows))
         with objc.autorelease_pool():
             self.window = kvm_bridge_app.ControlWindow.alloc().initWithController_settingsStore_logger_(
                 self.controller, self.store, logger)
@@ -132,7 +134,7 @@ class Page(unittest.TestCase):
             gc.collect()
 
         self.addCleanup(_dispose_window)
-        self.window.windows_input = mock.Mock()
+        self.window.windows_input = mock.Mock(listen_fault="")
         self.window.windows_input.send_arrangement.return_value = True
         self.window.windows_input.server.links.return_value = [protocol.read_id(peer[0]) for peer in peers]
         self.window.windows_input.server.caps_of.return_value = None
@@ -193,6 +195,24 @@ class Machines(Page):
         self.assertIsNotNone(window.own_screens_module)
         self.assertIn("pair", window.own_screens_note.text.lower())
 
+    def test_own_screens_note_keeps_full_screen_settings_independent_of_resistance(self):
+        window = self.build([])
+        for enabled in (False, True):
+            if enabled:
+                window.own_screens_resistance_box._toggle()
+            self.assertEqual(window.own_screens_resistance_box.value, enabled)
+            for names, prefix in (
+                    ((), "No pairing needed."),
+                    (("Built-in",), "Screens: Built-in. No pairing needed."),
+                    (("Built-in", "Display"), "Screens: Built-in · Display. No pairing needed.")):
+                with self.subTest(enabled=enabled, screens=len(names)):
+                    screens = [mock.Mock(**{"localizedName.return_value": name}) for name in names]
+                    with mock.patch.object(AppKit, "NSScreen", screens=lambda: screens):
+                        window._refresh_own_screens_note()
+                    note = window.own_screens_note.text
+                    self.assertIn(prefix, note)
+                    self.assertTrue(note.lower().endswith("full-screen settings apply even with resistance off."))
+
     @contextlib.contextmanager
     def own_screens_switch(self, window):
         with mock.patch.object(window, "_local_wrap_displays",
@@ -248,6 +268,106 @@ class Machines(Page):
             self.assertFalse(crossing_resistance.own_screens_enabled(self.controller.cfg.crossing))
             self.later[-1]()
         self.assertIs(self.store.load().crossing["own_screens_resistance"], False)
+
+    def resistance_map(self):
+        window = self.build([(BEE, token(100), "Desktop PC", {"side": "right"})])
+        own = window.own_id()
+        local = crossing_resistance.pair("0", "", "1")
+        peer = crossing_resistance.pair("1", BEE, "0")
+        settings = copy.deepcopy(self.store.current())
+        settings["layout"] = {
+            own: dict(x=0, y=0, w=320, h=100, displays={
+                "0": dict(x=0, y=0, w=160, h=100), "1": dict(x=160, y=0, w=160, h=100)}),
+            BEE: dict(x=320, y=0, w=160, h=100),
+        }
+        settings[crossing_resistance.KEY] = dict(same=False, distances={local: 73, peer: 95})
+        self.store.save_settings(settings)
+        window._show_arrangement()
+        window.window.contentView().layoutSubtreeIfNeeded()
+        return local, peer
+
+    def test_local_off_label_fits_without_covering_screen_numbers(self):
+        self.resistance_map()
+        self.addCleanup(i18n.install, i18n.language())
+        i18n.install("es")
+        self.window.window.setFrame_display_(((100000, 100000), (640, 800)), False)
+        self.window.window.contentView().layoutSubtreeIfNeeded()
+        atlas = self.window.atlas_canvas
+        atlas._draw(False)
+        label = next(layer for layer in atlas.resistance_layers[1::2] if layer.string() == i18n.tr("Off"))
+        self.assertGreaterEqual(label.frame().size.width, diagram._text_width(label.string(), label.font()))
+        self.assertTrue(AppKit.NSContainsRect(atlas.bounds(), label.frame()))
+        self.assertEqual(len(atlas.display_number_layers[atlas.own_id]), 2)
+        for number in atlas.display_number_layers[atlas.own_id]:
+            self.assertFalse(AppKit.NSIntersectsRect(label.frame(), number.frame()))
+
+    def test_distance_labels_leave_every_number_clear_on_a_four_screen_desk(self):
+        local, peer = self.resistance_map()
+        settings = copy.deepcopy(self.store.current())
+        settings["layout"][SEA] = dict(x=-160, y=0, w=160, h=100)
+        settings["peers"].append(entry(SEA, token(140), "Laptop", "left", self.window.own_id()))
+        settings[crossing_resistance.KEY] = dict(same=False, distances={local: 120, peer: 120})
+        self.store.save_settings(settings)
+        window = self.window
+        window._load_ways()
+        window._show_arrangement()
+        for local_on in (False, True):
+            if window.own_screens_resistance_box.value != local_on:
+                window.own_screens_resistance_box._toggle()
+            for width in (640, 680, 720, 760, 800, 840):
+                with self.subTest(local=local_on, width=width):
+                    window.window.setFrame_display_(((100000, 100000), (width, 800)), False)
+                    window.window.contentView().layoutSubtreeIfNeeded()
+                    atlas = window.atlas_canvas
+                    atlas._draw(False)
+                    labels = atlas.resistance_layers[1::2]
+                    self.assertEqual(len(labels), 3)
+                    numbers = [number for key in atlas.display_number_layers
+                               for number in atlas.display_number_layers[key] if not number.isHidden()]
+                    self.assertGreaterEqual(len(numbers), 2)
+                    for index, label in enumerate(labels):
+                        self.assertTrue(AppKit.NSContainsRect(atlas.bounds(), label.frame()))
+                        for number in numbers:
+                            self.assertFalse(AppKit.NSIntersectsRect(label.frame(), number.frame()))
+                        for other in labels[index + 1:]:
+                            self.assertFalse(AppKit.NSIntersectsRect(label.frame(), other.frame()))
+
+    def test_map_local_resistance_switch_keeps_the_distance_and_peer_edits_separate(self):
+        local, peer = self.resistance_map()
+        window = self.window
+        editor = window.crossing_page.resistance_editor
+        switch = window.own_screens_resistance_box
+
+        def labels():
+            return {str(layer.string()) for layer in window.atlas_canvas.resistance_layers[1::2]}
+
+        self.assertEqual(labels(), {"Off", "95 px"})
+        editor.select(local, False)
+        self.assertEqual(editor.selection, set())
+        self.assertTrue(editor.controls.isHidden())
+        self.assertIn("Local resistance is off", editor.caption.text)
+        with mock.patch.object(window, "_profile_event") as save:
+            editor.distance.setStringValue_("41")
+            editor._apply()
+            save.assert_not_called()
+
+        switch._toggle()
+        self.assertEqual(labels(), {"73 px", "95 px"})
+        editor.select(local, False)
+        self.assertFalse(editor.controls.isHidden())
+        self.assertEqual(editor.distance.stringValue(), "73")
+        editor.select(peer, True)
+        self.assertEqual(editor.selection, {local, peer})
+        switch._toggle()
+        self.assertEqual(editor.selection, {peer})
+        self.assertEqual(editor.distance.stringValue(), "95")
+        editor.distance.setStringValue_("61")
+        editor.select(local, True)
+        self.assertEqual(editor.selection, {peer})
+        editor._apply()
+        self.assertEqual(self.store.current()[crossing_resistance.KEY]["distances"], {local: 73, peer: 61})
+        switch._toggle()
+        self.assertEqual(labels(), {"73 px", "61 px"})
 
     def test_a_settings_file_without_the_own_screens_switch_loads_it_off_and_a_stored_one_is_kept(self):
         self.build([])

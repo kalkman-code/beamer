@@ -5,11 +5,13 @@ import unittest
 from unittest.mock import patch
 
 from core.audio_service import AudioService
+from core.tests import made_up_time
 from core.tests.test_audio_service import Adapter
 from core.tests.test_audio_security import pair, A, B
 from core import protocol
 
 
+@made_up_time.each_test
 class AudioIdleBudgetTests(unittest.TestCase):
     def make_service(self):
         with patch('core.audio_service.library_path', return_value='synthetic-codec'):
@@ -97,7 +99,7 @@ class AudioIdleBudgetTests(unittest.TestCase):
         self.addCleanup(service.close)
         service.thread = None
         service._outputs_viewed_at = float('-inf')
-        service._last_snapshot = time.monotonic() - .3
+        service._last_snapshot = time.monotonic() - .5
         waits = []
         def get(timeout):
             waits.append(timeout)
@@ -106,8 +108,8 @@ class AudioIdleBudgetTests(unittest.TestCase):
         with patch.object(service.events, 'get', side_effect=get):
             service._run()
         self.assertEqual(len(waits), 1)
-        self.assertGreater(waits[0], 1.5)
-        self.assertLessEqual(waits[0], 1.7)
+        self.assertGreater(waits[0], 1.4)
+        self.assertLessEqual(waits[0], 1.5)
 
 
 if __name__ == '__main__':

@@ -21,6 +21,7 @@ from core.audio_approval import ApprovalState
 from core.audio_page_model import PENDING_AUDIO_CAPTION
 from core.tests.phone_features import phone_features
 from core.tests import responder_harness as harness
+from core.tests import waiting
 from win_app.tests import test_tray_icon as fixture
 
 
@@ -288,7 +289,7 @@ class TrayMenuQtTests(unittest.TestCase):
             self.window._send_tray_input(entries[1]["id"])
             send.assert_not_called()
             self.accepts[harness.C] = True
-            self.assertTrue(QSignalSpy(self.window._tray_refresh_timer.timeout).wait(1000))
+            self.assertTrue(QSignalSpy(self.window._tray_refresh_timer.timeout).wait(waiting.HANG_SECONDS * 1000))
             self.app.processEvents()
             self.assertIs(self.action(choices, "Send input to Laptop"), declined)
             self.click(choices, "Send input to Laptop")

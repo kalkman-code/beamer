@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 import widgets
 import tokens
 from core import feature_flags
-from core.file_transfer import (DEFAULT_CLIPBOARD_PASTE_MAX_MB, byte_count, clipboard_status_suffix,
+from core.file_transfer import (DEFAULT_CLIPBOARD_PASTE_MAX_MB, byte_count, clipboard_status_suffix, transfer_name,
                                 receive_prompt_text, send_status_text)
 from core.i18n import N_, tr
 import theme
@@ -180,12 +180,12 @@ class TransferRow(QWidget):
         waiting = incoming and state in ("offered", "awaiting_accept")
         ready = incoming and state == "offered" and not item.get("consent_required")
         total, done = item.get("total", 0), item.get("done", 0)
-        name = item.get("name") or tr("Preparing files…")
+        name = transfer_name(item) or tr("Preparing files…")
         peer = item.get("peer_name") or tr('paired computer')
         self.name.setText(tr("{name}\nFrom {peer}").format(name=name, peer=peer) if incoming else tr("{name}\nTo {peer}").format(name=name, peer=peer))
-        labels = {"offered": "Waiting for acceptance", "awaiting_accept": "Waiting for acceptance",
-                  "transferring": "Copying", "paused": N_("Transfer paused. Reconnect the computers, then choose Resume if needed."), "complete": "Complete",
-                  "rejected": "Declined", "cancelled": "Cancelled", "error": "Could not copy"}
+        labels = {"preparing": N_("Preparing"), "offered": N_("Waiting for acceptance"), "awaiting_accept": N_("Waiting for acceptance"),
+                  "transferring": N_("Copying"), "paused": N_("Transfer paused. Reconnect the computers, then choose Resume if needed."), "complete": N_("Complete"),
+                  "rejected": N_("Declined"), "cancelled": N_("Cancelled"), "error": N_("Could not copy")}
         status = tr(labels.get(state, state.replace("_", " ").capitalize()))
         if incoming and state == "awaiting_accept":
             status = tr("Preparing offer")
@@ -198,7 +198,7 @@ class TransferRow(QWidget):
         if state == "error" and not send_status:
             detail += "\n" + tr("Check the connection and destination folder, then send the files again.")
         if item.get("error") and not send_status:
-            detail += f"\n{item['error']}"
+            detail += "\n" + tr(item["error"])
         self.status.setText(detail)
         widgets.set_role(self.status, "note-fault" if state == "error" else "note")
         busy = state in ("preparing", "transferring") and not total
@@ -505,7 +505,7 @@ class FilesPage(QWidget):
             self.service.offer(bytes.fromhex(peer), paths,
                                regular_files_only=self.regular_files_only(peer))
         except (OSError, ValueError, RuntimeError) as exc:
-            self.send_note.setText(tr("Could not send files. Check the connection and try again.") + f"\n{exc}")
+            self.send_note.setText(tr("Could not send files. Check the connection and try again.") + "\n" + tr(str(exc)))
             widgets.set_role(self.send_note, "note-fault")
 
     def refresh_clipboard(self):

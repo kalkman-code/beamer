@@ -5,11 +5,13 @@ import unittest
 from unittest import mock
 
 from core import pairing, peerlist, protocol
+from core.tests import made_up_time
 from . import responder_harness as responder
 from .test_pairing_service import Machine, PC_ID, MAC_ID, wait_until
 from .test_pairing_v3 import other_code
 
 
+@made_up_time.each_test
 class WindowsPairingTests(unittest.TestCase):
     def setUp(self):
         self.target = Machine(self, "PAIR1 Target", PC_ID, "windows")
@@ -89,6 +91,7 @@ class WindowsPairingTests(unittest.TestCase):
         self.assertEqual(str(caught.exception), "no_answer")
 
 
+@made_up_time.each_test
 class WindowsReceivingPermissionTests(unittest.TestCase):
     def test_receiving_off_refuses_input_after_a_successful_authenticated_link(self):
         machine = responder.Machine([responder.entry(responder.B, "PAIR1 Source", platform="windows", allow_drive=False)]).start()

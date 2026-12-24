@@ -5,15 +5,17 @@ still can, and the capture reads the zone models it puts barriers on."""
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import capture_portal
+import capture_win
 import desktop_portal
 import portal
 from core import protocol, return_edge
 from links_rig import B, HERE, Rig
-from portal_fakes import FakeBus, FakeDevice, FakeEi, vardict, wait_for
+from portal_fakes import FakeBus, FakeDevice, FakeEi, vardict, wait_for, only_a_wake_ends_the_wait
 
 
 class _FrozenClock:
@@ -55,6 +57,26 @@ class WaylandSenderTest(unittest.TestCase):
         self.assertEqual(models[0].edge, "left")
         rig.sender.crossing_paused = True
         self.assertEqual(rig.sender.zone_models(), [])
+
+    def test_the_first_click_of_the_next_visit_arrives_after_coming_home_with_the_button_held(self):
+        rig = Rig()
+
+        def on_mouse(message, _x, _y, data):
+            event = capture_win.mouse_event(message, data)
+            return rig.sender.on_button(event[1], event[2])
+
+        hooks = capture_portal.Hooks(rig.sender.on_key, on_mouse, rig.sender.on_motion)
+        hooks._session = mock.Mock()
+        hooks._zones, hooks._walls = [return_edge.Rect(0, 0, 1920, 1080)], {1: "left"}
+        for activation in (1, 2):
+            hooks._activated({"activation_id": activation, "cursor_position": (0.0, 500.0), "barrier_id": 1})
+            self.assertTrue(rig.sender.go(B))
+            rig.accept_take(B)
+            rig.links.sent.clear()
+            hooks._button(0x110, True)
+            self.assertEqual(len(rig.sent(B, protocol.MSG_MOUSEDOWN)), 1, f"visit {activation}")
+            rig.sender.set_redirecting(False)
+            hooks._let_go((10, 500))
 
     def test_sender_notifies_capture_away_after_landing_cursor_on_edge_return(self):
         events = []
@@ -119,8 +141,9 @@ class WaylandSenderTest(unittest.TestCase):
         rig.accept_take(B)
 
         # Return from peer at offset 0.25 on left edge while clock is frozen (LANDING_SECONDS never elapses).
-        rig.inbound(B, protocol.switch_v6(rig.sender._owner.route, HERE, edge="left", offset=0.25))
-        wait_for(lambda: bus.made("Release"), timeout=0.5, what="immediate Release on edge return")
+        with only_a_wake_ends_the_wait(capture_portal):
+            rig.inbound(B, protocol.switch_v6(rig.sender._owner.route, HERE, edge="left", offset=0.25))
+            wait_for(lambda: bus.made("Release") and not hooks.holding, what="immediate Release on edge return")
         releases = [(body[1]["activation_id"][1], body[1]["cursor_position"][1]) for body in bus.made("Release")]
         expected_x, expected_y = return_edge.arrival_position([return_edge.Rect(0, 0, 1920, 1080)], "left", 0.25)
         self.assertEqual(releases, [(5, (float(expected_x), float(expected_y)))])
@@ -179,8 +202,9 @@ class WaylandSenderTest(unittest.TestCase):
         wait_for(lambda: rig.sender.redirecting and hooks._away, what="outbound crossing")
         rig.accept_take(B)
 
-        rig.sender.set_redirecting(False)
-        wait_for(lambda: bus.made("Release"), timeout=0.5, what="immediate Release on shortcut return")
+        with only_a_wake_ends_the_wait(capture_portal):
+            rig.sender.set_redirecting(False)
+            wait_for(lambda: bus.made("Release") and not hooks.holding, what="immediate Release on shortcut return")
         releases = [(body[1]["activation_id"][1], body[1]["cursor_position"][1]) for body in bus.made("Release")]
         self.assertEqual(releases, [(9, (0.0, 500.0))])
         self.assertFalse(hooks.holding)

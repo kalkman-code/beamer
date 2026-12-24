@@ -40,18 +40,32 @@ _mover: Optional[Callable[[int, int], None]] = None
 _captured = False
 _screens: List[Rect] = []
 _mapping_warning_logged = False
+on_geometry: Optional[Callable[[], None]] = None
 
 
 def set_zones(zones: List[Rect]) -> None:
     global _zones
     with _lock:
-        _zones = list(zones)
+        changed, _zones = _zones != list(zones), list(zones)
+    if changed:
+        _announce_geometry()
 
 
 def set_regions(regions: List[Rect]) -> None:
     global _regions
     with _lock:
-        _regions = list(regions)
+        changed, _regions = _regions != list(regions), list(regions)
+    if changed:
+        _announce_geometry()
+
+
+def _announce_geometry() -> None:
+    announce = on_geometry
+    if announce is not None:
+        try:
+            announce()
+        except Exception:
+            LOGGER.exception("Could not report the desktop's new screens")
 
 
 def set_mover(mover: Optional[Callable[[int, int], None]]) -> None:

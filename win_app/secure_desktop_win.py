@@ -19,6 +19,7 @@ _SECURE_DESKTOP = "Winlogon"
 u32 = c.WinDLL("user32", use_last_error=True)
 k32 = c.WinDLL("kernel32", use_last_error=True)
 a32 = c.WinDLL("advapi32", use_last_error=True)
+wtsapi = c.WinDLL("wtsapi32", use_last_error=True)
 
 
 def signature(dll, name, result, *args):
@@ -41,6 +42,9 @@ signature(k32, "GetCurrentProcessId", w.DWORD)
 signature(k32, "ProcessIdToSessionId", w.BOOL, w.DWORD, c.POINTER(w.DWORD))
 signature(k32, "WTSGetActiveConsoleSessionId", w.DWORD)
 signature(k32, "CloseHandle", w.BOOL, w.HANDLE)
+signature(wtsapi, "WTSQuerySessionInformationW", w.BOOL, w.HANDLE, w.DWORD, c.c_int,
+          c.POINTER(w.LPVOID), c.POINTER(w.DWORD))
+signature(wtsapi, "WTSFreeMemory", None, w.LPVOID)
 signature(a32, "OpenSCManagerW", w.HANDLE, w.LPCWSTR, w.LPCWSTR, w.DWORD)
 signature(a32, "OpenServiceW", w.HANDLE, w.HANDLE, w.LPCWSTR, w.DWORD)
 signature(a32, "QueryServiceStatus", w.BOOL, w.HANDLE, w.LPVOID)
@@ -86,6 +90,31 @@ def secure_desktop_available():
         return False
 
 
+SIGNED_IN_SECONDS = 1.0
+_signed_in = [float("-inf"), None, False]
+
+
+def session_user(session):
+    buffer, size = w.LPVOID(), w.DWORD()
+    if not wtsapi.WTSQuerySessionInformationW(None, session, 5, c.byref(buffer), c.byref(size)):
+        return ""
+    try:
+        return c.wstring_at(buffer.value) if buffer.value and size.value >= 2 else ""
+    finally:
+        wtsapi.WTSFreeMemory(buffer)
+
+
+def someone_signed_in(clock=time.monotonic, user=session_user):
+    now, session = clock(), active_console_session()
+    if session != _signed_in[1] or not 0 <= now - _signed_in[0] < SIGNED_IN_SECONDS:
+        try:
+            found = session not in (0, 0xFFFFFFFF) and bool(user(session))
+        except OSError:
+            found = False
+        _signed_in[:] = [now, session, found]
+    return _signed_in[2]
+
+
 def service_running():
     manager = a32.OpenSCManagerW(None, None, 1)
     if not manager:
@@ -125,7 +154,10 @@ def _service_state(clock=time.monotonic):
 
 
 def normal_desktop_available(clock=time.monotonic):
-    return _service_state(clock) is False or input_desktop_name() == "Default"
+    if _service_state(clock) is False:
+        return True
+    name = input_desktop_name() or ""
+    return name == "Default" or name.startswith(keys.RELEASE_DESKTOP)
 
 
 # Manage-SecureDesktop.ps1 Grant writes the approved peer IDs (never tokens) here as an
@@ -149,7 +181,7 @@ def approved_peer_ids(read=None):
             return frozenset()
     else:
         value = read()
-    return frozenset(item.strip() for item in value if isinstance(item, str) and item.strip())
+    return frozenset(ident for item in value if isinstance(item, str) for ident in item.split())
 
 
 def hands_over_to_service(peer_id, clock=time.monotonic, approved=approved_peer_ids):

@@ -221,10 +221,9 @@ class Batch01Crossing(unittest.TestCase):
         canvas = window.atlas_canvas
         fixture.settle(window)
 
-        # Easy mode hides always-on padlock buttons from inside screen tiles; locks are toggled
-        # via the click popover, right-click menu, or _toggle_screen_lock and sync to ZoneCanvas.
+        self.assertEqual(len(canvas.padlocks), 3)
         for button in canvas.padlocks.values():
-            self.assertFalse(button.isVisible())
+            self.assertTrue(button.isVisible())
         frames = {}
         for peer, tile in canvas.tiles.items():
             if peer in canvas.shelf_ids:
@@ -237,7 +236,7 @@ class Batch01Crossing(unittest.TestCase):
         self.assertEqual(len(frames), 3)
 
         key = next(key for key in frames if key[0] == own)
-        window._toggle_screen_lock(*key)
+        canvas.padlocks[key].click()
         fixture.settle(window)
         self.assertTrue(profiles.screen_locked(window._profile_settings(), *key))
 

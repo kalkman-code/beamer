@@ -49,6 +49,7 @@ from core.reverse_input import (
     parse_wire_message,
     transform_natural_coords,
 )
+from core.tests import made_up_time
 
 
 def _geometry(revision=1, rotation=0):
@@ -62,6 +63,7 @@ def _geometry(revision=1, rotation=0):
     )
 
 
+@made_up_time.each_test
 class WireAndGeometryValidationTests(unittest.TestCase):
     def test_geometry_validation_and_coordinate_mapping(self):
         g = _geometry(revision=1, rotation=0)
@@ -178,6 +180,7 @@ class WireAndGeometryValidationTests(unittest.TestCase):
         self.assertNotIn(CAPABILITY, capabilities_for_peer(full, "android", enabled=True))
 
 
+@made_up_time.each_test
 class ReverseAdapterPermissionAndCommandTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -489,6 +492,7 @@ class ReverseAdapterPermissionAndCommandTests(unittest.TestCase):
         self.assertFalse(adapter.may_send(build_reverse_ready(epoch, ["pointer"], _geometry(revision=2))))
 
 
+@made_up_time.each_test
 class LoopbackAndServiceTests(unittest.TestCase):
     def test_end_to_end_wire_loopback_between_desktop_and_receiver_adapters(self):
         now = [0.0]

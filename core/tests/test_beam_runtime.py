@@ -9,6 +9,7 @@ from pathlib import Path
 
 from core.beam_link import BeamEndpoint
 from core.beam_store import BeamStore
+from core.tests import made_up_time
 from core.tests.test_beam_native import Backend, action
 from core import beam_wire as wire, protocol
 from core.beam_gestures import CaptureContext, CaptureResult, GateEvent
@@ -19,6 +20,7 @@ SET = '00000000-0000-4000-8000-000000000001'
 ACTION = '00000000-0000-4000-8000-000000000002'
 
 
+@made_up_time.each_test
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)

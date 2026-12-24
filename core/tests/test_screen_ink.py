@@ -5,10 +5,12 @@ import struct
 import tempfile
 import time
 import unittest
+from unittest import mock
 import zlib
 
 from core import screen_ink
 
+MAX_SEGMENTS, MAX_SPANS = 2000, 60_000
 
 FIXTURE = Path(__file__).parent / "fixtures" / "screen_ink_vectors.json"
 
@@ -69,21 +71,21 @@ class ScreenInkTests(unittest.TestCase):
                 radius = screen_ink.stroke_width(width, height) / 2
                 self.assertEqual(rows[y][(x + int(radius) - 1) * 4 + 3], 255)
 
-    def test_render_8000_points_finishes_within_three_seconds(self):
+    def test_a_straight_line_of_8000_points_is_joined_before_painting(self):
         points = tuple((index * screen_ink.SCALE // 7999, 5000) for index in range(8000))
-        started = time.perf_counter()
-        png = screen_ink.render_png((points,), 3840, 2160)
-        elapsed = time.perf_counter() - started
-        self.assertLess(elapsed, 3.0, f"render took {elapsed:.3f}s")
+        with mock.patch.object(screen_ink, "_segment", wraps=screen_ink._segment) as painted, \
+                mock.patch.object(screen_ink, "_fill_span", wraps=screen_ink._fill_span) as spans:
+            png = screen_ink.render_png((points,), 3840, 2160)
         self.assertGreater(len(png), 0)
+        self.assertLessEqual(painted.call_count, MAX_SEGMENTS)
+        self.assertLessEqual(spans.call_count, MAX_SPANS)
 
     def test_crafted_full_height_zigzag_is_refused_before_rasterising(self):
         zigzag = (tuple((0 if i % 2 else 10_000, 0 if i % 2 else 10_000) for i in range(8_000)),)
         self.assertGreater(screen_ink.render_rows(zigzag, 3840, 2160), screen_ink.MAX_RENDER_ROWS)
-        started = time.monotonic()
-        with self.assertRaises(ValueError):
+        with mock.patch.object(screen_ink, "_segment") as painted, self.assertRaises(ValueError):
             screen_ink.render_png(zigzag, 3840, 2160)
-        self.assertLess(time.monotonic() - started, 1.0)
+        painted.assert_not_called()
 
     def test_render_estimate_covers_both_end_discs_of_every_segment(self):
         short = (tuple((5000, 5000 if i % 2 else 6000) for i in range(8_000)),)

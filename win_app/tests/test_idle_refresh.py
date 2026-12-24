@@ -26,6 +26,7 @@ from core import protocol
 from core.desktop_context import DesktopContextFeed
 from core.return_edge import Rect
 from core.tests import responder_harness
+from core.tests import waiting
 from phone_features_fixture import phone_features
 from actions_on_fixture import actions_on_for
 
@@ -115,10 +116,10 @@ class IdleRefreshTest(unittest.TestCase):
 
         activity = LayoutActivity()
         self.app.installEventFilter(activity)
-        quiet_turns = 0
-        deadline = time.monotonic() + 0.5
+        quiet_turns = turns = 0
         try:
-            while quiet_turns < 2 and time.monotonic() < deadline:
+            while quiet_turns < 2 and turns < 200:
+                turns += 1
                 self.assertTrue(window.isVisible())
                 self.assertTrue(window.stack.currentWidget().isVisible())
                 before = activity.serial
@@ -127,7 +128,7 @@ class IdleRefreshTest(unittest.TestCase):
                 pending = any(timer.isActive() and timer.interval() == 0
                               for timer in window.findChildren(QTimer))
                 quiet_turns = quiet_turns + 1 if activity.serial == before and not pending else 0
-            self.assertEqual(quiet_turns, 2, "Visible window layout must settle within 500 ms")
+            self.assertEqual(quiet_turns, 2, "Visible window layout must settle within 200 turns")
         finally:
             self.app.removeEventFilter(activity)
 
@@ -277,6 +278,14 @@ class IdleRefreshTest(unittest.TestCase):
             self.assertFalse(self.window.isVisible())
             sync.assert_called_once_with()
 
+    def test_coming_to_the_front_checks_sound_permissions_again(self):
+        self.window.audio_service = service = Mock(spec=["recheck_permissions"])
+        self.addCleanup(setattr, self.window, "audio_service", None)
+        for active, calls in ((False, 0), (True, 1)):
+            with patch.object(self.window, "isActiveWindow", return_value=active):
+                self.window.changeEvent(QEvent(QEvent.Type.ActivationChange))
+            self.assertEqual(service.recheck_permissions.call_count, calls)
+
     def test_corrupt_settings_notification_stops_mobile_services(self):
         context, zone = Mock(), Mock()
         self.window.desktop_context, self.window.phone_zone = context, zone
@@ -387,12 +396,12 @@ class IdleRefreshTest(unittest.TestCase):
         self.window._sending_detail = "Connected after minimising"
         self.window.showNormal()
         self.assertEqual(self.window.send_hint.text(), "Connected after minimising")
-        deadline = time.monotonic() + 1.0
-        while self.window.refresh_timer.isActive() and time.monotonic() < deadline:
+        turns = 0
+        while self.window.refresh_timer.isActive() and turns < 20:
+            turns += 1
             self.assertTrue(self.window.refresh_timer.isSingleShot())
             self.assertEqual(self.window.refresh_timer.interval(), 0)
             self.app.processEvents()
-            time.sleep(0.01)
         self.assertFalse(self.window.refresh_timer.isActive())
 
     def test_local_action_timer_tracks_runtime_demand(self):
@@ -553,7 +562,7 @@ class IdleRefreshTest(unittest.TestCase):
                         and QRegion(row.rect()).subtracted(row.visibleRegion()).isEmpty() and bool(paints))
 
             # Layout fitting and its deferred reveal need separate event-loop turns.
-            deadline = time.monotonic() + 1.5
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while not fully_visible() and time.monotonic() < deadline:
                 QTest.qWait(10)
             self.assertTrue(fully_visible(), "candidate did not become visible and paint while idle")

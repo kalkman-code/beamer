@@ -15,6 +15,7 @@ import inject_hyprland
 import inject_portal
 import portal
 from core.tests.responder_harness import B, Initiator, Machine, entry
+from core.tests import waiting
 from portal_fakes import FakeBus, FakeDevice, FakeEi, wait_for
 from test_inject_portal import FakeKeymap, MemoryTokens, SESSION
 
@@ -159,6 +160,7 @@ class GH72Permissions(unittest.TestCase):
 
     def test_crossing_retries_a_transient_disconnect_with_saved_permission(self):
         self.ready()
+        self.bus.versions[portal.SESSION] = 1
         self.ei.feed(("disconnect",))
         wait_for(lambda: not self.remote._thread.is_alive(), what="the failed session to finish")
         self.remote._retry_at = 0
@@ -168,7 +170,7 @@ class GH72Permissions(unittest.TestCase):
 
         def create(_body):
             entered.set()
-            proceed.wait(2)
+            proceed.wait(waiting.HANG_SECONDS)
             return 0, {"session_handle": SESSION}
 
         self.bus.answers["CreateSession"] = create
@@ -176,7 +178,7 @@ class GH72Permissions(unittest.TestCase):
         self.bus.returns["ConnectToEIS"] = (99,)
         self.ei = FakeEi()
         self.refused()
-        self.assertTrue(entered.wait(1), "a later crossing must retry the saved session")
+        self.assertTrue(waiting.happened(entered), "a later crossing must retry the saved session")
         proceed.set()
         wait_for(self.remote.ready.is_set, what="restored receiving permission")
         route = self.link.take()

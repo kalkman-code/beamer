@@ -1,6 +1,5 @@
 """Hidden settings pages cost the window nothing: not on a switch, a resize or a zoom step."""
 from contextlib import ExitStack
-import time
 import unittest
 from unittest import mock
 
@@ -12,6 +11,7 @@ from tools.page_switch_benchmark import instructions
 import closed_rows
 import page_deck
 from core import ui_font
+from core.tests import waiting
 
 KEYS = kvm_bridge_app.pages.KEYS
 ENTERED = tuple(key for key in KEYS if key != "overview")
@@ -36,6 +36,7 @@ WORK = {
 }
 # The longest turn the idle window spends on preparing pages: 477 in 1.6.2, 457 now.
 IDLE_TURN = 480
+ANSWER_WORK = 290
 ALLOWANCE = 1.25
 
 
@@ -79,11 +80,8 @@ class PageDeckCase(unittest.TestCase):
     def layout(self, control):
         control.window.contentView().layoutSubtreeIfNeeded()
 
-    def until(self, condition, seconds=30):
-        deadline = time.monotonic() + seconds
-        while not condition() and time.monotonic() < deadline:
-            drain(.005)
-        self.assertTrue(condition())
+    def until(self, condition):
+        waiting.until(lambda: drain(.005) or condition())
 
     def settled(self, control):
         deck = control.page_deck
@@ -276,15 +274,14 @@ class ArrivingTests(PageDeckCase):
         content = control.window.contentView()
         raster(content)
         before = instructions()
-        started = time.process_time()
         control._sidebar_select("crossing")
         content.layoutSubtreeIfNeeded()
         raster(content)
-        spent = (time.process_time() - started) * 1000
+        self.assertNotIn("crossing", control.pages)
         if before is not None:
-            print(f"Mac cold click answered: {(instructions() - before) / 1e6:.0f} million instructions, "
-                  f"{spent:.0f} CPU ms", flush=True)
-        self.assertLess(spent, 100)
+            spent = (instructions() - before) / 1e6
+            print(f"Mac cold click answered: {spent:.0f} million instructions", flush=True)
+            self.assertLessEqual(spent, ANSWER_WORK * ALLOWANCE)
         self.until(lambda: control._requested_page is None)
         control._sidebar_select("overview")
         self.assertTrue(control.arriving_page.view.isHidden())

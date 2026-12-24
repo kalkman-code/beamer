@@ -29,21 +29,24 @@
   </recommends>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.4/assets/linux-overview.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.5/assets/linux-overview.png</image>
       <caption>See which machine has input and manage paired computers</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.4/assets/linux-crossing.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.5/assets/linux-crossing.png</image>
       <caption>Choose where input crosses between screens</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.4/assets/linux-design.png</image>
+      <image>https://raw.githubusercontent.com/kalkman-code/beamer/v1.6.5/assets/linux-design.png</image>
       <caption>Choose crossing styles and colours for screen edges and machine hand-offs</caption>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="@VERSION@" date="@DATE@" type="stable">
+      <description><p>Typing now goes only to the computer Beamer shows, also when a menu or the lock screen is open. Locking this computer brings your keyboard and mouse back.</p><p>Sound comes back by itself after a dropped connection or an unplugged device, with fewer drop-outs. Hearing the computer you control works as soon as the other person presses Allow. Unplug a screen and plug it back in, and your layout returns.</p></description>
+    </release>
+    <release version="1.6.4" date="2026-12-22">
       <description><p>On Wayland, coming back from the other computer no longer has a delay. A new Text size option on the App page makes the words larger, and the screen map on the Crossing page fits the window and zooms when you scroll.</p><p>The switch for resistance between your own screens works again. If you liked that resistance, turn it on after updating, under Crossing, Advanced edges. Includes a contributed fix for Hyprland clipboard.</p></description>
     </release>
     <release version="1.6.3" date="2026-12-18">

@@ -5,6 +5,7 @@ import types
 from unittest.mock import patch
 
 from win_app import screen_view_source as source
+from core.tests import waiting
 
 
 class LocalInputStub:
@@ -356,10 +357,10 @@ class ScreenViewSourceTests(unittest.TestCase):
             args=('Viewer', 'small', lambda *_: self.fail('stale approval dispatched'),
                   lambda: None))
         request_thread.start()
-        self.assertTrue(entered_picker.wait(2))
+        self.assertTrue(waiting.happened(entered_picker))
         controller.stop('local-cancel-during-picker')
         finish_picker.set()
-        request_thread.join(2)
+        waiting.ended(request_thread)
 
         self.assertFalse(request_thread.is_alive())
         self.assertEqual(scope_prompts, [])
@@ -522,7 +523,7 @@ class ScreenViewSourceTests(unittest.TestCase):
             target=controller.start,
             args=(approvals[0], lambda *_: None, lambda *_: None))
         start_thread.start()
-        self.assertTrue(start_entered.wait(2))
+        self.assertTrue(waiting.happened(start_entered))
 
         def stop_source():
             stop_entered.set()
@@ -530,15 +531,15 @@ class ScreenViewSourceTests(unittest.TestCase):
 
         stop_thread = threading.Thread(target=stop_source)
         stop_thread.start()
-        self.assertTrue(stop_entered.wait(2))
+        self.assertTrue(waiting.happened(stop_entered))
         self.assertNotIn('native-stop', events)
         release_start.set()
-        self.assertTrue(native_stop_entered.wait(2))
+        self.assertTrue(waiting.happened(native_stop_entered))
         with self.assertRaises(RuntimeError):
             controller.request_approval('Second viewer', 'small', lambda *_: None,
                                         lambda: None)
         release_native_stop.set()
-        start_thread.join(2)
+        waiting.ended(start_thread)
         stop_thread.join(2)
         self.assertFalse(start_thread.is_alive())
         self.assertFalse(stop_thread.is_alive())

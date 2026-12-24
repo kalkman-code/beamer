@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from core.tests import waiting
 
 
 # mac_app/instance_signal.py is the Mac app's AF_UNIX listener and subclasses this class at
@@ -52,21 +53,21 @@ class InstanceSignalIdleTests(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join, 1)
         self.addCleanup(server.close)
-        self.assertTrue(self.selecting.wait(1), 'instance listener did not start')
+        self.assertTrue(waiting.happened(self.selecting), 'instance listener did not start')
         return server, thread, activated
 
     def test_idle_listener_has_zero_timed_select_wakeups(self):
         server, thread, _activated = self.start_server()
         self.assertEqual(self.timeouts, [None], 'idle select must have no polling deadline')
         server.close()
-        thread.join(1)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
         self.assertFalse(self.path.exists())
 
     def test_request_wakes_idle_listener_without_changing_activation(self):
         _server, _thread, activated = self.start_server()
-        self.assertTrue(instance_signal.request_running_instance(self.path, timeout=1))
-        self.assertTrue(activated.wait(1), 'activation request did not wake idle listener')
+        self.assertTrue(instance_signal.request_running_instance(self.path, timeout=waiting.HANG_SECONDS))
+        self.assertTrue(waiting.happened(activated), 'activation request did not wake idle listener')
 
     def test_shell_request_response_and_socket_permissions_stay_unchanged(self):
         requests = []
@@ -77,7 +78,7 @@ class InstanceSignalIdleTests(unittest.TestCase):
 
         _server, _thread, activated = self.start_server(handle)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(1)
+            client.settimeout(waiting.HANG_SECONDS)
             client.connect(str(self.path))
             client.sendall(b'{"version":1,"op":"peers"}\n')
             with client.makefile('rb') as stream:
@@ -90,7 +91,7 @@ class InstanceSignalIdleTests(unittest.TestCase):
     def test_shutdown_wakes_idle_listener_and_close_is_idempotent(self):
         server, thread, activated = self.start_server()
         server.shutdown()
-        thread.join(1)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive(), 'shutdown did not wake idle select')
         self.assertFalse(activated.is_set(), 'shutdown must not look like a second launch')
         server.close()
@@ -106,11 +107,11 @@ class InstanceSignalIdleTests(unittest.TestCase):
         # shutdown wait even when the regression assertion fails.
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         try:
-            self.assertTrue(closed.wait(.2), 'close before serve_forever deadlocked')
+            self.assertTrue(waiting.happened(closed), 'close before serve_forever deadlocked')
         finally:
             worker.start()
-            worker.join(1)
-            closer.join(1)
+            waiting.ended(worker)
+            closer.join(waiting.HANG_SECONDS)
         self.assertFalse(closer.is_alive())
         self.assertFalse(worker.is_alive())
         self.assertFalse(self.path.exists())
@@ -130,18 +131,18 @@ class InstanceSignalIdleTests(unittest.TestCase):
         server.activate = activate
         clients = []
         try:
-            deadline = time.monotonic() + 1
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             for expected in range(1, 9):
                 client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 clients.append(client)
-                client.settimeout(1)
+                client.settimeout(waiting.HANG_SECONDS)
                 client.connect(str(self.path))
                 client.sendall(b'activate\n')
                 # Exercise the handler bound without overflowing the smaller kernel backlog.
                 with entered:
                     self.assertTrue(entered.wait_for(lambda: len(active) == expected,
                                     timeout=max(0, deadline - time.monotonic())),
-                                    'eight handlers did not enter within one second')
+                                    'eight handlers did not enter')
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as ninth:
                 ninth.settimeout(1)
                 ninth.connect(str(self.path))

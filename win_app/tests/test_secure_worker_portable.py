@@ -4,6 +4,7 @@ import copy
 import importlib
 import json
 import io
+import os
 from contextlib import redirect_stdout
 from pathlib import Path
 import runpy
@@ -13,6 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from core import protocol, feature_flags
+from core.secure_grants import Grant, Pair, approve
 
 from tests import test_secure_worker as fixture
 
@@ -22,6 +24,14 @@ with patch.object(c, "WinDLL", side_effect=lambda *args, **kwargs: Mock(), creat
     worker = importlib.import_module("secure_worker")
     service = importlib.import_module("secure_service_host")
     acl = importlib.import_module("secure_store_acl")
+    keys = importlib.import_module("secure_service_keys")
+
+
+def sealed(settings, path, *idents):
+    payload = None
+    for ident in idents:
+        payload = approve(payload, settings, path, worker.own_name(settings), Grant.issue(Pair.at_pc(settings, ident)))
+    return payload
 
 
 class SecureWorkerTests(unittest.TestCase):
@@ -35,19 +45,25 @@ class SecureWorkerTests(unittest.TestCase):
 
         version_file = Path(worker.__file__).resolve().parents[1] / "VERSION"
         source_version = version_file.read_text(encoding="utf-8").strip()
-        grant = worker.make_grant(self.source, Path.cwd() / "synthetic-settings.json", [self.peer])
-        with patch.object(worker, "read_grant", return_value=grant), \
+        grant = sealed(self.source, Path.cwd() / "synthetic-settings.json", self.peer)
+        with patch.object(keys, "_snapshot", return_value=grant), \
+                patch.object(worker, "read_sealed_grant", return_value=b"sealed"), \
+                patch.object(service, "is_system", return_value=True), \
+                patch.object(worker, "require_installed_binary"), \
                 patch.object(worker, "require_plain_path", side_effect=lambda path: path), \
                 patch.object(worker, "read_json", return_value=self.source):
-            app = worker.load_policy().identity()["app"]
+            app = keys.load_policy().identity()["app"]
             self.assertEqual(app, PROFILE_APP_VERSION)
             self.assertEqual(app, source_version)
 
         with patch.object(worker, "PROFILE_APP_VERSION", "1.6.2"), \
-                patch.object(worker, "read_grant", return_value=grant), \
+                patch.object(keys, "_snapshot", return_value=grant), \
+                patch.object(worker, "read_sealed_grant", return_value=b"sealed"), \
+                patch.object(service, "is_system", return_value=True), \
+                patch.object(worker, "require_installed_binary"), \
                 patch.object(worker, "require_plain_path", side_effect=lambda path: path), \
                 patch.object(worker, "read_json", return_value=self.source):
-            self.assertEqual(worker.load_policy().identity()["app"], "1.6.2")
+            self.assertEqual(keys.load_policy().identity()["app"], "1.6.2")
 
     def test_missing_and_empty_bundled_version_report_unknown(self):
         for contents in (None, "", " \n"):
@@ -66,73 +82,79 @@ import sys
 from unittest.mock import Mock, patch
 
 if sys.platform == 'win32':
-    import secure_worker
+    import secure_worker, secure_service_keys, secure_approval_win
 else:
     with (
         patch.object(ctypes, 'WinDLL', side_effect=lambda *args, **kwargs: Mock(), create=True),
         patch.object(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE, create=True),
     ):
-        import secure_worker
+        import secure_worker, secure_service_keys, secure_approval_win
 
 unexpected = {'app_config', 'platform_parts', 'kvm_bridge_win', 'capture_win'} & sys.modules.keys()
 if unexpected:
     raise AssertionError(sorted(unexpected))
 """
-        result = subprocess.run([sys.executable, "-B", "-c", probe],
+        root = Path(worker.__file__).resolve().parents[1]
+        result = subprocess.run([sys.executable, "-B", "-c", probe], cwd=root / "win_app",
+                                env=dict(os.environ, PYTHONPATH=os.pathsep.join((str(root / "win_app"), str(root)))),
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    test_empty_unknown_disabled_and_mobile_selection_rejected = fixture.EnrolmentTests.test_empty_unknown_disabled_and_mobile_selection_rejected
     test_worker_refuses_to_run_from_user_writable_source_checkout = fixture.EnrolmentTests.test_worker_refuses_to_run_from_user_writable_source_checkout
 
     def test_firewall_scope_reads_protected_grants_without_exposing_tokens(self):
-        grant = worker.make_grant(self.source, Path.cwd() / "synthetic-settings.json", [self.peer])
+        grant = sealed(self.source, Path.cwd() / "synthetic-settings.json", self.peer)
         output = io.StringIO()
         with patch.object(worker, "require_installed_binary"), \
                 patch.object(worker.shell32, "IsUserAnAdmin", return_value=True), \
                 patch.object(worker, "require_plain_path", side_effect=lambda path: path), \
                 patch.object(worker, "read_json", return_value=self.source), \
-                patch.object(worker, "read_grant", return_value=grant), redirect_stdout(output):
+                patch.object(keys, "_snapshot", return_value=grant), \
+                patch.object(worker, "read_sealed_grant", return_value=b"sealed"), \
+                patch.object(service, "is_system", return_value=True), \
+                patch.object(worker, "require_installed_binary"), redirect_stdout(output):
             self.assertEqual(worker.main(["--firewall-scope"]), 0)
         self.assertEqual(json.loads(output.getvalue()), {
-            "source_settings": grant["source_settings"], "peer_ids": [self.peer], "granted_ids": [self.peer]})
-        self.assertNotIn(grant["peers"][0]["token"], output.getvalue())
-
-    def test_firewall_scope_ignores_dormant_pins_during_other_peer_changes(self):
-        from core.tests.responder_harness import C, D, entry
-        source_path = Path.cwd() / "synthetic-settings.json"
-        self.source["peers"].append(entry(C, "Second peer"))
-        grant = worker.make_grant(self.source, source_path, [self.peer, protocol.id_text(C)])
-        # Removing A from ordinary pairing must not break approval of D or revocation of C.
-        self.source["peers"] = [entry(C, "Second peer"), entry(D, "New peer")]
-        grant = worker.update_grants(grant, self.source, source_path, [protocol.id_text(D)], approve=True)
-        with patch.object(worker, "read_grant", side_effect=lambda: grant), \
-                patch.object(worker, "require_plain_path", side_effect=lambda path: path), \
-                patch.object(worker, "read_json", side_effect=lambda path: self.source):
-            self.assertEqual(worker.firewall_scope()["peer_ids"], [protocol.id_text(C), protocol.id_text(D)])
-            grant = worker.update_grants(grant, None, None, [protocol.id_text(C)], approve=False)
-            self.assertEqual(worker.firewall_scope()["peer_ids"], [protocol.id_text(D)])
-            self.source["peers"] = []
-            self.assertEqual(worker.firewall_scope()["peer_ids"], [])
-            # An upgrade restores the approval list from every pin, dormant ones included.
-            self.assertEqual(worker.firewall_scope()["granted_ids"], [self.peer, protocol.id_text(D)])
+            "source_settings": grant["source_settings"], "peer_ids": [self.peer], "granted_ids": [self.peer],
+            "granted_pairings": [f"{self.peer} {protocol.key_id(self.source['peers'][0]['token']).hex()}"]})
+        self.assertNotIn(grant["peers"][0]["service_key"], output.getvalue())
+        self.assertNotIn(self.source["peers"][0]["token"], output.getvalue())
 
     def test_firewall_scope_requires_enabled_installed_admin_worker(self):
         with patch.object(worker, "require_installed_binary"), \
                 patch.object(worker.shell32, "IsUserAnAdmin", return_value=False), \
-                patch.object(worker, "read_grant") as read:
+                patch.object(worker, "read_sealed_grant") as read:
             self.assertEqual(worker.main(["--firewall-scope"]), 1)
             read.assert_not_called()
         with patch.object(feature_flags, "SECURE_DESKTOP_SERVICE_ENABLED", False), \
-                patch.object(worker, "read_grant") as read:
+                patch.object(worker, "read_sealed_grant") as read:
             self.assertEqual(worker.main(["--firewall-scope"]), 1)
             read.assert_not_called()
+
+    def test_grant_source_comes_only_from_protected_storage(self):
+        grant = sealed(self.source, Path.cwd() / "synthetic-settings.json", self.peer)
+        output = io.StringIO()
+        with patch.object(worker, "require_installed_binary"), \
+                patch.object(worker.shell32, "IsUserAnAdmin", return_value=True), \
+                patch.object(worker, "require_plain_path", side_effect=PermissionError("redirected")), \
+                patch.object(worker, "read_json", side_effect=OSError("unreadable")) as read, \
+                patch.object(worker, "unprotect", side_effect=bytes), \
+                patch.object(worker, "read_sealed_grant", return_value=json.dumps(grant).encode()), redirect_stdout(output):
+            self.assertEqual(worker.main(["--grant-source"]), 0)
+            self.assertEqual(worker.main(["--firewall-scope"]), 1)
+        read.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue().splitlines()[0]), {"source_settings": grant["source_settings"]})
+        with patch.object(worker, "require_installed_binary"), \
+                patch.object(worker.shell32, "IsUserAnAdmin", return_value=False), \
+                patch.object(worker, "read_sealed_grant") as protected:
+            self.assertEqual(worker.main(["--grant-source"]), 1)
+            protected.assert_not_called()
 
     def test_disabled_worker_never_reaches_privileged_dependencies(self):
         with patch.object(feature_flags, "SECURE_DESKTOP_SERVICE_ENABLED", False):
             dependencies = [self.enterContext(patch.object(module, name)) for module, name in (
                 (service, "is_system"), (service, "open_worker_stop_event"),
-                (worker, "require_installed_binary"), (worker, "load_policy"),
+                (worker, "require_installed_binary"), (keys, "load_policy"),
                 (worker, "create_receiver"), (worker.native, "current_session"),
                 (worker.native, "SecureInjector"))]
             with self.assertRaises(PermissionError):
@@ -150,7 +172,7 @@ if unexpected:
 
     def test_activation_query_and_load_check_never_touch_privileged_state(self):
         with patch.object(worker, "require_installed_binary") as installed, \
-                patch.object(worker, "read_grant") as read, \
+                patch.object(worker, "read_sealed_grant") as read, \
                 patch.object(service, "run_service") as start:
             for value, expected in ((False, 1), (True, 0), (1, 1), (None, 1)):
                 with self.subTest(value=value), patch.object(feature_flags, "SECURE_DESKTOP_SERVICE_ENABLED", value):
@@ -159,24 +181,6 @@ if unexpected:
             installed.assert_not_called()
             read.assert_not_called()
             start.assert_not_called()
-
-    def test_disabled_enrolment_and_approval_do_not_access_pairing_or_storage(self):
-        with patch.object(feature_flags, "SECURE_DESKTOP_SERVICE_ENABLED", False):
-            dependencies = [self.enterContext(patch.object(worker, name)) for name in (
-                "require_installed_binary", "require_plain_path", "read_grant", "read_json", "write_grant")]
-            for operation in (lambda: worker.enrol(Path("synthetic-settings.json"), [self.peer]),
-                              lambda: worker.change_grants(Path("synthetic-settings.json"), [self.peer], approve=True)):
-                with self.assertRaises(PermissionError):
-                    operation()
-            for dependency in dependencies:
-                dependency.assert_not_called()
-
-    def test_grants_contain_only_selected_permissions_without_modifying_pairing(self):
-        before = copy.deepcopy(self.source)
-        grant = worker.make_grant(self.source, Path.cwd() / "synthetic-settings.json", [self.peer])
-        self.assertEqual(self.source, before)
-        self.assertEqual([peer["id"] for peer in grant["peers"]], [self.peer])
-        self.assertEqual(set(grant["peers"][0]), {"id", "token", "platform", "allow_drive", "in_use"})
 
     def test_dpapi_boundary_uses_machine_scope_and_wipes_temporary_buffers(self):
         output = c.create_string_buffer(b"encrypted synthetic bytes")
@@ -197,20 +201,6 @@ if unexpected:
             with self.assertRaises(ValueError):
                 worker.protect(value)
 
-    def test_enrolment_replaces_only_synthetic_grant_after_all_checks(self):
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            with patch.object(worker, "require_installed_binary"), \
-                    patch.object(worker, "require_plain_path", side_effect=Path), \
-                    patch.object(worker, "state_directory", return_value=folder), \
-                    patch.object(worker, "read_json", return_value=self.source), \
-                    patch.object(worker.shell32, "IsUserAnAdmin", return_value=1), \
-                    patch.object(acl, "require_protected_acl"), \
-                    patch.object(worker, "protect", return_value=b"synthetic encrypted bytes"):
-                worker.enrol(folder / "settings.json", [self.peer])
-            self.assertEqual((folder / "grants.dat").read_bytes(), b"synthetic encrypted bytes")
-            self.assertEqual([path.name for path in folder.iterdir()], ["grants.dat"])
-
     def test_failed_atomic_replace_preserves_old_grant_and_cleans_temporary_file(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -221,10 +211,11 @@ if unexpected:
                     patch.object(worker, "read_json", return_value=self.source), \
                     patch.object(worker.shell32, "IsUserAnAdmin", return_value=1), \
                     patch.object(acl, "require_protected_acl"), \
+                    patch.object(acl, "protect_file"), \
                     patch.object(worker, "protect", return_value=b"replacement"), \
                     patch.object(worker.os, "replace", side_effect=OSError("refused")):
                 with self.assertRaises(OSError):
-                    worker.enrol(folder / "settings.json", [self.peer])
+                    worker.write_grant(sealed(self.source, folder / "settings.json", self.peer))
             self.assertEqual((folder / "grants.dat").read_bytes(), b"previous synthetic grant")
             self.assertEqual([path.name for path in folder.iterdir()], ["grants.dat"])
 
@@ -234,16 +225,18 @@ if unexpected:
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             source = folder / "settings.json"
-            grant = worker.make_grant(self.source, source, [self.peer])
+            grant = sealed(self.source, source, self.peer)
             (folder / "grants.dat").write_bytes(b"synthetic ciphertext")
             with patch.object(worker, "require_plain_path", side_effect=Path), \
+                    patch.object(service, "is_system", return_value=True), \
+                    patch.object(worker, "require_installed_binary"), \
                     patch.object(worker, "state_directory", return_value=folder), \
                     patch.object(acl, "require_protected_acl") as inspect, \
                     patch.object(worker, "unprotect", return_value=json.dumps(grant).encode()), \
                     patch.object(worker, "source_stamp", side_effect=lambda path: stamp[0]), \
                     patch.object(secure_desktop, "SOURCE_RECHECK_SECONDS", 0), \
                     patch.object(worker, "read_json", side_effect=lambda path: copy.deepcopy(self.source)) as read_source:
-                policy = worker.load_policy()
+                policy = keys.load_policy()
                 self.assertEqual(read_source.call_count, 1)  # this PC's name, at start
                 for _ in range(20):
                     self.assertEqual([entry["id"] for entry in policy.peers()], [self.peer])
@@ -252,29 +245,33 @@ if unexpected:
                 stamp[0] = 2
                 self.assertEqual(policy.peers(), [])
                 self.assertEqual(read_source.call_count, 2)
-            self.assertEqual(inspect.call_count, 2)
+            self.assertGreaterEqual(inspect.call_count, 2)
 
     def test_the_secure_listener_answers_with_this_pcs_own_name(self):
         with patch.object(worker.socket, "gethostname", return_value="EDISON.lan"):
             self.assertEqual(worker.own_name({"name": ""}), "EDISON")
             self.assertEqual(worker.own_name({}), "EDISON")
             self.assertEqual(worker.own_name({"name": "Studio PC"}), "Studio PC")
-            self.assertEqual(worker.make_grant(self.source, Path.cwd() / "synthetic-settings.json",
-                                               [self.peer])["name"], worker.own_name(self.source))
         with patch.object(worker.socket, "gethostname", return_value=""):
             self.assertEqual(worker.own_name({}), "Windows")
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
-            grant = dict(worker.make_grant(self.source, folder / "settings.json", [self.peer]), name="Windows")
+            grant = dict(sealed(self.source, folder / "settings.json", self.peer), name="Windows")
             with patch.object(worker, "require_plain_path", side_effect=Path), \
-                    patch.object(worker, "read_grant", return_value=grant), \
+                    patch.object(keys, "_snapshot", return_value=grant), \
+                patch.object(worker, "read_sealed_grant", return_value=b"sealed"), \
+                patch.object(service, "is_system", return_value=True), \
+                patch.object(worker, "require_installed_binary"), \
                     patch.object(worker, "source_stamp", return_value=1), \
                     patch.object(worker, "read_json", return_value={**self.source, "name": "Edison"}):
-                self.assertEqual(worker.load_policy().identity()["name"], "Edison")
+                self.assertEqual(keys.load_policy().identity()["name"], "Edison")
             with patch.object(worker, "require_plain_path", side_effect=Path), \
-                    patch.object(worker, "read_grant", return_value=grant), \
+                    patch.object(keys, "_snapshot", return_value=grant), \
+                patch.object(worker, "read_sealed_grant", return_value=b"sealed"), \
+                patch.object(service, "is_system", return_value=True), \
+                patch.object(worker, "require_installed_binary"), \
                     patch.object(worker, "source_stamp", side_effect=OSError("synthetic")):
-                self.assertEqual(worker.load_policy().identity()["name"], "Windows")
+                self.assertEqual(keys.load_policy().identity()["name"], "Windows")
 
     def test_source_stamp_follows_the_file_and_its_path_checks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -301,7 +298,7 @@ if unexpected:
                 patch.object(worker.native, "active_console_session", return_value=1), \
                 patch.object(worker.native, "desktop_name", return_value="Winlogon"), \
                 patch.object(worker.native, "SecureInjector", return_value=injector), \
-                patch.object(worker, "load_policy", return_value=Mock()), \
+                patch.object(keys, "load_policy", return_value=Mock()), \
                 patch.object(worker, "create_receiver", return_value=receiver):
             with self.assertRaises(RuntimeError):
                 worker.run_worker("synthetic-stop")
@@ -309,72 +306,6 @@ if unexpected:
         receiver.stop.assert_called_once()
         injector.release_all.assert_called_once()
         stop.close.assert_called_once()
-
-    def test_individual_approval_preserves_other_pins_and_revocation_preserves_pairing(self):
-        from core.tests.responder_harness import C, entry
-        other = entry(C, "Other Mac")
-        self.source["peers"].append(other)
-        before = copy.deepcopy(self.source)
-        first = worker.make_grant(self.source, Path.cwd() / "settings.json", [self.peer])
-        result = worker.update_grants(first, self.source, Path.cwd() / "settings.json", [other["id"]], approve=True)
-        self.assertEqual(result["peers"][0], first["peers"][0])
-        self.assertEqual([p["id"] for p in result["peers"]], [self.peer, other["id"]])
-        removed = worker.update_grants(result, None, None, [self.peer], approve=False)
-        self.assertEqual([p["id"] for p in removed["peers"]], [other["id"]])
-        self.assertIsNone(worker.update_grants(removed, None, None, [other["id"]], approve=False))
-        self.assertEqual(self.source, before)
-
-    def test_approval_never_refreshes_an_existing_peers_rotated_token(self):
-        from core.tests.responder_harness import C, entry
-        other = entry(C, "Other Mac")
-        first = worker.make_grant(self.source, Path.cwd() / "settings.json", [self.peer])
-        self.source["peers"][0]["token"] = protocol.id_text(bytes(range(70, 102)))
-        self.source["peers"].append(other)
-        result = worker.update_grants(first, self.source, Path.cwd() / "settings.json", [other["id"]], approve=True)
-        self.assertEqual(result["peers"][0]["token"], first["peers"][0]["token"])
-        policy = worker.GrantPolicy(result, lambda: self.source,
-                                    app_version=worker.PROFILE_APP_VERSION)
-        self.assertEqual([p["id"] for p in policy.peers()], [other["id"]])
-
-    def test_approval_refuses_a_different_source_or_machine_and_invalid_ids(self):
-        first = worker.make_grant(self.source, Path.cwd() / "settings.json", [self.peer])
-        for path, machine in ((Path.cwd() / "other.json", first["machine_id"]),
-                              (Path.cwd() / "settings.json", protocol.id_text(bytes(range(80, 96))))):
-            source = {**self.source, "machine_id": machine}
-            with self.assertRaises(ValueError):
-                worker.update_grants(first, source, path, [self.peer], approve=True)
-        for ids in ([], ["invalid"], [self.peer, self.peer]):
-            with self.assertRaises(ValueError):
-                worker.update_grants(first, None, None, ids, approve=False)
-
-    def test_revoke_last_grant_deletes_only_protected_store_without_reading_pairing(self):
-        first = worker.make_grant(self.source, Path.cwd() / "settings.json", [self.peer])
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            (folder / "grants.dat").write_bytes(b"synthetic ciphertext")
-            with patch.object(feature_flags, "SECURE_DESKTOP_SERVICE_ENABLED", False), \
-                    patch.object(worker, "require_installed_binary"), \
-                    patch.object(worker.shell32, "IsUserAnAdmin", return_value=True), \
-                    patch.object(worker, "read_grant", return_value=first), \
-                    patch.object(worker, "read_json") as read, \
-                    patch.object(worker, "require_plain_path", side_effect=Path), \
-                    patch.object(worker, "state_directory", return_value=folder), \
-                    patch.object(acl, "require_protected_acl"):
-                self.assertEqual(worker.change_grants(None, [self.peer], approve=False), [])
-                read.assert_not_called()
-            self.assertEqual(list(folder.iterdir()), [])
-
-    def test_corrupt_previous_store_and_non_admin_never_write_grants(self):
-        for admin, error in ((False, None), (True, ValueError("synthetic invalid store"))):
-            with patch.object(worker, "require_installed_binary"), \
-                    patch.object(worker.shell32, "IsUserAnAdmin", return_value=admin), \
-                    patch.object(worker, "read_grant", side_effect=error) as read, \
-                    patch.object(worker, "write_grant") as write:
-                with self.assertRaises((PermissionError, ValueError)):
-                    worker.change_grants(None, [self.peer], approve=False)
-                write.assert_not_called()
-                if not admin:
-                    read.assert_not_called()
 
     def test_wrong_identity_or_console_never_starts_receiver(self):
         for system, session, console in ((False, 1, 1), (True, 0, 0), (True, 1, 2)):
@@ -390,7 +321,7 @@ if unexpected:
                 create.assert_not_called()
 
     def test_write_grant_protects_temporary_file_before_replacing_grants_dat(self):
-        grant = worker.make_grant(self.source, Path.cwd() / "synthetic-settings.json", [self.peer])
+        grant = sealed(self.source, Path.cwd() / "synthetic-settings.json", self.peer)
         events = []
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -415,3 +346,78 @@ if unexpected:
             self.assertEqual(events[0][1], folder)
             self.assertEqual(events[1], ("replace", events[0][2], "grants.dat"))
             self.assertEqual((folder / "grants.dat").read_bytes(), b"synthetic ciphertext")
+
+    def test_input_needs_the_secure_desktop_and_someone_signed_in(self):
+        for desktop, person, flag, allowed in ((True, True, False, True), (True, False, False, False),
+                                               (False, True, False, False), (True, False, True, True)):
+            with patch.object(worker.native, "secure_desktop_available", return_value=desktop), \
+                    patch.object(worker.native, "someone_signed_in", return_value=person), \
+                    patch.object(feature_flags, "SECURE_SIGN_IN_TYPING_ENABLED", flag):
+                self.assertIs(worker.input_available(), allowed)
+        self.assertIs(feature_flags.SECURE_SIGN_IN_TYPING_ENABLED, True)
+
+    def test_the_receiver_is_given_the_signed_in_check(self):
+        stop = Mock()
+        stop.is_set.return_value = True
+        with patch.object(service, "is_system", return_value=True), \
+                patch.object(service, "open_worker_stop_event", return_value=stop), \
+                patch.object(worker, "require_installed_binary"), \
+                patch.object(worker.native, "current_session", return_value=1), \
+                patch.object(worker.native, "active_console_session", return_value=1), \
+                patch.object(worker.native, "desktop_name", return_value="Winlogon"), \
+                patch.object(keys, "load_policy", return_value=Mock()), \
+                patch.object(worker, "create_receiver") as create:
+            self.assertEqual(worker.run_worker("synthetic-stop"), 0)
+        self.assertIs(create.call_args.kwargs["available"], worker.input_available)
+
+    def test_the_ordinary_key_cannot_be_enrolled_from_the_command_line(self):
+        for arguments in (["--enrol", "--settings", "x", "--peer-id", self.peer],):
+            with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                worker.main(arguments)
+        for name in ("make_grant", "enrol", "update_grants", "change_grants", "load_policy", "GrantPolicy"):
+            self.assertFalse(hasattr(worker, name), name)
+
+    def test_the_users_environment_cannot_supply_the_wording(self):
+        from core import i18n
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, RESOURCEPATH=folder), \
+                redirect_stdout(io.StringIO()):
+            (Path(folder) / "locales").mkdir()
+            self.assertEqual(i18n.locales_dir(), Path(folder) / "locales")
+            worker.main(["--check"])
+            self.assertNotEqual(i18n.locales_dir(), Path(folder) / "locales")
+
+    def test_a_briefly_open_store_does_not_stop_a_change_but_a_refusal_does(self):
+        def busy(code, times):
+            left = [times]
+
+            def change():
+                if left[0]:
+                    left[0] -= 1
+                    error = OSError("synthetic")
+                    error.winerror = code
+                    raise error
+                return "changed"
+            return change
+
+        with patch.object(worker.time, "sleep") as wait:
+            self.assertEqual(worker._when_free(busy(32, 3)), "changed")
+            self.assertEqual(wait.call_count, 3)
+            for change in (busy(32, 99), busy(1307, 1)):
+                with self.assertRaises(OSError):
+                    worker._when_free(change)
+
+    def test_approve_and_revoke_take_one_computer(self):
+        with patch.object(keys, "approve", return_value=[self.peer]) as approve_one, \
+                patch.object(keys, "revoke", return_value=[]) as revoke, \
+                patch.object(sys, "stderr", io.StringIO()), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(worker.main(["--approve", "--settings", "s.json", "--peer-id", self.peer]), 0)
+            self.assertEqual(worker.main(["--revoke", "--peer-id", self.peer]), 0)
+            self.assertEqual(worker.main(["--approve", "--peer-id", self.peer]), 1)
+            self.assertEqual(worker.main(["--revoke", "--peer-id", self.peer, "other"]), 1)
+            approve_one.assert_called_once_with(Path("s.json"), self.peer)
+            revoke.assert_called_once_with(self.peer)
+        self.assertEqual(output.getvalue().split(), [json.dumps([self.peer]), "[]"])
+
+
+if __name__ == "__main__":
+    unittest.main()

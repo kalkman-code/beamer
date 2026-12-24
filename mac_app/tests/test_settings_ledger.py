@@ -24,6 +24,7 @@ from core import phone_layout
 from core import feature_flags
 from core.tests.phone_features import phone_features
 from core.row_descriptions import SETTINGS_ROW_HEIGHT
+from core.tests import waiting
 
 
 PHONE = "AQEBAQEBAQEBAQEBAQEBAQ"
@@ -76,10 +77,9 @@ class SettingsLedgerAcceptanceTests(unittest.TestCase):
 
     def _wait_out_save_pause(self):
         # A change is written once its control has been still for 0.3 s (_changed). Deferred work
-        # left by earlier windows can hold the run loop, so wait for the write, up to 5 s.
         import time
         self._run_loop(0.4)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while self.window._save_pending and time.monotonic() < deadline:
             self._run_loop(0.05)
 

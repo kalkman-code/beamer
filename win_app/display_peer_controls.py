@@ -10,9 +10,9 @@ from feature_details import details
 
 
 REASONS = {
-    "input_mode_split": N_('Choose Keyboard and mouse in Input to send before hosting a VM screen.'),
-    "inputs_kept_local": N_('Remove inputs from Stays here before hosting a VM screen.'),
-    "input_settings_unavailable": N_("Input settings are unavailable. Restore Keyboard and mouse with no inputs in Stays here."),
+    "input_mode_split": N_('In Keys & mouse, set Send from this computer to Keyboard and mouse before hosting a VM screen.'),
+    "inputs_kept_local": N_('Clear Keep keys and mouse buttons on this computer before hosting a VM screen.'),
+    "input_settings_unavailable": N_("Input settings are unavailable. Choose Keyboard and mouse and clear Keep keys and mouse buttons on this computer."),
     "platform_unsupported": N_('VM screen hosting is unavailable on Wayland. Use an X11 session.'),
     "host_topology_changed": N_('Host screens changed. Assign the screen again.'),
     "guest_topology_changed": N_('Guest screens changed. Assign the screen again.'),

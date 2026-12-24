@@ -6,11 +6,13 @@ from types import SimpleNamespace
 
 from core import clipboard, link as link_module, owner, protocol, receiver
 from core.owner import Send, SendClipboard, SetClipboard
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, Machine, Settings, entry, reset_receiver_cursor, wait_for
 from core.tests.test_link import Side
 from core.tests.test_owner import Clock
 
 
+@made_up_time.each_test
 class OutboxPurgeTests(unittest.TestCase):
     def test_outbound_link_discard_clipboard_drops_clipboard_but_keeps_input_control_and_files(self):
         side = Side()
@@ -85,6 +87,7 @@ class OutboxPurgeTests(unittest.TestCase):
         self.assertEqual(list(peer_link.bulk_outbox), [file_msg])
 
 
+@made_up_time.each_test
 class OwnerClipboardEpochTests(unittest.TestCase):
     def test_rapid_off_on_toggle_invalidates_prior_send_epoch(self):
         clock = Clock()
@@ -129,6 +132,7 @@ class OwnerClipboardEpochTests(unittest.TestCase):
         self.assertEqual(model._clipboard_at, set())
 
 
+@made_up_time.each_test
 class ReceiverClipboardToggleTests(unittest.TestCase):
     def _make_responder(self):
         class Adapter:

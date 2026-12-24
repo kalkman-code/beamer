@@ -8,6 +8,9 @@
       "ready_seconds": 4
     }
   },
+  "darwin/mac-startup-work": {
+    "instructions": 15000000000
+  },
   "win32/qt-wakeups": {
     "min_seconds": 599,
     "cpu_one_core_percent": 0.5,

@@ -3,12 +3,14 @@
 import unittest
 
 from core import headless_media, protocol
+from core.tests import made_up_time
 from core.tests.test_audio_link_hooks import AudioHooks
 from core.tests.responder_harness import B, CAPS, HERE, Machine, entry, wait_for
 from core.tests.test_link import Side
 from core.tests.test_headless_media_security import MODE
 
 
+@made_up_time.each_test
 class HeadlessLinkTests(unittest.TestCase):
     def connection(self):
         inbound, outbound = AudioHooks(), AudioHooks()

@@ -184,6 +184,7 @@ class IdleWorkBudget(unittest.TestCase):
             _peer_too_old=lambda: False, panel=SimpleNamespace(shortcut_destination=lambda: 'last'),
             # 9af622f8a reads the Screen Recording grant through ControlWindow._grant, once per refresh.
             _grant=lambda name: name == 'screen_recording',
+            _listen_fault=lambda: None,
             _audio_permissions_available=lambda: False,
             _audio_permission_state=lambda _name: 'ready')
         args = (window, 'idle', (), ('one', None, False), True, True, True, ('Ready', 'ready', False), True)

@@ -1,11 +1,15 @@
 """Installer preparation against synthetic bundles and injected native command results."""
 
 import hashlib
+import os
 from pathlib import Path
 import plistlib
+import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -114,14 +118,168 @@ class MacUpdateInstallTests(unittest.TestCase):
     def test_rollback_relaunch_requires_ready_exited_requester_and_verified_original(self):
         prepared = self.prepare()
         self.addCleanup(prepared.cleanup)
-        cleanup = prepared.helper.read_text().split("cleanup() {", 1)[1].split("\n}", 1)[0]
-        self.assertIn('[ "$installed" -eq 0 ] && [ -f "$workdir/ready" ]', cleanup)
-        self.assertIn('! /bin/kill -0 "$pid" 2>/dev/null', cleanup)
-        self.assertIn('verify "$target" "$old_version"', cleanup)
-        self.assertIn('test "$(/usr/bin/stat -f \'%d:%i\' "$target")" = "$identity"', cleanup)
+        script = prepared.helper.read_text()
+        cleanup = script.split("cleanup() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('[ -f "$workdir/ready" ]', cleanup)
+        self.assertIn('! /bin/kill -0 "$pid" 2>/dev/null && verify "$target" "$old_version" '
+                      '&& original "$target"', cleanup)
         self.assertEqual(cleanup.count('/usr/bin/open -a "$target"'), 1)
-        self.assertLess(cleanup.index('/bin/mv "$previous" "$target"'),
-                        cleanup.index('verify "$target" "$old_version"'))
+        self.assertLess(cleanup.index("restore ||"), cleanup.index('verify "$target" "$old_version"'))
+        self.assertTrue(script.endswith("start_new\ninstalled=1\n"))
+
+    def run_helper(self, *, closes=True, tamper=False, new_app="stays", edit=lambda script: script):
+        tools = self.root / "tools"
+        tools.mkdir(exist_ok=True)
+        opened, started = self.root / "opened", self.root / "started"
+        log = self.home / "Library/Logs/Beamer/Beamer.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("quit requested: reason=update source=version=1.6.0-beta.16\n")
+        stand_in = """#!/bin/bash
+echo "$2" >>%s
+[ "$(cat "$2/Contents/Resources/VERSION")" = 1.6.0-beta.16 ] || exit 0
+seconds=20
+case %s in
+  refused) exit 1 ;;
+  unseen) exit 0 ;;
+  ends) seconds=0.3 ;;
+  crashes) seconds=0.3; echo "quit requested: reason=event-loop-exit" >>%s ;;
+  quits) seconds=0.3; echo "quit requested: reason=tray" >>%s ;;
+esac
+(exec -a "$2/Contents/MacOS/Beamer" /bin/sleep "$seconds") </dev/null >/dev/null 2>&1 &
+echo $! >>%s
+[ %s != errs ]
+""" % (shlex.quote(str(opened)), new_app, shlex.quote(str(log)), shlex.quote(str(log)),
+       shlex.quote(str(started)), new_app)
+        for name, body in (("codesign", '#!/bin/sh\nif [ "$1" = -dv ]; then echo TeamIdentifier=%s; '
+                                        'echo "Authority=Developer ID Application: Synthetic"; fi\n' % update_install.TEAM_ID),
+                           ("open", stand_in)):
+            (tools / name).write_text(body)
+            (tools / name).chmod(0o755)
+        requester = subprocess.Popen(["/bin/sleep", "30"])
+        self.addCleanup(requester.wait)
+        self.addCleanup(requester.kill)
+        prepared = update_install.prepare_update(self.asset, "1.6.0-beta.16", self.digest,
+            self.target, pid=requester.pid, runner=self.runner, popen=self.popen)
+        script = prepared.helper.read_text()
+        for original, replacement in (('[ "$attempt" -lt 1500 ]', '[ "$attempt" -lt 10 ]'),
+                                      ("/bin/sleep 0.5", "/bin/sleep 0.05"),
+                                      ("/usr/bin/codesign", shlex.quote(str(tools / "codesign"))),
+                                      ("/usr/bin/open", shlex.quote(str(tools / "open")))):
+            self.assertIn(original, script)
+            script = script.replace(original, replacement)
+        prepared.helper.write_text(edit(script))
+        helper = subprocess.Popen(["/bin/sh", str(prepared.helper)])
+        self.helper, self.stage = prepared.helper, prepared.stage
+        ready = prepared.helper.parent / "ready"
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(ready.exists())
+        if tamper:
+            (prepared.stage / "Beamer.app/Contents/Resources/VERSION").write_text("9.9.9\n")
+        if closes:
+            requester.kill()
+            requester.wait()
+        result = helper.wait(timeout=60)
+        for pid in started.read_text().split() if started.exists() else []:
+            command = subprocess.run(["/bin/ps", "-wwo", "comm=", "-p", pid], capture_output=True, text=True).stdout
+            if command.strip() == str(self.target / "Contents/MacOS/Beamer"):
+                os.kill(int(pid), signal.SIGTERM)
+        version = (self.target / "Contents/Resources/VERSION").read_text().strip()
+        return result, version, opened.read_text().split() if opened.exists() else []
+
+    def test_a_new_app_that_does_not_keep_running_gives_way_to_the_old_one(self):
+        inode = self.target.stat().st_ino
+        for new_app in ("refused", "unseen", "ends", "crashes"):
+            with self.subTest(new_app=new_app):
+                (self.root / "opened").unlink(missing_ok=True)
+                result, version, opened = self.run_helper(new_app=new_app)
+                self.assertNotEqual(result, 0)
+                self.assertEqual(version, "1.6.0-beta.14")
+                self.assertEqual(self.target.stat().st_ino, inode)
+                self.assertEqual(opened, [str(self.target)] * 2)
+                self.assertFalse(self.stage.exists())
+                self.assertFalse((self.helper.parent / "Beamer-before.zip").exists())
+                self.assertEqual(update_install.take_failure("1.6.0-beta.14").version, "1.6.0-beta.16")
+
+    def test_a_new_app_that_runs_or_is_quit_on_request_stays_installed(self):
+        for new_app in ("quits", "errs"):
+            with self.subTest(new_app=new_app):
+                shutil.rmtree(self.target)
+                self.bundle(self.target, "1.6.0-beta.14")
+                (self.root / "opened").unlink(missing_ok=True)
+                result, version, opened = self.run_helper(new_app=new_app)
+                self.assertEqual(result, 0)
+                self.assertEqual(version, "1.6.0-beta.16")
+                self.assertEqual(opened, [str(self.target)])
+                self.assertFalse(self.stage.exists())
+                self.assertIsNone(update_install.take_failure("1.6.0-beta.14"))
+
+    def test_a_stopped_helper_never_moves_a_running_new_app(self):
+        result, version, _opened = self.run_helper(
+            edit=lambda script: script.replace('      limit=10; missing=0;', '      kill -TERM $$; limit=10; missing=0;'))
+        self.assertNotEqual(result, 0)
+        self.assertEqual(version, "1.6.0-beta.16")
+        self.assertIsNone(update_install.take_failure("1.6.0-beta.14"))
+
+    def test_a_killed_helper_leaves_one_complete_app(self):
+        for line, expected in (('if ! exchange "$staged" "$target"; then', "1.6.0-beta.14"),
+                               ('verify "$target" "$version"\nstart_new', "1.6.0-beta.16")):
+            with self.subTest(line=line):
+                shutil.rmtree(self.target)
+                self.bundle(self.target, "1.6.0-beta.14")
+                result, version, opened = self.run_helper(
+                    edit=lambda script: script.replace(line, "kill -KILL $$\n" + line))
+                self.assertEqual(result, -signal.SIGKILL)
+                self.assertEqual(version, expected)
+                self.assertEqual(opened, [])
+                self.assertEqual(update_install.take_failure(version) is None, version == "1.6.0-beta.16")
+
+    def test_a_note_already_in_place_is_kept_when_no_new_one_can_be_written(self):
+        result, version, _opened = self.run_helper(tamper=True, edit=lambda script: script.replace(
+            "  set +e", "  set +e; rm -f \"$workdir/failure\""))
+        self.assertNotEqual(result, 0)
+        self.assertEqual(version, "1.6.0-beta.14")
+        self.assertEqual(update_install.take_failure("1.6.0-beta.14").version, "1.6.0-beta.16")
+
+    def test_a_disk_that_cannot_exchange_folders_still_updates_and_rolls_back(self):
+        for new_app, expected in (("refused", "1.6.0-beta.14"), ("stays", "1.6.0-beta.16")):
+            with self.subTest(new_app=new_app):
+                _result, version, _opened = self.run_helper(
+                    new_app=new_app, edit=lambda script: script.replace("/usr/bin/osascript", "/usr/bin/false"))
+                self.assertEqual(version, expected)
+                self.assertFalse(self.stage.exists())
+
+    def test_a_failure_after_beamer_closes_is_reported_once_at_the_next_start(self):
+        result, version, opened = self.run_helper(tamper=True)
+        self.assertNotEqual(result, 0)
+        self.assertEqual(version, "1.6.0-beta.14")
+        self.assertEqual(opened, [str(self.target)])
+        self.assertEqual(update_install.take_failure("1.6.0-beta.14").version, "1.6.0-beta.16")
+        self.assertIsNone(update_install.take_failure("1.6.0-beta.14"))
+
+    def test_a_helper_that_gives_up_on_a_hung_beamer_is_reported_at_the_next_start(self):
+        result, version, opened = self.run_helper(closes=False)
+        self.assertNotEqual(result, 0)
+        self.assertEqual(version, "1.6.0-beta.14")
+        self.assertEqual(opened, [])
+        self.assertIsNotNone(update_install.take_failure("1.6.0-beta.14"))
+
+    def test_a_finished_update_reports_no_failure(self):
+        result, version, opened = self.run_helper()
+        self.assertEqual(result, 0)
+        self.assertEqual(version, "1.6.0-beta.16")
+        self.assertEqual(opened, [str(self.target)])
+        self.assertIsNone(update_install.take_failure("1.6.0-beta.14"))
+
+    def test_a_failure_note_for_a_version_already_installed_is_cleared_silently(self):
+        note = update_install._recovery_folder() / update_install._FAILURE_NOTE
+        note.parent.mkdir(parents=True)
+        for text in ("1.6.0-beta.16\n", "1.6.0-beta.15\n", "not a version\n"):
+            with self.subTest(text=text):
+                note.write_text(text)
+                self.assertIsNone(update_install.take_failure("1.6.0-beta.16"))
+                self.assertFalse(note.exists())
 
     def test_launch_waits_for_verified_ready_marker_and_is_single_use(self):
         prepared = self.prepare()
@@ -189,6 +347,54 @@ class MacUpdateInstallTests(unittest.TestCase):
         self.assertFalse(directory.exists())
         self.assertTrue(self.target.is_dir())
         self.assertEqual((self.target / "Contents/Resources/VERSION").read_text().strip(), "1.6.0-beta.14")
+
+    def test_an_app_this_user_cannot_move_is_refused_before_anything_is_staged(self):
+        self.target.chmod(0o555)
+        self.addCleanup(self.target.chmod, 0o755)
+        with self.assertRaisesRegex(update_install.UpdateInstallError, "cannot be replaced"):
+            self.prepare()
+        self.assertEqual(self.calls, [])
+
+    def recovery_folder(self, name, age, marked=True):
+        folder = self.home / "Library/Application Support/Beamer/UpdateRecovery" / name
+        folder.mkdir(parents=True)
+        (folder / "Beamer-before.zip").write_bytes(b"old app")
+        if marked:
+            (folder / update_install._MARKER).write_text(update_install._MARKER_CONTENT)
+        os.utime(folder, (time.time() - age,) * 2)
+        return folder
+
+    def test_preparing_an_update_removes_only_its_own_old_recovery_folders(self):
+        week = update_install.STALE_RECOVERY_SECONDS
+        stale = self.recovery_folder("update-stale", week + 60)
+        recent = self.recovery_folder("update-recent", week - 60)
+        unknown = self.recovery_folder("update-unknown", week + 60, marked=False)
+        mounted = self.recovery_folder("update-mounted", week + 60)
+        (mounted / "mount.noindex").mkdir()
+        os.utime(mounted, (time.time() - week - 60,) * 2)
+        for folder in (recent, unknown, mounted):
+            folder.parent.chmod(0o700)
+        with patch.object(update_install.os.path, "ismount",
+                          side_effect=lambda path: Path(path) == mounted / "mount.noindex"):
+            prepared = self.prepare()
+        self.addCleanup(prepared.cleanup)
+        self.assertFalse(stale.exists())
+        for folder in (recent, unknown, mounted):
+            self.assertTrue(folder.is_dir(), folder.name)
+
+    def test_preparing_an_update_removes_only_its_own_old_staging_folders(self):
+        week = update_install.STALE_RECOVERY_SECONDS
+        folders = {}
+        for name, age, marked in (("stale", week + 60, True), ("recent", week - 60, True), ("unknown", week + 60, False)):
+            folder = self.root / f".Beamer-update-{name}.noindex"
+            folder.mkdir()
+            if marked:
+                (folder / update_install._MARKER).write_text(update_install._MARKER_CONTENT)
+            os.utime(folder, (time.time() - age,) * 2)
+            folders[name] = folder
+        prepared = self.prepare()
+        self.addCleanup(prepared.cleanup)
+        self.assertEqual({name for name, folder in folders.items() if folder.exists()}, {"recent", "unknown"})
 
     def test_helper_launch_failure_cleans_unlaunched_private_files(self):
         self.popen.side_effect = OSError("cannot start helper")

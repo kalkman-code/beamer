@@ -1,5 +1,6 @@
 """Measure live Beam layers without creating an NSWindow or reading app settings."""
 
+import keychain_guard  # noqa: F401
 import argparse
 import json
 import logging

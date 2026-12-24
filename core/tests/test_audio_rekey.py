@@ -6,8 +6,10 @@ import threading
 from core import audio_wire, protocol
 from core.audio_wire import BURST_PACKETS
 from core.tests.test_audio_security import pair, A, B, C, STREAM
+from core.tests import made_up_time, waiting
 
 
+@made_up_time.each_test
 class AudioRekeyTests(unittest.TestCase):
     def setUp(self):
         self.now = 1.
@@ -108,9 +110,9 @@ class AudioRekeyTests(unittest.TestCase):
         with self.tx._lock:
             worker = threading.Thread(target=housekeeping)
             worker.start()
-            self.assertTrue(began.wait(1))
+            self.assertTrue(waiting.happened(began))
             self.assertFalse(sampled.wait(.03))
-        worker.join(1)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertTrue(sampled.is_set())
 

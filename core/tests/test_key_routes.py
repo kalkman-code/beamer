@@ -10,6 +10,7 @@ from unittest import mock
 
 from core import feature_flags, key_routes, peerlist, protocol, receiver
 from core.link import OutboundLink
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, HERE, TOKENS, Initiator, Machine, entry, wait_for
 
 
@@ -22,6 +23,7 @@ def native_capabilities():
     return feature_flags.headless_capabilities(ast.literal_eval(assignment.value))
 
 
+@made_up_time.each_test
 class KeyRoutes(unittest.TestCase):
     def setUp(self):
         self.assertTrue(callable(getattr(receiver.LinkResponder, "route_key", None)),
@@ -788,6 +790,7 @@ class KeyRoutes(unittest.TestCase):
         self.assertEqual(self.machine.injected(), [])
 
 
+@made_up_time.each_test
 class OneWayKeyRoutes(unittest.TestCase):
     def test_outbound_only_link_receives_grants_and_routes_without_focus(self):
         from core.tests.test_link import Side
@@ -975,6 +978,7 @@ class OneWayKeyRoutes(unittest.TestCase):
                     self.assertTrue(wait_for(lambda: link.live() and link._session is not old_session))
 
 
+@made_up_time.each_test
 class KeyRouteValidation(unittest.TestCase):
     def module(self):
         from core import key_routes

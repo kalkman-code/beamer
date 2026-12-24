@@ -92,8 +92,45 @@ class IdleRefreshTests(unittest.TestCase):
 
         window.refresh()
         self.assertEqual(window.input_status.text, 'Granted')
-        self.assertEqual((window.capture_status.text, window.capture_status.ink),
-                         ('Waiting for input capture to start.', 'ink_2'))
+        self.assertIn('Relaunch Beamer to use the keyboard', window.capture_status.text)
+
+    def test_accessibility_given_back_starts_capture_afresh_with_the_window_closed(self):
+        window = self.window
+        controller = window.controller
+        controller.event_tap, controller.tap_run_loop = object(), object()
+
+        def stopped(loop):
+            self.assertIs(loop, controller.tap_run_loop)
+            controller.event_tap = controller.tap_run_loop = None
+
+        with mock.patch.object(controller, 'quartz', SimpleNamespace(CFRunLoopStop=stopped)), \
+                mock.patch.object(controller, 'start_input_capture') as start, \
+                mock.patch.object(app.AppHelper, 'callLater', lambda _delay, call: call()):
+            window.accessibilityChanged_(None)
+            self.assertTrue(controller.input_ready)
+            with mock.patch.object(app, 'accessibility_granted', return_value=False):
+                window.accessibilityChanged_(None)
+            self.assertFalse(controller.input_ready)
+            start.assert_not_called()
+            window.accessibilityChanged_(None)
+            start.assert_called_once_with()
+
+    def test_locking_sleeping_or_changing_user_brings_input_home(self):
+        controller = self.window.controller
+        tray = SimpleNamespace(controller=controller, _local_action_session=mock.Mock(),
+                               _retry_deferred_audio_approval=mock.Mock(), session_front=mock.Mock())
+        workspace = app.AppKit
+        with mock.patch.object(controller, 'session_left') as left, mock.patch.object(app.AppHelper, 'callAfter'):
+            self.window.settingsScreenLocked_(None)
+            left.assert_called_once_with()
+            for name, comes_home in ((workspace.NSWorkspaceWillSleepNotification, True),
+                                     (workspace.NSWorkspaceSessionDidResignActiveNotification, True),
+                                     (workspace.NSWorkspaceScreensDidSleepNotification, False)):
+                with self.subTest(name=name):
+                    left.reset_mock()
+                    app.TrayApp._workspace_session_event(tray, name, True)
+                    self.assertEqual(left.called, comes_home)
+        tray.session_front.note.assert_called_once_with(False)
 
     def test_readiness_reports_missing_grant_even_if_a_tap_is_still_installed(self):
         window = self.window

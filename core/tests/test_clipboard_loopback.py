@@ -2,10 +2,12 @@
 import unittest
 
 from core import clipboard, protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, CAPS, HERE, Initiator, Machine, entry, wait_for
 from core.tests.test_clipboard import _png_with_padding
 
 
+@made_up_time.each_test
 class EncryptedClipboardTests(unittest.TestCase):
     def pair(self, rich=True):
         caps = tuple(CAPS) + ((clipboard.CAPABILITY,) if rich else ())

@@ -9,11 +9,13 @@ import logging
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 import types
 import unittest
 import weakref
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -25,7 +27,7 @@ import pages
 import settings_ledger
 from core import desk_zones, phone_zone, protocol, receiver
 from core import settings_sync, media_key_policy
-from core.tests import pngs
+from core.tests import pngs, waiting
 from bridge import (
     CONNECT_TIMEOUT_SECONDS,
     CROSSING_RETRY_SECONDS,
@@ -65,9 +67,8 @@ class AppTimerTests(unittest.TestCase):
         for _ in range(2):
             count = len(received)
             timer.start()
-            deadline = time.monotonic() + 1
-            while len(received) == count and time.monotonic() < deadline:
-                loop.runUntilDate_(Foundation.NSDate.dateWithTimeIntervalSinceNow_(0.01))
+            waiting.until(lambda: loop.runUntilDate_(Foundation.NSDate.dateWithTimeIntervalSinceNow_(0.01))
+                          or len(received) > count, "the timer never fired")
             self.assertGreater(len(received), count)
             self.assertIs(received[-1], timer)
             timer.stop()
@@ -502,6 +503,17 @@ class TranslatorTests(unittest.TestCase):
             FakeQuartz.kCGEventFlagsChanged, down_event, 0x00, self.key_map
         )
         self.assertTrue(second.is_down)
+
+    def test_modifiers_let_go_on_the_lock_screen_do_not_lower_the_next_capital(self):
+        control, command = FakeQuartz.kCGEventFlagMaskControl, FakeQuartz.kCGEventFlagMaskCommand
+        for keycode, flags in ((0x3B, control), (0x37, control | command)):
+            self.translator.key_result(FakeQuartz.kCGEventFlagsChanged, {
+                FakeQuartz.kCGKeyboardEventKeycode: keycode, "flags": flags}, 0x00, self.key_map)
+        capital = {FakeQuartz.kCGKeyboardEventKeycode: 0x00, "unicode": "A",
+                   "flags": FakeQuartz.kCGEventFlagMaskShift}
+        result = self.translator.key_result(FakeQuartz.kCGEventKeyDown, capital, 0x3D, self.key_map)
+        self.assertEqual(result.messages[0]["data"]["key"], "A")
+        self.assertEqual(self.translator.modifier_down, set())
 
     def test_mouse_delta_and_middle_button_match_wire_vocabulary(self):
         movement = {
@@ -1050,6 +1062,55 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(any("event tap is not receiving input" in line for line in said.output), said.output)
         self.assertTrue(link.live())
 
+    def test_a_key_let_go_on_the_lock_screen_is_typed_at_its_next_press(self):
+        controller = make_controller(self.clock, cleanup=self.addCleanup)
+        self.addCleanup(controller.stop_event.set)
+        link = bring_up(controller)
+
+        def work():
+            while not controller.outbound.empty():
+                controller._process_outbound(controller.outbound.get_nowait())
+            settle(controller)
+
+        self.assertTrue(controller.set_redirecting(True))
+        event = {FakeQuartz.kCGKeyboardEventKeycode: 0x00, "unicode": "a"}
+        controller._event_tap_callback(None, FakeQuartz.kCGEventKeyDown, event, None)
+        work()
+        controller.set_redirecting(False)
+        work()
+        self.assertTrue(controller.set_redirecting(True))
+        sent = len(link.sent)
+        controller._event_tap_callback(None, FakeQuartz.kCGEventKeyDown, event, None)
+        controller._event_tap_callback(None, FakeQuartz.kCGEventKeyUp, event, None)
+        work()
+        self.assertEqual([message["type"] for message in link.sent[sent:]
+                          if message["type"] in (protocol.MSG_KEYDOWN, protocol.MSG_KEYUP)],
+                         [protocol.MSG_KEYDOWN, protocol.MSG_KEYUP])
+
+    def test_typing_macos_keeps_from_beamer_does_not_stay_on_this_mac_unannounced(self):
+        class SecureInputQuartz(FakeQuartz):
+            @classmethod
+            def CGEventSourceSecondsSinceLastEventType(cls, source, event_type):
+                return 0.1 if event_type in (cls.kCGAnyInputEventType, cls.kCGEventKeyDown) else 0.4
+
+        secure = []
+        alerts = []
+        controller = make_controller(self.clock, quartz=SecureInputQuartz, cleanup=self.addCleanup,
+                                     secure_input=lambda: bool(secure))
+        controller.on_user_alert = lambda _title, message: alerts.append(message)
+        self.addCleanup(controller.stop_event.set)
+        bring_up(controller)
+        controller.event_tap = object()
+        self.assertTrue(controller.set_redirecting(True))
+        secure.append(True)
+        moved = {FakeQuartz.kCGMouseEventDeltaX: 1, FakeQuartz.kCGMouseEventDeltaY: 0}
+        for _ in range(20):
+            controller._event_tap_callback(None, FakeQuartz.kCGEventMouseMoved, moved, None)
+            self.clock.value += 0.5
+            controller._check_tap_watchdog()
+        self.assertFalse(controller.redirecting)
+        self.assertEqual(alerts, ["An app is keeping the keyboard to itself. Input returned to this Mac"])
+
     def test_first_input_after_a_pause_is_not_mistaken_for_a_dead_tap(self):
         # The HID system had the touch that ended a 14 s pause 18 ms before
         # the watchdog looked, and the tap had not been called with it yet.
@@ -1456,8 +1517,8 @@ class ControllerTests(unittest.TestCase):
         self.addCleanup(worker.join, 1.0)
         stopper.start()
         worker.start()
-        stopper.join(timeout=5.0)
-        worker.join(timeout=5.0)
+        waiting.ended(stopper)
+        waiting.ended(worker)
         self.assertFalse(stopper.is_alive(), "outbound.join() timed out after a bad message")
         self.assertFalse(worker.is_alive(), "_outbound_worker did not exit after stop_event.set()")
         self.assertFalse(self.controller.redirecting)
@@ -2716,9 +2777,7 @@ class CrossingWiringTests(unittest.TestCase):
         self.assertEqual(sent_home, [True])
         self.assertFalse(self.controller.redirecting)
         self.controller.set_receiving(False)
-        deadline = time.monotonic() + 2
-        while not self.controller.redirecting and time.monotonic() < deadline:
-            time.sleep(0.01)
+        waiting.until(lambda: self.controller.redirecting)
         self.assertTrue(self.controller.redirecting)
         focus = self._focuses()[0]["data"]
         self.assertEqual((focus["target"], focus["edge"], focus["offset"]), (protocol.id_text(PEER_ID), "left", 0.5))
@@ -3949,10 +4008,29 @@ class Wave12BridgeWiringTests(unittest.TestCase):
         stop_controller(ctrl)
         self.assertIn(("stop",), events)
 
+    def test_start_restores_awdl_left_down_by_a_crash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "awdl-lowered"
+            marker.touch()
+            with mock.patch("awdl_mac.hardware_mac.awdl_exists", return_value=True), \
+                    mock.patch("awdl_mac.hardware_mac.awdl_active", return_value=False), \
+                    mock.patch("awdl_mac.AwdlController._run_ifconfig", return_value=(True, False, "")) as run:
+                ctrl, _clock = self._controller(awdl_marker=marker)
+                recovered = threading.Event()
+                run.side_effect = lambda action: (recovered.set(), (True, False, ""))[1]
+                with mock.patch.object(ctrl, "_connection_worker"), mock.patch.object(ctrl, "_outbound_worker"), \
+                        mock.patch.object(ctrl, "_beam_results_worker"), mock.patch.object(ctrl, "_return_local"):
+                    ctrl.start()
+                    self.assertTrue(waiting.happened(recovered))
+                stop_controller(ctrl)
+            run.assert_called_once_with("up")
+            self.assertFalse(marker.exists())
+
     def test_audio_service_receives_focus_changes_on_move_home_and_receiving(self):
         focus_log = []
         audio = types.SimpleNamespace(
             available=False,
+            offered=False,
             on_focus_changed=lambda peer: focus_log.append(peer),
             close=lambda: None,
         )
@@ -4013,6 +4091,18 @@ class Wave12BridgeWiringTests(unittest.TestCase):
         server = types.SimpleNamespace()
         ctrl.responder = server
         self.assertEqual(server._cursor_centering_provider(), "always")
+
+    def test_bringing_input_home_from_here_centres_the_pointer_when_asked_to(self):
+        for centering, centred in (("off", False), ("shortcut", True), ("always", True)):
+            with self.subTest(centering=centering):
+                ctrl, _clock = self._controller(cfg=crossing_config(PAIRED_TOKEN, cursor_centering=centering))
+                ctrl._displays_cache = [(0, 0, 1920, 1080)]
+                ctrl._displays_at = ctrl.clock()
+                bring_up(ctrl, PEER_ID)
+                self.assertTrue(ctrl.set_redirecting(True))
+                FakeQuartz.reset_cursor_spies()
+                ctrl.set_redirecting(False)
+                self.assertEqual((960.0, 540.0) in FakeQuartz.warp_calls, centred)
 
     def test_centre_pointer_on_leave_mac_sender_and_responder_provider(self):
         # Default off: leaving Mac pins at the departure edge and does not warp to centre.

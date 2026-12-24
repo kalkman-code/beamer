@@ -1,6 +1,7 @@
 """Public Mac shortcuts and local pointer placement for the shared action runtime."""
 
 import copy
+import threading
 import time
 
 import Quartz
@@ -12,7 +13,7 @@ import desktop_mac
 import input_injector_mac
 import crossing
 import shell_windows_mac
-from core import local_actions, protocol, return_edge
+from core import local_actions, log_repeat, protocol, return_edge
 
 
 def motion_origin(previous, current, dx, dy, displays):
@@ -33,7 +34,7 @@ def motion_origin(previous, current, dx, dy, displays):
 
 
 class Backend:
-    LOG_INTERVAL = 60.0
+    LOG_INTERVAL = 300.0
 
     def __init__(self, controller):
         self.controller = controller
@@ -45,17 +46,48 @@ class Backend:
         self.reserved_ways = []
         self.suspended = False
         self._logged_at = {}
+        self._suppressed = {}
+        self._log_lock = threading.RLock()
+        log_repeat.register(self.flush_blocked)
 
     def _rate_limited_logger(self, reason):
         logger = getattr(self.controller, "logger", None)
         if logger is None:
             return None
-        now = time.monotonic()
-        last = self._logged_at.get(reason)
-        if last is not None and now - last < self.LOG_INTERVAL:
-            return None
-        self._logged_at[reason] = now
-        return logger
+        with self._log_lock:
+            now = time.monotonic()
+            last = self._logged_at.get(reason)
+            if last is not None and now - last < self.LOG_INTERVAL:
+                held = self._suppressed.setdefault(reason, dict(count=0, suspended=0, since=last))
+                held["count"] += 1
+                held["suspended"] += bool(self.suspended)
+                return None
+            self._logged_at[reason] = now
+            return logger
+
+    def _log_blocked(self, reason, message, *args):
+        with self._log_lock:
+            logger = self._rate_limited_logger(reason)
+            if logger is None:
+                return
+            held = self._suppressed.pop(reason, None)
+            if held is None:
+                logger.info(message, *args)
+            else:
+                logger.info(message + " (repeated=%d in %.0fs, suspended_count=%d)", *args, held["count"],
+                            time.monotonic() - held["since"], held["suspended"])
+
+    def flush_blocked(self):
+        logger = getattr(self.controller, "logger", None)
+        if logger is None:
+            return
+        with self._log_lock:
+            now = time.monotonic()
+            for reason, held in self._suppressed.items():
+                logger.info("local action blocked summary: reason=%s repeated=%d in %.0fs, suspended_count=%d",
+                            reason, held["count"], now - held["since"], held["suspended"])
+                self._logged_at[reason] = now
+            self._suppressed.clear()
 
     def displays(self):
         """Stable display keys, plus the crossing map's display index for each of them.
@@ -140,17 +172,12 @@ class Backend:
         locked = self.suspended or observation.get("locked", True)
         if log_blocked:
             if not permitted:
-                logger = self._rate_limited_logger("permission")
-                if logger is not None:
-                    logger.info("local action blocked: post-event permission is not granted")
+                self._log_blocked("permission", "local action blocked: post-event permission is not granted")
             if locked:
-                logger = self._rate_limited_logger("locked")
-                if logger is not None:
-                    logger.info("local action blocked: session is locked or suspended (suspended=%s)", self.suspended)
+                self._log_blocked("locked", "local action blocked: session is locked or suspended (suspended=%s)",
+                                  self.suspended)
             if not displays or key is None:
-                logger = self._rate_limited_logger("topology")
-                if logger is not None:
-                    logger.info("local action blocked: pointer outside display topology")
+                self._log_blocked("topology", "local action blocked: pointer outside display topology")
         cfg = controller.cfg.crossing
         return dict(machine_zones=self.machine_zones(displays), fullscreen=fullscreen,
                     fullscreen_hold=bool((cfg.get("hold_full_screen") or cfg.get("own_screens_hold_full_screen"))
@@ -190,9 +217,7 @@ class Backend:
         rect = self.displays().get(row["display"])
         point = self.pointer()
         if rect is None:
-            logger = self._rate_limited_logger("topology")
-            if logger is not None:
-                logger.info("local action handoff skipped: display missing from topology")
+            self._log_blocked("topology", "local action handoff skipped: display missing from topology")
             return "unsupported"
         if (self.controller.receiving or not decision.peer
                 or row.get("edge") not in return_edge.EDGES
@@ -242,18 +267,12 @@ class Backend:
                                   or not runtime.config["setup_checked"].get(row["target"]))
         if blocked:
             if not state["permission"]:
-                logger = self._rate_limited_logger("permission")
-                if logger is not None:
-                    logger.info("local action blocked: post-event permission is not granted")
+                self._log_blocked("permission", "local action blocked: post-event permission is not granted")
             if state["locked"]:
-                logger = self._rate_limited_logger("locked")
-                if logger is not None:
-                    logger.info("local action blocked: session is locked or suspended")
+                self._log_blocked("locked", "local action blocked: session is locked or suspended")
             if (state["topology"] != topology or rect is None
                     or not (rect.x <= point[0] <= rect.right and rect.y <= point[1] <= rect.bottom)):
-                logger = self._rate_limited_logger("topology")
-                if logger is not None:
-                    logger.info("local action blocked: display missing or topology changed")
+                self._log_blocked("topology", "local action blocked: display missing or topology changed")
             runtime.complete(decision.request_id, "failed_unknown")
             return
         try:
@@ -304,9 +323,7 @@ class Backend:
             return
         rect = self.displays().get(row["display"])
         if rect is None:
-            logger = self._rate_limited_logger("topology")
-            if logger is not None:
-                logger.info("local action feedback skipped: display missing from topology")
+            self._log_blocked("topology", "local action feedback skipped: display missing from topology")
             return
         callback = self.controller.on_local_screens
         if callback is not None and row.get("edge"):

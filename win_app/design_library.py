@@ -293,7 +293,7 @@ class LibraryDialog(QDialog):
             self._action(name)
             self._say(self.error, "")
         except (OSError, ValueError, TypeError) as error:
-            self._say(self.error, str(error))
+            self._say(self.error, tr(str(error)))
             self._fit()
 
     def _text_dialog(self, title, caption, confirm, *, initial=""):

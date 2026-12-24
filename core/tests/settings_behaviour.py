@@ -239,6 +239,7 @@ def reflect_shortcut_visibility(app, platform):
         app._reflect_profiles = lambda _settings: None
         app._refresh_display_sizes = lambda: None
         app._profile_remote = lambda: False
+        app._desktop_edges = lambda: None
         app._profile_machine_name = lambda _settings, peer: peer
         app._profile_live = lambda _peer: False
         app._profile_caps = lambda _peer, _settings: set()

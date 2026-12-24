@@ -1,6 +1,7 @@
 import unittest
 
 from core import reverse_input as ri
+from core.tests import made_up_time
 
 
 class _Clock:
@@ -30,6 +31,7 @@ def _activate(adapter):
     assert adapter.send_point(0.5, 0.5) == 1
 
 
+@made_up_time.each_test
 class ReverseServiceWatchdog(unittest.TestCase):
     def test_raising_stop_callback_does_not_starve_other_watchdogs(self):
         clock = _Clock()

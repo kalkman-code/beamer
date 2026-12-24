@@ -12,6 +12,7 @@ from core import feature_flags
 from core.beam_link import BeamEndpoint
 from core.beam_runtime import BeamRuntime
 from core.beam_store import BeamStore
+from core.tests import made_up_time
 from core.tests.responder_harness import HERE, B, Machine, Initiator, entry, wait_for
 from core.tests.test_beam_native import Backend, action
 
@@ -19,6 +20,7 @@ SET = '00000000-0000-4000-8000-000000000001'
 ACTION = '00000000-0000-4000-8000-000000000002'
 
 
+@made_up_time.each_test
 class RuntimeLinkTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(feature_flags, "PHONE_FEATURES", True))

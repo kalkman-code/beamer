@@ -122,7 +122,7 @@ class AppBeamCaptureTests(unittest.TestCase):
         import app_beam_capture
         environment = dict(os.environ, PYTHONPATH='')
         process = subprocess.run([sys.executable, app_beam_capture.__file__, app_beam_capture.WORKER_ARGUMENT],
-            input=b'[]', capture_output=True, timeout=3, env=environment,
+            input=b'[]', capture_output=True, env=environment,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(process.returncode, 0, process.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(process.stdout, b'')

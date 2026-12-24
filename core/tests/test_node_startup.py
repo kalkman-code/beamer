@@ -77,7 +77,7 @@ class NodeStartupTests(unittest.TestCase):
         self.admin = SimpleNamespace(accept_task_start=Mock(return_value=False),
                                      relaunch_if_required=forbidden('Full administrator relaunch'))
         self.portable = SimpleNamespace(initialise=Mock(), enabled=lambda: False, close=Mock())
-        self.namespace = dict(
+        self.namespace = dict(log_repeat=Mock(), runtime_leftovers=Mock(),
             sys=SimpleNamespace(argv=['Beamer'], platform='win32', exit=Mock()),
             portable_runtime=self.portable, parse_args=lambda: arguments,
             _claim_instance=Mock(return_value=self.release),
@@ -164,6 +164,12 @@ class NodeStartupTests(unittest.TestCase):
                 self.assert_managed_startup(main, 'recovery')
                 if damaged == 'permission denied':
                     self.assertGreaterEqual(denied.call_count, 2)
+
+    def test_qt_damaged_settings_open_the_recovery_window(self):
+        for text in ('{"schema": 6, "mach', '', '[]', '\ufeff{"schema": 6}'):
+            with self.subTest(text=text):
+                self.path.write_text(text, encoding='utf-8')
+                self.assert_managed_startup(self.qt_startup(), 'recovery')
 
     def test_qt_config_alias_dispatches_managed_settings(self):
         node_storage.write_document(self.path, active())

@@ -6,6 +6,7 @@ import threading
 import unittest
 
 from core import portal_peek as peek
+from core.tests import waiting
 
 
 ARRIVAL = {'edge': 'left', 'offset': 0.25, 'display': 'main', 'side': 'left'}
@@ -271,11 +272,11 @@ class PortalPeekTests(unittest.TestCase):
             self.service.receive('peer', self.request())))
         worker.start()
         try:
-            self.assertTrue(started.wait(2))
+            self.assertTrue(waiting.happened(started))
             self.service.set_enabled(False)
         finally:
             finish.set()
-            worker.join(2)
+            waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual(outcomes, [False])
         self.assertEqual(self.sent, [])

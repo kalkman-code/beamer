@@ -18,6 +18,7 @@ The 1 s full-screen check is left out: it asks Accessibility about the user's fr
 --profile runs the same loop under cProfile for a short time and is never part of the primary
 measurement, whose tick cost comes from process_time around each tick.
 """
+import keychain_guard  # noqa: F401
 import argparse
 from contextlib import ExitStack
 import cProfile

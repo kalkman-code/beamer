@@ -36,6 +36,18 @@ class CrossingResistanceTests(unittest.TestCase):
         self.assertEqual(crossing_resistance.distance(switched[crossing_resistance.KEY], "1", "", "0", 120), 120)
         self.assertEqual(switched[crossing_resistance.KEY]["distances"], stored["distances"])
 
+    def test_map_selection_excludes_only_inactive_local_crossings(self):
+        segments = list(crossing_resistance.segments(self.settings["layout"], self.own))
+        both = {self.internal, self.external}
+        self.assertEqual({key for key, *_ in segments}, both)
+        select = crossing_resistance.map_selection
+        self.assertEqual(select(both, segments, {}), ({self.external}, "Selected crossing"))
+        self.assertEqual(select({self.external, "stale"}, segments, {}), ({self.external}, "Selected crossing"))
+        off = (set(), "Local resistance is off. Open Advanced edges to change it.")
+        self.assertEqual(select({self.internal}, segments, {}), off)
+        self.assertEqual(select(set(), [s for s in segments if s[0] == self.internal], {}), off)
+        self.assertEqual(select(both, segments, dict(own_screens_resistance=True)), (both, "Selected crossings"))
+
     def test_same_computer_and_paired_models_use_thresholds(self):
         monitors = [return_edge.Rect(0, 0, 100, 100), return_edge.Rect(100, 0, 100, 100)]
         tracker = local_screens.LocalScreens(clock=lambda: 0)

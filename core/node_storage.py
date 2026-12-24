@@ -70,6 +70,10 @@ def _permissions(value):
     return sorted(value)
 
 
+def recovery_pending(path):
+    return _recovery_path(path).exists()
+
+
 def read_document(path):
     if _recovery_path(path).exists():
         raise ValueError('Local Node recovery was interrupted; remote authority remains stopped')
@@ -180,10 +184,29 @@ def write_document(path, value, *, local_grants=()):
     return value
 
 
+def keep_copy(source, content=None):
+    source = Path(source)
+    if content is None:
+        content = source.read_bytes()
+    for kept in source.parent.glob(source.stem + '.node-recovery-*.json'):
+        try:
+            if kept.read_bytes() == content:
+                return
+        except OSError:
+            continue
+    backup = source.with_name(source.stem + '.node-recovery-' + secrets.token_hex(8) + '.json')
+    descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'wb') as output:
+        output.write(content)
+        output.flush()
+        os.fsync(output.fileno())
+
+
 def recover_document(path):
     """Explicit local defaults: preserve corrupt files and revoke unknown identities offline."""
     from . import node_mode
     path = Path(path)
+    sources = {source: source.read_bytes() for source in (path, authority_path(path)) if source.exists()}
     try:
         current = _read(path)
     except (ValueError, OSError):
@@ -195,14 +218,8 @@ def recover_document(path):
     recovered = node_mode.recover_full(current, local_consent=True)
     recovered['machine_id'] = base64.urlsafe_b64encode(secrets.token_bytes(16)).decode('ascii').rstrip('=')
     _atomic_write(_recovery_path(path), {'schema': 1})
-    for source in (path, authority_path(path)):
-        if source.exists():
-            backup = source.with_name(source.stem + '.node-recovery-' + secrets.token_hex(8) + '.json')
-            descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, 'wb') as output:
-                output.write(source.read_bytes())
-                output.flush()
-                os.fsync(output.fileno())
+    for source, held in sources.items():
+        keep_copy(source, held)
     for field, key in (('node_revocations', 'revocations'), ('node_child_revocations', 'child_revocations')):
         for peer, generation in recovered.get(field, {}).items():
             authority[key][peer] = max(authority[key].get(peer, 0), generation)

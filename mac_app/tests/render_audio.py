@@ -31,7 +31,7 @@ def capture(view):
 
 
 class AudioFixture:
-    available = True
+    available = offered = True
 
     def __init__(self):
         self.state = dict(status='Choose an app and allow its audio to start sharing.',

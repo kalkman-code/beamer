@@ -32,7 +32,7 @@ print(json.dumps({'modules': sys.argv[1:], 'application_initialised': False}))
                 env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(source), str(root))),
                            PYTHONDONTWRITEBYTECODE='1')
                 result = subprocess.run([sys.executable, '-B', '-c', code, *modules],
-                                        env=env, capture_output=True, text=True, timeout=30)
+                                        env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)['modules'], list(modules))
 

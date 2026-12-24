@@ -23,8 +23,8 @@ Beamer sends your keystrokes, pointer, clipboard and, when you turn them on, fil
 - **Traffic stays on your network.** Paired machines talk directly. There is no account, relay
   server or telemetry. The update check makes an ordinary HTTPS request to GitHub's public releases
   API once a day; it sends no Beamer data, though GitHub sees the address the request comes from.
-  Automatic update checks can be switched off under App -> Updates. Windows firewall rules apply to Private networks
-  only.
+  Automatic update checks can be switched off under App -> Updates. Windows firewall rules for input
+  and pairing apply to Private networks and to the PC's own mobile hotspot.
 - **Unauthenticated connections are limited.** A peer has five seconds and a 4KB first frame to
   authenticate, and Beamer holds only a small number of unauthenticated connections at once.
 

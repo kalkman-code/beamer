@@ -15,20 +15,21 @@ SCRIPT = Path(__file__).resolve().parents[1] / "Manage-SecureDesktop.ps1"
 
 @unittest.skipUnless(POWERSHELL, "PowerShell is required")
 class SecureFirewallTests(unittest.TestCase):
-    def invoke(self, peers, ids, *, script=SCRIPT, restore=False):
+    def invoke(self, peers, ids, *, script=SCRIPT, restore=False, pairings=()):
         with tempfile.TemporaryDirectory() as directory:
             settings = Path(directory) / "settings.json"
             settings.write_text(json.dumps({"peers": peers}), encoding="utf-8")
             env = dict(os.environ, BEAMER_FIREWALL_SCRIPT=str(script),
                        BEAMER_FIREWALL_SETTINGS=str(settings),
                        BEAMER_FIREWALL_IDS=json.dumps(ids), BEAMER_FIREWALL_RESTORE=str(int(restore)),
-                       BEAMER_FIREWALL_SCOPE=json.dumps({"source_settings": str(settings), "peer_ids": ids}))
+                       BEAMER_FIREWALL_SCOPE=json.dumps({"source_settings": str(settings), "peer_ids": ids,
+                                                         "granted_pairings": list(pairings)}))
             return subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", r'''
 $ErrorActionPreference = 'Stop'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:BEAMER_FIREWALL_SCRIPT, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Script syntax errors' }
-foreach ($name in @('Get-ApprovedPeerAddresses', 'Enable-ApprovedPeerFirewall', 'Enable-GrantedPeerFirewall', 'Restore-UnchangedGrant')) {
+foreach ($name in @('Get-ApprovedPeerAddresses', 'Enable-ApprovedPeerFirewall', 'Enable-GrantedPeerFirewall', 'Restore-UnchangedGrant', 'Set-ApprovalRecord')) {
     $function = $ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name}, $true)
     if (-not $function) { throw "Missing production function: $name" }
     . ([scriptblock]::Create($function.Extent.Text))
@@ -43,7 +44,14 @@ function Disable-NetFirewallRule {
     $script:rule = @{name=$DisplayName; profile='Any'; remote=@(); enabled='False'}
 }
 function Get-FileHash { param($LiteralPath, $Algorithm) return @{Hash='unchanged'} }
-function New-ItemProperty { param($Path, $Name, $PropertyType, $Value, [switch]$Force) }
+$ApprovedKey = 'Synthetic'
+$script:pairings = $null
+function New-Item { param($Path, [switch]$Force) }
+function Remove-ItemProperty { param($Path, $Name, $ErrorAction) }
+function New-ItemProperty {
+    param($Path, $Name, $PropertyType, $Value, [switch]$Force)
+    if ($Name -ceq 'ApprovedPairings') { $script:pairings = @($Value) }
+}
 function Set-Service { param($Name, $StartupType) }
 function Start-Service { param($Name) $script:started = $true }
 $Executable = 'Invoke-TestGrantScope'
@@ -60,6 +68,7 @@ if ($env:BEAMER_FIREWALL_RESTORE -eq '1') {
     Restore-UnchangedGrant @{Hash='unchanged';Approved=@('synthetic');Firewall=$true;Running=$true;StartType='Automatic'}
     $script:rule.started = $script:started
 } else { Enable-GrantedPeerFirewall | Out-Null }
+if ($script:pairings) { $script:rule.pairings = $script:pairings }
 $script:rule | ConvertTo-Json -Compress
 '''], env=env, capture_output=True, text=True, timeout=30)
 
@@ -89,6 +98,12 @@ $script:rule | ConvertTo-Json -Compress
                 result = self.invoke(peers, ids)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertNotIn('"enabled"', result.stdout)
+
+    def test_the_approved_pairings_are_saved_beside_the_rule(self):
+        result = self.invoke([{"id": "a", "host": "192.0.2.1"}, {"id": "b", "host": "192.0.2.2"}], ["a", "b"],
+                             pairings=["a one", "b two"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["pairings"], ["a one", "b two"])
 
     def test_no_effective_grants_disable_the_rule(self):
         result = self.invoke([], [])

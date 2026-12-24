@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from core import ignored
 from core import protocol
+from core.tests import waiting
 import bridge
 from bridge import KVMController, QuartzEventTranslator, CAPS_LOCK_KEY_CODE
 from bridge_fakes import (
@@ -79,7 +80,7 @@ class CapsLockEventTapTests(unittest.TestCase):
             lambda callback: (dispatched.append(callback), callbacks.put(callback)),
         ):
             tap_thread.start()
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while tap_thread.is_alive() and time.monotonic() < deadline:
                 try:
                     callback = callbacks.get(timeout=0.05)

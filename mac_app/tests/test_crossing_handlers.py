@@ -21,6 +21,7 @@ import bridge
 from bridge import KVMController, links_from_store
 from bridge_fakes import FakeQuartz, PAIRED_TOKEN, make_config, stop_controller
 from core import crossing_state, protocol, receiver, ways as core_ways
+from core.tests import waiting
 import kvm_bridge_app
 import settings_store
 
@@ -243,13 +244,13 @@ class CrossingHandlerTests(unittest.TestCase):
 
         def replace(*args, **kwargs):
             snapshot.set()
-            if not toggle_attempt.wait(2):
+            if not toggle_attempt.wait(waiting.HANG_SECONDS):
                 raise AssertionError("the hold toggle never attempted its update")
             return original_replace(*args, **kwargs)
 
         def toggle():
             try:
-                if not snapshot.wait(2):
+                if not snapshot.wait(waiting.HANG_SECONDS):
                     raise AssertionError("the crossing config was never copied")
                 kvm_bridge_app.ControlWindow._hold_changed(window, True)
             except Exception as exc:
@@ -263,7 +264,7 @@ class CrossingHandlerTests(unittest.TestCase):
                     platform="mac", edge=False, live=None, gone=None, now=200)
         finally:
             snapshot.set()
-            worker.join(3)
+            waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual(errors, [])
         controller.full_screen_app = "Steam"

@@ -10,7 +10,7 @@ from core import protocol
 from core.file_drag import FileDrag
 from core.owner import Owner
 from core.tests.responder_harness import B, CAPS, HERE, wait_for
-from core.tests import test_file_loopback
+from core.tests import made_up_time, test_file_loopback, waiting
 
 
 class FakeNativeDrag:
@@ -22,6 +22,7 @@ class FakeNativeDrag:
                                  started=started, ended=ended, wait_file=wait_file))
 
 
+@made_up_time.each_test
 class FileDragLoopbackTests(test_file_loopback.EncryptedFileLoopbackTests):
     def setUp(self):
         patched_caps = (*CAPS, "file_drag_v1")
@@ -84,7 +85,7 @@ class FileDragLoopbackTests(test_file_loopback.EncryptedFileLoopbackTests):
         settings_applied = threading.Event()
         self.second.settings_changed()
         self.second._put(settings_applied.set)
-        self.assertTrue(settings_applied.wait(1))
+        self.assertTrue(waiting.happened(settings_applied))
         self.assertEqual("offered", self.row(self.second, ident)["state"])
         self.target_drag.tick()
         self.assertEqual(1, len(self.native.started))
@@ -216,6 +217,7 @@ class FileDragLoopbackTests(test_file_loopback.EncryptedFileLoopbackTests):
         self.second._receive_consent.assert_not_called()
 
 
+@made_up_time.each_test
 class FileDragHomeLoopbackTests(test_file_loopback.EncryptedFileLoopbackTests):
     """The driven machine carries a file dragged under its owner's press back when the
     owner goes home holding the button, over the same encrypted link, with no Accept."""

@@ -265,6 +265,38 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(launch.call_count, 2)
         self.assertEqual(worker.close.call_count, 2)
 
+    def launches(self, seconds, exits_after=None):
+        service = host._ServiceHost(EXE)
+        service.stop = StopAfter(seconds * 4)
+        clock, started = [0.0], []
+
+        def tick():
+            clock[0] += 0.25
+            return clock[0]
+
+        def launch(_path, _session):
+            started.append(clock[0])
+            if exits_after is None:
+                raise OSError(5, "denied")
+            born = clock[0]
+            return MagicMock(**{"exited.side_effect": lambda: clock[0] - born >= exits_after})
+
+        with patch.object(host.k32, "WTSGetActiveConsoleSessionId", return_value=1), patch.object(
+            host.time, "monotonic", side_effect=tick
+        ), patch.object(host, "_launch_worker", side_effect=launch):
+            service._supervise()
+        return started
+
+    def test_a_worker_that_keeps_failing_is_started_less_and_less_often(self):
+        for exits_after in (None, 0.25):
+            with self.subTest(exits_after=exits_after):
+                self.assertLessEqual(len(self.launches(60, exits_after)), 6)
+                self.assertLessEqual(len(self.launches(660, exits_after)), 16)
+
+    def test_a_worker_that_ran_well_is_replaced_after_two_seconds(self):
+        started = self.launches(300, exits_after=90)
+        self.assertEqual([round(later - earlier) for earlier, later in zip(started, started[1:])], [92, 92, 92])
+
     def test_unconfirmed_termination_never_launches_replacement(self):
         service = host._ServiceHost(EXE)
         service.stop = StopAfter(3)

@@ -18,6 +18,7 @@ import capture_x11  # noqa: E402
 import sender  # noqa: E402
 from capture_x11 import Device  # noqa: E402
 from core.return_edge import Rect, ReturnEdge  # noqa: E402
+from core.tests import waiting  # noqa: E402
 
 POINTER = Device(2, capture_x11.XI_MASTER_POINTER, "Virtual core pointer")
 KEYBOARD = Device(3, capture_x11.XI_MASTER_KEYBOARD, "Virtual core keyboard")
@@ -212,6 +213,7 @@ class Harness(unittest.TestCase):
             trigger_name = "back"
 
         self.hooks.configure_beam_trigger(None, controller=Trigger())
+        self.hooks.grab_while(lambda: False)
         self.feed(("raw", capture_x11.XI_RAW_BUTTON_PRESS, 8, 6, 0, {}, 2, 0))
         self.assertEqual(self.seen.mice, [(capture_x11.WM_XBUTTONDOWN, 1 << 16)])
 
@@ -535,6 +537,17 @@ class MouseTest(Harness):
         self.assertEqual(self.seen.motions, [(0, -1), (1, -1)])
         self.assertEqual(self.seen.mice, [(capture_x11.WM_MOUSEMOVE, 0)] * 2)
 
+    def test_own_movement_is_not_measured_from_before_another_computer_moved_the_pointer(self):
+        moves = []
+        at = [(600, 200)]
+        self.connection.pointer_position = lambda: at[0]
+        self.hooks._on_own_motion = lambda dx, dy, before: moves.append((dx, dy, before))
+        self.feed(raw(capture_x11.XI_RAW_MOTION, values={0: 1.0}))
+        at[0] = (1279, 400)
+        self.feed(raw(capture_x11.XI_RAW_MOTION, sourceid=4, values={0: 679.0}))
+        self.feed(raw(capture_x11.XI_RAW_MOTION, values={1: 5.0}))
+        self.assertEqual(moves[-1], (0, 0, (1279, 400)))
+
     def test_injected_motion_is_dropped(self):
         self.feed(raw(capture_x11.XI_RAW_MOTION, sourceid=4, values={0: 5.0, 1: 0.0}), raw(capture_x11.XI_RAW_BUTTON_PRESS, 1, sourceid=4))
         self.assertEqual((self.seen.motions, self.seen.mice), ([], []))
@@ -617,6 +630,54 @@ class GrabTest(Harness):
         self.assertEqual(self.messages()[-1], ("button", "left", True))
 
 
+    def test_keys_are_sent_once_however_many_movements_the_grab_has_seen(self):
+        self.away = True
+        self.hooks._tick()
+        keyboard = self.connection.serial
+        for moved in range(0, 3 * 0x10000, 0x1000):
+            sequence = (keyboard + moved) & 0xFFFF
+            self.feed(raw(capture_x11.XI_RAW_MOTION, values={0: 1.0}, sequence=sequence))
+            self.seen.keys.clear()
+            self.feed(raw(capture_x11.XI_RAW_KEY_PRESS, 38, sourceid=8, sequence=sequence), key(True, 38, sequence=sequence),
+                      raw(capture_x11.XI_RAW_KEY_RELEASE, 38, sourceid=8, sequence=sequence), key(False, 38, sequence=sequence))
+            self.assertEqual([item[1] for item in self.seen.keys], [True, False], moved)
+        self.away = False
+        self.hooks._tick()
+        self.assertFalse(self.hooks._inside(2, self.connection.serial))
+
+    def test_movement_from_before_the_grab_never_reaches_the_other_computer(self):
+        sent = []
+
+        def move(dx, dy):
+            if self.away:
+                sent.append(dx)
+            self.away = True
+
+        self.hooks._on_motion = move
+        before = self.connection.serial
+        self.feed(*[raw(capture_x11.XI_RAW_MOTION, values={0: 100.0}, sequence=before) for _ in range(6)])
+        self.assertEqual(self.connection.grabs, [2, 3])
+        self.feed(raw(capture_x11.XI_RAW_MOTION, values={0: 7.0}, sequence=self.connection.serial))
+        self.assertEqual(sent, [7])
+
+    def test_movement_still_goes_out_while_another_app_refuses_the_grab(self):
+        self.connection.refuse = {2, 3}
+        self.away = True
+        with self.assertLogs(capture_x11.LOGGER, "WARNING"):
+            self.feed(raw(capture_x11.XI_RAW_MOTION, values={0: 5.0}), raw(capture_x11.XI_RAW_MOTION, values={0: 6.0}))
+        self.assertEqual(self.seen.motions, [(5, 0), (6, 0)])
+        self.assertEqual(self.connection.calls.count(("grab", 2)), 1)
+
+    def test_typing_another_app_holds_does_not_also_go_out(self):
+        self.connection.refuse = {2, 3}
+        self.away = True
+        with self.assertLogs(capture_x11.LOGGER, "WARNING"):
+            for _ in range(60):
+                self.hooks._tick()
+        self.feed(raw(capture_x11.XI_RAW_KEY_PRESS, 38, sourceid=8), raw(capture_x11.XI_RAW_KEY_RELEASE, 38, sourceid=8))
+        self.assertEqual(self.seen.keys, [])
+
+
 class SelectiveGrabTest(Harness):
     def test_keyboard_only_leaves_pointer_events_local_without_replay(self):
         self.hooks.grab_devices_while(lambda: True, lambda: False)
@@ -684,8 +745,8 @@ class ThreadTest(unittest.TestCase):
         self.seen = Recorder()
         return capture_x11.Hooks(on_key or self.seen.on_key, self.seen.on_mouse, self.seen.on_motion, connect=lambda: connection)
 
-    def wait_for(self, condition, timeout=2.0):
-        end = time.monotonic() + timeout
+    def wait_for(self, condition):
+        end = time.monotonic() + waiting.HANG_SECONDS
         while time.monotonic() < end:
             if condition():
                 return True
@@ -775,7 +836,7 @@ class ThreadTest(unittest.TestCase):
         release = threading.Event()
 
         def stuck(*args):
-            release.wait(5)
+            release.wait(waiting.HANG_SECONDS)
             return True
 
         hooks = self.make(connection, on_key=stuck)
@@ -793,16 +854,17 @@ class ThreadTest(unittest.TestCase):
 
     def test_a_stop_that_times_out_ends_the_connection_and_a_start_waits_for_it(self):
         connection = FakeConnection()
-        release = threading.Event()
+        entered, release = threading.Event(), threading.Event()
 
         def stuck(*args):
-            release.wait(10)
+            entered.set()
+            release.wait(waiting.HANG_SECONDS)
             return True
 
         hooks = self.make(connection, on_key=stuck)
         hooks.start()
         connection.push(raw(capture_x11.XI_RAW_KEY_PRESS, 105, sourceid=8))
-        time.sleep(0.2)
+        waiting.happened(entered)
         with mock.patch.object(threading.Thread, "join", lambda self, timeout=None: None), \
                 self.assertLogs(capture_x11.LOGGER, "ERROR"):
             hooks.stop()

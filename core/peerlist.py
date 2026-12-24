@@ -291,6 +291,10 @@ def label_for(peers: list, *, token: Optional[str] = None, peer_id: Optional[str
     return ""
 
 
+def shares(entry: dict) -> bool:
+    return not entry.get("group_id") or entry.get("group_existing") is True
+
+
 def dormant_reason(entry: dict) -> Optional[str]:
     """Why a saved peer needs pairing again, or None when the link has not proved that it is stale."""
     if entry.get("dormant") is not True:
@@ -336,6 +340,13 @@ def add_peer(settings: dict, entry: dict, replaced: Optional[dict] = None) -> No
             for field in ("label", "left_out", "left_out_ways", "side", "side_set_at", "side_by", "drawn"):
                 if field in old:
                     entry[field] = copy.deepcopy(old[field])
+            for field in ("jump_key", "shortcut_cycle", "ways", "desktop_context"):
+                if field in old:
+                    entry[field] = copy.deepcopy(old[field])
+            if not old.get("group_id") and entry.get("port") != 0:
+                for field in ("send", "allow_drive"):
+                    if old.get(field) is False:
+                        entry[field] = False
             # A re-pair may authenticate over another interface without changing the chosen one.
             # A newly typed pairing address is an explicit replacement of that choice.
             if old.get("host") and old.get("host_pinned") is not False and entry.get("host_pinned") is not True:

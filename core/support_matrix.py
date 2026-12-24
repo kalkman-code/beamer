@@ -58,7 +58,7 @@ def is_shown(title):
 
 PLATFORM_FEATURES = (
     N_("macOS: notch crossings require a notched screen. Trackpad ticks require a supported trackpad. Audio needs the native helper, Opus and your explicit capture permission."),
-    N_("Windows: UAC prompts, the sign-in screen and the lock screen can be driven only when you select ‘Secure desktop’ in Setup and an administrator approves the controlling computer. Trackpad gestures arrive from a Mac. Audio needs the native helper, Opus and explicit capture and receiving permissions."),
+    N_("Windows: UAC prompts, the sign-in screen and the lock screen can be driven only when you select ‘Secure desktop’ in Readiness and an administrator approves the controlling computer. Trackpad gestures arrive from a Mac. Audio needs the native helper, Opus and explicit capture and receiving permissions."),
     N_("Linux: native audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Virtual desktop actions depend on the desktop. No trackpad gestures.")
     if feature_flags.BEAM_ENABLED else N_("On Linux, audio needs PipeWire and Opus. Audio is unavailable in Flatpak. Beamer cannot use trackpad gestures on Linux."),
     N_("Wayland: the shortcut only returns input. No crossing animation, local desktop edge actions, full-screen detection, separate keyboard or mouse sending, or global Beam gesture capture. Input controls depend on the desktop portal. Tray support depends on the desktop.")

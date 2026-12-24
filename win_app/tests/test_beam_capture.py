@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Event, current_thread
 
 from core.beam_gestures import CaptureContext, CaptureResult, GateEvent, MODEL_VERSION, RecognitionResult
+from core.tests import waiting
 from win_app.beam_capture import BeamCaptureController, beam_gesture_capability
 
 
@@ -40,7 +41,7 @@ class BeamCaptureControllerTests(unittest.TestCase):
             self.assertTrue(self.controller.motion(dx, dy))
         self.assertTrue(self.controller.button_event("back", False))
         self.assertFalse(self.controller.active)
-        self.assertTrue(self.finished.wait(1))
+        self.assertTrue(waiting.happened(self.finished))
         self.assertEqual(self.results[0].event, GateEvent.RECOGNISED)
         self.assertEqual(self.results[0].shape, "circle")
         self.assertEqual(self.results[0].context, self.context)
@@ -50,24 +51,25 @@ class BeamCaptureControllerTests(unittest.TestCase):
         self.controller._on_armed = lambda: (threads.append(current_thread().name), armed.set())
         self.controller.enabled = True
         self.assertTrue(self.controller.button_event("back", True))
-        self.assertTrue(armed.wait(1))
+        self.assertTrue(waiting.happened(armed))
         self.assertEqual(set(threads), {"Beamer-beam-recogniser"})
 
     def test_arming_is_reported_when_a_full_results_queue_drops_the_armed_result(self):
         entered, release, armed = Event(), Event(), Event()
-        self.controller._on_feedback = lambda _result: (entered.set(), release.wait(2))
+        self.addCleanup(release.set)
+        self.controller._on_feedback = lambda _result: (entered.set(), release.wait())
         self.controller._on_armed = armed.set
         self.controller.enabled = True
         filler = CaptureResult(GateEvent.CANCELLED)
         self.controller._feedback(filler)
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         for _ in range(self.controller._results.maxsize):
             self.controller._feedback(filler)
         self.assertTrue(self.controller._results.full())
         self.assertTrue(self.controller.button_event("back", True))
         self.assertFalse(armed.is_set())
         release.set()
-        self.assertTrue(armed.wait(1))
+        self.assertTrue(waiting.happened(armed))
 
     def test_held_nontrigger_input_prevents_capture_and_trigger_is_not_suppressed(self):
         self.controller.enabled = True
@@ -116,12 +118,13 @@ class BeamCaptureControllerTests(unittest.TestCase):
         self.assertEqual(self.results, [])
 
     def test_slow_recognition_never_blocks_the_hook_release(self):
-        started, release = Event(), Event()
+        started, release, gave_up = Event(), Event(), Event()
 
         class SlowRecogniser:
             def recognise(self, *_args, **_kwargs):
                 started.set()
-                release.wait(1)
+                if not release.wait(waiting.HANG_SECONDS):
+                    gave_up.set()
                 return RecognitionResult("circle", MODEL_VERSION)
 
         self.controller.gate.recogniser = SlowRecogniser()
@@ -129,17 +132,20 @@ class BeamCaptureControllerTests(unittest.TestCase):
         self.assertTrue(self.controller.button_event("back", True))
         self.assertTrue(self.controller.motion(50, 0))
         self.assertTrue(self.controller.button_event("back", False))
-        self.assertTrue(started.wait(0.2))
+        self.assertTrue(waiting.happened(started))
         self.assertFalse(self.controller.active)
+        self.assertFalse(gave_up.is_set(), "the hook release waited for the recogniser")
         release.set()
-        self.assertTrue(self.finished.wait(1))
+        self.assertTrue(waiting.happened(self.finished))
 
     def test_capture_keeps_release_epoch_across_slow_recognition(self):
-        started, release = Event(), Event()
+        started, release, gave_up = Event(), Event(), Event()
         epoch = [7]
         class SlowRecogniser:
             def recognise(self, *_args, **_kwargs):
-                started.set(); release.wait(1)
+                started.set()
+                if not release.wait(waiting.HANG_SECONDS):
+                    gave_up.set()
                 return RecognitionResult('circle', MODEL_VERSION)
         self.controller._input_epoch = lambda: epoch[0]
         self.controller.gate.recogniser = SlowRecogniser()
@@ -147,8 +153,10 @@ class BeamCaptureControllerTests(unittest.TestCase):
         self.assertTrue(self.controller.button_event('back', True))
         self.assertTrue(self.controller.motion(50, 0))
         self.assertTrue(self.controller.button_event('back', False))
-        self.assertTrue(started.wait(.2)); epoch[0] = 8; release.set()
-        self.assertTrue(self.finished.wait(1))
+        self.assertTrue(waiting.happened(started))
+        self.assertFalse(gave_up.is_set(), "the hook release waited for the recogniser")
+        epoch[0] = 8; release.set()
+        self.assertTrue(waiting.happened(self.finished))
         self.assertEqual(self.results[0].intervention_epoch, 7)
 
     def test_unsupported_trigger_choices_are_rejected(self):

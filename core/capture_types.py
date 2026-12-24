@@ -3,6 +3,10 @@
 import unicodedata
 
 
+class LostKey(str):
+    pass
+
+
 class DeadKey:
     def __init__(self, character: str, compositions=None) -> None:
         self.character = character

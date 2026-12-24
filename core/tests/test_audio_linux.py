@@ -1,14 +1,26 @@
 import json
 import os
+import select
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from core import audio_linux as audio
+from core.tests import waiting
+
+
+def still_clock():
+    return patch.object(audio, 'time', SimpleNamespace(
+        monotonic=lambda: 1000., monotonic_ns=lambda: 1_000_000_000_000, sleep=time.sleep))
+
+
+def readable(process):
+    return waiting.until(lambda: select.select([process.stdout], [], [], .05)[0])
 
 
 def node(number, name, serial, media_class):
@@ -144,21 +156,62 @@ class LinuxAudioTests(unittest.TestCase):
         bad = [{'id': 5, 'info': {'output-node-id': 3}}]
         restored = [{'id': 5, 'info': {'output-node-id': 1}}]
         code = ('import os,time; os.write(1, ' + repr(json.dumps(initial).encode()) + '); '
-                'time.sleep(.04); os.write(1, ' + repr((json.dumps(bad) + json.dumps(restored)).encode())
+                'os.read(0, 1); os.write(1, ' + repr((json.dumps(bad) + json.dumps(restored)).encode())
                 + '); time.sleep(30)')
         process = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE,
-                                   stdin=subprocess.DEVNULL)
+                                   stdin=subprocess.PIPE, bufsize=0)
+        self.addCleanup(process.stdin.close)
+        self.enterContext(still_clock())
         monitor = audio.GraphMonitor(process, lambda document: audio.verify_graph(
             document, 'capture', 'pipewire:101:music', True))
         try:
+            readable(process)
             self.assertTrue(monitor.validate())
-            time.sleep(.06)
+            process.stdin.write(b'x')
+            readable(process)
             with self.assertRaises(ValueError):
                 monitor.validate()
             with self.assertRaises(ValueError):
                 monitor.validate()
         finally:
             monitor.close()
+
+    def _metadata_monitor(self):
+        with patch.object(audio.os, 'set_blocking', create=True):
+            monitor = audio.GraphMonitor(Mock(), lambda _document: True)
+        sink = dict(subject=0, key='default.audio.sink', type='Spa:String:JSON', value=dict(name='headphones'))
+        monitor._apply([node(2, 'headphones', 102, 'Audio/Sink'), node(4, 'music', 104, 'Stream/Output/Audio'),
+                        dict(id=39, type='PipeWire:Interface:Metadata', metadata=[sink])])
+        return monitor
+
+    @staticmethod
+    def _default_output(monitor):
+        return audio._default_metadata_node(list(monitor._objects.values()), ('default.audio.sink',))
+
+    def test_sending_one_app_elsewhere_keeps_the_default_output(self):
+        monitor = self._metadata_monitor()
+        monitor._apply([dict(id=39, type='PipeWire:Interface:Metadata',
+                             metadata=[dict(subject=4, key='target.object', type='Spa:Id', value=102)])])
+        self.assertEqual(self._default_output(monitor), 'headphones')
+        self.assertEqual(audio._explicit_target(list(monitor._objects.values()), 4), ('102', 'Spa:Id'))
+        monitor._apply([dict(id=39, type='PipeWire:Interface:Metadata', metadata=[])])
+        self.assertEqual(self._default_output(monitor), 'headphones')
+        self.assertEqual(audio._explicit_target(list(monitor._objects.values()), 4), (None, ''))
+
+    def test_a_new_default_output_replaces_the_old_one(self):
+        monitor = self._metadata_monitor()
+        monitor._apply([dict(id=39, metadata=[dict(subject=0, key='default.audio.sink', value=dict(name='speakers'))])])
+        self.assertEqual(self._default_output(monitor), 'speakers')
+        self.assertEqual(len(monitor._objects[39]['metadata']), 1)
+
+    def test_metadata_for_closed_streams_does_not_pile_up(self):
+        monitor = self._metadata_monitor()
+        for number in range(50, 90):
+            monitor._apply([node(number, 'song', number, 'Stream/Output/Audio')])
+            monitor._apply([dict(id=39, metadata=[dict(subject=number, key='target.object', value=102)])])
+            monitor._apply([dict(id=number, info=None)])
+        self.assertEqual(len(monitor._objects[39]['metadata']), 1)
+        self.assertEqual(self._default_output(monitor), 'headphones')
 
     def test_only_playback_apps_are_selectable_capture_sources(self):
         adapter = audio.PipeWireAdapter(graph_provider=graph)
@@ -234,6 +287,7 @@ class LinuxAudioTests(unittest.TestCase):
         with patch.object(audio, '_raw_options', return_value=('--raw',)), \
                 patch.object(audio.subprocess, 'Popen', side_effect=start):
             worker = adapter.capture(('pipewire:101:music',))
+        self.enterContext(still_clock())
         try:
             self.assertEqual(worker.read_frame(.5)[1], bytes(1920))
             self.assertEqual(commands[0][commands[0].index('--target') + 1], '101')
@@ -250,19 +304,116 @@ class LinuxAudioTests(unittest.TestCase):
         process = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
         worker = audio.PipeWorker(process, capture=False, validate=lambda: True)
-        started = time.monotonic()
         try:
-            with self.assertRaises(TimeoutError):
-                for _ in range(128):
-                    worker.write_frame(bytes(1920), time.monotonic_ns() + 20_000_000)
-            self.assertIsNotNone(process.poll())
+            with patch.object(audio, 'PLAYBACK_STALL_SECONDS', .2), self.assertRaises(TimeoutError):
+                waiting.until(lambda: worker.write_frame(bytes(1920), time.monotonic_ns() + 20_000_000) and False)
+            self.assertLess(process.poll(), 0)
         finally:
             worker.close()
-        self.assertLess(time.monotonic() - started, 1)
+
+    @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
+    def test_a_late_frame_is_dropped_and_the_next_one_plays(self):
+        process = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
+                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        worker = audio.PipeWorker(process, capture=False, validate=lambda: True)
+        self.enterContext(still_clock())
+        now = audio.time.monotonic_ns()
+        try:
+            self.assertIs(worker.write_frame(bytes(1920), now - 1), False)
+            self.assertIs(worker.write_frame(bytes(1920), now + 20_000_000), True)
+            self.assertIsNone(process.poll())
+        finally:
+            worker.close()
+
+    @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
+    def test_a_player_that_stalls_then_reads_again_keeps_playing_whole_samples(self):
+        reading, resume = os.pipe()
+        received = tempfile.TemporaryFile()
+        self.addCleanup(received.close)
+        process = subprocess.Popen([sys.executable, '-c',
+            'import os, sys\nos.read(int(sys.argv[1]), 1)\n'
+            'while block := os.read(0, 65536):\n    os.write(1, block)', str(reading)],
+            stdin=subprocess.PIPE, stdout=received, pass_fds=(reading,))
+        os.close(reading)
+        worker = audio.PipeWorker(process, capture=False, validate=lambda: True)
+        frame = bytes((1, 2, 3, 4)) * 480
+        self.enterContext(patch.object(audio, 'PLAYBACK_STALL_SECONDS', float('inf')))
+        try:
+            results = [True]
+            while results[-1]:
+                results.append(worker.write_frame(frame, time.monotonic_ns() + 20_000_000))
+            os.write(resume, b'x')
+            waiting.until(lambda: worker.write_frame(frame, time.monotonic_ns() + 20_000_000))
+            self.assertIsNone(process.poll())
+            process.stdin.close()
+            waiting.ended(process)
+        finally:
+            os.close(resume)
+            worker.close()
+        received.seek(0)
+        heard = received.read()
+        self.assertEqual(heard, bytes((1, 2, 3, 4)) * (len(heard) // 4))
+
+    def test_playback_catches_up_with_live_sound_after_a_stall(self):
+        worker = object.__new__(audio.PipeWorker)
+        worker.capture, worker.pipe, worker._partial = False, Mock(), bytearray()
+        self.enterContext(still_clock())
+        worker._stalled_at, worker._backlog = audio.time.monotonic(), 60_000
+        worker._least_queued, worker._least_until = 0, 0.
+        worker._check, worker._lost = Mock(), Mock()
+        writes = []
+        queued = iter((40_000, 10_000, 1920, 3840))
+        with patch.object(audio, '_queued_bytes', side_effect=lambda _pipe: next(queued)), \
+                patch.object(audio.select, 'select', return_value=([], [worker.pipe], [])), \
+                patch.object(audio.os, 'write', side_effect=lambda _fd, data: writes.append(len(data)) or len(data)):
+            heard = [worker.write_frame(bytes(1920), audio.time.monotonic_ns() + 20_000_000) for _ in range(4)]
+        self.assertEqual(heard, [False, False, True, True])
+        self.assertEqual(writes, [1920, 1920])
+        worker._lost.assert_not_called()
+
+    def _play_beside_a_steady_player(self, queued, seconds, *, uneven=0):
+        worker = audio.PipeWorker(Mock(stdin=Mock(**{'fileno.return_value': 99})), capture=False,
+                                  validate=lambda: True)
+        worker._closed.set()
+        worker._closed = Mock(**{'is_set.return_value': False})
+        worker._check, worker._lost = Mock(), Mock()
+        clock, level, levels, played = [100.], [queued], [], []
+
+        def write(_fd, data):
+            level[0] += len(data)
+            return len(data)
+
+        with patch.object(audio.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(audio.time, 'monotonic_ns', side_effect=lambda: round(clock[0] * 1e9)), \
+                patch.object(audio, '_queued_bytes', side_effect=lambda _pipe: level[0]), \
+                patch.object(audio.select, 'select', return_value=([], [worker.pipe], [])), \
+                patch.object(audio.os, 'write', side_effect=write):
+            for step in range(round(seconds * 100)):
+                played.append(worker.write_frame(bytes(1920), round(clock[0] * 1e9) + 20_000_000))
+                clock[0] += .01
+                if step % (uneven or 1) == (uneven or 1) - 1:
+                    level[0] = max(0, level[0] - 1920 * (uneven or 1))
+                levels.append(level[0])
+        worker._lost.assert_not_called()
+        return levels, played
+
+    @patch.object(audio.os, 'set_blocking', Mock())
+    def test_a_stall_too_short_to_block_a_write_still_catches_up_within_a_second(self):
+        levels, played = self._play_beside_a_steady_player(57_600, 3)
+        self.assertLessEqual(max(levels[100:]), audio.PLAYBACK_CATCH_UP_BYTES)
+        self.assertTrue(all(played[100:]))
+
+    @patch.object(audio.os, 'set_blocking', Mock())
+    def test_a_player_that_reads_in_large_blocks_loses_no_sound(self):
+        for uneven in (1, 4, 17):
+            with self.subTest(uneven=uneven):
+                _levels, played = self._play_beside_a_steady_player(3840, 3, uneven=uneven)
+                self.assertTrue(all(played))
 
     @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
     def test_multiple_application_nodes_mix_with_saturation(self):
         workers = []
+        self.enterContext(still_clock())
         try:
             for _ in range(2):
                 process = subprocess.Popen([sys.executable, '-c',
@@ -281,6 +432,8 @@ class LinuxAudioTests(unittest.TestCase):
                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         checks = iter((True, False))
         worker = audio.PipeWorker(process, capture=True, validate=lambda: next(checks, False))
+        self.enterContext(still_clock())
+        readable(process)
         try:
             with self.assertRaises(RuntimeError):
                 worker.read_frame(.5)
@@ -295,7 +448,7 @@ class LinuxAudioTests(unittest.TestCase):
         worker = audio.PipeWorker(process, capture=True, validate=lambda: False,
                                  on_device_lost=lost.set)
         try:
-            self.assertTrue(lost.wait(.8))
+            waiting.happened(lost)
             self.assertIsNotNone(process.poll())
         finally:
             worker.close()
@@ -303,7 +456,7 @@ class LinuxAudioTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
     def test_capture_timestamp_precedes_the_post_read_graph_query(self):
         process = subprocess.Popen([sys.executable, '-c',
-                                    'import os,time; time.sleep(.12); os.write(1, bytes(1920))'],
+                                    'import os; os.write(1, bytes(1920))'],
                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         consumed = False
         queries = []
@@ -325,6 +478,7 @@ class LinuxAudioTests(unittest.TestCase):
 
         worker = audio.PipeWorker(process, capture=True, validate=validate)
         try:
+            readable(process)
             with patch.object(audio.os, 'read', side_effect=read):
                 stamp, _ = worker.read_frame(.5)
             self.assertEqual(len(queries), 1)
@@ -350,32 +504,32 @@ class LinuxAudioTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
     def test_oversized_graph_is_stopped_before_the_child_finishes(self):
         popen = subprocess.Popen
+        processes = []
 
         def start(command, **options):
-            return popen([sys.executable, '-c',
-                'import os,time; os.write(1, bytes(4*1024*1024+1)); time.sleep(30)'], **options)
+            processes.append(popen([sys.executable, '-c',
+                'import os,time; os.write(1, bytes(4*1024*1024+1)); time.sleep(30)'], **options))
+            readable(processes[0])
+            return processes[0]
 
         adapter = audio.PipeWireAdapter()
         self.addCleanup(adapter.close)
-        started = time.monotonic()
-        with patch.object(audio.subprocess, 'Popen', side_effect=start):
-            with self.assertRaises(ValueError):
+        with patch.object(audio.subprocess, 'Popen', side_effect=start), still_clock():
+            with self.assertRaisesRegex(ValueError, 'exceeds the supported size'):
                 adapter.enumerate_outputs()
-        self.assertLess(time.monotonic() - started, 1)
+        self.assertLess(processes[0].poll(), 0)
 
     @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
     def test_nonblocking_pipe_read_timeout_and_close_are_bounded(self):
         process = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         worker = audio.PipeWorker(process, capture=True, validate=lambda: True)
-        started = time.monotonic()
         try:
             with self.assertRaises(TimeoutError):
                 worker.read_frame(.025)
         finally:
             worker.close()
-        self.assertLess(time.monotonic() - started, 1)
-        self.assertIsNotNone(process.poll())
+        self.assertLess(process.poll(), 0)
 
     @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
     def test_capture_reads_one_exact_pcm_frame(self):
@@ -383,6 +537,7 @@ class LinuxAudioTests(unittest.TestCase):
                                     'import os; os.write(1, bytes([12])*1920)'],
                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         worker = audio.PipeWorker(process, capture=True, validate=lambda: True)
+        self.enterContext(still_clock())
         try:
             stamp, pcm = worker.read_frame(.5)
             self.assertGreater(stamp, 0)
@@ -402,11 +557,36 @@ class LinuxAudioTests(unittest.TestCase):
         self.assertIsNotNone(process.poll())
 
     def test_raw_pcm_option_matches_the_installed_pipewire(self):
-        self.addCleanup(audio._raw_options.cache_clear)
+        self.addCleanup(audio._recorder_help.cache_clear)
         for text, expected in (('  --target  Set node target', ()), ('  -a, --raw  RAW mode', ('--raw',))):
-            audio._raw_options.cache_clear()
+            audio._recorder_help.cache_clear()
             with patch.object(audio.subprocess, 'run', return_value=Mock(stdout=text)):
                 self.assertEqual(audio._raw_options(), expected)
+
+    def test_one_slow_answer_about_raw_sound_is_not_kept(self):
+        audio._recorder_help.cache_clear()
+        self.addCleanup(audio._recorder_help.cache_clear)
+        with patch.object(audio.subprocess, 'run', side_effect=[
+                subprocess.TimeoutExpired('pw-record', 2), Mock(stdout='  --target  Set node target')]) as run:
+            self.assertEqual([audio._raw_options() for _ in range(3)], [('--raw',), (), ()])
+        self.assertEqual(run.call_count, 2)
+
+    def test_an_app_with_many_streams_is_sent(self):
+        adapter = audio.PipeWireAdapter(graph_provider=graph)
+        streams = [f'pipewire:{number}:tab' for number in range(20)]
+        with patch.object(adapter, '_start', side_effect=lambda identity, *_args, **_options: identity):
+            self.assertEqual(adapter.capture_program(streams[:5]).workers, streams[:5])
+            self.assertEqual(adapter.capture_program(streams).workers, streams[:audio.MAX_PROGRAMME_STREAMS])
+            with self.assertRaises(ValueError):
+                adapter.capture_program(())
+
+    def test_the_virtual_microphone_keeps_running_with_nothing_recording(self):
+        adapter = audio.PipeWireAdapter(graph_provider=graph)
+        with patch.object(audio.subprocess, 'Popen', side_effect=OSError('stop here')) as start, \
+                patch.object(audio, '_raw_options', return_value=()), self.assertRaises(OSError):
+            adapter.playback_mic(audio.VIRTUAL_MIC_ID)
+        command = start.call_args.args[0]
+        self.assertIs(json.loads(command[command.index('--properties') + 1])['node.always-process'], True)
 
     @unittest.skipIf(os.name == "nt", "select.select cannot poll anonymous pipes on Windows")
     def test_pipewire_1_0_omits_raw_flag_for_capture_and_playback(self):

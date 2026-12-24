@@ -39,6 +39,7 @@ try:
 except ModuleNotFoundError:
     from win_app import keyboard_language
 from core import clipboard as clipboard_module
+from core.capture_types import LostKey
 from core import media_key_policy
 from core import key_routes
 from core import keytable
@@ -153,6 +154,7 @@ class LinkSender:
     # Class defaults: the reverse (phone control) state exists before __init__ runs it.
     reverse_responder = None
     _reverse_peers = frozenset()
+    _drag_spent_edge = False
 
 
     @property
@@ -348,6 +350,8 @@ class LinkSender:
         # cannot send input away, only an edge push can.
         self.input_held: Callable[[], bool] = lambda: True
         self.push_out: Optional[Callable[[bytes, Callable[[], None], Callable[[], None]], bool]] = None
+        self.hold_input: Optional[Callable[[bool, bool], bool]] = None
+        self.session_away: Callable[[], bool] = lambda: False
         # The responder's: whether a peer's input is on this PC, and sending it home.
         self.driven: Callable[[], bool] = lambda: False
         self.exclusive_driven: Optional[Callable[[], bool]] = None
@@ -1087,6 +1091,8 @@ class LinkSender:
                 return True
             if self._pending_windows_key == held:
                 self._pending_windows_key = None
+                if isinstance(name, LostKey):
+                    return True
                 self._input({"type": protocol.MSG_KEYDOWN, "data": dict(data)})
                 return self._input({"type": protocol.MSG_KEYUP, "data": dict(data)})
         active_windows_key = self._pending_windows_key
@@ -1262,6 +1268,11 @@ class LinkSender:
                     released = getattr(native_files, "released", None)
                     if released is not None:
                         released.set()
+                if self._drag_spent_edge:
+                    self._drag_spent_edge = False
+                    if not self.redirecting:
+                        with self._lock:
+                            self._arm_locked()
         if self._shake_detector is not None:
             self._shake_detector.held(self._clock(), bool(self._buttons_held or self._keys_down))
         if feature_flags.HEADLESS_ENABLED and self._headless_input({"type": protocol.MSG_MOUSEDOWN if down else protocol.MSG_MOUSEUP,
@@ -1700,12 +1711,12 @@ class LinkSender:
             # The model names the edge on the far side, not the one just left: it is the same
             # border, read from the other end. The display it leads to lands the pointer there, as
             # the Mac's own crossing does.
-            if carrying:
-                if not native_files.cross(target, outcome.edge, offset, outcome.display, outcome.side):
-                    if not protected_drag:
-                        self._go(target, outcome.edge, offset, outcome.display, outcome.side)
-            else:
-                self._go(target, outcome.edge, offset, outcome.display, outcome.side)
+            if carrying and (native_files.cross(target, outcome.edge, offset, outcome.display, outcome.side)
+                             or protected_drag):
+                self._drag_spent_edge = True
+            elif not self._go(target, outcome.edge, offset, outcome.display, outcome.side):
+                with self._lock:
+                    self._arm_locked()
 
     def _file_drag_carries_home(self, peer) -> bool:
         native_files = getattr(self, "file_drag", None)
@@ -1999,6 +2010,11 @@ class LinkSender:
         self._report(actions)
         return True
 
+    def hold_lost(self) -> None:
+        peer = self.owner
+        if peer is not None and self.set_redirecting(False):
+            self._alert(tr("{name} returned the input").format(name=self._name(peer)))
+
     def toggle(self) -> None:
         """The shortcut's way across and back, for when the pointer is not at an edge -- or the
         edge is off."""
@@ -2011,6 +2027,9 @@ class LinkSender:
     def _go(self, peer: bytes, edge=None, offset=None, display=None, side=None, display_peer=None) -> bool:
         LOGGER.info("crossing start method=%s edge=%s", "edge" if edge in return_edge.EDGES else "shortcut",
                     edge if edge in return_edge.EDGES else "none")
+        if peer is not None and self.session_away():
+            LOGGER.info("crossing result=refused reason=session_locked")
+            return False
         if peer is not None and not self._book.group_input_allowed(peer):
             LOGGER.info("crossing result=refused reason=send_disabled")
             self._alert(crossing_gate.explanation("disabled", self._name(peer)))
@@ -2048,6 +2067,14 @@ class LinkSender:
             LOGGER.info("crossing result=refused reason=capture_unavailable")
             self._alert(tr('Cannot switch — on this desktop input goes to another computer only by pushing the pointer through an edge'))
             return False
+        hold_input = getattr(self, "hold_input", None)
+        if hold_input is not None and peer is not None and peer != self._own_id:
+            mode = "mouse" if reverse else owner.input_mode
+            if not hold_input(mode != "mouse", mode != "keyboard"):
+                LOGGER.info("crossing result=refused reason=capture_unavailable")
+                if edge is None or self._blocked_push.allow(peer, "capture", 40):
+                    self._alert(tr("Cannot cross"))
+                return False
         exclusively_driven = getattr(self, "_exclusively_driven", self.driven)
         if exclusively_driven():
             # A machine that is driven does not drive (section 4): its driver goes home first, then
@@ -2082,6 +2109,12 @@ class LinkSender:
         return owner.away
 
     def _after_let_go(self, peer, edge, offset, display=None, side=None) -> None:
+        self._go_after_let_go(peer, edge, offset, display, side)
+        with self._lock:
+            if not self.redirecting:
+                self._arm_locked()
+
+    def _go_after_let_go(self, peer, edge, offset, display=None, side=None) -> None:
         exclusively_driven = getattr(self, "_exclusively_driven", self.driven)
         if not self.send_peer_home() and exclusively_driven():
             LOGGER.info("crossing result=refused reason=driver_unreachable")
@@ -2307,6 +2340,12 @@ class LinkSender:
                     and notices.allow(peer, self._last_on, time.monotonic(),
                                           admin_offer=read["admin_setting"])):
                 self._alert(input_blocked.text(read, self._name(peer)))
+            elif input_blocked.is_clear(message) and input_blocked.CAPABILITY in self.links.caps(peer):
+                with self._lock:
+                    actions = self._owner.unblocked(peer)
+                    self._queue(actions)
+                    self._arm_locked()
+                self._report(actions)
 
     def on_status(self, key, up: bool, detail: str) -> None:
         """A link's status text, for the peer the UI shows."""
@@ -3302,10 +3341,13 @@ class LinkSender:
 
     def _place_shortcut_arrival(self, display=None):
         """Place the cursor on a shortcut return when centering applies, and sync capture tracking."""
+        overrides = self._setting(screen_options.LANDING, {})
+        if display is None and overrides:
+            display = self._display_under_pointer()
         centering = return_edge.normalise_cursor_centering(
             self._setting("cursor_centering", return_edge.CURSOR_CENTERING_DEFAULT)
         )
-        centering = screen_options.landing_mode(self._setting(screen_options.LANDING, {}), display, centering)
+        centering = screen_options.landing_mode(overrides, display, centering)
         if return_edge.should_centre_arrival(centering, via_edge=False):
             try:
                 desktop = self._desktop_module()
@@ -3321,6 +3363,16 @@ class LinkSender:
             except Exception:
                 LOGGER.exception("Could not centre the pointer on shortcut return")
         return None
+
+    def _display_under_pointer(self):
+        try:
+            desktop = self._desktop_module()
+            x, y = desktop.cursor_position()
+            return next((key for key, rect in getattr(desktop, "display_map", dict)().items()
+                         if rect.x <= x <= rect.right and rect.y <= y <= rect.bottom), None)
+        except Exception:
+            LOGGER.debug("Could not tell which screen the pointer is on", exc_info=True)
+            return None
 
     def _notify_audio_focus(self, peer: Optional[bytes]) -> None:
         service = getattr(self, "audio_service", None)
@@ -4078,9 +4130,9 @@ class LinkSet:
 
 
 def _outbound_link():
-    from core import link
+    from core.secure_link import ServiceKeyLink
 
-    return link.OutboundLink
+    return ServiceKeyLink
 
 
 def _default_links(sender):

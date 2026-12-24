@@ -2,11 +2,16 @@ param(
     [Parameter(Mandatory=$true)][string]$Installer,
     [Parameter(Mandatory=$true)][string]$ExpectedSha256,
     [Parameter(Mandatory=$true)][string]$ExpectedExeSha256,
-    [Parameter(Mandatory=$true)][string]$BackupDirectory,
     [int]$OwnerProcessId = 0,
     [string]$OwnerStartedUtc = ''
 )
 $ErrorActionPreference = 'Stop'
+$runFolder = $null
+trap {
+    if ($runFolder) { Complete-BeamerRunFolder $runFolder -Failed }
+    break
+}
+. (Join-Path $PSScriptRoot 'run_folder.ps1')
 . (Join-Path $PSScriptRoot '../win_app/Get-InstallDirectory.ps1')
 $appDirectory = Get-BeamerInstallDirectory
 $installedExe = Join-Path $appDirectory 'Beamer.exe'
@@ -14,8 +19,7 @@ if (!(Test-Path -LiteralPath $Installer)) { throw 'Candidate installer is missin
 if ((Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash -ne $ExpectedSha256) {
     throw 'Candidate installer checksum differs from the verified artefact'
 }
-if (Test-Path -LiteralPath $BackupDirectory) { throw 'Backup destination already exists' }
-New-Item -ItemType Directory -Path $BackupDirectory | Out-Null
+$runFolder = New-BeamerRunFolder -Label 'windows-install'
 $running = @(Get-Process Beamer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installedExe })
 if ($running.Count) {
     if ($OwnerProcessId -le 1 -or !$OwnerStartedUtc) { throw 'Running Beamer ownership is unknown; leaving it running' }
@@ -43,18 +47,10 @@ if ($running.Count) {
     }
 }
 if (@(Get-Process Beamer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installedExe }).Count -ne 0) { throw 'Beamer is still running' }
-# Keep recovery executable copies out of Windows search and application inventories.
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archivePath = Join-Path $BackupDirectory 'Beamer.zip'
-[System.IO.Compression.ZipFile]::CreateFromDirectory($appDirectory, $archivePath)
-$archive = [System.IO.Compression.ZipFile]::OpenRead($archivePath)
-try {
-    if ($null -eq $archive.GetEntry('Beamer.exe')) { throw 'Backup archive has no Beamer executable' }
-} finally { $archive.Dispose() }
-$installLog = Join-Path $BackupDirectory 'install.log'
+$installLog = Join-Path $runFolder 'install.log'
 $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NORESTARTAPPLICATIONS', '/TASKS=""', "/DIR=`"$appDirectory`"", "/LOG=`"$installLog`"")
 $process = Start-Process -FilePath $Installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
-if ($process.ExitCode -ne 0) { throw "Candidate installation failed: $($process.ExitCode)" }
+if ($process.ExitCode -ne 0) { throw "Candidate installation failed: $($process.ExitCode); log $installLog" }
 if ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -ne $ExpectedExeSha256) {
     throw 'Installed executable differs from the verified candidate'
 }
@@ -65,4 +61,5 @@ foreach ($desktop in @([Environment]::GetFolderPath('Desktop'), [Environment]::G
     if (Test-Path (Join-Path $desktop 'Beamer.lnk')) { throw 'Unexpected desktop shortcut' }
 }
 if (@(Get-Process Beamer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installedExe }).Count -ne 0) { throw 'Installer opened Beamer' }
-Write-Output "INSTALLED $((Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion); app stopped; backup $BackupDirectory"
+Write-Output "INSTALLED $((Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion); app stopped; log $installLog"
+Complete-BeamerRunFolder $runFolder

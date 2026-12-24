@@ -13,6 +13,7 @@ if not __package__:
     import automation_guard  # noqa: F401
 
 import desktop_context_mac as context
+from core.tests import waiting
 
 
 class Script:
@@ -42,7 +43,7 @@ class AdapterTests(unittest.TestCase):
         results = []
         worker = threading.Thread(target=lambda: results.append(self.adapter.snapshot(**flags)))
         worker.start()
-        worker.join(4)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive(), "snapshot did not finish")
         return results[0]
 
@@ -290,12 +291,12 @@ class SafeNativeIdleTests(unittest.TestCase):
         ax = Mock()
         ax.kAXTrustedCheckOptionPrompt = "prompt"
         ax.AXIsProcessTrustedWithOptions.return_value = False
-        volume = SimpleNamespace(stdout="50:false\n", returncode=0)
+        readings = {"dOut": 7, "vmvc": .5, "mute": 0}
         with patch.dict(sys.modules, {"AppKit": appkit, "ApplicationServices": ax}), \
-                patch.object(context.subprocess, "run", return_value=volume) as run_cmd:
+                patch.object(context, "_audio_property", side_effect=lambda _device, key, *_: readings[key]):
             worker = threading.Thread(target=lambda: results.append(context.DesktopContextAdapter().snapshot()))
             worker.start()
-            worker.join(4)
+            waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         result = results[0]
         self.assertEqual(set(result), {"app", "audio", "media", "presentation"})
@@ -304,7 +305,6 @@ class SafeNativeIdleTests(unittest.TestCase):
         self.assertIsNotNone(result["app"])
         self.assertEqual(result["audio"], {"volume": 0.5, "muted": False})
         self.assertEqual(set(result["app"]), {"id", "name"})
-        run_cmd.assert_called_once()
 
 
 class BundlePermissionTests(unittest.TestCase):

@@ -22,7 +22,7 @@ class Portal:
 
     def version(self, interface): return 4
     def token(self): return 'session1'
-    def request(self, interface, method, signature, body):
+    def request(self, interface, method, signature, body, session=None):
         self.options[method] = body('request1')[-1]
         if method == 'CreateSession': return {'session_handle': '/test/session'}
         if method == 'Start': return {'streams': self.streams, 'restore_token': 'ignored'}

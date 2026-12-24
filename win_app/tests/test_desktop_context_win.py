@@ -1,13 +1,15 @@
 import sys
 import threading
-import time
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 
+from core.tests import waiting
 import desktop_context_win as context
 
 
@@ -67,24 +69,45 @@ class DesktopContextTest(unittest.TestCase):
 
         def hung(_include_title):
             entered.set()
-            release.wait(2)
+            release.wait()
             return {"id": "old.exe", "name": "old", "window_title": "private"}
 
         adapter._foreground.side_effect = hung
-        try:
-            before = time.monotonic()
-            first = adapter.snapshot(include_window_title=True)
-            self.assertLess(time.monotonic() - before, 0.8)
-            self.assertTrue(entered.is_set())
-            self.assertIsNone(first["app"])
-            self.assertEqual(first["audio"]["volume"], 0.4)
-            self.assertIsNone(adapter.snapshot()["app"])
-            self.assertEqual(adapter._foreground.call_count, 1)
-        finally:
-            release.set()
-        adapter._threads["app"].join(1)
-        adapter._foreground.side_effect = None
-        self.assertNotIn("window_title", adapter.snapshot()["app"])
+        asked, futures, ticks = [], [], []
+
+        class Read(Future):
+            def __init__(self):
+                super().__init__()
+                futures.append(self)
+
+            def result(self, timeout=None):
+                asked.append(timeout)
+                if self is futures[0] and not release.is_set():
+                    waiting.happened(entered)
+                    raise TimeoutError
+                return super().result(waiting.HANG_SECONDS)
+
+        def monotonic():
+            ticks.append(None)
+            return 1000.0 + 0.01 * len(ticks)
+
+        with mock.patch.object(context, "Future", Read), mock.patch.object(context, "time", NS(monotonic=monotonic)):
+            try:
+                first = adapter.snapshot(include_window_title=True)
+                self.assertTrue(entered.is_set())
+                self.assertIsNone(first["app"])
+                self.assertEqual(first["audio"]["volume"], 0.4)
+                self.assertEqual(len(asked), 2)
+                self.assertLess(context._READ_SECONDS, 0.8)
+                self.assertGreater(context._READ_SECONDS, asked[0])
+                self.assertGreater(asked[0], asked[1], "each read was given a deadline of its own")
+                self.assertIsNone(adapter.snapshot()["app"])
+                self.assertEqual(adapter._foreground.call_count, 1)
+            finally:
+                release.set()
+            waiting.ended(adapter._threads["app"])
+            adapter._foreground.side_effect = None
+            self.assertNotIn("window_title", adapter.snapshot()["app"])
 
 
 class NativeForegroundTest(unittest.TestCase):

@@ -19,6 +19,7 @@ def main():
 
     tests = Path(__file__).resolve().parent
     sys.path[:0] = [str(tests), str(tests.parent), str(tests.parent.parent)]
+    from core.tests import keychain_guard  # noqa: F401
     unittest.main(module=None)
 
 

@@ -206,6 +206,10 @@ class SettingsLayoutAcceptanceTests(unittest.TestCase):
                                     self.assertAlmostEqual(rect.size.width,
                                                            min(expected, kvm_bridge_app.PARITY_WIDTH),
                                                            delta=1, msg=label)
+                                elif section is control.overview_page.feedback:
+                                    self.assertAlmostEqual(
+                                        rect.size.width, min(expected, kvm_bridge_app.tokens.READING_WIDTH),
+                                        delta=1, msg=label)
                                 else:
                                     self.assertAlmostEqual(rect.size.width, expected, delta=1, msg=label)
                         self.assertLessEqual(page.frame().size.width, scroll.contentView().bounds().size.width + 1)

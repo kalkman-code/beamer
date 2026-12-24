@@ -1,6 +1,7 @@
 """AppKit edge drop targets and asynchronous native file promises."""
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import objc
 import Quartz
 from PyObjCTools import AppHelper
 
-from core import ignored, protocol
+from core import ignored, log_repeat, protocol
 from core.file_drag import FileDrag
 from core.file_promise import copy_promise
 import input_injector_mac
@@ -160,12 +161,88 @@ class PromiseView(AppKit.NSView, protocols=[objc.protocolNamed("NSDraggingSource
         self.window().orderOut_(None)
 
 
+class TargetLog:
+    SUMMARY_SECONDS = 60.0
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._seen = set()
+        self._at = None
+        self._summary = None
+        log_repeat.register(self.flush)
+
+    def targets(self, reason, frames):
+        with self._lock:
+            if self._repeated(reason):
+                summary = self._summary
+                summary["count"] += 1
+                summary["reasons"][reason] = summary["reasons"].get(reason, 0) + 1
+                summary["max_targets"] = max(summary["max_targets"], len(frames))
+                summary["last_frames"] = frames
+            else:
+                LOGGER.info("Native file drag Mac targets: reason=%s frames=%s", reason, frames)
+            self._write_due()
+
+    def held(self, reason):
+        with self._lock:
+            if self._repeated("held"):
+                self._summary["held"] += 1
+            else:
+                LOGGER.info("Native file drag Mac targets held until the drag ends: reason=%s", reason)
+            self._write_due()
+
+    def timed_out(self, waited):
+        with self._lock:
+            if self._repeated("timeout"):
+                self._summary["timeouts"] += 1
+                self._summary["worst_wait_s"] = max(self._summary["worst_wait_s"], waited)
+            else:
+                LOGGER.info("Native file drag Mac targets: no draggingEnded within %.1fs", DRAG_END_WAIT_S)
+            self._write_due()
+
+    def flush(self):
+        with self._lock:
+            self._write()
+
+    def _repeated(self, event):
+        now = time.monotonic()
+        if event not in self._seen:
+            self._seen.add(event)
+            if self._at is None:
+                self._at = now
+            return False
+        if self._summary is None:
+            if now - self._at >= self.SUMMARY_SECONDS:
+                self._at = now
+                return False
+            self._summary = dict(count=0, reasons={}, max_targets=0, held=0, timeouts=0,
+                                 worst_wait_s=0.0, last_frames=())
+        return True
+
+    def _write_due(self):
+        if time.monotonic() - self._at >= self.SUMMARY_SECONDS:
+            self._write()
+
+    def _write(self):
+        summary, self._summary = self._summary, None
+        if summary is None:
+            return
+        self._at = time.monotonic()
+        reasons = ",".join(f"{key}:{value}" for key, value in sorted(summary["reasons"].items()))
+        LOGGER.info(
+            "Native file drag Mac targets summary: count=%d reasons=%s max_targets=%d held=%d timeouts=%d"
+            " worst_wait_s=%.1f last_frames=%s",
+            summary["count"], reasons or "none", summary["max_targets"], summary["held"],
+            summary["timeouts"], summary["worst_wait_s"], summary["last_frames"])
+
+
 class NativeFileDrag(Foundation.NSObject):
     @objc.python_method
     def configure(self, controller):
         self.controller = controller
         self.paths, self.targets, self.promises = [], [], []
         self._target_state = None
+        self._target_log = TargetLog()
         self._probe = None
         self._drag_inside = False
         self._hide_pending = None
@@ -397,10 +474,10 @@ class NativeFileDrag(Foundation.NSObject):
             pending = getattr(self, "_hide_pending", None)
             if pending is None:
                 self._hide_pending = pending = now
-                LOGGER.info("Native file drag Mac targets held until the drag ends: reason=%s", reason)
+                self._target_log.held(reason)
             if now - pending < DRAG_END_WAIT_S:
                 return
-            LOGGER.info("Native file drag Mac targets: no draggingEnded within %.1fs", DRAG_END_WAIT_S)
+            self._target_log.timed_out(now - pending)
         self._drag_inside = False
         self._hide_pending = None
         self._probe = None
@@ -421,8 +498,8 @@ class NativeFileDrag(Foundation.NSObject):
                        for panel in self.targets)
         state = (reason, frames)
         if state != self._target_state:
-            LOGGER.info("Native file drag Mac targets: reason=%s frames=%s", reason, frames)
             self._target_state = state
+            self._target_log.targets(reason, frames)
 
     @objc.python_method
     def _cancel_native(self):
@@ -558,6 +635,7 @@ class NativeFileDrag(Foundation.NSObject):
         if self.phone_zone is not None:
             self.phone_zone.close()
         self._hide_targets("closed", force=True)
+        self._target_log.flush()
         for panel in self.promises:
             panel.orderOut_(None)
 

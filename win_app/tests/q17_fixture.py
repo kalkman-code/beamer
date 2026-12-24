@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QScrollArea, QApplication, QMessageBox
 import test_qtport_pages as fixture
 from core import protocol
 from core.tests.responder_harness import B, C
+from core.tests import waiting
 from secure_settings import Status
 from secure_settings_ui import SecureInputSettings
 
@@ -83,7 +84,7 @@ class Scene(unittest.TestCase):
         if scroll:
             assert scroll.viewport().rect().contains(button.mapTo(scroll.viewport(), button.rect().center()))
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while self.panel.busy and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(.005)
@@ -100,7 +101,7 @@ class SecureSettingsInteraction(Scene):
         observed = []
         errors = []
         attempted = False
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + waiting.HANG_SECONDS
 
         def cancel_dialog():
             nonlocal attempted

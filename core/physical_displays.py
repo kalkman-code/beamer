@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from core.return_edge import Rect
 
 CAPABILITY = "physical_display_v1"
+DEFAULT_DENSITY = 96 / 25.4
 
 
 def millimetres(width, height):
@@ -115,13 +116,59 @@ def _physical_picture(screens):
     return result
 
 
-def match_real_sizes(layout, anchor=None):
-    """Apply physical sizes while keeping visible screen origins and contacts."""
-    from core import ways
+def _by_resolution(layout):
+    from core.screen_sizes import valid_pixels
+
+    known = {machine: [density(screen)[0] for screen in tile.get("displays", {}).values() if density(screen)]
+             for machine, tile in layout.items()}
+    everywhere = sorted(value for found in known.values() for value in found)
+    filled = {}
+    for machine, tile in layout.items():
+        local = sorted(known[machine]) or everywhere
+        units = local[len(local) // 2] if local else DEFAULT_DENSITY
+        filled[machine] = {}
+        for key, screen in tile.get("displays", {}).items():
+            if density(screen) is None and all(type(screen.get(axis)) is int and screen[axis] > 0 for axis in "wh"):
+                pixels = screen.get("pixel_w"), screen.get("pixel_h")
+                shape = pixels if valid_pixels(pixels) else (screen["w"], screen["h"])
+                width = max(50, screen["w"] / units, 50 * shape[0] / shape[1])
+                width = min(5000, width, 5000 * shape[0] / shape[1])
+                screen = {**screen, "mm_w": round(width), "mm_h": round(width * shape[1] / shape[0])}
+            filled[machine][key] = screen
+    return filled
+
+
+def size_report(layout, *, by_resolution=True):
+    guessed = [[machine, key] for machine, tile in layout.items()
+               for key, screen in tile.get("displays", {}).items() if density(screen) is None]
+    left = () if by_resolution else {machine for machine, _key in guessed}
+    return {"by_resolution": guessed if by_resolution else [],
+            "not_sized": [[machine, ""] for machine, tile in layout.items()
+                          if not tile.get("displays") or machine in left]}
+
+
+def match_message(outcome, label):
+    from core.i18n import tr, trc
+
+    if not outcome["accepted"]:
+        return tr("Matching sizes would change the arrangement. Resize screens by hand.")
+    said = [tr("Screen sizes matched.") if outcome.get("changed", True) else tr("Screen sizes already match.")]
+    for key, text in (("by_resolution", tr("{screens}: size worked out from the resolution.")),
+                      ("not_sized", tr("No screen size from {screens}. Resize by hand."))):
+        named = [label(machine, display) for machine, display in outcome.get("sizes", {}).get(key, ())]
+        if named:
+            said.append(text.format(screens=trc("list", "; ").join(named)))
+    return " ".join(said)
+
+
+def match_real_sizes(layout, anchor=None, *, by_resolution=True):
+    from core import screen_sizes, ways
 
     result, bounds, unknown = copy.deepcopy(layout), {}, []
-    for machine, tile in layout.items():
-        screens = tile.get("displays", {})
+    filled = (_by_resolution(layout) if by_resolution
+              else {machine: tile.get("displays", {}) for machine, tile in layout.items()})
+    for machine in layout:
+        screens = filled[machine]
         if not screens or any(density(rect) is None for rect in screens.values()):
             unknown.append(machine)
             continue
@@ -130,6 +177,7 @@ def match_real_sizes(layout, anchor=None):
             unknown.append(machine)
             continue
         result[machine]["display_picture"] = picture
+        result[machine].pop(screen_sizes.MAP_FRAMES, None)
         left = min(rect["x"] for rect in picture.values())
         top = min(rect["y"] for rect in picture.values())
         right = max(rect["x"]+rect["w"] for rect in picture.values())

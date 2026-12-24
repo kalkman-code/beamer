@@ -10,6 +10,7 @@ from row_controls import detach
 
 class ShortcutOwnerJourneyTests(unittest.TestCase):
     release_windows = fixture.ProfilePage.release_windows
+    shell_windows = fixture.ProfilePage.shell_windows
     setUp = fixture.ProfilePage.setUp
     build = fixture.ProfilePage.build
     desk = fixture.ProfilePage.desk

@@ -17,11 +17,12 @@ from core import protocol
 from core.return_edge import Rect
 from core.tests import responder_harness as harness
 from core.tests.responder_harness import Initiator, Machine
+from core.tests import waiting
 from links_rig import B, Rig, make_config
 
 
-def wait_for(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
+def wait_for(predicate):
+    deadline = time.monotonic() + waiting.HANG_SECONDS
     while time.monotonic() < deadline:
         if predicate():
             return True

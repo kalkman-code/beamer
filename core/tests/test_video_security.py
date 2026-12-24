@@ -10,7 +10,7 @@ from nacl.bindings import crypto_aead_chacha20poly1305_ietf_encrypt
 from core import protocol, video_contract as v
 from core import video_wire as w
 from core.tests.test_audio_security import pair, A, B
-from core.tests import test_link
+from core.tests import made_up_time, test_link
 
 
 class Clock:
@@ -27,6 +27,7 @@ def state(offer, serial=1, safe=True):
                 reason='approved' if safe else 'locked')
 
 
+@made_up_time.each_test
 class VideoTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
@@ -369,6 +370,7 @@ class VideoTests(unittest.TestCase):
             self.rx.receive(Oversized())
 
 
+@made_up_time.each_test
 class VideoLinkLifecycleTests(unittest.TestCase):
     def exercise(self, unpair):
         machine = test_link.machine_with_peer()

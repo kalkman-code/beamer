@@ -1,16 +1,20 @@
 #!/bin/bash
 # Builds Beamer.app (arm64 and x86_64 in one bundle) and Beamer.dmg.
 #
-#   ./build_dmg.sh            local build in mac_app/dist, signed with the same Developer ID identity
+#   ./build_dmg.sh            local build in a new folder, signed with the same Developer ID identity
 #   ./build_dmg.sh --app-only signed local app for Mac UI rounds, without a DMG or notarisation
 #   ./build_dmg.sh --unsigned-app-only build for later signing; never launched or installed here
 #   ./sign_app.sh <Beamer.app> sign a built app in place; never builds or notarises
 #   ./build_dmg.sh --notary-preflight check brokered notarisation access without building
 #   ./build_dmg.sh --release  Developer ID, notarised and stapled, written to
-#                             docs/beamer-releases/<version>/ beside the repository as Beamer-<version>.dmg, with nothing left in dist
+#                             docs/beamer-releases/<version>/ beside the repository as Beamer-<version>.dmg
+#   --output <new folder>     build there instead of in a new DD-MM-YYYY-beamer-build-XXXXXX folder
+#
+# Every build prints its folder: the app is dist/Beamer.app inside it, the image dist/Beamer.dmg.
+# tools/run_folder.sh chooses where the folders go.
 #
 # For a separate signing service, build from a clean worktree at the release commit:
-#   1. mac_app/build_dmg.sh --unsigned-app-only         unsigned universal app in mac_app/dist
+#   1. mac_app/build_dmg.sh --unsigned-app-only         unsigned universal app, at the path it prints
 #   2. mac_app/presign_entitlements.sh <Beamer.app>     ad hoc; puts the release entitlements in place
 #   3. Sign with Developer ID, preserving entitlements, then notarise and staple the app.
 #   4. tools/mac_probe_signed.sh <Beamer.app>           the gates --release runs: runtime, import and
@@ -27,8 +31,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-APP="$SCRIPT_DIR/dist/Beamer.app"
-DMG="$SCRIPT_DIR/dist/Beamer.dmg"
+RUN_FOLDER="$PROJECT_DIR/tools/run_folder.sh"
+OUTPUT_DIR=
 RELEASE=0
 APP_ONLY=0
 UNSIGNED_APP_ONLY=0
@@ -41,13 +45,19 @@ while [ "$#" -gt 0 ]; do
         --notary-preflight) NOTARY_PREFLIGHT=1 ;;
         --release) RELEASE=1 ;;
         --update-manifest) UPDATE_MANIFEST=1 ;;
-        *) echo "usage: $0 [--app-only|--unsigned-app-only|--notary-preflight|--release [--update-manifest]]" >&2; exit 2 ;;
+        --output) [ -n "${2:-}" ] || { echo '--output needs a new folder' >&2; exit 2; }; OUTPUT_DIR="$2"; shift ;;
+        *) echo "usage: $0 [--app-only|--unsigned-app-only|--notary-preflight|--release [--update-manifest]] [--output <new folder>]" >&2; exit 2 ;;
     esac
     shift
 done
 if [ "$UPDATE_MANIFEST" -eq 1 ] && [ "$RELEASE" -ne 1 ]; then
     echo "--update-manifest is only valid with --release" >&2
     exit 2
+fi
+case "$OUTPUT_DIR" in ''|/*) ;; *) OUTPUT_DIR="$PWD/$OUTPUT_DIR" ;; esac
+if [ -n "$OUTPUT_DIR" ] && { [ -e "$OUTPUT_DIR" ] || [ -L "$OUTPUT_DIR" ]; }; then
+    echo "$OUTPUT_DIR already exists; choose a new folder" >&2
+    exit 1
 fi
 
 APP_SIGN_IDENTITY="${BEAMER_SIGN_IDENTITY:-}"
@@ -59,8 +69,6 @@ BUNDLE_NAME="Beamer"
 if [ -n "$APP_SIGN_IDENTITY" ] && ! [[ "$APP_SIGN_IDENTITY" = 'Developer ID Application: '?* ]]; then
     DEV_BUILD=1
     BUNDLE_NAME="Beamer Dev"
-    APP="$SCRIPT_DIR/dist/Beamer Dev.app"
-    DMG="$SCRIPT_DIR/dist/Beamer-Dev.dmg"
 fi
 
 cd "$SCRIPT_DIR"
@@ -72,14 +80,6 @@ fi
 if [ "$NOTARY_PREFLIGHT" -eq 1 ]; then
     exec /bin/bash "$SCRIPT_DIR/notarise.sh" history
 fi
-
-STAGING_DIR="$(mktemp -d "${TMPDIR:-/private/tmp}/Beamer.build.XXXXXX")"
-cleanup() {
-    rm -rf "${STAGING_DIR:?}"
-    # A release is copied out, so the staged app goes: Spotlight would offer it beside the installed one.
-    if [ "$RELEASE" -eq 1 ]; then rm -rf "${SCRIPT_DIR:?}/build" "${SCRIPT_DIR:?}/dist"; fi
-}
-trap cleanup EXIT
 
 VERSION="$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")"
 # A source zip has no git history: a local build then carries build 0 and no source SHA.
@@ -138,13 +138,47 @@ if [ "${#SINGLE_ARCH[@]}" -gt 0 ]; then
     exit 1
 fi
 .venv/bin/python3 "$PROJECT_DIR/tools/i18n_extract.py" --check --complete
+.venv/bin/python3 -B "$PROJECT_DIR/tools/macos_names.py"
 
-rm -rf "${SCRIPT_DIR:?}/build" "${SCRIPT_DIR:?}/dist"
-BEAMER_SIGN_IDENTITY="$APP_SIGN_IDENTITY" BEAMER_DEV_BUILD="$DEV_BUILD" \
-    PYTHONDONTWRITEBYTECODE=1 .venv/bin/python3 -B setup.py py2app
-if [ "$DEV_BUILD" -eq 1 ] && [ -d "$SCRIPT_DIR/dist/Beamer.app" ] && [ "$APP" != "$SCRIPT_DIR/dist/Beamer.app" ]; then
-    mv "$SCRIPT_DIR/dist/Beamer.app" "$APP"
+if [ -n "$OUTPUT_DIR" ]; then
+    mkdir "$OUTPUT_DIR"
+    OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+else
+    OUTPUT_DIR="$(/bin/bash "$RUN_FOLDER" build "$SCRIPT_DIR/dist")"
 fi
+echo "Build folder: $OUTPUT_DIR"
+STAGING_DIR="$OUTPUT_DIR/work"
+REMOVED_DIR="$OUTPUT_DIR/removed"
+PROBE_APP=
+retire_probe_app() {
+    [ -n "$PROBE_APP" ] && [ -d "$PROBE_APP" ] || return 0
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+        -u "$PROBE_APP" 2>/dev/null || true
+    mv "$PROBE_APP" "$STAGING_DIR/rosetta-probe-build"
+    PROBE_APP=
+}
+finish() {
+    local status=$?
+    trap - EXIT
+    retire_probe_app || status=1
+    /bin/bash "$RUN_FOLDER" --finish "$OUTPUT_DIR" "$status"
+    exit "$status"
+}
+trap finish EXIT
+mkdir "$STAGING_DIR" "$REMOVED_DIR"
+export BEAMER_RUN_ROOT="$STAGING_DIR"
+BUILT_APP="$OUTPUT_DIR/dist/Beamer.app"
+APP="$OUTPUT_DIR/dist/$BUNDLE_NAME.app"
+DMG="$OUTPUT_DIR/dist/${BUNDLE_NAME/ /-}.dmg"
+MAC_ZIP="$OUTPUT_DIR/dist/Beamer-$VERSION-mac.zip"
+
+BEAMER_SIGN_IDENTITY="$APP_SIGN_IDENTITY" BEAMER_DEV_BUILD="$DEV_BUILD" \
+    PYTHONDONTWRITEBYTECODE=1 .venv/bin/python3 -B setup.py py2app \
+    --bdist-base "$OUTPUT_DIR/build" --dist-dir "$OUTPUT_DIR/dist"
+if [ "$DEV_BUILD" -eq 1 ] && [ -d "$BUILT_APP" ]; then
+    mv "$BUILT_APP" "$APP"
+fi
+[ -d "$APP" ] || { echo "py2app did not write $APP" >&2; exit 1; }
 if [ "$RELEASE" -eq 1 ]; then
     git -C "$PROJECT_DIR" rev-parse HEAD > "$APP/Contents/Resources/SOURCE_SHA"
 else
@@ -154,7 +188,7 @@ fi
 for arch in arm64 x86_64; do
     target="$arch-apple-macos11.0"
     [ "$arch" = x86_64 ] && target="$arch-apple-macos10.15"
-    xcrun clang++ -std=c++17 -O2 -fobjc-arc -dynamiclib -target "$target" \
+    xcrun clang++ -std=c++17 -O2 -Werror=unguarded-availability -fobjc-arc -dynamiclib -target "$target" \
         -Wl,-install_name,@rpath/headless-viewer.dylib \
         "$PROJECT_DIR/native/headless_viewer_mac/headless_viewer.mm" \
         -framework AppKit -framework CoreMedia -framework CoreVideo -framework Metal \
@@ -171,7 +205,7 @@ if [ "$HEADLESS_BUILD" = 1 ]; then
     # ScreenCaptureKit source binaries require 13.0 and cannot ship in the dormant Catalina build.
 for arch in arm64 x86_64; do
     source_target="$arch-apple-macos13.0"
-    xcrun clang++ -std=c++17 -O2 -fobjc-arc -dynamiclib -target "$source_target" \
+    xcrun clang++ -std=c++17 -O2 -Werror=unguarded-availability -fobjc-arc -dynamiclib -target "$source_target" \
         -Wl,-install_name,@rpath/libheadless-source.dylib \
         -I "$PROJECT_DIR/native/headless_mac" \
         "$PROJECT_DIR/native/headless_mac/display_provider.mm" \
@@ -181,7 +215,7 @@ for arch in arm64 x86_64; do
         -framework Foundation -framework CoreGraphics -framework ScreenCaptureKit \
         -framework VideoToolbox -framework CoreMedia -framework CoreVideo \
         -o "$STAGING_DIR/headless-source-$arch.dylib"
-    xcrun clang++ -std=c++17 -O2 -fobjc-arc -target "$source_target" \
+    xcrun clang++ -std=c++17 -O2 -Werror=unguarded-availability -fobjc-arc -target "$source_target" \
         -I "$PROJECT_DIR/native/headless_mac" \
         "$PROJECT_DIR/native/headless_mac/mode_measurement.mm" \
         "$PROJECT_DIR/native/headless_mac/mode_query.mm" \
@@ -197,7 +231,7 @@ lipo -create "$STAGING_DIR/headless-mode-query-arm64" \
     -output "$APP/Contents/Resources/headless-source/headless-mode-query"
 chmod 755 "$APP/Contents/Resources/headless-source/headless-mode-query"
 for arch in arm64 x86_64; do
-    xcrun clang++ -std=c++17 -O2 -fobjc-arc -dynamiclib -target "$arch-apple-macos13.0" \
+    xcrun clang++ -std=c++17 -O2 -Werror=unguarded-availability -fobjc-arc -dynamiclib -target "$arch-apple-macos13.0" \
         -Wl,-install_name,@rpath/phone-video-source.dylib \
         "$PROJECT_DIR/native/video_source_mac/physical_source.mm" \
         "$PROJECT_DIR/native/video_codec/vt_codec.cpp" \
@@ -213,7 +247,7 @@ fi
 
 PY2APP_DIR="$(.venv/bin/python3 -c 'from pathlib import Path; import py2app; print(Path(py2app.__file__).parent)')"
 for target in x86_64-apple-macos10.15 arm64-apple-macos11.0; do
-    xcrun clang -O2 -target "$target" "$PY2APP_DIR/apptemplate/src/main.c" -framework Cocoa \
+    xcrun clang -O2 -Werror=unguarded-availability -target "$target" "$PY2APP_DIR/apptemplate/src/main.c" -framework Cocoa \
         -o "$STAGING_DIR/launcher-${target%%-*}"
 done
 lipo -create "$STAGING_DIR/launcher-x86_64" "$STAGING_DIR/launcher-arm64" -output "$APP/Contents/MacOS/Beamer"
@@ -239,7 +273,7 @@ if [[ "$VERSION" == *-alpha.* ]]; then
     done
 fi
 for finder_target in x86_64-apple-macos10.15 arm64-apple-macos11.0; do
-    xcrun clang -O2 -fobjc-arc -fblocks -target "$finder_target" \
+    xcrun clang -O2 -Werror=unguarded-availability -fobjc-arc -fblocks -target "$finder_target" \
         "$PROJECT_DIR/native/beamto_mac/main.m" "$PROJECT_DIR/native/beamto_mac/BeamIPC.m" \
         -framework Cocoa -framework CoreServices -o "$STAGING_DIR/finder-${finder_target%%-*}"
 done
@@ -255,7 +289,7 @@ if [ "$AUDIO_FOLLOW_BUILD" = 1 ]; then
     fi
     # The helper can ship with the 13.0 app floor, but the adapter refuses to launch it before 14.2.
     for audio_arch in arm64 x86_64; do
-        xcrun clang -O2 -target "$audio_arch-apple-macos13.0" -c \
+        xcrun clang -O2 -Werror=unguarded-availability -target "$audio_arch-apple-macos13.0" -c \
             "$PROJECT_DIR/tools/audio_follow/mac_sender_opus.c" -o "$STAGING_DIR/mac-sender-opus-$audio_arch.o"
         xcrun swiftc "${audio_swift_flags[@]}" -target "$audio_arch-apple-macos13.0" \
             "$PROJECT_DIR/tools/audio_follow/mac_audio.swift" \
@@ -325,7 +359,14 @@ xattr -cr "$APP"
 
 # PyObjC's wheels carry dSYM debug symbols, which py2app copies into the zipped stdlib. They are
 # Mach-O files nothing loads, and codesign cannot reach inside a zip to sign them.
-find "$APP" -name '*.dSYM' -prune -exec rm -rf {} +
+REMOVED_COUNT=0
+set_aside() {
+    REMOVED_COUNT=$((REMOVED_COUNT + 1))
+    mv "$1" "$REMOVED_DIR/$REMOVED_COUNT-$(basename "$1")"
+}
+while IFS= read -r -d '' symbols; do
+    set_aside "$symbols"
+done < <(find "$APP" -name '*.dSYM' -prune -print0)
 for archive in "$APP"/Contents/Resources/lib/python3*.zip; do
     zip -q -d "$archive" '*.dSYM/*' || [ $? -eq 12 ]
 done
@@ -335,7 +376,9 @@ done
 # py2app writes the building python's path into Info.plist. A shipped build once carried both. The
 # caches go, inside the zip too, where zipimport never reads a __pycache__ anyway; the loose packages
 # are compiled again under a relative name, since the app never writes bytecode into its own bundle.
-find "$APP" -name __pycache__ -type d -prune -exec rm -rf {} +
+while IFS= read -r -d '' cache; do
+    set_aside "$cache"
+done < <(find "$APP" -name __pycache__ -type d -prune -print0)
 for archive in "$APP"/Contents/Resources/lib/python3*.zip; do
     # py2app also follows multiprocessing's test-only import. CPython's regression
     # suite includes sample TLS keys, certificates, crash fixtures and test mail.
@@ -345,7 +388,9 @@ done
 # abbreviation in two install option comments that trip the release name scan.
 for package in "$APP"/Contents/Resources/lib/python3.*/setuptools; do
     [[ -d "$package" ]] || continue
-    rm -rf "$package/tests" "$package/_distutils/tests"
+    for fixtures in "$package/tests" "$package/_distutils/tests"; do
+        if [ -d "$fixtures" ]; then set_aside "$fixtures"; fi
+    done
     installer="$package/_distutils/command/install.py"
     if [[ -f "$installer" ]]; then
         sed -i '' '/^[[:space:]]*#.*base /s/(y|ies)$/ies/' "$installer"
@@ -514,9 +559,7 @@ fi
 if [ "$PROBE_FAILED" -eq 0 ]; then
     run_probe "$PROBE_APP" "$LINK_PROBE" x86_64 || PROBE_FAILED=1
 fi
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-    -u "$PROBE_APP" 2>/dev/null || true
-rm -rf "${PROBE_APP:?}"
+retire_probe_app
 [ "$PROBE_FAILED" -eq 0 ] || exit 1
 echo 'Mac release link gate: PASS (arm64 and x86_64, 600 seconds each)'
 
@@ -533,13 +576,12 @@ if [ "$RELEASE" -eq 1 ]; then
     ditto -c -k --keepParent "$APP" "$STAGING_DIR/Beamer.zip"
     /bin/bash "$SCRIPT_DIR/notarise.sh" submit "$STAGING_DIR/Beamer.zip"
     xcrun stapler staple "$APP"
-    mkdir -p "$RELEASE_DIR"
-    ditto -c -k --keepParent "$APP" "$RELEASE_DIR/Beamer-$VERSION-mac.zip"
+    ditto -c -k --keepParent "$APP" "$MAC_ZIP"
 fi
 
 # The window a downloader sees: Beamer, an arrow and Applications on a background that says what to
 # do, laid out by dmgbuild so no Finder scripting (and no Automation prompt) is involved.
-rm -f "$DMG"
+[ ! -e "$DMG" ] || { echo "$DMG already exists" >&2; exit 1; }
 .venv/bin/python3 -m dmgbuild -s "$SCRIPT_DIR/dmg/settings.py" -D app="$APP" \
     -D background="$SCRIPT_DIR/dmg/background.png" "${BUNDLE_NAME:-Beamer}" "$DMG"
 
@@ -567,6 +609,7 @@ if [ "$RELEASE" -eq 1 ]; then
     spctl -a -vv "$APP"
     spctl -a -vv -t install "$DMG"
     mkdir -p "$RELEASE_DIR"
+    cp "$MAC_ZIP" "$RELEASE_DIR/Beamer-$VERSION-mac.zip"
     cp "$DMG" "$RELEASE_DIR/Beamer-$VERSION.dmg"
     echo "Released Beamer $VERSION ($BEAMER_BUILD) at $RELEASE_DIR/Beamer-$VERSION.dmg"
 else

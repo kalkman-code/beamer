@@ -6,6 +6,7 @@ import unittest
 from core import local_actions
 from core.tests.actions_on import setUpModule, tearDownModule  # noqa: F401
 from core.tests.test_local_actions import Backend, config
+from core.tests import waiting
 
 
 class ClockDemandTests(unittest.TestCase):
@@ -125,9 +126,9 @@ class ClockDemandTests(unittest.TestCase):
             completed = threading.Event()
             worker = threading.Thread(target=lambda: (self.runtime.needs_clock(), completed.set()))
             worker.start()
-            unlocked = completed.wait(1)
+            unlocked = completed.wait(waiting.HANG_SECONDS)
             notifications.append(unlocked)
-            worker.join(timeout=1)
+            waiting.ended(worker)
 
         self.runtime.on_activity = activity
         self.runtime.motion(1, 0)

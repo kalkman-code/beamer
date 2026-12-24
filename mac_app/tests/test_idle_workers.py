@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bridge
+from core.tests import made_up_time
 from test_bridge import make_controller
+
+made_up_time.also.add(bridge)
 
 
 def wait_until(condition, seconds=1.0):
@@ -26,6 +29,7 @@ def wait_until(condition, seconds=1.0):
     return condition()
 
 
+@made_up_time.each_test
 class OutboundWorkerRestTests(unittest.TestCase):
     def setUp(self):
         self.controller = make_controller(time.monotonic, cleanup=self.addCleanup)
@@ -74,6 +78,7 @@ class OutboundWorkerRestTests(unittest.TestCase):
         self.assertNotIn(bridge._OUTBOUND_WAKE, self.processed)
 
 
+@made_up_time.each_test
 class BeamResultsWorkerRestTests(unittest.TestCase):
     def setUp(self):
         self.controller = make_controller(time.monotonic, cleanup=self.addCleanup)
@@ -103,9 +108,10 @@ class BeamResultsWorkerRestTests(unittest.TestCase):
         gate = self.controller.beam_capture.gate
         expired = []
         with mock.patch.object(type(gate), "deadline", new_callable=mock.PropertyMock,
-                               return_value=time.monotonic() + 0.05), \
+                               return_value=time.monotonic() + 0.05) as deadline, \
                 mock.patch.object(self.controller.beam_capture, "expire",
-                                  side_effect=lambda now: expired.append(now)), \
+                                  side_effect=lambda now: (expired.append(now),
+                                                           setattr(deadline, "return_value", None))), \
                 mock.patch.object(self.controller, "_report_beam_capture_result"):
             self.controller._wake_beam_results()
             self.assertTrue(wait_until(lambda: expired, 0.3))

@@ -2,6 +2,7 @@
 
 import ctypes
 from collections import deque
+import json
 import logging
 import queue
 import select
@@ -11,6 +12,7 @@ import time
 
 from core import feature_flags
 from core.audio_codec import Opus, FRAME_BYTES, PERIOD, SAMPLES
+from core.audio_devices import without_frames
 from core.audio_engine import (
     AudioMixer,
     MAX_PROGRAMME_QUEUE,
@@ -23,10 +25,11 @@ from core.audio_engine import (
     smooth_level,
 )
 from core.audio_wire import AudioRateLimitError, STREAM_KIND_MIC, STREAM_KIND_PLAYBACK
-from core.audio_windows import WindowsAudioTask
+from core.audio_windows import OutputInvalidatedError, WindowsAudioTask
 
 _SILENCE = bytes(FRAME_BYTES)
 STARTUP_SECONDS = 6.0
+STARVATION_REPORT_SECONDS = 1.0
 WINDOWS_PLAYBACK_LEAD = .040
 MAC_PLAYBACK_LEAD = .080
 # Windows sends at 10 ms cadence, but the Mac receiver can see delivery pause
@@ -38,7 +41,8 @@ MAC_MAX_PLAYBACK_LEAD = .110
 LOGGER = logging.getLogger(__name__)
 SOURCE_COUNTERS = ('received', 'played', 'plc', 'silence', 'lost', 'late', 'shed',
                    'peak_queue', 'delay_ms', 'jitter_ms', 'resets', 'drift_corrections',
-                   'buffer_holds', 'missing')
+                   'buffer_holds', 'missing', 'stalled')
+ARRIVAL_COUNTERS = ('sequence_gaps', 'rejected')
 
 
 def _output_lead():
@@ -152,6 +156,8 @@ class SendStream:
         self.codec = None if self.native_sender is not None else Opus()
         self.sent = 0
         self.dropped = 0
+        self.socket_blocked = self.rate_limited = 0
+        self._reported = False
         self.error = ''
         self.error_cause = None
         self.audio_scheduling = False
@@ -161,6 +167,19 @@ class SendStream:
                                        name=thread_name)
         if start:
             self.start()
+
+    def counters(self):
+        counts = dict(sent=self.sent, dropped=self.dropped)
+        if self.native_sender is None:
+            counts.update(socket_blocked=self.socket_blocked, rate_limited=self.rate_limited)
+        else:
+            metrics = getattr(self, 'native_metrics', {})
+            counts.update(late_sends=metrics.get('late_frames', 0),
+                          max_capture_to_send_ms=metrics.get('max_capture_to_send_ns', 0) // 1_000_000)
+        queue_drops = getattr(self.capture, 'queue_drops', None)
+        if callable(queue_drops):
+            counts.update(queue_drops())
+        return counts
 
     def set_gain(self, gain: float):
         self._gain = AudioMixer._gain(gain)
@@ -178,7 +197,7 @@ class SendStream:
                 self.native_sender.run(self)
             except Exception as error:
                 self.error = str(error)
-                self.error_cause = error
+                self.error_cause = without_frames(error)
                 if not self.stop.is_set():
                     failed()
             return
@@ -211,12 +230,16 @@ class SendStream:
                 payload = self.codec.encode(pcm)
                 try:
                     self.channel.send(self.sock, self.sent, self.sent * SAMPLES, captured_ns, payload)
-                except (BlockingIOError, AudioRateLimitError):
+                except BlockingIOError:
                     self.dropped += 1
+                    self.socket_blocked += 1
+                except AudioRateLimitError:
+                    self.dropped += 1
+                    self.rate_limited += 1
                 self.sent += 1
         except Exception as error:
             self.error = str(error)
-            self.error_cause = error
+            self.error_cause = without_frames(error)
             if not self.stop.is_set():
                 failed()
         finally:
@@ -250,17 +273,36 @@ class SendStream:
         # if an external adapter violates that contract, rather than freeing under a read.
         if not self.thread.is_alive() and self.codec is not None:
             self.codec.close()
+        if self.sent and not self._reported:
+            self._reported = True
+            LOGGER.info('Audio send ended: %s', json.dumps(self.counters(), sort_keys=True))
 
 
 class ReceiveStream:
     def __init__(self, hub, peer, channel, sock):
         self.hub, self.peer, self.channel, self.sock = hub, peer, channel, sock
         self.last_packet = None
+        self.starvation_reported = float('-inf')
         self.delivered = False
         self.startup_deadline = time.monotonic() + STARTUP_SECONDS
         self.received = self.rejected = 0
         self.last_sequence = None
+        self.first_sequence = self.highest_sequence = None
         self.last_rejection = ''
+
+    def arrived(self, sequence):
+        self.received += 1
+        self.last_sequence = sequence
+        if self.first_sequence is None:
+            self.first_sequence = self.highest_sequence = sequence
+        else:
+            self.first_sequence = min(self.first_sequence, sequence)
+            self.highest_sequence = max(self.highest_sequence, sequence)
+
+    def arrival_counts(self):
+        gaps = 0 if self.first_sequence is None else (
+            self.highest_sequence - self.first_sequence + 1 - self.received)
+        return gaps, self.rejected
 
     def cancel(self):
         self.channel.revoke()
@@ -292,6 +334,7 @@ class PlaybackHub:
         self.native_trimmed_frames = 0
         self.native_resyncs = 0
         self.native_resync_reasons = {}
+        self.native_detail = {}
         self.render_late_ms = deque(maxlen=6000)
         self._measurement_version = 0
         self._source_snapshot = ()
@@ -381,7 +424,8 @@ class PlaybackHub:
 
     def _publish_sources(self):
         # Four sources and 32 transition references per source, independent of run length.
-        self._source_snapshot = tuple((peer, tuple(source.stats.get(key, 0) for key in SOURCE_COUNTERS),
+        self._source_snapshot = tuple((peer, tuple(source.stats.get(key, 0) for key in SOURCE_COUNTERS)
+            + (self.streams[peer].arrival_counts() if peer in self.streams else (0, 0)),
             len(source.frames), not source.stopped and source.next_seq is not None,
             source.delay, source.target_delay, tuple(source.transitions),
             source.last_impairment is not None and source.observed_at - source.last_impairment < 2)
@@ -413,13 +457,14 @@ class PlaybackHub:
             native_trimmed = self.native_trimmed_frames
             native_resyncs = self.native_resyncs
             native_resync_reasons = self.native_resync_reasons
+            native_detail = self.native_detail
             late, max_iteration = self.render_late_ms.copy(), self.max_iteration_ms
             published = self._source_snapshot
             if version == self._measurement_version:
                 break
         sources = {}
         for peer, values, queued, active, delay, target, transitions, degraded in published:
-            state = dict(zip(SOURCE_COUNTERS, values))
+            state = dict(zip(SOURCE_COUNTERS + ARRIVAL_COUNTERS, values))
             state.update(queued=queued, active=active, delay_ms=round(delay * 1000, 3),
                          target_delay_ms=round(target * 1000, 3),
                          delay_transitions=[dict(row) for row in transitions],
@@ -432,6 +477,7 @@ class PlaybackHub:
                     native_trimmed_frames=native_trimmed,
                     native_resyncs=native_resyncs,
                     native_resync_reasons=dict(native_resync_reasons),
+                    native_detail=dict(native_detail),
                     render_late_ms=list(late), max_iteration_ms=max_iteration,
                     output_lead_ms=round(self.output_lead.lead * 1000, 3),
                     output_lead_changes=dict(grown=self.output_lead.grown, shrunk=self.output_lead.shrunk))
@@ -452,19 +498,27 @@ class PlaybackHub:
              if isinstance(key, str) and type(value) is int and value >= 0}
             if isinstance(reasons, dict) else self.native_resync_reasons
         )
+        detail = counters.get('detail')
+        clean_detail = (
+            {key: value for key, value in detail.items()
+             if isinstance(key, str) and type(value) is int and value >= 0}
+            if isinstance(detail, dict) else self.native_detail
+        )
         next_trims = max(self.native_deadline_trims, trims) if type(trims) is int and trims >= 0 else self.native_deadline_trims
         next_trimmed = max(self.native_trimmed_frames, trimmed) if type(trimmed) is int and trimmed >= 0 else self.native_trimmed_frames
         next_resyncs = max(self.native_resyncs, resyncs) if type(resyncs) is int and resyncs >= 0 else self.native_resyncs
         if (next_trims == self.native_deadline_trims
                 and next_trimmed == self.native_trimmed_frames
                 and next_resyncs == self.native_resyncs
-                and clean_reasons == self.native_resync_reasons):
+                and clean_reasons == self.native_resync_reasons
+                and clean_detail == self.native_detail):
             return
         self._measurement_version += 1
         self.native_deadline_trims = next_trims
         self.native_trimmed_frames = next_trimmed
         self.native_resyncs = next_resyncs
         self.native_resync_reasons = clean_reasons
+        self.native_detail = clean_detail
         self._measurement_version += 1
 
     def _wait(self, seconds):
@@ -521,13 +575,14 @@ class PlaybackHub:
                                 stream.last_rejection = str(error)
                                 continue
                             stream.last_packet = now
-                            stream.received += 1
-                            stream.last_sequence = frame[0]
+                            stream.arrived(frame[0])
                             self.mixer.push(peer, frame, now)
                             self.received_at[(peer, frame[0])] = now
                         # A short media gap needs rebuffering, not permanent consent revocation.
-                        if ((stream.last_packet is None and now >= stream.startup_deadline)
-                                or (stream.last_packet is not None and now - stream.last_packet > STARTUP_SECONDS)):
+                        if (((stream.last_packet is None and now >= stream.startup_deadline)
+                                or (stream.last_packet is not None and now - stream.last_packet > STARTUP_SECONDS))
+                                and now - stream.starvation_reported >= STARVATION_REPORT_SECONDS):
+                            stream.starvation_reported = now
                             failed.append(peer)
                             LOGGER.error('Audio starvation: age=%s received=%d rejected=%d seq=%s epoch=%d last_rejection=%s',
                                          None if stream.last_packet is None else now - stream.last_packet,
@@ -587,6 +642,10 @@ class PlaybackHub:
                     self.failed(peer)
                 self.max_iteration_ms = max(self.max_iteration_ms,
                                             (time.perf_counter() - iteration_began) * 1000)
+        except OutputInvalidatedError as error:
+            if not self.stop.is_set():
+                LOGGER.warning('%s', error)
+                self.failed(None)
         except Exception:
             if not self.stop.is_set():
                 LOGGER.exception('Audio playback loop failed')
@@ -620,6 +679,8 @@ class PlaybackHub:
         self.player.close()
         if self.thread.ident is not None and threading.current_thread() is not self.thread:
             self.thread.join(1)
+        elif self.thread.ident is None:
+            self.thread = threading.Thread(name=self.thread.name, daemon=True)
         with self.lock:
             for stream in list(self.streams.values()):
                 stream.channel.revoke()
@@ -636,6 +697,10 @@ class BusCapture:
         self._queue: queue.Queue = queue.Queue(maxsize=maxsize)
         self._closed = threading.Event()
         self._started = False
+        self._dropped = 0
+
+    def queue_drops(self):
+        return dict(bus_queue_drops=self._dropped)
 
     def push_frame(self, captured_ns: int, pcm: bytes):
         if self._closed.is_set():
@@ -645,6 +710,7 @@ class BusCapture:
         except queue.Full:
             try:
                 self._queue.get_nowait()
+                self._dropped += 1
             except queue.Empty:
                 pass
             try:

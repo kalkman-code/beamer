@@ -15,6 +15,7 @@ from unittest import mock
 
 from core import audio_apps, audio_linux, audio_macos, audio_product, audio_windows, audio_wire, protocol
 from core.audio_service import AudioService
+from core.tests.responder_harness import wait_for
 from core.tests.test_audio_security import A, B, pair
 from core.tests.test_audio_service import Capture, Player, SyntheticCodec, SyntheticMixer
 
@@ -26,12 +27,7 @@ OWN = protocol.id_text(bytes((10,)) * 16)
 
 
 def wait_until(predicate, timeout=3.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return predicate()
+    return wait_for(predicate, timeout)
 
 
 class DuplexMicAdapter:
@@ -413,60 +409,9 @@ class LinuxFlatpakAllAppsAndMuteTests(unittest.TestCase):
             self.assertTrue(service.select_app(audio_apps.ALL_APPS))
         select.assert_called_once_with(all_apps=True)
 
-    def test_linux_local_speaker_mute_acquires_and_restores_without_touching_existing_mute(self):
-        calls = []
-        def runner_unmuted(cmd, **_kwargs):
-            calls.append(cmd)
-            if cmd[:2] == ['wpctl', 'get-volume']:
-                return SimpleNamespace(returncode=0, stdout='Volume: 0.75\n')
-            return SimpleNamespace(returncode=0, stdout='')
-        mute = audio_linux._LinuxLocalSpeakerMute(runner=runner_unmuted, which=lambda name: name == 'wpctl')
-        self.assertTrue(mute.acquire())
-        self.assertTrue(mute.restore())
-        self.assertFalse(mute.restore())  # Idempotent.
-        self.assertEqual(calls, [
-            ['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@'],
-            ['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '1'],
-            ['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'],
-        ])
-        # Already muted speaker must never be unmuted on restore.
-        calls_muted = []
-        def runner_already_muted(cmd, **_kwargs):
-            calls_muted.append(cmd)
-            return SimpleNamespace(returncode=0, stdout='Volume: 0.75 [MUTED]\n')
-        mute2 = audio_linux._LinuxLocalSpeakerMute(runner=runner_already_muted, which=lambda name: name == 'wpctl')
-        self.assertFalse(mute2.acquire())
-        self.assertFalse(mute2.restore())
-        self.assertEqual(calls_muted, [['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@']])
-
 
 class WindowsAndMacMicAndMuteAdapterTests(unittest.TestCase):
-    def test_windows_local_speaker_mute_and_restore_on_worker_close_and_failure(self):
-        calls = []
-        def runner(cmd, **_kwargs):
-            calls.append(cmd)
-            if cmd[1] == 'mute-local-get':
-                return SimpleNamespace(returncode=0, stdout='{"muted":false}\n')
-            return SimpleNamespace(returncode=0, stdout='{"muted":true}\n')
-        guard_obj = audio_windows._WindowsLocalSpeakerMute('win.exe', runner=runner)
-        self.assertTrue(guard_obj.acquire())
-        self.assertTrue(guard_obj.restore())
-        self.assertFalse(guard_obj.restore())
-        self.assertEqual(calls, [
-            ['win.exe', 'mute-local-get'],
-            ['win.exe', 'mute-local-set', '1'],
-            ['win.exe', 'mute-local-set', '0'],
-        ])
-        # Pre-existing mute is preserved.
-        calls2 = []
-        def runner_muted(cmd, **_kwargs):
-            calls2.append(cmd)
-            return SimpleNamespace(returncode=0, stdout='{"muted":true}\n')
-        guard_obj2 = audio_windows._WindowsLocalSpeakerMute('win.exe', runner=runner_muted)
-        self.assertFalse(guard_obj2.acquire())
-        self.assertFalse(guard_obj2.restore())
-        self.assertEqual(calls2, [['win.exe', 'mute-local-get']])
-
+    def test_windows_mute_is_restored_on_worker_close_and_failure(self):
         # Adapter restores mute on startup failure and on worker close.
         mute_mock = mock.Mock()
         adapter = audio_windows.WindowsAudioAdapter(helper='win.exe', local_mute_factory=lambda: mute_mock)

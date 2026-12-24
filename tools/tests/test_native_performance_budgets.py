@@ -18,6 +18,7 @@ import unittest
 
 from tools.measure_idle_resources import (crash_report_snapshot, crash_report_changes, classify_crash_reports,
                                           startup_failures)
+from tools.startup_probe import instructions_retired
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,9 +36,26 @@ def stop_process_tree(process):
         pass
 
 
+def run_while_progressing(command, **options):
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=True, **options) as process:
+        retired = 0
+        while True:
+            try:
+                stdout, stderr = process.communicate(timeout=120)
+                break
+            except subprocess.TimeoutExpired:
+                previous, retired = retired, instructions_retired(process.pid)
+                if retired - previous < 100_000_000:
+                    stop_process_tree(process)
+                    stdout, stderr = process.communicate()
+                    break
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 class ProbeRunner(unittest.TestCase):
     def run_probe(self, script, *arguments):
-        with tempfile.TemporaryDirectory(prefix='native-budget-', dir=ROOT / 'docs') as folder:
+        with tempfile.TemporaryDirectory(prefix='native-budget-') as folder:
             output = Path(folder) / 'result.json'
             before = crash_report_snapshot()
             process = subprocess.Popen([sys.executable, str(ROOT / 'tools' / script),
@@ -95,38 +113,61 @@ class WeightBudgets(ProbeRunner):
 
     def startup_runs(self, runs=3, *, mac_launch=False):
         results = []
-        for _ in range(runs):
-            with tempfile.TemporaryDirectory(prefix='native-startup-', dir=ROOT / 'docs') as folder:
-                folder = Path(folder)
-                before = crash_report_snapshot()
-                if sys.platform == 'darwin':
-                    home = folder / 'home'
-                    (home / 'Library/Application Support').mkdir(parents=True)
-                    (home / 'tmp').mkdir()
-                    environment = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home),
-                                   'TMPDIR': str(home / 'tmp'), 'PYTHONHOME': sys.base_prefix,
-                                   'PYTHONPATH': sysconfig.get_paths()['purelib']}
-                    (folder / 'out').mkdir()
-                    command = [sys.executable, str(ROOT / 'tools/startup_probe.py'), '--child', '--source',
-                               str(ROOT), '--output', str(folder / 'out'), '--timing-only']
-                    if mac_launch:
-                        command.append('--launch-test')
-                else:
-                    environment = None
-                    command = [sys.executable, str(ROOT / 'tools/startup_qt_probe.py'),
-                               '--output', str(folder / 'out'), '--timing-only']
-                completed = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True,
-                                           text=True, timeout=120)
-                crashes = classify_crash_reports(
-                    crash_report_changes(before, crash_report_snapshot())['new_files'], set(),
-                    parent_pids={os.getpid()})
-                self.assertFalse(crashes['owned'], crashes)
-                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-                results.append(json.loads((folder / 'out' / 'result.json').read_text()))
+        with tempfile.TemporaryDirectory(prefix='native-bytecode-') as bytecode:
+            for _ in range(runs):
+                with tempfile.TemporaryDirectory(prefix='native-startup-') as folder:
+                    folder = Path(folder)
+                    before = crash_report_snapshot()
+                    if sys.platform == 'darwin':
+                        home = folder / 'home'
+                        (home / 'Library/Application Support').mkdir(parents=True)
+                        (home / 'tmp').mkdir()
+                        environment = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home),
+                                       'TMPDIR': str(home / 'tmp'), 'PYTHONHOME': sys.base_prefix,
+                                       'PYTHONPATH': sysconfig.get_paths()['purelib'],
+                                       'PYTHONPYCACHEPREFIX': bytecode}
+                        environment.pop('PYTHONDONTWRITEBYTECODE', None)
+                        (folder / 'out').mkdir()
+                        command = [sys.executable, str(ROOT / 'tools/startup_probe.py'), '--child', '--source',
+                                   str(ROOT), '--output', str(folder / 'out'), '--timing-only']
+                        if mac_launch:
+                            command.append('--launch-test')
+                    else:
+                        environment = None
+                        command = [sys.executable, str(ROOT / 'tools/startup_qt_probe.py'),
+                                   '--output', str(folder / 'out'), '--timing-only']
+                    if sys.platform == 'darwin':
+                        completed = run_while_progressing(command, cwd=folder, env=environment)
+                    else:
+                        completed = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True,
+                                                   text=True, timeout=120)
+                    crashes = classify_crash_reports(
+                        crash_report_changes(before, crash_report_snapshot())['new_files'], set(),
+                        parent_pids={os.getpid()})
+                    self.assertFalse(crashes['owned'], crashes)
+                    self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                    results.append(json.loads((folder / 'out' / 'result.json').read_text()))
         return results
 
+    def assert_startup_work(self):
+        limit = json.loads(BUDGETS.read_text())['darwin/mac-startup-work']['instructions']
+        results = self.startup_runs(mac_launch=True)
+        for result in results:
+            print('MAC_STARTUP_WORK=' + json.dumps({name: result[name] for name in (
+                'instructions', 'pages_built', 'subprocesses', 'main_thread_sleeps', 'ready_seconds')}), flush=True)
+        for result in results:
+            self.assertTrue(result['window_visible'] and result['foreground_unchanged'], result)
+            self.assertEqual(result['pages_built'], ['readiness'])
+            self.assertEqual(result['subprocesses'], [])
+            self.assertEqual(result['main_thread_sleeps'], [])
+        for result in results[1:]:
+            self.assertLessEqual(result['instructions'], limit)
+
     def test_startup_budget(self):
-        key = f"{sys.platform}/{'mac' if sys.platform == 'darwin' else 'qt'}"
+        if sys.platform == 'darwin':
+            self.assert_startup_work()
+            return
+        key = f"{sys.platform}/qt"
         limits = json.loads(BUDGETS.read_text())['startup'].get(key)
         if limits is None:
             self.skipTest(f'No measured startup budget for {key}')

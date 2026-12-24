@@ -73,7 +73,7 @@ class _MacWindows(_ScreenCaptureKit):
 
     def capture(self, key, quality):
         content = self._content()
-        if content is None or quality not in QUALITIES:
+        if content is None or quality not in QUALITIES or not hasattr(self.sc, 'SCScreenshotManager'):
             return None
         matches = [window for window in content.windows() if window_key(window) == key
                    and window.windowLayer() == 0 and window.isOnScreen()]

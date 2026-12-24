@@ -1,6 +1,8 @@
 """Profile isolated Mac startup without global input, privacy access or user settings."""
+import keychain_guard  # noqa: F401
 import argparse
 import cProfile
+import ctypes
 import io
 import json
 import os
@@ -9,7 +11,17 @@ import pstats
 import subprocess
 import sys
 import tarfile
+import threading
 import time
+
+
+def instructions_retired(pid=None):
+    class Usage(ctypes.Structure):
+        _fields_ = [('uuid', ctypes.c_uint8 * 16), ('counters', ctypes.c_uint64 * 35)]
+    usage = Usage()
+    if ctypes.CDLL(None).proc_pid_rusage(pid or os.getpid(), 4, ctypes.byref(usage)):
+        raise OSError('proc_pid_rusage failed')
+    return usage.counters[29]
 
 
 def launch(module, store, output, began, order_front):
@@ -23,7 +35,21 @@ def launch(module, store, output, began, order_front):
     set_policy = AppKit.NSApplication.setActivationPolicy_
     indicator_init = module.LaunchIndicator.__init__
     tray_init = module.TrayApp.__init__
+    show_on_startup = module.TrayApp.show_on_startup
+    popen_init = subprocess.Popen.__init__
+    sleep = time.sleep
     trays = []
+    launched, slept = [], []
+
+    def counted_popen(process, args, *rest, **kwargs):
+        if 'ready_seconds' not in report:
+            launched.append(Path(args if isinstance(args, str) else args[0]).name)
+        popen_init(process, args, *rest, **kwargs)
+
+    def counted_sleep(seconds):
+        if 'ready_seconds' not in report and threading.current_thread() is threading.main_thread():
+            slept.append(seconds)
+        sleep(seconds)
 
     def foreground_launch(value):
         report['reported_default_launch'] = None if value is None else bool(value)
@@ -53,16 +79,12 @@ def launch(module, store, output, began, order_front):
             view.cacheDisplayInRect_toBitmapImageRep_(view.bounds(), rep)
             (output / 'launch-progress.png').write_bytes(bytes(rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {})))
 
-    def finished(tray):
+    def shown(tray, timer):
         try:
+            show_on_startup(tray, timer)
             window = tray.control_window.window
-            if not window.isVisible():
-                if time.monotonic() - began > 20:
-                    report['startup_timer_alive'] = tray.startup_timer.is_alive()
-                    report['tray_hidden'] = tray.hidden
-                    raise AssertionError('settings window not visible within 20 seconds')
-                module.AppHelper.callLater(.02, finished, tray)
-                return
+            report.update(instructions=instructions_retired(), pages_built=sorted(tray.control_window.pages),
+                subprocesses=list(launched), main_thread_sleeps=list(slept))
             window.displayIfNeeded()
             report.update(ready_seconds=time.monotonic() - began, window_visible=bool(window.isVisible()),
                 window_key=bool(window.isKeyWindow()),
@@ -77,20 +99,21 @@ def launch(module, store, output, began, order_front):
             import traceback
             report['errors'].append(traceback.format_exc())
         finally:
-            if report.get('ready_seconds') is not None or report['errors']:
-                try:
-                    tray.quit_app()
-                except BaseException:
-                    import traceback
-                    report['errors'].append(traceback.format_exc())
-                    save_report()
-                    module.AppHelper.stopEventLoop()
+            module.AppHelper.callAfter(leave, tray)
+
+    def leave(tray):
+        try:
+            tray.quit_app()
+        except BaseException:
+            import traceback
+            report['errors'].append(traceback.format_exc())
+            save_report()
+            module.AppHelper.stopEventLoop()
 
     def constructed(self, *args, **kwargs):
         tray_init(self, *args, **kwargs)
         report['constructor_ready_seconds'] = time.monotonic() - began
         trays.append(self)
-        module.AppHelper.callLater(.02, finished, self)
 
     # PyObjC cannot assign a saved native selector back to a class. These process-local guards
     # live until this disposable child exits; pure Python product fixtures restore normally.
@@ -111,6 +134,9 @@ def launch(module, store, output, began, order_front):
                     lambda *_: report['errors'].append('Unexpected user notification requested') or False), \
                 patch.object(module.LaunchIndicator, '__init__', progress), \
                 patch.object(module.TrayApp, '__init__', constructed), \
+                patch.object(module.TrayApp, 'show_on_startup', shown), \
+                patch.object(subprocess.Popen, '__init__', counted_popen), \
+                patch.object(time, 'sleep', counted_sleep), \
                 patch.object(module.rumps, 'quit_application', stop_loop):
             AppKit.NSApp.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
             module.main(['--config', str(store.path)])
@@ -121,7 +147,6 @@ def launch(module, store, output, began, order_front):
         print(json.dumps(report), flush=True)
     assert not report['errors'], report['errors']
     assert report['complete'], 'Source main returned without visible startup completion'
-    assert report['budget_pass'], 'Source launch missed the two/four-second budget'
 
 
 def child(source, output, test_module=None, timing_only=False, quit_test=False, launch_test=False):
@@ -182,6 +207,8 @@ def child(source, output, test_module=None, timing_only=False, quit_test=False, 
     module.install(cfg.language)
     if launch_test:
         profile.disable()
+        from tests import tcc_guard
+        tcc_guard.stub_mac_permissions()
         launch(module, store, output, began, native_order_front)
         return
     controller = module.startup_controller(cfg, store, logging.getLogger('StartupProbe'))

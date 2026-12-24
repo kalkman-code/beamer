@@ -33,6 +33,7 @@ from core.return_edge import Rect
 from core.tests.test_beam_native import Backend, action
 from core.tests.test_beam_runtime import SET, ACTION
 from core.tests.test_group_pairing import ident
+from core.tests import waiting
 from group_controls import GroupControls
 from grouped_settings import SectionPanel
 from links_rig import B, Rig
@@ -119,8 +120,8 @@ class MissingQtBehaviours(unittest.TestCase):
         self.windows.append(window)
         return window
 
-    def pump_until(self, predicate, timeout=2):
-        deadline = time.monotonic() + timeout
+    def pump_until(self, predicate):
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         while not predicate() and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(.002)

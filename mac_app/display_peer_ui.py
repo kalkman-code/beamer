@@ -159,7 +159,7 @@ class Editor:
         if not assigned:
             text = tr("Choose the host screen, VM and guest screen, then assign them.")
         elif getattr(self.controller.cfg, "input_mode", "both") != "both" or self.controller.cfg.ignored_inputs:
-            text = tr("Send both keyboard and mouse. Clear Stays here exceptions before confirming the VM viewer.")
+            text = tr("Send both keyboard and mouse. Clear Keep keys and mouse buttons on this computer before confirming the VM viewer.")
         elif self.host.value not in self.controller._display_peer_viewers:
             text = reason_text("viewer_missing")
         else:

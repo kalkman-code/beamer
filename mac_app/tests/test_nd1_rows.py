@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from core.tests.phone_features import phone_features
 from core import i18n
+from core.tests import waiting
 from core.row_descriptions import SETTINGS_ROW_HEIGHT
 from mac_app.tests.design_offscreen import AppKit, offscreen_control_window, settle
 from mac_app.tests import test_batch02_rows as batch_geometry
@@ -21,6 +22,10 @@ from feature_details import _DisclosureStack
 from tokens import GROUPED
 import overview_page
 from grouped_settings import DisclosureRow, OptionRow
+from tools.page_switch_benchmark import instructions
+
+FOLD_WORK = 137
+ALLOWANCE = 1.25
 
 _DISCLOSURE_TITLES = set()
 
@@ -42,6 +47,15 @@ def walk(root):
     yield root
     for child in root.subviews():
         yield from walk(child)
+
+
+def stable_views(root):
+    """The tree without the parts AppKit makes for a pop-up, which it replaces during layout."""
+    yield root
+    if isinstance(root, AppKit.NSPopUpButton):
+        return
+    for child in root.subviews():
+        yield from stable_views(child)
 
 
 def following_sibling(view):
@@ -67,7 +81,7 @@ class _GeometryRecorder(AppKit.NSObject):
     @objc.python_method
     def begin(self, root):
         self.views = list(walk(root))
-        self.root_ids = {id(view) for view in self.views}
+        self.root_ids = {id(view) for view in stable_views(root)}
         scroll = root.enclosingScrollView()
         for extra in (following_sibling(root), root.superview(), scroll.documentView() if scroll else None):
             if extra is not None and extra not in self.views:
@@ -172,7 +186,7 @@ def mouse_tracking_click(window, view):
             print(f"Native mouse tracking timeout: {name}", flush=True)
             os._exit(124)
 
-        watchdog = threading.Timer(3, timeout)
+        watchdog = threading.Timer(waiting.HANG_SECONDS, timeout)
         watchdog.daemon = True
         watchdog.start()
         try:
@@ -188,6 +202,7 @@ def mouse_tracking_click(window, view):
 
 
 def click(window, view):
+    before = instructions()
     if isinstance(view, AppKit.NSButton):
         # Tracking requires an ordered window. This harness proves native target/action
         # dispatch; mouse delivery remains a separate attended acceptance gate.
@@ -198,6 +213,7 @@ def click(window, view):
         click.last_started = mouse_tracking_click(window, view)
     window.contentView().layoutSubtreeIfNeeded()
     click.last_layout = time.monotonic()
+    click.last_work = (instructions() - before) / 1e6
     return click.last_started
 
 
@@ -227,6 +243,28 @@ def values(root):
             if field is not None and hasattr(field, "value_words"):
                 found[identity] = field.value_words.text
     return found
+
+
+class StableViewsTests(unittest.TestCase):
+    def test_a_popup_squeezed_to_nothing_and_back_is_the_same_control(self):
+        AppKit.NSApplication.sharedApplication()
+        window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((100000, 100000), (400, 200)), AppKit.NSWindowStyleMaskBorderless, AppKit.NSBackingStoreBuffered, False)
+        window.setReleasedWhenClosed_(False)
+        self.addCleanup(window.close)
+        popup = AppKit.NSPopUpButton.alloc().initWithFrame_pullsDown_(((10, 10), (135, 28)), False)
+        popup.addItemWithTitle_("Both directions")
+        window.contentView().addSubview_(popup)
+        window.contentView().layoutSubtreeIfNeeded()
+        before = list(stable_views(window.contentView()))
+        for width in (0, 135):
+            popup.setFrameSize_((width, 28))
+            window.contentView().layoutSubtreeIfNeeded()
+        self.assertEqual({id(view) for view in stable_views(window.contentView())}, {id(view) for view in before})
+        self.assertEqual(popup.titleOfSelectedItem(), "Both directions")
+        added = AppKit.NSView.alloc().init()
+        window.contentView().addSubview_(added)
+        self.assertIn(id(added), {id(view) for view in stable_views(window.contentView())})
 
 
 class ND1RowsTests(unittest.TestCase):
@@ -490,8 +528,7 @@ class ND1RowsTests(unittest.TestCase):
 
     def test_folds_attach_and_survive_rapid_real_clicks(self):
         measured, pushed = 0, 0
-        self.fold_settlements = []
-        self.fold_required_layouts = []
+        self.fold_work = []
         for width in (640, 900, 1400):
             self.window.setFrame_display_(((100000, 100000), (width, 900)), False)
             visits = [(key, False) for key in self.control.pages] + [("crossing", True)]
@@ -515,7 +552,7 @@ class ND1RowsTests(unittest.TestCase):
                             click(self.window, section.row.view)
                         settle(self.window)
                         self.assertEqual(section.is_open, expected, f"{page}/{section.key}: rapid clicks")
-                        self.assert_fold_animation(section.view, click.last_started, observer)
+                        self.assert_fold_animation(section.view, observer)
                         if section.is_open:
                             click(self.window, section.row.view)
                             settle(self.window)
@@ -621,7 +658,7 @@ class ND1RowsTests(unittest.TestCase):
                     settle(self.window)
                     self.assertFalse(disclosure.feature_body.isHidden(), name)
                     self.assertAlmostEqual(disclosure.feature_body.frame().size.height, opened_height, delta=1, msg=name)
-                    self.assert_fold_animation(disclosure, click.last_started, observer)
+                    self.assert_fold_animation(disclosure, observer)
                     click(self.window, disclosure.feature_button.view)
                     settle(self.window)
                     self.assertTrue(disclosure.feature_body.isHidden(), name)
@@ -631,8 +668,7 @@ class ND1RowsTests(unittest.TestCase):
                 self.assertEqual(scroll.scrollerStyle(), AppKit.NSScrollerStyleOverlay, page)
         self.assertGreater(pushed, 0)
         print(f"Measured {measured} attached fold states and {pushed} following-sibling movements at 640, 900 and 1400pt", flush=True)
-        print(f"Maximum measured geometry settlement: {max(self.fold_settlements) * 1000:.3f}ms", flush=True)
-        print(f"Maximum required-layout completion: {max(self.fold_required_layouts) * 1000:.3f}ms", flush=True)
+        print(f"Maximum required-layout work: {max(self.fold_work):.1f} million instructions", flush=True)
 
     def assert_grouped_fold(self, row, name):
         _DISCLOSURE_TITLES.add(objc.pyobjc_id(row.button.view))
@@ -672,7 +708,7 @@ class ND1RowsTests(unittest.TestCase):
         for _ in range(200):
             click(self.window, row.button.view)
         settle(self.window)
-        self.assert_fold_animation(row.view, click.last_started, observer)
+        self.assert_fold_animation(row.view, observer)
         self.assertTrue(row.is_open, name)
         self.assertAlmostEqual(row.view.frame().size.height, opened_height, delta=1, msg=name)
         self.assertEqual(values(row.view), display, name)
@@ -682,51 +718,26 @@ class ND1RowsTests(unittest.TestCase):
         self.assertAlmostEqual(row.view.frame().size.height, closed_height, delta=1, msg=name)
         self.assertEqual(values(row.view), display, name)
 
-    def assert_fold_animation(self, view, started, observer):
-        previous_presentation = None
-        presentation_changes = []
-        # The click helper captures the immediate required layout. Read-only tree
-        # assertions can be expensive and are outside the action's response time.
-        first_layout = click.last_layout - started
-        while True:
+    def assert_fold_animation(self, view, observer):
+        for _ in range(3):
             settle(self.window)
-            presentation_state = []
             for layer in observer.layers:
-                keys = layer.animationKeys()
-                for key in keys or ():
+                for key in layer.animationKeys() or ():
                     animation = layer.animationForKey_(key)
                     total = animation.duration() * max(1, animation.repeatCount())
                     self.assertLessEqual(total * (2 if animation.autoreverses() else 1), .25,
                                          f"{key}: descendant animation")
                     self.assertLessEqual(animation.repeatDuration(), .25)
-                if keys:
-                    presentation = layer.presentationLayer()
-                    if presentation is not None:
-                        frame = presentation.frame()
-                        presentation_state.append((rect_values(frame), presentation.opacity()))
-            observed = time.monotonic() - started
-            if presentation_state != previous_presentation:
-                if presentation_state or previous_presentation:
-                    presentation_changes.append(observed)
-                previous_presentation = presentation_state
-            if observed >= .35:
-                break
-        changes = [(at - started, kind, key, before, after)
-                   for at, kind, key, before, after in observer.changes if at >= started]
-        last_change = max([change[0] for change in changes] + presentation_changes + [0])
-        self.assertEqual({id(child) for child in walk(view)}, observer.root_ids, "unobserved dynamic descendants")
+        late = [change for change in observer.changes if change[0] > click.last_layout]
+        self.assertEqual({id(child) for child in stable_views(view)}, observer.root_ids, "unobserved dynamic descendants")
         for child in observer.views:
             self.assertEqual(observer.snapshot(child), observer.cache[id(child)],
                              f"{type(child).__name__}: observer endpoint mismatch")
-        if last_change > .25 or first_layout > .25:
-            print(json.dumps(dict(settlement_failure=type(view).__name__, required_layout=first_layout,
-                                  changes=changes[-12:])), flush=True)
-        self.assertLessEqual(first_layout, .25, "required layout completed too late")
-        self.assertLessEqual(last_change, .25, f"{type(view).__name__}: geometry settled too late")
-        self.assertGreaterEqual(observed - last_change, .09, "geometry did not remain stable")
-        if hasattr(self, "fold_settlements"):
-            self.fold_settlements.append(last_change)
-            self.fold_required_layouts.append(first_layout)
+        self.assertEqual(late, [], f"{type(view).__name__}: geometry changed after the click returned")
+        print(f"ND1 fold {type(view).__name__}: {click.last_work:.1f} million instructions", flush=True)
+        self.assertLessEqual(click.last_work, FOLD_WORK * ALLOWANCE, f"{type(view).__name__}: required layout")
+        if hasattr(self, "fold_work"):
+            self.fold_work.append(click.last_work)
         observer.close()
 
     def test_render_list_pages(self):
@@ -1240,7 +1251,7 @@ class ND1RowsTests(unittest.TestCase):
             settle(self.window)
             self.assertFalse(page.other_ways_box.isHidden())
             self.assertGreater(page.other_ways_box.frame().size.height, 0)
-            self.assert_fold_animation(page.other_ways_fold, click.last_started, observer)
+            self.assert_fold_animation(page.other_ways_fold, observer)
         self.assertEqual(failures, [], json.dumps(failures, indent=2))
 
     def test_every_fold_repeatedly_preserves_values_and_settings(self):

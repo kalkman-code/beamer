@@ -63,6 +63,7 @@ class ButtonMapping(unittest.TestCase):
 
     def test_portal_side_and_extra_use_same_names_as_windows_and_mac(self):
         app = load_methods("win_app/capture_portal.py", "Hooks", ("_button",), self.ns)()
+        app._buttons_down = {}
         captured = []
         app._on_mouse = lambda msg, _x, _y, data: captured.append(self.ns["button_of"](msg, data)) or True
         for code in (0x113, 0x114):

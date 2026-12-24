@@ -13,6 +13,7 @@ from core import protocol
 from core import receiver
 from core import return_edge
 from core import ways
+from core.tests import made_up_time
 from core.tests.responder_harness import Machine, entry, ident, wait_for
 from core.tests.test_three_machines import NAMES, ScriptedOwner, key, moves, text
 
@@ -39,6 +40,7 @@ class Desk:
         self.owner = ScriptedOwner(test, self.own, [desk.machine for desk in others])
 
 
+@made_up_time.each_test
 class Desks(unittest.TestCase):
     """Subclasses set `LAYOUT`: for each machine its peers' sides and its zones."""
 

@@ -78,7 +78,9 @@ class AtlasMapFeelTests(unittest.TestCase):
         before = box()
         self.assertAlmostEqual((before[0]+before[2])/2, canvas.width()/2)
         self.assertAlmostEqual((before[1]+before[3])/2, canvas.height()/2)
-        self.assertAlmostEqual(canvas._scale, min((canvas.width()-24)/280, (canvas.height()-54)/100))
+        from core.map_viewport import room
+        side, top = room(canvas.width(), canvas.height())
+        self.assertAlmostEqual(canvas._scale, min((canvas.width()-2*side)/280, (canvas.height()-2*top)/100))
         before_scale = canvas._scale
         canvas.tiles["peer"].update(x=500, y=280)
         canvas._geometry()

@@ -41,12 +41,27 @@ if [ -z "${BEAMER_MAC_TOOLCHAIN:-}" ] && [ ! -d /Volumes/Builds ]; then
 fi
 PARENT="$(dirname "$TOOLCHAIN")"
 mkdir -p "$PARENT"
+RUN_FOLDER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../tools/run_folder.sh"
+RUN_DIR="$(/bin/bash "$RUN_FOLDER" toolchain)"
 LOCK="$TOOLCHAIN.lock"
 mkdir "$LOCK" 2>/dev/null || {
     echo "Another toolchain build holds $LOCK; wait for its owner" >&2
+    /bin/bash "$RUN_FOLDER" --finish "$RUN_DIR" 1
     exit 1
 }
-trap 'rmdir "$LOCK"' EXIT
+LOG=
+finish() {
+    local status=$?
+    trap - EXIT
+    mv "$LOCK" "$RUN_DIR/lock" || status=1
+    /bin/bash "$RUN_FOLDER" --finish "$RUN_DIR" "$status"
+    if [ "$status" -ne 0 ] && [ -n "$LOG" ]; then
+        echo "Toolchain build failed; the last lines of $LOG:" >&4
+        tail -n 30 "$LOG" >&4
+    fi
+    exit "$status"
+}
+trap finish EXIT
 # Another build may have finished between the check above and taking the lock.
 if ready; then
     printf '%s\n' "$TOOLCHAIN"
@@ -58,24 +73,15 @@ fi
 LOG="$TOOLCHAIN.log"
 echo "Building the universal toolchain at $TOOLCHAIN; log $LOG" >&2
 exec 3>&1 4>&2 >"$LOG" 2>&1
-finish() {
-    local status=$?
-    rmdir "$LOCK"
-    if [ "$status" -ne 0 ]; then
-        echo "Toolchain build failed; the last lines of $LOG:" >&4
-        tail -n 30 "$LOG" >&4
-    fi
-}
-trap finish EXIT
 
 # A half-built toolchain has no marker and is rebuilt from nothing. Only a folder this script made
-# (it holds .beamer-toolchain) is ever removed, whatever BEAMER_MAC_TOOLCHAIN names.
+# (it holds .beamer-toolchain) is ever moved aside, whatever BEAMER_MAC_TOOLCHAIN names.
 if [ -e "$TOOLCHAIN" ]; then
     if [ ! -f "$TOOLCHAIN/.beamer-toolchain" ]; then
         echo "$TOOLCHAIN exists but was not made by this script; refusing to replace it" >&4
         exit 1
     fi
-    rm -rf "${TOOLCHAIN:?}"
+    mv "$TOOLCHAIN" "$RUN_DIR/replaced-toolchain"
 fi
 SOURCES="$PARENT/sources"
 mkdir -p "$TOOLCHAIN" "$SOURCES"
@@ -100,8 +106,8 @@ fetch() {
         mv "$file.part" "$file"
     fi
     if [ "$(shasum -a 256 "$file" | cut -d' ' -f1)" != "$sha256" ]; then
-        rm -f "$file"
-        echo "$(basename "$file") does not match its pinned SHA-256; removed it" >&4
+        mv "$file" "$RUN_DIR/"
+        echo "$(basename "$file") does not match its pinned SHA-256; moved it to $RUN_DIR" >&4
         exit 1
     fi
     printf '%s\n' "$file"
@@ -114,7 +120,7 @@ deployment_for() {
     if [ "$1" = arm64 ]; then echo 11.0; else echo 10.15; fi
 }
 
-WORK="$TOOLCHAIN/work"
+WORK="$RUN_DIR/work"
 for arch in arm64 x86_64; do
     deployment="$(deployment_for "$arch")"
     target="$WORK/opus-$arch"
@@ -122,7 +128,7 @@ for arch in arm64 x86_64; do
     tar -xf "$opus_archive" -C "$target"
     (
         cd "$target/opus-$OPUS_VERSION"
-        CFLAGS="-O2 -arch $arch -mmacosx-version-min=$deployment -ffile-prefix-map=$TOOLCHAIN=." \
+        CFLAGS="-O2 -arch $arch -mmacosx-version-min=$deployment -ffile-prefix-map=$RUN_DIR=." \
             LDFLAGS="-arch $arch -mmacosx-version-min=$deployment" \
             ./configure --build="$(uname -m)-apple-darwin" --host="$arch-apple-darwin" \
             --prefix="$target/install" --enable-shared --disable-static --disable-extra-programs --disable-doc
@@ -134,12 +140,10 @@ lipo -create "$WORK/opus-arm64/install/lib/libopus.0.dylib" "$WORK/opus-x86_64/i
     -output "$OPUS"
 install_name_tool -id '@rpath/libopus.0.dylib' "$OPUS"
 
-rm -rf "${WORK:?}"
-touch "$MARKER"
-if ! ready; then
-    rm -f "$MARKER"
+if ! universal "$OPUS"; then
     echo "The toolchain at $TOOLCHAIN built but fails its own check (universal Opus)" >&4
     exit 1
 fi
+touch "$MARKER"
 echo "Universal toolchain ready at $TOOLCHAIN" >&4
 printf '%s\n' "$TOOLCHAIN" >&3

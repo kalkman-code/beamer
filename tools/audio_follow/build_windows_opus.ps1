@@ -25,8 +25,9 @@ if (-not $cmake) {
 if (-not (Test-Path -LiteralPath $cmake)) { throw 'CMake is required to build Opus' }
 # MSVC receives CMake's forward-slash source filenames, including hardening's __FILE__ strings.
 $mappedRoot = $root.Replace('\', '/')
-$flags = "/experimental:deterministic /pathmap:$mappedRoot=./opus"
-& $cmake -S $source -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_C_FLAGS=$flags" -DOPUS_BUILD_SHARED_LIBRARY=ON -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF
+$settings = Join-Path $root 'compiler-flags.cmake'
+[IO.File]::WriteAllText($settings, "set(CMAKE_C_FLAGS [[/experimental:deterministic `"/pathmap:$mappedRoot=./opus`"]] CACHE STRING `"`")`n")
+& $cmake -C $settings -S $source -B $build -G 'Visual Studio 17 2022' -A x64 -DOPUS_BUILD_SHARED_LIBRARY=ON -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF
 if ($LASTEXITCODE -ne 0) { throw 'Opus CMake configuration failed' }
 & $cmake --build $build --config Release --parallel 4
 if ($LASTEXITCODE -ne 0) { throw 'Opus compilation failed' }

@@ -2,17 +2,18 @@
 out of the AppKit recorder in widgets.py so both are testable without it.
 """
 
-from core import ignored
+from core import ignored, key_names
+from core.i18n import N_, tr
 import media_keys
 from bridge import NX_DEVICE_MODIFIER_BITS, WIRE_OTHER_BUTTONS
 import keyboard_layout
 from key_codes import SPECIAL_KEY_NAMES, key_title
 
 BUTTON_TITLES = {
-    "right": "Right button",
-    "middle": "Middle button",
-    "back": "Back button",
-    "forward": "Forward button",
+    "right": N_("Right button"),
+    "middle": N_("Middle button"),
+    "back": N_("Back button"),
+    "forward": N_("Forward button"),
 }
 
 MEDIA_TITLES = {
@@ -34,11 +35,11 @@ def entry_title(entry):
         if name is not None:
             return key_title(name)
         fallback = keyboard_layout.char_for(code)
-        return fallback.upper() if fallback is not None else f"Key {code}"
+        return fallback.upper() if fallback is not None else tr("Key {number}").format(number=code)
     if kind == "button":
-        return BUTTON_TITLES.get(value, f"Button {value}")
+        return tr(BUTTON_TITLES[value]) if value in BUTTON_TITLES else tr("Button {number}").format(number=value)
     if kind == "media":
-        return MEDIA_TITLES.get(value, value)
+        return key_names.shown(MEDIA_TITLES.get(value, value))
     return entry
 
 

@@ -4,9 +4,11 @@ import unittest
 
 from core import protocol, receiver
 from core.return_edge import Rect
+from core.tests import made_up_time
 from core.tests.responder_harness import HERE, B, CAPS, FakeDesktop, Initiator, Machine, entry
 
 
+@made_up_time.each_test
 class PhysicalMotionTests(unittest.TestCase):
     def move_path(self, samples, *, batched, anisotropic=False, pointer=1.0):
         if anisotropic:

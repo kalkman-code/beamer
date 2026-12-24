@@ -39,12 +39,13 @@ class AuditTests(unittest.TestCase):
                       SCHEMA=6, _backup_before_profile_upgrade=lambda _path: None,
                       SettingsError=ValueError, SettingsFileError=ValueError)
         cls = load_methods("mac_app/settings_store.py", "SettingsStore", ["_write", "_migrate"], {
-            **MAC, **common, "profiles": SimpleNamespace(before_load=lambda value: (value, []),
+            **MAC, **common, "audio_product": audio_product, "profiles": SimpleNamespace(before_load=lambda value: (value, []),
                                          refresh_preferences=lambda value, **_kw: None),
             "editable_default_config": lambda: mac_config(settings([])),
             "_sha256": lambda value: hashlib.sha256(value.encode()).hexdigest() if value else ""})
         self.mac = cls()
         self.mac.path = self.path
+        self.mac.legacy_path = self.path.with_name("config.json")
         self.mac._validate = lambda _cfg: None
         self.mac._fresh = lambda: settings([])
         self.mac.save_settings = self.mac_write
@@ -52,7 +53,7 @@ class AuditTests(unittest.TestCase):
         self.portable = SimpleNamespace(enabled=lambda: False)
         self.pc = selected_nodes("win_app/app_config.py", (
             "CROSSING_PLATFORM", "_refuse_unreadable_target", "_write_json", "load_settings"), {
-                **common, "sys": sys, "portable_runtime": self.portable, "PortableStoreError": RuntimeError,
+                **common, "N_": lambda text: text, "tr": lambda text, *_a, **_k: text, "sys": sys, "portable_runtime": self.portable, "PortableStoreError": RuntimeError,
                 "feature_flags": feature_flags, "audio_product": audio_product,
                 "legacy_config_path": lambda path: path.with_name("config.json"),
                 "_read_object": lambda path: json.loads(path.read_text()) if path.exists() else None,

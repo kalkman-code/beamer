@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from core import keyboard_sync, protocol
+from core.tests import made_up_time
 
 B = b"\x02" * 16
 HERE = b"\x01" * 16
@@ -24,6 +25,7 @@ class FakeClock:
         self.now += float(seconds)
 
 
+@made_up_time.each_test
 class NormalisationTests(unittest.TestCase):
     def test_bcp47_and_posix_tags_normalise_to_primary_language(self):
         cases = [
@@ -80,6 +82,7 @@ class NormalisationTests(unittest.TestCase):
                 self.assertIsNone(keyboard_sync.language_from_hkl(bad))
 
 
+@made_up_time.each_test
 class EchoSuppressorTests(unittest.TestCase):
     def test_suppresses_matching_language_within_window_and_expires(self):
         clock = FakeClock()
@@ -111,6 +114,7 @@ class EchoSuppressorTests(unittest.TestCase):
         self.assertFalse(echo.is_echo("en"))
 
 
+@made_up_time.each_test
 class RoutingTests(unittest.TestCase):
     def setUp(self):
         self.language = "ru"
@@ -212,6 +216,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(calls, ["en", "ru"])
 
 
+@made_up_time.each_test
 class AsyncLayoutSwitcherTests(unittest.TestCase):
     def test_no_thread_started_until_first_valid_request(self):
         switcher = keyboard_sync.AsyncLayoutSwitcher(lambda _lang: True)
@@ -348,6 +353,7 @@ class AsyncLayoutSwitcherTests(unittest.TestCase):
         self.assertFalse(switcher.request("en"))
 
 
+@made_up_time.each_test
 class ReceiverTests(unittest.TestCase):
     def _switcher(self, fn):
         switcher = keyboard_sync.AsyncLayoutSwitcher(fn)

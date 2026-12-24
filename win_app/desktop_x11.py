@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import List, Optional, Tuple
 
+from core.i18n import tr
 from core.return_edge import Rect
 
 CAN_HIDE_POINTER = True
@@ -470,7 +471,7 @@ def _override_redirect_focus_window(conn, active_id=None):
 
 def _fullscreen_label(window) -> str:
     wm_class = window.get_wm_class()
-    return (wm_class[1] if wm_class else "") or "An app"
+    return (wm_class[1] if wm_class else "") or tr("An app")
 
 
 def full_screen_app() -> Optional[str]:

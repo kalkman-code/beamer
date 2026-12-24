@@ -469,6 +469,21 @@ class SwitchProtocolTests(unittest.TestCase):
         self.assertIn('Open Audio', route_problem('Studio PC', 'worker_failed', 'local', notice=True))
         self.assertIn('Open Audio', route_problem('Studio PC', 'pipewire_access', 'local', notice=True))
 
+    def test_a_pair_made_by_a_group_cannot_be_chosen_for_sound(self):
+        from core.tests.audio_page_fixture import PEER, AudioFixture
+        from core.audio_page_model import audio_switch_model
+        for extra, usable in (({'group_id': 'g'}, False), ({'group_id': 'g', 'group_existing': True}, True)):
+            with self.subTest(extra=extra):
+                fixture = AudioFixture(platform='macos')
+                fixture.settings['peers'] = [dict(peer, **extra) if peer['id'] == PEER else peer
+                                             for peer in fixture.settings['peers']]
+                model = audio_switch_model(fixture.settings, fixture, 'macos')
+                row = next(row for row in model.peer_rows if row.id == PEER)
+                self.assertEqual(usable, row.available)
+                self.assertEqual(usable, PEER in dict(model.local_row.play_on_choices))
+                for programme in model.programme_rows:
+                    self.assertEqual(usable, PEER in dict(programme.play_on_choices))
+
     def test_switch_receive_blocker_uses_local_automatic_fix_label(self):
         from core.audio_page_model import audio_switch_model
         from core.tests.audio_page_fixture import AudioFixture, PEER

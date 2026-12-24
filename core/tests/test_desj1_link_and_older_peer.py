@@ -19,6 +19,7 @@ from core import (
 )
 from core.design_library_flow import Flow
 from core.link import OutboundLink
+from core.tests import made_up_time
 from core.tests.responder_harness import B, HERE, TOKENS, Machine, Settings, entry, wait_for
 from core.tests.test_settings_sync import mac_raw, pc_config
 
@@ -28,6 +29,7 @@ PEER = protocol.id_text(HERE)
 TRIGGERS = {"alt_r", "cmd_r"}
 
 
+@made_up_time.each_test
 class LinkPayloadHygieneTests(unittest.TestCase):
     """No library path, UUID, file body, creator or licence may ever travel on the wire."""
 
@@ -121,6 +123,7 @@ class LinkPayloadHygieneTests(unittest.TestCase):
             self.assertEqual(received["design_sync"]["values"]["glow_colour"], "custom:45:#336699,#aabbcc")
 
 
+@made_up_time.each_test
 class OlderPeerRetentionTests(unittest.TestCase):
     """Unknown custom colours or future styles leave a peer's previous recognised choice intact."""
 
@@ -188,6 +191,7 @@ class OlderPeerRetentionTests(unittest.TestCase):
         self.assertEqual(adopted["values"]["glow_style"], "beam")
 
 
+@made_up_time.each_test
 class ReducedMotionPureTests(unittest.TestCase):
     """Reduced motion holds previews still, skips shake particles, and keeps crossing pens bounded."""
 
@@ -234,6 +238,7 @@ class ReducedMotionPureTests(unittest.TestCase):
                 self.assertFalse(player.busy)
 
 
+@made_up_time.each_test
 class SharedFixtureAndCreatorTests(unittest.TestCase):
     """Shared preset fixture yields identical normalised fields and preserves 80-char creator across restart."""
 

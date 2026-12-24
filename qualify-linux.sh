@@ -16,14 +16,13 @@ created=false
 cleanup() {
     if "$created"; then
         docker cp "$name:/home/smoke/evidence/." "$out/" || true
-        docker rm -f "${name:?}"
+        docker stop -t 1 "$name"
     fi
 }
 trap cleanup EXIT
-docker create --name "$name" --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+docker run -d --rm --name "$name" --cap-add SYS_ADMIN --cap-add NET_ADMIN \
     --security-opt seccomp=unconfined --security-opt apparmor=unconfined ubuntu:24.04 sleep infinity
 created=true
-docker start "$name"
 docker exec "$name" bash -ec '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq

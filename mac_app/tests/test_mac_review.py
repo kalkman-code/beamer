@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 import bridge
 from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger, stop_controller
 from core import protocol
+from core.tests import waiting
 from fake_link import OTHER_ID, PEER_ID, FakeLink, bring_up
 from settings_store import SettingsStore
 
@@ -115,7 +116,7 @@ class LinkSetRaceTests(Base):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(timeout=5.0)
+            waiting.ended(thread)
             self.assertFalse(thread.is_alive())
         self.assertEqual(len(self.made), 1)
         self.assertEqual(len(self.controller.links), 1)
@@ -144,7 +145,7 @@ class LetGoWaitTests(Base):
         self.assertTrue(self.controller.set_redirecting(True))
         self.controller.set_redirecting(False)
         self.controller.set_receiving(False)
-        time.sleep(0.4)
+        waiting.until(lambda: not self.controller._letting_go)
         self.assertFalse(self.controller.redirecting)
 
 
@@ -175,11 +176,10 @@ class FailureTests(Base):
         self.controller.owner.deadline = lambda: time.monotonic() + 60
         thread = threading.Thread(target=self.controller._outbound_worker, daemon=True)
         thread.start()
-        time.sleep(0.3)
+        waiting.until(lambda: len(calls) > 1, "the worker stopped ticking after a failed tick")
         self.assertTrue(thread.is_alive())
-        self.assertGreater(len(calls), 1)
         self.controller.stop_event.set()
-        thread.join(timeout=2.0)
+        waiting.ended(thread)
         self.assertFalse(thread.is_alive())
 
 

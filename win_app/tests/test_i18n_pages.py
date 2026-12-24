@@ -34,6 +34,7 @@ from widgets import ActionButton, ElidingLabel, PageButton, WayTile
 from core import effects, i18n, mobile_access
 from core import protocol
 from core.tests import responder_harness
+from core.tests import waiting
 from win_app.tests.test_settings_layout_acceptance import SyntheticWindow
 
 
@@ -179,7 +180,7 @@ class LocalisedPages(unittest.TestCase):
         # read part-way finds the column short of its contents, and whichever section gives way
         # reads as cut: a list box hid that, a wrapped label does not.
         window = getattr(self, "window", None)
-        limit = time.monotonic() + 2
+        limit = time.monotonic() + waiting.HANG_SECONDS
         waited = False
         while window is not None and motion.slides_within(window) and time.monotonic() < limit:
             QTest.qWait(10)

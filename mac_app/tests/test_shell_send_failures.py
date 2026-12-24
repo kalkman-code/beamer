@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 import shell_send_mac as shell
+from core.tests import waiting
 
 
 class FinderDispatchTests(unittest.TestCase):
@@ -32,10 +33,10 @@ class FinderDispatchTests(unittest.TestCase):
         worker = threading.Thread(target=request)
         worker.start()
         try:
-            self.assertTrue(scheduled.wait(1))
+            self.assertTrue(waiting.happened(scheduled))
             callbacks.pop()()
         finally:
-            worker.join(3)
+            waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual(errors, [error])
 
@@ -64,7 +65,7 @@ class FinderDispatchTests(unittest.TestCase):
 
         def slow_run(*_args, **_kwargs):
             called.set()
-            release.wait(5)
+            release.wait(waiting.HANG_SECONDS)
             return subprocess.CompletedProcess([], 0)
 
         logger = mock.Mock()
@@ -72,13 +73,13 @@ class FinderDispatchTests(unittest.TestCase):
                 mock.patch.object(shell.subprocess, "run", side_effect=slow_run) as run:
             worker = shell.register_service_in_background("/synthetic/Beamer.app", logger)
             try:
-                self.assertTrue(called.wait(2))
+                self.assertTrue(waiting.happened(called))
                 self.assertTrue(worker.is_alive())
                 self.assertTrue(worker.daemon)
                 self.assertIsNot(worker, threading.main_thread())
             finally:
                 release.set()
-                worker.join(3)
+                waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         run.assert_called_once()
         logger.warning.assert_not_called()

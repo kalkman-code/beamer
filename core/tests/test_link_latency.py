@@ -5,10 +5,12 @@ import time
 import unittest
 
 from core import protocol
+from core.tests import made_up_time
 from core.tests.test_link import Side
 from core.tests.responder_harness import B, HERE, TOKENS, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class DirectionalLatencyTests(unittest.TestCase):
     def test_slow_receiver_delays_only_its_input_direction_and_logs_the_stage(self):
         slow = Machine([entry(B, "A")]).start()

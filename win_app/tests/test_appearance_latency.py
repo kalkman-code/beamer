@@ -23,7 +23,12 @@ from PySide6.QtWidgets import QApplication, QWidget
 import app_config
 import kvm_bridge_win as kvm
 import theme
+from core.tests import waiting
+from tools.page_switch_benchmark import instructions
 from win_app.tests.test_settings_layout_acceptance import SyntheticWindow
+
+CHANGE_WORK = {None: 640, "app": 1290, "design": 1640, "crossing": 1140, "features": 980}
+ALLOWANCE = 1.25
 
 
 def _no_service_but_group_keyring(thread):
@@ -85,7 +90,7 @@ class AppearanceLatencyTests(unittest.TestCase):
         self.app.processEvents()
 
     def settle(self):
-        deadline = time.perf_counter() + 2
+        deadline = time.perf_counter() + waiting.HANG_SECONDS
         while True:
             for _ in range(3):
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
@@ -320,12 +325,14 @@ class AppearanceLatencyTests(unittest.TestCase):
         count = len(self.window.findChildren(QWidget))
         control = self.window.appearance_choice
         sheet = self.window.styleSheet()
-        samples = []
+        samples, works = [], []
         style_events = []
         for choice in ("light", "dark", "light", "dark"):
-            started = time.perf_counter()
+            started, before = time.perf_counter(), instructions()
             self.window._apply_appearance(choice)
             self.settle()
+            work = instructions() - before if before is not None else 0
+            works.append(round(work / 1e6))
             elapsed = (time.perf_counter() - started) * 1000
             samples.append(round(elapsed, 2))
             self.assertEqual(theme.is_dark(), choice == "dark")
@@ -338,23 +345,29 @@ class AppearanceLatencyTests(unittest.TestCase):
             self.assertEqual(observer.count, 0, "an identical choice must not restyle the window")
             self.assertIs(self.window.appearance_choice, control)
             self.assertEqual(self.window.styleSheet(), sheet, "palette changes must retain the compiled stylesheet")
-        print(f"Qt appearance: widgets={count}, change-and-settle-ms={samples}, style-events={style_events}", flush=True)
-        self.assertLess(max(samples), 500, "a complete theme change must finish in half a second")
+        print(f"Qt appearance: widgets={count}, change-and-settle-ms={samples}, "
+              f"million-instructions={works}, style-events={style_events}", flush=True)
+        self.assertLessEqual(max(works), CHANGE_WORK[None] * ALLOWANCE)
 
     def test_hidden_controls_refresh_before_first_paint_and_changes_stay_fast_on_each_page(self):
         from PySide6.QtWidgets import QLabel, QLineEdit
 
+        observer = StyleEvents()
+        self.app.installEventFilter(observer)
+        self.addCleanup(self.app.removeEventFilter, observer)
+        count = len(self.window.findChildren(QWidget))
         samples = {}
         for page in ("app", "design", "crossing", "features"):
             self.window._select_page(page)
             self.settle()
             samples[page] = []
+            observer.count = 0
             for choice in ("light", "dark"):
-                started = time.perf_counter()
+                started, before = time.perf_counter(), instructions()
                 self.window._appearance_chosen(choice)
                 self.settle()
-                elapsed = (time.perf_counter() - started) * 1000
-                samples[page].append(round(elapsed, 2))
+                work = (instructions() - before) / 1e6 if before is not None else 0
+                samples[page].append((round((time.perf_counter() - started) * 1000, 2), round(work)))
                 current = self.window.stack.currentWidget()
                 for widget in current.findChildren(QWidget):
                     if not widget.isVisibleTo(current) or widget.styleSheet():
@@ -367,8 +380,10 @@ class AppearanceLatencyTests(unittest.TestCase):
                     elif isinstance(widget, QLineEdit) and role != "pair-code":
                         self.assertEqual(widget.palette().color(QPalette.ColorRole.Text),
                                          QColor(theme.colour("ink")))
-                self.assertLess(elapsed, 500, f"{page}/{choice} must finish in half a second")
-        print(f"Qt appearance callback by page: {samples}", flush=True)
+                self.assertLess(observer.count, count * 3, f"{page}/{choice}")
+                observer.count = 0
+                self.assertLessEqual(work, CHANGE_WORK[page] * ALLOWANCE, f"{page}/{choice}")
+        print(f"Qt appearance callback by page, ms and million instructions: {samples}", flush=True)
 
     def test_unchanged_settings_notifications_do_not_refresh_peer_pages(self):
         self.window.settings_watcher.blockSignals(True)

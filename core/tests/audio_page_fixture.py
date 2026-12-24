@@ -23,6 +23,7 @@ def route(state='live', reason='', owner=''):
 
 class AudioFixture:
     available = True
+    offered = True
 
     def __init__(self, *, platform='macos'):
         self.platform = platform
@@ -125,8 +126,12 @@ class AudioFixture:
         self.calls.append(('cancel', peer, request))
         return True
 
-    def ensure_hear_approval(self, peer):
-        self.calls.append(('ask', peer))
+    def allow_visit_sound(self, peer):
+        self.calls.append(('allow_sound', peer))
+        return True
+
+    def ensure_hear_approval(self, peer, *, sending=False):
+        self.calls.append(('ask', peer, 'sending') if sending else ('ask', peer))
         return True
 
     def sound_capture_setup(self):

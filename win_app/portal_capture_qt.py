@@ -76,13 +76,35 @@ def _windows_safe():
         u32.CloseDesktop(desktop)
 
 
+LOCAL_SESSION_SECONDS = 1.0
+_local_session_lock = threading.Lock()
+_local_session = (False, float("-inf"))
+
+
+def _linux_local_session():
+    global _local_session
+    with _local_session_lock:
+        local, due = _local_session
+        if time.monotonic() < due:
+            return local
+        try:
+            result = subprocess.run(["loginctl", "show-session", "self", "-p", "Active", "-p", "Remote"],
+                                    capture_output=True, text=True, timeout=.3, check=False)
+            local = result.returncode == 0 and set(result.stdout.splitlines()) == {"Active=yes", "Remote=no"}
+        except (OSError, subprocess.SubprocessError):
+            local = False
+        _local_session = (local, time.monotonic() + LOCAL_SESSION_SECONDS)
+        return local
+
+
 def _linux_safe():
+    global _local_session
     from desktop_x11 import refresh_lock_state
     if refresh_lock_state() is not False:
+        with _local_session_lock:
+            _local_session = (False, float("-inf"))
         return False
-    result = subprocess.run(["loginctl", "show-session", "self", "-p", "Active", "-p", "Remote"],
-                            capture_output=True, text=True, timeout=.3, check=False)
-    return result.returncode == 0 and set(result.stdout.splitlines()) == {"Active=yes", "Remote=no"}
+    return _linux_local_session()
 
 
 def desktop_safe():

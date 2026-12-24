@@ -1,6 +1,7 @@
 """Actual encrypted loopback links, using only synthetic pairing and capture adapters."""
 import unittest
 from core import picture_in_picture as pip, protocol
+from core.tests import made_up_time
 from core.tests.test_link import Side
 from core.tests.responder_harness import B, HERE, Machine, entry, wait_for
 
@@ -12,6 +13,7 @@ class Capture:
         pass
 
 
+@made_up_time.each_test
 class PictureLinksTests(unittest.TestCase):
     def test_both_link_directions_name_local_pairing_and_identity_in_source_consent(self):
         local, remote = Capture(), Capture()

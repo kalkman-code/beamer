@@ -22,7 +22,7 @@ from unittest import mock
 from nacl.bindings import crypto_aead_chacha20poly1305_ietf_decrypt
 
 from core import feature_flags, protocol
-from core.tests import pngs
+from core.tests import made_up_time, pngs
 
 TOKEN = base64.urlsafe_b64encode(bytes(range(32))).decode("ascii").rstrip("=")
 OTHER_TOKEN = base64.urlsafe_b64encode(bytes(range(1, 33))).decode("ascii").rstrip("=")
@@ -105,6 +105,7 @@ def _open_frame(session, frame):
     return session.open(frame[protocol.HEADER_SIZE:])
 
 
+@made_up_time.each_test
 class InputMethodKeyFrames(unittest.TestCase):
     def test_hangul_and_hanja_key_events_round_trip_through_authenticated_frames(self):
         initiator, responder, _, _ = _pair()
@@ -117,6 +118,7 @@ class InputMethodKeyFrames(unittest.TestCase):
                 self.assertEqual(protocol.dumps_message(opened), encoded)
 
 
+@made_up_time.each_test
 class Tokens(unittest.TestCase):
     def test_a_paired_token_is_43_characters_of_one_spelling(self):
         self.assertTrue(protocol.is_paired_token(TOKEN))
@@ -153,6 +155,7 @@ class Tokens(unittest.TestCase):
             protocol.LinkSession(TOKEN, "server")
 
 
+@made_up_time.each_test
 class Ids(unittest.TestCase):
     def test_round_trip(self):
         for ident in (ID_A, b"\xff" * 16, b"\x00" * 15 + b"\x01"):
@@ -168,6 +171,7 @@ class Ids(unittest.TestCase):
                 self.assertIsNone(protocol.read_id(bad))
 
 
+@made_up_time.each_test
 class Preamble(unittest.TestCase):
     def test_layout(self):
         secret = b"\x33" * 32
@@ -217,6 +221,7 @@ class Preamble(unittest.TestCase):
                 protocol.split_preamble(bad)
 
 
+@made_up_time.each_test
 class ReadingThePreamble(unittest.TestCase):
     """recv_link_preamble reads 6 bytes, then the rest only for version 6, and names what it met."""
 
@@ -263,6 +268,7 @@ class ReadingThePreamble(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2.0)
 
 
+@made_up_time.each_test
 class Keys(unittest.TestCase):
     def test_both_keys_match_hkdf_and_x25519_written_here(self):
         secret_i, secret_r = b"\x11" * 32, b"\x22" * 32
@@ -362,6 +368,7 @@ class Keys(unittest.TestCase):
             protocol.LinkSession(TOKEN, protocol.ROLE_INITIATOR).seal({"type": "ping", "data": {}})
 
 
+@made_up_time.each_test
 class PreambleRefusals(unittest.TestCase):
     def test_low_order_share_from_the_initiator(self):
         for point in LOW_ORDER:
@@ -434,6 +441,7 @@ class PreambleRefusals(unittest.TestCase):
             initiator.accept_preamble(second)
 
 
+@made_up_time.each_test
 class StrictJson(unittest.TestCase):
     def _open(self, plain):
         initiator, responder, _, _ = _pair()
@@ -499,6 +507,7 @@ def _hello(**changes):
 _DROP = object()
 
 
+@made_up_time.each_test
 class HelloAndWelcome(unittest.TestCase):
     @mock.patch.multiple(feature_flags, PAIRED_SETUP_ENABLED=True, AUDIO_SWITCH_ENABLED=True)
     def test_paired_setup_and_audio_share_only_the_desktop_extension(self):
@@ -619,6 +628,7 @@ class HelloAndWelcome(unittest.TestCase):
             protocol.read_welcome({"type": "hello", "data": good["data"]})
 
 
+@made_up_time.each_test
 class Focus(unittest.TestCase):
     def test_take_by_a_zone(self):
         message = protocol.focus_v6(7, ID_B, edge="left", offset=0.25, resistance_px=90, reach=[ID_C])
@@ -702,6 +712,7 @@ class Focus(unittest.TestCase):
         self.assertEqual(read["reach"], [ID_A, ID_B, ID_C])
 
 
+@made_up_time.each_test
 class Answers(unittest.TestCase):
     def test_accept_refuse_accepts(self):
         self.assertEqual(protocol.read_accept(protocol.accept_msg(5)), {"route": 5})
@@ -773,6 +784,7 @@ class Answers(unittest.TestCase):
                 protocol.read_ack({"type": "ack", "data": data})
 
 
+@made_up_time.each_test
 class Input(unittest.TestCase):
     def test_each_kind(self):
         good = [
@@ -826,6 +838,7 @@ class Input(unittest.TestCase):
         self.assertEqual(protocol.read_input({"type": "text", "data": {"text": "é" * 2048, "seq": 9}})["text"], "é" * 2048)
 
 
+@made_up_time.each_test
 class ClipboardImages(unittest.TestCase):
     """An image's size in pixels and its inflated metadata are bounded from its bytes before anything
     decodes it (WIRE.md section 3): a PNG of a few megabytes can otherwise decode to gigabytes."""
@@ -897,6 +910,7 @@ class ClipboardImages(unittest.TestCase):
                 self.assertEqual(protocol.read_clipboard(protocol.clipboard_msg(text="hi", image=image)), {"text": "hi", "image": None})
 
 
+@made_up_time.each_test
 class Others(unittest.TestCase):
     def test_clipboard(self):
         png = pngs.png()
@@ -969,6 +983,7 @@ class Others(unittest.TestCase):
             self.assertFalse(protocol.valid_platform(platform))
 
 
+@made_up_time.each_test
 class OverASocket(unittest.TestCase):
     """The helpers the links use, end to end over a socket pair: preambles each way, then the
     first frames, as the handshake steps order them."""
@@ -1006,6 +1021,7 @@ class OverASocket(unittest.TestCase):
             right.close()
 
 
+@made_up_time.each_test
 class HostileInput(unittest.TestCase):
     """What the Part B review found: nothing a peer sends may raise anything but ProtocolError."""
 
@@ -1046,6 +1062,7 @@ class HostileInput(unittest.TestCase):
         self.assertIsNone(protocol.read_refuse({"type": "refuse", "data": {"route": 0, "why": "owned"}}))
 
 
+@made_up_time.each_test
 class Builders(unittest.TestCase):
     def test_names_are_cut_to_48_code_points(self):
         hello = protocol.hello_v6(ID_A, "é" * 60, "macos", "1.5.0", [], 24820)
@@ -1063,6 +1080,7 @@ class Builders(unittest.TestCase):
                 build(offset=0.5)
 
 
+@made_up_time.each_test
 class FirstFrames(unittest.TestCase):
     """recv_first_msg, and telling apart the one failure the responder answers (a frame that opened
     but is not a JSON object: invalid_hello) from those it closes on without a word."""

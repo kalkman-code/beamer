@@ -11,6 +11,7 @@ import bridge
 from core.beam_native import NativeAdapter
 from core.beam_gestures import CaptureContext, CaptureResult, GateEvent
 from core.return_edge import Rect
+from core.tests import waiting
 
 
 class MacNativeTests(unittest.TestCase):
@@ -30,7 +31,7 @@ class MacNativeTests(unittest.TestCase):
         self.addCleanup(controller.stop_event.set)
         self.addCleanup(worker.join, 1.0)
         worker.start()
-        worker.join(timeout=5.0)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual(results[0].intervention_epoch, 7)
         self.assertEqual(results[0].context.anchor, (50, 60))

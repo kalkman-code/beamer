@@ -610,6 +610,9 @@ SETUP_ONCE_CAPABILITY = "setup_once_v1"
 MEDIA_SETUP_CAPABILITY = "media_setup_v1"
 AUDIO_APPROVAL_CAPABILITY = "audio_approval_v1"
 AUDIO_SWITCH_CAPABILITY = "audio_switch_v1"
+WINDOWS_11_SOUND_CAPABILITY = "sound_needs_windows_11"
+AUDIO_PLAY_ON_CAPABILITY = "audio_play_on_v1"
+AUDIO_APPROVAL_PURPOSES = frozenset(("hear", "other"))
 AUDIO_APPROVAL_SCOPE = "sound_and_mic_both_roles"
 AUDIO_APPROVAL_TYPES = frozenset(
     "audio_approval_" + kind for kind in (
@@ -626,7 +629,7 @@ AUDIO_MESSAGE_TYPES = AUDIO_CONTROL_TYPES | AUDIO_APPROVAL_TYPES
 AUDIO_ROWS = ('sound', 'mic')
 # First actionable blocker, in priority order. Wire values are fixed codes, never native errors.
 AUDIO_BLOCKERS = (
-    'unsupported', 'approval_required', 'muted', 'paused', 'output_missing', 'mic_missing',
+    'unsupported', 'approval_required', 'muted', 'play_on_here', 'paused', 'output_missing', 'mic_missing',
     'virtual_mic_missing', 'unsafe_sound_capture', 'pipewire_access', 'backend_unavailable',
     'sound_permission_required', 'sound_permission_denied', 'sound_permission_unavailable',
     'mic_permission_required', 'mic_permission_denied', 'mic_permission_unavailable',
@@ -639,6 +642,8 @@ _EXTENSION_ONLY_CAPABILITIES = frozenset((
     SETUP_ONCE_CAPABILITY,
     MEDIA_SETUP_CAPABILITY,
     AUDIO_SWITCH_CAPABILITY,
+    WINDOWS_11_SOUND_CAPABILITY,
+    AUDIO_PLAY_ON_CAPABILITY,
     SHARED_POINTER_CAPABILITY,
     CAPS_CASE_CAPABILITY,
     INPUT_LANGUAGE_CAPABILITY,
@@ -1386,7 +1391,10 @@ def read_audio_approval(message):
     """Read a v1 approval transaction and its explicit pair and scope."""
     fields = ("source", "destination", "request")
     if (not isinstance(message, dict) or getattr(message, "malformed", False)
-            or set(message) != {"type", "version", "scope", *fields}
+            or set(message) - {"purpose"} != {"type", "version", "scope", *fields}
+            or ("purpose" in message and (message["type"] != "audio_approval_request"
+                                          or not isinstance(message["purpose"], str)
+                                          or message["purpose"] not in AUDIO_APPROVAL_PURPOSES))
             or not isinstance(message["type"], str) or message["type"] not in AUDIO_APPROVAL_TYPES
             or type(message["version"]) is not int or message["version"] != 1
             or message["scope"] != AUDIO_APPROVAL_SCOPE
@@ -1588,7 +1596,7 @@ def _disabled_extensions():
     if not feature_flags.PAIRED_SETUP_ENABLED:
         omitted.add(SETUP_ONCE_CAPABILITY)
     if not feature_flags.AUDIO_SWITCH_ENABLED:
-        omitted.add(AUDIO_SWITCH_CAPABILITY)
+        omitted.update((AUDIO_SWITCH_CAPABILITY, AUDIO_PLAY_ON_CAPABILITY))
     return omitted
 
 
@@ -1616,7 +1624,9 @@ def caps_for_peer(caps, platform, *, extended=False):
     if not extended:
         omitted.add('audio_refusal_v1')
     if not extended or platform not in ('macos', 'windows', 'linux'):
-        omitted.update((AUDIO_APPROVAL_CAPABILITY, SETUP_ONCE_CAPABILITY, MEDIA_SETUP_CAPABILITY, AUDIO_SWITCH_CAPABILITY))
+        omitted.update((AUDIO_APPROVAL_CAPABILITY, SETUP_ONCE_CAPABILITY, MEDIA_SETUP_CAPABILITY,
+                        AUDIO_SWITCH_CAPABILITY, AUDIO_PLAY_ON_CAPABILITY,
+                        WINDOWS_11_SOUND_CAPABILITY))
     if 'group_intro_v1' in caps and platform in ('ios', 'android'):
         omitted.update(('settings', 'design_sync', 'layout', 'profiles', 'displays'))
     result = [cap for cap in caps if cap not in omitted]

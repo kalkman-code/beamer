@@ -67,7 +67,8 @@ class NoCopiesTests(unittest.TestCase):
                 expected = {"test_shortcut_customiser.py", "test_uifix.py",
                                            "test_settings_search.py",
                                            "test_presentation_laser.py", "test_tray_response.py",
-                                           "test_beam_actions_off.py"}
+                                           "test_beam_actions_off.py",
+                                           "keychain_guard.py"}
                 if app == 'mac_app':
                     expected.add('test_scroll_phases.py')
                 self.assertEqual(overlap, expected)
@@ -77,6 +78,9 @@ class NoCopiesTests(unittest.TestCase):
                     with open(os.path.join(_REPO_ROOT, app, "tests", name), encoding="utf-8") as source:
                         adapter = source.read()
                     self.assertNotEqual(adapter, shared)
+                    if name == "keychain_guard.py":
+                        self.assertIn('root / "core" / "tests" / "keychain_guard.py"', adapter, app)
+                        self.assertNotIn("def _install", adapter, app)
                     if name == "test_tray_response.py":
                         self.assertIn("TrayResponse", adapter, app)
 

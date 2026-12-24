@@ -171,7 +171,8 @@ class MacKeyRepeatTests(unittest.TestCase):
         translator = Translator()
         translator.quartz = SimpleNamespace(kCGKeyboardEventKeycode=9, kCGKeyboardEventAutorepeat=8,
                                            kCGEventFlagsChanged=12, kCGEventKeyDown=10, kCGEventKeyUp=11,
-                                           CGEventGetIntegerValueField=lambda event, field: event[field])
+                                           CGEventGetIntegerValueField=lambda event, field: event[field],
+                                           CGEventGetFlags=lambda event: 0)
         translator.printable_down = {}
         translator._dead_key_messages = lambda *args: None
         translator._unicode_character = lambda event, code: "a"

@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from core import wifi_pauses
+from core.tests import made_up_time
 from core.tests.responder_harness import wait_for
 from core.tests.test_link import Side, machine_with_peer
 
@@ -99,6 +100,7 @@ class Feed:
         return change
 
 
+@made_up_time.each_test
 class MeasuredShapes(unittest.TestCase):
     def test_the_synthetic_windows_carry_the_logged_figures(self):
         count, median, p95, _share = wifi_pauses.figures(beamer_awdl_window())
@@ -136,6 +138,7 @@ class MeasuredShapes(unittest.TestCase):
         self.assertTrue(wifi_pauses.shaped([0.005] * 40 + [0.045, 0.060, 0.080]))
 
 
+@made_up_time.each_test
 class WatchFires(unittest.TestCase):
     def test_todays_beamer_figures_fire_after_three_windows(self):
         feed = Feed()
@@ -167,6 +170,7 @@ class WatchFires(unittest.TestCase):
         self.assertEqual(feed.changes[-1], "started")
 
 
+@made_up_time.each_test
 class WatchStaysSilent(unittest.TestCase):
     def test_awdl_off(self):
         feed = Feed()
@@ -248,6 +252,7 @@ class WatchStaysSilent(unittest.TestCase):
         self.assertFalse(feed.watch.active)
 
 
+@made_up_time.each_test
 class WatchClears(unittest.TestCase):
     def fired(self):
         feed = Feed()
@@ -297,6 +302,7 @@ class WatchClears(unittest.TestCase):
         self.assertEqual([feed(beamer_awdl_window()) for _ in range(3)], [None, None, "started"])
 
 
+@made_up_time.each_test
 class LiveLinkWatch(unittest.TestCase):
     """Through a real loopback link: `_serve` sets the watch up and its end clears it."""
 
@@ -323,6 +329,7 @@ class LiveLinkWatch(unittest.TestCase):
         self.assertFalse(link.wifi_pauses)
 
 
+@made_up_time.each_test
 class LinkWatch(unittest.TestCase):
     """The link judges a window of its own round trips every ten seconds, from `_tick`."""
 

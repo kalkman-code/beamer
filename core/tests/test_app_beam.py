@@ -5,6 +5,7 @@ import unittest
 
 from core import app_beam, feature_flags
 from core.tests.test_portal_wire import jpeg
+from core.tests import made_up_time, waiting
 
 
 class Capture:
@@ -19,6 +20,7 @@ class Capture:
         return jpeg(640, 360)
 
 
+@made_up_time.each_test
 class AppBeamTests(unittest.TestCase):
     def test_stop_revokes_portal_selection_on_disconnect_and_timeout(self):
         from unittest.mock import Mock
@@ -106,7 +108,7 @@ class AppBeamTests(unittest.TestCase):
             return jpeg(640, 360)
         service.capture.capture = capture
         service.tick()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         service.stop()
         release.set()
         service.close()

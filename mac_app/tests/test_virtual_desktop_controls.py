@@ -21,6 +21,7 @@ class LocalActionControls(unittest.TestCase):
             "screen": return_edge.Rect(0, 0, 100, 100)})
         self.geometry.start()
         self.addCleanup(self.geometry.stop)
+        self.enterContext(mock.patch.object(local_actions_ui.shell_windows_mac, "windows", return_value=[]))
         controller = SimpleNamespace(cfg=SimpleNamespace(virtual_desktops=virtual_desktops.normalise(None)),
                                      local_actions=mock.Mock(), book=SimpleNamespace(peers=lambda: []),
                                      local_actions_backend=SimpleNamespace(state=lambda **_options: {"permission": True},

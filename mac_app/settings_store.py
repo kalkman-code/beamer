@@ -30,6 +30,7 @@ from core.desktop_context_wire import permissions as context_permissions
 from core import ignored
 from core import peerlist, feature_flags, desk_power
 from core import protocol
+from core.i18n import N_, tr
 from core import receiver
 from core import return_edge
 from core import ways
@@ -443,6 +444,13 @@ class SettingsStore:
                 self.load_settings()
             return self._cache
 
+    def usable(self):
+        with self.lock:
+            try:
+                return copy.deepcopy(self.current())
+            except SettingsError as exc:
+                raise ValueError(str(exc)) from exc
+
     def book(self):
         """A PeerBook over these settings, for the links."""
         return receiver.PeerBook(self.current, self.save_settings, self.lock)
@@ -567,7 +575,7 @@ class SettingsStore:
             settings = copy.deepcopy(self.current())
             entry = next((peer for peer in settings["peers"] if peer["id"] == peer_id), None)
             if entry is None:
-                raise SettingsError("that machine is no longer paired with this Mac")
+                raise SettingsError(N_("that machine is no longer paired with this Mac"))
             try:
                 entry["jump_key"] = ways.check_jump_key(settings, peer_id, value, trigger_key) or ""
             except ValueError as exc:
@@ -589,7 +597,7 @@ class SettingsStore:
 
     def set_peer_desk_power(self, token, key, value):
         if type(value) is not bool or key not in dict(desk_power.permission_choices()):
-            raise SettingsError("Power permission is unavailable or invalid")
+            raise SettingsError(N_("Power permission is unavailable or invalid"))
         with self.lock:
             settings = copy.deepcopy(self.current())
             try:
@@ -608,7 +616,7 @@ class SettingsStore:
             settings = copy.deepcopy(self.current())
             entry = next((peer for peer in settings["peers"] if peer["id"] == peer_id), None)
             if entry is None:
-                raise SettingsError("that machine is no longer paired with this Mac")
+                raise SettingsError(N_("that machine is no longer paired with this Mac"))
             entry["desktop_context"] = context_permissions({**context_permissions(entry.get("desktop_context")), **choices})
             self.save_settings(settings)
             return copy.deepcopy(entry["desktop_context"])
@@ -623,7 +631,7 @@ class SettingsStore:
                     corner="corner" in methods, corner_at=corner, notch="notch" in methods,
                     live=live, gone=gone, now=time.time(), capable=capable)
             except (KeyError, ValueError) as exc:
-                raise SettingsError("that machine is no longer paired with this Mac") from exc
+                raise SettingsError(N_("that machine is no longer paired with this Mac")) from exc
             self.save_settings(outcome["settings"])
             return False
 
@@ -859,9 +867,9 @@ class SettingsStore:
         try:
             settings = node_storage.read_document(self.path)
         except (json.JSONDecodeError, OSError, ValueError) as exc:
-            raise SettingsError(f"{self.path.name} could not be read: {exc}") from exc
+            raise SettingsError(tr("{file} could not be read: {error}").format(file=self.path.name, error=exc)) from exc
         if not isinstance(settings, dict) or settings.get("schema") != SCHEMA:
-            raise SettingsError(f"{self.path.name} is not a schema {SCHEMA} settings file")
+            raise SettingsError(tr("{file} is not a schema {version} settings file").format(file=self.path.name, version=SCHEMA))
         original = copy.deepcopy(settings)
         settings, notes = profiles.before_load(settings)
         self.profile_load_notes.update(set(notes) - self._profile_load_notes_seen)
@@ -995,15 +1003,15 @@ class SettingsStore:
             raise SettingsError("Always-allowed file senders must be paired computer IDs")
         limit = settings["files_max_mib"]
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 65536:
-            raise SettingsError("File transfer limit must be between 1 and 65536 MB")
+            raise SettingsError(N_("File transfer limit must be between 1 and 65536 MB"))
         destination = settings["files_destination"]
         if not isinstance(destination, str) or not destination or "\x00" in destination or not Path(destination).is_absolute():
-            raise SettingsError("Choose an absolute destination folder for received files")
+            raise SettingsError(N_("Choose an absolute destination folder for received files"))
         if type(settings["clipboard_file_paste"]) is not bool:
             raise SettingsError("clipboard_file_paste must be on or off")
         paste_limit = settings["clipboard_file_paste_max_mb"]
         if isinstance(paste_limit, bool) or not isinstance(paste_limit, int) or not 1 <= paste_limit <= 65536:
-            raise SettingsError("Clipboard file paste limit must be between 1 and 65536 MB")
+            raise SettingsError(N_("Clipboard file paste limit must be between 1 and 65536 MB"))
         if not is_machine_id(settings["machine_id"]):
             raise SettingsError("machine_id must be a 16-byte id that is not all zero")
         for name, kind in (("name", str), ("shortcut", bool), ("migrated_token_sha256", str), ("zones", list)):
@@ -1067,7 +1075,7 @@ class SettingsStore:
             except (OSError, ValueError):
                 existing = None
             if not isinstance(existing, dict) or existing.get("schema") != SCHEMA:
-                raise SettingsError(f"{self.path.name} is not a schema {SCHEMA} settings file, and is left as it is")
+                raise SettingsError(tr("{file} is not a schema {version} settings file, and is left as it is").format(file=self.path.name, version=SCHEMA))
         try:
             node_storage.guarded_write(self.path, settings)
         except (ValueError, OSError) as exc:
@@ -1132,6 +1140,8 @@ class SettingsStore:
         settings = _merge_config(self._fresh(), cfg)
         settings["migrated_token_sha256"] = _sha256(cfg.auth_token)
         settings["port"] = cfg.port
+        if legacy is None and feature_flags.AUDIO_FOLLOW_ENABLED and not self.legacy_path.exists():
+            settings['audio_follow'] = audio_product.new_install_preferences()
         settings, _ = profiles.before_load(settings)
         with input_mode_audit.writer("migration" if legacy is not None else "defaults"):
             return self.save_settings(settings)
@@ -1199,18 +1209,18 @@ class SettingsStore:
         if not isinstance(cfg.host, str):
             raise SettingsError("Windows host must be text")
         if not 1 <= cfg.port <= 65535:
-            raise SettingsError("Port must be between 1 and 65535")
+            raise SettingsError(N_("Port must be between 1 and 65535"))
         if cfg.trigger_key not in KEY_NAME_TO_CODE:
             supported = ", ".join(sorted(KEY_NAME_TO_CODE))
             raise SettingsError(f"Unsupported trigger key. Choose one of: {supported}")
         if not 50 <= cfg.double_tap_ms <= 2000:
-            raise SettingsError("Double-tap threshold must be between 50 and 2000 ms")
+            raise SettingsError(N_("Double-tap threshold must be between 50 and 2000 ms"))
         if not isinstance(cfg.key_map, dict):
             raise SettingsError("key_map must be a JSON object")
         if not all(isinstance(key, str) and isinstance(value, str) for key, value in cfg.key_map.items()):
             raise SettingsError("key_map keys and values must be strings")
         if cfg.reconnect_interval_s <= 0:
-            raise SettingsError("Reconnect interval must be greater than zero")
+            raise SettingsError(N_("Reconnect interval must be greater than zero"))
         if cfg.trigger_style not in ("double_tap", "hold"):
             raise SettingsError("trigger_style must be double_tap or hold")
         crossing = cfg.crossing

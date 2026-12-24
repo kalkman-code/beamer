@@ -5,6 +5,7 @@ import unittest
 
 from core import screen_view_contract
 from core.screen_view_service import ScreenViewService
+from core.tests import made_up_time
 from core.tests.test_screen_view_service import _Decoder, _Session, _Source
 
 
@@ -24,6 +25,7 @@ class ObservedEvent(threading.Event):
         return super().wait(timeout)
 
 
+@made_up_time.each_test
 class ScreenViewIdleBudgetTests(unittest.TestCase):
     def make_service(self, *, linked=False, source=None, before_wait=None):
         service = ScreenViewService(source=source, decoder=lambda _profile: _Decoder(),

@@ -48,6 +48,18 @@ class UpdateNoticeTest(fixture.Page):
         self.assertFalse(notice.isHidden())
         self.assertEqual(len(window_width_links()), 1)
 
+    def test_failure_from_the_last_run_is_shown_with_a_way_to_download(self):
+        window = self.build([])
+        failed = kvm.update_runtime.status_text("failed")
+        tray = SimpleNamespace(control_window=window, notices=mock.Mock())
+        kvm.TrayApp._show_previous_update_failure(tray, FOUND)
+        tray.notices.post.assert_called_once()
+        self.assertEqual(tray.notices.post.call_args.args[1], failed)
+        window.show_update(FOUND)
+        self.assertEqual(window.update_status.view.stringValue(), failed)
+        self.assertFalse(window.update_page_notes.view.isHidden())
+        self.assertTrue(window.update_button.view.isEnabled())
+
     def test_quiet_patch_stays_on_updates_page_even_when_explicitly_requested(self):
         window = self.build([])
         quiet = updates.newer_release("1.5.10", {"tag_name": "v1.5.12"})

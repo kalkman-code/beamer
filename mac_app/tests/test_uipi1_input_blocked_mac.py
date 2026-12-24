@@ -54,6 +54,15 @@ class InputBlockedNoticeTests(unittest.TestCase):
         self.controller._link_message(self.link(), {"type": input_blocked.MESSAGE, "data": {"kind": "lock"}})
         self.controller.on_user_alert.assert_not_called()
 
+    def test_clear_lifts_the_hold_without_an_alert(self):
+        owner = mock.Mock()
+        self.controller._step = lambda step: step(owner)
+        self.controller._link_message(self.link(False), input_blocked.clear_message())
+        owner.unblocked.assert_not_called()
+        self.controller._link_message(self.link(), input_blocked.clear_message())
+        owner.unblocked.assert_called_once_with(RIG)
+        self.controller.on_user_alert.assert_not_called()
+
     def test_a_machine_this_mac_did_not_drive_cannot_raise_it_and_repeats_are_held_back(self):
         self.controller._last_peer = protocol.id_text(bytes(range(40, 56)))
         self.controller._link_message(self.link(), input_blocked.message("system", "x"))

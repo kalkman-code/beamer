@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from core import picture_in_picture as pip
+from core.tests import waiting
 
 
 class Timer:
@@ -196,7 +197,7 @@ class MacScreenViewLifecycle(unittest.TestCase):
         worker = threading.Thread(target=lambda: accepted.append(self.feature.service.handle(self.key,
             dict(type=pip.MESSAGE, action='request', request='1' * 32))))
         worker.start()
-        worker.join(2)
+        waiting.ended(worker)
         self.assertFalse(worker.is_alive())
         self.assertEqual(accepted, [True])
         self.assertEqual(self.feature.timer.mutations, before)

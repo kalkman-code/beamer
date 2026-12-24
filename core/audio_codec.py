@@ -37,7 +37,13 @@ def library_path():
     for name in ('opus.dll', 'libopus.dll', 'libopus-0.dll'):
         if (windows_root / name).is_file():
             return str(windows_root / name)
-    return os.environ.get('AUD1_OPUS_LIBRARY') or ctypes.util.find_library('opus')
+    override = os.environ.get('AUD1_OPUS_LIBRARY')
+    if override:
+        return override
+    for name in ('libopus.so.0', 'libopus.so'):
+        if (windows_root / name).is_file():
+            return str(windows_root / name)
+    return ctypes.util.find_library('opus')
 
 
 class Opus:

@@ -35,8 +35,10 @@ def eligible(machine):
 
 
 class EasyPairWindow:
-    def __init__(self, name, identity, platform, port, *, clock=time.monotonic, entropy=secrets.token_bytes):
+    def __init__(self, name, identity, platform, port, *, clock=time.monotonic, entropy=secrets.token_bytes,
+                 context=b""):
         p._check_own(identity, platform, port)
+        self._domain = DOMAIN + context
         self.clock = clock
         self.deadline = clock() + WINDOW_SECONDS
         self.window = entropy(16).hex()
@@ -95,7 +97,7 @@ class EasyPairWindow:
         self.peer = {key: machine[key] for key in (*self._own, "address", "reply_port")}
         self.reveal = {**self._own, "to": self.peer["nearby"], "share": p._b64(crypto_scalarmult_base(self._scalar)),
                        "nonce": p._b64(self._nonce)}
-        self._commit = hashlib.sha512(DOMAIN + b"commit\0" + canonical(self.reveal)).digest()
+        self._commit = hashlib.sha512(self._domain + b"commit\0" + canonical(self.reveal)).digest()
         self._state = "exchanging"
 
     def _message(self, kind, **fields):
@@ -116,7 +118,7 @@ class EasyPairWindow:
 
     def _tag(self, label, sender):
         key = self._proof_key if label == "proof" else self._approval_key
-        return hmac.new(key, DOMAIN + label.encode("ascii") + b"\0" + sender.encode("ascii") + self._digest,
+        return hmac.new(key, self._domain + label.encode("ascii") + b"\0" + sender.encode("ascii") + self._digest,
                         hashlib.sha512).digest()
 
     def receive(self, message, address):
@@ -145,7 +147,7 @@ class EasyPairWindow:
                 reveal = message["reveal"]
                 if not isinstance(reveal, dict) or set(reveal) != set(self.reveal):
                     raise p.PairingError(p.ERROR_REFUSED)
-                if not hmac.compare_digest(hashlib.sha512(DOMAIN + b"commit\0" + canonical(reveal)).digest(), self.remote_commit):
+                if not hmac.compare_digest(hashlib.sha512(self._domain + b"commit\0" + canonical(reveal)).digest(), self.remote_commit):
                     raise p.PairingError(p.ERROR_REFUSED)
                 if self.remote_reveal is not None:
                     if reveal != self.remote_reveal:
@@ -159,15 +161,15 @@ class EasyPairWindow:
                     raise p.PairingError(p.ERROR_REFUSED)
                 shared = p._x25519(self._scalar, share)
                 transcript = sorted((self.reveal, reveal), key=lambda item: item["nearby"])
-                self._digest = hashlib.sha512(DOMAIN + b"transcript\0" + canonical(transcript)).digest()
+                self._digest = hashlib.sha512(self._domain + b"transcript\0" + canonical(transcript)).digest()
                 key = hmac.new(self._digest, shared, hashlib.sha512).digest()
-                derive = lambda label: hmac.new(key, DOMAIN + label + b"\0" + self._digest, hashlib.sha512).digest()
+                derive = lambda label: hmac.new(key, self._domain + label + b"\0" + self._digest, hashlib.sha512).digest()
                 self.token = p._b64(derive(b"token")[:32])
                 self._proof_key, self._approval_key = derive(b"proof-key"), derive(b"approval-key")
                 sas_key = derive(b"sas-key")
                 counter = 0
                 while True:
-                    value = int.from_bytes(hmac.new(sas_key, DOMAIN + b"digits\0" + counter.to_bytes(4, "big"), hashlib.sha512).digest()[:4], "big")
+                    value = int.from_bytes(hmac.new(sas_key, self._domain + b"digits\0" + counter.to_bytes(4, "big"), hashlib.sha512).digest()[:4], "big")
                     if value < 4290000000:
                         self._sas = f"{value % 10000000:07d}"
                         break

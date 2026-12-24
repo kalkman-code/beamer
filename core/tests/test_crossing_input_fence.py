@@ -6,9 +6,11 @@ import unittest
 from unittest import mock
 
 from core import protocol, receiver
+from core.tests import made_up_time
 from core.tests.test_crossing_e2e import Pair
 
 
+@made_up_time.each_test
 class RealResponderInputFence(Pair):
     def test_shortcut_does_not_return_a_desk_after_ownership_wait_timeout(self):
         with mock.patch.object(self.mac.hand, "go"), mock.patch.object(self.mac.hand, "until", return_value=False):

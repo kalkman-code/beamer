@@ -3,6 +3,7 @@ import threading
 import unittest
 
 from win_app.pinned_portal_safety import SessionSafety
+from core.tests import waiting
 
 
 class SessionSafetyTests(unittest.TestCase):
@@ -17,7 +18,7 @@ class SessionSafetyTests(unittest.TestCase):
         self.assertFalse(observer.safe())
         self.assertFalse(queried.is_set())
         observer.start()
-        self.assertTrue(queried.wait(1))
+        self.assertTrue(waiting.happened(queried))
         observer._thread.join(.01)
         self.assertTrue(observer.safe())
         now[0] += 2
@@ -32,7 +33,7 @@ class SessionSafetyTests(unittest.TestCase):
         observer = SessionSafety(check)
         self.addCleanup(observer.close)
         observer.start()
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(waiting.happened(entered))
         observer.stop()
         release.set()
         observer._thread.join(1)
@@ -46,7 +47,7 @@ class SessionSafetyTests(unittest.TestCase):
         observer = SessionSafety(check)
         self.addCleanup(observer.close)
         observer.start()
-        self.assertTrue(queried.wait(1))
+        self.assertTrue(waiting.happened(queried))
         observer._thread.join(.01)
         self.assertFalse(observer.safe())
 

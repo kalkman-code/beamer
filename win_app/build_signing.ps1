@@ -102,3 +102,11 @@ function Assert-BeamerVersionResource([string]$Path, [string]$Version) {
         throw "$Path does not carry version $Version build $env:BEAMER_BUILD"
     }
 }
+
+function Assert-BeamerRigPointer {
+    param([Parameter(Mandatory = $true)][string]$ProjectDir, [Parameter(Mandatory = $true)][string]$Python,
+        [Parameter(Mandatory = $true)][string]$Path, [switch]$Expected)
+    $Expect = if ($Expected) { 'on' } else { 'off' }
+    Invoke-Native { & $Python -B (Join-Path $ProjectDir 'tools\rig_pointer_build.py') $Path --expect $Expect }
+    if ($LASTEXITCODE -ne 0) { throw "The software pointer mark in $Path is not $Expect" }
+}

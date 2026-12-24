@@ -148,6 +148,7 @@ class WaylandDataControlBackend:
         self._pending_offers: Dict[int, List[str]] = {}
         self._selection_offer: Optional[int] = None
         self._sources: Set[int] = set()
+        self._destroyed_sources: Set[int] = set()
         self._source_id: Optional[int] = None
         self._own_offer_mimes: frozenset[str] = frozenset()
         self._own_echo_pending = False
@@ -267,6 +268,7 @@ class WaylandDataControlBackend:
         if source_id is None or source_id not in self._sources:
             return
         self._sources.discard(source_id)
+        self._destroyed_sources.add(source_id)
         if self._socket is None:
             return
         try:
@@ -329,7 +331,9 @@ class WaylandDataControlBackend:
                     message, _ = _wl_read_string(body, 8)
                     raise RuntimeError(f"Wayland protocol error {code} on object {target_id}: {message}")
                 raise RuntimeError("Wayland compositor refused clipboard access")
-            return  # opcode 1: wl_display.delete_id
+            if opcode == 1 and len(body) >= 4:
+                self._destroyed_sources.discard(struct.unpack_from("=I", body)[0])
+            return
         if obj == self._registry_id:
             if opcode == 0:
                 if len(body) < 12:
@@ -367,6 +371,10 @@ class WaylandDataControlBackend:
         if obj in self._pending_offers and opcode == 0:
             mime, _ = _wl_read_string(body, 0)
             self._pending_offers[obj].append(mime)
+            return
+        if obj in self._destroyed_sources:
+            if opcode == 0 and self._received_fds:
+                os.close(self._received_fds.popleft())
             return
         if obj in self._sources:
             if opcode == 0:

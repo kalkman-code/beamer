@@ -15,6 +15,7 @@ from unittest.mock import patch
 from beamerd.runtime import ServerRuntime, ServerState, _control_peer_uid, local_request
 from core import feature_flags
 from core.server_actions import ActionError
+from core.tests import waiting
 
 
 @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'Unix account credentials required')
@@ -172,5 +173,5 @@ class WindowsControlSocketTests(unittest.TestCase):
                         self.assertEqual(json.loads(reply.readline()), {'error': 'Local command refused'})
             finally:
                 runtime.stop_event.set()
-                worker.join(3)
+                waiting.ended(worker)
                 self.assertFalse(worker.is_alive())

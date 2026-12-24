@@ -43,6 +43,7 @@ def sender(mode="both", platform="macos", source_platform="win32"):
     app._mouse_shortcut = lambda *_args: False
     app._send_pending_windows_key = lambda: None
     app._pin_point = None
+    app._drag_spent_edge = False
     app._models = []
     app._desktop_module = lambda: SimpleNamespace(cursor_position=lambda: (0, 0))
     app._name = lambda _peer: "Synthetic peer"

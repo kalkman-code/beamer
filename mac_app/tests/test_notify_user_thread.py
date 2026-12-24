@@ -7,6 +7,7 @@ import AppKit
 from PyObjCTools import AppHelper
 
 from kvm_bridge_app import TrayApp
+from core.tests import waiting
 
 
 class _FakeTrayApp:
@@ -55,7 +56,7 @@ class NotifyUserMainThreadTest(unittest.TestCase):
             fake_self.notices, "post", side_effect=record_and_notify
         ), mock.patch.object(AppHelper, "callAfter", side_effect=tracking_call_after):
             background.start()
-            background.join(timeout=2)
+            waiting.ended(background)
 
         self.assertFalse(background.is_alive(), "notify_user did not return")
         self.assertTrue(

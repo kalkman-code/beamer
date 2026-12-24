@@ -1,5 +1,6 @@
 """Run one Qt test module with a deterministic PC display cache."""
 
+import keychain_guard  # noqa: F401
 import argparse
 import sys
 import tempfile

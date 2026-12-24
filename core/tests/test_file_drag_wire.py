@@ -3,6 +3,7 @@
 import unittest
 
 from core import protocol
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, Machine, entry, wait_for
 from core.tests.test_link import Side
 
@@ -10,6 +11,7 @@ from core.tests.test_link import Side
 CAPABILITIES = protocol.FILE_DRAG_REQUIRED
 
 
+@made_up_time.each_test
 class FileDragWireTests(unittest.TestCase):
     def test_message_round_trips_only_the_four_file_drag_kinds(self):
         for kind in protocol.FILE_DRAG_KINDS:

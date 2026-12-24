@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from core import beam_wire, display_peers, owner, protocol, receiver, return_edge
+from core.tests import made_up_time
 from core.tests.test_display_peers import HOST, VM, settings
 from core.tests.responder_harness import HERE, B, Machine, entry, reset_receiver_cursor
 from core.tests.test_link import Side
@@ -17,6 +18,7 @@ def assigned():
     return display_peers.assign(held, '1', VM, 'guest')[0]
 
 
+@made_up_time.each_test
 class RuntimeTests(unittest.TestCase):
     def runtime(self):
         from core.display_peer_runtime import Runtime
@@ -105,6 +107,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([route['zone']['display'] for route in runtime.refresh(held)['routes']], ['0', '2'])
 
 
+@made_up_time.each_test
 class WireTests(unittest.TestCase):
     def test_display_peer_capability_uses_desktop_only_slot(self):
         caps = ['displays', 'desktop_actions_v1', 'desktop_context_v1', 'phone_layout_v1', 'display_peer_v1']
@@ -212,6 +215,7 @@ class WireTests(unittest.TestCase):
         self.assertFalse(any(isinstance(action, owner.Send) and action.message['type'] == 'keydown' for action in actions))
 
 
+@made_up_time.each_test
 class ReceiverTests(unittest.TestCase):
     def setUp(self):
         self.machine = Machine([entry(B, 'Host')])

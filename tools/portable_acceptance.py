@@ -187,7 +187,7 @@ def qualify():
             theme.init_fonts()
             passphrase = 'Synthetic portable qualification passphrase'
             answers = iter([(passphrase, True), (passphrase, True)])
-            with patch(kvm.QInputDialog, 'getText', lambda *args: next(answers)):
+            with patch(kvm, '_portable_passphrase', lambda *args: next(answers)):
                 check('passphrase_bootstrap', kvm.unlock_portable())
             settings = app_config.load_settings(portable_runtime.settings_path())
             settings.update(name='Portable acceptance', check_updates=False)

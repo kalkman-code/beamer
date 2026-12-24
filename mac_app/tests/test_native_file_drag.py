@@ -15,6 +15,7 @@ import AppKit
 
 import file_drag_mac as drag
 import Quartz
+from core.tests import waiting
 
 
 def _covering_window(point):
@@ -258,6 +259,7 @@ class CarryTests(unittest.TestCase):
         self.adapter.paths, self.adapter.targets, self.adapter.phone_zone = [], [], None
         self.adapter.handing_off, self.adapter.drag_started, self.adapter._probe = False, False, None
         self.adapter._target_state = None
+        self.adapter._target_log = drag.TargetLog()
         self.adapter.controller._owner_lock = threading.Lock()
         self.adapter.controller._shake_presses_lock = threading.Lock()
         self.adapter.controller._shake_presses = {}
@@ -502,8 +504,8 @@ class PromiseDelegateTests(unittest.TestCase):
                 self.delegate.filePromiseProvider_writePromiseToURL_completionHandler_(
                     None, url, completion), done.set()))
             worker.start()
-            self.assertTrue(done.wait(3), "file promise callback did not finish")
-            worker.join(1)
+            self.assertTrue(waiting.happened(done), "file promise callback did not finish")
+            worker.join(waiting.HANG_SECONDS)
 
             self.delegate.ended.assert_called_once_with(True)
             self.delegate.wait_file.assert_called_once_with("folder/item.txt")

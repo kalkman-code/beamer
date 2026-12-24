@@ -4,10 +4,12 @@ import unittest
 from unittest import mock
 
 from core import feature_flags, link as link_module, protocol, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, HERE, Machine, entry, wait_for
 from core.tests.test_link import Side
 
 
+@made_up_time.each_test
 class FileLinkTests(unittest.TestCase):
     def pair(self, local_files=True, remote_files=True, local_v2=False, remote_v2=False,
              phone=None, allow_drive=True):

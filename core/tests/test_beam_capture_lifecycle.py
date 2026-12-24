@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from core.beam_gestures import BeamCaptureGate, CaptureContext, GateEvent, REARM_QUIET_SECONDS
+from core.tests import waiting
 from win_app.beam_capture import BeamCaptureController
 
 
@@ -38,7 +39,7 @@ class BeamCaptureLifecycleTests(unittest.TestCase):
             worker = controller._worker
             self.assertTrue(worker.is_alive())
             self.assertTrue(controller.button_event('back', True))
-            self.assertTrue(completed.wait(1))
+            self.assertTrue(waiting.happened(completed))
             self.assertEqual(callback_threads[0], worker)
             self.assertIsNot(callback_threads[0], threading.current_thread())
             controller.enabled = False

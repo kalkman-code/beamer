@@ -12,6 +12,7 @@ import desktop_portal
 import inject_hyprland
 import inject_portal
 from win_app.tests.test_inject_portal import FakeKeymap
+from core.tests import waiting
 
 
 class Native:
@@ -56,7 +57,7 @@ class HyprlandInjectionTests(unittest.TestCase):
             clipboard.start()
             self.addCleanup(clipboard.stop)
         self.remote.start()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
 
     def test_right_alt_uses_the_modifier_from_the_keyboard_map(self):
         self.remote.layout.keymap.modifier_mask = lambda code: 8 if code == 108 else 0
@@ -70,15 +71,15 @@ class HyprlandInjectionTests(unittest.TestCase):
         native = Native()
         def acknowledge():
             entered.set()
-            proceed.wait(2)
+            proceed.wait(waiting.HANG_SECONDS)
         native.roundtrip = acknowledge
         remote = inject_hyprland.Remote(connect=lambda: native, keymap=lambda text: Keymap(), carrier=Native)
         try:
             remote.start()
-            self.assertTrue(entered.wait(1))
+            self.assertTrue(waiting.happened(entered))
             self.assertFalse(remote.ready.is_set())
             proceed.set()
-            self.assertTrue(remote.ready.wait(1))
+            self.assertTrue(waiting.happened(remote.ready))
         finally:
             proceed.set()
             remote.stop()
@@ -91,14 +92,14 @@ class HyprlandInjectionTests(unittest.TestCase):
         def disconnected(*args):
             raise OSError('synthetic compositor protocol error')
         self.native.drain = disconnected
-        self.remote._thread.join(2)
+        waiting.ended(self.remote._thread)
         self.assertFalse(self.remote._thread.is_alive())
         self.assertTrue(self.native.closed)
         self.assertFalse(self.carrier.closed, 'the session keyboard went with the input connection')
         replacement = Native()
         self.remote._connect = lambda: replacement
         self.remote.request_again()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         inject_hyprland.inject_key('a', True)
         inject_hyprland.inject_key('a', False)
         self.flush()
@@ -138,7 +139,7 @@ class HyprlandInjectionTests(unittest.TestCase):
         with mock.patch.object(inject_hyprland, 'CARRIER_RETRY_SECONDS', 0):
             self.remote._carry = reopen
             self.carrier.drain = ended
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + waiting.HANG_SECONDS
             while self.remote._carrier is not reopened and time.monotonic() < deadline:
                 self.flush()
         self.assertGreaterEqual(len(attempts), 2)
@@ -153,7 +154,7 @@ class HyprlandInjectionTests(unittest.TestCase):
         remote = inject_hyprland.Remote(connect=lambda: native, keymap=lambda text: Keymap(), carrier=refused)
         try:
             remote.start()
-            self.assertTrue(remote.ready.wait(2))
+            self.assertTrue(waiting.happened(remote.ready))
             self.assertTrue(remote._input_ready())
             self.assertIsNone(remote._carrier)
         finally:
@@ -171,7 +172,7 @@ class HyprlandInjectionTests(unittest.TestCase):
             raise error
         with self.assertLogs(inject_hyprland.LOGGER, level='ERROR') as logged:
             self.native.key = self.native.button = self.native.drain = disconnected
-            self.remote._thread.join(2)
+            waiting.ended(self.remote._thread)
         self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
                          [('inject_hyprland', 'ERROR', 'Could not release Hyprland input before disconnect', (), OSError, error)])
         self.assertFalse(self.remote._thread.is_alive())
@@ -182,7 +183,7 @@ class HyprlandInjectionTests(unittest.TestCase):
         replacement = Native()
         self.remote._connect = lambda: replacement
         self.remote.request_again()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         primary = self.remote.keyboard
         self.assertIn(('key', primary, 29, False), replacement.events)
         self.assertIn(('key', primary, 30, False), replacement.events)
@@ -204,37 +205,37 @@ class HyprlandInjectionTests(unittest.TestCase):
             raise error
         with self.assertLogs(inject_hyprland.LOGGER, level='ERROR') as logged:
             self.native.key = self.native.drain = disconnected
-            self.remote._thread.join(2)
+            self.remote._thread.join(waiting.HANG_SECONDS)
         self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
                          [('inject_hyprland', 'ERROR', 'Could not release Hyprland input before disconnect', (), OSError, error)])
         failed = Native()
         failed.roundtrip = disconnected
         self.remote._connect = lambda: failed
         self.remote.request_again()
-        self.remote._thread.join(2)
+        self.remote._thread.join(waiting.HANG_SECONDS)
         self.assertFalse(self.remote.ready.is_set())
         replacement = Native()
         entered, proceed = threading.Event(), threading.Event()
         def acknowledge():
             entered.set()
-            proceed.wait(2)
+            proceed.wait(waiting.HANG_SECONDS)
         replacement.roundtrip = acknowledge
         self.remote._connect = lambda: replacement
         self.remote.request_again()
         try:
-            self.assertTrue(entered.wait(1))
+            self.assertTrue(waiting.happened(entered))
             self.assertFalse(self.remote.ready.is_set())
             self.assertIn(('key', replacement.next_id, 30, False), replacement.events)
         finally:
             proceed.set()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         self.assertEqual(self.remote.pressed, set())
         replacement.drain = disconnected
-        self.remote._thread.join(2)
+        self.remote._thread.join(waiting.HANG_SECONDS)
         final = Native()
         self.remote._connect = lambda: final
         self.remote.request_again()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         self.assertFalse(any(event[0] == 'key' for event in final.events))
 
     def test_a_press_written_before_a_transport_error_is_released_after_retry(self):
@@ -249,7 +250,7 @@ class HyprlandInjectionTests(unittest.TestCase):
         with self.assertLogs(inject_hyprland.LOGGER, level='ERROR') as logged:
             self.native.key = write_then_disconnect
             inject_hyprland.inject_key('a', True)
-            self.remote._thread.join(2)
+            waiting.ended(self.remote._thread)
         self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
                          [('inject_hyprland', 'ERROR', 'Could not release Hyprland input before disconnect', (), OSError, error)])
         self.assertFalse(self.remote._thread.is_alive())
@@ -257,7 +258,7 @@ class HyprlandInjectionTests(unittest.TestCase):
         replacement = Native()
         self.remote._connect = lambda: replacement
         self.remote.request_again()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         self.assertIn(('key', self.remote.keyboard, 30, False), replacement.events)
 
     def test_teardown_keeps_release_identities_when_acknowledgement_fails(self):
@@ -272,11 +273,11 @@ class HyprlandInjectionTests(unittest.TestCase):
             self.remote.release()
         self.assertFalse(self.remote.pressed or self.remote.characters or self.remote.buttons)
         self.native.drain = disconnected
-        self.remote._thread.join(2)
+        self.remote._thread.join(waiting.HANG_SECONDS)
         replacement = Native()
         self.remote._connect = lambda: replacement
         self.remote.request_again()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         self.assertIn(('key', self.remote.keyboard, 30, False), replacement.events)
         self.assertIn(('button', 0x110, False), replacement.events)
         unicode_map = next(event for event in replacement.events
@@ -302,14 +303,14 @@ class HyprlandInjectionTests(unittest.TestCase):
                 with self.assertLogs(inject_hyprland.LOGGER, level='ERROR') as logged:
                     setattr(native, kind, lose_acknowledgement)
                     action(name, False)
-                    self.remote._thread.join(2)
+                    waiting.ended(self.remote._thread)
                 self.assertEqual([(r.name, r.levelname, r.msg, r.args, r.exc_info[0], r.exc_info[1]) for r in logged.records],
                                  [('inject_hyprland', 'ERROR', 'Could not release Hyprland input before disconnect', (), OSError, error)])
                 self.assertFalse(self.remote._thread.is_alive())
                 replacement = Native()
                 self.remote._connect = lambda: replacement
                 self.remote.request_again()
-                self.assertTrue(self.remote.ready.wait(2))
+                self.assertTrue(waiting.happened(self.remote.ready))
                 if kind == 'button':
                     self.assertIn(('button', code, False), replacement.events)
                 else:
@@ -372,7 +373,7 @@ class HyprlandInjectionTests(unittest.TestCase):
     def flush(self):
         event = threading.Event()
         self.remote.submit(lambda session: event.set())
-        self.assertTrue(event.wait(2))
+        self.assertTrue(waiting.happened(event))
 
     def test_named_chord_and_text_reach_virtual_keyboard_and_release_on_stop(self):
         inject_hyprland.inject_key('ctrl', True)
@@ -468,8 +469,8 @@ class HyprlandInjectionTests(unittest.TestCase):
 
     def test_release_all_discards_queued_old_generation_input(self):
         entered, resume = threading.Event(), threading.Event()
-        self.remote.submit(lambda session: (entered.set(), resume.wait(2)))
-        self.assertTrue(entered.wait(2))
+        self.remote.submit(lambda session: (entered.set(), resume.wait(waiting.HANG_SECONDS)))
+        self.assertTrue(waiting.happened(entered))
         inject_hyprland.inject_key('a', True)
         inject_hyprland.release_all()
         resume.set()
@@ -494,7 +495,7 @@ class HyprlandInjectionTests(unittest.TestCase):
         self.native.key = cancel_after_first_character
         finished = threading.Event()
         self.remote.submit(lambda session: (session.text('ЖЯЖЯ'), finished.set()))
-        self.assertTrue(finished.wait(2))
+        self.assertTrue(waiting.happened(finished))
         character_presses = [event for event in self.native.events
                              if event[0] == 'key' and event[1] != self.remote.keyboard and event[-1]]
         self.assertEqual(len(character_presses), 1)
@@ -544,19 +545,19 @@ class HyprlandClipboardFallbackTests(unittest.TestCase):
     def flush(self):
         done = threading.Event()
         self.remote.submit(lambda session: done.set())
-        self.assertTrue(done.wait(2))
+        self.assertTrue(waiting.happened(done))
 
     def test_start_reports_the_state_on_the_worker_before_ready_and_stop_ends_the_fallback(self):
         proceed = threading.Event()
         def slow_connect():
-            self.assertTrue(proceed.wait(2))
+            self.assertTrue(waiting.happened(proceed))
             return self.connect()
         self.remote._connect = slow_connect
         inject_hyprland.start()
         # start() runs on the Qt UI thread, so it must not open the fallback itself.
         self.assertEqual(self.recorded(), [])
         proceed.set()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         self.assertEqual(self.recorded(), [('state', False, False, True)])
         inject_hyprland.stop()
         self.assertFalse(self.remote._thread.is_alive())
@@ -565,7 +566,7 @@ class HyprlandClipboardFallbackTests(unittest.TestCase):
 
     def test_repeated_start_leaves_the_live_fallback_alone(self):
         inject_hyprland.start()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         inject_hyprland.start()
         inject_hyprland.start()
         self.flush()
@@ -573,7 +574,7 @@ class HyprlandClipboardFallbackTests(unittest.TestCase):
 
     def test_start_after_stop_starts_no_fallback(self):
         inject_hyprland.start()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         inject_hyprland.stop()
         before = self.recorded()
         inject_hyprland.start()
@@ -584,7 +585,7 @@ class HyprlandClipboardFallbackTests(unittest.TestCase):
     def test_lazy_start_from_input_reports_the_state(self):
         # A freshly paired session starts the injector from its first input, not from start().
         inject_hyprland.inject_key('a', True)
-        self.assertTrue(self.reported.wait(2))
+        self.assertTrue(waiting.happened(self.reported))
         self.flush()
         self.assertEqual(self.recorded(), [('state', False, False, True)])
         inject_hyprland.inject_key('a', False)
@@ -592,20 +593,20 @@ class HyprlandClipboardFallbackTests(unittest.TestCase):
 
     def test_disconnect_ends_the_fallback_and_request_again_restarts_it(self):
         inject_hyprland.start()
-        self.assertTrue(self.remote.ready.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
         first = self.remote._thread
         def disconnected(*args):
             raise OSError('synthetic compositor disconnection')
         with self.assertLogs(inject_hyprland.LOGGER, level='WARNING'):
             self.natives[-1].drain = disconnected
-            first.join(2)
+            waiting.ended(first)
         self.assertFalse(first.is_alive())
         self.assertTrue(self.ended.is_set())
         self.assertEqual(self.recorded(), [('state', False, False, True), ('stop',)])
         self.reported.clear()
         inject_hyprland.request_again()
-        self.assertTrue(self.remote.ready.wait(2))
-        self.assertTrue(self.reported.wait(2))
+        self.assertTrue(waiting.happened(self.remote.ready))
+        self.assertTrue(waiting.happened(self.reported))
         self.assertEqual(self.recorded(), [('state', False, False, True), ('stop',), ('state', False, False, True)])
 
     def test_failed_connect_reports_no_clipboard_state(self):
@@ -614,7 +615,7 @@ class HyprlandClipboardFallbackTests(unittest.TestCase):
         self.remote._connect = refused
         with self.assertLogs(inject_hyprland.LOGGER, level='WARNING'):
             inject_hyprland.start()
-            self.remote._thread.join(2)
+            waiting.ended(self.remote._thread)
         self.assertFalse(self.remote._thread.is_alive())
         self.assertNotIn(('state', False, False, True), self.recorded())
         self.assertEqual(self.recorded(), [('stop',)])

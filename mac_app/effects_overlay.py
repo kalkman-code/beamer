@@ -35,36 +35,58 @@ CONIC_WEDGES = 72
 NOTCH_RADIUS = 10.0
 SEAM_TICK = 10
 SPECIMEN_FEATHER = 0.1
+LONG_PATH = 8
 
 
 def replay(cg, ctx, pens):
-    """Draws `pens` into `ctx` in their own coordinates, each inside its display when it names one.
-    Each op runs inside its own saved graphics state, so its alpha, blend mode and clip end with
-    it. At most one CGGradient is built per Gradient, and one mask strip per Mask and span, per call."""
     design_policy.validate_pens(pens)
     space = cg.CGColorSpaceCreateWithName(cg.kCGColorSpaceSRGB)
     gradients = {}
     strips = {}
     for pen in pens:
         clip = getattr(pen, "clip", None)
-        if clip is not None:
-            cg.CGContextSaveGState(ctx)
-            cg.CGContextClipToRect(ctx, ((clip[0], clip[1]), (clip[2] - clip[0], clip[3] - clip[1])))
+        cg.CGContextSaveGState(ctx)
         try:
-            for op in pen.ops:
-                _replay_op(cg, ctx, op, space, gradients, strips)
-        finally:
             if clip is not None:
-                cg.CGContextRestoreGState(ctx)
+                cg.CGContextClipToRect(ctx, ((clip[0], clip[1]), (clip[2] - clip[0], clip[3] - clip[1])))
+            held = {"alpha": 1.0, "composite": "source-over"}
+            outline = None
+            for index, op in enumerate(pen.ops):
+                path = op[1]
+                if outline is None or path != pen.ops[index - 1][1]:
+                    repeats = (len(path) >= LONG_PATH and index + 1 < len(pen.ops)
+                               and path == pen.ops[index + 1][1])
+                    outline = _outline(cg, path) if repeats else None
+                _replay_op(cg, ctx, op, space, gradients, strips, outline, held)
+        finally:
+            cg.CGContextRestoreGState(ctx)
 
 
-def _replay_op(cg, ctx, op, space, gradients, strips=None):
+def _changed(held, key, value):
+    if held.get(key) == value:
+        return False
+    held[key] = value
+    return True
+
+
+def _replay_op(cg, ctx, op, space, gradients, strips, outline, held):
     kind, path, paint, alpha, composite = op[:5]
-    cg.CGContextSaveGState(ctx)
+    gradient = isinstance(paint, effects.Gradient)
+    clips = gradient or kind in ("image", "masked")
+    if clips:
+        held = dict(held)
+        cg.CGContextSaveGState(ctx)
     try:
-        cg.CGContextSetAlpha(ctx, alpha)
-        cg.CGContextSetBlendMode(ctx, cg.kCGBlendModePlusLighter if composite == "lighter" else cg.kCGBlendModeNormal)
-        _add_path(cg, ctx, path)
+        if _changed(held, "alpha", alpha):
+            cg.CGContextSetAlpha(ctx, alpha)
+        if _changed(held, "composite", composite):
+            cg.CGContextSetBlendMode(
+                ctx, cg.kCGBlendModePlusLighter if composite == "lighter" else cg.kCGBlendModeNormal)
+        if outline is None:
+            _add_path(cg, ctx, path)
+        else:
+            cg.CGContextBeginPath(ctx)
+            cg.CGContextAddPath(ctx, outline)
         if kind == 'image':
             from portal_capture_mac import decode_frame
             image = decode_frame(paint)
@@ -85,12 +107,14 @@ def _replay_op(cg, ctx, op, space, gradients, strips=None):
                 cg.CGContextScaleCTM(ctx, 1, -1)
                 cg.CGContextDrawImage(ctx, ((0, 0), (w, h)), image)
             return
-        gradient = isinstance(paint, effects.Gradient)
         if kind == "stroke":
             width, cap, join = op[5:8]
-            cg.CGContextSetLineWidth(ctx, width)
-            cg.CGContextSetLineCap(ctx, getattr(cg, _CAPS.get(cap, "kCGLineCapButt")))
-            cg.CGContextSetLineJoin(ctx, getattr(cg, _JOINS.get(join, "kCGLineJoinMiter")))
+            if _changed(held, "width", width):
+                cg.CGContextSetLineWidth(ctx, width)
+            if _changed(held, "cap", cap):
+                cg.CGContextSetLineCap(ctx, getattr(cg, _CAPS.get(cap, "kCGLineCapButt")))
+            if _changed(held, "join", join):
+                cg.CGContextSetLineJoin(ctx, getattr(cg, _JOINS.get(join, "kCGLineJoinMiter")))
             if gradient:
                 cg.CGContextReplacePathWithStrokedPath(ctx)
                 cg.CGContextClip(ctx)
@@ -116,7 +140,8 @@ def _replay_op(cg, ctx, op, space, gradients, strips=None):
                 cg.CGContextSetRGBFillColor(ctx, *paint)
                 (cg.CGContextEOFillPath if evenodd else cg.CGContextFillPath)(ctx)
     finally:
-        cg.CGContextRestoreGState(ctx)
+        if clips:
+            cg.CGContextRestoreGState(ctx)
 
 
 def _clip_to_mask(cg, ctx, mask, strips):
@@ -160,11 +185,39 @@ def _clip_to_mask(cg, ctx, mask, strips):
     cg.CGContextConcatCTM(ctx, device)
 
 
-def _add_path(cg, ctx, path):
-    cg.CGContextBeginPath(ctx)
+def _runs(path):
+    if len(path) < LONG_PATH:
+        yield from path
+        return
+    points = None
     for segment in path:
         verb = segment[0]
         if verb == "M":
+            if points:
+                yield ("P", points)
+            points = [segment[1:3]]
+        elif verb == "L" and points:
+            points.append(segment[1:3])
+        else:
+            if points:
+                yield ("P", points)
+                points = None
+            yield segment
+    if points:
+        yield ("P", points)
+
+
+def _add_path(cg, ctx, path):
+    cg.CGContextBeginPath(ctx)
+    for segment in _runs(path):
+        verb = segment[0]
+        if verb == "P":
+            points = segment[1]
+            if len(points) == 1:
+                cg.CGContextMoveToPoint(ctx, *points[0])
+            else:
+                cg.CGContextAddLines(ctx, points, len(points))
+        elif verb == "M":
             cg.CGContextMoveToPoint(ctx, segment[1], segment[2])
         elif verb == "L":
             cg.CGContextAddLineToPoint(ctx, segment[1], segment[2])
@@ -174,6 +227,27 @@ def _add_path(cg, ctx, path):
             cg.CGContextAddCurveToPoint(ctx, *segment[1:7])
         elif verb == "Z":
             cg.CGContextClosePath(ctx)
+
+
+def _outline(cg, path):
+    made = cg.CGPathCreateMutable()
+    for segment in _runs(path):
+        verb = segment[0]
+        if verb == "P":
+            points = segment[1]
+            if len(points) == 1:
+                cg.CGPathMoveToPoint(made, None, *points[0])
+            else:
+                cg.CGPathAddLines(made, None, points, len(points))
+        elif verb == "L":
+            cg.CGPathAddLineToPoint(made, None, segment[1], segment[2])
+        elif verb == "Q":
+            cg.CGPathAddQuadCurveToPoint(made, None, *segment[1:5])
+        elif verb == "C":
+            cg.CGPathAddCurveToPoint(made, None, *segment[1:7])
+        elif verb == "Z":
+            cg.CGPathCloseSubpath(made)
+    return made
 
 
 def _stops(paint):
@@ -505,9 +579,9 @@ class EffectsCanvas(AppKit.NSView):
                     return
             ctx = AppKit.NSGraphicsContext.currentContext().CGContext()
             bounds = self.bounds()
-            scale = self.window().backingScaleFactor() if self.window() else 2.0
-            design_policy.check_surfaces([(bounds.size.width, bounds.size.height, scale, 2)])
             if preview:
+                scale = self.window().backingScaleFactor() if self.window() else 2.0
+                design_policy.check_surfaces([(bounds.size.width, bounds.size.height, scale, 2)])
                 # PyObjC views cannot be weak-referenced; the view owns the lease,
                 # so the pool neither retains the view nor outlives its backing.
                 if getattr(self, "surface_lease", None) is None:
@@ -544,6 +618,12 @@ class EffectsOverlay:
     # Each shown panel's (display, slot) extent in the effect's space and its frame in global points; rebound,
     # never changed in place.
     _extents = _placed = {}
+    _drawn = {}
+    _work = {}
+    SPARES = 2
+    _spares = ()
+    _rates = ()
+    _clock_refresh = 0
 
     def __init__(self, controller, logger):
         self.controller = controller
@@ -565,6 +645,7 @@ class EffectsOverlay:
         self.displays = []
         self.pressure_now = None
         self.panels = {}
+        self._work = {}
         self.budget = design_policy.FrameBudget()
         self._generation_elapsed = 0.0
         self._frame_elapsed = 0.0
@@ -578,6 +659,14 @@ class EffectsOverlay:
             effects._load()
         except Exception:
             self._fail()
+
+    def prepare(self):
+        if self.disabled:
+            return
+        spares = list(self._spares)
+        while len(spares) < self.SPARES:
+            spares.append(self._make_panel())
+        self._spares = spares
 
     def wanted(self, feel):
         return not self.disabled and bool(feel["glow"]) and (style_is_effect(feel["glow_style"])
@@ -916,6 +1005,7 @@ class EffectsOverlay:
         clock_screen = target or max(screens or [None],
             key=lambda screen: screen.maximumFramesPerSecond() if screen else 0)
         self._clock_refresh = clock_screen.maximumFramesPerSecond() if clock_screen and divisor() == 1 else 0
+        self._rates = self._refresh_rates(screens)
         if changed:
             self.timer.max_rate = None
         if alive and changed:
@@ -923,6 +1013,28 @@ class EffectsOverlay:
         if not alive or changed:
             self.timer.screen = target
             self.timer.start()
+
+    def _refresh_rates(self, screens):
+        if self.box is None or not screens:
+            return ()
+        primary_height = screens[0].frame().size.height
+        rates = []
+        for screen in screens:
+            frame = screen.frame()
+            rates.append((frame.origin.x - self.box[0],
+                          primary_height - frame.origin.y - frame.size.height - self.box[1],
+                          frame.size.width, frame.size.height, screen.maximumFramesPerSecond()))
+        return tuple(rates)
+
+    def _due(self, display, elapsed):
+        clock = self._clock_refresh
+        if not clock or display is None:
+            return True
+        x, y = display[0] + display[2] / 2.0, display[1] + display[3] / 2.0
+        for left, top, width, height, rate in self._rates:
+            if left <= x < left + width and top <= y < top + height:
+                return not 0 < rate < clock or elapsed >= 1.0 / rate - 0.5 / clock
+        return True
 
     def _tick(self, _timer):
         self._guard(self._draw)
@@ -973,7 +1085,8 @@ class EffectsOverlay:
             w, h = self.box[2] - self.box[0], self.box[3] - self.box[1]
             self._sync_cursor(now)
             pens += self.player.frames(now, self.fx, (w, h, "mac"), self.palette, self.reduced, self.dark,
-                                       self.notch, portal_view=player_view(peek, (self.box[0], self.box[1])))
+                                       self.notch, portal_view=player_view(peek, (self.box[0], self.box[1])),
+                                       due=self._due)
         if self._shake is not None:
             style, began, point = self._shake
             particle_pen = shake_effects.frame(style, now - began, point, dark=self.dark, reduced=self.reduced)
@@ -1007,6 +1120,9 @@ class EffectsOverlay:
     def _show(self, pens):
         boxes = [padded(pen, self.PAD) for pen in pens]
         screens = AppKit.NSScreen.screens()
+        if not screens:
+            self._hide()
+            return
         primary_height = screens[0].frame().size.height
         # Resizing a window makes the window server replace its backing, and doing that every
         # frame drops frames, more at 120 Hz. A panel grows, with room to spare, only when the
@@ -1026,8 +1142,8 @@ class EffectsOverlay:
                     for key, (left, top, right, bottom) in extents.items()]
         design_policy.check_surfaces(surfaces)
         design_policy.SURFACES.reserve(self, surfaces)
-        self._remaining_paints = set(extents)
-        placed = {}
+        self._remaining_paints = set()
+        placed, drawn = {}, {}
         for key, (left, top, right, bottom) in extents.items():
             panel, view = self._panel(key)
             # Compared in global points, so a rearranged or resized display moves the panel too.
@@ -1035,17 +1151,21 @@ class EffectsOverlay:
                            right - left, bottom - top)
             if self._placed.get(key) != placed[key]:
                 panel.setFrame_display_(AppKit.NSMakeRect(*placed[key]), False)
-            origin = (left, top)
-            view.painter = lambda ctx, w, h, origin=origin, key=key, own=members[key]: self._paint(
-                ctx, own, origin, key, (w, h))
+            own = drawn[key] = members[key]
+            before = self._drawn.get(key)
+            if (before is not None and self._placed.get(key) == placed[key] and len(before) == len(own)
+                    and all(a is b for a, b in zip(before, own))):
+                continue
+            self._remaining_paints.add(key)
+            if self._work.get(key) is None:
+                view.painter = lambda ctx, w, h, key=key: self._paint(ctx, *self._work[key], key, (w, h))
+            self._work[key] = (own, (left, top))
             view.setNeedsDisplay_(True)
             if not panel.isVisible():
                 panel.orderFrontRegardless()
-        for key, (panel, _view) in self.panels.items():
-            if key not in extents and panel.isVisible():
-                panel.orderOut_(None)
-                panel.setFrame_display_(AppKit.NSMakeRect(0, 0, 1, 1), False)
-        self._extents, self._placed = extents, placed
+        for key in [key for key in self.panels if key not in extents]:
+            self._discard(key)
+        self._extents, self._placed, self._drawn = extents, placed, drawn
 
     def _paint(self, ctx, pens, origin, key=(0, 0), size=None):
         started = time.perf_counter()
@@ -1068,14 +1188,28 @@ class EffectsOverlay:
 
     def _panel(self, key):
         found = self.panels.get(key)
-        if found is not None:
-            return found
+        if found is None:
+            spares = list(self._spares)
+            found = self.panels[key] = spares.pop() if spares else self._make_panel()
+            self._spares = spares
+        return found
+
+    def _discard(self, key):
+        panel, view = self.panels.pop(key)
+        self._work.pop(key, None)
+        view.painter = None
+        if panel.isVisible():
+            panel.orderOut_(None)
+        panel.close()
+
+    def _make_panel(self):
         panel = AppKit.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             AppKit.NSMakeRect(0, 0, 1, 1),
             AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
             AppKit.NSBackingStoreBuffered,
             False,
         )
+        panel.setReleasedWhenClosed_(False)
         panel.setLevel_(AppKit.NSStatusWindowLevel)
         panel.setOpaque_(False)
         panel.setHasShadow_(False)
@@ -1094,18 +1228,18 @@ class EffectsOverlay:
         view.logger = self.logger
         view.on_error = lambda: self._fail(logged=True)
         panel.setContentView_(view)
-        self.panels[key] = (panel, view)
         return panel, view
 
     def _hide(self):
-        self._extents = self._placed = {}
+        self._extents = self._placed = self._drawn = {}
         self.cursor.finish()
         self.player.cursor_snapshot = None
-        for panel, _view in self.panels.values():
-            if panel.isVisible():
-                panel.orderOut_(None)
-            panel.setFrame_display_(AppKit.NSMakeRect(0, 0, 1, 1), False)
+        shown = bool(self.panels)
+        for key in list(self.panels):
+            self._discard(key)
         design_policy.SURFACES.release(self)
+        if shown:
+            self.prepare()
 
     def _guard(self, work, *args):
         if self.disabled:

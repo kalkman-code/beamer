@@ -7,6 +7,7 @@ import copy
 import itertools
 import os
 import sys
+import threading
 import types
 import unittest
 from unittest import mock
@@ -15,10 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from bridge_fakes import PAIRED_TOKEN, FakeQuartz, crossing_config
 from core import crossing_state, protocol, return_edge, ways
+from core.tests import responder_harness
 from core.tests.responder_harness import HERE
 from crossing import CORNERS, EDGES, OPPOSITE, CrossingEngine
 from settings_store import config_to_raw
-from two_machines import Duo, wait_for
+import two_machines
 
 BOUNDS = (0, 0, 1728, 1117)
 NOTCH = (782.0, 946.0)
@@ -27,12 +29,61 @@ PC_EDGE_POINT = {"left": (0, 540), "right": (1919, 540), "top": (960, 0), "botto
 MAC_EDGE_POINT = {"left": (0, 558), "right": (1727, 558), "top": (863, 0), "bottom": (863, 1116)}
 
 
+def wait_for(predicate, timeout=5.0):
+    return responder_harness.wait_for(predicate, timeout)
+
+
+class Duo(two_machines.Duo):
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.pc_moves = []
+        responder = self.pc_responder.responder
+        handle = responder._on_input
+
+        def handled(link, message):
+            handle(link, message)
+            if message.get("type") == protocol.MSG_MOUSEMOVE:
+                self.pc_moves.append(message)
+
+        responder._on_input = handled
+
+    def link_pc_to_mac(self, wrap=None):
+        super().link_pc_to_mac(wrap)
+        pc = self.pc
+
+        def heartbeat():
+            while not pc.closed.wait(0.5):
+                try:
+                    pc.send(protocol.ping_msg())
+                except OSError:
+                    return
+
+        threading.Thread(target=heartbeat, daemon=True).start()
+        return self
+
+    def mac_lean(self, dx, dy=0, times=6):
+        before = len(self.pc_responder.pressures)
+        for _ in range(times):
+            handled = len(self.pc_moves)
+            self.mac_move(1727.0, 558.0, dx, dy)
+            if not self.mac.redirecting:
+                return True
+            assert wait_for(lambda: len(self.pc_moves) > handled or not self.mac.redirecting), "the PC never handled the push"
+            if any(crossed for _, _, crossed, _ in self.pc_responder.pressures[before:]):
+                return wait_for(lambda: not self.mac.redirecting)
+        return not self.mac.redirecting
+
+
 def setUpModule():
     # These push home the moment input lands; the arrival grace is test_arrival_grace's subject,
     # not theirs, as in test_way_home and core's loopback tests.
     grace = mock.patch.object(return_edge, "ARRIVAL_GRACE_SECONDS", 0.0)
     grace.start()
     unittest.addModuleCleanup(grace.stop)
+    for patcher in (mock.patch.object(two_machines, "wait_for", wait_for),
+                    mock.patch.object(return_edge, "DECAY_PX_PER_SECOND", 0)):
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
 
 
 def side_point(side, third):
@@ -335,11 +386,17 @@ class MacToPcTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: duo.feedback and duo.feedback[-1][0] == "arrive"), "no arrival was shown")
         return duo.feedback[-1][1]
 
+    def mac_has_the_take(self, duo):
+        self.assertTrue(wait_for(lambda: duo.mac.owner.on is not None and duo.mac.owner._wait is None
+                                 and not duo.mac.owner.crossing_hold_pending),
+                        "the Mac never heard the PC accept and answer its hold")
+
     def cross(self, duo, edge, times=12):
         x, y = side_point(edge, "middle")
         self.assertTrue(duo.mac_push(x, y, *outward(edge), times=times), "the push never crossed")
         self.assertTrue(wait_for(lambda: duo.pc_responder.responder.owner == duo.mac_id), "the PC was never taken")
         self.assertTrue(wait_for(lambda: duo.pc_responder.arrivals), "the pointer never landed on the PC")
+        self.mac_has_the_take(duo)
 
     def clear_pc_arrival_grace(self, duo, edge):
         inward = outward(edge, -return_edge.ARRIVAL_GRACE_PX - 1)
@@ -367,12 +424,11 @@ class MacToPcTests(unittest.TestCase):
         duo.link_mac_to_pc()
         self.cross(duo, "right")
         self.clear_pc_arrival_grace(duo, 'left')
-        with mock.patch.object(return_edge, 'DECAY_PX_PER_SECOND', 0):
-            duo.mac_move(1727, 558, -30)
-            self.assertTrue(wait_for(lambda: any(model.pressure == 0.6
-                                                 for _, model in duo.pc_responder.responder._armed)))
-            self.assertTrue(duo.mac.redirecting, "30 px gave against 50 px of resistance")
-            self.assertTrue(duo.mac_lean(-30, times=1), "two 30 px pushes did not build enough pressure")
+        duo.mac_move(1727, 558, -30)
+        self.assertTrue(wait_for(lambda: any(model.pressure == 0.6
+                                             for _, model in duo.pc_responder.responder._armed)))
+        self.assertTrue(duo.mac.redirecting, "30 px gave against 50 px of resistance")
+        self.assertTrue(duo.mac_lean(-30, times=1), "two 30 px pushes did not build enough pressure")
         duo = self.duo(crossing={"resistance_px": 400})
         duo.link_mac_to_pc()
         self.cross(duo, "right", times=60)
@@ -419,6 +475,7 @@ class MacToPcTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: duo.pc_responder.responder.owner == duo.mac_id))
         self.assertTrue(wait_for(lambda: duo.pc_responder.arrivals))
         self.assertEqual(duo.pc_responder.arrivals[-1][0], None)
+        self.mac_has_the_take(duo)
         duo.pc_desktop.cursor = (960, 1079)
         self.assertTrue(duo.mac_lean(0, 30), "the PC's bottom edge, facing this Mac, never led home")
         self.assertEqual(self.arrival(duo).mac_edge, "top")
@@ -440,6 +497,7 @@ class MacToPcTests(unittest.TestCase):
                     self.assertTrue(duo.mac_push(850.0, 0.0, 0, -30), "the push into the notch never crossed")
                     self.assertTrue(wait_for(lambda: duo.pc_responder.arrivals))
                     self.assertEqual(duo.pc_responder.arrivals[-1][0], "bottom")
+                    self.mac_has_the_take(duo)
                     duo.pc_desktop.cursor = PC_EDGE_POINT[return_side]
                     returned = duo.mac_lean(*outward(return_side), times=6)
                     self.assertEqual(returned, return_side == "left" or enabled)
@@ -613,11 +671,10 @@ class MacDrivenTests(unittest.TestCase):
         duo.link_pc_to_mac()
         duo.pc_drives("right", 0.5, resistance_px=50)
         self.clear_mac_arrival_grace(duo, 'right')
-        with mock.patch.object(return_edge, 'DECAY_PX_PER_SECOND', 0):
-            duo.pc_leans(MAC_EDGE_POINT["right"], 30)
-            self.assertIsNone(duo.pc_switch(0.05), "30 px gave against 50 px of resistance")
-            duo.pc_leans(MAC_EDGE_POINT["right"], 30)
-            self.assertIsNotNone(duo.pc_switch(), "two 30 px pushes did not build enough pressure")
+        duo.pc_leans(MAC_EDGE_POINT["right"], 30)
+        self.assertIsNone(duo.pc_switch(0), "30 px gave against 50 px of resistance")
+        duo.pc_leans(MAC_EDGE_POINT["right"], 30)
+        self.assertIsNotNone(duo.pc_switch(), "two 30 px pushes did not build enough pressure")
 
     def test_home_through_this_macs_zone_whatever_this_macs_own_ways_and_arrangement_are(self):
         for methods in (["notch"], ["corner"], ["part"], ["shortcut"]):
@@ -636,7 +693,7 @@ class MacDrivenTests(unittest.TestCase):
         duo.pc_drives("left", 0.5)
         for edge in EDGES:
             duo.pc_leans(MAC_EDGE_POINT[edge], *outward(edge), times=3)
-            self.assertIsNone(duo.pc_switch(0.2), edge)
+            self.assertIsNone(duo.pc_switch(0), edge)
         self.assertTrue(duo.mac.receiving)
 
     def test_a_pc_this_mac_does_not_allow_to_drive_it_is_refused(self):
@@ -657,7 +714,7 @@ class MacDrivenTests(unittest.TestCase):
                 self.clear_mac_arrival_grace(duo, 'right')
                 setattr(duo.mac, held, "Steam" if held == "full_screen_app" else True)
                 duo.pc_leans(MAC_EDGE_POINT["right"], 50)
-                self.assertIsNone(duo.pc_switch(0.2), "a held edge led home")
+                self.assertIsNone(duo.pc_switch(0), "a held edge led home")
                 setattr(duo.mac, held, None if held == "full_screen_app" else False)
                 duo.pc_leans(MAC_EDGE_POINT["right"], 50)
                 self.assertIsNotNone(duo.pc_switch(), "the edge did not lead home once released")
@@ -672,7 +729,7 @@ class MacDrivenTests(unittest.TestCase):
                 duo.mac.full_screen_app = "Steam"
                 duo.pc_leans(MAC_EDGE_POINT["right"], 50)
                 if enabled:
-                    self.assertIsNone(duo.pc_switch(0.2), "the Mac's enabled hold let the PC cross its edge")
+                    self.assertIsNone(duo.pc_switch(0), "the Mac's enabled hold let the PC cross its edge")
                 else:
                     self.assertIsNotNone(duo.pc_switch(), "the Mac's disabled hold held its edge")
                 duo.close()
@@ -683,7 +740,8 @@ class MacDrivenTests(unittest.TestCase):
         self.drive(duo, "right")
         self.assertFalse(duo.mac_push(1727.0, 558.0, 30, times=6), "crossed with no link of its own")
         self.assertTrue(duo.mac.receiving)
-        self.assertIsNone(duo.pc_switch(0.2))
+        duo.pc_leans((800, 500), 1)
+        self.assertIsNone(duo.pc_switch(0))
         duo.link_mac_to_pc()
         duo.mac_push(1727.0, 558.0, 30)
         switch = duo.pc_switch()

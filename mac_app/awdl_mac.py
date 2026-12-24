@@ -14,6 +14,7 @@ import atexit
 from dataclasses import dataclass
 import logging
 import os
+from pathlib import Path
 import pwd
 import re
 import subprocess
@@ -46,6 +47,7 @@ DEFAULT_WATCH_INTERVAL = 1.5
 COMMAND_TIMEOUT_SECONDS = 5.0
 AUTH_TIMEOUT_SECONDS = 120.0
 MAX_TRANSIENT_BACKOFF = 30.0
+QUICK_RELOWERS = 5
 
 _USERNAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,62}$")
 _RULE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -367,6 +369,7 @@ class AwdlController:
         clock: Callable[[], float] = time.monotonic,
         register_atexit: bool = False,
         rule_path: str = SUDOERS_PATH,
+        marker_path: str | os.PathLike | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._cmd_lock = threading.Lock()
@@ -378,6 +381,7 @@ class AwdlController:
         self._logger = LOGGER if logger is None else logger
         self._on_status_change = on_status_change
         self._rule_path = rule_path
+        self._marker = None if marker_path is None else Path(marker_path)
 
         self._awdl_active_check = (
             hardware_mac.awdl_active if awdl_active_check is None else awdl_active_check
@@ -400,6 +404,7 @@ class AwdlController:
         self._transient_failures = 0
         self._next_retry_at = 0.0
         self._relower_count = 0
+        self._relower_streak = 0
         self._last_error = ""
         self._status = STATUS_OFF
         self._last_notified: AwdlSnapshot | None = None
@@ -411,8 +416,38 @@ class AwdlController:
             atexit.register(self.stop)
             self._atexit_registered = True
 
+        self._left_down = self._find_left_down()
         with self._lock:
+            self._lowered_by_beamer = self._left_down
             self._status = self._derive_idle_status_locked()
+
+    def _find_left_down(self) -> bool:
+        if self._marker is None or not self._marker.exists() or not self._is_available():
+            return False
+        if self._check_awdl_active():
+            self._set_marker(False)
+            return False
+        return True
+
+    def _set_marker(self, present: bool) -> None:
+        if self._marker is None:
+            return
+        try:
+            if present:
+                self._marker.touch()
+            else:
+                self._marker.unlink(missing_ok=True)
+        except OSError:
+            self._logger.warning("Could not update %s", self._marker.name, exc_info=True)
+
+    def recover(self) -> threading.Thread | None:
+        with self._lock:
+            left_down, self._left_down = self._left_down, False
+            if not left_down or not self._lowered_by_beamer:
+                return None
+        worker = threading.Thread(target=self._reconcile, name="beamer-awdl-recover", daemon=True)
+        worker.start()
+        return worker
 
     @property
     def enabled(self) -> bool:
@@ -778,6 +813,7 @@ class AwdlController:
                 return False
         ok, perm, detail = self._run_ifconfig("up")
         if ok:
+            self._set_marker(False)
             with self._lock:
                 self._lowered_by_beamer = False
                 self._authorised = True
@@ -786,6 +822,7 @@ class AwdlController:
             return False
         # Check whether macOS already brought awdl0 back up anyway.
         if self._check_awdl_active():
+            self._set_marker(False)
             with self._lock:
                 self._lowered_by_beamer = False
                 self._last_error = ""
@@ -859,6 +896,7 @@ class AwdlController:
                 awdl_is_up = self._check_awdl_active()
                 if not awdl_is_up:
                     with self._lock:
+                        self._relower_streak = 0
                         self._transient_failures = 0
                         self._next_retry_at = 0.0
                         self._last_error = ""
@@ -866,7 +904,10 @@ class AwdlController:
                     start_watcher = True
                     break
 
+                self._set_marker(True)
                 ok, perm, detail = self._run_ifconfig("down")
+                if not ok and not already_lowered:
+                    self._set_marker(False)
                 if ok:
                     with self._lock:
                         was_lowered = self._lowered_by_beamer
@@ -879,6 +920,13 @@ class AwdlController:
                         self._status = STATUS_ACTIVE
                         if was_lowered:
                             self._relower_count += 1
+                            self._relower_streak += 1
+                            extra = self._relower_streak - QUICK_RELOWERS
+                            if extra > 0:
+                                self._next_retry_at = self._clock() + min(
+                                    self._watch_interval * (2 ** min(extra, 5)), MAX_TRANSIENT_BACKOFF)
+                        else:
+                            self._relower_streak = 0
                     if was_lowered:
                         self._logger.info(
                             "%s became active again while linked; brought it back down",

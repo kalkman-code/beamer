@@ -2,8 +2,10 @@ import sys
 import os
 import ctypes
 import struct
+import time
 import unittest
 from pathlib import Path
+from core.tests import waiting
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -56,6 +58,25 @@ class ScreenCastTests(unittest.TestCase):
         self.assertTrue(bus.closed)
         self.assertNotIn("Start", [method for _interface, method, _body in bus.calls])
         self.assertNotIn("OpenPipeWireRemote", [method for _interface, method, _body in bus.calls])
+
+    def test_session_closed_under_its_dialog_ends_the_request(self):
+        from portal import SESSION, Portal
+        from portal_fakes import FakeBus
+        from portal_screencast import ScreenCastCapture, SCREENCAST
+
+        for method in ("SelectSources", "Start"):
+            with self.subTest(method=method):
+                bus = FakeBus(versions={SCREENCAST: 4})
+                self.addCleanup(os.close, bus._read)
+                self.addCleanup(os.close, bus._write)
+                bus.answers["CreateSession"] = (0, {"session_handle": "/test/session"})
+                bus.answers[method] = lambda _body, bus=bus: bus.emit("/test/session", SESSION, "Closed", ())
+                deadline = time.monotonic() + waiting.HANG_SECONDS
+                capture = ScreenCastCapture(connect=lambda: Portal(bus, lambda: time.monotonic() > deadline),
+                                            consumer=object(), safety=lambda: True)
+                self.assertFalse(capture.request_permission())
+                self.assertLess(time.monotonic(), deadline)
+                self.assertTrue(bus.closed)
 
     def test_pull_converts_bounded_synthetic_jpeg_to_frame(self):
         from portal_screencast import PipeWireConsumer
@@ -161,7 +182,7 @@ class ScreenCastTests(unittest.TestCase):
             def __init__(self): self.bus = Bus(); self.calls = []; self.options = {}
             def version(self, _interface): return 4
             def token(self): return "session1"
-            def request(self, interface, method, signature, body):
+            def request(self, interface, method, signature, body, session=None):
                 args = body("request1")
                 self.calls.append(method)
                 self.options[method] = args[-1]

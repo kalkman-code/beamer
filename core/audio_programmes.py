@@ -41,6 +41,8 @@ class ProgrammeCapture:
         self._local_problem = ''
         self.failed = set()
         self._open_failures = {}
+        self._opened_at = {}
+        self._drops = {}
         self.pump = SourceBusPump(on_input_error=self._failed)
         self.bus = self.pump.bus_capture(peer)
         self.configure(prefs)
@@ -123,6 +125,7 @@ class ProgrammeCapture:
                 # capture the selected apps directly. Preserve that choice in the mixer.
                 self.other['destination'] = ROUTE_FOLLOW
             self._open_failures.clear()
+            self._drops.clear()
             for name in self.inputs:
                 route = self._route(name)
                 self.pump.update_programme(name, gain=route[0] if route else 0., muted=route is None)
@@ -139,6 +142,7 @@ class ProgrammeCapture:
             for name in remove:
                 self.inputs.pop(name)
                 self._captures.pop(name, None)
+                self._opened_at.pop(name, None)
         for name in remove:
             self.pump.remove_programme(name)
 
@@ -183,12 +187,26 @@ class ProgrammeCapture:
             for name in list(self._open_failures):
                 if wanted.get(name) != self._open_failures[name][0]:
                     self._open_failures.pop(name, None)
+            now = time.monotonic()
+            for name in self.failed & self.inputs.keys():
+                spec = self.inputs[name]
+                dropped, count = self._drops.get(name, (None, 0))
+                steady = now - self._opened_at.get(name, now) >= OPEN_BACKOFF_MAX_SECONDS
+                count = 1 if steady or dropped != spec else count + 1
+                self._drops[name] = spec, count
+                if count > 1:
+                    delay = min(OPEN_BACKOFF_MAX_SECONDS, OPEN_BACKOFF_SECONDS * 2 ** min(count - 2, 10))
+                    self._open_failures[name] = spec, count - 1, now + delay
+            for name in list(self._drops):
+                if wanted.get(name) != self._drops[name][0]:
+                    self._drops.pop(name)
             remove = [name for name, spec in self.inputs.items()
                       if wanted.get(name) != spec or name in self.failed]
             self.failed.clear()
             for name in remove:
                 self.inputs.pop(name)
                 self._captures.pop(name, None)
+                self._opened_at.pop(name, None)
         for name in remove:
             self.pump.remove_programme(name)
         for name, (ids, mute) in wanted.items():
@@ -220,7 +238,7 @@ class ProgrammeCapture:
                 with self.lock:
                     prev = self._open_failures.get(name)
                     attempts = prev[1] + 1 if prev is not None and prev[0] == spec else 1
-                    delay = min(OPEN_BACKOFF_MAX_SECONDS, OPEN_BACKOFF_SECONDS * (2 ** (attempts - 1)))
+                    delay = min(OPEN_BACKOFF_MAX_SECONDS, OPEN_BACKOFF_SECONDS * 2 ** min(attempts - 1, 10))
                     self._open_failures[name] = (spec, attempts, time.monotonic() + delay)
                 continue
             try:
@@ -231,6 +249,7 @@ class ProgrammeCapture:
                     self.pump.add_programme(name, capture, self.peer, gain=gain)
                     self.inputs[name] = (ids, mute)
                     self._captures[name] = capture
+                    self._opened_at[name] = time.monotonic()
                     self._open_failures.pop(name, None)
                     capture = None
             finally:
@@ -244,6 +263,9 @@ class ProgrammeCapture:
         levels = self.pump.programme_levels()
         levels[OTHER_APPS] = max((level for name, level in levels.items() if name not in routes), default=0.)
         return levels
+
+    def queue_drops(self):
+        return dict(self.bus.queue_drops(), programme_queue_drops=self.pump.mixer.dropped)
 
     def read_frame(self, timeout):
         with self.lock:

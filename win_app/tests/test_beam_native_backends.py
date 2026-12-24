@@ -15,6 +15,7 @@ import beam_native_win as native
 import input_injector as real_keys
 import inject_x11 as real_x11
 from core.beam_runner import RunAbort, StepFailure
+from core.tests import waiting
 
 
 class NativeBackendTests(unittest.TestCase):
@@ -32,10 +33,10 @@ class NativeBackendTests(unittest.TestCase):
         entered_loop = threading.Event(); finish_loop = threading.Event(); unhooked = threading.Event()
         user = SimpleNamespace(
             PeekMessageW=lambda *_: 0,
-            SetWinEventHook=lambda *_: (entered_hook.set(), finish_hook.wait(2), 42)[-1],
+            SetWinEventHook=lambda *_: (entered_hook.set(), finish_hook.wait(waiting.HANG_SECONDS), 42)[-1],
             UnhookWinEvent=lambda hook: (unhooked.set() or 1),
             PostThreadMessageW=lambda *_: 1,
-            GetMessageW=lambda *_: (entered_loop.set(), finish_loop.wait(2), 0)[-1],
+            GetMessageW=lambda *_: (entered_loop.set(), finish_loop.wait(waiting.HANG_SECONDS), 0)[-1],
             TranslateMessage=lambda *_: 1,
             DispatchMessageW=lambda *_: 1,
         )
@@ -45,13 +46,13 @@ class NativeBackendTests(unittest.TestCase):
             with patch.object(native.ctypes, 'WINFUNCTYPE', side_effect=lambda *args: lambda callback: callback,
                               create=True):
                 self.assertIsNone(backend.subscribe(lambda: None))
-            self.assertTrue(entered_hook.wait(1))
+            self.assertTrue(waiting.happened(entered_hook))
             finish_hook.set()
-            self.assertTrue(unhooked.wait(1))
+            self.assertTrue(waiting.happened(unhooked))
             self.assertFalse(entered_loop.is_set())
         finally:
             finish_hook.set(); finish_loop.set()
-            if entered_loop.wait(.1): self.assertTrue(unhooked.wait(1))
+            if entered_loop.wait(.1): self.assertTrue(waiting.happened(unhooked))
 
     def test_windows_subscribe_unhooks_after_normal_unsubscribe(self):
         backend = self.backend()
@@ -61,7 +62,7 @@ class NativeBackendTests(unittest.TestCase):
             SetWinEventHook=lambda *_: 42,
             UnhookWinEvent=lambda hook: (unhooked.set() or 1),
             PostThreadMessageW=lambda *_: (posted_quit.set() or 1),
-            GetMessageW=lambda *_: 0 if posted_quit.wait(1) else 1,
+            GetMessageW=lambda *_: 0 if posted_quit.wait(waiting.HANG_SECONDS) else 1,
             TranslateMessage=lambda *_: 1,
             DispatchMessageW=lambda *_: 1,
         )
@@ -73,7 +74,7 @@ class NativeBackendTests(unittest.TestCase):
         self.assertIsNotNone(stop)
         stop()
         self.assertTrue(posted_quit.is_set())
-        self.assertTrue(unhooked.wait(1))
+        self.assertTrue(waiting.happened(unhooked))
 
     def test_windows_character_state_uses_integer_vk_values(self):
         backend = self.backend()

@@ -8,6 +8,7 @@ import bisect
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from functools import lru_cache
 import hashlib
 import json
 import logging
@@ -116,12 +117,12 @@ def _portable(path):
         raise ValueError("Invalid file path")
     parts = path.split("/")
     if len(parts) > 32:
-        raise ValueError("Folder nesting is too deep")
+        raise ValueError(N_("Folder nesting is too deep"))
     for part in parts:
         if (not part or part in (".", "..") or len(part.encode("utf-8")) > 240
                 or part[-1] in " ." or _RESERVED.fullmatch(part)
                 or any(c in '<>:"\\|?*' or unicodedata.category(c).startswith("C") for c in part)):
-            raise ValueError("File name is not portable between computers")
+            raise ValueError(N_("File name is not portable between computers"))
     return unicodedata.normalize("NFC", path).casefold()
 
 
@@ -135,19 +136,19 @@ def manifest_label(entries):
 def validate_manifest(entries, limit=MAX_TOTAL_BYTES):
     """Validate the whole tree, including portable collisions and directory parents."""
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_ENTRIES:
-        raise ValueError("Too many files or an empty manifest")
+        raise ValueError(N_("Too many files or an empty manifest"))
     if len(_json(entries)) > MAX_MANIFEST_BYTES:
-        raise ValueError("File manifest is too large")
+        raise ValueError(N_("File manifest is too large"))
     seen, total = {}, 0
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError("Invalid file entry")
         key = _portable(entry.get("path"))
         if key in seen:
-            raise ValueError("File names collide on another platform")
+            raise ValueError(N_("File names collide on another platform"))
         kind = entry.get("kind")
         if kind not in ("file", "dir"):
-            raise ValueError("Only regular files and folders can be sent")
+            raise ValueError(N_("Only regular files and folders can be sent"))
         allowed = {"path", "kind"} if kind == "dir" else {"path", "kind", "size", "sha256"}
         if set(entry) != allowed:
             raise ValueError("Invalid file metadata")
@@ -156,7 +157,7 @@ def validate_manifest(entries, limit=MAX_TOTAL_BYTES):
                 raise ValueError("Invalid file size or hash")
             total += entry["size"]
             if total > limit:
-                raise ValueError("Files exceed the configured size limit")
+                raise ValueError(N_("Files exceed the configured size limit"))
         seen[key] = kind
     for key in seen:
         parts = key.split("/")
@@ -196,7 +197,7 @@ def implicit_drag_item(name, info=None):
 
 def _regular(info, directory=False):
     if is_link(info) or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
-        raise ValueError("Symbolic links, special files and reparse points cannot be transferred")
+        raise ValueError(N_("Symbolic links, special files and reparse points cannot be transferred"))
 
 
 def _fingerprint(info):
@@ -318,7 +319,7 @@ def _pin_windows_directory(path):
     # No FILE_SHARE_DELETE: a destination ancestor cannot be renamed beneath staging.
     handle = function(str(path), 0, 3, None, 3, 0x02200000, None)
     if handle == wintypes.HANDLE(-1).value:
-        raise OSError(ctypes.get_last_error(), "Cannot protect the destination folder")
+        raise OSError(ctypes.get_last_error(), N_("Cannot protect the destination folder"))
     return handle
 
 
@@ -342,35 +343,42 @@ def _private_windows_directory(path):
     free.restype = ctypes.c_void_p
     descriptor = ctypes.c_void_p()
     if not convert("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)", 1, ctypes.byref(descriptor), None):
-        raise OSError(ctypes.get_last_error(), "Cannot create private folder permissions")
+        raise OSError(ctypes.get_last_error(), N_("Cannot create private folder permissions"))
     try:
         present, defaulted, dacl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
         if not get_dacl(descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)) or not present:
             raise OSError("Cannot read private folder permissions")
         result = set_info(str(path), 1, 0x80000004, None, None, dacl, None)
         if result:
-            raise OSError(result, "Cannot protect received folder permissions")
+            raise OSError(result, N_("Cannot protect received folder permissions"))
     finally:
         free(descriptor)
+
+
+@lru_cache(maxsize=1)
+def _mac_xattr_calls():
+    import ctypes
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    setter, getter = libc.fsetxattr, libc.fgetxattr
+    setter.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int)
+    setter.restype = ctypes.c_int
+    getter.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int)
+    getter.restype = ctypes.c_ssize_t
+    return setter, getter
 
 
 def _mark_download(handle, path):
     if sys.platform == "darwin":
         import ctypes
-        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        setter, getter = libc.fsetxattr, libc.fgetxattr
-        setter.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int)
-        setter.restype = ctypes.c_int
-        getter.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int)
-        getter.restype = ctypes.c_ssize_t
+        setter, getter = _mac_xattr_calls()
         value = f"0081;{int(time.time()):08x};Beamer;".encode("ascii")
         name = b"com.apple.quarantine"
         if setter(handle, name, value, len(value), 0, 0) != 0:
-            raise OSError(ctypes.get_errno(), "Cannot mark received file as downloaded")
+            raise OSError(ctypes.get_errno(), N_("Cannot mark received file as downloaded"))
         buffer = ctypes.create_string_buffer(1024)
         length = getter(handle, name, buffer, len(buffer), 0, 0)
         if length != len(value) or buffer.raw[:length] != value:
-            raise OSError("Cannot verify received file's download marker")
+            raise OSError(N_("Cannot verify received file's download marker"))
     elif os.name == "nt":
         marker = str(path) + ":Zone.Identifier"
         value = "[ZoneTransfer]\r\nZoneId=3\r\n"
@@ -380,7 +388,7 @@ def _mark_download(handle, path):
             os.fsync(stream.fileno())
         with open(marker, encoding="ascii", newline="") as stream:
             if stream.read() != value:
-                raise OSError("Cannot verify received file's download marker")
+                raise OSError(N_("Cannot verify received file's download marker"))
 
 
 def _monotonic():
@@ -405,6 +413,11 @@ def receive_prompt_text(peer, name, size):
         tr("{peer} wants to send {name} ({size}).").format(peer=peer, name=name, size=size),
         tr("Allow file transfers from {peer}?").format(peer=peer),
     )
+
+
+def transfer_name(item):
+    name = item.get("name")
+    return tr(name) if name == "Preparing files" or name == "Files" and not item.get("total") else name
 
 
 def send_status_text(state, peer, error=""):
@@ -487,6 +500,7 @@ class FileTransfers:
         self._receiving = {}
         self._known_peers = set()
         self._clipboard_staged = []
+        self._staging_swept = False
         self._lock = threading.Lock()
         self._queue = queue.Queue(maxsize=1024)
         self._local = {}
@@ -800,11 +814,11 @@ class FileTransfers:
 
     def _new(self, ident, peer, direction):
         if sum(t["state"] not in TERMINAL for t in self._states.values()) >= MAX_ACTIVE:
-            raise ValueError("Four file transfers are already active")
+            raise ValueError(N_("Four file transfers are already active"))
         while len(self._states) >= MAX_RECORDS:
             old = next((key for key, value in self._states.items() if value["state"] in TERMINAL), None)
             if old is None:
-                raise ValueError("Too many file transfers")
+                raise ValueError(N_("Too many file transfers"))
             del self._states[old]
             with self._lock:
                 self._views.pop(old, None)
@@ -905,6 +919,22 @@ class FileTransfers:
                     shutil.rmtree(target, ignore_errors=True)
             except OSError:
                 pass
+
+    def _remove_expired_staging(self, root):
+        if self._staging_swept:
+            return
+        self._staging_swept = True
+        _keep, ttl = self._clipboard_stage_settings()
+        with self._lock:
+            staged = {path for path, _completed_at, _ident in self._clipboard_staged}
+        try:
+            for item in list(os.scandir(root)):
+                if (item.name.startswith("Beamer-clip-") and item.path not in staged
+                        and item.is_dir(follow_symlinks=False)
+                        and time.time() - item.stat(follow_symlinks=False).st_mtime >= ttl):
+                    shutil.rmtree(item.path, ignore_errors=True)
+        except OSError:
+            LOGGER.warning("Could not remove expired clipboard files", exc_info=True)
 
     def _is_v2(self, peer):
         return self._peers.get(peer) == "v2"
@@ -1033,13 +1063,13 @@ class FileTransfers:
     @staticmethod
     def _scan(paths, limit, event, *, regular_files_only=False, drag=False):
         if not paths or len(paths) > MAX_ENTRIES:
-            raise ValueError("Choose at least one file or folder")
+            raise ValueError(N_("Choose at least one file or folder"))
         entries, sources = [], {}
         total = 0
         def visit(path, relative, *, explicit=False):
             nonlocal total
             if event.is_set():
-                raise ValueError("File transfer cancelled")
+                raise ValueError(N_("File transfer cancelled"))
             info = path.lstat()
             if drag and not explicit and implicit_drag_item(path.name, info):
                 return
@@ -1051,17 +1081,17 @@ class FileTransfers:
                 entries.append(dict(path=relative, kind="dir"))
                 sources[relative] = (str(path), _fingerprint(info))
                 if len(entries) > MAX_ENTRIES:
-                    raise ValueError("Too many files")
+                    raise ValueError(N_("Too many files"))
                 with os.scandir(path) as children:
                     for child in children:
                         visit(Path(child.path), relative + "/" + child.name)
                 if _fingerprint(path.lstat()) != _fingerprint(info):
-                    raise ValueError("A source folder changed while preparing")
+                    raise ValueError(N_("A source folder changed while preparing"))
             else:
                 _regular(info)
                 total += info.st_size
                 if total > limit or len(entries) >= MAX_ENTRIES:
-                    raise ValueError("Files exceed the configured size or entry limit")
+                    raise ValueError(N_("Files exceed the configured size or entry limit"))
                 digest = hashlib.sha256()
                 with os.fdopen(_open_regular(path), "rb") as source:
                     descriptor_stamp = _fingerprint(os.fstat(source.fileno()))
@@ -1069,16 +1099,16 @@ class FileTransfers:
                     # CPython #157671: Windows path stat uses creation time, fstat uses change time.
                     if (descriptor_stamp[:4] != path_stamp[:4]
                             or sys.platform != "win32" and descriptor_stamp[4] != path_stamp[4]):
-                        raise ValueError("A source file changed while preparing")
+                        raise ValueError(N_("A source file changed while preparing"))
                     while True:
                         if event.is_set():
-                            raise ValueError("File transfer cancelled")
+                            raise ValueError(N_("File transfer cancelled"))
                         chunk = source.read(1024 * 1024)
                         if not chunk:
                             break
                         digest.update(chunk)
                     if _fingerprint(os.fstat(source.fileno())) != descriptor_stamp:
-                        raise ValueError("A source file changed while preparing")
+                        raise ValueError(N_("A source file changed while preparing"))
                 entries.append(dict(path=relative, kind="file", size=info.st_size, sha256=digest.hexdigest()))
                 sources[relative] = (str(path), descriptor_stamp)
         for raw in paths:
@@ -1172,6 +1202,8 @@ class FileTransfers:
                 self._incoming_offer(peer, data, transfer)
                 return
             if transfer is None:
+                if kind in ("ready", "resume"):
+                    self._body(peer, dict(kind="cancel", id=ident))
                 return
             if kind == "cancel" and transfer["state"] != "complete":
                 self._terminate(transfer, "cancelled", N_("Cancelled by the other computer"))
@@ -1230,7 +1262,7 @@ class FileTransfers:
         if (not isinstance(data.get("manifest"), str) or not _HASH.fullmatch(data["manifest"])
                 or not _integer(data.get("count"), MAX_ENTRIES) or data["count"] < 1
                 or not _integer(data.get("total"), self._limit(settings))):
-            raise ValueError("Invalid file offer or size limit exceeded")
+            raise ValueError(N_("Invalid file offer or size limit exceeded"))
         name = data.get("name")
         if not isinstance(name, str) or not 1 <= len(name) <= 240 or any(unicodedata.category(c).startswith("C") for c in name):
             raise ValueError("Invalid transfer name")
@@ -1328,7 +1360,7 @@ class FileTransfers:
             self._emit(transfer, "ack", offset=transfer["done"])
         elif kind == "finish" and transfer["accepted"]:
             if data.get("manifest") != transfer["digest"] or transfer["done"] != transfer["total"]:
-                raise ValueError("Transfer is incomplete")
+                raise ValueError(N_("Transfer is incomplete"))
             self._finish(transfer)
 
     def _announce_offer(self, transfer, *, dropped=False):
@@ -1424,8 +1456,10 @@ class FileTransfers:
             validate_manifest(transfer["manifest"], self._limit(settings))
             destination = settings.get("files_destination") or str(Path.home() / "Downloads" / "Beamer")
         destination = _safe_directory(resolved_parent(destination))
+        if is_clipboard_auto:
+            self._remove_expired_staging(destination)
         if shutil.disk_usage(destination).free < transfer["total"] + 1024 * 1024:
-            raise ValueError("There is not enough free space")
+            raise ValueError(N_("There is not enough free space"))
         transfer.update(destination=str(destination), pins=[], fds=[])
         self._publish(transfer)
         if os.name != "nt":
@@ -1453,7 +1487,7 @@ class FileTransfers:
         payload = stage / "payload"
         for entry in sorted(transfer["manifest"], key=lambda e: e["path"].count("/")):
             if transfer["event"].is_set():
-                raise ValueError("File transfer cancelled")
+                raise ValueError(N_("File transfer cancelled"))
             target = payload / entry["path"]
             if entry["kind"] == "dir":
                 if os.name != "nt":
@@ -1554,7 +1588,7 @@ class FileTransfers:
                     with transfer.get("source_context", nullcontext)():
                         _regular(Path(path).lstat(), directory=True)
                         if _fingerprint(Path(path).lstat()) != fingerprint:
-                            raise ValueError("A source folder changed after the offer")
+                            raise ValueError(N_("A source folder changed after the offer"))
             self._close_source_handle(transfer)
             transfer["sent_end"] = transfer["total"]
             transfer["finish_sent"] = True
@@ -1607,16 +1641,16 @@ class FileTransfers:
             transfer["source_handle"] = (rel, handle, fingerprint)
             if _fingerprint(os.fstat(handle.fileno())) != fingerprint:
                 self._close_source_handle(transfer)
-                raise ValueError("A source file changed after the offer")
+                raise ValueError(N_("A source file changed after the offer"))
         else:
             _, handle, _ = cached
         try:
             handle.seek(offset)
             chunk = handle.read(length)
             if len(chunk) != length or _fingerprint(os.fstat(handle.fileno())) != fingerprint:
-                raise ValueError("A source file changed during transfer" if offset or length else "A source file changed after the offer")
+                raise ValueError(N_("A source file changed during transfer") if offset or length else N_("A source file changed after the offer"))
             if transfer["event"].is_set():
-                raise ValueError("File transfer cancelled")
+                raise ValueError(N_("File transfer cancelled"))
             if offset + length >= entry["size"]:
                 self._close_source_handle(transfer)
             return chunk
@@ -1686,23 +1720,23 @@ class FileTransfers:
             digest = hashlib.sha256()
             with os.fdopen(self._open_target(transfer, entry["path"], os.O_RDWR), "r+b") as received:
                 if os.fstat(received.fileno()).st_size != entry["size"]:
-                    raise ValueError("Received file has the wrong size")
+                    raise ValueError(N_("Received file has the wrong size"))
                 while True:
                     if transfer["event"].is_set():
-                        raise ValueError("File transfer cancelled")
+                        raise ValueError(N_("File transfer cancelled"))
                     chunk = received.read(1024 * 1024)
                     if not chunk:
                         break
                     digest.update(chunk)
                 os.fsync(received.fileno())
                 if digest.hexdigest() != entry["sha256"]:
-                    raise ValueError("Received file hash does not match")
+                    raise ValueError(N_("Received file hash does not match"))
                 if os.name != "nt":
                     os.fchmod(received.fileno(), 0o600)
                 _mark_download(received.fileno(), target)
         destination = _safe_directory(transfer["destination"])
         if transfer["event"].is_set():
-            raise ValueError("File transfer cancelled")
+            raise ValueError(N_("File transfer cancelled"))
         # Reserve a private, fresh parent: rename never replaces somebody else's file or folder.
         prefix = "Beamer-clip-" if transfer.get("clipboard_auto") else "Beamer-"
         if os.name != "nt":
@@ -1711,7 +1745,7 @@ class FileTransfers:
                 held = os.fstat(transfer["destination_fd"])
                 current = os.fstat(check)
                 if (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino):
-                    raise ValueError("The destination folder changed during transfer")
+                    raise ValueError(N_("The destination folder changed during transfer"))
             finally:
                 os.close(check)
             name = prefix + uuid.uuid4().hex
@@ -1720,7 +1754,7 @@ class FileTransfers:
             reserved_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=transfer["destination_fd"])
             try:
                 if transfer["event"].is_set():
-                    raise ValueError("File transfer cancelled")
+                    raise ValueError(N_("File transfer cancelled"))
                 os.rename("payload", "Files", src_dir_fd=transfer["stage_fd"], dst_dir_fd=reserved_fd)
             except Exception:
                 os.rmdir(name, dir_fd=transfer["destination_fd"])
@@ -1732,7 +1766,7 @@ class FileTransfers:
             try:
                 _private_windows_directory(reservation)
                 if transfer["event"].is_set():
-                    raise ValueError("File transfer cancelled")
+                    raise ValueError(N_("File transfer cancelled"))
                 os.rename(payload, reservation / "Files")
             except Exception:
                 reservation.rmdir()

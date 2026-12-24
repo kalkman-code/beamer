@@ -84,9 +84,9 @@ class WindowPortalCapture:
                 if version >= 4:
                     options['persist_mode'] = ('u', 0)
                 portal.request(SCREENCAST, 'SelectSources', 'oa{sv}', lambda token: (
-                    session, dict(options, handle_token=('s', token))))
+                    session, dict(options, handle_token=('s', token))), session=session)
                 started = portal.request(SCREENCAST, 'Start', 'osa{sv}', lambda token: (
-                    session, '', {'handle_token': ('s', token)}))
+                    session, '', {'handle_token': ('s', token)}), session=session)
                 streams = started.get('streams')
                 if not isinstance(streams, (list, tuple)) or len(streams) != 1:
                     raise ValueError('Choose exactly one app window')

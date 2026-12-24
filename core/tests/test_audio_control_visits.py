@@ -14,7 +14,8 @@ from core.audio_product import CAPABILITY, desktop_preferences
 from core.audio_service import AudioService
 from core.audio_windows import WindowsAudioAdapter
 from core.audio_wire import STREAM_KIND_MIC, make_stream_id
-from core.tests.test_audio_security import A, B, pair
+from core.tests import made_up_time
+from core.tests.test_audio_security import A, B, TOKEN, pair
 from core.tests.test_audio_service import Adapter, Capture, Player, SyntheticCodec, SyntheticMixer
 
 
@@ -50,6 +51,7 @@ class AutomaticAdapter(Adapter):
         return player
 
 
+@made_up_time.each_test
 class ControlVisitFixture(unittest.TestCase):
     auto_approve = True
     def setUp(self):
@@ -133,6 +135,16 @@ class FirstAudioVisitTests(ControlVisitFixture):
         self.until(lambda: ('mic_receive', self.a_id) in self.b.product.streams)
         self.assertFalse(self.b.adapter.sound_sources)
         self.assertFalse(self.a.raw['hear_controlled'])
+
+    def test_a_computer_only_a_group_introduced_gets_no_prompt(self):
+        prefs = desktop_preferences(None)
+        entry = dict(id=self.b_id, name='Desk', platform='windows', token=TOKEN, group_id='group')
+        self.a.configure(prefs, [entry], own_id=self.a_id)
+        self.confirm(1)
+        self.assertIsNone(self.a.hear_prompt())
+        self.a.configure(prefs, [dict(entry, group_existing=True)], own_id=self.a_id)
+        self.confirm(2)
+        self.assertIsNotNone(self.a.hear_prompt())
 
     def test_microphone_only_visit_shows_mic_prompt_in_tray_menu(self):
         from core.tray_audio import audio_menu
@@ -888,6 +900,7 @@ class AudioControlVisitTests(ControlVisitFixture):
                    and ('mic_receive', self.a_id) in self.b.product.streams)
 
 
+@made_up_time.each_test
 class AutomaticAudioChannelTests(unittest.TestCase):
     def test_repeated_visits_reclaim_media_budget_but_cannot_reuse_old_key(self):
         a, b = pair()

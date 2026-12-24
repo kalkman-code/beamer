@@ -15,6 +15,7 @@ from unittest import mock
 
 from core import pairing
 from core.pairing import AlreadyPaired, PairingClient, PairingError, PairingService
+from core.tests import made_up_time
 
 from .test_pairing_v3 import Book, entry
 
@@ -98,6 +99,7 @@ class Machine:
         return sock
 
 
+@made_up_time.each_test
 class EphemeralPortTests(unittest.TestCase):
     def test_pairing_service_reports_the_ports_bound_by_the_os(self):
         book = Book()
@@ -125,6 +127,7 @@ class EphemeralPortTests(unittest.TestCase):
         self.assertEqual(pc.paired[0]["token"], saved["token"])
 
 
+@made_up_time.each_test
 class BothEndsTests(unittest.TestCase):
     def setUp(self):
         self.mac = Machine(self, "Loop Mac", MAC_ID, "macos")
@@ -170,6 +173,7 @@ class BothEndsTests(unittest.TestCase):
         self.assertEqual(self.pc.book.entries, [])
 
 
+@made_up_time.each_test
 class OwnBeaconTests(unittest.TestCase):
     def test_a_machine_that_hears_its_own_beacons_does_not_list_itself(self):
         alone = Machine(self, "Alone", MAC_ID, "macos")
@@ -183,6 +187,7 @@ class OwnBeaconTests(unittest.TestCase):
         self.assertEqual(alone.service.machines(), [])
 
 
+@made_up_time.each_test
 class BeaconTests(unittest.TestCase):
     def setUp(self):
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -239,6 +244,7 @@ class BeaconTests(unittest.TestCase):
             self.fail("the older machine was sent something")
 
 
+@made_up_time.each_test
 class TcpTests(unittest.TestCase):
     def setUp(self):
         self.pc = Machine(self, "TCP PC", PC_ID, "windows")
@@ -480,6 +486,7 @@ class TcpTests(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - sent, pairing.PAIR_ANSWER_SECONDS - 0.005)
 
 
+@made_up_time.each_test
 class SlotTests(unittest.TestCase):
     """The four handshake slots, held to the link's terms: one per address, the oldest gives way."""
 
@@ -525,6 +532,7 @@ class SlotTests(unittest.TestCase):
         self.assertIs(slots.pin(second), True)
 
 
+@made_up_time.each_test
 class BoundToAGoneConnectionTests(unittest.TestCase):
     def test_a_code_bound_by_a_connection_already_replaced_ends_rather_than_waiting_on_it(self):
         # The review of the fixes: a newcomer could replace the connection in the instant between
@@ -538,6 +546,7 @@ class BoundToAGoneConnectionTests(unittest.TestCase):
         self.assertEqual(pc.service.host.outcome, "refused")
 
 
+@made_up_time.each_test
 class ReplayedStartTests(unittest.TestCase):
     """The review's probe: one pair_start replayed on new connections drew the cached answer and
     was pinned each time, so the four slots grew without limit."""
@@ -565,6 +574,7 @@ class ReplayedStartTests(unittest.TestCase):
         self.assertLessEqual(len(pc.service._slots._pinned), 1)
 
 
+@made_up_time.each_test
 class RequesterLimitTests(unittest.TestCase):
     def test_a_requester_with_32_peers_does_not_start(self):
         mac = Machine(self, "Full Mac", MAC_ID, "macos", entries=[entry(bytes([n]) * 16) for n in range(1, 33)])

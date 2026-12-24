@@ -2,6 +2,7 @@ import time
 import unittest
 
 from core import pairing
+from core.tests import made_up_time
 
 
 def service(name, ident, clock=None):
@@ -39,6 +40,7 @@ def pump(a, b):
         b._tick_nearby(Wire(a, ("192.0.2.2", 9002)))
 
 
+@made_up_time.each_test
 class EasyPairServiceTests(unittest.TestCase):
     def test_sole_candidate_waits_for_explicit_selection(self):
         a, entries, notified = service("Mac", b"a")

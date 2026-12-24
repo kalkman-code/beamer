@@ -6,11 +6,12 @@ import uuid
 from core import beam_wire as wire
 from core.beam_consent import ReceiverConfirmation
 from core.beam_link import BeamEndpoint
-from core.tests import test_beam_runtime as runtime_tests
+from core.tests import made_up_time, test_beam_runtime as runtime_tests
 from core.tests.test_beam_runtime import OWNER, PEER, SET, ACTION
 from core.tests.test_beam_native import action
 
 
+@made_up_time.each_test
 class RuntimeSecurityTests(runtime_tests.RuntimeTests):
     def prepare_remote(self):
         record = self.publish(action({'kind': 'key', 'key': 'b', 'app': 'editor'}),

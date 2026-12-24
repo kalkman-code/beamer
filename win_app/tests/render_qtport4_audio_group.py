@@ -1,5 +1,6 @@
 """Render synthetic Audio and Groups states through Qt's offscreen platform."""
 
+import keychain_guard  # noqa: F401
 import base64
 import copy
 import json

@@ -5,6 +5,7 @@ import unittest
 import threading
 from types import SimpleNamespace
 from pathlib import Path
+from core.tests import waiting
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -59,13 +60,13 @@ class PortalCaptureMacTests(unittest.TestCase):
         native._cancel = threading.Event()
         worker = threading.Thread(target=lambda: result.append(native.capture((0, 0, 160, 96))))
         worker.start()
-        self.assertTrue(requested.wait(1))
+        self.assertTrue(waiting.happened(requested))
         native.set_enabled(False)
         class Content:
             def displays(self):
                 raise AssertionError("revoked callback reached native display enumeration")
         callback[0](Content(), None)
-        worker.join(1)
+        worker.join(waiting.HANG_SECONDS)
         self.assertEqual(result, [None])
 
     def native_session(self):

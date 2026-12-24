@@ -76,7 +76,7 @@ NOT_SHOWN = {
     # Native receipt operation names are diagnostic identifiers, never UI text.
     "_receipt",
     "require_version",
-    "require_version", "_log_helper_failure",
+    "require_version", "_log_helper_failure", "_log_blocked",
     "report_input_problem",  # Operation names are log diagnostics; the blocker supplies translated UI text.
     # XML paths and scheduled-task run levels are Windows data, not translated prose.
     "find", "findall", "findtext", "SubElement", "task_xml",
@@ -186,6 +186,13 @@ def hard_coded(path: Path) -> list[str]:
             if (_name(node.func) == "dict"
                     and any(keyword.arg == "timezone" and arg is keyword.value for keyword in node.keywords)
                     and ast.unparse(arg) == "'UTC' + offset[:3] + ':' + offset[3:]"):
+                continue
+            # D-Bus signal, method and property names on the lock watch.
+            if (path == ROOT / "win_app/lock_watch_linux.py" and _name(node.func) in {"rule", "ask", "_note"}
+                    and isinstance(arg, ast.Constant) and re.fullmatch(r"[A-Z][A-Za-z]+", str(arg.value))):
+                continue
+            # The reason for leaving a session goes to the log only.
+            if path == ROOT / "win_app/lock_watch_linux.py" and _name(node.func) == "_leave":
                 continue
             # Win32's class name is a system identifier; the following title remains visible text.
             if _name(node.func) == "CreateWindowExW" and len(node.args) > 1 and arg is node.args[1]:

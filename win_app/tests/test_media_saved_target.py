@@ -63,6 +63,7 @@ class SavedMediaTargetTests(unittest.TestCase):
         app.same_undo = SimpleNamespace(offer=lambda *args: None)
         app.same_undo_timer = SimpleNamespace(start=lambda: None)
         app._show_same = lambda: None
+        app._page, app._refresh_close_footer = None, lambda: None
         app.sent = []
         app._send_same = lambda: app.sent.append(app_config.config_to_dict(app._config))
         return app

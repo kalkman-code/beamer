@@ -308,7 +308,7 @@ def download_release(version, platform, *, cancelled=None, opener=None, director
             raise UpdateDownloadError('The release checksum list failed verification')
         checksums = []
         for line in sums.decode('ascii').splitlines():
-            match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
+            match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](?:\./)?(.+)', line)
             if match and match[2] == name:
                 checksums.append(match[1].lower())
         if len(checksums) != 1 or (asset_digest is not None and asset_digest != checksums[0]):

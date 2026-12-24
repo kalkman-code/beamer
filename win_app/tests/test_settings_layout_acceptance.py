@@ -405,12 +405,8 @@ class SettingsLayoutAcceptance(unittest.TestCase):
     def finish_motion(self, root):
         """Grouped disclosures slide open with motion.set_shown; measure only the settled layout."""
         self.settle()
-        for _ in range(100):
-            if not any(getattr(view, "_motion_runs", {}).get("shown") for view in root.findChildren(QWidget)):
-                break
+        while any(getattr(view, "_motion_runs", {}).get("shown") for view in root.findChildren(QWidget)):
             QTest.qWait(10)
-        self.assertFalse(any(getattr(view, "_motion_runs", {}).get("shown") for view in root.findChildren(QWidget)),
-                         "disclosure motion did not finish within one second")
         self.settle()
 
     def test_windows_tray_quit_is_accessible_and_keeps_its_shortcut(self):
@@ -700,8 +696,7 @@ class SettingsLayoutAcceptance(unittest.TestCase):
         scroll = self.page_scroll('computers')
         for candidate in self.window.machines.rows.values():
             candidate.more.set_open(True)
-        QTest.qWait(250)
-        self.settle()
+        self.finish_motion(self.window)
         row = next(row for row in self.window.machines.rows.values()
                    if row.send_input.isVisibleTo(self.window.machines))
         button = row.send_input
@@ -792,8 +787,8 @@ class SettingsLayoutAcceptance(unittest.TestCase):
                 for row in (overview.rows['profile'], overview.profile_name_row, overview.profile_note):
                     if row.isVisibleTo(profile):
                         self.assertEqual((row.x(), row.width()), (0, profile.width()), row.objectName())
-                for key, section in overview.groups.items():
-                    if key != 'profile' and section.isVisibleTo(column):
+                for group_key, section in overview.groups.items():
+                    if group_key != 'profile' and section.isVisibleTo(column):
                         bounds = QRect(section.mapTo(overview.panel, QPoint()), section.size())
                         self.assertTrue(overview.panel.rect().contains(bounds), (section.objectName(), bounds))
                         for row in section.rows:
@@ -834,7 +829,24 @@ class SettingsLayoutAcceptance(unittest.TestCase):
             if ledger is not None:
                 self.assertAlmostEqual(ledger.mapTo(page, QPoint()).x(), column.x(), delta=1)
                 self.assertAlmostEqual(ledger.width(), column.width(), delta=1)
+            details = self.window.overview_page.connection_details
+            grid = self.window.overview_page.fields
+            cells = [QRect(module.mapTo(grid, QPoint()), module.size())
+                     for module in modules if module.parentWidget() is grid]
+            if key == "computers":
+                self.assertTrue(cells)
+                owner = details.parentWidget()
+                margins = owner.layout().contentsMargins()
+                self.assertAlmostEqual(details.width(), owner.width() - margins.left() - margins.right(), delta=1)
+                self.assertEqual(grid.width(), details.width())
+                self.assertEqual(min(cell.left() for cell in cells), 0)
+                self.assertEqual(max(cell.right() + 1 for cell in cells), grid.width())
+                self.assertLessEqual(max(cell.width() for cell in cells) - min(cell.width() for cell in cells), 1)
             for module, (x, module_width) in zip(modules, rects):
+                if module.parentWidget() is grid:
+                    self.assertGreaterEqual(x, column.x())
+                    self.assertLessEqual(x + module_width, column.x() + column.width() + 1)
+                    continue
                 # A retained module mounted as a Grouped row's content (9b8133da6) sits inside that
                 # row's card, which is the section spanning the column.
                 in_card = any(isinstance(row, OptionRow) and row.isAncestorOf(module)

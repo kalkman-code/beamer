@@ -161,6 +161,7 @@ class SenderOwnership(unittest.TestCase):
         app._shake_detector = None
         app.mouse_shortcuts = MouseShortcuts()
         app._ignore_gate = ignored.Gate()
+        app._drag_spent_edge = False
         app._setting = lambda _key, _fallback: enabled
         app._live = lambda: True
         app._send_pending_windows_key = lambda: None

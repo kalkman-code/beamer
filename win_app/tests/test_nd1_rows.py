@@ -39,7 +39,7 @@ from tools.onerow_qt_inventory import details_in, details_parts, logical_control
 import test_batch02_rows
 from test_settings_ledger import mounted_section_owner
 import app_config
-from core.tests import responder_harness
+from core.tests import responder_harness, waiting
 from core import i18n
 from core.row_descriptions import SETTINGS_ROW_HEIGHT
 from shiboken6 import isValid
@@ -128,12 +128,12 @@ class ND1Rows(test_batch02_rows.Batch02RowGeometryTests):
 
     def settle_disclosures(self):
         # Reference snapshots need finished motion; event drains alone do not advance its clock.
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + waiting.HANG_SECONDS
         self.settle()
         while any(getattr(view, "_motion_runs", {}).get("shown")
                   for view in self.window.findChildren(QWidget)):
             self.assertLess(time.monotonic(), deadline,
-                            "Disclosure setup motion did not finish within two seconds")
+                            "Disclosure setup motion did not finish")
             QTest.qWait(10)
             self.settle()
 

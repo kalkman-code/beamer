@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+from core.tests import made_up_time, waiting
 
 try:
     from core import headless_source
@@ -213,6 +214,7 @@ class FakeCtypesLibrary:
         }) else 9
 
 
+@made_up_time.each_test
 class HeadlessSourceTests(unittest.TestCase):
     def test_source_controller_module_is_available(self):
         self.assertIsNotNone(headless_source, "headless source controller is missing")
@@ -233,7 +235,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertEqual(media.frames, [(1, 10, b"\x00\x00\x00\x01\x26\x01idr", True)])
 
             source.session_locked()
-            self.assertTrue(display.cleanup_complete.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_complete))
             display.capture_callback(b"late-frame-after-lock", 11)
 
             self.assertTrue(display.capture_stopped)
@@ -456,7 +458,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertTrue(source.start(media))
 
             display.signal_termination()
-            self.assertTrue(display.cleanup_complete.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_complete))
             display.capture_callback(b"frame-after-display-removal", 19)
 
             self.assertTrue(display.capture_stopped)
@@ -489,7 +491,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertTrue(source.start(media))
 
             display.capture_callback(b"invalid-encoded-au", 20)
-            self.assertTrue(display.cleanup_complete.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_complete))
 
             self.assertFalse(display.stop_during_frame_callback)
             self.assertEqual(media.frames, [])
@@ -510,7 +512,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertTrue(source.start(media))
 
             display.signal_capture_error("stream_interrupted")
-            self.assertTrue(display.cleanup_complete.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_complete))
             display.capture_callback(b"late-frame-after-capture-error", 21)
 
             self.assertFalse(source.safety_state["safe"])
@@ -530,7 +532,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertTrue(source.prepare(MODE, "a" * 32, locally_approved=True,
                                            authorisation_context=context))
             self.assertTrue(source.start(media))
-            self.assertTrue(display.keyframe_requested.wait(2))
+            self.assertTrue(waiting.happened(display.keyframe_requested))
             initial_requests = display.keyframe_requests
 
             media.accept_frames = False
@@ -564,7 +566,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertEqual(len(second_media.frames), 1)
             display.cleanup_complete.clear()
             self.assertTrue(source.pause_visit())
-            self.assertTrue(display.cleanup_complete.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_complete))
             self.assertFalse(display.destroyed)
             self.assertIsNone(source.prepared_binding)
             self.assertEqual(source.safety_state["state"], "paused")
@@ -580,7 +582,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertEqual(len(display.prepared), 1)
             self.assertTrue(source.start(second_media))
             self.assertTrue(source.stop())
-            self.assertTrue(display.cleanup_complete.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_complete))
             self.assertTrue(display.destroyed)
 
     @unittest.skipIf(headless_source is None, "controller module is not implemented yet")
@@ -602,7 +604,7 @@ class HeadlessSourceTests(unittest.TestCase):
 
             stopping = threading.Thread(target=source.session_locked)
             stopping.start()
-            self.assertTrue(display.cleanup_started.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_started))
             self.assertTrue(states)
             self.assertEqual(states[-1]["safe"], False)
             self.assertEqual(states[-1]["state"], "locked")
@@ -610,7 +612,7 @@ class HeadlessSourceTests(unittest.TestCase):
             self.assertFalse(display.cleanup_complete.is_set())
 
             display.allow_cleanup.set()
-            stopping.join(2)
+            waiting.ended(stopping)
             self.assertFalse(stopping.is_alive())
 
     @unittest.skipIf(headless_source is None, "controller module is not implemented yet")
@@ -629,7 +631,7 @@ class HeadlessSourceTests(unittest.TestCase):
             start_result = []
             starter = threading.Thread(target=lambda: start_result.append(source.start(media)))
             starter.start()
-            self.assertTrue(display.start_entered.wait(2))
+            self.assertTrue(waiting.happened(display.start_entered))
 
             state_read = threading.Event()
             observer_set = threading.Event()
@@ -642,9 +644,9 @@ class HeadlessSourceTests(unittest.TestCase):
                           and stop_returned.wait(0.5))
             unsafe_while_starting = source.safety_state["safe"] is False
             display.release_start.set()
-            starter.join(2)
+            waiting.ended(starter)
             self.assertFalse(starter.is_alive())
-            self.assertTrue(display.cleanup_complete.wait(2))
+            self.assertTrue(waiting.happened(display.cleanup_complete))
 
             self.assertTrue(responsive)
             self.assertTrue(unsafe_while_starting)

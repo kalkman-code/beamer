@@ -94,6 +94,17 @@ class AtlasCrossingColoursTests(unittest.TestCase):
             with self.subTest(state=state, crosses=crosses, own=own, name=name):
                 self.assertEqual(diagram.outcome_for_tile(state, crosses, own, name), expected)
 
+    def test_crossing_status_uses_the_active_language(self):
+        import diagram
+        from core import i18n
+
+        self.addCleanup(i18n.install, i18n.language())
+        i18n.install("de")
+        for state, crosses, message in (("edge", True, "Crosses"), ("edge", False, "Edge off"),
+                                        ("gap", False, "Drag to touch"), ("between", False, "Set elsewhere")):
+            with self.subTest(state=state, crosses=crosses):
+                self.assertEqual(diagram.outcome_for_tile(state, crosses), i18n.tr(message))
+
     def test_contact_is_four_pixels_with_round_caps_and_two_pixel_insets(self):
         from PySide6.QtCore import Qt
 

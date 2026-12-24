@@ -10,7 +10,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import app_config
 from core import desktop_shortcuts_wire, protocol, ways
-from core.tests import responder_harness as h
+from core.tests import responder_harness as h, waiting
 from dataclasses import replace
 
 from app_config import ConfigError, config_from_dict, config_to_dict, default_config
@@ -691,8 +691,8 @@ class ReadFallbackPeerBookTests(unittest.TestCase):
         def window():
             with settings_lock:
                 window_holds.set()
-                responder_holds.wait(2)
-                if responder_lock.acquire(timeout=3):
+                waiting.happened(responder_holds)
+                if responder_lock.acquire(timeout=waiting.HANG_SECONDS):
                     window_got_links.set()
                     responder_lock.release()
 
@@ -704,11 +704,11 @@ class ReadFallbackPeerBookTests(unittest.TestCase):
 
         threads = [threading.Thread(target=window, daemon=True)]
         threads[0].start()
-        window_holds.wait(2)
+        waiting.happened(window_holds)
         threads.append(threading.Thread(target=responder, daemon=True))
         threads[1].start()
         for thread in threads:
-            thread.join(5)
+            waiting.ended(thread)
         self.assertTrue(window_got_links.is_set(), "the window waited on the responder's lock")
         self.assertEqual(link_read, [None, ["a"]])
 
@@ -716,40 +716,53 @@ class ReadFallbackPeerBookTests(unittest.TestCase):
         """The window holds the settings lock and waits for the responder's; the responder holds its
         own and reads the book. Neither waits on the other, and the link's read does not stall."""
         import threading
-        import time
         settings_lock, responder_lock = threading.RLock(), threading.RLock()
+        waits = []
+
+        class Recorded:
+            def acquire(self, blocking=True, timeout=-1):
+                waits.append((threading.current_thread().name, timeout))
+                return settings_lock.acquire(blocking, timeout)
+
+            def release(self):
+                settings_lock.release()
+
+            __enter__ = acquire
+
+            def __exit__(self, *_exc):
+                self.release()
         self.book = app_config.ReadFallbackPeerBook(lambda: json.loads(json.dumps(self.disk)),
-                                                    self.saved.append, settings_lock)
+                                                    self.saved.append, Recorded())
         self.book.outer_lock = responder_lock
         self.book.peers()
         window_holds, responder_holds = threading.Event(), threading.Event()
-        window_done, responder_done, link_read, took = threading.Event(), threading.Event(), [], []
+        window_done, responder_done, link_read = threading.Event(), threading.Event(), []
 
         def window():
             with settings_lock:
                 window_holds.set()
-                responder_holds.wait(2)
+                waiting.happened(responder_holds)
                 with responder_lock:
                     window_done.set()
 
         def responder():
-            window_holds.wait(2)
+            waiting.happened(window_holds)
             with responder_lock:
                 responder_holds.set()
-                started = time.monotonic()
                 link_read.append([peer["id"] for peer in self.book.peers()])
+                app_config.settings_changed()
                 link_read.append([peer["id"] for peer in self.book.read()])
-                took.append(time.monotonic() - started)
             responder_done.set()
 
-        threads = [threading.Thread(target=window, daemon=True), threading.Thread(target=responder, daemon=True)]
+        threads = [threading.Thread(target=window, daemon=True), threading.Thread(target=responder, name="responder", daemon=True)]
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(5)
+            waiting.ended(thread)
         self.assertTrue(window_done.is_set() and responder_done.is_set(), "a thread was left waiting")
         self.assertEqual(link_read, [["a"], ["a"]])
-        self.assertLess(took[0], self.book.READ_WAIT_SECONDS / 2, "the link waited on the settings lock")
+        self.assertEqual({timeout for name, timeout in waits if name == "responder"}, {0},
+                         "the link waited on the settings lock")
 
     def test_a_read_with_no_good_copy_raises_rather_than_wait_on_a_held_lock(self):
         import threading
@@ -760,10 +773,10 @@ class ReadFallbackPeerBookTests(unittest.TestCase):
         def window():
             with settings_lock:
                 held.set()
-                done.wait(5)
+                done.wait()
 
         threading.Thread(target=window, daemon=True).start()
-        held.wait(2)
+        waiting.happened(held)
         try:
             with self.assertRaises(TimeoutError):
                 self.book.peers()
@@ -841,7 +854,7 @@ class ReadFallbackPeerBookTests(unittest.TestCase):
         def window():
             with lock.inner:
                 held.set()
-                done.wait(5)
+                done.wait()
 
         def hook():
             from core import receiver
@@ -849,11 +862,13 @@ class ReadFallbackPeerBookTests(unittest.TestCase):
             result.append(book.group_input_allowed("a"))
 
         threading.Thread(target=window, daemon=True).start()
-        held.wait(2)
+        waiting.happened(held)
         thread = threading.Thread(target=hook, daemon=True)
         thread.start()
-        thread.join(0.2)
-        done.set()
+        try:
+            waiting.ended(thread)
+        finally:
+            done.set()
         self.assertEqual(result, [True], "the hook thread waited")
         self.assertEqual((self.reads, Counting.taken), (reads, taken))
 

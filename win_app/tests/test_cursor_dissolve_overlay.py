@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from core import cursor_dissolve, effects
-from core.tests import dissolve_raster_probe
+from core.tests import dissolve_raster_probe, waiting
 from PySide6.QtCore import QPointF, QRect
 from PySide6.QtWidgets import QApplication
 import effect_overlay
@@ -126,7 +126,7 @@ class CursorOverlayTests(unittest.TestCase):
     def test_watchdog_restores_even_if_qt_frame_timer_stops(self):
         self.arrive()
         self.overlay._timer.stop()
-        self.assertTrue(self.restored.wait(0.8))
+        self.assertTrue(waiting.happened(self.restored))
         self.assertFalse(self.reasons)
 
     def test_watchdog_retries_failed_restore_after_qt_frame_timer_stops(self):
@@ -143,7 +143,7 @@ class CursorOverlayTests(unittest.TestCase):
         self.arrive()
         self.overlay._timer.stop()
         with self.assertLogs("core.cursor_dissolve", "ERROR"):
-            self.assertTrue(self.restored.wait(1.5))
+            self.assertTrue(waiting.happened(self.restored))
         self.assertEqual(attempts, ["dissolve"] * 3)
         self.assertFalse(self.reasons)
         self.assertFalse(self.cursor.active)

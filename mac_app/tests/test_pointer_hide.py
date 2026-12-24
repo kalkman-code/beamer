@@ -14,6 +14,7 @@ from bridge import KVMController
 from pointer_hide import PointerHider
 from bridge_fakes import PAIRED_TOKEN, FakeClipboard, FakeClock, FakeQuartz, make_config, quiet_logger, stop_controller
 from fake_link import FakeLink, bring_up
+from core.tests import waiting
 
 
 class CountingQuartz(FakeQuartz):
@@ -151,7 +152,7 @@ class ControllerPointerTests(unittest.TestCase):
 
         self.controller.pointer.hide = hide_as_the_link_drops
         self.controller.set_redirecting(True)
-        failing.join(5)
+        waiting.ended(failing)
         self.assertFalse(failing.is_alive())
         self.assertFalse(self.controller.redirecting)
         self.assertEqual(self.hidden(), 0)
@@ -188,11 +189,7 @@ class DrivenPointerTests(unittest.TestCase):
         return len(CountingQuartz.hide_calls) - len(CountingQuartz.show_calls)
 
     def wait_shown(self):
-        for _ in range(200):
-            if self.hidden() == 0 and not self.idle.hidden:
-                return True
-            threading.Event().wait(0.005)
-        return False
+        return waiting.until(lambda: self.hidden() == 0 and not self.idle.hidden)
 
     def test_the_driver_letting_go_hides_it(self):
         self.controller.set_receiving(True)

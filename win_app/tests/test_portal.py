@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import portal
 from portal_fakes import FakeBus, vardict
+from core.tests import waiting
 
 
 class PlainTest(unittest.TestCase):
@@ -29,6 +30,13 @@ class PlainTest(unittest.TestCase):
 
 
 class RequestTest(unittest.TestCase):
+    def test_stopping_before_a_request_never_opens_a_new_dialog(self):
+        bus = FakeBus()
+        with self.assertRaises(portal.PortalError):
+            portal.Portal(bus, lambda: True).request(
+                "I", "Start", "osa{sv}", lambda token: ("/s", "", {"handle_token": ("s", token)}))
+        self.assertEqual(bus.made("Start"), [])
+
     def test_a_granted_request_returns_its_results(self):
         bus = FakeBus()
         bus.answers["CreateSession"] = (0, {"session_handle": "/session/1", "capabilities": 3})
@@ -81,6 +89,34 @@ class RequestTest(unittest.TestCase):
         with self.assertRaises(portal.PortalError):
             portal.Portal(bus, stopping.is_set).request("I", "Start", "osa{sv}", lambda token: ("/s", "", {"handle_token": ("s", token)}))
 
+    def waiting_on(self, *signals, code=None):
+        bus = FakeBus()
+        bus.answers["Start"] = None
+        for path, member in signals:
+            bus.emit(path, portal.SESSION, member, ())
+        if code is not None:
+            bus.emit("/org/freedesktop/portal/desktop/request/1_42/beamer1", portal.REQUEST, "Response", (code, {}))
+        return portal.Portal(bus).request("I", "Start", "osa{sv}",
+                                          lambda token: ("/s", "", {"handle_token": ("s", token)}),
+                                          timeout=2, session="/s")
+
+    def test_a_session_closed_under_its_dialog_ends_the_wait(self):
+        with self.assertRaises(portal.SessionClosed):
+            self.waiting_on(("/s", "Closed"))
+
+    def test_another_sessions_close_leaves_the_dialog_waiting(self):
+        with self.assertRaisesRegex(portal.PortalError, "had no answer"):
+            self.waiting_on(("/other", "Closed"))
+
+    def test_a_refusal_that_also_closes_the_session_is_still_a_refusal(self):
+        with self.assertRaises(portal.Refused):
+            self.waiting_on(("/s", "Closed"), code=1)
+
+    def test_an_answer_from_a_closed_session_is_not_taken_as_a_grant(self):
+        for code in (0, 2):
+            with self.subTest(code=code), self.assertRaises(portal.SessionClosed):
+                self.waiting_on(("/s", "Closed"), code=code)
+
     def test_a_missing_interface_is_version_zero(self):
         bus = FakeBus(versions={"org.freedesktop.portal.InputCapture": 2})
         client = portal.Portal(bus)
@@ -91,7 +127,7 @@ class RequestTest(unittest.TestCase):
 class NotifyTest(unittest.TestCase):
     def test_a_message_goes_to_the_notification_portal_in_place_of_the_last_and_the_bus_is_closed(self):
         bus = FakeBus()
-        portal.notify("Beamer", "Cannot switch", connect=lambda: bus).join(2)
+        portal.notify("Beamer", "Cannot switch", connect=lambda: bus).join(waiting.HANG_SECONDS)
         self.assertEqual(bus.calls, [(portal.NOTIFICATION, "AddNotification",
                                       ("alert", {"title": ("s", "Beamer"), "body": ("s", "Cannot switch")}))])
         self.assertTrue(bus.closed)
@@ -111,7 +147,7 @@ class NotifyTest(unittest.TestCase):
         bus.call = deliver
         portal.notify('Audio', 'Open Audio to answer', connect=lambda: bus,
                       activate=lambda action, token: received.append((action, token)),
-                      buttons=(('allow', 'Allow audio'),)).join(2)
+                      buttons=(('allow', 'Allow audio'),)).join(waiting.HANG_SECONDS)
         self.assertEqual(received, [('allow', None)])
         self.assertEqual(bus.calls[1], (portal.NOTIFICATION, 'RemoveNotification', (bus.calls[0][2][0],)))
         self.assertTrue(bus.closed)
@@ -119,13 +155,13 @@ class NotifyTest(unittest.TestCase):
     def test_a_portal_that_fails_or_a_bus_out_of_reach_costs_only_the_message(self):
         bus = FakeBus()
         bus.failures["AddNotification"] = portal.PortalError("No such interface")
-        portal.notify("Beamer", "x", connect=lambda: bus).join(2)
+        portal.notify("Beamer", "x", connect=lambda: bus).join(waiting.HANG_SECONDS)
         self.assertTrue(bus.closed)
 
         def unreachable():
             raise portal.PortalError("Could not reach the session bus")
 
-        portal.notify("Beamer", "x", connect=unreachable).join(2)
+        portal.notify("Beamer", "x", connect=unreachable).join(waiting.HANG_SECONDS)
 
 
 class TokenStoreTest(unittest.TestCase):

@@ -6,9 +6,11 @@ import unittest
 from unittest import mock
 
 from core import protocol, receiver
+from core.tests import made_up_time
 from core.tests.responder_harness import B, C, D, HERE, Initiator, Machine, entry, wait_for
 
 
+@made_up_time.each_test
 class IndependentSources(unittest.TestCase):
     def setUp(self):
         self.enabled = True

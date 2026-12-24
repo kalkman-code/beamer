@@ -10,10 +10,11 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import time
 
 from core import protocol, feature_flags
 from core.app_version import read_app_version
-from core.secure_desktop import CachedSource, GrantPolicy, create_receiver
+from core.secure_desktop import CachedSource, create_receiver
 import secure_desktop_win as native
 
 MAX_STORE_BYTES = 1024 * 1024
@@ -97,67 +98,14 @@ def read_json(path):
     return json.loads(value)
 
 
-def make_grant(settings, source_path, peer_ids):
-    if (not isinstance(settings, dict) or protocol.read_id(settings.get("machine_id")) is None
-            or not peer_ids or len(set(peer_ids)) != len(peer_ids)):
-        raise ValueError("Select existing paired desktop peers")
-    peers = settings.get("peers")
-    if not isinstance(peers, list):
-        raise ValueError("Invalid pairing settings")
-    grants = []
-    for ident in peer_ids:
-        matches = [p for p in peers if isinstance(p, dict) and p.get("id") == ident]
-        if len(matches) != 1:
-            raise ValueError("Selected peer is not uniquely paired")
-        peer = matches[0]
-        if (protocol.read_id(ident) is None or ident == settings["machine_id"]
-                or not protocol.is_paired_token(peer.get("token"))
-                or peer.get("platform") not in ("windows", "macos", "linux")
-                or peer.get("allow_drive") is not True or peer.get("in_use", True) is not True
-                or peer.get("from_1_4") is True):
-            raise ValueError("Selected peer is not eligible for secure input")
-        grants.append({"id": ident, "token": peer["token"], "platform": peer["platform"],
-                       "in_use": True, "allow_drive": True})
-    payload = {"machine_id": settings["machine_id"], "name": own_name(settings),
-               "source_settings": str(source_path), "peers": grants}
-    GrantPolicy(payload, lambda: settings, app_version=PROFILE_APP_VERSION)
-    return payload
-
-
-def enrol(source, peers):
-    require_enabled()
-    require_installed_binary()
-    if not shell32.IsUserAnAdmin():
-        raise PermissionError("Administrator approval is required")
-    source = require_plain_path(source)
-    payload = make_grant(read_json(source), source, peers)
-    write_grant(payload)
-
-
-def update_grants(previous, settings, source_path, peer_ids, *, approve):
-    """Change only selected pins; unrelated pins never refresh from user settings."""
-    if (not peer_ids or len(set(peer_ids)) != len(peer_ids)
-            or any(protocol.read_id(ident) is None for ident in peer_ids)):
-        raise ValueError("Select existing paired desktop peers")
-    if previous is not None:
-        GrantPolicy(previous, lambda: settings, app_version=PROFILE_APP_VERSION)
-    if approve:
-        selected = make_grant(settings, source_path, peer_ids)
-        if previous is None:
-            return selected
-        if (previous["machine_id"] != selected["machine_id"]
-                or Path(previous["source_settings"]) != Path(selected["source_settings"])):
-            raise ValueError("Remove existing grants before changing the pairing source")
-        remaining = [p for p in previous["peers"] if p["id"] not in peer_ids]
-        payload = {**previous, "peers": remaining + selected["peers"]}
-    else:
-        if previous is None or not set(peer_ids).issubset({p["id"] for p in previous["peers"]}):
-            raise ValueError("Selected peer has no secure input grant")
-        payload = {**previous, "peers": [p for p in previous["peers"] if p["id"] not in peer_ids]}
-        if not payload["peers"]:
-            return None
-    GrantPolicy(payload, lambda: settings, app_version=PROFILE_APP_VERSION)
-    return payload
+def _when_free(change):
+    for attempt in range(20):
+        try:
+            return change()
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or attempt == 19:
+                raise
+            time.sleep(0.05)
 
 
 def write_grant(payload):
@@ -167,7 +115,7 @@ def write_grant(payload):
     from secure_store_acl import protect_file, require_protected_acl
     require_protected_acl(folder)
     if payload is None:
-        (folder / "grants.dat").unlink()
+        _when_free((folder / "grants.dat").unlink)
         return
     encrypted = protect(json.dumps(payload, separators=(",", ":")).encode())
     temporary = None
@@ -178,40 +126,34 @@ def write_grant(payload):
             handle.flush()
             os.fsync(handle.fileno())
         protect_file(temporary)
-        os.replace(temporary, folder / "grants.dat")
+        _when_free(lambda: os.replace(temporary, folder / "grants.dat"))
     finally:
         if temporary and temporary.exists():
             temporary.unlink()
 
 
-def read_grant():
+def read_sealed_grant(*, missing_ok=False):
     from secure_store_acl import require_protected_acl
     folder = require_plain_path(state_directory())
     require_protected_acl(folder)
     path = require_plain_path(folder / "grants.dat")
+    if missing_ok:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return None
     require_protected_acl(path)
     with path.open("rb") as handle:
         encrypted = handle.read(MAX_STORE_BYTES + 1)
+    if not 0 < len(encrypted) <= MAX_STORE_BYTES:
+        raise ValueError("Invalid secure trust data")
+    return encrypted
+
+
+def decode_grant(encrypted, policy_type):
     payload = json.loads(unprotect(encrypted))
-    GrantPolicy(payload, lambda: {}, app_version=PROFILE_APP_VERSION)
+    policy_type(payload, lambda: {}, app_version=PROFILE_APP_VERSION)
     return payload
-
-
-def change_grants(source, peers, *, approve):
-    if approve:
-        require_enabled()
-    require_installed_binary()
-    if not shell32.IsUserAnAdmin():
-        raise PermissionError("Administrator approval is required")
-    try:
-        previous = read_grant()
-    except FileNotFoundError:
-        previous = None
-    if approve:
-        source = require_plain_path(source)
-    payload = update_grants(previous, read_json(source) if approve else None, source, peers, approve=approve)
-    write_grant(payload)
-    return [p["id"] for p in payload["peers"]] if payload else []
 
 
 def source_stamp(source):
@@ -230,29 +172,39 @@ def own_name(settings):
     return host if protocol.valid_name(host) else "Windows"
 
 
-def load_policy():
-    payload = read_grant()
+def policy_from(payload, policy_type, *, check_store=None):
     source = require_plain_path(Path(payload["source_settings"]))
-    settings = CachedSource(lambda: read_json(source), lambda: source_stamp(source))
+
+    def stamp():
+        if check_store is not None:
+            check_store()
+        return source_stamp(source)
+
+    settings = CachedSource(lambda: read_json(source), stamp)
     try:
         payload = dict(payload, name=own_name(settings()))
     except Exception:
         pass  # An unreadable source confers no authority anyway; the stored name stays.
-    return GrantPolicy(payload, settings, app_version=PROFILE_APP_VERSION)
+    return policy_type(payload, settings, app_version=PROFILE_APP_VERSION)
 
 
-def firewall_scope():
-    payload = read_grant()
+def scope_from(payload, policy_type):
     source = require_plain_path(Path(payload["source_settings"]))
-    policy = GrantPolicy(payload, lambda: read_json(source), app_version=PROFILE_APP_VERSION)
+    policy = policy_type(payload, lambda: read_json(source), app_version=PROFILE_APP_VERSION)
     return {"source_settings": str(source), "peer_ids": [p["id"] for p in policy.peers()],
-            "granted_ids": [p["id"] for p in payload["peers"]]}
+            "granted_ids": [p["id"] for p in payload["peers"]],
+            "granted_pairings": [f'{p["id"]} {protocol.read_id(p["pairing_id"]).hex()}' for p in payload["peers"]]}
 
 
 def require_enabled():
     # Elevated manager/SCM entry points must not bypass the unqualified UI gate.
     if feature_flags.SECURE_DESKTOP_SERVICE_ENABLED is not True:
         raise PermissionError("Secure input is not available in this build")
+
+
+def input_available():
+    return native.secure_desktop_available() and (
+        feature_flags.SECURE_SIGN_IN_TYPING_ENABLED is True or native.someone_signed_in())
 
 
 def run_worker(stop_name):
@@ -266,18 +218,18 @@ def run_worker(stop_name):
         raise PermissionError("Secure input requires the active console session")
     if native.desktop_name(native.u32.GetThreadDesktop(native.k32.GetCurrentThreadId())) != "Winlogon":
         raise PermissionError("Secure input requires the Winlogon desktop")
+    from secure_service_keys import load_policy
     policy = load_policy()
     stop = open_worker_stop_event(stop_name)
     injector = native.SecureInjector()
     responder = create_receiver(policy, injector=injector, desktop=native,
-                                available=native.secure_desktop_available,
+                                available=input_available,
                                 status_callback=lambda *_: None)
     try:
         responder.start(native.SECURE_PORT)
         while not stop.is_set() and session == native.active_console_session():
             # A listener with no authenticated links must still notice grant removal.
             responder.peers_changed()
-            import time
             time.sleep(0.2)
     finally:
         responder.stop()
@@ -288,44 +240,46 @@ def run_worker(stop_name):
 
 def main(argv=None):
     logging.disable(logging.CRITICAL)
+    os.environ.pop("RESOURCEPATH", None)
     parser = argparse.ArgumentParser(description="Beamer secure desktop administrator utility")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--service", action="store_true")
     mode.add_argument("--worker", action="store_true")
-    mode.add_argument("--enrol", action="store_true")
+    mode.add_argument("--retire", action="store_true")
     mode.add_argument("--approve", action="store_true")
     mode.add_argument("--revoke", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--can-start", action="store_true")
     mode.add_argument("--firewall-scope", action="store_true")
+    mode.add_argument("--grant-source", action="store_true")
     parser.add_argument("--settings", type=Path)
     parser.add_argument("--peer-id", nargs="+")
     parser.add_argument("--stop-event")
     args = parser.parse_args(argv)
     try:
         if args.firewall_scope:
-            require_enabled()
-            require_installed_binary()
-            if not shell32.IsUserAnAdmin():
-                raise PermissionError("Administrator approval is required")
-            # The manager needs the protected source and selected IDs, never pairing tokens.
-            print(json.dumps(firewall_scope()))
+            import secure_service_keys
+            print(json.dumps(secure_service_keys.firewall_scope()))
+            return 0
+        if args.grant_source:
+            import secure_service_keys
+            print(json.dumps({"source_settings": secure_service_keys.grant_source()}))
             return 0
         if args.can_start:
             return 0 if feature_flags.SECURE_DESKTOP_SERVICE_ENABLED is True else 1
         if args.check:
             print("Secure desktop executable loaded; no service or input started")
             return 0
-        if args.enrol:
-            if args.settings is None or not args.peer_id:
-                raise ValueError("Select paired desktop peers and their settings file")
-            enrol(args.settings, args.peer_id)
-            print("Secure input grants replaced")
+        if args.retire:
+            import secure_service_keys
+            print(json.dumps(secure_service_keys.retire_legacy()))
             return 0
         if args.approve or args.revoke:
-            if not args.peer_id or (args.approve and args.settings is None):
-                raise ValueError("Select paired desktop peers")
-            approved = change_grants(args.settings, args.peer_id, approve=args.approve)
+            if not args.peer_id or len(args.peer_id) != 1 or (args.approve and args.settings is None):
+                raise ValueError("Select one paired computer")
+            import secure_service_keys
+            approved = (secure_service_keys.approve(args.settings, args.peer_id[0]) if args.approve
+                        else secure_service_keys.revoke(args.peer_id[0]))
             # IDs alone are public metadata for the administrator manager, never tokens.
             print(json.dumps(approved))
             return 0

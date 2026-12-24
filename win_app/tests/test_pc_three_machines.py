@@ -515,6 +515,12 @@ class HeaderResponseTests(WindowTests):
         with mock.patch.object(self.window, "sender", sender), mock.patch.object(self.window, "server", server):
             self.assertEqual(self.window._header_response_time(), ("Sea", 42, True))
 
+    def test_only_a_pc_too_old_to_send_sound_says_so_to_the_others(self):
+        for limit in ("windows_11_required", ""):
+            service = SimpleNamespace(offered=True, sound_limit=limit)
+            with self.subTest(limit=limit), mock.patch.object(self.window, "audio_service", service):
+                self.assertEqual("sound_needs_windows_11" in self.window._identity()["caps"], bool(limit))
+
     def test_windows_identity_advertises_ping_response_measurements(self):
         caps = self.window._identity()["caps"]
         # The native file-drag adapter takes the sixteenth capability slot from ping_rtt.

@@ -25,6 +25,16 @@ class InputBlockedMessageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             input_blocked.message("lock")
 
+    def test_clear_is_not_a_notice_and_must_be_exact(self):
+        clear = input_blocked.clear_message()
+        self.assertTrue(input_blocked.is_clear(clear))
+        self.assertIsNone(input_blocked.read(clear))
+        for payload in (None, {}, {"type": "other", "data": clear["data"]},
+                        {"type": input_blocked.MESSAGE, "data": {"kind": "clear", "app": "x"}},
+                        input_blocked.message("system", "x")):
+            with self.subTest(payload=payload):
+                self.assertFalse(input_blocked.is_clear(payload))
+
     def test_app_name_is_printable_and_bounded(self):
         message = input_blocked.message("admin", "Bad\x00\x1bname" + "y" * 100)
         self.assertEqual(message["data"]["app"], "Badname" + "y" * 57)

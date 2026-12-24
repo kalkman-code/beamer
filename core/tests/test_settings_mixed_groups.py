@@ -6,6 +6,7 @@ import time
 import unittest
 
 from core import settings_sync
+from core.tests import made_up_time
 from core.tests.settings_behaviour import IDS, fixture
 from core.tests.test_settings_per_key_desks import CHOICES
 from core.tests.test_settings_per_key_review import FOURTH, RoutedDesks
@@ -93,6 +94,7 @@ class Group(RoutedDesks):
         return seen[0]
 
 
+@made_up_time.each_test
 class MixedWithOnePointFiveOne(unittest.TestCase):
     """A Mac and a PC on 1.5.2 and a PC still on 1.5.1, every pair linked, Same on everywhere."""
 
@@ -146,6 +148,7 @@ class MixedWithOnePointFiveOne(unittest.TestCase):
         self.group.agree(OLD_KEYS)
 
 
+@made_up_time.each_test
 class OldMachineTurnsItOn(unittest.TestCase):
     """Same off everywhere; a person turns it on on the 1.5.1 machine, which sends no groups."""
 
@@ -169,6 +172,7 @@ class OldMachineTurnsItOn(unittest.TestCase):
                                  {"glow_colour": "mono", "trigger_style": "hold"})
 
 
+@made_up_time.each_test
 class TwoAtOnce(unittest.TestCase):
     """A person on each of two machines changes a shared value in the same moment: both messages are
     in flight before either lands."""
@@ -205,6 +209,7 @@ class TwoAtOnce(unittest.TestCase):
         self.assertEqual(self.group.shared(0, ("trigger_style",)), {"trigger_style": "hold"})
 
 
+@made_up_time.each_test
 class FourDesks(unittest.TestCase):
     def setUp(self):
         # A fourth desk for this case only: IDS is shared, and other suites assert on its length.
@@ -246,6 +251,7 @@ class FourDesks(unittest.TestCase):
             self.assertEqual(self.group.shared(index), expected, f"desk {index}")
 
 
+@made_up_time.each_test
 class PairedAgain(unittest.TestCase):
     def setUp(self):
         self.group = Group(self, ("mac", "win", "win"))

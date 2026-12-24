@@ -318,6 +318,11 @@ def side_contacts(own, peer):
     return joined
 
 
+def third_share(side, screen, target):
+    size = "h" if side in ("left", "right") else "w"
+    return min(screen[size] / len(PARTS), target[size]) / 2
+
+
 def _overlaps(a, b, tolerance=0):
     return (min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"]) > tolerance
             and min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"]) > tolerance)
@@ -1000,7 +1005,7 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
             origin, length = (screen["y"], screen["h"]) if side in ("left", "right") else (screen["x"], screen["w"])
             for third, part in enumerate(PARTS):
                 overlap = min(end, origin + (third + 1) * length / 3) - max(start, origin + third * length / 3)
-                if overlap + 1e-9 < length / 6:
+                if overlap + 1e-9 < third_share(side, screen, target):
                     continue
                 key = (screen["display"], side, part)
                 if _drawn_over(drawn_spans, key, peer):
@@ -1092,7 +1097,7 @@ def compile_layout(settings, layout, moved=None, capable=(), now=None, platform=
                         continue
                     low = origin + part_index * length / 3
                     high = origin + (part_index + 1) * length / 3
-                    if min(end, high) - max(start, low) + 1e-9 >= length / 6:
+                    if min(end, high) - max(start, low) + 1e-9 >= third_share(side, screen, target):
                         assigned.append(part)
                 touched.update(assigned)
                 kept = [part for part in assigned if part in intent["thirds"]]

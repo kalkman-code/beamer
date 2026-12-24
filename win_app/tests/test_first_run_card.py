@@ -21,6 +21,7 @@ import app_config
 import kvm_bridge_win as kvm
 import pages_win
 import theme
+from input_blocker import ForegroundBlocker
 from test_settings_layout_acceptance import SyntheticWindow, write_synthetic_settings
 
 WIDTH, HEIGHT = 900, 640
@@ -318,22 +319,23 @@ class WindowsSetupTests(CardBase):
 
     def test_blocked_administrator_input_offers_the_existing_approval(self):
         window = self.window
+        blocker = ForegroundBlocker(hwnd=1)
         with mock.patch.object(kvm.blocked_input, "still_blocking", return_value=True), \
                 mock.patch.object(window, "blocked_input", create=True) as guard, \
                 mock.patch.object(window, "_set_admin_mode") as admin:
             guard.blocked.return_value = True
-            window._on_input_blocked(object(), "system")
+            window._on_input_blocked(blocker, "system")
             self.assertIsNone(getattr(window, "_admin_input_offer", None))
-            window._on_input_blocked(object(), "admin")
+            window._on_input_blocked(blocker, "admin")
             offer = window._admin_input_offer
             self.assertEqual(offer.text(), "This window needs administrator control")
-            window._on_input_blocked(object(), "admin")
+            window._on_input_blocked(blocker, "admin")
             self.assertIs(window._admin_input_offer, offer)
             admin.assert_not_called()
             self.click(offer.escapeButton())
             self.assertIsNone(window._admin_input_offer)
             admin.assert_not_called()
-            window._on_input_blocked(object(), "admin")
+            window._on_input_blocked(blocker, "admin")
             offer = window._admin_input_offer
             turn_on = next(button for button in offer.buttons() if button.text() == "Turn on")
             self.click(turn_on)

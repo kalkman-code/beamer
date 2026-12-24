@@ -10,6 +10,7 @@ from core import beam, beam_wire, owner, protocol
 from core.beam_runtime import BeamRuntime
 from core.beam_store import BeamStore
 from core.tests.test_beam_native import Backend, action
+from core.tests import made_up_time, waiting
 
 
 OWNER = protocol.id_text(bytes(range(16)))
@@ -28,6 +29,7 @@ def nested(steps, depth, branch='then'):
     return steps
 
 
+@made_up_time.each_test
 class ContinuationGateTests(unittest.TestCase):
     def test_terminal_structure_is_allowed_at_each_supported_branch_depth(self):
         for depth in range(5):
@@ -74,7 +76,7 @@ class ContinuationGateTests(unittest.TestCase):
                     try:
                         self.assertEqual(runtime.invoke_local(SET, ACTION,
                             complete=lambda result: (results.append(result), done.set())), 'accepted')
-                        self.assertTrue(done.wait(1))
+                        self.assertTrue(waiting.happened(done))
                         self.assertEqual(results[0].status, 'unsupported_context')
                         self.assertEqual(backend.events, [])
                     finally:

@@ -4,8 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from core.update_runtime import InstallJob
+from core.tests import made_up_time
 
 
+@made_up_time.each_test
 class UpdateRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.queue = []

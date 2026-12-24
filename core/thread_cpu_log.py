@@ -8,6 +8,8 @@ import platform
 import threading
 import time
 
+from core import log_repeat
+
 if os.name != "nt":
     import resource
 
@@ -196,14 +198,22 @@ def start(logger: logging.Logger, interval=600.0):
         stop_event = threading.Event()
 
         def run():
-            try:
-                previous = _sample()
-                while not stop_event.wait(interval):
-                    current = _sample()
+            def sample():
+                try:
+                    return _sample()
+                except Exception as error:
+                    logger.info("thread cpu sampler stopped: %s", error)
+                    return None
+
+            previous = sample()
+            while not stop_event.wait(interval):
+                log_repeat.flush_all()
+                if previous is None:
+                    continue
+                current = sample()
+                if current is not None:
                     logger.info(_format_line(interval, previous, current))
-                    previous = current
-            except Exception as error:
-                logger.info("thread cpu sampler stopped: %s", error)
+                previous = current
 
         thread = threading.Thread(target=run, name="Beamer-thread-cpu", daemon=True)
         _handle = Handle(thread, stop_event)

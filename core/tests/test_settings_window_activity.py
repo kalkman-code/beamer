@@ -153,6 +153,7 @@ class MacWindowAdapterTests(unittest.TestCase):
                            {'AppKit': SimpleNamespace(NSWindowOcclusionStateVisible=2),
                             'Quartz': SimpleNamespace(CGSessionCopyCurrentDictionary=self.read_session)})
         self.window = cls()
+        self.window.controller = Mock()
         self.window.window = SimpleNamespace(
             isVisible=lambda: self.state['visible'], isMiniaturized=lambda: self.state['minimised'],
             occlusionState=lambda: self.state['occlusion'])
@@ -339,6 +340,8 @@ class QtWindowAdapterTests(unittest.TestCase):
         app._sync_mobile_services = Mock()
         app._refresh_crossing_exclusion_status = Mock()
         app._refresh_tray_state = Mock()
+        app._find_late_tray = Mock()
+        app._follow_session = Mock()
         app._request_window_refresh = Mock()
         app.config_path = Path('/synthetic/settings.json')
         app.settings_watcher = SimpleNamespace(files=lambda: [], directories=lambda: [str(app.config_path.parent)])

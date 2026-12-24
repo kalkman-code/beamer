@@ -1,3 +1,5 @@
+from core import key_names
+
 SPECIAL_KEY_NAMES = {
     0x24: "enter",
     0x30: "tab",
@@ -146,7 +148,7 @@ KEY_TITLES = {
 
 
 def key_title(name):
-    return KEY_TITLES.get(name, name.replace("_", " ").title())
+    return key_names.shown(KEY_TITLES.get(name, name.replace("_", " ").title()))
 
 
 # The symbol printed on a Mac's modifier keys, for a key drawn as a cap.

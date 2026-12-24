@@ -1,11 +1,13 @@
 """Crossing's retained controls, arranged as one scrolling document."""
 
-from PySide6.QtCore import QObject, QTimer, Qt
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QIntValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout, QSizePolicy, QScrollArea, QSpinBox, QComboBox, QLineEdit
+from shiboken6 import isValid
 
 from core.i18n import N_, tr
 from core import crossing_resistance, peerlist, protocol, crossing_state, drawn, edge_segments, feature_flags, identify_screens, profiles, screen_names, screen_options, screen_sizes, ways
+from core.map_viewport import map_height
 from crossing_ledger import _Flow
 from crossing_page_qt import CrossingPage
 from grouped_settings import (SectionPanel, OptionRow, ChildWell, GroupCaption, DisclosureRow, details,
@@ -260,7 +262,8 @@ class SegmentControlsBar(QWidget):
         seg_options = []
         for seg in segs:
             idx = seg['index']
-            desc = edge_segments.describe_segment(seg, peer_labels=self.atlas.labels, short=True)
+            desc = (edge_segments.describe_segment(seg, peer_labels=self.atlas.labels, short=True)
+                    if self.atlas.segment_crosses(display, side, seg['span']) else tr('Blocked'))
             span_txt = edge_segments.format_span_percent(seg['span'])
             seg_options.append((str(idx), tr('{index}: {span} · {state}').format(
                 index=idx + 1, span=span_txt, state=desc)))
@@ -296,6 +299,26 @@ class SegmentControlsBar(QWidget):
                 self.divider_label.setText(tr('Divider {percent}%').format(percent=pct))
             else:
                 self.divider_label.setText(tr('Divider {index}: {percent}%').format(index=b_idx + 1, percent=pct))
+
+
+class _MapHeight(QObject):
+
+    def __init__(self, viewport, canvas):
+        super().__init__(viewport)
+        self.canvas = canvas
+        self.fit(viewport.height())
+        viewport.installEventFilter(self)
+
+    def fit(self, view_height):
+        height = map_height(view_height)
+        if isValid(self.canvas) and self.canvas.height() != height:
+            self.canvas.setFixedHeight(height)
+
+    @theme.qt_override
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            self.fit(watched.height())
+        return False
 
 
 class GroupedCrossingPage(CrossingPage):
@@ -345,13 +368,19 @@ class GroupedCrossingPage(CrossingPage):
         self.map_controls = previous.map_controls
         self.map_controls.setMinimumHeight(0)
         self.map_controls.setMaximumHeight(16777215)
-        owner.atlas_canvas.setFixedHeight(288)
+        self._map_height = _MapHeight(self.scroll.viewport(), owner.atlas_canvas)
         self.mapping_tools = previous.mapping_tools
         self.mapping_tools_layout = previous.mapping_tools_layout
         map_panel = self._section('map', tr('Map'), '')
+        map_actions = _Flow(gap=8)
+        map_panel.heading.addLayout(map_actions)
         for button in (owner.identify_button, owner.fit_map_button, owner.match_real_sizes_button):
-            map_panel.heading.addWidget(widgets.detach_widget(button), 0, Qt.AlignmentFlag.AlignVCenter)
+            map_actions.addWidget(widgets.detach_widget(button))
             button.show()
+        self.match_sizes_note = widgets.label('', 'note', wrap=True)
+        self.match_sizes_row = map_panel.add(OptionRow(content=self.match_sizes_note))
+        self.match_sizes_note.hide()
+        self.match_sizes_row.refresh_visibility()
         map_panel.add(OptionRow(content=owner.profile_note))
 
         # Quiet status banners shown only when Advanced edges / upgrade notice / shared custom zones apply.
@@ -436,7 +465,7 @@ class GroupedCrossingPage(CrossingPage):
         self.resistance_editing = False
         self.resistance_settings = crossing_resistance.normalise(None)
         self.resistance_panel = _column()
-        self.resistance_caption = widgets.label(tr("Click a crossing. Shift-click to select more."), "note")
+        self.resistance_caption = widgets.label(tr("Click a crossing. Shift-click to select more."), "note", wrap=True)
         self.resistance_panel.layout().addWidget(self.resistance_caption)
         distance_controls = QWidget()
         distance_controls.setProperty("vernier", "plain")
@@ -584,6 +613,7 @@ class GroupedCrossingPage(CrossingPage):
         edges.add(owner.crossing_wrap_module)
         edges.add(OptionRow(content=owner.crossing_wrap_summary))
         self.own_screens_row = edges.add(_switch(owner.own_screens_switch))
+        owner.own_screens_switch.toggled.connect(self._refresh_resistance_editor)
         attach_note(self.own_screens_row, owner.own_screens_note)
         drag = edges.add(_switch(owner.own_screens_drag_bypass_switch))
         attach_note(drag, owner.own_screens_drag_bypass_note)
@@ -671,6 +701,11 @@ class GroupedCrossingPage(CrossingPage):
         self.back_shortcut = QShortcut(QKeySequence('Alt+Left'), self)
         self.back_shortcut.activated.connect(self.collapse_all)
         self.refresh_states()
+
+    def show_match_note(self, message):
+        self.match_sizes_note.setText(message)
+        self.match_sizes_note.setVisible(bool(message))
+        self.match_sizes_row.refresh_visibility()
 
     @staticmethod
     def _banner_row(text, actions, *, tone='signal'):
@@ -862,13 +897,20 @@ class GroupedCrossingPage(CrossingPage):
         self.extracted_rows[w.shortcut_module] = [same, row]
 
     def resistance_value(self, key):
+        if not crossing_resistance.editable(key, self.owner._config):
+            return None
         return self.resistance_settings["distances"].get(key, getattr(self.owner._config, "crossing_resistance_px", 120))
 
     def _save_resistance_selection(self):
+        selected = tuple(key for key in self.resistance_selection if self.resistance_value(key) is not None)
+        if not self.resistance_editing or not selected:
+            return
         self.owner._profile_event(crossing_state.set_crossing_resistance, None,
-                                  tuple(self.resistance_selection), self.edge_distance.value())
+                                  selected, self.edge_distance.value())
 
     def select_resistance(self, key, extend):
+        if extend and self.resistance_value(key) is None:
+            return
         self.selected_screen = None
         self._refresh_screen_editor()
         if extend:
@@ -887,17 +929,13 @@ class GroupedCrossingPage(CrossingPage):
         self.same_resistance.setChecked(same)
         self.same_resistance.blockSignals(False)
         self.resistance_editing = not same and not self.owner._profile_remote() and not atlas.read_only
-        selected = self.resistance_selection
-        selected.intersection_update(key for key, _start, _end in atlas.resistance_segments())
+        self.resistance_selection, caption = crossing_resistance.map_selection(
+            self.resistance_selection, atlas.resistance_segments(), config)
         self.resistance_panel.setVisible(self.resistance_editing)
-        self.resistance_value_row.setVisible(bool(selected))
-        if selected:
-            distances = {self.resistance_value(key) for key in selected}
-            self.edge_distance.setValue(min(distances))
-            self.resistance_caption.setText(tr("Selected crossings") if len(selected) > 1
-                                           else tr("Selected crossing"))
-        else:
-            self.resistance_caption.setText(tr("Click a crossing. Shift-click to select more."))
+        self.resistance_value_row.setVisible(bool(self.resistance_selection))
+        self.resistance_caption.setText(caption)
+        if self.resistance_selection:
+            self.edge_distance.setValue(min(self.resistance_value(key) for key in self.resistance_selection))
         atlas.update()
 
     def select_screen(self, machine, display):

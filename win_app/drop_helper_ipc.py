@@ -28,6 +28,7 @@ import win32security
 from core.drop_helper_protocol import MAX_FRAME, decode, encode
 
 KERNEL = ctypes.WinDLL('kernel32', use_last_error=True)
+HELPER_EXIT_SECONDS = 3
 for _name in ('GetNamedPipeClientProcessId', 'GetNamedPipeServerProcessId'):
     _function = getattr(KERNEL, _name)
     _function.argtypes = [wt.HANDLE, ctypes.POINTER(wt.ULONG)]
@@ -235,6 +236,18 @@ class Channel:
             self.pipe.Close()
 
 
+def end_job(job):
+    deadline = time.monotonic() + HELPER_EXIT_SECONDS
+    try:
+        while (win32job.QueryInformationJobObject(job, win32job.JobObjectBasicAccountingInformation)['ActiveProcesses']
+               and time.monotonic() < deadline):
+            time.sleep(0.05)
+    except (OSError, pywintypes.error):
+        pass
+    finally:
+        job.Close()
+
+
 class DropHelper:
     def __init__(self):
         self.token = medium_token()
@@ -339,11 +352,11 @@ class DropHelper:
                         token.Close()
                 finally:
                     process.Close()
-                self.ready.set()
                 threading.Thread(target=self._write, name='Beamer-drop-state', daemon=True).start()
+                self.ready.set()
             while not self.closed.is_set():
                 self.events.put_nowait(self.channel.read())
-        except (OSError, pywintypes.error, ValueError, queue.Full) as error:
+        except (OSError, pywintypes.error, RuntimeError, ValueError, queue.Full) as error:
             self.error = str(error)
             self._wake()
 
@@ -385,7 +398,8 @@ class DropHelper:
         self._wake()
         # Closing the job kills every helper descendant even if its event loop is stuck in OLE.
         with self.close_lock:
-            for name in ('job', 'process', 'pipe', 'token'):
+            job, self.job = self.job, None
+            for name in ('process', 'pipe', 'token'):
                 handle = getattr(self, name, None)
                 if handle is not None:
                     try:
@@ -396,3 +410,9 @@ class DropHelper:
                     except (OSError, pywintypes.error):
                         pass
                     setattr(self, name, None)
+            if job is not None:
+                self.finishing = threading.Thread(target=end_job, args=(job,), name='Beamer-drop-exit', daemon=False)
+                try:
+                    self.finishing.start()
+                except RuntimeError:
+                    end_job(job)

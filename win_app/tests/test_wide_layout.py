@@ -19,6 +19,7 @@ import diagram
 import theme
 import tokens
 import widgets
+from core.tests import waiting
 
 
 class WideLayoutTests(unittest.TestCase):
@@ -97,7 +98,7 @@ class WindowsPageWidthTest(unittest.TestCase):
         page = self.window.stack.currentWidget()
         scroll = page if isinstance(page, QScrollArea) else page.findChild(QScrollArea)
         fit = getattr(scroll, 'column_fit', None)
-        deadline = time.perf_counter() + 2
+        deadline = time.perf_counter() + waiting.HANG_SECONDS
         while True:
             QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
             self.app.processEvents()

@@ -55,6 +55,7 @@ from core import keyboard_sync
 from core import keytable
 from core.capture_types import MacDeadKeys
 from core import link as link_module
+from core.secure_link import ServiceKeyLink
 from core import local_screens as local_screens_module
 from core import display_peer_runtime
 from core import owner as owner_module
@@ -139,6 +140,8 @@ CROSSING_RETRY_SECONDS = 30.0
 # The shortest gap between two identical "crossing held by app" log lines.
 APP_HOLD_LOG_SECONDS = 60.0
 TAP_HID_STALL_SECONDS = 2.0
+SECURE_INPUT_MAX_AGE_SECONDS = 0.25
+SESSION_CHECK_SECONDS = 0.5
 # The HID event time is rebuilt from an age read a moment before this process's own clock, so an
 # event the tap has had can come out a few milliseconds newer than the tap's stamp for it.
 TAP_HID_CLOCK_SLACK_SECONDS = 0.25
@@ -280,6 +283,10 @@ class QuartzEventTranslator:
             return KeyResult(is_trigger, False, False, [])
         self._momentum_cancelled = True
         self._in_momentum = False
+        flags = quartz.CGEventGetFlags(event)
+        if flags:
+            self.modifier_down.difference_update(
+                [code for code in self.modifier_down if not flags & self.modifier_flags.get(code, 0)])
         is_down = event_type == quartz.kCGEventKeyDown
         is_repeat = bool(
             quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventAutorepeat)
@@ -838,18 +845,26 @@ class KVMController:
         desktop_bounds=None,
         book=None,
         identity=None,
-        link_factory=link_module.OutboundLink,
+        link_factory=ServiceKeyLink,
         hardware=None,
         wifi_check=None,
         audio_service=None,
         audio_approvals_store=None,
+        speaker_mute_store=None,
         headless_service=None,
         portal_peek_service=None,
         app_beam_service=None,
         video_service=None,
         awdl_controller=None,
+        awdl_marker=None,
+        secure_input=None,
     ):
         self.cfg = cfg
+        self._secure_input = secure_input or (
+            desktop_mac.secure_input_enabled if quartz is Quartz else lambda: False)
+        self._secure_input_on = False
+        self._secure_input_at = float("-inf")
+        self._session_checked_at = float("-inf")
         self.audio_service = audio_service
         self.headless_service = headless_service
         self.portal_peek_service = portal_peek_service
@@ -865,7 +880,8 @@ class KVMController:
             from core.audio_service import AudioService
             self.audio_service = AudioService(platform="macos", wifi_check=wifi_check,
                                               notice=lambda message: self._alert("Beamer", message),
-                                              approvals_store=audio_approvals_store)
+                                              approvals_store=audio_approvals_store,
+                                              mute_store=speaker_mute_store)
         frame_clock.set_divisor(effects.frame_divisor(cfg.crossing.get("frame_rate")))
         self.logger = logger or logging.getLogger("Beamer")
         self.quartz = quartz
@@ -1060,6 +1076,7 @@ class KVMController:
                 enabled=bool(getattr(cfg, "disable_awdl_while_linked", False)),
                 logger=self.logger,
                 on_status_change=lambda _snapshot: self._on_awdl_status_change(),
+                marker_path=awdl_marker,
             )
         )
         self.link_factory = link_factory
@@ -1151,6 +1168,7 @@ class KVMController:
         self._last_peer = None
         self._reconnected_setup_peers = set()
         self._missing_media_grant_peers = set()
+        self.session_away = False
         self._sync_links()
         self.crossing = self._crossing_engine()
 
@@ -1198,7 +1216,7 @@ class KVMController:
                 changed()
             else:
                 responder.clipboard_channel.forget()
-        self._clipboard_progress({'state': 'idle', 'direction': '', 'done': 0, 'total': 0, 'detail': 'Clipboard settings saved.'})
+        self._clipboard_progress({'state': 'idle', 'direction': '', 'done': 0, 'total': 0, 'detail': N_('Clipboard settings saved.')})
         with self._owner_lock:
             self.owner.clipboard_settings_changed(send_enabled=send_enabled)
 
@@ -2579,7 +2597,7 @@ class KVMController:
             link = self._primary_link
             peer = link.peer_id if link is not None else None
         link = self._peers_up.get(peer) if peer else None
-        if link is None or not link.live() or not self._may_send(peer):
+        if link is None or not link.live() or not self._may_send(peer) or self._secure_input_holds(peer):
             return False
         with self._owner_lock:
             return not self.owner.held_back(peer)
@@ -2596,6 +2614,8 @@ class KVMController:
             return "link_down"
         if not self._may_send(peer):
             return "sending_disabled"
+        if self._secure_input_holds(peer):
+            return "secure_input"
         with self._owner_lock:
             if self.owner.held_back(peer):
                 return "refusal_holdback"
@@ -2742,10 +2762,11 @@ class KVMController:
             identity = dict(self._identity_fn())
             if getattr(self, "file_drag", None) is not None:
                 identity["caps"] = ["file_drag_v1" if cap == "ping_rtt" else cap for cap in identity["caps"]]
-            if self.audio_service is not None and self.audio_service.available:
+            if self.audio_service is not None and self.audio_service.offered:
                 identity["caps"] = list(identity["caps"]) + [
                     "audio_follow_v1", "audio_refusal_v1",
                     protocol.AUDIO_APPROVAL_CAPABILITY, protocol.AUDIO_SWITCH_CAPABILITY,
+                    protocol.AUDIO_PLAY_ON_CAPABILITY,
                 ]
             if getattr(getattr(self.book, "group_runtime", None), "enabled", False):
                 identity["caps"] = list(identity["caps"]) + [group_runtime.CAPABILITY]
@@ -2762,9 +2783,10 @@ class KVMController:
         settings = self.book._load() or {}
         ident = protocol.read_id(settings.get("machine_id")) or _random_id()
         caps = list(CAPABILITIES)
-        if self.audio_service is not None and self.audio_service.available:
+        if self.audio_service is not None and self.audio_service.offered:
             caps.extend(("audio_follow_v1", "audio_refusal_v1",
-                         protocol.AUDIO_APPROVAL_CAPABILITY, protocol.AUDIO_SWITCH_CAPABILITY))
+                         protocol.AUDIO_APPROVAL_CAPABILITY, protocol.AUDIO_SWITCH_CAPABILITY,
+                         protocol.AUDIO_PLAY_ON_CAPABILITY))
         if self.headless_service is not None and "headless_display_v1" not in caps:
             caps.append("headless_display_v1")
         if getattr(self, 'video_service', None) is not None:
@@ -2813,7 +2835,7 @@ class KVMController:
     def connection_status(self):
         link = self._status_link()
         if link is not None and link.peer_locked:
-            return f"Unlocking {self.peer_label or 'the other computer'}…"
+            return tr("Unlocking {name}…").format(name=self.peer_label or tr("the other computer"))
         if link is not None and link is not self._primary_link and link.status:
             return link.status
         return self._connection_status
@@ -2965,8 +2987,90 @@ class KVMController:
 
     def capture_permissions_changed(self):
         with self.capture_lock:
-            self._capture_permissions_changed = self.event_tap is None
+            run_loop = self.tap_run_loop if self.event_tap is not None else None
+            self._capture_permissions_changed = self.event_tap is None or run_loop is not None
             self.input_error = None
+        if run_loop is not None:
+            self.quartz.CFRunLoopStop(run_loop)
+
+    def _tap_enabled(self, tap):
+        checker = getattr(self.quartz, "CGEventTapIsEnabled", None)
+        if tap is None or checker is None:
+            return None
+        try:
+            return bool(checker(tap))
+        except Exception:
+            self.logger.debug("could not query whether the event tap is enabled", exc_info=True)
+            return None
+
+    def check_capture(self):
+        tap = self.event_tap
+        if self._tap_enabled(tap) is not False:
+            return
+        try:
+            self.quartz.CGEventTapEnable(tap, True)
+        except Exception:
+            self.logger.debug("could not re-enable the event tap", exc_info=True)
+        if self._tap_enabled(tap) is False and self.event_tap is tap:
+            self.logger.warning("macOS will not re-enable the event tap; starting input capture again")
+            self.capture_permissions_changed()
+
+    def _secure_input_holds(self, peer, fresh=False):
+        if (getattr(self.cfg, "mouse_only", False) or getattr(self.cfg, "input_mode", "both") == "mouse"
+                or peer in getattr(self, "_reverse_peers", ())):
+            return False
+        now = self.clock()
+        if fresh or not 0 <= now - self._secure_input_at < SECURE_INPUT_MAX_AGE_SECONDS:
+            self._secure_input_on = bool(self._secure_input())
+            self._secure_input_at = now
+        return self._secure_input_on
+
+    def _barred_here(self, peer):
+        if desktop_mac.session_away(self.quartz):
+            return "session_locked"
+        return "secure_input" if self._secure_input_holds(peer, fresh=True) else None
+
+    def _secure_input_refusal(self):
+        app = desktop_mac.secure_input_app(self.quartz)
+        return (tr("Cannot switch: {name} is keeping the keyboard to itself").format(name=app) if app
+                else tr("Cannot switch: an app is keeping the keyboard to itself"))
+
+    def session_left(self):
+        if self.redirecting:
+            self.logger.info("this Mac was locked, slept or changed user; input returned to this Mac")
+        self.set_redirecting(False, came_home=False)
+
+    def _check_away_allowed(self):
+        now = self.clock()
+        if not 0 <= now - self._session_checked_at < SESSION_CHECK_SECONDS:
+            self._session_checked_at = now
+            if desktop_mac.session_away(self.quartz):
+                self.session_left()
+                return
+        if self._secure_input_holds(self.owner.on, fresh=True):
+            app = desktop_mac.secure_input_app(self.quartz)
+            self.logger.warning("macOS secure input is on (%s); input returned to this Mac", app or "no app named")
+            if self.set_redirecting(False):
+                self._alert("Beamer", tr("{name} is keeping the keyboard to itself. Input returned to this Mac").format(name=app)
+                            if app else tr("An app is keeping the keyboard to itself. Input returned to this Mac"))
+
+    def session_changed(self, front):
+        if not front:
+            self.cancel_beam_capture("context_change")
+            self._return_local()
+            for link in list(self.links.values()):
+                link.flush(0.3)
+        self.session_away = not front
+        self._sync_links()
+
+    def accessibility_changed(self, granted):
+        if not granted:
+            self._force_local("Accessibility was switched off")
+            return
+        with self.capture_lock:
+            tap = self.event_tap
+            if tap is not None and not self.quartz.CGEventTapIsEnabled(tap):
+                self.quartz.CGEventTapEnable(tap, True)
 
     @property
     def wifi_pause_peer(self):
@@ -3016,6 +3120,9 @@ class KVMController:
             )
             self.threads.append(thread)
             thread.start()
+        recover = getattr(self.awdl_controller, "recover", None)
+        if recover is not None:
+            recover()
         for link in list(self.links.values()):
             link.start()
 
@@ -3031,6 +3138,7 @@ class KVMController:
                 return self.input_ready
             self.tap_ready = threading.Event()
             self._capture_permissions_changed = False
+            self.threads[:] = [thread for thread in self.threads if thread.ident is None or thread.is_alive()]
             thread = threading.Thread(
                 target=self._input_thread_entry,
                 name="Beamer-event-tap",
@@ -3057,7 +3165,7 @@ class KVMController:
             with self.capture_lock:
                 if ready is not self.tap_ready or ready.is_set() or self._capture_permissions_changed:
                     return
-                reason = "Input capture did not start within two seconds."
+                reason = tr("Input capture did not start within two seconds.")
                 self.input_error = reason
             self._force_local(reason)
         self._capture_status_changed()
@@ -3589,6 +3697,9 @@ class KVMController:
         self._return_local()
         self.logger.info("input returned to this Mac")
         if came_home:
+            display, centering = self._shortcut_landing()
+            if return_edge.should_centre_arrival(centering, via_edge=False):
+                self.center_pointer(display)
             pin = self._capture_cursor_pin_point()
             if pin is not None:
                 self._notify_crossing("home", crossing.Step(pin=(pin[0], pin[1])))
@@ -3615,6 +3726,12 @@ class KVMController:
             self.logger.info("crossing result=refused reason=not_connected")
             self.logger.warning("cannot redirect: %s is not connected", self._name_of(peer) if peer else "the other machine")
             self._alert("Beamer", tr("Cannot switch — {status}").format(status=self._cannot_reach(peer)))
+            return False
+        barred = self._barred_here(peer)
+        if barred is not None:
+            self.logger.info("crossing result=refused reason=%s", barred)
+            if barred == "secure_input":
+                self._alert("Beamer", self._secure_input_refusal())
             return False
         shared_allowed = getattr(self, "_shared_driving_allowed", None)
         if self.receiving and not (shared_allowed is not None and shared_allowed()):
@@ -4026,6 +4143,7 @@ class KVMController:
         # Media/volume keys arrive as NSSystemDefined, which likewise has no
         # public kCGEventType constant (see media_keys.py).
         event_mask |= 1 << media_keys.NX_SYSDEFINED_EVENT_TYPE
+        tap = source = run_loop = None
         try:
             tap = quartz.CGEventTapCreate(
                 quartz.kCGSessionEventTap,
@@ -4067,6 +4185,13 @@ class KVMController:
             if self._drag19_annotated_tap is not None:
                 quartz.CFMachPortInvalidate(self._drag19_annotated_tap)
                 self._drag19_annotated_tap = None
+            if tap is not None:
+                with self.capture_lock:
+                    if self.event_tap is tap:
+                        self.event_tap = None
+                if run_loop is not None:
+                    quartz.CFRunLoopRemoveSource(run_loop, source, quartz.kCFRunLoopCommonModes)
+                quartz.CFMachPortInvalidate(tap)
 
     def _drag19_install_annotated_tap(self, run_loop):
         quartz = self.quartz
@@ -4333,6 +4458,7 @@ class KVMController:
                 self.logger.error("macOS disabled the event tap; input forced local")
                 if self.event_tap is not None:
                     self.quartz.CGEventTapEnable(self.event_tap, True)
+                    self.check_capture()
                 return event
             if not injected:
                 route_key = getattr(self, "_route_key_event", None)
@@ -4406,7 +4532,7 @@ class KVMController:
                         try:
                             self.outbound.put_nowait({"type": "_toggle_input_language", "target": fn_target})
                         except queue.Full:
-                            self._connection_failed("outbound event queue filled")
+                            self._connection_failed(tr("outbound event queue filled"))
                             return event
                     if consume_fn:
                         return None
@@ -4652,7 +4778,7 @@ class KVMController:
                         self.file_drag.service.source_input(message)
                     self.outbound.put_nowait(message)
                 except queue.Full:
-                    self._connection_failed("outbound event queue filled")
+                    self._connection_failed(tr("outbound event queue filled"))
                     if traced_mouse:
                         self._drag19_trace_gate("outbound_queue_full", event_type, event,
                                                 caller="mac_app.bridge.KVMController._event_tap_input",
@@ -4716,7 +4842,8 @@ class KVMController:
         if down and not repeat:
             self._home_releases.discard(entry)
             self._carried_releases.discard(entry)
-            self._captured_presses.pop(entry, None)
+            for release in self._captured_presses.pop(entry, ()):
+                self._enqueue_control(release)
             self._local_presses.pop(entry, None)
             return None
         if not down and entry in self._home_releases:
@@ -4749,7 +4876,7 @@ class KVMController:
                     native_files.service.source_input(message)
                 self.outbound.put_nowait(dict(message, _retained=True) if retained else message)
             except queue.Full:
-                self._connection_failed("outbound event queue filled")
+                self._connection_failed(tr("outbound event queue filled"))
                 break
         return True
 
@@ -4842,11 +4969,13 @@ class KVMController:
                 readiness = self._crossing_trace_readiness(peer)
                 if readiness == "ready":
                     return
-                reason = {"sending_disabled": "disabled", "refusal_holdback": "held"}.get(readiness, "offline")
+                reason = {"sending_disabled": "disabled", "refusal_holdback": "held",
+                          "secure_input": "secure_input"}.get(readiness, "offline")
             outward = {"left": -dx, "right": dx, "top": -dy, "bottom": dy}.get(edge, 0)
             if self._blocked_push.allow(peer, reason, outward):
                 name = self._name_of(peer or getattr(self._primary_link, "peer_id", None))
-                self._alert("Beamer", crossing_gate.explanation(reason, name, getattr(self.cfg, "crossing_modifier", ""), mac=True))
+                self._alert("Beamer", self._secure_input_refusal() if reason == "secure_input" else
+                            crossing_gate.explanation(reason, name, getattr(self.cfg, "crossing_modifier", ""), mac=True))
         except Exception:
             self.logger.debug("Could not identify the paused edge", exc_info=True)
 
@@ -5414,12 +5543,25 @@ class KVMController:
             bottom = max(bottom, rect.origin.y + rect.size.height)
         return (left, top, right, bottom)
 
-    def center_pointer(self):
+    def _shortcut_landing(self, display=None):
+        settings = getattr(getattr(self, "cfg", None), "crossing", {})
+        overrides = settings.get(screen_options.LANDING)
+        if display is None and overrides:
+            try:
+                rects = {str(index): return_edge.Rect(left, top, right - left, bottom - top)
+                         for index, (left, top, right, bottom) in enumerate(self._current_displays() or ())}
+                display = screen_options.display_at(rects, self._pointer_location())
+            except Exception:
+                self.logger.debug("could not tell which screen the pointer is on", exc_info=True)
+        return display, screen_options.landing_mode(overrides, display, settings.get("cursor_centering"))
+
+    def center_pointer(self, display=None):
         """Centre the pointer on the main display: the local control `center_home` command (#24)
         calls this once input is home. The same point a shortcut arrival with centring lands on."""
         try:
             point = crossing.CrossingEngine.arrival_point(
-                None, None, self._current_desktop_bounds(), displays=self._current_displays(), center=True)
+                None, None, self._current_desktop_bounds(), displays=self._current_displays(),
+                display=display, center=True)
         except Exception:
             self.logger.exception("failed to centre the pointer")
             return
@@ -5501,7 +5643,7 @@ class KVMController:
         try:
             self.outbound.put_nowait({"type": message_type, "data": {"key": wire_name}})
         except queue.Full:
-            self._connection_failed("outbound event queue filled")
+            self._connection_failed(tr("outbound event queue filled"))
             return event
         if is_down:
             self._media_forwarded.add(name)
@@ -5545,7 +5687,7 @@ class KVMController:
             try:
                 self.outbound.put_nowait(message)
             except queue.Full:
-                self._connection_failed("outbound event queue filled")
+                self._connection_failed(tr("outbound event queue filled"))
                 return event
         if not self.redirecting:
             return event
@@ -5579,7 +5721,7 @@ class KVMController:
             try:
                 self.outbound.put_nowait(message)
             except queue.Full:
-                self._connection_failed("outbound event queue filled")
+                self._connection_failed(tr("outbound event queue filled"))
                 return
 
     def _convert_gesture_event(self, event):
@@ -5858,6 +6000,8 @@ class KVMController:
                   and (peer.get("send") is True or peer.get("group_id"))}
         first = next((peer["token"] for peer in peers
                       if peer.get("token") and peer.get("in_use", True) is True and peer.get("send") is True), None)
+        if self.session_away:
+            wanted, first = set(), None
         schedule_retry = []
         restart_now = []
         with self._links_lock:
@@ -6312,6 +6456,8 @@ class KVMController:
                     text = input_blocked.text(read, self._name_of(peer))
                     self.logger.warning("%s", text)
                     self._alert("Beamer", text)
+                elif input_blocked.is_clear(message) and input_blocked.CAPABILITY in link.caps:
+                    self._step(lambda owner: owner.unblocked(peer))
             else:
                 self.logger.debug("ignoring inbound message of type %r", kind)
         except Exception:
@@ -6667,14 +6813,14 @@ class KVMController:
             for part in parts:
                 if not link.send_input(part):
                     if link.live():
-                        link.drop("The outbound queue filled")
+                        link.drop(tr("The outbound queue filled"))
                     return
             return
         if message.get("type") == protocol.MSG_KEYDOWN and message.get("data", {}).get("key") == "tab":
             for transition in self._switcher_transition(send.peer, link):
                 if not link.send_input(transition):
                     if link.live():
-                        link.drop("The outbound queue filled")
+                        link.drop(tr("The outbound queue filled"))
                     return
         if message.get('type') == 'clipboard_bundle':
             if not self.owner.allows_clipboard(send.clipboard_epoch):
@@ -6698,7 +6844,7 @@ class KVMController:
                     part["data"]["pointer_gesture"] = True
                 if not link.send_input(part):
                     if link.live():
-                        link.drop("The outbound queue filled")
+                        link.drop(tr("The outbound queue filled"))
                     return
             return
         if message.get("type") in protocol.INPUT_TYPES:
@@ -6709,7 +6855,7 @@ class KVMController:
         else:
             sent = link.post(message)
         if not sent and link.live():
-            link.drop("The outbound queue filled")
+            link.drop(tr("The outbound queue filled"))
 
     def _switcher_transition(self, peer, link):
         sent = {physical: name for (sent_peer, physical), name in self._sent_names.items() if sent_peer == peer}
@@ -6875,8 +7021,11 @@ class KVMController:
         crossed = edge in crossing.EDGES and isinstance(offset, (int, float)) and not isinstance(offset, bool)
         cfg = getattr(self, "cfg", None)
         settings = getattr(cfg, "crossing", {})
-        centering = screen_options.landing_mode(settings.get(screen_options.LANDING), display,
-                                               settings.get("cursor_centering"))
+        if crossed:
+            centering = screen_options.landing_mode(settings.get(screen_options.LANDING), display,
+                                                   settings.get("cursor_centering"))
+        else:
+            display, centering = self._shortcut_landing(display)
         point = None
         via = None
         way = None
@@ -7201,6 +7350,10 @@ class KVMController:
         if not self.redirecting:
             self._hid_unseen_since = None
             return
+        self._check_away_allowed()
+        if not self.redirecting:
+            self._hid_unseen_since = None
+            return
         try:
             seconds_ago = float(self.quartz.CGEventSourceSecondsSinceLastEventType(
                 self.quartz.kCGEventSourceStateHIDSystemState,
@@ -7266,19 +7419,7 @@ class KVMController:
             best_age, best_label = min(ages, key=lambda item: item[0])
             event_type = best_label if best_age <= seconds_ago + 0.05 else "other"
 
-        def _tap_enabled(candidate):
-            if candidate is None:
-                return None
-            checker = getattr(self.quartz, "CGEventTapIsEnabled", None)
-            if checker is None:
-                return None
-            try:
-                return bool(checker(candidate))
-            except Exception:
-                self.logger.debug("could not query whether the event tap is enabled", exc_info=True)
-                return None
-
-        tap_enabled_before = _tap_enabled(self.event_tap)
+        tap_enabled_before = self._tap_enabled(self.event_tap)
         self._hid_unseen_since = None
         self.logger.warning("the event tap is not receiving input while redirected")
         with self._owner_lock:
@@ -7295,7 +7436,7 @@ class KVMController:
                 reenable_result = f"error:{type(exc).__name__}"
                 self.logger.debug("could not re-enable the event tap", exc_info=True)
             else:
-                enabled_after = _tap_enabled(tap)
+                enabled_after = self._tap_enabled(tap)
                 if enabled_after is True:
                     reenable_result = "enabled"
                 elif enabled_after is False:
@@ -7315,6 +7456,8 @@ class KVMController:
             "unknown" if tap_enabled_before is None else str(tap_enabled_before).lower(),
             reenable_result,
         )
+        if reenable_result == "still_disabled":
+            self.check_capture()
 
     def _process_outbound(self, message):
         """Handle one dequeued item: input the tap captured, which the owner routes (to the machine

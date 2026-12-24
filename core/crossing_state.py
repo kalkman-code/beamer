@@ -9,10 +9,12 @@ import functools
 import math
 import os
 import time
-from collections import Counter
 from typing import TypedDict
 
-from core import desk_zones, drawn, edge_segments, profile_preferences, profiles, protocol, return_edge, screen_names, settings_sync, ways
+from core import desk_zones, drawn, edge_segments, profile_preferences, profiles, protocol, return_edge, screen_names, screen_sets, settings_sync, ways
+
+SCREEN_MEMORY = screen_sets.MEMORY
+MAX_ARRANGEMENTS = screen_sets.MAX_ARRANGEMENTS
 
 
 class Outcome(TypedDict):
@@ -106,6 +108,33 @@ def _shelf(settings, gone=None):
     return {p.get("id") for p in settings.get("peers", [])
             if p.get("left_out") is True or p.get("in_use", True) is False
             or ways.peerlist.dormant_reason(p) is not None or gone is not None and gone(p.get("id"))}
+
+
+def _crossing(settings, platform, *, capable=(), live=None, gone=None, now=None):
+    def found(layout):
+        result = ways.compile_layout(settings, layout, platform=platform, capable=capable,
+                                     live=live, gone=gone, now=now)
+        if "settings" not in result:
+            return None
+        ranks = {}
+        for zone in result["settings"]["zones"]:
+            if zone["kind"] in ("edge", "part", "corner"):
+                ranks[zone["peer"]] = max(ranks.get(zone["peer"], 0), 1 if zone["kind"] == "corner" else 2)
+        return ranks
+    return found
+
+
+def _own_screens(saved, own_displays, now, held, platform, *, capable=(), live=None, gone=None):
+    own = saved.get("machine_id")
+    before = copy.deepcopy(saved.get("layout") or {})
+    if not ways.refresh_displays(saved, own_displays, now=now):
+        return False, []
+    known = held.get("layout", {}).get(own, {})
+    paths = screen_sets.carry_locks(saved, known.get("displays") if isinstance(known, dict) else None,
+                                    saved["layout"][own]["displays"], now)
+    screen_sets.rearrange(saved, before, _shelf(saved, gone), held.get("layout"),
+                          _crossing(saved, platform, capable=capable, live=live, gone=gone, now=now), now)
+    return True, paths
 
 
 def drop(settings, tiles, moved, *, platform, capable, live, gone, now, snap_radius):
@@ -274,13 +303,19 @@ def receive_picture(settings, state, *, source, platform, capable, live, gone, o
                 and valid_picture(held.get("display_picture"), tile["displays"])):
             tile["display_picture"] = copy.deepcopy(held["display_picture"])
     own = saved.get("machine_id")
+    followed = screen_sets.followed(saved, saved["layout"], layout, now, state["set_at"], state["by"])
     saved.update(layout=layout, layout_set_at=state["set_at"], layout_by=state["by"])
-    corrected = ways.refresh_displays(saved, own_displays, now=now)
+    corrected, paths = _own_screens(saved, own_displays, now, settings, platform,
+                                    capable=capable, live=live, gone=gone)
+    if followed and not corrected and screen_sets.restored(saved, _shelf(saved, gone)):
+        _stamp(saved, now)
+        corrected = True
     # A picture that has no tile for this machine is one relayed from a machine that does not know
     # it (A-B-C with A and C unpaired). Restamping against it would make each end answer the
     # other's picture for ever; link_up and paired already tell a new peer about this machine.
     if (own_displays and not corrected and own in state["tiles"]
-            and state["tiles"][own].get("displays") != saved["layout"][own].get("displays")):
+            and any(state["tiles"][own].get(key) != saved["layout"][own].get(key)
+                    for key in ("displays", "display_picture"))):
         _stamp(saved, now)
         corrected = True
     result = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
@@ -288,7 +323,7 @@ def receive_picture(settings, state, *, source, platform, capable, live, gone, o
         return _outcome(settings)
     saved = result["settings"]
     return _outcome(settings, saved, result, tell=_tells(settings, saved),
-                    send_picture=corrected, forward_picture=True)
+                    send_picture=corrected, forward_picture=True, send_desk=paths)
 
 
 def receive_arrangement(settings, peer, read, *, platform, capable, live, gone, now):
@@ -340,12 +375,12 @@ def receive_arrangement(settings, peer, read, *, platform, capable, live, gone, 
 
 def link_up(settings, peer, *, platform, own_displays, now, capable=()):
     saved = _initial(settings, capable)
-    ways.refresh_displays(saved, own_displays, now=now)
+    _changed, paths = _own_screens(saved, own_displays, now, settings, platform, capable=capable)
     result = _compile(saved, platform, capable=capable, now=now)
     saved = result["settings"]
     entry = ways._entry(saved, peer) or {}
     return _outcome(settings, saved, result, tell=[peer] if entry.get("side") in ways.EDGES else [],
-                    send_picture=True)
+                    send_picture=True, send_desk=paths)
 
 
 def leave_out(settings, peer, *, platform, live=None, gone=None, now=None, capable=()):
@@ -398,32 +433,21 @@ def repair_overlap(settings, *, platform, live, gone, now, capable=()):
 
 def displays_changed(settings, *, platform, own_displays, now, capable=()):
     saved = _initial(settings, capable)
-    changed = ways.refresh_displays(saved, own_displays, now=now)
-    if changed:
-        from core import screen_sizes
-
-        own = saved["machine_id"]
-        tile = saved["layout"][own]
-        for display, held in tile.get(screen_sizes.MAP_FRAMES, {}).items():
-            detected = screen_sizes.detected(tile, display)
-            if held["auto"] and detected is not None and detected != tuple(held["pixels"]):
-                outcome = set_screen_resolution(saved, own, display, None, platform=platform,
-                                                live=None, gone=None, now=now, capable=capable)
-                if outcome["accepted"]:
-                    saved = outcome["settings"]
+    changed, paths = _own_screens(saved, own_displays, now, settings, platform, capable=capable)
     result = _compile(saved, platform, capable=capable, now=now)
     saved = result["settings"]
-    return _outcome(settings, saved, result, tell=_tells(settings, saved), send_picture=changed)
+    return _outcome(settings, saved, result, tell=_tells(settings, saved), send_picture=changed,
+                    send_desk=paths)
 
 
 def _size_routes(settings):
     # Crossing spans may scale with the picture. The screens, sides and enabled routes must stay.
-    return Counter(
+    return {
         (zone.get("peer"), zone.get("display"), zone.get("side"), zone.get("target_display"),
-         zone.get("target_side"), zone.get("kind"), tuple(zone.get("parts", ())),
+         zone.get("target_side"), "edge" if zone.get("kind") in ("edge", "part") else zone.get("kind"),
          zone.get("corner"), zone.get("wrap"), zone.get("drawn"))
         for zone in settings.get("zones", ())
-    )
+    }
 
 
 def set_screen_landing(settings, display, mode, *, platform=None, now=None):
@@ -680,17 +704,35 @@ def set_screen_resolution(settings, machine, display, pixels, *, platform, live,
 
 
 def match_real_sizes(settings, *, platform, live, gone, now, capable=()):
+    out = _match_sizes(settings, True, platform=platform, live=live, gone=gone, now=now, capable=capable)
+    if out["accepted"] or not out["sizes"]["by_resolution"]:
+        return out
+    known = _match_sizes(settings, False, platform=platform, live=live, gone=gone, now=now, capable=capable)
+    return known if known["accepted"] else out
+
+
+def _match_sizes(settings, by_resolution, *, platform, live, gone, now, capable=()):
     from core import physical_displays
 
     saved = _initial(settings, capable, fill=False)
     shelf = _shelf(saved, gone)
     active = {key: tile for key, tile in saved["layout"].items() if key not in shelf}
-    sized, unknown = physical_displays.match_real_sizes(active, saved["machine_id"])
+    report = physical_displays.size_report(active, by_resolution=by_resolution)
+
+    def finish(outcome):
+        outcome["sizes"] = report
+        return outcome
+
+    sized, unknown = physical_displays.match_real_sizes(active, saved["machine_id"], by_resolution=by_resolution)
     if not ways.preserves_screen_placement(active, sized):
-        return _outcome(settings, accepted=False, reason="size_overlap")
+        if ways.screens_overlap(active):
+            return finish(_outcome(settings, accepted=False, reason="size_overlap"))
+        sized = screen_sets.fit_sizes(active, sized, saved["machine_id"])
+        if ways.screens_overlap(sized):
+            return finish(_outcome(settings, accepted=False, reason="size_overlap"))
     layout = {**saved["layout"], **sized}
     if layout == saved["layout"]:
-        return _outcome(settings, reason="unknown_sizes" if unknown else "")
+        return finish(_outcome(settings, reason="unknown_sizes" if unknown else ""))
     baseline = _compile(saved, platform, capable=capable, live=live, gone=gone, now=now)
     saved["layout"] = layout
     _stamp(saved, now)
@@ -698,9 +740,9 @@ def match_real_sizes(settings, *, platform, live, gone, now, capable=()):
     if (not result["accepted"] or not baseline["accepted"]
             or _size_routes(result["settings"]) != _size_routes(baseline["settings"])
             or profiles.advanced_edges_on(result["settings"]) != profiles.advanced_edges_on(settings)):
-        return _outcome(settings, accepted=False, reason="size_arrangement")
-    return _outcome(settings, result["settings"], result, tell=_tells(settings, result["settings"]),
-                    send_picture=True, reason="unknown_sizes" if unknown else "")
+        return finish(_outcome(settings, accepted=False, reason="size_arrangement"))
+    return finish(_outcome(settings, result["settings"], result, tell=_tells(settings, result["settings"]),
+                           send_picture=True, reason="unknown_sizes" if unknown else ""))
 
 
 def paired(settings, *, platform, own_displays, now, capable=()):
@@ -709,10 +751,11 @@ def paired(settings, *, platform, own_displays, now, capable=()):
     if platform == "mac" and len(desktops) == 1 and not settings.get("layout"):
         peer = desktops[0]["id"]
         saved["layout"][peer] = ways.place_beside(saved["layout"], saved["machine_id"], peer, "right")
-    ways.refresh_displays(saved, own_displays, now=now)
+    _changed, paths = _own_screens(saved, own_displays, now, settings, platform, capable=capable)
     result = _compile(saved, platform, capable=capable, now=now)
     saved = result["settings"]
-    return _outcome(settings, saved, result, tell=_tells(settings, saved, sides=True), send_picture=True)
+    return _outcome(settings, saved, result, tell=_tells(settings, saved, sides=True), send_picture=True,
+                    send_desk=paths)
 
 
 def migrate(settings, platform, *, capable=()):

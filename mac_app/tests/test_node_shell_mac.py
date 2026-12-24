@@ -1,10 +1,11 @@
 import base64
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import AppKit
 from core.tests.test_node_receiver_runtime import PARENT, CHILD
@@ -158,12 +159,22 @@ class NodeShellTests(unittest.TestCase):
         self.assertTrue(run.call_args.kwargs['hidden'])
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_corrupt_role_stops_before_instance_claim_and_cmd_w_menu_closes_only_window(self):
+    def test_corrupt_role_opens_recovery_without_full_controller_and_cmd_w_menu_closes_only_window(self):
         import kvm_bridge_app
         self.path.write_text('{')
-        with patch.object(kvm_bridge_app, 'acquire_instance_lock', side_effect=AssertionError('Claim before role validation')):
-            with self.assertRaises(SystemExit):
-                kvm_bridge_app.main(['--config', str(self.path)])
+        run = Mock()
+        lock = Mock()
+        with patch.object(kvm_bridge_app, 'acquire_instance_lock', return_value=lock), \
+                patch.object(kvm_bridge_app, 'configure_logging'), \
+                patch.object(kvm_bridge_app.crash_log, 'install'), \
+                patch('core.thread_cpu_log.start'), \
+                patch.object(kvm_bridge_app, 'WakingController', side_effect=AssertionError('Full capture constructed')), \
+                patch.dict(sys.modules, {'node_window': SimpleNamespace(run=run)}):
+            kvm_bridge_app.main(['--config', str(self.path)])
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0].view()['role'], 'recovery')
+        lock.close.assert_called_once_with()
+        self.assertEqual(self.path.read_text(), '{')
         close = node_shell_mac.install_window_menu()
         self.assertEqual(close.keyEquivalent(), 'w')
         self.assertEqual(close.action(), 'performClose:')

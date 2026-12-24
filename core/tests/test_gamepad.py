@@ -9,6 +9,7 @@ from unittest import mock
 
 from core import protocol
 from core import feature_flags
+from core.tests import made_up_time
 from core.tests.responder_harness import B, CAPS, HERE, Initiator, Machine, entry, wait_for
 
 
@@ -20,6 +21,7 @@ def packet(state=STATE, seq=1):
     return dict(type='gamepad_state', data=dict(state, seq=seq))
 
 
+@made_up_time.each_test
 class ContractTests(unittest.TestCase):
     def test_report_bounds_and_simultaneous_controls_survive_validation(self):
         parsed = protocol.read_input(packet())
@@ -62,6 +64,7 @@ class VigemLibrary:
             setattr(self, 'vigem_' + name, Function(result))
 
 
+@made_up_time.each_test
 class NativeAdapterTests(unittest.TestCase):
     def test_vigem_submits_full_report_and_destroys_only_its_target_on_close(self):
         from core.gamepad import Report
@@ -140,6 +143,7 @@ class FakePad:
         self.closed += 1
 
 
+@made_up_time.each_test
 @patch.object(feature_flags, "PHONE_FEATURES", True)
 class ReceiverTests(unittest.TestCase):
     def connect(self, own=True, peer=True, take=True):

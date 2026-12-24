@@ -223,7 +223,7 @@ def apply(owner):
     crossing.sections['guard'][0].add(fullscreen)
     fullscreen.setVisible(not platform_parts.WAYLAND)
     crossing.sections['guard'][0].add(OptionRow(content=owner.wayland_crossing_note))
-    protection.add(link(owner, N_('Switching shortcuts in Crossing'), 'crossing', 'switching'))
+    protection.add(link(owner, N_('Switch with a shortcut in Crossing'), 'crossing', 'switching'))
     protection.add(link(owner, N_('Keyboard shortcuts in App'), 'app', 'keyboard-shortcuts'))
     protection.add(link(owner, N_('Change crossing protection in Crossing'), 'crossing', 'protection'))
     protection.show()
