@@ -3,8 +3,11 @@
 import os
 import struct
 import sys
+import tempfile
+import threading
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -268,6 +271,47 @@ class BundleTests(unittest.TestCase):
 
 @unittest.skipIf(clipboard_mac.AppKit is None, "AppKit is only available on macOS")
 class NativeBundleTests(unittest.TestCase):
+    def copy_file(self, reference=True):
+        kit = clipboard_mac.AppKit
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name).resolve() / "cafe\u0301 #1%.txt"
+        path.write_bytes(b"test")
+        url = kit.NSURL.fileURLWithPath_(str(path))
+        board = kit.NSPasteboard.pasteboardWithUniqueName()
+        self.addCleanup(board.releaseGlobally)
+        self.assertTrue(board.writeObjects_([url.fileReferenceURL() if reference else url]))
+        raw = board.pasteboardItems()[0].stringForType_("public.file-url")
+        self.assertEqual(raw.startswith("file:///.file/id="), reference)
+        pasteboard = types.SimpleNamespace(generalPasteboard=lambda: board)
+        patcher = patch.object(kit, "NSPasteboard", pasteboard)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return path
+
+    def test_reference_follows_renamed_file(self):
+        path = self.copy_file()
+        moved = path.rename(path.with_name("renamed.txt"))
+        self.assertEqual(clipboard_mac.read_bundle()["files"], [str(moved)])
+
+    def test_deleted_reference_blocks_copy(self):
+        self.copy_file().unlink()
+        bundle = clipboard_mac.read_bundle()
+        self.assertTrue(bundle["blocked"])
+        self.assertEqual(bundle["reason"], "Clipboard could not be read safely")
+        self.assertEqual(bundle["files"], [])
+
+    def test_path_url_is_unchanged(self):
+        path = self.copy_file(reference=False)
+        self.assertEqual(clipboard_mac.read_bundle()["files"], [str(path)])
+
+    def test_scanner_accepts_reference(self):
+        from core.file_transfer import FileTransfers
+
+        path = self.copy_file()
+        entries, _ = FileTransfers._scan(clipboard_mac.read_bundle()["files"], 1024, threading.Event())
+        self.assertEqual([(e["path"], e["size"]) for e in entries], [(path.name, 4)])
+
     def test_rich_formats_round_trip_on_a_private_native_pasteboard(self):
         kit = clipboard_mac.AppKit
         board = kit.NSPasteboard.pasteboardWithUniqueName()

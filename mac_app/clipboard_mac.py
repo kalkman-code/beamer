@@ -120,6 +120,14 @@ def _snapshot(pasteboard, exclusions):
     return count, entries, _empty_bundle(source=source, method=method)
 
 
+def _local_file_path(text):
+    url = urlsplit(text)
+    if url.scheme != "file" or url.netloc not in ("", "localhost") or url.query or url.fragment:
+        return None
+    path = unquote(url.path, errors="strict")
+    return path if path.startswith("/") and "\x00" not in path else None
+
+
 def get_bundle(exclusions=(), *, strict=False):
     """Read supported representations from one stable pasteboard generation.
 
@@ -174,11 +182,15 @@ def get_bundle(exclusions=(), *, strict=False):
                         raise ValueError("Clipboard changed while being read")
                     raw = _bounded_data(item, _FILE_TYPE, _MAX_FILE_URL_BYTES)
                     if raw:
-                        url = urlsplit(raw.decode("utf-8"))
-                        path = unquote(url.path, errors="strict")
-                        if (url.scheme == "file" and url.netloc in ("", "localhost")
-                                and not url.query and not url.fragment and path.startswith("/")
-                                and "\x00" not in path and path not in bundle["files"]):
+                        text = raw.decode("utf-8")
+                        path = _local_file_path(text)
+                        if path and path.startswith("/.file/id="):
+                            reference = AppKit.NSURL.URLWithString_(text)
+                            resolved = reference.filePathURL() if reference else None
+                            path = _local_file_path(str(resolved.absoluteString())) if resolved else None
+                            if not path or path.startswith("/.file/id="):
+                                return _empty_bundle(N_("Clipboard could not be read safely"))
+                        if path and path not in bundle["files"]:
                             bundle["files"].append(path)
             if board.changeCount() != count:
                 raise ValueError("Clipboard changed while being read")
